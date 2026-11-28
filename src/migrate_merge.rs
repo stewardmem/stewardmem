@@ -387,6 +387,7 @@ pub struct LandOutcome {
     entities_reused: usize,
     relationships_landed: usize,
     relationships_existing: usize,
+    relationships_gated: usize,
     sources_landed: usize,
     sources_existing: usize,
     revisions_landed: usize,
@@ -1040,6 +1041,7 @@ pub fn commit_merge(
         entities_reused: 0,
         relationships_landed: 0,
         relationships_existing: 0,
+        relationships_gated: 0,
         sources_landed: 0,
         sources_existing: 0,
         revisions_landed: 0,
@@ -1217,7 +1219,7 @@ pub fn commit_merge(
     }
 
     // ── entities + relationships ────────────────────────────────────────────
-    let created_entities = land_edges(src, &tx, &data.land_ids, &kid_map, &mut outcome)?;
+    let created_entities = land_edges(src, &tx, &data.land_ids, &kid_map, &batch_id, &mut outcome)?;
 
     // ── the ONE audit row (the kernel's own chain machinery) ────────────────
     let detail = serde_json::json!({
@@ -1459,6 +1461,7 @@ fn land_edges(
     tx: &rusqlite::Transaction,
     land_ids: &[i64],
     kid_map: &HashMap<i64, i64>,
+    batch_id: &str,
     outcome: &mut LandOutcome,
 ) -> Result<Vec<i64>> {
     // ONE source snapshot: the landed chunks' edges + the endpoints' entity
@@ -1518,13 +1521,56 @@ fn land_edges(
         Ok((edges, entities))
     })?;
 
+    // S1 gate: every source edge passes the shared edge gate before any row
+    // is written. A rejected edge drops with one audit row naming the reason
+    // (a code constant — never edge text) inside this batch's tx, and its
+    // endpoints are upserted only if an accepted edge still needs them. An
+    // edge whose endpoint has no entity row in the source snapshot is
+    // skipped here, exactly as the insert loop always skipped it (nothing to
+    // gate by name, no row to write). An audit-write failure IS an error
+    // path and denies loudly (rollback) — repo law.
+    let name_of: HashMap<i64, &str> = entities
+        .iter()
+        .map(|(eid, name, _, _)| (*eid, name.as_str()))
+        .collect();
+    let mut accepted_edges: Vec<SourceEdgeRow> = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let (Some(from_name), Some(to_name)) = (name_of.get(&edge.1), name_of.get(&edge.2)) else {
+            continue;
+        };
+        match crate::service::edge_gate::gate_edge(&edge.3, from_name, to_name) {
+            crate::service::edge_gate::EdgeVerdict::Accept => accepted_edges.push(edge),
+            crate::service::edge_gate::EdgeVerdict::Reject(reason) => {
+                outcome.relationships_gated += 1;
+                crate::audit::record_tenant_checked(
+                    tx,
+                    crate::audit::AuditKind::Import,
+                    "import",
+                    batch_id,
+                    crate::audit::AuditStatus::Ok,
+                    &reason.audit_detail(),
+                    crate::audit::DEFAULT_TENANT,
+                )
+                .map_err(|e| anyhow::anyhow!("gate rejection audit failed: {e}"))?;
+            }
+        }
+    }
+
     // Upsert the endpoints by name (kernel discipline), then map the source
-    // entity id → target id for the edges below. The CREATED ids are
-    // returned: the batch receipt records them, and the revert deletes
-    // exactly those (never a reused entity).
+    // entity id → target id for the edges below — but ONLY the endpoints an
+    // accepted edge still needs: a rejected edge leaves no orphan entity.
+    // The CREATED ids are returned: the batch receipt records them, and the
+    // revert deletes exactly those (never a reused entity).
+    let needed_endpoints: HashSet<i64> = accepted_edges
+        .iter()
+        .flat_map(|edge| [edge.1, edge.2])
+        .collect();
     let mut eid_to_target: HashMap<i64, i64> = HashMap::new();
     let mut created_entities: Vec<i64> = Vec::new();
     for (eid, name, entity_type, created_at) in &entities {
+        if !needed_endpoints.contains(eid) {
+            continue;
+        }
         let existing: Option<i64> = tx
             .query_row("SELECT id FROM entities WHERE name = ?1", [name], |r| {
                 r.get(0)
@@ -1552,7 +1598,7 @@ fn land_edges(
         eid_to_target.insert(*eid, id);
     }
 
-    for (_rid, from, to, rel, created, valid, invalid, superseded, kid) in edges {
+    for (_rid, from, to, rel, created, valid, invalid, superseded, kid) in accepted_edges {
         let (Some(tkid), Some(fid), Some(tid)) = (
             kid.and_then(|k| kid_map.get(&k).copied()),
             eid_to_target.get(&from).copied(),
@@ -2279,6 +2325,95 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(outcome.entities_reused, 1);
         assert_eq!(outcome.entities_landed, 1, "only Alpha is new");
+    }
+
+    /// S2 at the import site: a same-side edge in the source store writes no
+    /// relationship row on landing, exactly one audit row naming the reason,
+    /// and the batch still lands its accepted edges (this site checked
+    /// `from == to` nowhere before S1 — it copied source edges verbatim).
+    #[test]
+    fn test_merge_self_loop_edge_is_gated_not_landed() {
+        let f = build_merge_fixture();
+        let args = merge_args(&f);
+        // An extra self-loop edge in the SOURCE, riding the chunk that
+        // lands (knowledge id 1, the same chunk edge 40 rides).
+        {
+            let c = Connection::open(&f.source).unwrap();
+            c.execute(
+                "INSERT INTO relationships (id, from_entity_id, to_entity_id, relation_type, knowledge_id)
+                 VALUES (42, 30, 30, 'selfish', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let src_conn =
+            SourceHandle::open_read_only(args.source.as_deref().expect("source present")).unwrap();
+        let src = SourceHandle::new(&src_conn);
+        let mut tgt = Connection::open(&args.dest).unwrap();
+        tgt.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let (delta, mapping) = schema_delta(&src, &tgt).unwrap();
+        let (report, data) = plan_merge(
+            args.source.as_deref().expect("source present"),
+            &args.dest,
+            &src,
+            &tgt,
+            delta,
+        )
+        .unwrap();
+        let plan = report.plan.expect("plan");
+        assert_eq!(
+            plan.relationships.to_land, 2,
+            "both edges ride the landed chunk"
+        );
+        let outcome = commit_merge(
+            args.source.as_deref().expect("source present"),
+            &args.dest,
+            &src,
+            &mut tgt,
+            &mapping,
+            &data,
+            &plan,
+        )
+        .unwrap();
+        assert_eq!(outcome.relationships_landed, 1, "only the accepted edge");
+        assert_eq!(outcome.relationships_gated, 1, "the self-loop was gated");
+        let self_loops: i64 = tgt
+            .query_row(
+                "SELECT COUNT(*) FROM relationships WHERE from_entity_id = to_entity_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(self_loops, 0, "no self-loop row landed");
+        // Alpha still lands: it rides the ACCEPTED edge (no orphan removal).
+        let alpha: i64 = tgt
+            .query_row(
+                "SELECT COUNT(*) FROM entities WHERE name = 'Alpha'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(alpha, 1);
+        // The gate row (digest of the code constant) + the batch's own
+        // aggregate audit row — both kind 'import', both in the chain.
+        let want = crate::audit::hash("gate_rejected:self_loop");
+        let gate_rows: i64 = tgt
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE kind = 'import' AND detail_hash = ?1",
+                [&want],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gate_rows, 1, "exactly one rejection audit row");
+        let import_rows: i64 = tgt
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE kind = 'import'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(import_rows, 2, "the gate row + the batch summary row");
     }
 
     #[test]

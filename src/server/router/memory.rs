@@ -5025,6 +5025,13 @@ pub fn write_markdown_ingest(
     // into the response's `edges_skipped` + one audit note — never a 400
     // (a hostile heading must not fail a document) and never a verbatim
     // entity row (the graph stays a closed set the read seam can vouch for).
+    //
+    // After the charset comes the shared edge gate (S1): the same
+    // `gate_edge` arbiter every write site runs. A rejection drops the edge
+    // the same way — counted, never a 400 — with one audit row naming the
+    // reason (a code constant; never edge text: 20,756-character names
+    // exist in this store). The gate runs BEFORE the endpoint inserts, so a
+    // rejected edge leaves no orphan entities.
     let mut edges_skipped = 0usize;
     if !quarantine_flagged && first_id != 0 && !edges.is_empty() {
         for (rel, from, to) in edges {
@@ -5036,6 +5043,25 @@ pub fn write_markdown_ingest(
                 edges_skipped += 1;
                 continue;
             };
+            match crate::service::edge_gate::gate_edge(&rel, &from, &to) {
+                crate::service::edge_gate::EdgeVerdict::Accept => {}
+                crate::service::edge_gate::EdgeVerdict::Reject(reason) => {
+                    edges_skipped += 1;
+                    // audit-write failure is an error path and denies loudly
+                    // (rollback) — repo law.
+                    crate::audit::record_tenant_checked(
+                        tx,
+                        crate::audit::AuditKind::Ingest,
+                        "api",
+                        doc_id,
+                        crate::audit::AuditStatus::Ok,
+                        &reason.audit_detail(),
+                        crate::audit::DEFAULT_TENANT,
+                    )
+                    .map_err(|e| AppError::Internal(format!("gate rejection audit failed: {e}")))?;
+                    continue;
+                }
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO entities (name) VALUES (?1)",
                 params![from],

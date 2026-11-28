@@ -1213,6 +1213,135 @@ mod tests {
         assert_eq!(flagged, 1);
     }
 
+    /// S1d at the markdown site: an ingest with one gate-rejected edge lands
+    /// the others, counts the decline into `edges_skipped`, writes exactly
+    /// one audit row naming the reason (asserted by its digest — the chain
+    /// stores no plaintext), and creates no orphan endpoint for the
+    /// rejected side.
+    #[test]
+    fn markdown_ingest_gate_drops_one_edge_lands_the_others_audits_once() {
+        let mut db = test_db();
+        let chunks = vec![chunker::Chunk {
+            text: "a document with two links".to_string(),
+            heading_path: String::new(),
+            line_start: 1,
+            line_end: 1,
+        }];
+        let embs = vec![vec![0.1f32; 512]];
+        let edges = vec![
+            (
+                "references".to_string(),
+                "note".to_string(),
+                "target".to_string(),
+            ),
+            // the second edge names the stopword `and` — the gate's
+            // NameIsStopword rule drops it before any row is written.
+            (
+                "tagged_with".to_string(),
+                "and".to_string(),
+                "target".to_string(),
+            ),
+        ];
+        let tx = db.transaction().unwrap();
+        let (_id, _inserted, _dup, edges_skipped) = write_markdown_ingest(
+            &tx,
+            &chunks,
+            &embs,
+            "note",
+            "docgate",
+            &None,
+            &edges,
+            "a document with two links",
+            false,
+            &None,
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(edges_skipped, 1, "the rejected edge is counted");
+        let rel_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM relationships", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rel_count, 1, "the accepted edge landed");
+        let orphans: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM entities WHERE name = 'and'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0, "a rejected edge creates no endpoint entity");
+        let want = brain_server::audit::hash("gate_rejected:name_is_stopword");
+        let gate_audits: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE kind = 'ingest' AND detail_hash = ?1",
+                [&want],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            gate_audits, 1,
+            "exactly one rejection audit row, reason constant only"
+        );
+    }
+
+    /// S2 at the markdown site: a same-side edge writes no relationship row,
+    /// no endpoint entity, exactly one audit row, and the ingest returns Ok
+    /// — the gate closes the four kg_edges arms that build self-edges
+    /// upstream of this loop (annotations, wikilinks, tags, aliases).
+    #[test]
+    fn markdown_ingest_self_loop_writes_no_row_and_audits_once() {
+        let mut db = test_db();
+        let chunks = vec![chunker::Chunk {
+            text: "a document whose wikilink targets itself".to_string(),
+            heading_path: String::new(),
+            line_start: 1,
+            line_end: 1,
+        }];
+        let embs = vec![vec![0.1f32; 512]];
+        let edges = vec![(
+            "references".to_string(),
+            "loop".to_string(),
+            "loop".to_string(),
+        )];
+        let tx = db.transaction().unwrap();
+        let (_id, _inserted, _dup, edges_skipped) = write_markdown_ingest(
+            &tx,
+            &chunks,
+            &embs,
+            "loop",
+            "docloop",
+            &None,
+            &edges,
+            "a document whose wikilink targets itself",
+            false,
+            &None,
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(edges_skipped, 1);
+        let rel_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM relationships", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rel_count, 0, "no relationship row for a same-side edge");
+        let entities: i64 = db
+            .query_row("SELECT COUNT(*) FROM entities", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(entities, 0, "no endpoint entity either");
+        let want = brain_server::audit::hash("gate_rejected:self_loop");
+        let gate_audits: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE kind = 'ingest' AND detail_hash = ?1",
+                [&want],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gate_audits, 1, "exactly one audit row naming the reason");
+    }
+
     #[test]
     fn bitemporal_edge_filter_in_traverse_query() {
         // two edges for the same (from,to,kind) with different

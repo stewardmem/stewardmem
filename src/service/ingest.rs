@@ -472,6 +472,30 @@ pub fn store_record(
         // The extractor is pure; we run it once per relation keyed on content.
         let content_interval = crate::temporal::extract_interval_now(input.content);
         for (from, to, kind, explicit_va, explicit_via) in input.relations {
+            // The edge gate (S1): every relation passes the shared arbiter
+            // before ANY row is written, so a rejected edge leaves no orphan
+            // endpoints. A rejection is not an ingest error: the edge drops,
+            // one audit row names the reason (code constant — never edge
+            // text), and the ingest goes on. An audit-write failure IS an
+            // error path and denies loudly (rollback) — repo law.
+            match crate::service::edge_gate::gate_edge(kind, from, to) {
+                crate::service::edge_gate::EdgeVerdict::Accept => {}
+                crate::service::edge_gate::EdgeVerdict::Reject(reason) => {
+                    crate::audit::record_tenant_checked(
+                        tx,
+                        crate::audit::AuditKind::Ingest,
+                        input.owner.unwrap_or("auto"),
+                        &id.to_string(),
+                        crate::audit::AuditStatus::Ok,
+                        &reason.audit_detail(),
+                        crate::audit::DEFAULT_TENANT,
+                    )
+                    .map_err(|e| {
+                        IngestError::Database(format!("gate rejection audit failed: {e}"))
+                    })?;
+                    continue;
+                }
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO entities (name, entity_type) VALUES (?1, NULL)",
                 rusqlite::params![from],
@@ -1078,6 +1102,143 @@ mod tests {
             .unwrap();
         assert_eq!(vec_rows, 1, "vec0 is the sole vector store");
         let _ = id;
+        tx.commit().unwrap();
+    }
+
+    /// S1d at the structured site: an ingest with one gate-rejected edge
+    /// lands the others, writes exactly one audit row naming the reason (the
+    /// digest of the code constant — the chain stores no plaintext), leaves
+    /// no orphan endpoint for the rejected side, and returns Ok(Created).
+    #[test]
+    fn store_record_gate_drops_one_edge_lands_the_others_audits_once() {
+        let mut conn = migrated_db();
+        let tx = conn.transaction().unwrap();
+        let embedding = vec![0.1_f32; 512];
+        let entities = vec![("vitamin d3".to_string(), Some("supplement".to_string()))];
+        let relations: Vec<NormalizedRelation> = vec![
+            (
+                "vitamin d3".to_string(),
+                "inflammation".to_string(),
+                "helps".to_string(),
+                None,
+                None,
+            ),
+            // the second edge names the stopword `and` — the gate's
+            // NameIsStopword rule drops it before any row is written.
+            (
+                "and".to_string(),
+                "curcumin".to_string(),
+                "boosts".to_string(),
+                None,
+                None,
+            ),
+        ];
+        let outcome = store_record(
+            &tx,
+            &input(
+                "vitamin d3 helps inflammation",
+                &embedding,
+                &entities,
+                &relations,
+            ),
+        )
+        .expect("stores");
+        let StoreOutcome::Created {
+            entities_added,
+            relations_added,
+            ..
+        } = outcome
+        else {
+            panic!("expected Created");
+        };
+        assert_eq!(relations_added, 1, "the rejected edge does not count");
+        assert_eq!(
+            entities_added, 2,
+            "declared + inflammation — no orphan endpoint for the rejected edge"
+        );
+        let edges: i64 = tx
+            .query_row("SELECT COUNT(*) FROM relationships", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(edges, 1, "the accepted edge landed");
+        let orphans: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM entities WHERE name = 'and'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0, "a rejected edge creates no endpoint entity");
+        // Exactly one gate audit row — asserted by the digest of the code
+        // constant, the same lookup the day-after per-rule count uses.
+        let want = crate::audit::hash("gate_rejected:name_is_stopword");
+        let gate_audits: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE kind = 'ingest' AND detail_hash = ?1",
+                [&want],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            gate_audits, 1,
+            "exactly one rejection audit row, reason constant only"
+        );
+        tx.commit().unwrap();
+    }
+
+    /// S2 at the structured site: a same-side edge writes no relationship
+    /// row, exactly one audit row, and the ingest returns Ok. The gate is
+    /// the closure of the path the 926 stored self-loops entered through
+    /// (this site checked `from == to` nowhere before S1).
+    #[test]
+    fn store_record_self_loop_writes_no_row_and_audits_once() {
+        let mut conn = migrated_db();
+        let tx = conn.transaction().unwrap();
+        let embedding = vec![0.1_f32; 512];
+        let no_entities: Vec<(String, Option<String>)> = Vec::new();
+        let relations: Vec<NormalizedRelation> = vec![(
+            "node".to_string(),
+            "node".to_string(),
+            "uses".to_string(),
+            None,
+            None,
+        )];
+        let outcome = store_record(
+            &tx,
+            &input(
+                "a self-referential relation",
+                &embedding,
+                &no_entities,
+                &relations,
+            ),
+        )
+        .expect("stores");
+        assert!(
+            matches!(outcome, StoreOutcome::Created { .. }),
+            "a gate rejection is not an ingest error"
+        );
+        let edges: i64 = tx
+            .query_row("SELECT COUNT(*) FROM relationships", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(edges, 0, "no relationship row for a same-side edge");
+        let orphans: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM entities WHERE name = 'node'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0, "no endpoint entity either");
+        let want = crate::audit::hash("gate_rejected:self_loop");
+        let gate_audits: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                  WHERE kind = 'ingest' AND detail_hash = ?1",
+                [&want],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gate_audits, 1, "exactly one audit row naming the reason");
         tx.commit().unwrap();
     }
 

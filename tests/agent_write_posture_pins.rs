@@ -715,7 +715,7 @@ async fn graph_edges_label_captured_rows() {
         &srv,
         OP_TOKEN,
         "/ingest",
-        r#"{"title":"capture","content":"the channel discussed glucosamine dosing","domain":"global","origin_context":"channel","entities":[{"name":"glucosamine","type":"supplement"},{"name":"joint health","type":"topic"}],"relations":[{"from":"glucosamine","to":"joint health","type":"relates_to"}]}"#,
+        r#"{"title":"capture","content":"the channel discussed glucosamine dosing","domain":"global","origin_context":"channel","entities":[{"name":"glucosamine","type":"supplement"},{"name":"joint health","type":"topic"}],"relations":[{"from":"glucosamine","to":"joint health","type":"supports"}]}"#,
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");

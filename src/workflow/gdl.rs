@@ -7065,6 +7065,178 @@ mod tests {
         );
     }
 
+    // ── S0: what each phase is SENT ───────────────────────────────────────────
+    //
+    // The exchange-cost test above counts provider exchanges; this block
+    // counts the UTF-8 BYTES of the rendered instruction. Deep Agentic
+    // Search's 2.3× cost gap only surfaced once someone measured per-phase
+    // context, so the table below is the measurement the graph-engineering
+    // ledger records. Bytes are printed, never pinned: they describe these
+    // fixtures, and a byte-count pin would freeze prose wording into a
+    // contract. Only SHAPE is pinned.
+
+    /// S0: the UTF-8 byte length of the instruction a phase is sent under
+    /// the production render — empty retry ladder, corroboration law off.
+    /// No SQL, no I/O; the length is of the exact string the provider
+    /// receives.
+    fn instruction_bytes(phase: GdlPhase, case: &GdlCase) -> usize {
+        phase_instruction_with_law(phase, case, &[], false).len()
+    }
+
+    /// S0's ranked fixture: the gate case carrying three rank-ordered
+    /// hypotheses — what a case looks like after the arbiter's CG-03
+    /// ranking pass (the model never declares ranks; the fixture states
+    /// what production computes).
+    fn ranked_case() -> GdlCase {
+        let mut case = gate_case(GATE_TICKET);
+        case.hypotheses = vec![
+            Hypothesis {
+                statement: "write cache is stuck in write-through after the controller reset"
+                    .into(),
+                prediction: "a write-back reset persists across a controller restart".into(),
+                sources: vec!["ticket:verbatim".into()],
+                confidence: None,
+                rank: Some(1),
+            },
+            Hypothesis {
+                statement: "the battery unit failed its learn cycle".into(),
+                prediction: "the controller reports the battery as failed".into(),
+                sources: vec![],
+                confidence: None,
+                rank: Some(2),
+            },
+            Hypothesis {
+                statement: "firmware disabled write-back for safety".into(),
+                prediction: "no controller report carries such a state".into(),
+                sources: vec![],
+                confidence: None,
+                rank: Some(3),
+            },
+        ];
+        case
+    }
+
+    /// S0: render all seven phases for the three fixtures and print the
+    /// byte table — phase, fixture, bytes, candidate lines, strip lines.
+    /// The candidate count is the per-hit `kb:{id}` lines; the strip count
+    /// is the plan strip's lines (the same render the instruction carries).
+    #[test]
+    fn phase_instruction_bytes_measured_per_phase_and_fixture() {
+        let fixtures: [(&str, GdlCase, Vec<String>); 3] = [
+            ("gate_case", gate_case(GATE_TICKET), vec![]),
+            ("ranked", ranked_case(), vec![]),
+            (
+                "retry",
+                gate_case(GATE_TICKET),
+                (0..MAX_PHASE_ATTEMPTS - 1)
+                    .map(|i| format!("the retry fixture's gate rejection {i}"))
+                    .collect(),
+            ),
+        ];
+        eprintln!("S0 seven-phase instruction table — bytes / candidate lines / strip lines");
+        eprintln!("phase       fixture     bytes  candidates  strip");
+        for (name, case, errors) in &fixtures {
+            for phase in GdlPhase::ALL {
+                let rendered = phase_instruction_with_law(phase, case, errors, false);
+                assert!(
+                    !rendered.is_empty(),
+                    "phase {phase:?} rendered an empty instruction for fixture {name}"
+                );
+                let candidates = rendered.lines().filter(|l| l.starts_with("kb:")).count();
+                let strip_lines = plan_strip_with_law(case, false).lines().count();
+                eprintln!(
+                    "{:<11} {:<11} {:>5}  {:>10}  {:>5}",
+                    phase.as_str(),
+                    name,
+                    rendered.len(),
+                    candidates,
+                    strip_lines,
+                );
+            }
+        }
+    }
+
+    /// S0's shape pins — shape only, never bytes: Intake, Hypothesize,
+    /// Plan, Verify and Handoff render zero candidate lines (the server's
+    /// retrieval never leaks into a non-Triage instruction); Triage
+    /// renders one candidate line per held hit; two calls render
+    /// byte-identically (the render is a pure function of its inputs).
+    #[test]
+    fn phase_instruction_shape_candidates_only_in_triage_and_deterministic() {
+        // Pin 1 — the five phases carry no candidates even when the case
+        // holds hits (gate_case always carries kb:1).
+        let case = gate_case(GATE_TICKET);
+        for phase in [
+            GdlPhase::Intake,
+            GdlPhase::Hypothesize,
+            GdlPhase::Plan,
+            GdlPhase::Verify,
+            GdlPhase::Handoff,
+        ] {
+            let rendered = phase_instruction_with_law(phase, &case, &[], false);
+            assert!(
+                !rendered.contains("SERVER KNOWLEDGE CANDIDATES"),
+                "{phase:?} leaked the candidates section: {rendered}"
+            );
+            assert!(
+                !rendered.lines().any(|l| l.starts_with("kb:")),
+                "{phase:?} leaked a candidate line: {rendered}"
+            );
+        }
+
+        // Pin 2 — Triage renders exactly one candidate line per held hit,
+        // and none when none are held.
+        let rendered = phase_instruction_with_law(GdlPhase::Triage, &case, &[], false);
+        assert_eq!(
+            rendered.lines().filter(|l| l.starts_with("kb:")).count(),
+            case.triage_search.len(),
+            "the per-hit candidate line count must equal the held hit count"
+        );
+        let mut multi = gate_case(GATE_TICKET);
+        multi.triage_search = vec![
+            KbHit {
+                id: 1,
+                title: "Test playbook".into(),
+            },
+            KbHit {
+                id: 2,
+                title: "Second playbook".into(),
+            },
+            KbHit {
+                id: 3,
+                title: "Third playbook".into(),
+            },
+        ];
+        let rendered = phase_instruction_with_law(GdlPhase::Triage, &multi, &[], false);
+        assert_eq!(
+            rendered.lines().filter(|l| l.starts_with("kb:")).count(),
+            3,
+            "three held hits must render three candidate lines"
+        );
+        let bare = GdlCase::fresh("no candidates");
+        let rendered = phase_instruction_with_law(GdlPhase::Triage, &bare, &[], false);
+        assert!(
+            !rendered.lines().any(|l| l.starts_with("kb:")),
+            "zero held hits must render zero candidate lines: {rendered}"
+        );
+
+        // Pin 3 — two calls render identically, and the byte helper reads
+        // the same string the provider would receive.
+        for phase in GdlPhase::ALL {
+            let first = phase_instruction_with_law(phase, &case, &[], false);
+            let second = phase_instruction_with_law(phase, &case, &[], false);
+            assert_eq!(
+                first, second,
+                "two renders of {phase:?} must be byte-identical"
+            );
+            assert_eq!(
+                instruction_bytes(phase, &case),
+                first.len(),
+                "the byte helper must measure the rendered instruction"
+            );
+        }
+    }
+
     /// C3: a contradictory re-check verdict is the named A4 gate failure —
     /// the bounded retries re-run the whole phase and the case routes at
     /// exhaustion, never resolves. Every delegation lands a typed row.
