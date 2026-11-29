@@ -25,6 +25,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod context;
+pub mod edit;
 pub mod error;
 pub mod events;
 pub mod protocol;
