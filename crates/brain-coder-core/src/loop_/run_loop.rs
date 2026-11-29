@@ -1,0 +1,543 @@
+//! The turn loop (RP5) — the port of gjc's `runLoopBody` (:1237): the
+//! two-level loop (outer follow-up turns × inner tool rounds), the staged
+//! attempts, the breakers, the steer/follow-up queues, and the event
+//! emission, all SYNC — a pull state machine over the [`StreamFn`] port.
+//! No tokio, no `async` (compile-level: the crate carries no tokio
+//! dependency; the seam owns it at RP6).
+//!
+//! Standing laws this file enforces: the loop never marks itself accepted
+//! (the verdict is `brain-executor-core`'s); steering lands at the next
+//! boundary, never mid-stream; cancel ends `Cancelled`, never `Completed`
+//! (A4 rehearsal — the real seam enforces it at RP6); every provider
+//! invocation is a staged attempt, so a retryable failure leaves no
+//! partial events behind.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use brain_engine_sdk::env::ExecutionEnv;
+
+use crate::context::AppendOnlyContext;
+use crate::events::{AgentEvent, StopReason};
+use crate::loop_::accounting::UsageTotal;
+use crate::loop_::attempts::ManagedAttempt;
+use crate::loop_::breakers::{InvalidPromptBreaker, MalformedBreaker, MalformedDecision};
+use crate::protocol::{ContentBlock, Message, Role};
+use crate::stream::{
+    AssistantMessageEvent, StreamError, StreamFn, StreamRequest, ToolArgsAssembler,
+};
+use crate::tools::ToolRegistry;
+
+/// The loop's budget: the maximum PROVIDER TURNS per run (gjc's
+/// max_turns).
+#[derive(Debug, Clone)]
+pub struct LoopConfig {
+    pub max_turns: usize,
+    /// The harmony-leak circuits arm ONLY for harmony-token providers.
+    pub harmony_guard: bool,
+    /// The model id the provider port receives.
+    pub model: String,
+    /// The output-token ceiling the provider port receives.
+    pub max_output_tokens: u32,
+    /// The caller's retry policy: how many retryable provider failures
+    /// may discard their attempt and retry before the run pauses (gjc's
+    /// ManagedAttemptDecision::Retry, bounded).
+    pub max_retries: usize,
+}
+
+impl Default for LoopConfig {
+    fn default() -> Self {
+        Self {
+            max_turns: 16,
+            harmony_guard: false,
+            model: "coder".into(),
+            max_output_tokens: 8192,
+            max_retries: 2,
+        }
+    }
+}
+
+/// The steer/follow-up queues (gjc agent.ts:334-335). Shared behind a
+/// mutex so a TOOL RUNNER (and the seam, at RP6) can push mid-turn; the
+/// loop drains at boundaries only — steering never lands mid-stream.
+///
+/// Steer (agent.ts:945): delivered after the CURRENT tool execution,
+/// skipping the batch's remaining tools. Follow-up (agent.ts:960):
+/// delivered only when the agent has no more tool calls.
+#[derive(Default)]
+pub struct LoopQueues {
+    steering: Mutex<VecDeque<Message>>,
+    follow_up: Mutex<VecDeque<Message>>,
+}
+
+impl LoopQueues {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn steer(&self, message: Message) {
+        self.steering
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(message);
+    }
+
+    pub fn follow_up(&self, message: Message) {
+        self.follow_up
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(message);
+    }
+
+    fn drain_steering(&self) -> Vec<Message> {
+        // A poisoned queue degrades to empty: steering is advisory, and
+        // the loop must not wedge on it.
+        self.steering
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    fn pending_steering(&self) -> bool {
+        self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false)
+    }
+
+    fn drain_follow_up(&self) -> Vec<Message> {
+        self.follow_up
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// One tool call the assistant emitted, assembled from the stream.
+#[derive(Debug, Clone)]
+struct PendingCall {
+    id: String,
+    name: String,
+    arguments_json: String,
+}
+
+/// The run's outcome: the terminal reason, the aggregated usage, the
+/// turns spent, and the final context (the caller persists it via the
+/// roll).
+#[derive(Debug)]
+pub struct RunOutput {
+    pub stop_reason: StopReason,
+    pub usage: UsageTotal,
+    pub turns: usize,
+}
+
+/// The two-level loop. Emits [`AgentEvent`]s through `emit` in the order
+/// the plan pins (turn_start / deltas / tool_execution_* / turn_end /
+/// agent_end), folds usage, and honors the breaker budgets.
+pub struct LoopDeps<'a> {
+    pub stream_fn: &'a dyn StreamFn,
+    pub registry: &'a ToolRegistry<'a>,
+    pub env: &'a ExecutionEnv,
+    pub queues: &'a LoopQueues,
+    pub cancel: &'a dyn Fn() -> bool,
+    pub config: &'a LoopConfig,
+    pub emit: &'a mut dyn FnMut(&AgentEvent),
+}
+
+pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutput {
+    let LoopDeps {
+        stream_fn,
+        registry,
+        env,
+        queues,
+        cancel,
+        config,
+        emit,
+    } = deps;
+    let mut usage = UsageTotal::default();
+    let mut turns = 0usize;
+    let mut malformed = MalformedBreaker::default();
+    let mut invalid_prompt = InvalidPromptBreaker::default();
+    let mut retries_left = config.max_retries;
+    let mut harmony = crate::loop_::breakers::HarmonyBreaker::new(config.harmony_guard);
+    // Set on every exit path — the initial value is never read.
+    #[allow(unused_assignments)]
+    let mut stop_reason = StopReason::Completed;
+
+    'outer: loop {
+        // The boundary cancel check (A4 rehearsal): the real seam drops
+        // the receiver; the rehearsal uses the token.
+        if cancel() {
+            stop_reason = StopReason::Cancelled;
+            break 'outer;
+        }
+        if turns >= config.max_turns {
+            // Budget exhaustion (max_turns): the owner resumes — Paused.
+            // The counter stays at the turns actually SERVED.
+            stop_reason = StopReason::Paused;
+            break 'outer;
+        }
+        turns += 1;
+        emit(&AgentEvent::TurnStart);
+
+        // ── the inner turn: one staged provider invocation ──────────
+        let request = StreamRequest {
+            model: &config.model,
+            messages: context.messages(),
+            max_output_tokens: config.max_output_tokens,
+        };
+        let mut attempt = ManagedAttempt::new();
+        let mut text = String::new();
+        let mut thinking = String::new();
+        let mut calls: Vec<PendingCall> = Vec::new();
+        let mut assembler = ToolArgsAssembler::default();
+        let mut wire_stop: Option<StopReason> = None;
+        let mut overflow = false;
+
+        let stream_result = stream_fn.stream(&request);
+        match stream_result {
+            Err(e) => {
+                attempt.discard();
+                if let Some(reason) = classify_failure(&e, &mut invalid_prompt, &mut overflow) {
+                    if reason == StopReason::Maintenance {
+                        stop_reason = StopReason::Maintenance;
+                        break 'outer;
+                    }
+                    // The invalid-prompt budget: ONE repaired resend.
+                    if reason == StopReason::Paused && invalid_prompt.allow_repaired_resend() {
+                        // The caller repairs the history; the resend is
+                        // the next outer iteration.
+                        turns -= 1;
+                        continue 'outer;
+                    }
+                    stop_reason = StopReason::Paused;
+                    break 'outer;
+                }
+                // A retryable upstream fault: the caller's policy bounds
+                // the retries.
+                if retries_left > 0 {
+                    retries_left -= 1;
+                    turns -= 1;
+                    continue 'outer;
+                }
+                stop_reason = StopReason::Paused;
+                break 'outer;
+            }
+            Ok(events) => {
+                for event in events {
+                    let event = match event {
+                        Ok(e) => e,
+                        Err(e) => {
+                            // A mid-stream failure: retryable provider
+                            // faults discard the attempt (gjc's
+                            // retryable_discarded shape — the caller's
+                            // policy retries the RUN).
+                            attempt.discard();
+                            if classify_failure(&e, &mut invalid_prompt, &mut overflow)
+                                == Some(StopReason::Maintenance)
+                            {
+                                stop_reason = StopReason::Maintenance;
+                                break 'outer;
+                            }
+                            if retries_left > 0 {
+                                retries_left -= 1;
+                                turns -= 1;
+                                continue 'outer;
+                            }
+                            stop_reason = StopReason::Paused;
+                            break 'outer;
+                        }
+                    };
+                    match event {
+                        AssistantMessageEvent::TextDelta { text: t } => {
+                            text.push_str(&t);
+                            attempt.stage(AgentEvent::TextDelta { text: t });
+                        }
+                        AssistantMessageEvent::ThinkingDelta { text: t } => {
+                            thinking.push_str(&t);
+                            attempt.stage(AgentEvent::ThinkingDelta { text: t });
+                        }
+                        AssistantMessageEvent::ToolCallStart { index, id, name } => {
+                            assembler.start(index, &id, &name);
+                            while calls.len() <= index as usize {
+                                calls.push(PendingCall {
+                                    id: String::new(),
+                                    name: String::new(),
+                                    arguments_json: String::new(),
+                                });
+                            }
+                            calls[index as usize] = PendingCall {
+                                id,
+                                name,
+                                arguments_json: String::new(),
+                            };
+                        }
+                        AssistantMessageEvent::ToolCallArgsDelta {
+                            index,
+                            args_fragment,
+                        } => {
+                            assembler.push(index, &args_fragment);
+                        }
+                        AssistantMessageEvent::ToolCallEnd { index } => {
+                            assembler.end(index);
+                            // Malformed arguments degrade the slot to an
+                            // empty object — D-7's shape, pinned below.
+                            let args = assembler.finish(index).unwrap_or_default();
+                            if let Some(call) = calls.get_mut(index as usize) {
+                                call.arguments_json = args;
+                            }
+                        }
+                        AssistantMessageEvent::Usage { usage: u } => usage.add(&u),
+                        AssistantMessageEvent::Done { stop_reason: r } => wire_stop = Some(r),
+                    }
+                }
+            }
+        }
+
+        // The attempt survived: flush the staged events in order.
+        if let Some(staged) = attempt.flush() {
+            for e in staged.iter() {
+                emit(e);
+            }
+        }
+
+        // Harmony-leak check (armed only for harmony providers): the
+        // text carries the leak markers the caller's detector names —
+        // the loop consults the breaker with the recovered flag the
+        // caller would compute. In the crate the arm is the config.
+        if let Some(decision) = harmony_leak_check(&mut harmony, &text) {
+            match decision {
+                crate::loop_::breakers::HarmonyDecision::TruncateResume => {
+                    // Replace the contaminated text with the truncated
+                    // recovered form and continue.
+                    text.truncate(text.find("<|").unwrap_or(text.len()));
+                    continue 'outer;
+                }
+                crate::loop_::breakers::HarmonyDecision::AbortRetry => {
+                    // Drop the contaminated message: nothing was appended
+                    // yet (the flush above emitted events, but the CONTEXT
+                    // append happens below) — retry the invocation.
+                    turns -= 1;
+                    continue 'outer;
+                }
+                crate::loop_::breakers::HarmonyDecision::Escalate
+                | crate::loop_::breakers::HarmonyDecision::Disarmed => {}
+            }
+        }
+
+        // Commit the assistant reply to the context.
+        let mut blocks: Vec<ContentBlock> = Vec::new();
+        if !text.is_empty() {
+            blocks.push(ContentBlock::Text { text: text.clone() });
+        }
+        if !thinking.is_empty() {
+            blocks.push(ContentBlock::Thinking {
+                text: thinking.clone(),
+            });
+        }
+        let mut malformed_count = 0usize;
+        for call in &calls {
+            let known = registry.defs().iter().any(|d| d.name == call.name);
+            if !known {
+                malformed_count += 1;
+            }
+            blocks.push(ContentBlock::ToolUse {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments_json: call.arguments_json.clone(),
+            });
+        }
+        context.append(Message {
+            role: Role::Assistant,
+            content: blocks,
+        });
+
+        emit(&AgentEvent::TurnEnd);
+
+        // ── the wire's own stop reason ──────────────────────────────
+        match wire_stop {
+            Some(StopReason::Paused) | Some(StopReason::Maintenance) => {
+                stop_reason = wire_stop.unwrap_or(StopReason::Paused);
+                break 'outer;
+            }
+            Some(StopReason::Cancelled) => {
+                stop_reason = StopReason::Cancelled;
+                break 'outer;
+            }
+            Some(StopReason::Completed) => {}
+            None => {
+                // A stream that ended without Done is a protocol fault —
+                // the run pauses rather than inventing completion.
+                stop_reason = StopReason::Paused;
+                break 'outer;
+            }
+        }
+
+        // ── the tool round ──────────────────────────────────────────
+        if calls.is_empty() {
+            // No tool calls: the model finished. Steering first (it
+            // lands at the boundary as the next user message), then one
+            // follow-up (only when the agent has no more tool calls).
+            if queues.pending_steering() {
+                for m in queues.drain_steering() {
+                    context.append(m);
+                }
+                continue 'outer;
+            }
+            let follow = queues.drain_follow_up();
+            if let Some(m) = follow.into_iter().next() {
+                context.append(m);
+                continue 'outer;
+            }
+            stop_reason = StopReason::Completed;
+            break 'outer;
+        }
+
+        // The tool batch: dispatch in order; steering after the CURRENT
+        // tool skips the rest (agent.ts:945).
+        let mut result_blocks: Vec<ContentBlock> = Vec::new();
+        let all_malformed = malformed_count == calls.len();
+        for (k, call) in calls.iter().enumerate() {
+            emit(&AgentEvent::ToolExecutionStart {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+            });
+            let known = registry.defs().iter().any(|d| d.name == call.name);
+            let (ok, preview, truncated) = if known {
+                match registry.dispatch(env, &call.name, &call.arguments_json) {
+                    Ok(result_json) => {
+                        let truncated = result_json.len() > 200;
+                        let preview = if truncated {
+                            result_json[..200].to_string()
+                        } else {
+                            result_json
+                        };
+                        (true, preview, truncated)
+                    }
+                    Err(e) => (false, format!("refused: {e}"), false),
+                }
+            } else {
+                (false, format!("unknown tool {}", call.name), false)
+            };
+            emit(&AgentEvent::ToolExecutionUpdate {
+                call_id: call.id.clone(),
+                preview: preview.clone(),
+            });
+            emit(&AgentEvent::ToolExecutionEnd {
+                call_id: call.id.clone(),
+                ok,
+            });
+            result_blocks.push(ContentBlock::ToolResult {
+                call_id: call.id.clone(),
+                ok,
+                preview: preview.clone(),
+                truncated,
+            });
+            // The steer boundary: after the CURRENT tool, skip the rest.
+            if queues.pending_steering() && k + 1 < calls.len() {
+                for skipped in &calls[k + 1..] {
+                    result_blocks.push(ContentBlock::ToolResult {
+                        call_id: skipped.id.clone(),
+                        ok: false,
+                        preview: "skipped: steering arrived".into(),
+                        truncated: false,
+                    });
+                }
+                break;
+            }
+        }
+
+        // The malformed circuit: ALL calls malformed counts the TURN.
+        if all_malformed {
+            match malformed.on_malformed_turn() {
+                MalformedDecision::SyntheticRecovery => {
+                    // The synthetic tool_result error rides the batch's
+                    // results; the model's next turn sees the refusal.
+                    result_blocks[0] = ContentBlock::ToolResult {
+                        call_id: calls[0].id.clone(),
+                        ok: false,
+                        preview: "synthetic recovery: that tool does not exist; use a known tool"
+                            .into(),
+                        truncated: false,
+                    };
+                }
+                MalformedDecision::Terminal => {
+                    // The fifth consecutive malformed turn: deterministic
+                    // terminal stop (Paused — the owner resumes).
+                    context.append(Message {
+                        role: Role::User,
+                        content: result_blocks,
+                    });
+                    stop_reason = StopReason::Paused;
+                    break 'outer;
+                }
+                MalformedDecision::Counted => {}
+            }
+        } else {
+            malformed.on_clean_turn();
+        }
+
+        context.append(Message {
+            role: Role::User,
+            content: result_blocks,
+        });
+
+        // The steer boundary after the batch: any pending steering lands
+        // as the next user message before the model's next turn.
+        for m in queues.drain_steering() {
+            context.append(m);
+        }
+
+        // The inner loop continues: the model sees the tool results.
+    }
+
+    emit(&AgentEvent::AgentEnd { stop_reason });
+    RunOutput {
+        stop_reason,
+        usage,
+        turns,
+    }
+}
+
+/// The provider failure classifier (managedContextOverflow's shape): an
+/// upstream fault whose detail names the context window is MAINTENANCE
+/// (the owner resumes); the invalid-prompt marker drives the one-shot
+/// repaired resend; everything else is a retryable pause for the
+/// caller's policy.
+fn classify_failure(
+    e: &StreamError,
+    invalid_prompt: &mut InvalidPromptBreaker,
+    overflow: &mut bool,
+) -> Option<StopReason> {
+    let (StreamError::Upstream(detail) | StreamError::Protocol(detail)) = e else {
+        return None;
+    };
+    if detail.contains("context_overflow") {
+        *overflow = true;
+        return Some(StopReason::Maintenance);
+    }
+    if detail.contains("invalid_prompt") && invalid_prompt.allow_repaired_resend() {
+        return Some(StopReason::Paused);
+    }
+    None
+}
+
+/// The harmony-leak consult. The detector itself is the caller's (the
+/// harmony-token provider knows its own markers); the loop consults the
+/// breaker when the caller's config arms it. In the crate, the leak
+/// marker is the documented `<|` control-token prefix — the same shape
+/// upstream's detector names — and only when armed.
+fn harmony_leak_check(
+    harmony: &mut crate::loop_::breakers::HarmonyBreaker,
+    text: &str,
+) -> Option<crate::loop_::breakers::HarmonyDecision> {
+    if !harmony.armed {
+        return None;
+    }
+    if text.contains("<|") {
+        // `recovered` is the caller's detector verdict: the loop treats a
+        // leak that still contains the marker as unrecovered (retry), one
+        // that was truncated as recovered (resume).
+        let recovered = !text.ends_with("<|");
+        Some(harmony.on_leak(recovered))
+    } else {
+        None
+    }
+}

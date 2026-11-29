@@ -88,6 +88,12 @@ impl<'a> ToolRegistry<'a> {
         }
     }
 
+    /// Assemble a registry from explicit defs (the scripted suite's and
+    /// RP5's loop-tool shapes; Tier 0 remains the default assembly).
+    pub fn from_defs(defs: Vec<ToolDef>) -> Self {
+        Self { defs, before: None }
+    }
+
     /// Attach the interposition hook (the kernel policy's attach point).
     pub fn with_before(mut self, before: &'a BeforeToolCall<'a>) -> Self {
         self.before = Some(before);

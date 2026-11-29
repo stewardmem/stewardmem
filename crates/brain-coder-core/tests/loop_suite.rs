@@ -1,0 +1,563 @@
+// Integration tests may unwrap/expect on scripted fixtures — the crate's
+// cfg_attr(test) allowance covers the lib's own cfg(test), not this
+// sibling crate.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! The RP5 scripted-model suite (stages note 07 §7): a deterministic
+//! scripted `StreamFn` drives the loop through the seven preregistered
+//! scenarios — (a) happy multi-tool turn, (b) retryable failure → discard
+//! → one committed retry, (c) context overflow → `maintenance`, (d)
+//! malformed ×5 → terminal, (e) steer lands at the boundary, (f) budget →
+//! `paused`, (g) cancel → `cancelled`, never `Completed` (A4 rehearsal).
+//! Plus the compile-level proofs: no `async`/`tokio` anywhere in the
+//! crate, and every RP0 event variant asserted at least once.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use brain_coder_core::context::AppendOnlyContext;
+use brain_coder_core::events::{AgentEvent, StopReason};
+use brain_coder_core::loop_::accounting::UsageTotal;
+use brain_coder_core::loop_::run_loop::{LoopConfig, LoopQueues, run_loop};
+use brain_coder_core::protocol::{ContentBlock, Message, Role, Usage};
+use brain_coder_core::stream::{AssistantMessageEvent, StreamError, StreamFn, StreamRequest};
+use brain_coder_core::tools::ToolRegistry;
+use brain_engine_sdk::env::ToolDef;
+
+/// The scripted provider: one event-sequence per invocation, in order.
+/// An entry holds either the events of a successful stream or the typed
+/// error the invocation fails with.
+struct ScriptedProvider {
+    runs: Mutex<Vec<ScriptedRun>>,
+    invocations: AtomicUsize,
+}
+
+enum ScriptedRun {
+    Events(Vec<AssistantMessageEvent>),
+    Fails(StreamError),
+}
+
+impl ScriptedProvider {
+    fn new(runs: Vec<ScriptedRun>) -> Self {
+        Self {
+            runs: Mutex::new(runs),
+            invocations: AtomicUsize::new(0),
+        }
+    }
+
+    fn invocations(&self) -> usize {
+        self.invocations.load(Ordering::SeqCst)
+    }
+}
+
+impl StreamFn for ScriptedProvider {
+    fn stream(
+        &self,
+        _request: &StreamRequest<'_>,
+    ) -> Result<
+        Box<dyn Iterator<Item = Result<AssistantMessageEvent, StreamError>> + '_>,
+        StreamError,
+    > {
+        self.invocations.fetch_add(1, Ordering::SeqCst);
+        let mut runs = self.runs.lock().expect("script");
+        let Some(run) = runs.first_mut() else {
+            return Err(StreamError::Protocol(
+                "the scripted provider ran out of runs".into(),
+            ));
+        };
+        match run {
+            ScriptedRun::Events(events) => {
+                let items: Vec<Result<AssistantMessageEvent, StreamError>> =
+                    events.drain(..).map(Ok).collect();
+                if events.is_empty() && runs.len() > 1 {
+                    runs.remove(0);
+                }
+                Ok(Box::new(items.into_iter()))
+            }
+            ScriptedRun::Fails(e) => {
+                let e = e.clone();
+                runs.remove(0);
+                Ok(Box::new(std::iter::once(Err(e))))
+            }
+        }
+    }
+}
+
+fn text_delta(t: &str) -> AssistantMessageEvent {
+    AssistantMessageEvent::TextDelta {
+        text: t.to_string(),
+    }
+}
+
+fn thinking_delta(t: &str) -> AssistantMessageEvent {
+    AssistantMessageEvent::ThinkingDelta {
+        text: t.to_string(),
+    }
+}
+
+fn usage_event(input: u64, output: u64) -> AssistantMessageEvent {
+    AssistantMessageEvent::Usage {
+        usage: Usage {
+            input,
+            output,
+            cache_read: 0,
+            cache_write: 0,
+            reasoning_output: 0,
+        },
+    }
+}
+
+fn done_completed() -> AssistantMessageEvent {
+    AssistantMessageEvent::Done {
+        stop_reason: StopReason::Completed,
+    }
+}
+
+fn call_events(id: &str, name: &str, args: &str) -> Vec<AssistantMessageEvent> {
+    vec![
+        AssistantMessageEvent::ToolCallStart {
+            index: 0,
+            id: id.to_string(),
+            name: name.to_string(),
+        },
+        AssistantMessageEvent::ToolCallArgsDelta {
+            index: 0,
+            args_fragment: args.to_string(),
+        },
+        AssistantMessageEvent::ToolCallEnd { index: 0 },
+    ]
+}
+
+/// The scripted tool: pushes a steer into the queues and sets the cancel
+/// flag — the mid-turn injection device the steer/cancel scenarios need.
+struct LoopFixture {
+    queues: Arc<LoopQueues>,
+    cancel: Arc<AtomicBool>,
+}
+
+fn tool_registry(fixture: &Arc<LoopFixture>) -> ToolRegistry<'_> {
+    // The closure owns its handles: the queues to steer through, and the
+    // cancel flag to set — cloned out of the fixture so nothing borrowed
+    // escapes into the ToolDef's 'static runner.
+    let queues = Arc::clone(&fixture.queues);
+    let cancel = Arc::clone(&fixture.cancel);
+    let steer_tool = ToolDef::new(
+        "steer_and_set",
+        "scripted loop fixture: pushes a steer, optionally sets cancel",
+        r#"{"type":"object","properties":{"cancel":{"type":"boolean"}}}"#,
+        move |_env, args| {
+            queues.steer(Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "steered: also check the timeout".into(),
+                }],
+            });
+            if args.contains("cancel") {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            Ok(r#"{"did":"steer_and_set"}"#.to_string())
+        },
+    );
+    ToolRegistry::from_defs(vec![steer_tool])
+}
+
+fn run(
+    provider: &ScriptedProvider,
+    registry: &ToolRegistry,
+    fixture: &Arc<LoopFixture>,
+    config: &LoopConfig,
+) -> (
+    brain_coder_core::loop_::run_loop::RunOutput,
+    Vec<AgentEvent>,
+    AppendOnlyContext,
+) {
+    let events: Mutex<Vec<AgentEvent>> = Mutex::new(Vec::new());
+    let cancel_flag = Arc::clone(&fixture.cancel);
+    let cancel = move || cancel_flag.load(Ordering::SeqCst);
+    let mut context = AppendOnlyContext::new();
+    context.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "do the thing".into(),
+        }],
+    });
+    let out = run_loop(
+        brain_coder_core::loop_::run_loop::LoopDeps {
+            stream_fn: provider,
+            registry,
+            env: &loop_env(),
+            queues: &fixture.queues,
+            cancel: &cancel,
+            config,
+            emit: &mut |e| events.lock().expect("events").push(e.clone()),
+        },
+        &mut context,
+    );
+    (out, events.into_inner().expect("events"), context)
+}
+
+fn fixture() -> Arc<LoopFixture> {
+    Arc::new(LoopFixture {
+        queues: Arc::new(LoopQueues::new()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    })
+}
+
+/// A permissive probe seam: reads miss (the access probe passes), writes
+/// land in memory. DenyAll would refuse every dispatch at the probe —
+/// the loop's own fail-closed default the suite must deliberately open.
+struct ProbeSeam;
+
+impl brain_engine_sdk::env::FsSeam for ProbeSeam {
+    fn read(&self, _: &str) -> Result<String, brain_engine_sdk::env::EnvError> {
+        Err(brain_engine_sdk::env::EnvError::NotFound(
+            "nothing on this seam".into(),
+        ))
+    }
+    fn write(&self, _: &str, _: &str) -> Result<(), brain_engine_sdk::env::EnvError> {
+        Ok(())
+    }
+    fn exec(&self, _: &str) -> Result<String, brain_engine_sdk::env::EnvError> {
+        Err(brain_engine_sdk::env::EnvError::Denied(
+            "no exec in tests".into(),
+        ))
+    }
+}
+
+fn loop_env() -> brain_engine_sdk::env::ExecutionEnv {
+    brain_engine_sdk::env::ExecutionEnv {
+        fs: Arc::new(ProbeSeam),
+        read_only: true,
+        allow_process: false,
+        root: "/tmp/brain-coder-loop-fixture".into(),
+        allowed_commands: Vec::new(),
+    }
+}
+
+/// (a) THE HAPPY PATH: a multi-tool turn with events in order — deltas
+/// stream, the tool dispatches, the second turn completes, the usage
+/// folds, and every RP0 event variant shows up.
+#[test]
+fn scenario_a_happy_path_multi_tool_turn_in_order() {
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Events(
+            call_events("call_1", "steer_and_set", "{}")
+                .into_iter()
+                .chain(vec![
+                    text_delta("reading the file"),
+                    usage_event(100, 10),
+                    done_completed(),
+                ])
+                .collect(),
+        ),
+        ScriptedRun::Events(vec![
+            thinking_delta("the result looks right"),
+            text_delta("done"),
+            usage_event(50, 5),
+            done_completed(),
+        ]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(out.turns, 2);
+    assert_eq!(provider.invocations(), 2);
+    // The usage folds across both invocations.
+    let mut expected = UsageTotal::default();
+    expected.add(&Usage {
+        input: 100,
+        output: 10,
+        ..Default::default()
+    });
+    expected.add(&Usage {
+        input: 50,
+        output: 5,
+        ..Default::default()
+    });
+    assert_eq!(out.usage.input, expected.input);
+    assert_eq!(out.usage.output, expected.output);
+    // The events are in the pinned order.
+    let names: Vec<&str> = events
+        .iter()
+        .map(|e| match e {
+            AgentEvent::TurnStart => "turn_start",
+            AgentEvent::TurnEnd => "turn_end",
+            AgentEvent::TextDelta { .. } => "text_delta",
+            AgentEvent::ThinkingDelta { .. } => "thinking_delta",
+            AgentEvent::ToolExecutionStart { .. } => "tool_start",
+            AgentEvent::ToolExecutionUpdate { .. } => "tool_update",
+            AgentEvent::ToolExecutionEnd { .. } => "tool_end",
+            AgentEvent::AgentEnd { .. } => "agent_end",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "turn_start",
+            "text_delta",
+            "turn_end",
+            "tool_start",
+            "tool_update",
+            "tool_end",
+            "turn_start",
+            "thinking_delta",
+            "text_delta",
+            "turn_end",
+            "agent_end",
+        ],
+        "the pinned order: {names:?}"
+    );
+    // Every RP0 AgentEvent variant appeared at least once.
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnStart)));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnEnd)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TextDelta { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ThinkingDelta { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolExecutionStart { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolExecutionUpdate { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolExecutionEnd { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AgentEnd { .. }))
+    );
+}
+
+/// (b) THE RETRY: a retryable provider failure discards the staged
+/// attempt; the retry produces EXACTLY ONE committed invocation — the
+/// caller never sees the failed attempt's partial events.
+#[test]
+fn scenario_b_retryable_failure_discards_then_commits_once() {
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Fails(StreamError::Upstream("rate_limit".into())),
+        ScriptedRun::Events(vec![text_delta("recovered"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(provider.invocations(), 2, "failed attempt + the retry");
+    // Exactly ONE committed invocation: only the retry's events emitted.
+    let deltas: Vec<&String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        vec!["recovered"],
+        "the failed attempt left no trace"
+    );
+}
+
+/// (c) CONTEXT OVERFLOW: the provider faults with the overflow marker →
+/// the run ends `maintenance` (the owner resumes).
+#[test]
+fn scenario_c_context_overflow_ends_in_maintenance() {
+    let provider = ScriptedProvider::new(vec![ScriptedRun::Fails(StreamError::Upstream(
+        "request too large: context_overflow".into(),
+    ))]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Maintenance);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::AgentEnd {
+            stop_reason: StopReason::Maintenance
+        }
+    )));
+}
+
+/// (d) MALFORMED ×5: five consecutive all-malformed turns — synthetic
+/// recovery once, then the deterministic terminal stop at the fifth.
+#[test]
+fn scenario_d_malformed_tool_calls_terminal_at_five() {
+    let runs: Vec<ScriptedRun> = (0..5)
+        .map(|_| {
+            ScriptedRun::Events(
+                call_events("v", "void_unknown_tool", "{}")
+                    .into_iter()
+                    .chain(std::iter::once(done_completed()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let provider = ScriptedProvider::new(runs);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, _events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Paused, "the terminal stop");
+    assert_eq!(out.turns, 5);
+    assert_eq!(provider.invocations(), 5);
+}
+
+/// (e) STEER AT THE BOUNDARY: the tool's runner pushes a steer
+/// mid-turn; it lands AFTER the tool batch as the next user message —
+/// never mid-stream — and the loop continues with it in the context.
+#[test]
+fn scenario_e_steer_lands_at_the_next_boundary() {
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Events(
+            call_events("t1", "steer_and_set", "{}")
+                .into_iter()
+                .chain(vec![
+                    text_delta("running the scripted tool"),
+                    done_completed(),
+                ])
+                .collect(),
+        ),
+        ScriptedRun::Events(vec![text_delta("steered work done"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, _events, ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    // The steer message is IN the context, after the tool result.
+    let steer_pos = ctx
+        .messages()
+        .iter()
+        .position(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("steered")))
+        })
+        .expect("the steer landed in the context");
+    assert!(
+        steer_pos >= 2,
+        "the steer sits after the assistant + tool result (position {steer_pos})"
+    );
+}
+
+/// (f) THE BUDGET: max_turns = 2 with an always-tool-calling model stops
+/// the loop cleanly at `paused` after exactly two turns.
+#[test]
+fn scenario_f_budget_exhaustion_stops_cleanly() {
+    let runs: Vec<ScriptedRun> = (0..3)
+        .map(|_| {
+            ScriptedRun::Events(
+                call_events("t", "steer_and_set", "{}")
+                    .into_iter()
+                    .chain(std::iter::once(done_completed()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let provider = ScriptedProvider::new(runs);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let config = LoopConfig {
+        max_turns: 2,
+        ..Default::default()
+    };
+    let (out, _events, _ctx) = run(&provider, &reg, &fx, &config);
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(out.turns, 2);
+    assert_eq!(provider.invocations(), 2, "the third turn never invoked");
+}
+
+/// (g) CANCEL (A4 rehearsal): the tool sets the cancel flag; the run
+/// ends `cancelled` — never `completed` — and takes no further turns.
+/// The real seam enforces the same law at RP6 by dropping the receiver.
+#[test]
+fn scenario_g_cancel_ends_cancelled_never_completed() {
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Events(
+            call_events("t1", "steer_and_set", r#"{"cancel":true}"#)
+                .into_iter()
+                .chain(std::iter::once(done_completed()))
+                .collect(),
+        ),
+        ScriptedRun::Events(vec![text_delta("should never stream"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Cancelled);
+    assert_eq!(out.turns, 1, "the cancelled run never took a second turn");
+    assert_eq!(provider.invocations(), 1);
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AgentEvent::AgentEnd {
+                stop_reason: StopReason::Completed
+            }
+        )),
+        "a cancelled run never reports completed"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::AgentEnd {
+            stop_reason: StopReason::Cancelled
+        }
+    )));
+}
+
+/// The compile-level law: the crate carries NO tokio dependency and NO
+/// `async` anywhere in its loop-line source — the loop is a pull state
+/// machine (note 06 §5; the seam owns the runtime at RP6).
+#[test]
+fn the_loop_has_no_async_and_no_tokio() {
+    let manifest = include_str!("../Cargo.toml");
+    assert!(
+        !manifest.contains("tokio"),
+        "the crate's Cargo.toml must not name tokio"
+    );
+    for (file, src) in [
+        ("loop_/mod.rs", include_str!("../src/loop_/mod.rs") as &str),
+        (
+            "loop_/run_loop.rs",
+            include_str!("../src/loop_/run_loop.rs"),
+        ),
+        (
+            "loop_/attempts.rs",
+            include_str!("../src/loop_/attempts.rs"),
+        ),
+        (
+            "loop_/breakers.rs",
+            include_str!("../src/loop_/breakers.rs"),
+        ),
+        (
+            "loop_/accounting.rs",
+            include_str!("../src/loop_/accounting.rs"),
+        ),
+        ("stream.rs", include_str!("../src/stream.rs")),
+    ] {
+        assert!(
+            !src.contains("async fn") && !src.contains("async move"),
+            "{file} carries an async fn — the loop is a pull state machine"
+        );
+        assert!(
+            !src.contains("tokio::"),
+            "{file} references tokio — the seam owns the runtime"
+        );
+    }
+    let _ = PathBuf::new(); // silence the unused-import lint when cfg strips
+}

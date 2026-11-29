@@ -28,6 +28,7 @@ pub mod context;
 pub mod edit;
 pub mod error;
 pub mod events;
+pub mod loop_;
 pub mod protocol;
 pub mod provider;
 pub mod session;
