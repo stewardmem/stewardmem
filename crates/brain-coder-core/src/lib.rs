@@ -31,3 +31,4 @@ pub mod protocol;
 pub mod provider;
 pub mod session;
 pub mod stream;
+pub mod tools;
