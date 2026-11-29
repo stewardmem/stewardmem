@@ -45,7 +45,15 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 ## Open commitments
 
 - **v1.29.49** — the claim gate should also scan the newest changelog section.
-- **SI0 S3–S7** — the sign service core, the four routes, the wire, the drill, and the close; the registry stays empty until a sign passes every law.
+- **SI0 CLOSED (2026-11-29)** — the sign core, the four routes, the wire, the
+  drill, and the close all landed; the registry ended as built: zero `active`
+  rows, every refusal real. The round's D2 finding — the newer-schema guard
+  exists only on the merge/rehearse paths, NOT at server boot (the old binary
+  silently re-stamps a newer store down) — is recorded in CHANGELOG
+  [Unreleased]; wiring `refuse_newer_schema` into the boot path is a candidate
+  round. **SI1–SI6** (split loader, live retrieval seam, trace verification)
+  are planned and NOT started; none may start without the operator's named
+  round.
 - **c0-close S4–S7** — the remaining direct bumps (sha2, model2vec-rs,
   jsonwebtoken, ureq), the unused-dep scan, the lipstyk scoping decision,
   and the round's own close section are ASKED and OWED (the S0 baselines

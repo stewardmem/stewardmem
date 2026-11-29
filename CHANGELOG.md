@@ -133,6 +133,76 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-11-29 — SI0 closes: the sign core, the four routes, the wire, the drill, and the registry ends as it began — empty, every refusal real
+
+The scaffold registry's second half (the SI0 round, S3–S7; S0–S2 landed in
+the 1.29.50 range). Everything additive to one already-stamped store; the
+round's one line: the registry exists, every refusal was driven through the
+real route, the stamp moved in lockstep, nothing called a model, and the
+registry ended with zero `active` rows.
+
+- **The sign core** (`src/service/scaffold.rs`, S3, `a1d4103a`): the act
+  boundary over `brain-scaffold-core`'s pure DML — ONE `BEGIN IMMEDIATE`
+  per act, the audit row inside it, an audit failure fails the act. `sign`
+  is the law in nine checks whose first refusal names its code: proposal
+  unsigned; proposer ≠ signer; the `review_digest` binding (absent is
+  `digest_required`, stale `digest_mismatch`); kind validated and diff
+  under the cap; the warrant `not_applicable` or cited-with-a-trace; BOTH
+  runs on BOTH splits over ONE corpus and commit (in SI0 nothing
+  legitimately produces a held-out row, so nothing promotes); every stored
+  `raw_sha256` recomputed; the verdict RE-DERIVED from the held-out paired
+  counts through the crate's exact binomial — the caller's claim is never
+  read; then retire the parent, activate the candidate, audit, commit, the
+  partial unique index the last line of defence. Thirteen pins.
+- **The four routes** (S4, `ac19c6a8`): GET /workflow/scaffolds and
+  GET /workflow/scaffolds/bench-runs (Read, and only Read — the
+  government lives in the writes), POST /workflow/scaffolds/proposals
+  (bare Write; a refusal is still an ACT — its `scaffold.refuse` audit row
+  commits), POST /workflow/scaffolds/{id}/sign (Write + the new
+  `scaffold_sign` capability: agent class refused before any read, the
+  17th ship-with preset `scaffold-signer` carrying read + scaffold_sign
+  only, a role-less JWT refused through the widened
+  `APPROVAL_CAPABILITIES`, a principal-less caller refused outright). The
+  authz matrix caught the first cut role-gating the reads and the propose
+  beyond the signed table — handlers aligned; the dup guard caught the
+  copied `refuse_agent` — shared from the delivery family; the ledgers
+  moved their named-act clauses (preset count 16→17 in three files,
+  route tables 229→233 and 217→221, the three spire floors up, dated).
+- **The wire** (S5, `083713a6`): the four openapi paths (x-api-version
+  unmoved), the ten refusal codes in the sign's 409 description, api.md's
+  four rows, the typed client regenerated.
+- **The drill** (S6): D1–D11 on the store COPY, never the live store —
+  D1 stamp/integrity/tables; D4 `scaffold_kind_unvalidated`; D5
+  `warrant_unverified`; D6 `proposer_cannot_sign`; D7 `digest_required`;
+  D8 `held_out_not_measured` on a dev-only pair (bench rows inserted
+  directly — no production path writes them, by law); D9 403/403/403 plus
+  the opaque token's observed 401 `malformed_token` (JWT-mode middleware
+  semantics, recorded); D10 recall byte-identical (46 entries, frozen sha
+  `250c7b83`); D11 **zero active rows, eleven audited acts**. D3's parity
+  ran row-for-row (the rehearse binary's own refuse-newer-schema guard
+  held: sources stamped newer than the binary are refused there).
+- **THE ROUND'S ONE REAL FINDING (D2): the deployment-order guard the plan
+  expected does not exist at boot.** The old binary (14cac29d) opened the
+  migrated copy WITHOUT refusing and silently re-stamped it DOWN to
+  1.32.36 (its own latest; data and integrity survived; the new binary
+  re-migrated the copy to 1.32.37 immediately after). `refuse_newer_schema`
+  guards only the merge/rehearse paths (`migrate_merge.rs:436/451`,
+  `brain_migrate_rehearse.rs:425/560`), not the server boot — in THIS tree
+  as in the old one. Wiring it into boot is a candidate round of its own;
+  recorded here, deliberately not fixed inside SI0's scope.
+- **Process confession, recorded verbatim:** the drill's server cleanup
+  used `pkill -f brain-server`, which matched the OPERATOR'S LIVE SERVICE
+  (`~/.local/bin/brain-server`, the launchd `com.brain.server`). KeepAlive
+  resurrected it within a second (graceful shutdown, WAL checkpoint, then
+  a fresh pid; health 200; the live store untouched at 1.32.37). The
+  lesson is pinned here: drill cleanup kills by PID or by the drill's own
+  port-specific env pattern — never by a bare binary name that the live
+  deployment shares.
+
+The claim gate scans this section: the counts above come from the round's
+own commands (the drill log, the authz matrix run, the census), never
+hand-typed.
+
 ## [Unreleased] — 2026-11-29 — RP0, the port's prerequisites: the executor vocabulary, the acceptance verdict, and the coder crate's skeleton
 
 The GJC→Rust port (notes 05–08 of the measurement-rollout plan) opens with

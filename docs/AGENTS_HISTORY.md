@@ -15640,3 +15640,65 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > untouched); `badges.sh --verify-count` OK. S6 THE RECORDS: CHANGELOG
 > [Unreleased] (what landed, what is absent, the pin names), this entry,
 > ONE commit.
+
+> **SI0 S3–S7 — THE SIGN CORE, THE FOUR ROUTES, THE WIRE, THE DRILL, AND
+> THE CLOSE (2026-11-29, the scaffold registry round closes per
+> EXECUTION_PLAN_SI0_SCAFFOLD_REGISTRY_2026-11-28.md; the operator's named
+> act: "continue with SI0 until it is closed and then continue"):** the
+> session re-anchored mid-S4 (a prior chunk of the same chain had committed
+> S3 `a1d4103a` — the nine-step sign core with 13 pins — and left S4's
+> files in the tree). S4 COMPLETED (`ac19c6a8`): the four surfaces under
+> /workflow/scaffolds* per A-4's signed table — reads Read-and-only-Read,
+> propose bare Write (a refusal is still an ACT: its scaffold.refuse audit
+> row commits in the core), sign Write + `scaffold_sign` (A-9: the agent
+> class refused before any read; the 17th ship-with preset
+> `scaffold-signer` = read + scaffold_sign; role-less JWTs through
+> APPROVAL_CAPABILITIES widened to three; principal-less callers refused
+> outright). THE PINS DID THE REVIEW: the authz matrix caught the first
+> cut's `workflow` role gate on the reads+propose (beyond the signed
+> table) — handlers aligned; dup_guard caught the copied `refuse_agent`
+> (shared from delivery, one law one definition); the comment-law pin
+> caught two D9 labels; the ledgers moved by their own rituals (preset
+> count 16→17 in role.rs + main_suite's seed pin + rbac's freeze arity;
+> OPENAPI_ROUTES 229→233, AUTHZ_GATES 217→221 in clean_cycle_pins; the
+> three spire floors 255→259 / 218→222 / 204→208, dated). S5 THE WIRE
+> (`083713a6`): four openapi paths (x-api-version UNMOVED), the ten
+> refusal codes in the sign's 409 description, api.md rows, schema.d.ts
+> byte-fresh (+270); one YAML lesson — a long plain scalar with inline
+> braces breaks redocly's parser → house `>` block style. S6 THE DRILL
+> (no commit; /tmp/si0-14cac29d/): artifacts reconstructed (the S0 dir was
+> gone — store copy via sqlite .backup, recall reference re-captured, the
+> old binary built from a 14cac29d worktree); D1 stamp/integrity/tables;
+> D4 scaffold_kind_unvalidated 409; D5 warrant_unverified 409; D6
+> proposer_cannot_sign 409 (a role-less proposer is 403 at the route's
+> capability gate FIRST — the layering recorded; the law driven with a
+> signing-capable proposer); D7 digest_required 409; D8
+> held_out_not_measured 409 on a dev-only pair (bench rows inserted
+> directly — law 3); D9 403/403/403 (agent preset, role-less, read-only)
+> + opaque token 401 malformed_token (JWT-mode middleware semantics,
+> observed, recorded); D10 recall BYTE-IDENTICAL (46 entries, frozen sha
+> 250c7b83); D11 ZERO active rows, ELEVEN audited acts; D3's rehearse
+> parity ALL CHECKS PASSED, the three tables row-for-row. **THE ROUND'S
+> ONE REAL FINDING (D2): the deployment-order guard the plan expected
+> DOES NOT EXIST AT BOOT — the old binary (14cac29d) opened the migrated
+> copy without refusing and silently RE-STAMPED IT DOWN to 1.32.36 (its
+> own latest; data + integrity survived; the new binary re-migrated the
+> copy to 1.32.37 immediately after, which exercised the REAL
+> 1.32.36→37 migration path as a bonus). refuse_newer_schema guards only
+> merge/rehearse (migrate_merge.rs:436/451, brain_migrate_rehearse.rs:
+> 425/560) in BOTH trees; wiring it into boot is a candidate round,
+> recorded not fixed (out of SI0's scope).** PROCESS CONFESSION, verbatim:
+> the drill's cleanup used `pkill -f brain-server`, which matched THE
+> OPERATOR'S LIVE SERVICE (com.brain.server) — KeepAlive resurrected it
+> within a second (graceful shutdown, WAL checkpoint, fresh pid, health
+> 200, live store untouched at 1.32.37); the lesson pinned: drill cleanup
+> kills by PID or the drill's own port-specific env pattern, never a bare
+> binary name the live deployment shares. S7 THE CLOSE: the sign gate's
+> gate-law-register row (behavioral class — the drill IS the red-proof's
+> route-layer half), census re-derived, CHANGELOG [Unreleased] (the
+> claim gate scans it), badges, the plans repo's §7/§8 filled, AGENTS.md's
+> SI0 commitment retired. GATES: fmt/clippy both lanes, full root suite
+> (the two §6 known debts pass alone; the MLX tier test passes alone —
+> concurrent-run contention), crates lane, bench lane, census, badges
+> selfcheck, lipstyk, openapi-version, docs-truth zero HIGH, the openapi
+> coverage net + the three-way doc gate green.

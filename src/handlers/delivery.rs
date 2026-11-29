@@ -510,8 +510,10 @@ pub async fn get_delivery_bindings(
 //   specific human act.
 
 /// The agent-class refusal. Runs before any domain read, so the refusal
-/// cannot be turned into an existence oracle either.
-fn refuse_agent(principal: &crate::auth::policy::Principal) -> Result<(), HandlerError> {
+/// cannot be turned into an existence oracle either. SI0's scaffold
+/// surfaces share this one definition (the dup guard caught the copy) —
+/// the class refusal is one law, not two.
+pub(crate) fn refuse_agent(principal: &crate::auth::policy::Principal) -> Result<(), HandlerError> {
     if principal.kind == crate::auth::policy::PrincipalKind::AgentLoopback {
         return Err(HandlerError::forbidden(
             crate::auth::Action::Write,
