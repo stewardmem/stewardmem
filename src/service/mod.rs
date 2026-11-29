@@ -92,6 +92,7 @@ pub mod routing;
 /// local operator act through the `brain rules` CLI — no HTTP route. The
 /// pack installer composes THIS core (one rules door, two consumers).
 pub mod rules;
+pub mod scaffold;
 pub mod snapshot_probe;
 pub mod suggest;
 pub mod ump_ops;

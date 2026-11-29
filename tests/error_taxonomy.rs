@@ -84,6 +84,18 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
     ("OfferError", "workflow/relay.rs", "workflow", "display"),
     ("TokenError", "ump_integrity.rs", "auth", "display"),
     ("PurgeError", "service/purge.rs", "service", "display"),
+    // The scaffold registry's act boundary (SI0 S3). `service`: the Display
+    // names the cause plainly — Input carries only the caller's malformed
+    // closed-vocabulary word (never stored content), Database the rusqlite
+    // text verbatim (the ChatSessionError precedent), Audit the audit
+    // failure's own text — and the refusal codes ride the outcome enum, not
+    // the error.
+    (
+        "ScaffoldActError",
+        "service/scaffold.rs",
+        "service",
+        "display",
+    ),
     // The quarantine-by-id core. `gap`, not `display`: the router maps every
     // variant to `AppError` explicitly (404 / 403 / 409 / 500) and never
     // formats this type. `NotFound` and `PurgeForbidden` must share one answer

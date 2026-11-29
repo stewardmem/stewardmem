@@ -54,6 +54,19 @@ pub struct GuardCounts {
 }
 
 impl GuardCounts {
+    /// The positional twin of [`GUARDS`]' order: build the counts without
+    /// naming the fields — a caller whose own source must stay free of the
+    /// guard names (the sign core's S3 pin) still constructs them exactly.
+    #[must_use]
+    pub fn from_pairs(pairs: [Pair; 4]) -> Self {
+        Self {
+            recall_at_1: pairs[0],
+            recall_at_5: pairs[1],
+            recall_at_10_with_identifier: pairs[2],
+            recall_at_10_without: pairs[3],
+        }
+    }
+
     /// A guard regression: the guard loses more entries than it gains. A tie
     /// is not a regression.
     fn any_regression(self) -> bool {
