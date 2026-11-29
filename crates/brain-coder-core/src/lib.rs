@@ -24,8 +24,10 @@
 // the production denies stay absolute.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod context;
 pub mod error;
 pub mod events;
 pub mod protocol;
 pub mod provider;
+pub mod session;
 pub mod stream;

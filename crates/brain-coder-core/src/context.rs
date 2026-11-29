@@ -1,0 +1,174 @@
+//! The append-only context manager (RP2) and its converted-context cache —
+//! the prefix-cache law's enforcer (standing law RP-12): nothing the loop
+//! assembles may mutate earlier request bytes, so a no-change turn is
+//! byte-identical and the provider's prompt cache keeps its hit.
+//!
+//! Ported from gjc's `append-only-context.ts` (482 LOC) in intent: the
+//! loop APPENDS; appends extend; conversion is keyed by content hash so
+//! the same content is converted once (hit) and one different byte
+//! converts again (miss) — the counts are pinned by the tests.
+
+use std::collections::HashMap;
+
+use crate::protocol::Message;
+
+/// The append-only context: an ordered message list whose assembled
+/// request bytes are stable under no-op turns and prefix-stable under
+/// appends.
+#[derive(Debug, Clone, Default)]
+pub struct AppendOnlyContext {
+    messages: Vec<Message>,
+    /// Conversion cache keyed by the message's content hash (FNV-1a over
+    /// its JSON form — a KEY only, deterministic and dependency-free; no
+    /// security claim rides on it). Same content → the cached bytes; one
+    /// byte off → a fresh conversion.
+    converted: HashMap<String, String>,
+    hits: u64,
+    misses: u64,
+}
+
+impl AppendOnlyContext {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append one message. The list only grows — no pop, no truncate, no
+    /// edit; a changed conversation branches (the roll's job), it never
+    /// rewrites the prefix.
+    pub fn append(&mut self, message: Message) {
+        self.messages.push(message);
+    }
+
+    /// The context as it stands.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// The assembled request bytes: every message's converted form,
+    /// newline-framed, in order. Byte-identical for identical contexts;
+    /// an append extends, never mutates.
+    pub fn assemble_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for m in &self.messages {
+            let converted = self.converted_of(m);
+            out.extend_from_slice(converted.as_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// The converted JSON form of one message, through the cache. Returns
+    /// `(bytes, this_call_hit, this_call_miss)` — per-call, so a caller
+    /// reads the outcome directly: `(b, 1, 0)` hit, `(b, 0, 1)` miss.
+    pub fn convert(&mut self, message: &Message) -> (String, u64, u64) {
+        let key = content_hash(message);
+        if let Some(bytes) = self.converted.get(&key) {
+            self.hits += 1;
+            return (bytes.clone(), 1, 0);
+        }
+        let bytes = serde_json::to_string(message).unwrap_or_else(|_| "{}".to_string());
+        self.converted.insert(key, bytes.clone());
+        self.misses += 1;
+        (bytes, 0, 1)
+    }
+
+    /// The cached conversion for one message — an infallible read (an
+    /// unseen message converts on the spot, without counting: only
+    /// [`convert`](Self::convert) moves the counters).
+    pub(crate) fn converted_of(&self, message: &Message) -> String {
+        let key = content_hash(message);
+        if let Some(bytes) = self.converted.get(&key) {
+            return bytes.clone();
+        }
+        serde_json::to_string(message).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// The cache key: FNV-1a over the message's serialized form.
+fn content_hash(message: &Message) -> String {
+    let bytes = serde_json::to_string(message).unwrap_or_else(|_| "{}".to_string());
+    let mut hash = 0xcbf29ce484222325u64;
+    for b in bytes.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ContentBlock, Message, Role};
+
+    fn msg(role: Role, text: &str) -> Message {
+        Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+            }],
+        }
+    }
+
+    /// THE PREFIX-CACHE LAW (RP-12): a turn with no new information
+    /// assembles BYTE-IDENTICAL request bytes — serialization twice is
+    /// byte-equal, so the provider's prompt cache sees the same prefix.
+    #[test]
+    fn pinned_context_assembles_byte_identical_when_nothing_changes() {
+        let mut ctx = AppendOnlyContext::new();
+        ctx.append(msg(Role::System, "you are the coder"));
+        ctx.append(msg(Role::User, "fix the gate"));
+
+        let first = ctx.assemble_bytes();
+        let second = ctx.assemble_bytes();
+        assert_eq!(
+            first, second,
+            "the same context serializes to the same bytes"
+        );
+
+        // And again after a clone — the whole point of a stable prefix.
+        let cloned = ctx.clone();
+        assert_eq!(first, cloned.assemble_bytes());
+    }
+
+    /// Appends never mutate earlier bytes: the old request is a strict
+    /// BYTE PREFIX of the new one.
+    #[test]
+    fn pinned_appends_are_byte_prefixes() {
+        let mut ctx = AppendOnlyContext::new();
+        ctx.append(msg(Role::System, "system line"));
+        ctx.append(msg(Role::User, "first ask"));
+        let before = ctx.assemble_bytes();
+
+        ctx.append(msg(Role::Assistant, "first answer"));
+        ctx.append(msg(Role::User, "follow-up"));
+        let after = ctx.assemble_bytes();
+
+        assert_eq!(
+            &after[..before.len()],
+            &before[..],
+            "the earlier request bytes are untouched"
+        );
+        assert!(after.len() > before.len());
+    }
+
+    /// The converted-context cache: the same content converts once (hit);
+    /// ONE different byte converts again (miss). The counts are the pin.
+    #[test]
+    fn pinned_converted_context_cache_hits_on_same_content_and_misses_on_one_byte() {
+        let mut ctx = AppendOnlyContext::new();
+        let m = msg(Role::User, "identical body");
+        let (_, hits1, misses1) = ctx.convert(&m);
+        assert_eq!((hits1, misses1), (0, 1), "the first conversion is a miss");
+
+        let (bytes2, hits2, misses2) = ctx.convert(&m);
+        assert_eq!((hits2, misses2), (1, 0), "the same content is a cache hit");
+        assert_eq!(bytes2, ctx.converted_of(&m), "hits return the cached bytes");
+
+        let mut one_byte_off = msg(Role::User, "identical bodY");
+        if let ContentBlock::Text { text } = &mut one_byte_off.content[0] {
+            text.push('!'); // one byte
+        }
+        let (_, hits3, misses3) = ctx.convert(&one_byte_off);
+        assert_eq!((hits3, misses3), (0, 1), "one byte off is a miss");
+    }
+}

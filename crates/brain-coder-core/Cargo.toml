@@ -12,18 +12,12 @@ publish = false
 # the skeleton; the loop's SDK consumption lands with RP1–RP5) — told to
 # cargo-machete below so the unused-dep gate stays honest without erasing
 # the contract (the brain-executor-core precedent).
-brain-engine-sdk = { path = "../brain-engine-sdk" }
+brain-engine-sdk = { path = "../brain-engine-sdk", features = ["harness-kernel"] }
 # At the root's pins (P-3): serde for the protocol wire shapes, serde_json
 # for the roundtrip pins. No other dependency joins in RP0 — the named-act
 # crates (similar, ignore, globset) wait for RP3/RP4.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-
-# The SDK dep is this crate's DECLARED ABI contract (RP0): intentionally
-# ahead of the code. Told to cargo-machete so the unused-dep gate stays
-# honest without erasing the contract.
-[package.metadata.cargo-machete]
-ignored = ["brain-engine-sdk"]
 
 [lints.rust]
 unsafe_code = "forbid"
