@@ -19,6 +19,12 @@
 # scaffold registry's decision core holds the closed vocabulary, the pure
 # verdict and the three tables' DML on the CALLER's connection — it owns no
 # SQLite file, holds zero DDL, and never opens a transaction of its own.
+#
+# brain-coder-core (RP0, 2026-11-29) joins as the coding executor body: the
+# ported turn loop, protocol vocabulary, and tools, pure over the SDK types
+# with effects behind ports. RP0 lands the skeleton only — NOTHING consumes
+# the crate yet (the kernel seam is RP6). The CODER, not the indexer: the
+# code-index substrate above is brain-code-core, a different crate.
 resolver = "2"
 
 members = [
@@ -37,6 +43,7 @@ members = [
     "brain-code-core",
     "brain-code-vec0",
     "brain-scaffold-core",
+    "brain-coder-core",
     "legal-rules-db",
 ]
 

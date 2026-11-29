@@ -1,0 +1,34 @@
+[package]
+name = "brain-coder-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The coding executor body (the GJC→Rust port): one turn loop over one provider port, every effect behind a port. RP0 lands the skeleton only — the protocol vocabulary, the agent event stream, and the typed error; no loop, no tools, no provider, no process spawns, no store — nothing consumes the crate yet."
+publish = false
+
+[dependencies]
+# The engine ABI the loop is pure over. DECLARED ahead of the code (RP0 is
+# the skeleton; the loop's SDK consumption lands with RP1–RP5) — told to
+# cargo-machete below so the unused-dep gate stays honest without erasing
+# the contract (the brain-executor-core precedent).
+brain-engine-sdk = { path = "../brain-engine-sdk" }
+# At the root's pins (P-3): serde for the protocol wire shapes, serde_json
+# for the roundtrip pins. No other dependency joins in RP0 — the named-act
+# crates (similar, ignore, globset) wait for RP3/RP4.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+# The SDK dep is this crate's DECLARED ABI contract (RP0): intentionally
+# ahead of the code. Told to cargo-machete so the unused-dep gate stays
+# honest without erasing the contract.
+[package.metadata.cargo-machete]
+ignored = ["brain-engine-sdk"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

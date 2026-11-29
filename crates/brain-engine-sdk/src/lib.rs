@@ -2,10 +2,11 @@
 //!
 //! Engines compile against this crate only: [`pure`] carries the deterministic
 //! cores, [`policy`] the law/compliance vocabulary, [`host`] the
-//! storage-agnostic `WorkflowHost` seam. The crate has zero dependencies and
-//! forbids `unsafe`; every host signature is value-typed (`i64`/`&str`) so a
-//! future Postgres (or any transactional) adapter implements the same trait
-//! without an ABI break.
+//! storage-agnostic `WorkflowHost` seam, and [`executor`] the executor-seam
+//! vocabulary (RP0). The crate's one dependency is serde — the derive behind
+//! the executor vocabulary's wire pin; it forbids `unsafe`; every host
+//! signature is value-typed (`i64`/`&str`) so a future Postgres (or any
+//! transactional) adapter implements the same trait without an ABI break.
 //!
 //! Semver: a minor bump may add items; anything that removes or reshapes a
 //! public item is a breaking release. Storage stays behind the trait — engines
@@ -40,6 +41,7 @@ pub fn requires_host(min: &str) -> bool {
 }
 
 pub mod decision;
+pub mod executor;
 pub mod host;
 pub mod policy;
 pub mod pure;

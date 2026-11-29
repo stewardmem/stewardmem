@@ -133,6 +133,56 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-11-29 — RP0, the port's prerequisites: the executor vocabulary, the acceptance verdict, and the coder crate's skeleton
+
+The GJC→Rust port (notes 05–08 of the measurement-rollout plan) opens with
+the round that lands what every later stage compiles against. Three pieces,
+all additive, all pure:
+
+- **The executor vocabulary** (`crates/brain-engine-sdk/src/executor.rs`):
+  the executor seam's ABI taken verbatim from the 2026-11-24 sketch —
+  `PromptOwnership`, `CapabilityEnvelope` (whose `Default` is total denial,
+  not permissiveness), `ExecutorTask`, `ExecutorEvent`, `EvidenceRef`
+  (blake3 `[u8; 32]`), `Claim`, `ExecutorFailure`, `Question`,
+  `ExecutorOutcome` (`Completed` is a claim, never an acceptance),
+  `ExecutorDescriptor`, `CostClass`. serde lands on the SDK for exactly one
+  reason — the wire pin demands a roundtrip for every `ExecutorEvent`
+  variant, unknown tags refused — so the crate's "zero dependencies" header
+  now honestly names serde. Pins:
+  `pinned_default_envelope_denies_everything`,
+  `pinned_executor_event_vocabulary_closed`,
+  `pinned_claim_citation_is_optional_but_typed`.
+- **The acceptance verdict** (`crates/brain-executor-core/src/policy.rs`):
+  `Verdict`/`Refusal` and the total, panic-free
+  `decide_verdict(outcome, evidence, gates)` — the only thing that can mark
+  a run accepted ("a model proposes, only the gate disposes"). The seven
+  rules are each pinned (no-evidence, unresolved-evidence, the
+  compile→test→lsp refusal order, budget-over-gates, and Failed/Canceled/
+  Incomplete → `Abstained` — a failed run is not a refusal of the work),
+  plus the totality pin over the full input cross-product (144 cells,
+  exactly one `Accepted`). The crate joins the linted set — it now carries
+  an acceptance gate, the most safety-critical pure surface in the port —
+  and its SDK dependency is consumed at last (the ahead-of-code declaration
+  and its machete ignore are retired).
+- **The coder crate's skeleton** (`crates/brain-coder-core/`): the coding
+  executor body the port will fill — RP0 lands the vocabulary only:
+  `CoderError` (hand-written `Display`, fixed labels, never a payload or a
+  path — pinned), the protocol shapes (`Message`/`ContentBlock`/`Usage`,
+  gjc's unified shape, roundtrip-pinned), and the agent event stream
+  (`AgentEvent`/`StopReason`, the ported event names, unknown tag = typed
+  error, kernel-boundary strict). The CODER, not the indexer:
+  `brain-code-core` remains the per-repo code-index substrate. What is
+  deliberately absent and stated in the crate's own manifesto: the turn
+  loop, the context, the tools, the edit engine, the provider adapters —
+  RP1–RP5 — and nothing consumes the crate yet (the seam is RP6).
+
+No route, no wire change (openapi untouched), no migration/stamp movement,
+no behavior change anywhere else. The root lockfile gains exactly one
+`[[package]]` (the brain-coder-core path edge) and zero registry entries;
+the crates lockfile gains the member and the SDK's serde edge. The new pins
+run in the engine-crates lane; the README tests badge is unchanged (the
+badge's derivation counts the root suite, which gained no tests).
+
 ## [1.29.49] — 2026-11-27 — the dependency refresh: the SQLite stack moves, the audit goes silent, and a documented CLI flag starts working
 
 This release moves the database stack to the newest band the pool allows

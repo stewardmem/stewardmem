@@ -9,7 +9,9 @@ publish = false
 
 [features]
 # The plugin kernel + agent harness (v1.28.1). Opt-in: without it the crate
-# is dependency-free and ABI-identical to the previous release.
+# is ABI-identical to the previous release. (The v1.28.1 "dependency-free
+# base" statement held until RP0, 2026-11-29, when serde joined as the base
+# dependency behind the executor vocabulary's wire pin — see [dependencies].)
 # (serde_yaml left at v1.28.89 with the dormant declarative loader — the
 # archived parser rode this feature for zero in-tree callers.)
 harness-kernel = ["dep:serde_json"]
@@ -19,8 +21,16 @@ harness-kernel = ["dep:serde_json"]
 gold-sets = ["dep:gold-sets"]
 
 [dependencies]
+# RP0 (2026-11-29): the executor vocabulary's wire shape. The derives in
+# src/executor.rs are the only reason serde exists here — the crate stays
+# pure data otherwise, and the pin demands the roundtrip, not the wire.
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 gold-sets = { path = "../gold-sets", optional = true }
+
+[dev-dependencies]
+# The executor vocabulary's roundtrip pins serialize through JSON.
+serde_json = "1.0.151"
 
 [lints.rust]
 unsafe_code = "forbid"

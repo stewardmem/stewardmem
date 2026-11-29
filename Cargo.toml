@@ -91,6 +91,13 @@ otel = [
     "tracing-subscriber/registry",
 ]
 
+[package.metadata.cargo-machete]
+# RP0: brain-coder-core is DECLARED ahead of its consumers — the turn loop
+# and tools land RP1–RP5, the seam RP6, so no root source names it yet.
+# Told to machete so the unused-dep gate stays honest without erasing the
+# contract (the brain-executor-core precedent, verbatim reasoning).
+ignored = ["brain-coder-core"]
+
 [dependencies]
 # v1.28.0 "Keel SDK cut": the stable engine ABI (pure cores, policy vocabulary,
 # the storage-agnostic WorkflowHost seam). The server is the first host adapter;
@@ -137,6 +144,8 @@ brain-delivery-core = { path = "crates/brain-delivery-core" }
 # carries both as members and must not move).
 brain-consensus-core = { path = "crates/brain-consensus-core" }
 brain-executor-core = { path = "crates/brain-executor-core" }
+# The coding executor body (RP0): the GJC→Rust port's skeleton — protocol vocabulary, agent events, typed error; the loop and tools land RP1–RP5, the seam RP6, so nothing consumes it yet. Path edge only — brain-engine-sdk, serde, and serde_json are already locked: one [[package]] entry in the ROOT Cargo.lock, zero registry entries.
+brain-coder-core = { path = "crates/brain-coder-core" }
 # The knowledge-version axis core: the per-domain version bump at publication
 # and the current-version read a case's `knowledge_version` is recorded against
 # (the functions and their SQL moved verbatim from

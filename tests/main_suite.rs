@@ -23029,8 +23029,8 @@ mod r42_authority_bindings {
             .collect();
         assert_eq!(
             names.len(),
-            60,
-            "the dependency ceiling is 60 — SI0 (2026-11-28) moved it 59 → 60 with the \
+            61,
+            "the dependency ceiling is 61 — RP0 (2026-11-29) moved it 60 → 61 with the brain-coder-core workspace path edge (the coding executor body's skeleton — the GJC→Rust port's protocol vocabulary, agent events, and typed error; workspace-internal, no registry source, no checksum — brain-engine-sdk, serde, and serde_json are already locked at this root, so the lock gains one [[package]] entry and zero registry crates); SI0  (2026-11-28) moved it 59 → 60 with the \
              brain-scaffold-core workspace path edge (the scaffold registry's decision \
              core; workspace-internal, no registry source, no checksum — rusqlite is \
              already locked at this root, so the lock gains one [[package]] entry and \
@@ -23844,8 +23844,8 @@ mod r43_releases {
             .collect();
         assert_eq!(
             names.len(),
-            60,
-            "the dependency count is 60 — SI0 (2026-11-28) moved it 59 → 60 with the \
+            61,
+            "the dependency count is 61 — RP0 (2026-11-29) moved it 60 → 61 with the brain-coder-core workspace path edge (the coding executor body's skeleton — the GJC→Rust port's protocol vocabulary, agent events, and typed error; workspace-internal, no registry source, no checksum — brain-engine-sdk, serde, and serde_json are already locked at this root, so the lock gains one [[package]] entry and zero registry crates); SI0  (2026-11-28) moved it 59 → 60 with the \
              brain-scaffold-core workspace path edge (the scaffold registry's decision \
              core; workspace-internal, no registry source, no checksum — rusqlite is \
              already locked at this root, so the lock gains one [[package]] entry and \
@@ -24483,8 +24483,8 @@ mod r44_outcomes {
             .collect();
         assert_eq!(
             names.len(),
-            60,
-            "the dependency count is 60 — SI0 (2026-11-28) moved it 59 → 60 with the \
+            61,
+            "the dependency count is 61 — RP0 (2026-11-29) moved it 60 → 61 with the brain-coder-core workspace path edge (the coding executor body's skeleton — the GJC→Rust port's protocol vocabulary, agent events, and typed error; workspace-internal, no registry source, no checksum — brain-engine-sdk, serde, and serde_json are already locked at this root, so the lock gains one [[package]] entry and zero registry crates); SI0  (2026-11-28) moved it 59 → 60 with the \
              brain-scaffold-core workspace path edge (the scaffold registry's decision \
              core; workspace-internal, no registry source, no checksum — rusqlite is \
              already locked at this root, so the lock gains one [[package]] entry and \

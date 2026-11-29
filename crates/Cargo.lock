@@ -70,6 +70,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-coder-core"
+version = "0.1.0"
+dependencies = [
+ "brain-engine-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "brain-consensus-core"
 version = "1.27.29"
 dependencies = [
@@ -93,6 +102,7 @@ name = "brain-engine-sdk"
 version = "1.28.23"
 dependencies = [
  "gold-sets",
+ "serde",
  "serde_json",
 ]
 

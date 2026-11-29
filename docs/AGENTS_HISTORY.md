@@ -15563,3 +15563,80 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > the root + crates lanes, bench, harness, otel, census --check,
 > badges-selfcheck, docs-truth, openapi-version, tree-dup) — see the wrap
 > commit for the run's record.
+
+> **RP0 — THE PORT'S PREREQUISITES: THE EXECUTOR VOCABULARY, THE ACCEPTANCE
+> VERDICT, THE CODER SKELETON (2026-11-29, the GJC→Rust port opens per the
+> measurement-rollout plan notes 05–08):** the round ran as a DECLARED
+> SEPARATE ROUND — the operator answered note 08's round question in-session
+> ("run now"); SI0 S3–S7 stays open and untouched, RP0 touches none of its
+> files. S0 baseline: HEAD `53bc9379` clean; fmt/clippy/test green, 4322
+> passed; census row (router sites 272, env vars 155, unique paths 245, cli
+> commands 48); kernel skill loaded, notes 05/06 + stages 07 §1–§2 + seam 07
+> §A read before the first edit. S1 THE VOCABULARY
+> (`crates/brain-engine-sdk/src/executor.rs`, §A.3 verbatim): PromptOwnership,
+> CapabilityEnvelope (whose `Default` is TOTAL DENIAL), ExecutorTask,
+> ExecutorEvent, EvidenceRef (blake3 `[u8; 32]`, type-enforced), Claim,
+> ExecutorFailure, Question, ExecutorOutcome (`Completed` is a claim, never
+> an acceptance), ExecutorDescriptor, CostClass; serde joins the SDK as its
+> ONE base dependency for the wire pin (the "zero dependencies" header now
+> names serde honestly; serde_json rides as a dev-dep; the feature comment's
+> v1.28.1 claim annotated); pins born RED (14 errors, pins-only module) and
+> green — `pinned_default_envelope_denies_everything`,
+> `pinned_executor_event_vocabulary_closed` (roundtrip every variant;
+> unknown tag AND unknown fields refused at the SDK boundary),
+> `pinned_claim_citation_is_optional_but_typed`; SDK 43→46. S2 THE VERDICT
+> (`crates/brain-executor-core/src/policy.rs`): `Verdict`/`Refusal` + the
+> total, panic-free `decide_verdict(outcome, evidence, gates)` — "a model
+> proposes, only the gate disposes"; the seven rules each pinned
+> (zero-claims/no-citation → NoEvidence; citations-unresolved →
+> EvidenceUnresolved; the compile→test→lsp deterministic refusal order;
+> budget-exceeded over every gate; Failed/Canceled/Incomplete → `Abstained`
+> — A FAILED RUN IS NOT A REFUSAL OF THE WORK, the vocabulary distinction
+> pinned in code and comment) plus the totality pin over the 144-cell input
+> cross-product (exactly one cell is `Accepted`, and a refused cell never
+> satisfies the full justification); born RED (120 errors), green 14→22;
+> THE CRATE JOINS THE LINTED SET (the five-line manifest policy from
+> brain-scaffold-core + in-code denies + the cfg_attr(test) allowance;
+> existing `unwrap_err()`s moved to `expect_err` — tests may expect,
+> library code may not); the non_exhaustive finding: the cross-crate match
+> on `ExecutorOutcome` FORCES a catch-all arm, and the catch-all abstains —
+> a future outcome variant is judged by nobody until a rule names it, the
+> boundary discipline and the fail-closed law composing; the crate's SDK
+> dependency is consumed at last (the ahead-of-code declaration and its
+> machete ignore retired). S3 THE SKELETON (`crates/brain-coder-core/` —
+> THE CODER, NOT THE INDEXER: brain-code-core stays the per-repo
+> code-index substrate, and both the workspace header and the crate's
+> manifesto say so in a line each, per the operator's mid-round
+> correction): `CoderError` (hand-written `Display`, fixed labels — a
+> payload, a host path, and a newline are all pinned out of Display),
+> `protocol.rs` (Message/ContentBlock/Usage — gjc's unified shape,
+> "type"-tagged, roundtrip-pinned, provider-side lenient),
+> `events.rs` (AgentEvent/StopReason — the ported event names, unknown tag
+> = typed error, `deny_unknown_fields` ON at the kernel boundary, the four
+> stopReason wire names pinned); pins born RED (42 errors), green 6/6; the
+> five-line linted header policy copied; the machete-ignore precedent
+> carries the ahead-of-code SDK dep. S4 THE HONESTY LINE (the C0 pattern):
+> what exists (vocabulary), what is absent (loop, context, tools, edit
+> engine, provider, accounting — RP1–RP5), nothing consumes the crate yet
+> (the seam is RP6). Registration: the member row (crates/Cargo.toml), the
+> root path edge with its one-line comment (Cargo.toml), the root
+> machete-ignore block for the declared-ahead edge — and the zero-registry
+> law verified in the diff: root Cargo.lock +1 `[[package]]`, ZERO checksum
+> lines. S5 THE GATES: crates lane fmt/clippy/test green (+ the
+> harness-kernel SDK lane green; the pins RUN there — the root suite does
+> not execute path-dep tests); root fmt ✓, doc-links ✓ (598 links),
+> docs-truth ✓, clippy ✓ (the two manifest warnings are the tolerated
+> declared-ahead class: brain-coder-core machete-ignored, scaffold-core the
+> CI-green precedent). The root suite FAILED TWICE on the way in — the
+> dependency-ceiling ledger: five pins across three files
+> (`clean_cycle_pins.rs` r48; `main_suite.rs` r42/r43/r44;
+> `rbac_evaluation_pins.rs`) all assert the root `[dependencies]` count, and
+> each pin's own message prescribes the ritual ("each later round that
+> legitimately adds one re-pins the ceiling") — all five re-pinned 60 → 61
+> with the RP0 clause prepended as the newest mover (SI0 59→60, C0 58→59
+> before it); after the re-pins the full root suite is green 4322/0 — the
+> SAME count as baseline (all RP0 pins live in the crates workspace, which
+> neither the root suite nor the badge's derivation counts; README
+> untouched); `badges.sh --verify-count` OK. S6 THE RECORDS: CHANGELOG
+> [Unreleased] (what landed, what is absent, the pin names), this entry,
+> ONE commit.

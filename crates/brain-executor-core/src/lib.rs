@@ -13,6 +13,14 @@
 //! core — a model proposes, only the gate disposes, and the authority that
 //! disposes is not here.
 //!
+//! RP0 (2026-11-29) gives the crate its second question. The crate now
+//! answers TWO: did the stage do the work it claims (the delivery decision,
+//! above), and does the executor's completion claim stand ([policy]'s
+//! `decide_verdict` — the executor acceptance verdict, below). The executor
+//! seam's `Completed` is a claim, and this crate is the only thing that can
+//! mark a run accepted. What is deliberately absent across both: no I/O, no
+//! SQL, no tokio — the crate never opens a file, a store, or a task.
+//!
 //! The honest ceiling: [`apply_steering`] is a DECLARED no-op. All six
 //! [`SteeringKind`] variants are reserved vocabulary with no defined semantics
 //! against a two-field [`Aggregate`], and no caller needs a mutation. It is
@@ -21,6 +29,13 @@
 //! steering must change the signature deliberately, which is the point.
 
 #![forbid(unsafe_code)]
+// The crate joins the linted set (RP0): it now carries an acceptance gate —
+// the most safety-critical pure surface in the port. Library code keeps the
+// denies; tests read via expect on known-good fixtures.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod policy;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -251,7 +266,7 @@ mod tests {
         let raw = r#"{"executorQa":{"contractCoverage":"x","surfaceEvidence":[],"adversarialCases":[],"artifactRefs":[],"iteration":1}}"#;
         assert!(
             validate_gate_json(raw)
-                .unwrap_err()
+                .expect_err("the gate must refuse")
                 .contains("quality_gate_requires_live_surface_evidence")
         );
         let raw2 = r#"{"executorQa":{"contractCoverage":"x","surfaceEvidence":[{"kind":"cli","receipt":"abc"}],"adversarialCases":[],"artifactRefs":[],"iteration":1}}"#;
@@ -262,7 +277,7 @@ mod tests {
         let raw = r#"{"executorQa":{"contractCoverage":"x","surfaceEvidence":[{"kind":"cli","receipt":"r"}],"adversarialCases":[],"artifactRefs":[],"iteration":1,"unknownKey":1}}"#;
         assert!(
             validate_gate_json(raw)
-                .unwrap_err()
+                .expect_err("the gate must refuse")
                 .contains("quality_gate_rejects_unknown_keys")
         );
     }
@@ -389,7 +404,7 @@ mod tests {
     #[test]
     fn gate_rejects_unknown_keys_at_top_level() {
         let raw = r#"{"executorQa":{"contractCoverage":"x","surfaceEvidence":[{"kind":"cli","receipt":"r"}],"adversarialCases":[],"artifactRefs":[],"iteration":1},"unknownTopLevel":1}"#;
-        let err = validate_gate_json(raw).unwrap_err();
+        let err = validate_gate_json(raw).expect_err("the gate must refuse");
         assert!(
             err.contains("quality_gate_rejects_unknown_keys"),
             "an unknown TOP-LEVEL gate key must be refused: {err}"
@@ -408,7 +423,7 @@ mod tests {
     #[test]
     fn nested_replay_exempt_is_refused_not_silently_dropped() {
         let raw = r#"{"executorQa":{"contractCoverage":"x","surfaceEvidence":[],"adversarialCases":[],"artifactRefs":[],"iteration":1,"replayExempt":true}}"#;
-        let err = validate_gate_json(raw).unwrap_err();
+        let err = validate_gate_json(raw).expect_err("the gate must refuse");
         assert!(
             err.contains("quality_gate_rejects_unknown_keys"),
             "a nested replayExempt is not a QA field — it must be refused outright \
