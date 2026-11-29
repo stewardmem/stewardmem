@@ -27,3 +27,5 @@
 pub mod error;
 pub mod events;
 pub mod protocol;
+pub mod provider;
+pub mod stream;

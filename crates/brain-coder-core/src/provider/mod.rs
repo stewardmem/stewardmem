@@ -1,0 +1,137 @@
+//! The provider port's crate-side half (RP1): the byte-level SSE frame
+//! parser, the two protocol adapters (OpenAI-completions and
+//! Anthropic-messages, semantics ported from gjc's providers), and the
+//! retry classification. The adapters read a [`ByteSource`](crate::stream::ByteSource)
+//! the CALLER owns; the crate holds no HTTP stack — the kernel's locked
+//! reqwest fills the port at RP6 (one HTTP stack, per the standing law).
+//!
+//! Parse discipline (note 06 §5, fail-closed): a malformed frame is a
+//! typed [`StreamError`](crate::stream::StreamError), never a skip; a
+//! truncated tail is retained only until the source ends, then it is an
+//! error; Display everywhere carries labels only.
+
+mod anthropic;
+mod openai_compat;
+
+pub use anthropic::anthropic_stream;
+pub use openai_compat::openai_stop_reason;
+pub use openai_compat::openai_stream;
+
+/// One parsed SSE frame: an optional `event:` name (Anthropic's vocabulary)
+/// and the joined `data:` payload. Comment lines (`:` prefix) are
+/// keep-alives and never become frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseFrame {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+/// The incremental SSE parser. Feed raw bytes in whatever chunks the
+/// transport yields; complete frames come out; a partial tail is retained
+/// for the next feed. Handles both bare LF and CRLF line endings.
+#[derive(Debug, Default)]
+pub struct SseParser {
+    buf: Vec<u8>,
+}
+
+impl SseParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed bytes; return every complete frame. Split across the frame's
+    /// inner newlines is fine — only the blank-line terminator completes.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseFrame> {
+        self.buf.extend_from_slice(bytes);
+        let mut frames = Vec::new();
+        let mut event: Option<String> = None;
+        let mut data_lines: Vec<String> = Vec::new();
+        let mut line_start = 0usize;
+        let mut i = 0usize;
+        while i < self.buf.len() {
+            if self.buf[i] == b'\n' {
+                let mut line_end = i;
+                if line_end > line_start && self.buf[line_end - 1] == b'\r' {
+                    line_end -= 1;
+                }
+                let line = String::from_utf8_lossy(&self.buf[line_start..line_end]).into_owned();
+                if line.is_empty() {
+                    // Frame boundary.
+                    if !data_lines.is_empty() || event.is_some() {
+                        frames.push(SseFrame {
+                            event: event.take(),
+                            data: data_lines.join("\n"),
+                        });
+                    }
+                    data_lines.clear();
+                } else if line.starts_with(':') {
+                    // A comment (keep-alive): never a frame, never an event.
+                } else if let Some(rest) = line.strip_prefix("data:") {
+                    data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                } else if let Some(rest) = line.strip_prefix("event:") {
+                    event = Some(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                }
+                // Anything else on the wire is not SSE — ignored here, and
+                // the adapters' JSON parse will refuse a frame that lacks
+                // data.
+                line_start = i + 1;
+            }
+            i += 1;
+        }
+        // Drop the consumed bytes; retain the partial tail.
+        self.buf.drain(..line_start);
+        frames
+    }
+}
+
+/// The retry classification of one HTTP failure, as VALUES: the crate has
+/// no HTTP stack, so the kernel adapter (RP6) extracts status and
+/// retry-after from its response and asks this pure fn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryVerdict {
+    /// the failure is transient — retry, honoring the server's hint
+    Retryable { retry_after_secs: Option<u64> },
+    /// retrying cannot fix it (a client failure)
+    Fatal,
+}
+
+/// The ported classification: 408/429 and the 5xx family are transient;
+/// every other status is a client failure retrying cannot fix.
+pub fn classify_http_failure(status: u16, retry_after_secs: Option<u64>) -> RetryVerdict {
+    match status {
+        408 | 429 | 500..=599 => RetryVerdict::Retryable { retry_after_secs },
+        _ => RetryVerdict::Fatal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SSE parser's structural pins live with the parser: comment
+    /// lines are keep-alives (ignored, never events); `event:`/`data:`
+    /// lines pair into frames; a partial tail is retained for the next
+    /// feed; CRLF tolerated like bare LF.
+    #[test]
+    fn pinned_sse_frames_parse_and_keepalives_are_ignored() {
+        let mut p = SseParser::new();
+        let frames = p.feed(b": ping\n\n");
+        assert!(frames.is_empty(), "a comment-only frame yields nothing");
+
+        let frames = p.feed(b"event: a\ndata: {\"x\":1}\n\n");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].event.as_deref(), Some("a"));
+        assert_eq!(frames[0].data, "{\"x\":1}");
+
+        // A frame split across feeds is retained until complete.
+        assert!(p.feed(b"data: {\"y\":").is_empty());
+        let frames = p.feed(b"2}\n\n");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "{\"y\":2}");
+
+        // CRLF is tolerated like bare LF.
+        let frames = p.feed(b"data: {\"z\":3}\r\n\r\n");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "{\"z\":3}");
+    }
+}
