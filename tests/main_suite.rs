@@ -4166,10 +4166,10 @@ Final paragraph after the rule.";
             .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
-            roles_seeded, 16,
-            "the 16 ship-with roles are seeded — the 14th is `plugin`, the \
+            roles_seeded, 17,
+            "the 17 ship-with roles are seeded — the 14th is `plugin`, the \
              kernel-side plugin principal (M3-g, plan 27); the 15th and 16th \
-             are the vertical staff `educator`/`advisor` (C3, plan 28), a \
+             are the vertical staff `educator`/`advisor` (C3, plan 28); the 17th is the scaffold signer (SI0 A-9, 2026-11-29), a \
              named double act"
         );
         // the BPO client postures are among them.
@@ -7541,6 +7541,10 @@ Final paragraph after the rule.";
                             "chat_sessions" => include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/chat_sessions.rs"
+                            )),
+                            "scaffold" => include_str!(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/src/handlers/scaffold.rs"
                             )),
                             m => panic!("no source mapping for handlers module {m}"),
                         }

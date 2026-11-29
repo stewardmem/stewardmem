@@ -466,7 +466,10 @@ fn r48_the_route_tables_are_unchanged() {
     // request door (POST /clients/{name}/requests); openapi.yaml +
     // docs/api.md + gen:api landed in the same commits — a named act, not
     // drift.
-    const OPEN_ROUTES: usize = 229;
+    // +4 rows (233): the scaffold registry's four surfaces (SI0, A-4,
+    // 2026-11-29) - the two reads, the propose act, the sign. A named act,
+    // not drift.
+    const OPEN_ROUTES: usize = 233;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -486,7 +489,10 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (226/214): IMPROVE08 S4's POST /research/synthesize (Admin) —
     // the explicit per-task synthesis act (RW-2's only invocation site);
     // the contract rows landed in the same commit — a named act, not drift.
-    const OPEN_GATES: usize = 217;
+    // +4 rows (221): the scaffold registry's four gates (SI0, 2026-11-29)
+    // — two Reads on global, two Writes; the sign's capability work lives
+    // in the handler's role gate per A-9. A named act, not drift.
+    const OPEN_GATES: usize = 221;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
@@ -506,11 +512,11 @@ fn r48_the_route_tables_are_unchanged() {
         .count();
     assert_eq!(
         routes, OPEN_ROUTES,
-        "OPENAPI_ROUTES holds {routes} rows; R48 adds no route, so it must still hold {OPEN_ROUTES}"
+        "OPENAPI_ROUTES holds {routes} rows; the count moves only with a round that names its routes (SI0, 2026-11-29, moved it 229 -> 233 with the scaffold registry's four surfaces)"
     );
     assert_eq!(
         gates, OPEN_GATES,
-        "AUTHZ_GATES holds {gates} rows; R48 adds no route, so it must still hold {OPEN_GATES}"
+        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (SI0, 2026-11-29, moved it 217 -> 221 with the scaffold registry's four gates)"
     );
 
     let role = read_repo("src/role.rs");
@@ -521,13 +527,15 @@ fn r48_the_route_tables_are_unchanged() {
         .expect("PRESETS_RAW must still be declared");
     assert_eq!(
         presets.matches("\"name\":").count(),
-        16,
+        17,
         "the role vocabulary moved to 16 presets as a NAMED ACT (C3, plan 28 \
          §3.2/§3.3: the 15th and 16th are the vertical staff — `educator` on \
          the clinician pattern, `advisor` on the recruiter pattern with its \
          write path pinned to the proposal queue; both recorded on \
-         SHARED_POOL_ROLES' absence rows); the freeze's arity tracks the \
-         named count, never a silent bump"
+         SHARED_POOL_ROLES' absence rows) and to 17 as a NAMED ACT (SI0, \
+         A-9, 2026-11-29: `scaffold-signer` — read + scaffold_sign, the \
+         registry's one promotion act's own grant); the freeze's arity \
+         tracks the named count, never a silent bump"
     );
 }
 

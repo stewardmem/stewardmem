@@ -101,6 +101,12 @@ pub const CAN_ACTIONS: &[&str] = &[
     "purge",
     "admin",
     "workflow",
+    // SI0 (A-9): the scaffold registry's ONE promotion act. Its OWN
+    // capability, deliberately NOT `workflow` and NOT `approve`: a role that
+    // governs a workflow run has not thereby earned the right to promote a
+    // scaffold, and the seeded `scaffold-signer` preset below carries exactly
+    // this plus `read` — the narrowest disposal grant the registry accepts.
+    "scaffold_sign",
     "shared_pool",
     // The operator CONSOLE's own shape: the role table (`/roles`) and the
     // domain census (`/domains`). Its OWN capability, deliberately NOT
@@ -518,6 +524,16 @@ pub const PRESETS_RAW: &[(&str, &str)] = &[
     // names one (`brain principal grant --tools`). `the_plugin_preset_starts_
     // able_to_do_nothing` pins the day-zero posture arm by arm against the
     // agent preset it narrows.
+    // The 17th preset: the SCAFFOLD SIGNER (SI0 A-9). The narrowest disposal
+    // grant the registry accepts: `read` (to review a proposal and its
+    // stored evidence) plus `scaffold_sign` (to sign it) — nothing else. The
+    // sign's other refusals live in the core (proposer ≠ signer, the digest
+    // binding, the nine-step law); this preset only answers "may this
+    // principal sign at all".
+    (
+        "scaffold-signer",
+        r#"{"name":"scaffold-signer","description":"Scaffold signer: reviews a scaffold proposal and its stored evidence, and signs — the registry's one promotion act; read + scaffold_sign only","scopes":[],"owner_filter":"self","can":["read","scaffold_sign"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":[]}"#,
+    ),
     (
         "plugin",
         r#"{"name":"plugin","description":"A kernel-side plugin principal: one domain's data, explicit tools, no shared pool, no approvals","scopes":["domain"],"owner_filter":"self","can":["read","write"],"tools_allowed":[]}"#,
@@ -567,11 +583,14 @@ mod tests {
         );
         assert_eq!(
             all.len(),
-            16,
-            "16 ship-with roles — the 15th and 16th are the C3 vertical staff \
+            17,
+            "17 ship-with roles — the 15th and 16th are the C3 vertical staff \
              (plan 28 §3.2/§3.3): `educator` on the clinician pattern and \
              `advisor` on the recruiter pattern, the kernel's two STAFF \
-             postures for the education + finance verticals. A named double \
+             postures for the education + finance verticals; the 17th is the \
+             scaffold signer (SI0 A-9, 2026-11-29): `scaffold-signer` on the \
+             narrowest disposal pattern — read + scaffold_sign, the registry's \
+             one promotion act's own grant. A named act, not a silent bump \
              act, not a silent bump — the next preset round moves this count \
              the same way."
         );

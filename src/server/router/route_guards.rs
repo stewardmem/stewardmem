@@ -433,6 +433,12 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/workflow/delivery/releases",
     "/workflow/delivery/releases/{id}/approve",
     "/workflow/delivery/releases/{id}/promote",
+    // the scaffold registry's four surfaces (SI0, A-4): two reads over the
+    // registry's rows, the propose act, and the sign.
+    "/workflow/scaffolds",
+    "/workflow/scaffolds/bench-runs",
+    "/workflow/scaffolds/proposals",
+    "/workflow/scaffolds/{id}/sign",
     // the /due crank. Write, like the valet crank it transplants: it moves
     // durable rows and drives egress, and it is scoped to the BODY's domain
     // (it has no run id to be probe-blind with).
@@ -859,6 +865,14 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/workflow/delivery/releases", "Write"),
     ("/workflow/delivery/releases/{id}/approve", "Write"),
     ("/workflow/delivery/releases/{id}/promote", "Write"),
+    // the scaffold registry (SI0): the two reads are Read on global (the
+    // registry is one global surface); the propose act and the sign are
+    // Write — the sign's capability work (`scaffold_sign`, the agent and
+    // role-less refusals) lives in the HANDLER's role gate, per A-9.
+    ("/workflow/scaffolds", "Read"),
+    ("/workflow/scaffolds/bench-runs", "Read"),
+    ("/workflow/scaffolds/proposals", "Write"),
+    ("/workflow/scaffolds/{id}/sign", "Write"),
     ("/workflow/delivery/due", "Write"),
     ("/workflow/delivery/runs/{id}", "Read"),
     ("/workflow/delivery/runs/{id}/steps", "Read"),

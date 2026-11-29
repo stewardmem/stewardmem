@@ -584,6 +584,29 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             "/workflow/delivery/releases/{id}/promote",
             post(handlers::delivery::post_delivery_release_promote),
         )
+        // The scaffold registry (SI0): the four surfaces A-4 signed. Two
+        // reads over the registry's rows, the propose act (a new candidate
+        // plus its proposal, or a proposal against an existing candidate),
+        // and the sign — the registry's ONE promotion act, gated Write +
+        // `scaffold_sign` with the agent class, the agent preset, a
+        // role-less JWT and a principal-less caller all refused before the
+        // core's nine-step law runs.
+        .route(
+            "/workflow/scaffolds",
+            get(handlers::scaffold::get_workflow_scaffolds),
+        )
+        .route(
+            "/workflow/scaffolds/bench-runs",
+            get(handlers::scaffold::get_workflow_scaffold_bench_runs),
+        )
+        .route(
+            "/workflow/scaffolds/proposals",
+            post(handlers::scaffold::post_workflow_scaffold_proposal),
+        )
+        .route(
+            "/workflow/scaffolds/{id}/sign",
+            post(handlers::scaffold::post_workflow_scaffold_sign),
+        )
         // the /due crank: request-scoped (the cron recipe IS the scheduler),
         // a bounded batch that drains, re-verifying each intent before any
         // network contact and marking it delivered only on connector

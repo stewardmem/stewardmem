@@ -57,6 +57,7 @@ pub mod recall;
 pub mod reflection;
 pub mod relay;
 pub mod roles;
+pub mod scaffold;
 pub mod shifts;
 pub mod sources;
 pub mod suggest;
@@ -741,11 +742,14 @@ pub fn authorize_tool(
     ))
 }
 
-/// The capability that disposes of a proposal. A principal that cannot name
-/// a role cannot dispose of one: `approve`/`reject` are refused for a role-less
-/// caller under every posture. Shared with the read seam's posture check so the
-/// two guards cannot drift apart.
-pub(crate) const APPROVAL_CAPABILITIES: [&str; 2] = ["approve", "reject"];
+/// The capabilities that dispose of a proposal or promote a scaffold. A
+/// principal that cannot name a role cannot dispose of one:
+/// `approve`/`reject`/`scaffold_sign` are refused for a role-less caller
+/// under every posture (SI0 A-9: the scaffold sign joins the list — the
+/// registry's one promotion act is a role act, never a bearer-token act).
+/// Shared with the read seam's posture check so the two guards cannot drift
+/// apart.
+pub(crate) const APPROVAL_CAPABILITIES: [&str; 3] = ["approve", "reject", "scaffold_sign"];
 
 /// the action-gate layer on top of `authorize`. When the
 /// principal carries a `roles` claim, the requested `can`-capability must be

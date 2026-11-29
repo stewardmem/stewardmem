@@ -48,7 +48,9 @@ const MAIN_RS_LINES_MAX: usize = 300;
 /// 249 → 255 at the create-loop round: six claim-loop registrations (the schema
 /// route, the proposal, the screen read, the gate, the promotion act, and the
 /// gated listing on the shared base path).
-const ROUTER_SITES_FLOOR: usize = 255;
+/// 255 → 259 at SI0 (2026-11-29): the scaffold registry's four routes (the
+/// two reads, the propose act, the sign) — A-4's signed count.
+const ROUTER_SITES_FLOOR: usize = 259;
 /// `#[test]` occurrences across `src/` + `tests/` (lib + bins + the
 /// integration suites). Floor — never decreases. 1,185 src-only at the
 /// Scaffold freeze; the Capstone move relocated main.rs's region into
@@ -190,7 +192,9 @@ const CRATE_TEST_FLOOR: usize = 2_758;
 /// 215 → 216 at IMPROVE07 S3: the `/scholar/override` route row.
 /// 216 → 217 at IMPROVE08 S3: the `/watch/tick` route row.
 /// 217 → 218 at IMPROVE08 S4: the `/research/synthesize` route row.
-const OPENAPI_ROUTE_ROWS_FLOOR: usize = 218;
+/// 218 → 222 at SI0 (2026-11-29): the scaffold registry's four route rows
+/// (S5's wire change lands them in openapi.yaml the same round).
+const OPENAPI_ROUTE_ROWS_FLOOR: usize = 222;
 /// Route-authz table rows (`route_guards::AUTHZ_GATES`) — 141 gates at
 /// extraction (v1.28.54), 147 at the Wardline gate, 152 when Blackout's
 /// reverse-direction guard closed the table debt, 193 at the operate round.
@@ -204,7 +208,10 @@ const OPENAPI_ROUTE_ROWS_FLOOR: usize = 218;
 /// 201 → 202 at IMPROVE07 S3: the `/scholar/override` Admin gate.
 /// 202 → 203 at IMPROVE08 S3: the `/watch/tick` Admin gate.
 /// 203 → 204 at IMPROVE08 S4: the `/research/synthesize` Admin gate.
-const AUTHZ_TABLE_ROWS_FLOOR: usize = 204;
+/// 204 → 208 at SI0 (2026-11-29): the scaffold registry's four gates (two
+/// Reads on global, two Writes; the sign's capability work lives in the
+/// handler's role gate per A-9).
+const AUTHZ_TABLE_ROWS_FLOOR: usize = 208;
 
 fn count_needle(hay: &str, needle: &str) -> usize {
     hay.matches(needle).count()

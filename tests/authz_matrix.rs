@@ -380,6 +380,14 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             "/procedure" => ("POST", r#"{"title":"m","content":"m","steps":[]}"#),
             "/classify" => ("POST", r#"{"text":"matrix"}"#),
             "/workflow/runs/{id}" => ("GET", ""),
+            // SI0: the propose act's typed extractor demands the proposal
+            // shape pre-gate; with it, denied cells hit the Write gate (403)
+            // and pass cells reach the core (the fixture's candidate
+            // records — the matrix proves the GATE, not the registry).
+            "/workflow/scaffolds/proposals" => (
+                "POST",
+                r#"{"kind":"retrieval","body":"matrix","diff":"matrix","rationale":"matrix","warrant":"not_applicable"}"#,
+            ),
             "/workflow/calibration/sign" => (
                 "POST",
                 // The preregistered conjunction's triple (KM-4): the body
@@ -629,6 +637,11 @@ const APPROVAL_ROLE_ROWS: &[&str] = &[
     "/workflow/runs/{id}/steering",
     "/workflow/runs/{id}/status-ref",
     "/workflow/runs/{id}/rewind",
+    // SI0 (A-9): the scaffold registry's one promotion act is a role act —
+    // a role-less JWT is refused through APPROVAL_CAPABILITIES, the agent
+    // preset through its own can list, a principal-less caller in the
+    // handler outright.
+    "/workflow/scaffolds/{id}/sign",
 ];
 /// Row whose pre-gate body validation answers 400 before the gate runs
 /// (the mount body must be a valid bridge bundle; the gate itself is
@@ -1268,8 +1281,21 @@ async fn authz_matrix_opaque_mode_superuser_and_none() {
             StatusCode::UNAUTHORIZED,
             "{method} {template} (opaque none) must 401"
         );
-        // valid opaque token → superuser: the gate passes
+        // valid opaque token → superuser: the gate passes — EXCEPT the
+        // scaffold sign (SI0 A-9, signed): the registry's one promotion act
+        // refuses a principal-less caller outright, because proposer ≠
+        // signer needs a subject to name. The exemption is pinned, not
+        // waved through: the row must answer exactly 403.
         let st = send(&srv, Some("opaque-matrix-token"), &path, method, body).await;
+        if *template == *"/workflow/scaffolds/{id}/sign" {
+            assert_eq!(
+                st,
+                StatusCode::FORBIDDEN,
+                "{method} {template} (opaque superuser) is A-9's signed exemption: \
+                 a principal-less caller is refused outright"
+            );
+            continue;
+        }
         assert!(
             st != StatusCode::UNAUTHORIZED && st != StatusCode::FORBIDDEN,
             "{method} {template} (opaque superuser) must pass the gate, got {st}"
@@ -2642,6 +2668,10 @@ const ROLE_GATED_FOR_AGENT: &[&str] = &[
     // the human-promotion invariant's seventh surface, refused by class.
     "/consolidate/apply",
     "/consolidate/undo",
+    // SI0 (A-9): the scaffold sign is the registry's one promotion act —
+    // the handler refuses the agent CLASS outright (refuse_agent, before
+    // any read) and the preset lacks `scaffold_sign` at the role gate.
+    "/workflow/scaffolds/{id}/sign",
     // R115: a stored procedure is EXECUTED with operator-grade authority by
     // `/decision/{id}/evaluate`, and its root + ordered steps cannot ride the
     // proposal wire — so the class is refused, not proposed.
@@ -5030,4 +5060,189 @@ async fn the_audit_since_filter_bounds_rows_inclusively_and_composes_with_princi
         "the chain verdict is untouched by the filters — they read rows, they \
          never re-verify differently"
     );
+}
+
+// ── SI0 S4 — the scaffold sign's four refusal arms (A-9) ─────────────────
+//
+// The sign is the registry's ONE promotion act. Its authz law is layered:
+// the agent CLASS at the handler's refuse_agent, the agent PRESET through
+// its own can list at the role gate, a role-less JWT through
+// APPROVAL_CAPABILITIES, and a principal-less caller refused outright —
+// proposer ≠ signer needs a subject to name. Each arm gets its own pin, and
+// the digest binding gets its route-level fails-closed pin.
+
+/// The agent PRESET (can: read/write/shared_pool) passes every scope gate
+/// with admin scopes and still cannot sign: the capability is the refusal.
+#[tokio::test]
+async fn the_sign_route_refuses_the_agent_preset() {
+    let srv = build_server();
+    let tok = mint(
+        &srv,
+        "si0-agent-preset",
+        "user:si0-agent-preset",
+        "team-a",
+        &["admin:*/*"],
+        &["agent"],
+    );
+    let st = send(&srv, Some(&tok), "/workflow/scaffolds/1/sign", "POST", "").await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "the agent preset must not sign — its can list names no scaffold_sign"
+    );
+}
+
+/// A role-less JWT passes every scope gate and still cannot sign: the
+/// capability sits in APPROVAL_CAPABILITIES, so the role-less arm refuses
+/// under the shipped `pass` posture too.
+#[tokio::test]
+async fn the_sign_route_refuses_a_roleless_jwt() {
+    let srv = build_server();
+    let tok = mint(
+        &srv,
+        "si0-roleless",
+        "user:si0-roleless",
+        "team-a",
+        &["admin:*/*"],
+        &[],
+    );
+    let st = send(&srv, Some(&tok), "/workflow/scaffolds/1/sign", "POST", "").await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "a role-less JWT must not sign — the sign is a role act"
+    );
+}
+
+/// An opaque bearer has no principal and no subject: the sign refuses
+/// outright, before any gate — proposer ≠ signer cannot be checked for two
+/// opaque tokens, so the handler names the refusal itself.
+#[tokio::test]
+async fn the_sign_route_refuses_a_principal_less_caller() {
+    let srv = build_opaque_token_server("seed\n", vec![], None);
+    // The parts seam emptied the store; a distinct mtime write + the explicit
+    // reload activates exactly one bearer — which authenticates to NO
+    // principal (the v1.1 superuser path), the caller this pin exists for.
+    let tok_path = srv._dir.path().join("tokens");
+    std::fs::write(&tok_path, b"si0-opaque-bearer\n").expect("rewrite token file");
+    assert!(
+        srv.state
+            .token_store
+            .reload_if_changed_from(vec!["si0-opaque-bearer".to_string()]),
+        "the explicit reload must activate the pin's bearer"
+    );
+    let st = send(
+        &srv,
+        Some("si0-opaque-bearer"),
+        "/workflow/scaffolds/1/sign",
+        "POST",
+        "",
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "a principal-less caller must not reach the sign's core"
+    );
+}
+
+/// The sign is digest-bound at the route too: with a real candidate and
+/// proposal seeded through the audited service core, no digest answers 409
+/// `digest_required` and a stale digest answers 409 `digest_mismatch` —
+/// never a pass, and never a 403 masquerading as the law.
+#[tokio::test]
+async fn approve_without_digest_fails_closed() {
+    let srv = build_server();
+    let (proposal_id,) = {
+        let conn = srv.state.pool.get().expect("conn");
+        use brain_server::service::scaffold::{
+            CandidateInput, CandidateOutcome, ProposalInput, record_candidate, record_proposal,
+        };
+        let recorded = record_candidate(
+            &conn,
+            &CandidateInput {
+                kind: "retrieval",
+                body: "candidate body\n",
+                parent_id: None,
+                created_by: "proposer",
+            },
+        )
+        .expect("candidate records");
+        let scaffold_id = match recorded {
+            CandidateOutcome::Recorded { scaffold_id, .. } => scaffold_id,
+            CandidateOutcome::Refused { code, .. } => panic!("candidate refused: {code}"),
+        };
+        let recorded = record_proposal(
+            &conn,
+            &ProposalInput {
+                scaffold_id,
+                diff: "- a\n+ b\n",
+                rationale: "the paired run says so\n",
+                cites_trace: None,
+                warrant: "not_applicable",
+                recorded_by: "proposer",
+            },
+        )
+        .expect("proposal records");
+        (recorded.proposal_id,)
+    };
+    // The signer carries the scaffold_sign capability (the matrix role holds
+    // every capability) and the Write scope on global, so the refusal that
+    // comes back is the LAW's, not a gate's.
+    let tok = mint(
+        &srv,
+        "si0-digest-signer",
+        "user:si0-digest-signer",
+        "team-a",
+        &["admin:*/*"],
+        &["matrix-role"],
+    );
+    let path = format!("/workflow/scaffolds/{proposal_id}/sign");
+    let (st, body) = send_body(&srv, Some(&tok), &path, "POST", "").await;
+    assert_eq!(st, StatusCode::CONFLICT, "no digest: {body}");
+    assert!(
+        body.contains("digest_required"),
+        "a sign without a digest must answer digest_required: {body}"
+    );
+
+    let (st, body) = send_body(
+        &srv,
+        Some(&tok),
+        &format!("{path}?digest=stale-digest"),
+        "POST",
+        "",
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "stale digest: {body}");
+    assert!(
+        body.contains("digest_mismatch"),
+        "a stale digest must answer digest_mismatch: {body}"
+    );
+}
+
+/// A principal holding READ scopes only gets 403 on BOTH scaffold POST
+/// paths — the propose act and the sign are Write rows, and no read token
+/// proposes or signs.
+#[tokio::test]
+async fn a_read_only_principal_gets_403_on_both_scaffold_post_paths() {
+    let srv = build_server();
+    let tok = mint(
+        &srv,
+        "si0-read-only",
+        "user:si0-read-only",
+        "team-a",
+        &["read:team-a/*"],
+        &[],
+    );
+    let st = send(
+        &srv,
+        Some(&tok),
+        "/workflow/scaffolds/proposals",
+        "POST",
+        r#"{"kind":"retrieval","body":"matrix","diff":"matrix","rationale":"matrix","warrant":"not_applicable"}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "the propose act is Write-gated");
+    let st = send(&srv, Some(&tok), "/workflow/scaffolds/1/sign", "POST", "").await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "the sign act is Write-gated");
 }
