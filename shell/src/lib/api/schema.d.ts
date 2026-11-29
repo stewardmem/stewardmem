@@ -4411,6 +4411,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workflow/scaffolds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The scaffold registry's rows (Read; optionally narrowed by kind and status)
+         * @description The scaffold registry, listed for review: every recorded candidate, active and retired scaffold, each row carrying {id, kind, status, parent_id, created_by, created_at}. The registry is ONE global surface and the gate is Read, nothing more — the registry's government lives in its writes (the sign's capability and the nine-step law). An empty registry reads the same as a filtered-out one: the list is probe-blind by construction. Serving this list approves nothing and makes no compliance finding.
+         */
+        get: operations["listWorkflowScaffolds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflow/scaffolds/bench-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The registry's stored paired evidence (Read; optionally narrowed to one scaffold)
+         * @description The bench_run rows — the paired evidence a sign re-derives its verdict from — each carrying {id, scaffold_id, split, corpus_hash, commit, metric, value, raw_sha256}. The raw outputs are the runs' own bytes and every text field passes the read seam. There is NO production path that writes a bench_run row in SI0: rows exist under test and in the drill only.
+         */
+        get: operations["listWorkflowScaffoldBenchRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflow/scaffolds/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record a candidate and its proposal (Write; the proposal is inert until a human signs it)
+         * @description ONE act that records a scaffold candidate (kind, body, optional parent) and its proposal (diff, rationale, cites_trace, warrant), or attaches a proposal to an existing candidate via scaffold_id. The candidate half may refuse: a kind this round does not validate is 409 scaffold_kind_unvalidated, and a refusal is still an ACT — its scaffold.refuse audit row commits inside the core. The proposer's subject is recorded from the authenticated caller, never asserted from the body; there is no agent-class refusal here, because a proposal is inert until a human signs it and proposer != signer is the sign's own law. The warrant rides closed vocabulary: cited or not_applicable.
+         */
+        post: operations["createWorkflowScaffoldProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflow/scaffolds/{id}/sign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The registry's ONE promotion act (Write plus the scaffold_sign capability; the agent class, the agent preset, a role-less JWT and a principal-less caller are all refused)
+         * @description The sign, nine checks whose first refusal names its code: the proposal exists and is unsigned; proposer != signer (the same principal that recorded the proposal cannot sign it); the digest binding — no digest query parameter is digest_required, a stale one is digest_mismatch (the digest covers the proposal's diff through the review digest, the same binding the release approval uses); the kind validated this round and the diff under the complexity cap; the warrant not_applicable or cited-with-a-trace; the candidate's AND its parent's runs on BOTH splits over ONE corpus and commit — in SI0 nothing legitimately produces a held-out row, so every sign is refused held_out_not_measured and the registry ends with zero active rows; every stored raw output's digest recomputed and matched; the verdict RE-DERIVED from the held-out paired counts, never read from the caller's claim; then retire the parent, activate the candidate, audit, commit — the partial unique index the last line of defence against a second active row per kind.
+         */
+        post: operations["signWorkflowScaffold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workflow/delivery/due": {
         parameters: {
             query?: never;
@@ -16984,6 +17064,196 @@ export interface operations {
                 content?: never;
             };
             /** @description The release law refused — not approved, not promotable, authority drift, approval stale (the run moved since the approval), approver revoked, tier mismatch, or a chain that fails its signatures. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listWorkflowScaffolds: {
+        parameters: {
+            query?: {
+                kind?: "prompt" | "frame" | "retrieval" | "tool_policy" | "routing" | "diff_format";
+                status?: "candidate" | "active" | "retired";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The registry's rows, every text field through the read seam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authorized */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listWorkflowScaffoldBenchRuns: {
+        parameters: {
+            query?: {
+                scaffold_id?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored runs, newest evidence first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description scaffold_invalid_input — scaffold_id is not an integer */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authorized */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createWorkflowScaffoldProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Propose against an existing candidate instead of recording a new one */
+                    scaffold_id?: number;
+                    /** @enum {string} */
+                    kind?: "prompt" | "frame" | "retrieval" | "tool_policy" | "routing" | "diff_format";
+                    /** @description The candidate's body; hashed at rest */
+                    body?: string;
+                    parent_id?: number;
+                    diff: string;
+                    rationale: string;
+                    /** @description The trace a cited warrant names */
+                    cites_trace?: string;
+                    /** @enum {string} */
+                    warrant: "cited" | "not_applicable";
+                };
+            };
+        };
+        responses: {
+            /** @description The candidate and its proposal, recorded — {scaffold_id, proposal_id, status} */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description scaffold_invalid_input — a closed-vocabulary word or id shape the caller malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authorized */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The registry's refusal codes, the first one won naming the act: scaffold_kind_unvalidated (a kind this round does not validate), diff_over_complexity_cap, warrant_unverified, held_out_not_measured, raw_output_mismatch, proposer_cannot_sign, digest_required, digest_mismatch, proposal_not_found, gain_inside_noise. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    signWorkflowScaffold: {
+        parameters: {
+            query?: {
+                digest?: string;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sign committed — proposal_id, scaffold_id, status and audit_row_id. In SI0 this response is unreachable: no held-out pair exists, so every sign is refused. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description scaffold_invalid_input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The agent class */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The nine-step law's refusal codes, the first one won naming the act: proposal_not_found, proposer_cannot_sign, digest_required, digest_mismatch, scaffold_kind_unvalidated, diff_over_complexity_cap, warrant_unverified, held_out_not_measured, raw_output_mismatch, gain_inside_noise — inconclusive and fail verdicts refuse with their reason. */
             409: {
                 headers: {
                     [name: string]: unknown;
