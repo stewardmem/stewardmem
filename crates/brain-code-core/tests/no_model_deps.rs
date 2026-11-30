@@ -83,3 +83,86 @@ fn the_port_is_the_only_encoder_surface() {
         offenders.join("; ")
     );
 }
+
+/// The workspace-wide leg of the scan (c0-close S5): every member's
+/// `cargo-machete` ignore entries must point at a dependency the member's
+/// src actually uses. The ignore list is machete's only blind spot — an
+/// entry there hides a dead manifest row from CI forever. Zero hits for an
+/// ignored dep means the entry (and the dep) are dead: remove both.
+#[test]
+fn every_machete_ignored_dependency_is_used_by_its_member() {
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let mut offenders = Vec::new();
+    for entry in std::fs::read_dir(workspace).unwrap() {
+        let member = entry.unwrap().path();
+        let manifest_path = member.join("Cargo.toml");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+        // The ignore list, in the only shape cargo-machete reads:
+        // [package.metadata.cargo-machete] ignored = ["a", "b"].
+        let ignored: Vec<String> = manifest
+            .split("[package.metadata.cargo-machete]")
+            .nth(1)
+            .map(|tail| {
+                tail.split("ignored")
+                    .nth(1)
+                    .map(|list| {
+                        list.chars()
+                            .skip_while(|c| *c != '[')
+                            .take_while(|c| *c != ']')
+                            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                            .collect::<String>()
+                            .split([',', '"'])
+                            .filter(|s| !s.trim().is_empty())
+                            .map(String::from)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        for dep in ignored {
+            let src_dir = member.join("src");
+            let mut used = false;
+            let mut stack = vec![src_dir.clone()];
+            while let Some(dir) = stack.pop() {
+                let Ok(read) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for hit in read.flatten() {
+                    let path = hit.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().is_some_and(|ext| ext == "rs") {
+                        let text = std::fs::read_to_string(&path).unwrap();
+                        // The crate-name form and its underscore alias both
+                        // count as a use.
+                        let alias = dep.replace('-', "_");
+                        if text.contains(&dep) || text.contains(&alias) {
+                            used = true;
+                            break;
+                        }
+                    }
+                }
+                if used {
+                    break;
+                }
+            }
+            if !used {
+                offenders.push(format!(
+                    "{}: machete ignores `{dep}` but no src/ file names it — \
+                     a dead manifest row hiding behind the ignore list",
+                    member.display()
+                ));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "the machete ignore lists name unused dependencies: {}",
+        offenders.join("; ")
+    );
+}

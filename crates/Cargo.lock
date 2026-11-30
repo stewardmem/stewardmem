@@ -86,7 +86,6 @@ dependencies = [
 name = "brain-consensus-core"
 version = "1.27.29"
 dependencies = [
- "brain-engine-sdk",
  "hex",
  "serde",
  "sha2",
@@ -147,7 +146,6 @@ dependencies = [
 name = "brain-interview-core"
 version = "1.27.32"
 dependencies = [
- "brain-engine-sdk",
  "hex",
  "serde",
  "serde_json",
@@ -165,7 +163,6 @@ dependencies = [
 name = "brain-troubleshoot-core"
 version = "1.27.38"
 dependencies = [
- "brain-engine-sdk",
  "serde",
  "serde_json",
 ]

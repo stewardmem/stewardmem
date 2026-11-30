@@ -246,7 +246,7 @@ impl StreamFn for FixtureStreamFn {
         Box<dyn Iterator<Item = Result<AssistantMessageEvent, StreamError>> + '_>,
         StreamError,
     > {
-        let mut scripts = self.scripts.lock().expect("fixture scripts");
+        let mut scripts = self.scripts.lock().unwrap_or_else(|p| p.into_inner());
         let Some((bytes, protocol)) = scripts.first_mut().map(|(b, p)| (b.clone(), *p)) else {
             return Err(StreamError::Protocol(
                 "the scripted provider ran out of scripts".into(),
