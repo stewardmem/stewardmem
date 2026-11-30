@@ -23,7 +23,7 @@ use rusqlite::OptionalExtension;
 use crate::error::CodeIndexError;
 
 /// The C0 index version. It moves only when the schema's shape moves.
-pub const INDEX_VERSION: i64 = 1;
+pub const INDEX_VERSION: i64 = 2;
 
 const TABLES: &[&str] = &[
     "code_repo",
@@ -31,6 +31,7 @@ const TABLES: &[&str] = &[
     "code_file",
     "code_symbol",
     "code_occurrence",
+    "code_edge",
     "code_chunk",
     "code_file_fts",
     "code_chunk_fts",
@@ -46,6 +47,9 @@ const INDEXES: &[&str] = &[
     "idx_code_chunk_content_hash",
     "idx_code_occurrence_file",
     "idx_code_occurrence_symbol",
+    "idx_code_edge_src",
+    "idx_code_edge_dst",
+    "idx_code_edge_src_file",
 ];
 
 const TRIGGERS: &[&str] = &[
@@ -256,6 +260,31 @@ CREATE VIRTUAL TABLE IF NOT EXISTS code_chunk_vec USING vec0(
   embedding float[{embed_dim}]
 );
 
+-- graph S5: cross-file call and import edges. Symbol ids are NULL for
+-- 'imports' edges (imports connect FILES, not symbols) — an honest
+-- extension of the plan's sketch, documented in the ingest. Derived,
+-- rebuilt wholesale per ingest (the file tables' own rows obey the
+-- no-op law; the edge set is recomputed for every changed file).
+CREATE TABLE IF NOT EXISTS code_edge (
+  id            INTEGER PRIMARY KEY,
+  repo_id       INTEGER NOT NULL REFERENCES code_repo(id) ON DELETE CASCADE,
+  src_symbol_id INTEGER REFERENCES code_symbol(id) ON DELETE CASCADE,
+  src_file_id   INTEGER NOT NULL REFERENCES code_file(id) ON DELETE CASCADE,
+  dst_symbol_id INTEGER REFERENCES code_symbol(id) ON DELETE CASCADE,
+  dst_file_id   INTEGER REFERENCES code_file(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('calls','imports')),
+  -- The call SITE's line (0 for a file-level imports edge): one file may
+  -- call the same symbol from several sites — the site is part of the
+  -- row's identity (a real repo refused the first cut's UNIQUE without
+  -- it).
+  start_line    INTEGER NOT NULL DEFAULT 0 CHECK (start_line >= 0),
+  content_hash  TEXT NOT NULL
+  -- NO UNIQUE: one file may call the same symbol twice from the SAME
+  -- line (a real repo refused the first cut's constraint), and the
+  -- DELETE-before-INSERT per changed file already makes re-ingests
+  -- idempotent.
+);
+
 CREATE TABLE IF NOT EXISTS code_index_run (
   id                INTEGER PRIMARY KEY,
   repo_id           INTEGER NOT NULL REFERENCES code_repo(id) ON DELETE CASCADE,
@@ -278,6 +307,9 @@ CREATE INDEX IF NOT EXISTS idx_code_chunk_file ON code_chunk(file_id);
 CREATE INDEX IF NOT EXISTS idx_code_chunk_content_hash ON code_chunk(content_hash);
 CREATE INDEX IF NOT EXISTS idx_code_occurrence_file ON code_occurrence(file_id);
 CREATE INDEX IF NOT EXISTS idx_code_occurrence_symbol ON code_occurrence(symbol_id);
+CREATE INDEX IF NOT EXISTS idx_code_edge_src ON code_edge(src_symbol_id);
+CREATE INDEX IF NOT EXISTS idx_code_edge_dst ON code_edge(dst_symbol_id);
+CREATE INDEX IF NOT EXISTS idx_code_edge_src_file ON code_edge(src_file_id);
 
 -- External-content FTS stays in sync through triggers (the SQLite-documented
 -- pattern): insert on content insert, 'delete' with the old values on

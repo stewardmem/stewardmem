@@ -50,19 +50,19 @@ const ANCHORS: &[(&str, &str, usize, &str)] = &[
     (
         "F15 — the main phase exchange",
         "src/workflow/gdl.rs",
-        4164,
+        4197,
         "run_turns_owned",
     ),
     (
         "F15 — the adversarial re-check delegation",
         "src/workflow/gdl.rs",
-        3899,
+        3932,
         "delegate_owned_budgeted",
     ),
     (
         "F15 — the second-verification confirmation",
         "src/workflow/gdl.rs",
-        4522,
+        4555,
         "run_turns_owned",
     ),
     (
@@ -80,7 +80,7 @@ const ANCHORS: &[(&str, &str, usize, &str)] = &[
     (
         "F9 — locator resolution",
         "src/workflow/gdl.rs",
-        2017,
+        2039,
         "fn locator_resolves",
     ),
     (

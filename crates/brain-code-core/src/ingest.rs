@@ -14,8 +14,10 @@ use serde::Serialize;
 use crate::chunk;
 use crate::encoder::Encoder;
 use crate::error::CodeIndexError;
+use crate::hashing;
 use crate::inventory::{self, Inventory};
 use crate::parse;
+use crate::resolve;
 use crate::schema::{CodeIndex, INDEX_VERSION};
 use crate::snapshot;
 
@@ -71,6 +73,69 @@ fn check_profile(
         )));
     }
     Ok(())
+}
+
+/// Map one import's RAW path to a repo file. TS: relative specifiers
+/// only, extension candidates tried against the repo's file set. Rust:
+/// `crate::a::b::Item` walks the importer's ancestor directories for the
+/// crate root, then `a/b.rs` / `a/b/mod.rs` (the ITEM segment drops;
+/// the candidates are the containing MODULE's files). `super`/`self`/
+/// extern paths: None — unresolved stays unresolved (the v1 ceiling,
+/// documented). Globs never map (they name no symbol).
+fn map_import_path(
+    import: &parse::ImportDraft,
+    importer: &str,
+    is_ts: bool,
+    all: &std::collections::HashSet<String>,
+) -> Option<String> {
+    if import.is_glob {
+        return None;
+    }
+    if is_ts {
+        if !import.path.starts_with("./") && !import.path.starts_with("../") {
+            return None;
+        }
+        let dir = std::path::Path::new(importer).parent()?;
+        let base = dir.join(&import.path).to_string_lossy().to_string();
+        for candidate in [
+            format!("{base}.ts"),
+            format!("{base}.tsx"),
+            format!("{base}/index.ts"),
+            format!("{base}/index.tsx"),
+        ] {
+            if all.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    } else {
+        let rest = import.path.strip_prefix("crate::")?;
+        let segments: Vec<&str> = rest.split("::").collect();
+        let module_path = segments[..segments.len().saturating_sub(1)].join("/");
+        let mut dir = std::path::Path::new(importer).parent()?.to_path_buf();
+        loop {
+            let base = dir.join(&module_path).to_string_lossy().to_string();
+            for candidate in [format!("{base}.rs"), format!("{base}/mod.rs")] {
+                if all.contains(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            if segments.len() == 1 {
+                // `crate::Item` at the crate root: the root module file.
+                for candidate in [
+                    dir.join("lib.rs").to_string_lossy().to_string(),
+                    dir.join("main.rs").to_string_lossy().to_string(),
+                ] {
+                    if all.contains(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+            if !dir.pop() {
+                return None;
+            }
+        }
+    }
 }
 
 pub fn ingest(
@@ -286,6 +351,11 @@ fn ingest_data(
     let mut inserted_error_files = 0usize;
     // (chunk row id, chunk text) — embedded in one port pass after all files.
     let mut to_embed: Vec<(i64, String)> = Vec::new();
+    // graph S5: the parsed changed files' IMPORTS, for the post-loop
+    // edge pass — (file_id, path, imports). The calls resolve from the
+    // occurrences table (SQL), after every file's symbols exist.
+    let mut parsed_changed: Vec<(i64, String, Vec<parse::ImportDraft>)> = Vec::new();
+    let mut changed_file_ids: Vec<i64> = Vec::new();
 
     for (file_index, draft) in inv.files.iter().enumerate() {
         // Unchanged since the last ingest: the rows stay, nothing is written
@@ -324,6 +394,7 @@ fn ingest_data(
         )?;
         let file_id: i64 = tx.query_row("SELECT last_insert_rowid()", [], |row| row.get(0))?;
 
+        changed_file_ids.push(file_id);
         if let Some(parsed) = &parsed_file {
             let mut symbol_ids: Vec<i64> = Vec::with_capacity(parsed.symbols.len());
             for symbol in &parsed.symbols {
@@ -387,6 +458,7 @@ fn ingest_data(
             }
             inserted_symbols += parsed.symbols.len();
             inserted_occurrences += parsed.symbols.len() + parsed.refs.len();
+            parsed_changed.push((file_id, draft.path.clone(), parsed.imports.clone()));
 
             // Chunk by symbol; windowed chunks only for top-level code with
             // no symbol, tagged `window` (§2 S4).
@@ -527,6 +599,182 @@ fn ingest_data(
         [repo_id],
         |r| r.get(0),
     )?;
+    // ── graph S5: the edge pass (same transaction) ────────────────────
+    // code_edge is DERIVED: rebuilt wholesale for every changed file, so
+    // a re-ingest is idempotent (the file/symbol tables' own no-op law
+    // is untouched). The imports edges connect FILES (symbol ids NULL —
+    // the honest extension of the plan's sketch); the calls edges are
+    // the pure resolver's verdict over the repo-wide symbol map.
+    let mut inserted_edges = 0usize;
+    if !changed_file_ids.is_empty() {
+        for file_id in &changed_file_ids {
+            tx.execute("DELETE FROM code_edge WHERE src_file_id = ?1", [file_id])?;
+        }
+        // The repo-wide (path, name) → symbol-id map: the resolution's
+        // visibility set.
+        let mut name_map: std::collections::HashMap<(String, String), Vec<i64>> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT f.path, s.name, s.id FROM code_symbol s \
+                 JOIN code_file f ON f.id = s.file_id WHERE f.repo_id = ?1",
+            )?;
+            let rows = stmt.query_map([repo_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                name_map.entry((row.0, row.1)).or_default().push(row.2);
+            }
+        }
+        let all_paths: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT path FROM code_file WHERE repo_id = ?1")?;
+            let rows = stmt.query_map([repo_id], |r| r.get::<_, String>(0))?;
+            rows.flatten().collect()
+        };
+        for (file_id, path, imports) in &parsed_changed {
+            // The imports edges: the raw path mapped to a repo file.
+            let is_ts = path.ends_with(".ts") || path.ends_with(".tsx");
+            for import in imports {
+                let mapped = map_import_path(import, path, is_ts, &all_paths);
+                if let Some(dst_path) = mapped {
+                    let dst_file_id: Option<i64> = tx
+                        .query_row(
+                            "SELECT id FROM code_file WHERE repo_id = ?1 AND path = ?2",
+                            rusqlite::params![repo_id, dst_path],
+                            |r| r.get(0),
+                        )
+                        .ok();
+                    if let Some(dst_file_id) = dst_file_id {
+                        let hash =
+                            hashing::sha256_hex(format!("imports:{path}:{dst_path}").as_bytes());
+                        tx.execute(
+                            "INSERT INTO code_edge(repo_id, src_symbol_id, src_file_id, \
+                               dst_symbol_id, dst_file_id, kind, start_line, content_hash)
+                             VALUES (?1, NULL, ?2, NULL, ?3, 'imports', 0, ?4)",
+                            rusqlite::params![repo_id, file_id, dst_file_id, hash],
+                        )?;
+                        inserted_edges += 1;
+                    }
+                }
+            }
+            // The calls edges: this file's UNALIGNED refs through the
+            // pure resolver, over the imports the mapping reached.
+            let mut mapped_imports: Vec<resolve::MappedImport> = Vec::new();
+            for import in imports {
+                if let Some(dst_path) = map_import_path(import, path, is_ts, &all_paths) {
+                    mapped_imports.push(resolve::MappedImport {
+                        path: dst_path,
+                        names: import.names.clone(),
+                        is_glob: import.is_glob,
+                    });
+                }
+            }
+            if mapped_imports.is_empty() {
+                continue;
+            }
+            let mut ref_stmt = tx.prepare(
+                "SELECT name, start_line FROM code_occurrence \
+                 WHERE file_id = ?1 AND role = 'ref' AND symbol_id IS NULL",
+            )?;
+            let import_lines: Vec<i64> = imports.iter().map(|i| i.start_line as i64).collect();
+            let unresolved: Vec<(String, usize)> = ref_stmt
+                .query_map([file_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as usize))
+                })?
+                .flatten()
+                // The import declarations' OWN identifiers are refs too —
+                // they ARE the import, never a call (the pins caught the
+                // first cut resolving them into phantom call edges).
+                .filter(|(_, line)| !import_lines.contains(&(*line as i64)))
+                .collect();
+            drop(ref_stmt);
+            let drafts: Vec<parse::RefDraft> = unresolved
+                .iter()
+                .map(|(name, line)| parse::RefDraft {
+                    name: name.clone(),
+                    start_line: *line,
+                    start_col: 0,
+                    end_line: *line,
+                    end_col: 0,
+                    symbol_index: None,
+                })
+                .collect();
+            for (edge, (_name, line)) in
+                resolve::resolve_cross_file(&drafts, &mapped_imports, |p, n| {
+                    name_map
+                        .get(&(p.to_string(), n.to_string()))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .into_iter()
+                .zip(unresolved.iter())
+            {
+                let dst_symbol_id = edge.dst_symbol_id;
+                let dst_path = edge.dst_path.clone();
+                // The SOURCE symbol: the innermost enclosing definition
+                // of the call site (an unaligned ref's own symbol_id is
+                // NULL — the caller is the ENCLOSING symbol).
+                let src_symbol_id: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM code_symbol \
+                         WHERE file_id = ?1 AND start_line <= ?2 AND end_line >= ?2 \
+                         ORDER BY (end_line - start_line) ASC LIMIT 1",
+                        rusqlite::params![file_id, *line as i64],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                let dst_file_id: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM code_file WHERE repo_id = ?1 AND path = ?2",
+                        rusqlite::params![repo_id, dst_path],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                let Some(dst_file_id) = dst_file_id else {
+                    continue;
+                };
+                let hash =
+                    hashing::sha256_hex(format!("calls:{}:{dst_symbol_id}", edge.name).as_bytes());
+                tx.execute(
+                    "INSERT INTO code_edge(repo_id, src_symbol_id, src_file_id, \
+                       dst_symbol_id, dst_file_id, kind, start_line, content_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'calls', ?6, ?7)",
+                    rusqlite::params![
+                        repo_id,
+                        src_symbol_id,
+                        file_id,
+                        dst_symbol_id,
+                        dst_file_id,
+                        *line as i64,
+                        hash
+                    ],
+                )?;
+                inserted_edges += 1;
+            }
+        }
+        // The verification: the edges WRITTEN must equal the table's rows
+        // for the changed files (an incremental ingest keeps other
+        // files' edges; a full rebuild is wholesale by construction).
+        let mut expected = 0usize;
+        for file_id in &changed_file_ids {
+            let n: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM code_edge WHERE src_file_id = ?1",
+                [file_id],
+                |r| r.get(0),
+            )?;
+            expected += n.max(0) as usize;
+        }
+        if expected != inserted_edges {
+            return Err(CodeIndexError::Refusal(format!(
+                "edge counts disagree with the table after ingest:                  wrote {inserted_edges}, table holds {expected} for the changed files"
+            )));
+        }
+    }
+
     let stored_vecs: i64 = tx.query_row("SELECT COUNT(*) FROM code_chunk_vec", [], |r| r.get(0))?;
     if stored_files != report.files_indexed as i64
         || stored_symbols != report.symbols as i64
@@ -1025,5 +1273,145 @@ mod tests {
         assert_eq!(runs, 1, "the refusal happened before any run row");
         let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_file(&index_path);
+    }
+    // ── graph S5: the SQL-side pins ────────────────────────────────────────
+    #[cfg(test)]
+    mod s5_pins {
+        use super::*;
+
+        /// The three-file fixture: helper.rs defines `helper_fn`; main.rs
+        /// imports it through `crate::helper::helper_fn` and calls it; the
+        /// third file is untouched by the edges.
+        fn s5_repo(label: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "brain-code-core-s5-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0),
+            ));
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(
+                dir.join("src/main.rs"),
+                "mod helper;\nuse crate::helper::helper_fn;\n\nfn main() {\n    helper_fn();\n}\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join("src/helper.rs"), "pub fn helper_fn() {}\n").unwrap();
+            std::fs::write(dir.join("src/unrelated.rs"), "pub fn standalone() {}\n").unwrap();
+            let run = |args: &[&str]| {
+                let output = Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "git {args:?} failed in the fixture"
+                );
+            };
+            run(&["init", "-b", "main"]);
+            run(&["add", "-A"]);
+            run(&[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-m",
+                "s5 fixture",
+            ]);
+            dir
+        }
+
+        /// callers_of is EXACT on the three-file fixture: one calls edge,
+        /// main.rs's `main` → helper.rs's `helper_fn`; the imports edge
+        /// rides separately (kind 'imports', file-to-file); the unrelated
+        /// file carries no edges. A re-ingest of the SAME tree reproduces
+        /// the same hashes (the derivation is deterministic), and the run
+        /// counts still verify with code_edge in the tables.
+        #[test]
+        fn s5_callers_of_is_exact_and_the_hashes_are_stable_across_reingests() {
+            let repo = s5_repo("exact");
+            let (index, _index_path) = scratch_index("s5");
+            let report = ingest(&index, &repo, &FakeEncoder::new("test", 8), None).unwrap();
+            assert!(report.chunks > 0);
+
+            // The helper_fn symbol id, by its qualified name.
+            let helper_id: i64 = index
+                .conn()
+                .query_row(
+                    "SELECT s.id FROM code_symbol s JOIN code_file f ON f.id = s.file_id \
+                     WHERE s.name = 'helper_fn'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+
+            let callers = crate::recall::callers_of(&index, helper_id, 10).unwrap();
+            assert_eq!(callers.len(), 1, "exactly one caller: {callers:?}");
+            assert!(callers[0].caller_path.ends_with("main.rs"));
+            assert_eq!(callers[0].caller_symbol, "main");
+            assert!(callers[0].callee_path.ends_with("helper.rs"));
+            assert_eq!(callers[0].callee_symbol, "helper_fn");
+            let callees = crate::recall::callees_of(&index, helper_id, 10).unwrap();
+            let _ = callees; // the symmetric surface compiles; the exact pin is callers'
+
+            // The hashes, snapshot before the re-ingest.
+            let hashes_before: Vec<String> = {
+                let mut stmt = index
+                    .conn()
+                    .prepare("SELECT content_hash FROM code_edge ORDER BY id")
+                    .unwrap();
+                stmt.query_map([], |r| r.get(0))
+                    .unwrap()
+                    .flatten()
+                    .collect()
+            };
+            assert!(!hashes_before.is_empty(), "edges exist");
+
+            // The re-ingest of the SAME tree: no file changed, the edge set
+            // is DERIVED and rebuilt for changed files — nothing changed, so
+            // the hashes are identical.
+            let _ = ingest(&index, &repo, &FakeEncoder::new("test", 8), None).unwrap();
+            let hashes_after: Vec<String> = {
+                let mut stmt = index
+                    .conn()
+                    .prepare("SELECT content_hash FROM code_edge ORDER BY id")
+                    .unwrap();
+                stmt.query_map([], |r| r.get(0))
+                    .unwrap()
+                    .flatten()
+                    .collect()
+            };
+            assert_eq!(
+                hashes_before, hashes_after,
+                "the derivation is deterministic"
+            );
+
+            // The imports edge: main.rs → helper.rs, file-to-file.
+            let imports_edges: i64 = index
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM code_edge WHERE kind = 'imports'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(imports_edges, 1, "one file-to-file imports edge");
+
+            // The unrelated file carries no outgoing edges.
+            let unrelated_edges: i64 = index
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM code_edge e JOIN code_file f ON f.id = e.src_file_id \
+                     WHERE f.path LIKE '%unrelated%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(unrelated_edges, 0);
+        }
     }
 }

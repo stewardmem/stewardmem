@@ -129,10 +129,23 @@ pub struct RefDraft {
     pub symbol_index: Option<usize>,
 }
 
-#[derive(Debug)]
+/// One import declaration (graph S5 step 2): the raw path text, the
+/// names it brings in explicitly (empty for a glob), the glob flag.
+/// Globs and re-exports stay unresolved — the resolve layer refuses to
+/// name anything a glob brings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportDraft {
+    /// The RAW path text as written (`crate::a::B`, `./foo`).
+    pub path: String,
+    pub names: Vec<String>,
+    pub is_glob: bool,
+    pub start_line: usize,
+}
+
 pub struct ParsedFile {
     pub symbols: Vec<SymbolDraft>,
     pub refs: Vec<RefDraft>,
+    pub imports: Vec<ImportDraft>,
     pub has_error: bool,
     /// Byte ranges of TOP-LEVEL nodes that belong to no definition — the
     /// windowed-chunk material (§2 S4). Empty when every top-level node is a
@@ -346,9 +359,136 @@ pub fn parse(lang: FileLang, src: &str) -> Result<ParsedFile, CodeIndexError> {
         }
     });
 
+    // Pass 3 (graph S5): the import declarations. Rust `use` trees and
+    // TS import statements; globs flagged, never name-listed.
+    let mut imports: Vec<ImportDraft> = Vec::new();
+    walk(tree.root_node(), &mut |node| {
+        let kind = node.kind();
+        if is_rust && kind == "use_declaration" {
+            let argument = node
+                .child(1)
+                .map(|c| &src[c.start_byte()..c.end_byte()])
+                .unwrap_or("");
+            let argument = argument.trim();
+            if argument.is_empty() {
+                return;
+            }
+            let start_line = node.start_position().row + 1;
+            if let Some(scope_end) = argument.rfind("::*") {
+                // `use a::b::*` — a glob: the path is the scope, no names.
+                imports.push(ImportDraft {
+                    path: argument[..scope_end].to_string(),
+                    names: Vec::new(),
+                    is_glob: true,
+                    start_line,
+                });
+            } else if argument.contains('{') && argument.contains('}') {
+                // `use a::b::{A, B}` — explicit names, the scope prefix.
+                let (scope, list) = argument
+                    .rsplit_once('{')
+                    .map(|(a, b)| {
+                        (
+                            a.trim_end_matches(":: ")
+                                .trim_end_matches("::")
+                                .trim_end()
+                                .to_string(),
+                            b.to_string(),
+                        )
+                    })
+                    .unwrap_or((String::new(), String::new()));
+                let names: Vec<String> = list
+                    .trim_end_matches('}')
+                    .split(',')
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty() && n != "self")
+                    .collect();
+                imports.push(ImportDraft {
+                    path: scope,
+                    names,
+                    is_glob: false,
+                    start_line,
+                });
+            } else {
+                // `use a::b::C` — the last segment is the name.
+                let segments: Vec<&str> = argument.split("::").collect();
+                let name = segments.last().copied().unwrap_or("").to_string();
+                imports.push(ImportDraft {
+                    path: argument.to_string(),
+                    names: vec![name],
+                    is_glob: false,
+                    start_line,
+                });
+            }
+        } else if !is_rust && kind == "import_statement" {
+            let text = &src[node.start_byte()..node.end_byte()];
+            let start_line = node.start_position().row + 1;
+            // The source string: the quoted tail.
+            let path = text
+                .rsplit_once("from")
+                .map(|(_, tail)| {
+                    let t = tail.trim().trim_end_matches(';');
+                    t.trim_start_matches('"')
+                        .trim_start_matches('\'')
+                        .trim_end_matches('"')
+                        .trim_end_matches('\'')
+                        .trim()
+                        .to_string()
+                })
+                .unwrap_or_default();
+            if path.is_empty() {
+                return;
+            }
+            let is_glob = text.contains("* as") || text.contains("*, ");
+            if is_glob {
+                imports.push(ImportDraft {
+                    path,
+                    names: Vec::new(),
+                    is_glob: true,
+                    start_line,
+                });
+                return;
+            }
+            // Named imports inside braces; a bare default import is one
+            // name (the identifier before `from`).
+            let names: Vec<String> =
+                if let (Some(open), Some(close)) = (text.find('{'), text.find('}')) {
+                    let list = &text[open + 1..close];
+                    list.split(',')
+                        .map(|n| {
+                            // `a as b` imports as `b` (the LOCAL name is what
+                            // references use).
+                            n.trim().rsplit_once(" as ").map_or_else(
+                                || n.trim().to_string(),
+                                |(_, alias)| alias.trim().to_string(),
+                            )
+                        })
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                } else {
+                    text.strip_prefix("import")
+                        .map(|rest| {
+                            rest.split_whitespace()
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .to_string()
+                        })
+                        .map(|n| if n.is_empty() { Vec::new() } else { vec![n] })
+                        .unwrap_or_default()
+                };
+            imports.push(ImportDraft {
+                path,
+                names,
+                is_glob: false,
+                start_line,
+            });
+        }
+    });
+
     Ok(ParsedFile {
         symbols,
         refs,
+        imports,
         has_error,
         nondef_top_ranges,
     })

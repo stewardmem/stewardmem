@@ -139,12 +139,22 @@ pub(crate) fn like_contains_pattern(needle: &str) -> String {
 /// clamped). Fail-open by contract: any storage error reads as "no reuse
 /// candidates", never a failed run read. Stored forms — the read seam
 /// (snippet sanitize + clamp) stays handler-side.
+/// A reuse candidate: (id, title, content, valid_from, valid_to) — the
+/// S3 validity window rides the row.
+pub(crate) type ReuseCandidate = (
+    i64,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 pub(crate) fn reuse_candidates(
     conn: &Connection,
     domain: &str,
     q: &str,
     now: i64,
-) -> Vec<(i64, Option<String>, String, Option<String>, Option<String>)> {
+) -> Vec<ReuseCandidate> {
     let mut out = Vec::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT id,title,content,valid_from,valid_to FROM knowledge \

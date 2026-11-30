@@ -219,14 +219,14 @@ fn like_file_ids(
 
 /// Reciprocal-rank fusion of ranked id lists: score = Σ 1/(RRF_K + rank),
 /// 1-based ranks. The kernel's fusion shape, at the kernel's constant.
-fn rrf_fuse(lists: &[Vec<(i64, f64)>]) -> Vec<(i64, f64)> {
-    let mut scores: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+fn rrf_fuse<K: Ord + Clone>(lists: &[Vec<(K, f64)>]) -> Vec<(K, f64)> {
+    let mut scores: std::collections::BTreeMap<K, f64> = std::collections::BTreeMap::new();
     for list in lists {
         for (rank, (id, _)) in list.iter().enumerate() {
-            *scores.entry(*id).or_insert(0.0) += 1.0 / (RRF_K + rank as f64 + 1.0);
+            *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
     }
-    let mut fused: Vec<(i64, f64)> = scores.into_iter().collect();
+    let mut fused: Vec<(K, f64)> = scores.into_iter().collect();
     fused.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     fused
 }
@@ -530,6 +530,171 @@ fn arm_recall_of(gold_files: &[String], hits: &[FileHit]) -> ArmRecall {
         at_10: r10,
         hit_at_10: hit10,
     }
+}
+
+//
+/// One call edge as the graph surface reads it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CallEdge {
+    pub caller_path: String,
+    pub caller_symbol: String,
+    pub callee_path: String,
+    pub callee_symbol: String,
+}
+
+/// The callers of one symbol: the 'calls' edges whose DESTINATION is the
+/// symbol, joined to both sides' names. Exact by construction — the
+/// resolver stored only edges it could name.
+pub fn callers_of(
+    index: &CodeIndex,
+    symbol_id: i64,
+    limit: usize,
+) -> Result<Vec<CallEdge>, CodeIndexError> {
+    edge_direction(index, symbol_id, "dst", limit)
+}
+
+/// The callees: the same edges from the SOURCE side.
+pub fn callees_of(
+    index: &CodeIndex,
+    symbol_id: i64,
+    limit: usize,
+) -> Result<Vec<CallEdge>, CodeIndexError> {
+    edge_direction(index, symbol_id, "src", limit)
+}
+
+fn edge_direction(
+    index: &CodeIndex,
+    symbol_id: i64,
+    side: &str,
+    limit: usize,
+) -> Result<Vec<CallEdge>, CodeIndexError> {
+    let (filter, caller_join, callee_join) = if side == "dst" {
+        ("e.dst_symbol_id = ?1", "sf", "df")
+    } else {
+        ("e.src_symbol_id = ?1", "sf", "df")
+    };
+    // `side` names the EDGE's own side: the caller of a dst-edge is the
+    // src file; the callee of a src-edge is the dst file. One statement,
+    // both directions, the join order fixed by the side.
+    let sql = if side == "dst" {
+        "SELECT sf.path, ss.name, df.path, ds.name \
+         FROM code_edge e \
+         JOIN code_file sf ON sf.id = e.src_file_id \
+         JOIN code_file df ON df.id = e.dst_file_id \
+         LEFT JOIN code_symbol ss ON ss.id = e.src_symbol_id \
+         LEFT JOIN code_symbol ds ON ds.id = e.dst_symbol_id \
+         WHERE e.kind = 'calls' AND e.dst_symbol_id = ?1 LIMIT ?2"
+    } else {
+        "SELECT sf.path, ss.name, df.path, ds.name \
+         FROM code_edge e \
+         JOIN code_file sf ON sf.id = e.src_file_id \
+         JOIN code_file df ON df.id = e.dst_file_id \
+         LEFT JOIN code_symbol ss ON ss.id = e.src_symbol_id \
+         LEFT JOIN code_symbol ds ON ds.id = e.dst_symbol_id \
+         WHERE e.kind = 'calls' AND e.src_symbol_id = ?1 LIMIT ?2"
+    };
+    let _ = (filter, caller_join, callee_join);
+    let conn = index.conn();
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(rusqlite::params![symbol_id, limit as i64], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (caller_path, caller_symbol, callee_path, callee_symbol) = row?;
+        out.push(CallEdge {
+            caller_path,
+            caller_symbol: caller_symbol.unwrap_or_default(),
+            callee_path,
+            callee_symbol: callee_symbol.unwrap_or_default(),
+        });
+    }
+    Ok(out)
+}
+
+/// The DENSE arm (graph S5 step 6): KNN over the chunk vectors, chunk
+/// rows folded to their files, first appearance per file — the same
+/// fold the other arms use. STANDALONE by law: the frozen baseline's
+/// arms (ARM_NAMES, run_baseline) are untouched — wiring dense into the
+/// fused arm would move the frozen recall table (the C0 hard stop), so
+/// this arm fuses with the lexical arms ONLY through
+/// [`arm_dense_fused`], the opt-in surface.
+pub fn arm_dense(
+    index: &CodeIndex,
+    query: &[f32],
+    depth: usize,
+) -> Result<Vec<FileHit>, CodeIndexError> {
+    let conn = index.conn();
+    // The full chunk-id set: the KNN's filter is an id set inside the
+    // query (R-6's law — never a metadata column).
+    let chunk_ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM code_chunk ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.flatten().collect()
+    };
+    let ids = knn_chunk_ids(index, query, depth, &chunk_ids)?;
+    let mut hits: Vec<FileHit> = Vec::new();
+    let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    for (rank, chunk_id) in ids.iter().enumerate() {
+        let (file_id, path): (i64, String) = {
+            let mut stmt =
+                conn.prepare("SELECT f.id, f.path FROM code_chunk c JOIN code_file f ON f.id = c.file_id WHERE c.id = ?1")?;
+            let row = stmt
+                .query_row([chunk_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            match row {
+                Some(pair) => pair,
+                None => continue,
+            }
+        };
+        if seen.insert(file_id) {
+            hits.push(FileHit {
+                path,
+                score: 1.0 / (RRF_K + rank as f64 + 1.0),
+            });
+        }
+        if hits.len() >= depth {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+/// The opt-in dense-fused surface: the two lexical arms and the dense
+/// arm, fused by the SAME [`rrf_fuse`] — never routed (the Embeddings-vs-
+/// Grep law: fusion, not routing). The baseline's `fused` arm is
+/// UNTOUCHED (the frozen-table law); this is its own entry point.
+pub fn arm_dense_fused(
+    index: &CodeIndex,
+    plan: &QueryPlan,
+    depth: usize,
+    query: &[f32],
+) -> Result<Vec<FileHit>, CodeIndexError> {
+    let file_bm25 = arm_file_bm25(index, plan, depth)?;
+    let chunk_symbol = arm_chunk_symbol(index, plan, depth)?;
+    let dense = arm_dense(index, query, depth)?;
+    let lists: Vec<Vec<(String, f64)>> = vec![
+        file_bm25
+            .iter()
+            .map(|h| (h.path.clone(), h.score))
+            .collect(),
+        chunk_symbol
+            .iter()
+            .map(|h| (h.path.clone(), h.score))
+            .collect(),
+        dense.iter().map(|h| (h.path.clone(), h.score)).collect(),
+    ];
+    let fused = rrf_fuse(&lists);
+    Ok(fused
+        .into_iter()
+        .take(depth)
+        .map(|(path, score)| FileHit { path, score })
+        .collect())
 }
 
 /// Run the frozen set through the three arms against a built index. The set
@@ -1178,3 +1343,5 @@ mod tests {
         );
     }
 }
+
+// ── graph S5: the edge queries and the dense arm ────────────────────────
