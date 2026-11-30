@@ -316,3 +316,60 @@ pub async fn post_workflow_scaffold_sign(
         core::SignOutcome::Refused(refusal) => Err(refusal_error(refusal.code, &refusal.detail)),
     }
 }
+
+/// `POST /workflow/scaffolds/bench-runs` — SI1's recording route (A-3's
+/// shape: the CLI COMPUTES; this route RECORDS). The route recomputes
+/// `raw_sha256` over the posted raw output and refuses on mismatch — it
+/// verifies, it does not trust. It runs nothing: the stored row is the
+/// evidence, the audit row is the act.
+/// The POST body: the CLI's computed run (A-3's shape).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ScaffoldBenchRunBody {
+    pub scaffold_id: i64,
+    pub split: String,
+    pub corpus_hash: String,
+    pub commit: String,
+    pub metric: String,
+    pub value: f64,
+    pub raw_output: String,
+}
+
+pub async fn post_workflow_scaffold_bench_runs(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+    Json(body): Json<ScaffoldBenchRunBody>,
+) -> Result<Json<serde_json::Value>, HandlerError> {
+    let principal = principal.0;
+    // The record is an act (it feeds the sign's paired evidence), so the
+    // gate is bare `Write` on global — the same posture as the proposals
+    // route: inert until a human signs, and the recording principal is
+    // audited.
+    super::authorize(&principal, crate::auth::Action::Write, "", "global")?;
+    let pool = super::resolve_domain_pool(&state.registry, None)?;
+
+    let who = super::recall::principal_label(&principal);
+    let outcome = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
+        let conn = pool.get().map_err(HandlerError::db_down)?;
+        crate::service::scaffold::record_bench_run(
+            &conn,
+            &crate::service::scaffold::BenchRunInput {
+                scaffold_id: body.scaffold_id,
+                split: &body.split,
+                corpus_hash: &body.corpus_hash,
+                commit: &body.commit,
+                metric: &body.metric,
+                value: body.value,
+                raw_output: &body.raw_output,
+                recorded_by: &who,
+            },
+        )
+        .map_err(|e| HandlerError::bad_request("scaffold_invalid_input", e.to_string()))
+    })
+    .await
+    .map_err(|e| HandlerError::internal(format!("bench-run record task: {e}")))??;
+
+    Ok(Json(serde_json::json!({
+        "run_id": outcome.run_id,
+        "audit_row_id": outcome.audit_row_id,
+    })))
+}

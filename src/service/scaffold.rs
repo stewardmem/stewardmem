@@ -222,6 +222,9 @@ pub struct BenchRunInput<'a> {
     pub metric: &'a str,
     pub value: f64,
     pub raw_output: &'a str,
+    /// The recording principal (A-3: the CLI computes, the route
+    /// records — the route's caller is the audit row's actor).
+    pub recorded_by: &'a str,
 }
 
 /// What one record-bench-run act did.
@@ -265,7 +268,7 @@ pub fn record_bench_run(
         let audit_row_id = record_tenant_checked(
             tx,
             AuditKind::Workflow,
-            "operator",
+            input.recorded_by,
             "scaffold.bench_run",
             AuditStatus::Ok,
             &format!(

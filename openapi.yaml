@@ -9746,6 +9746,37 @@ paths:
         "400": { description: scaffold_invalid_input — scaffold_id is not an integer }
         "401": { description: Not authenticated }
         "403": { description: Not authorized }
+    post:
+      summary: Record one computed bench run (Write; A-3's shape — the CLI computes, the route records)
+      description: >
+        SI1's recording route. The caller (the local bench runner) computes the
+        run and posts the raw output; the route RECOMPUTES raw_sha256 over the
+        posted bytes and stores the row — it verifies, it does not trust, and
+        it runs nothing. The row is the paired evidence a sign re-derives its
+        verdict from; the audit row names the recording principal.
+      operationId: recordWorkflowScaffoldBenchRun
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scaffold_id, split, corpus_hash, commit, metric, value, raw_output]
+              properties:
+                scaffold_id: { type: integer }
+                split: { type: string, enum: [dev, held_out] }
+                corpus_hash: { type: string }
+                commit: { type: string }
+                metric: { type: string }
+                value: { type: number }
+                raw_output: { type: string }
+      responses:
+        "200":
+          description: The run recorded — {run_id, audit_row_id}
+        "400": { description: scaffold_invalid_input — split not one of dev/held_out }
+        "401": { description: Not authenticated }
+        "403": { description: Not authorized }
   /workflow/scaffolds/proposals:
     post:
       summary: Record a candidate and its proposal (Write; the proposal is inert until a human signs it)

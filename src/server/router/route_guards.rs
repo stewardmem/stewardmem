@@ -871,6 +871,7 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // role-less refusals) lives in the HANDLER's role gate, per A-9.
     ("/workflow/scaffolds", "Read"),
     ("/workflow/scaffolds/bench-runs", "Read"),
+    ("/workflow/scaffolds/bench-runs", "Write"),
     ("/workflow/scaffolds/proposals", "Write"),
     ("/workflow/scaffolds/{id}/sign", "Write"),
     ("/workflow/delivery/due", "Write"),

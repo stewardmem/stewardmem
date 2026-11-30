@@ -4444,7 +4444,11 @@ export interface paths {
          */
         get: operations["listWorkflowScaffoldBenchRuns"];
         put?: never;
-        post?: never;
+        /**
+         * Record one computed bench run (Write; A-3's shape — the CLI computes, the route records)
+         * @description SI1's recording route. The caller (the local bench runner) computes the run and posts the raw output; the route RECOMPUTES raw_sha256 over the posted bytes and stores the row — it verifies, it does not trust, and it runs nothing. The row is the paired evidence a sign re-derives its verdict from; the audit row names the recording principal.
+         */
+        post: operations["recordWorkflowScaffoldBenchRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -17126,6 +17130,58 @@ export interface operations {
                 content?: never;
             };
             /** @description scaffold_invalid_input — scaffold_id is not an integer */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authorized */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    recordWorkflowScaffoldBenchRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    scaffold_id: number;
+                    /** @enum {string} */
+                    split: "dev" | "held_out";
+                    corpus_hash: string;
+                    commit: string;
+                    metric: string;
+                    value: number;
+                    raw_output: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The run recorded — {run_id, audit_row_id} */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description scaffold_invalid_input — split not one of dev/held_out */
             400: {
                 headers: {
                     [name: string]: unknown;

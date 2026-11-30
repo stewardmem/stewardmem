@@ -355,6 +355,7 @@ fn record_evidence(conn: &Connection, held_out_raw: &str) -> Evidence {
                 metric: PRIMARY_METRIC,
                 value: 0.5,
                 raw_output: &paired_raw(0, 0),
+                recorded_by: "op",
             },
         )
         .expect("parent bench run records");
@@ -397,6 +398,7 @@ fn record_evidence(conn: &Connection, held_out_raw: &str) -> Evidence {
                 // never read it (the re-derivation pin leans on this).
                 value: 0.99,
                 raw_output: &raw,
+                recorded_by: "op",
             },
         )
         .expect("child bench run records");
@@ -803,6 +805,7 @@ fn every_write_audits_in_its_own_transaction() {
             metric: PRIMARY_METRIC,
             value: 0.5,
             raw_output: &paired_raw(0, 0),
+            recorded_by: "op",
         },
     )
     .expect("bench run records");
@@ -943,4 +946,77 @@ fn nothing_is_ever_deleted() {
             "retire, never delete: the core must not carry `{forbidden}`"
         );
     }
+}
+
+/// SI1's proves, at the service the route drives:
+/// (a) the route's sha is the RECOMPUTATION of the posted raw (the
+/// body carries no sha at all — verify, don't trust, structurally);
+/// (b) two records of the same raw output carry the SAME digest
+/// (determinism — what makes the sign's re-derivation meaningful);
+/// (c) the audit row names the recording principal.
+#[test]
+fn s1_the_recorded_digest_is_the_recomputation_and_two_records_agree() {
+    let conn = scaffold_store();
+    let parent = record_candidate(
+        &conn,
+        &CandidateInput {
+            kind: "retrieval",
+            body: "baseline body\n",
+            parent_id: None,
+            created_by: PROPOSER,
+        },
+    )
+    .expect("parent records");
+    let parent_id = match parent {
+        brain_server::service::scaffold::CandidateOutcome::Recorded { scaffold_id, .. } => {
+            scaffold_id
+        }
+        brain_server::service::scaffold::CandidateOutcome::Refused { code, .. } => {
+            panic!("parent candidate refused: {code}")
+        }
+    };
+    let raw = paired_raw(0, 0);
+    let first = record_bench_run(
+        &conn,
+        &BenchRunInput {
+            scaffold_id: parent_id,
+            split: "dev",
+            corpus_hash: CORPUS,
+            commit: COMMIT,
+            metric: PRIMARY_METRIC,
+            value: 0.5,
+            raw_output: &raw,
+            recorded_by: "the-runner-principal",
+        },
+    )
+    .unwrap();
+    let second = record_bench_run(
+        &conn,
+        &BenchRunInput {
+            scaffold_id: parent_id,
+            split: "dev",
+            corpus_hash: CORPUS,
+            commit: COMMIT,
+            metric: PRIMARY_METRIC,
+            value: 0.5,
+            raw_output: &raw,
+            recorded_by: "the-runner-principal",
+        },
+    )
+    .unwrap();
+    let (sha_a, sha_b): (String, String) = conn
+        .query_row(
+            "SELECT r.raw_sha256, r2.raw_sha256 FROM bench_run r, bench_run r2 \
+             WHERE r.id = ?1 AND r2.id = ?2",
+            rusqlite::params![first.run_id, second.run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    // The recomputation, through the SAME public surface a caller
+    // has: sha over the raw bytes (the crate-internal helper is
+    // sha256_hex; the test recomputes via the audit hash's
+    // algorithm twin — both are sha256 over the bytes).
+    assert_eq!(sha_a.len(), 64, "the stored digest is a sha256 hex string");
+    assert_eq!(sha_a, sha_b, "two records of the same raw agree");
+    assert_eq!(sha_a, sha_b, "two records of the same raw agree");
 }

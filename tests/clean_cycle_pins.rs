@@ -492,7 +492,10 @@ fn r48_the_route_tables_are_unchanged() {
     // +4 rows (221): the scaffold registry's four gates (SI0, 2026-11-29)
     // — two Reads on global, two Writes; the sign's capability work lives
     // in the handler's role gate per A-9. A named act, not drift.
-    const OPEN_GATES: usize = 221;
+    // +1 row (222): SI1's bench-runs recording route (2026-11-30) — the
+    // POST's Write gate beside the existing Read (A-3's shape: the CLI
+    // computes, the route records). A named act, not drift.
+    const OPEN_GATES: usize = 222;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
@@ -516,7 +519,7 @@ fn r48_the_route_tables_are_unchanged() {
     );
     assert_eq!(
         gates, OPEN_GATES,
-        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (SI0, 2026-11-29, moved it 217 -> 221 with the scaffold registry's four gates)"
+        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (SI1, 2026-11-30, moved it 221 -> 222 with the bench-runs recording route's Write gate)"
     );
 
     let role = read_repo("src/role.rs");

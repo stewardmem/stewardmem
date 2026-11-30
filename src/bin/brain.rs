@@ -22,6 +22,7 @@ mod wfm_import;
 
 use http::{delete, get, post, url_encode};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::process::exit;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8765";
@@ -255,6 +256,12 @@ const SUBCOMMANDS: &[Subcommand] = &[
         json: false,
         run: cmd_entity_collisions,
         usage: "brain entity-collisions --db PATH [--limit N]\n                 (graph S4: the same-name entity collision report — READ-ONLY, --db REQUIRED\n                 and must be a COPY (drills never touch the served store); entities whose\n                 edges reach >= 2 distinct domains, ranked by source spread, up to five\n                 sanitized evidence titles each; decides nothing — the report is read)",
+    },
+    Subcommand {
+        name: "scaffold-bench",
+        json: false,
+        run: cmd_scaffold_bench,
+        usage: "brain scaffold-bench --repo-root DIR --scaffold-id N --corpus-hash H [--split dev|held-out] [--held-out-file PATH] [--index PATH] [--commit SHA]\n                 (SI1: the local bench runner — A-3's shape: the CLI COMPUTES the recall run\n                 over the split and POSTS it to /workflow/scaffolds/bench-runs; the route\n                 records. dev = the embedded 46; held-out = the operator's file OUTSIDE\n                 any work tree — an in-tree file is refused split_not_held_out)",
     },
     Subcommand {
         name: "code-index recall",
@@ -2461,6 +2468,128 @@ fn cmd_coder_run(args: &[String]) -> Result<(), String> {
         "coder run: stop={} turns={} audit_rows={}",
         report.stop_reason, report.turns, report.audit_rows
     );
+    Ok(())
+}
+
+/// The split loader (SI1): dev is the embedded 46; held-out is the
+/// operator's file — which must live OUTSIDE any work tree (the repo
+/// root and the CWD are the work trees this CLI knows). An in-tree file
+/// is refused `split_not_held_out` — a bench the repo can edit is a
+/// bench the repo can pass.
+fn load_split_entries(
+    split: &str,
+    held_out_file: Option<&str>,
+    repo_root: &Path,
+) -> Result<Vec<brain_code_core::recall_set::RecallEntry>, String> {
+    match split {
+        "dev" => brain_code_core::recall_set::load_embedded()
+            .map_err(|e| format!("the embedded recall set failed to load: {e}")),
+        "held-out" => {
+            let Some(file) = held_out_file else {
+                return Err("held-out needs --held-out-file PATH (outside any work tree)".into());
+            };
+            let resolved =
+                std::fs::canonicalize(file).map_err(|e| format!("held-out file {}: {e}", file))?;
+            for tree in [
+                repo_root.to_path_buf(),
+                std::env::current_dir().map_err(|e| format!("cwd: {e}"))?,
+            ] {
+                let tree = tree.canonicalize().unwrap_or(tree);
+                if resolved.starts_with(&tree) {
+                    return Err(format!(
+                        "split_not_held_out: {} lives inside the work tree {} — the held-out \
+                         set is the operator's, outside any work tree",
+                        resolved.display(),
+                        tree.display()
+                    ));
+                }
+            }
+            brain_code_core::recall_set::load(&resolved).map_err(|e| format!("held-out load: {e}"))
+        }
+        other => Err(format!("split '{other}' is not one of dev/held-out")),
+    }
+}
+
+/// The canonical raw output: the report's JSON — struct order, serde's
+/// deterministic floats. Two runs over the same index and entries
+/// serialize byte-identically (the pin).
+fn bench_raw_output(report: &brain_code_core::recall::RecallReport) -> Result<String, String> {
+    serde_json::to_string(report).map_err(|e| format!("serialize: {e}"))
+}
+
+fn cmd_scaffold_bench(args: &[String]) -> Result<(), String> {
+    let (positionals, flags) = parse_flags(args)?;
+    let flag = |name: &str| -> Option<String> {
+        flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
+    };
+    let _ = positionals;
+    let Some(root) = flag("repo-root") else {
+        return usage_err("scaffold-bench needs --repo-root DIR".into());
+    };
+    let Some(scaffold_id) = flag("scaffold-id").and_then(|v| v.parse::<i64>().ok()) else {
+        return usage_err(
+            "scaffold-bench needs --scaffold-id N (the candidate the run scores)".into(),
+        );
+    };
+    let Some(corpus_hash) = flag("corpus-hash") else {
+        return usage_err("scaffold-bench needs --corpus-hash H (the split's own hash)".into());
+    };
+    let root = PathBuf::from(&root);
+    let split = flag("split").unwrap_or_else(|| "dev".into());
+    let index_path = code_index_path(&root, &flags);
+    if !index_path.exists() {
+        return Err(format!(
+            "no index at {} — run `brain code-index ingest {}` first",
+            index_path.display(),
+            root.display()
+        ));
+    }
+    let index = brain_code_core::schema::CodeIndex::open(&index_path, &CodeIndexVecHost)
+        .map_err(|e| format!("open {}: {e}", index_path.display()))?;
+    let entries = load_split_entries(&split, flag("held-out-file").as_deref(), &root)?;
+    let report = brain_code_core::recall::run_baseline(&index, &entries)
+        .map_err(|e| format!("recall refused: {e}"))?;
+    let raw_output = bench_raw_output(&report)?;
+    let value = report
+        .arms
+        .iter()
+        .find(|a| a.arm == "fused" && a.kind == "all")
+        .map(|a| a.recall_at_10)
+        .ok_or("the fused/all row is missing from the report")?;
+    let commit = flag("commit").unwrap_or_else(|| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD"])
+            .output();
+        out.ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_else(|| "unknown".into())
+    });
+    let url = std::env::var("BRAIN_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into());
+    let body = serde_json::json!({
+        "scaffold_id": scaffold_id,
+        "split": if split == "held-out" { "held_out" } else { split.as_str() },
+        "corpus_hash": corpus_hash,
+        "commit": commit,
+        "metric": "recall@10",
+        "value": value,
+        "raw_output": raw_output,
+    });
+    let client = reqwest::blocking::Client::new();
+    let endpoint = format!("{url}/workflow/scaffolds/bench-runs");
+    let response = client
+        .post(&endpoint)
+        .json(&body)
+        .send()
+        .map_err(|e| format!("POST {endpoint}: {e}"))?;
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("POST {endpoint} refused ({status}): {text}"));
+    }
+    println!("scaffold-bench: recorded run for scaffold {scaffold_id} split {split} → {text}");
     Ok(())
 }
 
@@ -7713,6 +7842,40 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// SI1's split-loader law: an in-tree held-out file is refused
+    /// `split_not_held_out` — a bench the repo can edit is a bench the
+    /// repo can pass. A file OUTSIDE the tree loads.
+    #[test]
+    fn s1_an_in_tree_held_out_file_is_refused_split_not_held_out() {
+        let tree = std::env::temp_dir().join(format!("s1-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&tree).expect("tree dir");
+        let inside = tree.join("held-out.json");
+        std::fs::write(&inside, "[]").expect("seed");
+        let refused = load_split_entries("held-out", Some(inside.to_str().expect("path")), &tree);
+        let refused = match refused {
+            Err(message) => message,
+            Ok(_) => panic!("the in-tree file must refuse"),
+        };
+        assert!(
+            refused.contains("split_not_held_out"),
+            "the refusal names the code: {refused}"
+        );
+        // Outside the tree: loads (empty entries are a valid split file).
+        let outside_dir = std::env::temp_dir().join(format!("s1-out-{}", std::process::id()));
+        std::fs::create_dir_all(&outside_dir).expect("outside dir");
+        let outside = outside_dir.join("held-out.json");
+        std::fs::write(
+            &outside,
+            r#"{"id":"ho-1","question":"what moved the anchors","origin":"the operator","gold_files":["src/main.rs"],"gold_symbols":[],"has_identifier":true}"#,
+        )
+        .expect("seed");
+        let loaded = load_split_entries("held-out", Some(outside.to_str().expect("path")), &tree)
+            .expect("an outside file loads");
+        assert_eq!(loaded.len(), 1, "the operator's entry loaded");
+        // And an unknown split is a named refusal.
+        assert!(load_split_entries("live", None, &tree).is_err());
+    }
+
     use super::*;
     use std::path::Path;
 

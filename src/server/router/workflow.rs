@@ -597,7 +597,8 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         )
         .route(
             "/workflow/scaffolds/bench-runs",
-            get(handlers::scaffold::get_workflow_scaffold_bench_runs),
+            get(handlers::scaffold::get_workflow_scaffold_bench_runs)
+                .post(handlers::scaffold::post_workflow_scaffold_bench_runs),
         )
         .route(
             "/workflow/scaffolds/proposals",
