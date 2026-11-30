@@ -155,7 +155,7 @@ brain-coder-core = { path = "crates/brain-coder-core" }
 # and zero registry entries to the lockfile.
 brain-evolve-core = { path = "crates/brain-evolve-core" }
 # Core Embedding
-model2vec-rs = "0.3"
+model2vec-rs = "0.5.1"
 # v1.28 "Caliber": the neural-tier runtime (BGE-M3 dense+sparse+colbert +
 # bge-reranker-v2-m3). Optional — only pulled by `neural-embed`/`rerank-tier`.
 # 2026-10-04 bump 6.0.2 → 7.1.0. The `ort` coupling that drove
