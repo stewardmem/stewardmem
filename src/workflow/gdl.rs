@@ -3200,10 +3200,11 @@ fn triage_candidates_section(case: &GdlCase) -> String {
             label.as_ref().map_or(0, |l| l.chars().count() + 1),
         );
         let title: String = h.title.chars().take(title_budget).collect();
-        match label {
-            Some(label) => lines.push(format!("{} — {title} {label}", kb_cite(h.id))),
-            None => lines.push(format!("{} — {title}", kb_cite(h.id))),
-        }
+        let line = match label {
+            Some(label) => format!("{} — {title} {label}", kb_cite(h.id)),
+            None => format!("{} — {title}", kb_cite(h.id)),
+        };
+        lines.push(line);
     }
     lines.join("\n")
 }

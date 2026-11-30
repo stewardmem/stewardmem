@@ -83,9 +83,9 @@ impl StreamFn for CoderHttpStream {
 fn materialize(
     collected: Vec<Result<StreamEvent, crate::agentloop::provider::ProviderError>>,
 ) -> Vec<Result<AssistantMessageEvent, StreamError>> {
-    let mut out: Vec<Result<AssistantMessageEvent, StreamError>> = Vec::new();
-    let mut open_calls: usize = 0;
-    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut open_calls = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
     let mut done = false;
     for event in collected.into_iter() {
         let event = match event {
