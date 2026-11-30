@@ -99,8 +99,8 @@ impl FsSeam for WorkspaceSeam {
     }
 
     fn exec(&self, _: &str) -> Result<String, EnvError> {
-        // RP6 ships NO exec path: the mediated exec tool is the kernel's,
-        // and D-1/D-2's signature is its prerequisite (RP7).
+        // This body ships NO exec path: the mediated exec tool is the
+        // kernel's, and its signing act is the prerequisite for adding one.
         Err(EnvError::Denied("exec is not part of this body".into()))
     }
 }

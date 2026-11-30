@@ -35,6 +35,15 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
         "provider",
         "display",
     ),
+    // The executor seam's refusal. `workflow` category: the governed coding
+    // lane. The Display is label-only by pin — no secret, no path, no
+    // newline — and the body's verdict rides the outcome enum, not the error.
+    (
+        "ExecutorError",
+        "agentloop/executor.rs",
+        "workflow",
+        "display",
+    ),
     ("LoadError", "auth/jwks.rs", "auth", "display"),
     ("AuthError", "auth/jwt.rs", "auth", "display"),
     ("RefreshError", "auth/revocation.rs", "auth", "gap"),
