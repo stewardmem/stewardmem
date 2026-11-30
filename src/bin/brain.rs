@@ -261,7 +261,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "scaffold-bench",
         json: false,
         run: cmd_scaffold_bench,
-        usage: "brain scaffold-bench --repo-root DIR --scaffold-id N --corpus-hash H [--split dev|held-out] [--held-out-file PATH] [--index PATH] [--commit SHA]\n                 (SI1: the local bench runner — A-3's shape: the CLI COMPUTES the recall run\n                 over the split and POSTS it to /workflow/scaffolds/bench-runs; the route\n                 records. dev = the embedded 46; held-out = the operator's file OUTSIDE\n                 any work tree — an in-tree file is refused split_not_held_out)",
+        usage: "brain scaffold-bench --repo-root DIR --scaffold-id N --corpus-hash H [--split dev|held-out] [--held-out-file PATH] [--index PATH] [--commit SHA] [--depth N]\n                 (SI1: the local bench runner — A-3's shape: the CLI COMPUTES the recall run\n                 over the split and POSTS it to /workflow/scaffolds/bench-runs; the route\n                 records. dev = the embedded 46; held-out = the operator's file OUTSIDE\n                 any work tree — an in-tree file is refused split_not_held_out)",
     },
     Subcommand {
         name: "code-index recall",
@@ -2547,7 +2547,13 @@ fn cmd_scaffold_bench(args: &[String]) -> Result<(), String> {
     let index = brain_code_core::schema::CodeIndex::open(&index_path, &CodeIndexVecHost)
         .map_err(|e| format!("open {}: {e}", index_path.display()))?;
     let entries = load_split_entries(&split, flag("held-out-file").as_deref(), &root)?;
-    let report = brain_code_core::recall::run_baseline(&index, &entries)
+    // SI2's seam: the candidate's depth (A-7's answer — the candidate-list
+    // depth is the ONE parameter a retrieval candidate names). Absent =
+    // the frozen baseline's own depth (FILE_DEPTH, 10).
+    let depth = flag("depth")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(brain_code_core::recall::FILE_DEPTH);
+    let report = brain_code_core::recall::run_with_depth(&index, &entries, depth)
         .map_err(|e| format!("recall refused: {e}"))?;
     let raw_output = bench_raw_output(&report)?;
     let value = report

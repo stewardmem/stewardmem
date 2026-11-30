@@ -704,16 +704,29 @@ pub fn run_baseline(
     index: &CodeIndex,
     entries: &[RecallEntry],
 ) -> Result<RecallReport, CodeIndexError> {
+    run_with_depth(index, entries, FILE_DEPTH)
+}
+
+/// The SI2 seam (A-7's answer, candidate-list depth): the ONE parameter a
+/// `retrieval` candidate names, already an argument on every arm. The
+/// frozen baseline is UNTOUCHED — `run_baseline` keeps calling with
+/// [`FILE_DEPTH`]; a candidate's depth rides THIS entry point only, so
+/// the baseline's numbers cannot move without a deliberate call.
+pub fn run_with_depth(
+    index: &CodeIndex,
+    entries: &[RecallEntry],
+    depth: usize,
+) -> Result<RecallReport, CodeIndexError> {
     let mut detail = Vec::with_capacity(entries.len());
     for entry in entries {
         let plan = compile_query(&entry.question)?;
-        let file_bm25 = arm_file_bm25(index, &plan, FILE_DEPTH)?;
-        let chunk_symbol = arm_chunk_symbol(index, &plan, FILE_DEPTH)?;
-        let fused = arm_fused(index, &plan, FILE_DEPTH)?;
+        let file_bm25 = arm_file_bm25(index, &plan, depth)?;
+        let chunk_symbol = arm_chunk_symbol(index, &plan, depth)?;
+        let fused = arm_fused(index, &plan, depth)?;
         let symbol = if entry.gold_symbols.is_empty() {
             None
         } else {
-            let hits = arm_symbols(index, &plan, FILE_DEPTH)?;
+            let hits = arm_symbols(index, &plan, depth)?;
             let names: Vec<String> = hits.into_iter().map(|h| h.name).collect();
             let (recall, _) = score_against(&entry.gold_symbols, &names, FILE_DEPTH);
             Some(recall)

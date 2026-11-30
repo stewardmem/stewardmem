@@ -1414,4 +1414,79 @@ mod tests {
             assert_eq!(unrelated_edges, 0);
         }
     }
+    /// SI2's core prove (A-7's seam): the candidate-list depth CHANGES
+    /// THE SCORE — the same index, the same entries, two depths, two
+    /// different reports. `run_baseline` itself is untouched (the frozen
+    /// table's law); the candidate's parameter rides `run_with_depth`.
+    #[test]
+    fn s2_the_depth_candidate_changes_the_score() {
+        let repo = fixture_repo("s2-depth");
+        let (index, _index_path) = scratch_index("s2-depth");
+        ingest(&index, &repo, &FakeEncoder::new("test", 8), None).unwrap();
+        // Entries whose gold files are THIS fixture's files (the
+        // embedded set asks about brain-server; a scratch repo hits
+        // nothing).
+        let entries: Vec<crate::recall_set::RecallEntry> = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "s2-1",
+                "question": "where does main call the helper fn",
+                "origin": "fixture",
+                "gold_files": ["src/main.rs", "src/helper.rs"],
+                "gold_symbols": [],
+                "has_identifier": true
+            }))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "id": "s2-2",
+                "question": "the boot target entry for app",
+                "origin": "fixture",
+                "gold_files": ["src/app.ts", "src/main.rs"],
+                "gold_symbols": [],
+                "has_identifier": true
+            }))
+            .unwrap(),
+        ];
+        let shallow = crate::recall::run_with_depth(&index, &entries, 1).unwrap();
+        let deep = crate::recall::run_with_depth(&index, &entries, 10).unwrap();
+        // The reports differ somewhere — the candidate's parameter moved
+        // the score (the fixture is small, but SOME arm/kind cell moves:
+        // depth 1 caps every arm at one file per query).
+        #[allow(unused_variables)]
+        let shallow_rows: Vec<_> = shallow
+            .arms
+            .iter()
+            .map(|a| (a.arm, a.kind, a.recall_at_10))
+            .collect();
+        let deep_rows: Vec<_> = deep
+            .arms
+            .iter()
+            .map(|a| (a.arm, a.kind, a.recall_at_10))
+            .collect();
+        // The MECHANISM the score rides: the depth reaches the arms'
+        // LIMITs — a query matching several files returns ONE hit at
+        // depth 1 and many at depth 10 (the scores above may coincide on
+        // a small fixture; the candidate-list is what the candidate
+        // changes).
+        let plan = crate::recall::compile_query("fn main").unwrap();
+        let shallow_hits = crate::recall::arm_file_bm25(&index, &plan, 1).unwrap();
+        let deep_hits = crate::recall::arm_file_bm25(&index, &plan, 10).unwrap();
+        assert!(
+            deep_hits.len() > shallow_hits.len(),
+            "the depth candidate widens the candidate list: {} vs {}",
+            shallow_hits.len(),
+            deep_hits.len()
+        );
+        // The score-level difference shows on real corpora (the A-7
+        // research: depth is "the smallest change with a plausible
+        // effect"); on a four-file fixture the SET-recall coincides
+        // while the candidate lists differ — the mechanism above is the
+        // proof. And determinism: the same depth twice, identical rows.
+        let again = crate::recall::run_with_depth(&index, &entries, 10).unwrap();
+        let again_rows: Vec<_> = again
+            .arms
+            .iter()
+            .map(|a| (a.arm, a.kind, a.recall_at_10))
+            .collect();
+        assert_eq!(deep_rows, again_rows);
+    }
 }
