@@ -39,16 +39,16 @@ use std::sync::Arc;
 struct TestServer {
     _dir: tempfile::TempDir,
     state: Arc<brain_server::AppState>,
-    priv_key: rsa::RsaPrivateKey,
+    priv_key: rsa::PrivateKey,
 }
 
-fn rsa_keypair(key_dir: &Path) -> rsa::RsaPrivateKey {
+fn rsa_keypair(key_dir: &Path) -> rsa::PrivateKey {
     // the matrix's own writer, verbatim: the keystore loads the PUBLIC pem by
     // the kid file name (`matrix-kid.pem`), the token encoder holds the
     // private key in memory.
     let mut rng = rand::rngs::ThreadRng::default();
-    let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test keypair");
-    let pub_key = rsa::RsaPublicKey::from(&priv_key);
+    let priv_key = rsa::PrivateKey::new(&mut rng, 2048).expect("test keypair");
+    let pub_key = rsa::PublicKey::from(&priv_key);
     let pub_pem = pub_key.to_public_key_pem(LineEnding::LF).unwrap();
     let priv_pem = priv_key.to_pkcs8_pem(LineEnding::LF).unwrap();
     std::fs::create_dir_all(key_dir).unwrap();

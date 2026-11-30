@@ -32,7 +32,7 @@ use brain_server::auth::jwt::{
     azp_unbound_disclosure, check_azp, verify_access_token,
 };
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
 use serde::Serialize;
 
@@ -84,7 +84,7 @@ fn payload(azp: Option<&str>) -> Payload {
 /// Shared RSA fixture: one keypair, the verifying key under `KID`, and a
 /// `Payload`-shaped minter so a test can put any `azp` on the wire.
 struct Fixture {
-    priv_key: RsaPrivateKey,
+    priv_key: PrivateKey,
     keys: Vec<VerifyingKey>,
 }
 
@@ -106,8 +106,8 @@ fn counter_guard() -> std::sync::MutexGuard<'static, ()> {
 impl Fixture {
     fn new() -> Self {
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA keypair for R63");
-        let pub_key = rsa::RsaPublicKey::from(&priv_key);
+        let priv_key = PrivateKey::new(&mut rng, 2048).expect("generate RSA keypair for R63");
+        let pub_key = rsa::PublicKey::from(&priv_key);
         let pem = pub_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .expect("encode public PEM");

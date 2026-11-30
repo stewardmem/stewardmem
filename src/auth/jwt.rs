@@ -508,17 +508,17 @@ mod tests {
     //! mode the cheat sheet names. Run with `cargo test --lib auth::jwt`.
     use super::*;
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
     use serde::Serialize;
 
     /// Mint a 2048-bit RSA keypair once per test binary. Cheap enough (the
     /// tests are #[ignore]-free but parallelism within the binary is fine —
     /// `once_cell` would be the next step if this showed up in flame graphs).
-    fn test_keypair() -> (RsaPrivateKey, rsa::RsaPublicKey) {
+    fn test_keypair() -> (PrivateKey, rsa::PublicKey) {
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA keypair for tests");
-        let pub_key = rsa::RsaPublicKey::from(&priv_key);
+        let priv_key = PrivateKey::new(&mut rng, 2048).expect("generate RSA keypair for tests");
+        let pub_key = rsa::PublicKey::from(&priv_key);
         (priv_key, pub_key)
     }
 
@@ -547,7 +547,7 @@ mod tests {
     }
 
     /// Build a `VerifyingKey` from the public half of the test keypair.
-    fn verifying_key(pub_key: &rsa::RsaPublicKey, kid: &str) -> VerifyingKey {
+    fn verifying_key(pub_key: &rsa::PublicKey, kid: &str) -> VerifyingKey {
         let pem = pub_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .expect("encode public PEM");
@@ -564,7 +564,7 @@ mod tests {
     /// field while the rest stay valid (mirrors how a real attacker would
     /// tamper — change one thing, keep the rest plausible).
     fn sign<F: FnOnce(&mut Claims)>(
-        priv_key: &RsaPrivateKey,
+        priv_key: &PrivateKey,
         alg: Algorithm,
         kid: Option<&str>,
         claims_edit: F,
@@ -596,7 +596,7 @@ mod tests {
         format!("{header_b64}.{payload_b64}.")
     }
 
-    fn setup() -> (RsaPrivateKey, rsa::RsaPublicKey, Vec<VerifyingKey>) {
+    fn setup() -> (PrivateKey, rsa::PublicKey, Vec<VerifyingKey>) {
         let (priv_key, pub_key) = test_keypair();
         let keys = vec![verifying_key(&pub_key, "test-kid-1")];
         (priv_key, pub_key, keys)

@@ -318,7 +318,7 @@ tracing-opentelemetry = { version = "0.34.0", default-features = false, optional
 # primitives used both to verify and to sign. Context7-verified 2026-07-29:
 # v10 is current; API is `Validation::new(alg)` + `set_required_spec_claims`
 # + `validate_exp`/`validate_nbf` + `leeway`.
-jsonwebtoken = { version = "11.1.0", default-features = false, features = ["use_pem", "rust_crypto"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["use_pem", "rust_crypto"] }
 # RSA key loading for JWT signing key rotation (v1.2.0 "AuthN" M5). Pure-Rust,
 # no system OpenSSL dep — consistent with the bundled philosophy. Already a
 # transitive dep of `jsonwebtoken` when `rust_crypto` is on; declared directly
@@ -331,8 +331,10 @@ jsonwebtoken = { version = "11.1.0", default-features = false, features = ["use_
 # `RsaPublicKey`/`RsaPrivateKey` from one lifetime parameter to one *generic*
 # parameter, and rc.18's `encoding.rs` still names the old form. Any re-lock
 # that moves pkcs1 to rc.5 without moving rsa here fails to COMPILE (E0107).
-# The two versions move as one; do not relax the `=` without re-pinning pkcs1.
-rsa = { version = "=0.10.0-rc.19" }
+# 0.10.0 STABLE (the rc line completed; pkcs1's generic-parameter form landed
+# unchanged): the c0-close S4c jsonwebtoken 12 bump requires `rsa ^0.10`
+# stable, so the rc pin moves here — same rand_core generation as `rand`.
+rsa = { version = "0.10" }
 # Random key generation (`brain key generate`) + UUIDv4 `jti` minting (v1.2.0;
 # `Uuid::new_v4()` — the comment previously said UUIDv7, the code never used
 # it. Corrected in audit G5, v1.11.0).

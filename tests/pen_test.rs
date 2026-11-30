@@ -24,13 +24,13 @@ use tower::ServiceExt;
 struct Pen {
     _dir: tempfile::TempDir,
     state: Arc<brain_server::AppState>,
-    key: rsa::RsaPrivateKey,
+    key: rsa::PrivateKey,
 }
 
-fn keypair(dir: &Path) -> rsa::RsaPrivateKey {
+fn keypair(dir: &Path) -> rsa::PrivateKey {
     let mut rng = rand::rngs::ThreadRng::default();
-    let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test keypair");
-    let public = rsa::RsaPublicKey::from(&private);
+    let private = rsa::PrivateKey::new(&mut rng, 2048).expect("test keypair");
+    let public = rsa::PublicKey::from(&private);
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("pen-kid.pem"),

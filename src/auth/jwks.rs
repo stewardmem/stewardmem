@@ -370,15 +370,14 @@ fn jwk_from_pem(kid: &str, alg: Algorithm, pem: &str) -> Result<JsonWebKey, Load
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     // RSA: try to extract modulus + exponent.
     if alg == Algorithm::RS256 || alg == Algorithm::RS384 || alg == Algorithm::RS512 {
-        // `rsa::RsaPublicKey::from_public_key_pem` accepts a PKCS#8
+        // `rsa::PublicKey::from_public_key_pem` accepts a PKCS#8
         // SubjectPublicKeyInfo PEM (the format `to_public_key_pem`
         // emits). The trait is `rsa::pkcs8::DecodePublicKey`.
         use rsa::pkcs8::DecodePublicKey as _;
-        let rsa_pub =
-            rsa::RsaPublicKey::from_public_key_pem(pem).map_err(|e| LoadError::Parse {
-                kid: kid.to_string(),
-                reason: format!("RSA pubkey: {e}"),
-            })?;
+        let rsa_pub = rsa::PublicKey::from_public_key_pem(pem).map_err(|e| LoadError::Parse {
+            kid: kid.to_string(),
+            reason: format!("RSA pubkey: {e}"),
+        })?;
         // `n` and `e` are behind the `PublicKeyParts` trait. JWK RFC 7518
         // requires them as base64url of the big-endian magnitude.
         use rsa::traits::PublicKeyParts as _;
@@ -422,7 +421,7 @@ fn alg_str(a: Algorithm) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
     use tempfile::tempdir;
 
@@ -430,11 +429,11 @@ mod tests {
     /// the kid used. Mirrors what `brain key generate` will do — and the
     /// the private key file is written
     /// owner-only (0o600), as `install-service.sh` enforces in production.
-    fn write_keypair(dir: &Path, kid: &str) -> RsaPrivateKey {
+    fn write_keypair(dir: &Path, kid: &str) -> PrivateKey {
         use std::os::unix::fs::PermissionsExt;
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pub_key = rsa::RsaPublicKey::from(&priv_key);
+        let priv_key = PrivateKey::new(&mut rng, 2048).unwrap();
+        let pub_key = rsa::PublicKey::from(&priv_key);
         let pub_pem = pub_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap();
@@ -479,8 +478,8 @@ mod tests {
         let dir = tempdir().unwrap();
         // Write just the public half — simulates an IdP-imported key.
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pub_key = rsa::RsaPublicKey::from(&priv_key);
+        let priv_key = PrivateKey::new(&mut rng, 2048).unwrap();
+        let pub_key = rsa::PublicKey::from(&priv_key);
         let pub_pem = pub_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap();

@@ -6081,8 +6081,8 @@ Final paragraph after the rule.";
         let key_dir = dir.path().join("keys");
         std::fs::create_dir_all(&key_dir).expect("mkdir keys");
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test keypair");
-        let pub_pem = rsa::RsaPublicKey::from(&priv_key)
+        let priv_key = rsa::PrivateKey::new(&mut rng, 2048).expect("test keypair");
+        let pub_pem = rsa::PublicKey::from(&priv_key)
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap();
         let priv_pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
@@ -6408,11 +6408,11 @@ Final paragraph after the rule.";
 
     /// Build a JwtMiddlewareState for tests. Uses an in-memory pool + a fresh
     /// RSA keypair so tests are isolated from each other.
-    fn test_jwt_state(key_dir: &std::path::Path) -> (Arc<JwtMiddlewareState>, rsa::RsaPrivateKey) {
+    fn test_jwt_state(key_dir: &std::path::Path) -> (Arc<JwtMiddlewareState>, rsa::PrivateKey) {
         use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test keypair");
-        let pub_key = rsa::RsaPublicKey::from(&priv_key);
+        let priv_key = rsa::PrivateKey::new(&mut rng, 2048).expect("test keypair");
+        let pub_key = rsa::PublicKey::from(&priv_key);
         let pub_pem = pub_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap();
@@ -6451,7 +6451,7 @@ Final paragraph after the rule.";
 
     /// Mint a valid access token signed with the test key.
     fn mint_test_token(
-        priv_key: &rsa::RsaPrivateKey,
+        priv_key: &rsa::PrivateKey,
         jti: &str,
         sub: &str,
         tenant: &str,
@@ -11813,8 +11813,8 @@ Final paragraph after the rule.";
         use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
         use std::os::unix::fs::PermissionsExt;
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test keypair");
-        let pub_pem = rsa::RsaPublicKey::from(&priv_key)
+        let priv_key = rsa::PrivateKey::new(&mut rng, 2048).expect("test keypair");
+        let pub_pem = rsa::PublicKey::from(&priv_key)
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap();
         let priv_pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();

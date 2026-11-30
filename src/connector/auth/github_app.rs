@@ -378,7 +378,7 @@ mod tests {
     /// signature against the App's registered public key, so what we need to
     /// guarantee locally is the structure.
     fn throwaway_rsa_pem() -> Vec<u8> {
-        // The `rsa` crate's `RsaPrivateKey::new(&mut rng, 2048)` is the
+        // The `rsa` crate's `PrivateKey::new(&mut rng, 2048)` is the
         // standard way to generate a keypair for tests. A seeded `StdRng`
         // satisfies rsa's `CryptoRng` bound (`Error = Infallible`, which the
         // fallible OS RNG does not); the key is throwaway test scaffolding —
@@ -386,9 +386,9 @@ mod tests {
         // key, so only the JWT SHAPE matters here.
         use rand::SeedableRng;
         use rand::rngs::StdRng;
-        use rsa::{RsaPrivateKey, pkcs8::EncodePrivateKey};
+        use rsa::{PrivateKey, pkcs8::EncodePrivateKey};
         let mut rng = StdRng::seed_from_u64(0x5EED_5EED);
-        let key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA keypair");
+        let key = PrivateKey::new(&mut rng, 2048).expect("generate RSA keypair");
         key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
             .expect("encode PKCS#8 PEM")
             .as_bytes()

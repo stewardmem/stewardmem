@@ -5576,12 +5576,12 @@ fn cmd_key_generate(args: &[String]) -> Result<(), String> {
 
     // Generate the RSA keypair. 2048 bits is the documented default for RS256;
     // matching every major IdP's minimum.
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
     let mut rng = rand::rngs::ThreadRng::default();
-    let priv_key = RsaPrivateKey::new(&mut rng, 2048)
+    let priv_key = PrivateKey::new(&mut rng, 2048)
         .map_err(|e| format!("RSA keypair generation failed: {e}"))?;
-    let pub_key = rsa::RsaPublicKey::from(&priv_key);
+    let pub_key = rsa::PublicKey::from(&priv_key);
     let pub_pem = pub_key
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
         .map_err(|e| format!("public PEM encode failed: {e}"))?;

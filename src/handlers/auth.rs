@@ -700,7 +700,7 @@ mod tests {
     fn mint_stamps_chain_and_rotate_prefers_presented() {
         use rsa::pkcs8::EncodePrivateKey;
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let priv_key = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
         let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
         let encoding = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
         let now = now_unix();
@@ -759,7 +759,7 @@ mod tests {
     fn mint_carries_the_verified_azp_forward() {
         use rsa::pkcs8::EncodePrivateKey;
         let mut rng = rand::rngs::ThreadRng::default();
-        let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let priv_key = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
         let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
         let encoding = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
         let now = now_unix();

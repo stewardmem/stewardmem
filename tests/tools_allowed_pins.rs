@@ -26,13 +26,13 @@ use tower::ServiceExt;
 struct TestServer {
     _dir: tempfile::TempDir,
     state: Arc<brain_server::AppState>,
-    priv_key: rsa::RsaPrivateKey,
+    priv_key: rsa::PrivateKey,
 }
 
-fn rsa_keypair(key_dir: &Path) -> rsa::RsaPrivateKey {
+fn rsa_keypair(key_dir: &Path) -> rsa::PrivateKey {
     let mut rng = rand::rngs::ThreadRng::default();
-    let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test keypair");
-    let pub_key = rsa::RsaPublicKey::from(&priv_key);
+    let priv_key = rsa::PrivateKey::new(&mut rng, 2048).expect("test keypair");
+    let pub_key = rsa::PublicKey::from(&priv_key);
     std::fs::create_dir_all(key_dir).unwrap();
     std::fs::write(
         key_dir.join("r107-kid.pem"),
