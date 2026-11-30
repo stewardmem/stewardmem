@@ -133,6 +133,93 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-11-30 — c0-close closes: the audit goes silent on a live advisory, four bumps land on measured contracts, and the dead manifests leave
+
+The c0-close round's back half (S4–S7; S0–S3a/b landed in the 1.29.49–50
+range as `e0455c8f`/`a3a339ba`/`197c3a25`). The round's baselines were
+re-derived fresh at `72726a4a` (the original `/tmp/c0close/` S0
+artifacts — reference binary, recall-ref.txt, served-store copy — no
+longer exist; the superseding baselines live in
+`/tmp/c0close-72726a4a/`: the reference binaries, a `.backup`-API copy
+of the served store at stamp 1.32.37, the recall reference table, and
+the aqueduct embedder before-values r@5=0.976 / r@10=0.991 / mrr=0.956
+over 106 queries). The baseline suite was RED at `72726a4a` — two
+deterministic RP6 fallouts (`ExecutorError` unclassified in the error
+taxonomy; an audit-label comment in `executor_impl.rs`), neither of the
+known-flaky trio — fixed first (`f7977d85`) so every bump's gate ran
+from green.
+
+**The pins that moved** (one commit each; every A0 baseline re-asserted
+per bump — recall table byte-identical, `verify-governance` 0 tampered
+on the copy, `cargo tree -d` read with zero new duplicates):
+
+- `sha2` 0.11.1 → 0.11.2 (`3f0a2b89`) — lockfile-only, seven manifests
+  name the same spec; the 0.10.9 copy stayed until S4c.
+- `model2vec-rs` 0.3.0 → 0.5.1 (`2f48ac7d`) — **the golden is the
+  contract, and it holds byte-identically**: the aqueduct numbers after
+  the bump are digit-for-digit the before-values; no embedding moved;
+  `potion-retrieval-32M` stays the `local` default. `ndarray` 0.15.6
+  leaves (0.5.1 dropped it). The plan's "may clear" column was wrong
+  against the published dependency set: 0.5.1 still requires
+  `hf-hub ^0.4` + `ureq ^2` + `tokenizers ^0.21` (read from the
+  registry tarball, not memory).
+- `jsonwebtoken` 11.1.0 → 12.0.0 (`9db9c933`) — same two features
+  (`use_pem`, `rust_crypto`); zero breaking hits on our call sites.
+  The move REQUIRED our own `rsa = "=0.10.0-rc.19"` pin to move to
+  `rsa = "0.10"` stable (12 requires `rsa ^0.10` stable; 0.10.0 is
+  published) — the two land as one commit, neither alone. The
+  `curve25519-dalek` 4.1.3 copy (via jwt 11's ed25519-dalek 2 stack)
+  leaves here.
+- `curve25519-dalek` 5.0.0 → 5.1.0 (`fa05ac86`) — the transitive
+  `--precise` move, law 5's own clause: a dependency moves to clear an
+  advisory. **`cargo audit` is silent** (exit 0, zero vulnerabilities,
+  zero warnings): RUSTSEC-2026-0620 (the AVX-512 scalar-mult bug,
+  published 2026-11-29 — one day after this round's plan was written)
+  is out of every tracked lockfile.
+- The SBOM (`sbom/brain-server-1.29.50.cdx.json`) regenerates in each
+  bump's commit — the sbom pin compares the artifact against HEAD's
+  committed lockfile, so a bump without its SBOM is unlandable, and a
+  stale SBOM is invisible until the next regen (S4a's landed
+  without one; repaired in S4b's).
+
+**The pins that did NOT move, and why**:
+
+- `tokenizers` (root 0.23.2 optional; 0.21.4 via model2vec) — 0.5.1
+  itself requires ^0.21; `paste` 1.0 did not ship. Re-check on either.
+- `ureq` 2.12.1 — no longer a direct dependency at all (the plan's S4
+  table row is moot at this HEAD): it rides `model2vec-rs` via
+  `hf-hub ^0.4`, and 0.5.1 still requires `ureq ^2`. The
+  webpki-roots 0.26.11 shim waiver is re-checked with today's evidence:
+  still NOT clearable while that chain stands. The waiver stays.
+- `lopdf` 0.42 — the S3b decision re-measured and stands: bumping to
+  0.47 splits the graph (pdf-extract keeps its own 0.42) and
+  ttf-parser stays via that copy regardless. The ttf-parser waiver
+  stays; unmaintained ≠ vulnerable, zero known advisories.
+
+**The dead manifests** (`6b0629cc`): three `brain-engine-sdk` rows that
+no src file names leave — `brain-troubleshoot-core` (the plan's named
+one, the clippy warning its trigger) plus `brain-consensus-core` and
+`brain-interview-core`, which the NEW scan caught: every member's
+cargo-machete ignore entries must point at a dependency the member's
+src actually names (`every_machete_ignored_dependency_is_used_by_its_member`,
+born red on all three). The same commit fixes the crates lane's second
+RP6 fallout (the `FixtureStreamFn` lock's `.expect()` → the run_loop
+poison-recovery idiom; the pristine crates lane failed clippy at HEAD).
+
+**The lipstyk scoping decision (S6), measured**: lipstyk 0.3.0 has no
+per-path rule scope — `--help` names none, and a probe config carrying
+`[rules.needless-lifetimes] paths = [...]` is silently ignored (the two
+diagnostics on `parse.rs` fired anyway). The repo-wide disable stays,
+exactly as the plan prescribes for this outcome; the E0521 comment on
+`walk` stays; nothing was restructured to satisfy a lint.
+
+Gates, per bump and at close: fmt + clippy `-D warnings` both lanes,
+full suites both lanes (root 4277–4278/0-with-known-flaky-passing-alone;
+crates 427–428/0), census and badges re-derived, `scripts/docs-truth.sh`
+zero HIGH, the sbom pin green at every commit boundary, recall
+byte-identical after every bump. Six commits named in this section:
+`f7977d85`, `3f0a2b89`, `2f48ac7d`, `9db9c933`, `fa05ac86`, `6b0629cc`.
+
 ## [Unreleased] — 2026-11-29 — SI0 closes: the sign core, the four routes, the wire, the drill, and the registry ends as it began — empty, every refusal real
 
 The scaffold registry's second half (the SI0 round, S3–S7; S0–S2 landed in

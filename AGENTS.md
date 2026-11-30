@@ -54,10 +54,15 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   round. **SI1–SI6** (split loader, live retrieval seam, trace verification)
   are planned and NOT started; none may start without the operator's named
   round.
-- **c0-close S4–S7** — the remaining direct bumps (sha2, model2vec-rs,
-  jsonwebtoken, ureq), the unused-dep scan, the lipstyk scoping decision,
-  and the round's own close section are ASKED and OWED (the S0 baselines
-  in `/tmp/c0close/` serve them).
+- **c0-close S4–S7 — CLOSED (2026-11-30)** — sha2 0.11.2, model2vec-rs
+  0.5.1 (the aqueduct golden byte-identical), jsonwebtoken 12 + rsa
+  0.10 stable, curve25519-dalek 5.1.0; `cargo audit` silent
+  (RUSTSEC-2026-0620 cleared); three dead SDK manifests out; the
+  machete-ignore scan armed; lipstyk 0.3.0 measured as
+  unscopeable-per-path (disable stays). The original `/tmp/c0close/` S0
+  baselines are superseded by fresh baselines derived at `72726a4a`
+  (`/tmp/c0close-72726a4a/`; ephemeral — re-derive per future bump
+  round).
 - **UI2** — the sessions e2e drill proof rides the next bridge-available session.
 - **R152** — the next stage run exercises the cryptex guard and the arm64 build
   natively; the site copy syncs to the front door's voice.

@@ -15702,3 +15702,69 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > concurrent-run contention), crates lane, bench lane, census, badges
 > selfcheck, lipstyk, openapi-version, docs-truth zero HIGH, the openapi
 > coverage net + the three-way doc gate green.
+
+> **c0-close S4–S7 — THE BUMPS, THE SCAN, THE LIPSTYK MEASUREMENT, AND THE
+> CLOSE (2026-11-30, per EXECUTION_PLAN_C0_CLOSE §3.4–§3.7 via the master
+> prompt 09; the operator's standing instruction "finish everything of 01,
+> 02, 03" is the named act):** the A0 baselines were re-derived first — the
+> original `/tmp/c0close/` artifacts (reference binary, recall-ref.txt,
+> served-store copy, logs) are GONE; fresh superseding baselines live at
+> `/tmp/c0close-72726a4a/` (reference binaries at the RP6 HEAD, a
+> `.backup`-API served copy at stamp 1.32.37 with integrity ok and the
+> registry tables at zero rows, the recall reference table (46 entries,
+> frozen sha 250c7b83), the aqueduct embedder before-values r@5=0.976
+> r@10=0.991 p@5=0.234 p@10=0.119 mrr=0.956 ndcg@10=0.961 over 106 queries,
+> and the audit-chain verify 8745 ok / 0 tampered). THE BASELINE SUITE WAS
+> RED: two deterministic RP6 fallouts (ExecutorError never classified in
+> KNOWN_ERRORS; an audit-label comment in executor_impl.rs's exec stub) —
+> NOT the known-flaky trio — fixed in a pre-step (`f7977d85`) so every
+> bump's gate ran from green 4278/0. S4a sha2 0.11.2 (`3f0a2b89`,
+> lockfile-only via --precise; the 0.10.9 copy remained until S4c). S4b
+> model2vec-rs 0.5.1 (`2f48ac7d`): THE GOLDEN IS THE CONTRACT AND HOLDS
+> BYTE-IDENTICALLY — the aqueduct numbers re-measured digit-for-digit equal
+> at 0.5.1, ndarray 0.15.6 leaves, and the plan's "may clear" column was
+> measured wrong against the published set (0.5.1 still requires hf-hub
+> ^0.4 + ureq ^2 + tokenizers ^0.21 — read from the registry tarball); the
+> webpki-roots shim waiver's re-check trigger fired and the waiver STANDS
+> with today's evidence. S4c jsonwebtoken 12.0.0 (`9db9c933`): the bump
+> REQUIRED our rsa "=0.10.0-rc.19" pin to move to rsa "0.10" stable (jwt 12
+> needs rsa ^0.10 stable) — one commit, neither move alone; zero breaking
+> hits on our call sites; rsa 0.10.0's alias deprecation (RsaPrivateKey/
+> RsaPublicKey → PrivateKey/PublicKey) renamed across 5 src + 7 test files;
+> the curve25519-dalek 4.1.3 copy (jwt 11's ed25519-dalek 2 stack) left.
+> S4e curve25519-dalek 5.1.0 (`fa05ac86`, the transitive --precise move,
+> law 5's own clause): RUSTSEC-2026-0620 (published 2026-11-29, one day
+> after the plan was written) is out of every tracked lockfile and
+> CARGO AUDIT IS SILENT — exit 0, zero vulnerabilities, zero warnings. The
+> sbom pin taught its own lesson: it compares the artifact against HEAD's
+> committed lockfile, so a bump without its SBOM is unlandable and a stale
+> SBOM is invisible until the next regen (S4a landed without one; repaired
+> in S4b's commit; every bump from S4b on carries its SBOM). S5
+> (`6b0629cc`): THE PLAN NAMED ONE DEAD MANIFEST, THE GREP FOUND THREE —
+> brain-troubleshoot-core plus brain-consensus-core and
+> brain-interview-core, all zero-hit for brain_engine_sdk; the dep row and
+> the cargo-machete ignore block left each manifest, and the NEW workspace
+> scan (every machete-ignored dep must be named by its member's src, born
+> red on all three) closes the ignore list's blind spot. The same commit
+> fixed the crates lane's SECOND RP6 fallout (FixtureStreamFn's .expect()
+> on the script-queue lock → the run_loop poison-recovery idiom; the
+> PRISTINE crates lane failed clippy at HEAD, exit 101 — CI could not see
+> it, Actions disabled for billing). S6 THE MEASUREMENT: lipstyk 0.3.0 has
+> NO per-path rule scope (--help names none; a probe config with
+> `[rules.needless-lifetimes] paths = [...]` is silently ignored — the two
+> diagnostics on parse.rs fired anyway); the repo-wide disable STAYS per
+> the plan's own else-branch; nothing restructured for a lint. S7 THE
+> CLOSE: the CHANGELOG [Unreleased] section (six commits named, count
+> equals hashes), census re-derived, badges regenerated (4304 → 4314,
+> --verify-count green), AGENTS.md's c0-close commitment retired with the
+> supersession note. The pins that did NOT move, with reasons: tokenizers
+> (0.5.1 itself requires ^0.21; paste 1.0 did not ship), ureq (no longer a
+> direct dep at all — the plan's row is moot; it rides model2vec), lopdf
+> 0.42 (the S3b split-graph evidence re-measured and standing). GATES: per
+> bump — fmt/clippy both lanes, suites both lanes, tree -d read, audit
+> (real fetch), recall BYTE-IDENTICAL, verify-governance 0 tampered on the
+> A0 copy; at close — census, badges --selfcheck + --verify-count,
+> docs-truth zero HIGH (17 LOW / 8 MED, the standing debt classes).
+> The known-flaky trio passed in most runs; the one miss
+> (the_default_pipeline_has_no_correction_surface at S4a) passed alone 8/0
+> per the law.

@@ -55,7 +55,6 @@ dependencies = [
 name = "brain-troubleshoot-core"
 version = "1.27.38"
 dependencies = [
- "brain-engine-sdk",
  "serde",
  "serde_json",
 ]
