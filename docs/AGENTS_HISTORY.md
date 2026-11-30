@@ -15935,4 +15935,10 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > docs-truth zero HIGH, census re-derived, the badge derived (4328),
 > openapi-version green (si1's wire), clean_cycle_pins' r48 ledger moved
 > naming its round, spire's cli-reference rows landed same-commit (it
-> caught two absences on the way).
+> caught two absences on the way). APPENDIX (the S5 narrative's
+> completeness, named rather than amended): the cli-reference row for
+> `brain entity-collisions` — S4's anchor's silent miss that
+> spire_inventory caught in the S5 gate run — landed as its OWN commit
+> `26ed28dc` (one file, one row; the file-set honesty kept: the S5
+> commit `a5d600af` carries code + tests, the row rides separately,
+> both under Round: graph-s5 · Base: 0f4f7cba).
