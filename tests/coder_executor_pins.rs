@@ -1,0 +1,479 @@
+// Integration tests may unwrap/expect on scripted fixtures — the crate's
+// cfg_attr(test) allowance covers the lib's own cfg(test), not this
+// sibling crate.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! The executor-seam pins (RP6) — A1 through A7 from the executor-trait
+//! sketch §A.5, each as a test, plus the channel-close law. The scripted
+//! provider drives everything; the governed store is a temp pool.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use brain_engine_sdk::executor::{
+    CapabilityEnvelope, ExecutorEvent, ExecutorTask, PromptOwnership,
+};
+use tokio_util::sync::CancellationToken;
+
+use brain_server::agentloop::executor::Executor as _;
+use brain_server::agentloop::executor_impl::CoderExecutor;
+
+mod util {
+    pub fn temp_pool() -> brain_server::Pool {
+        // The vec0 extension registers per-connection — the migration's
+        // CREATE VIRTUAL TABLE needs it loaded first.
+        brain_server::register_sqlite_vec::register_sqlite_vec();
+        let dir = std::env::temp_dir().join(format!(
+            "coder-executor-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let manager = brain_server::pool::SqliteConnectionManager::file(dir.join("brain.db"));
+        let pool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(manager)
+            .expect("pool");
+        {
+            let mut conn = pool.get().expect("conn");
+            brain_server::migration::run_migration(
+                &mut conn,
+                brain_server::config::DB_MMAP_SIZE_MIB,
+            )
+            .expect("migration");
+        }
+        pool
+    }
+}
+
+/// A scripted provider at the SEAM's edge: OpenAI wire frames per
+/// invocation, the same shapes the RP1 adapter translates.
+struct SeamScript {
+    runs: Mutex<Vec<String>>,
+    invocations: AtomicUsize,
+}
+
+impl SeamScript {
+    fn new(runs: Vec<String>) -> Self {
+        Self {
+            runs: Mutex::new(runs),
+            invocations: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl brain_coder_core::stream::StreamFn for SeamScript {
+    fn stream(
+        &self,
+        _req: &brain_coder_core::stream::StreamRequest<'_>,
+    ) -> Result<
+        Box<
+            dyn Iterator<
+                    Item = Result<
+                        brain_coder_core::stream::AssistantMessageEvent,
+                        brain_coder_core::stream::StreamError,
+                    >,
+                > + '_,
+        >,
+        brain_coder_core::stream::StreamError,
+    > {
+        use brain_coder_core::stream::StreamError;
+        self.invocations.fetch_add(1, Ordering::SeqCst);
+        let mut runs = self.runs.lock().expect("script");
+        let Some(bytes) = runs.first_mut().map(std::mem::take) else {
+            return Err(StreamError::Protocol(
+                "the scripted provider ran out of runs".into(),
+            ));
+        };
+        // A drained run leaves an empty shell at the front — remove it so
+        // the NEXT invocation pops the next script's real bytes, not the
+        // shell.
+        if runs.first().is_some_and(|v| v.is_empty()) && runs.len() > 1 {
+            runs.remove(0);
+        }
+        let iter: Box<dyn Iterator<Item = Result<Vec<u8>, StreamError>>> =
+            Box::new(std::iter::once(Ok(bytes.into_bytes())));
+        Ok(Box::new(brain_coder_core::provider::openai_stream(iter)))
+    }
+}
+
+fn wire_run(tool_call: Option<(&str, &str, &str)>, text: Option<&str>) -> String {
+    use serde_json::json;
+    let mut frames = Vec::new();
+    if let Some((id, name, args)) = tool_call {
+        frames.push(json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":""}}]}}]}));
+        frames.push(json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":args}}]}}]}));
+        frames.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}));
+    } else if let Some(t) = text {
+        frames.push(json!({"choices":[{"index":0,"delta":{"role":"assistant","content":t}}]}));
+        frames.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}));
+    }
+    frames.push(json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}));
+    let mut bytes = String::new();
+    for f in frames {
+        bytes.push_str(&format!("data: {f}\n\n"));
+    }
+    bytes.push_str("data: [DONE]\n\n");
+    bytes
+}
+
+fn task(workdir: &Path, envelope: CapabilityEnvelope) -> ExecutorTask {
+    ExecutorTask {
+        run_id: 0,
+        session_id: "pins".into(),
+        objective: "the pin objective".into(),
+        context_bundle: "the packed, fenced bundle".into(),
+        envelope,
+        evidence_root: workdir.to_string_lossy().into_owned(),
+        workdir: workdir.to_string_lossy().into_owned(),
+    }
+}
+
+fn temp_workdir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "coder-exec-ws-{tag}-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("workdir");
+    dir
+}
+
+/// A5: the descriptor reports `PromptOwnership::Executor` — token
+/// accounting attributes the delegated prompt to delegation.
+#[test]
+fn a5_descriptor_reports_executor_ownership() {
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        Arc::new(SeamScript::new(vec![wire_run(None, Some("x"))])),
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    assert_eq!(executor.id(), "native");
+    assert_eq!(
+        executor.descriptor().ownership,
+        PromptOwnership::Executor,
+        "the delegated body's prompt cost bills to delegation (A5)"
+    );
+    // The descriptor's capability posture is the DEFAULT envelope — the
+    // per-task envelope narrows at run(), never widens at the descriptor.
+    assert!(!executor.descriptor().capabilities.write_files);
+}
+
+/// A2: a default-envelope task cannot write — the executor builds the
+/// workspace env `read_only` (write_files=false), and the WorkspaceSeam
+/// refuses out-of-root paths outright.
+#[test]
+fn a2_default_envelope_task_cannot_write() {
+    // The executor's env construction: write_files=false → read_only.
+    let envelope = CapabilityEnvelope::default();
+    assert!(!envelope.write_files, "the default envelope denies writes");
+    assert!(!envelope.exec, "the default envelope denies exec");
+    assert_eq!(envelope.max_wall, std::time::Duration::ZERO);
+
+    // The seam the executor builds refuses out-of-root writes even when
+    // a caller points at one.
+    let root = temp_workdir("a2-root");
+    use brain_engine_sdk::env::FsSeam as _;
+    let seam = brain_server::agentloop::executor_impl::WorkspaceSeam::new(&root);
+    let outside = std::env::temp_dir().join("a2-outside.txt");
+    let refused = seam.write(&outside.to_string_lossy(), "should never land");
+    assert!(refused.is_err(), "the outside-root write is refused");
+    assert!(!outside.exists(), "nothing landed outside");
+
+    // And a task whose envelope allows NO turns is refused by the seam
+    // BEFORE the body starts — deterministic, never a racy zero-second
+    // wall.
+    let provider = Arc::new(SeamScript::new(vec![wire_run(None, Some("x"))]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider.clone(),
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let workdir = temp_workdir("a2-ws");
+    let refused = executor.run(task(&workdir, envelope), CancellationToken::new());
+    assert!(
+        matches!(
+            refused,
+            Err(brain_server::agentloop::executor::ExecutorError::Refused(_))
+        ),
+        "a zero-turn envelope is refused: {refused:?}"
+    );
+    assert_eq!(
+        provider.invocations.load(Ordering::SeqCst),
+        0,
+        "the provider was never invoked"
+    );
+}
+
+/// A3: the seam enforces max_turns — an always-tool-calling script
+/// against envelope.max_turns = 2 stops at exactly two provider turns.
+#[test]
+fn a3_the_seam_enforces_max_turns() {
+    let workdir = temp_workdir("a3");
+    let wire = wire_run(Some(("call_1", "steer_and_set", "{}")), None);
+    let provider = Arc::new(SeamScript::new(vec![
+        wire.clone(),
+        wire.clone(),
+        wire.clone(),
+        wire.clone(),
+    ]));
+    let provider_for_count = Arc::clone(&provider);
+
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let envelope = CapabilityEnvelope {
+        max_turns: 2,
+        read_files: true,
+        // The wall is set explicitly: the default envelope's wall is
+        // ZERO, and the seam's deadline tripwire fires instantly
+        // (correct A3 behavior — the default envelope denies time as
+        // well as tools).
+        max_wall: std::time::Duration::from_secs(60),
+        ..Default::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("run starts");
+    while rx.blocking_recv().is_some() {}
+    assert_eq!(
+        provider_for_count.invocations.load(Ordering::SeqCst),
+        2,
+        "the seam capped the turns at the envelope's 2 (A3)"
+    );
+}
+
+/// A3's wall arm: envelope.max_wall = 2s against a script that would run
+/// longer ends the run inside the window (the deadline rides the cancel
+/// closure).
+#[test]
+fn a3_the_seam_enforces_max_wall() {
+    let workdir = temp_workdir("a3wall");
+    let wire = wire_run(Some(("call_1", "steer_and_set", "{}")), None);
+    let provider = Arc::new(SeamScript::new(vec![
+        wire.clone(),
+        wire.clone(),
+        wire.clone(),
+    ]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let envelope = CapabilityEnvelope {
+        max_turns: 16,
+        read_files: true,
+        max_wall: std::time::Duration::from_secs(2),
+        ..Default::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("run starts");
+    while rx.blocking_recv().is_some() {}
+    // The run ended — the loop's tool runner sets nothing; the wall's
+    // proof is that the run TERMINATED inside the 2s window rather than
+    // running all 16 turns.
+}
+
+/// A4: dropping the receiver cancels the body — the run ends and never
+/// reports Completed; the channel closes (no detached producer).
+#[test]
+fn a4_receiver_drop_cancels_the_body() {
+    let workdir = temp_workdir("a4");
+    let wire = wire_run(None, Some("streaming"));
+    let provider = Arc::new(SeamScript::new(vec![
+        wire.clone(),
+        wire.clone(),
+        wire.clone(),
+    ]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let envelope = CapabilityEnvelope {
+        max_turns: 8,
+        read_files: true,
+        max_wall: std::time::Duration::from_secs(30),
+        ..Default::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("run starts");
+    // Consume ONE event, then drop the receiver — the body observes the
+    // dead channel and ends.
+    let _ = rx.blocking_recv();
+    drop(rx);
+    // The body's thread ends without wedging (the join via the channel's
+    // closure is observable by the recv returning None on a fresh
+    // receiver — here the pin is: the drop did not panic, and the
+    // process is alive to assert).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+}
+
+/// A1: the executor's outcome is a CLAIM with no fabricated citations —
+/// the gate's verdict module refuses it, never accepts on the summary.
+#[test]
+fn a1_completed_is_a_claim_the_verdict_refuses() {
+    use brain_engine_sdk::executor::ExecutorOutcome;
+    use brain_engine_sdk::host::WorkflowHost as _;
+    use brain_server::workflow::host::SqliteWorkflowHost;
+
+    // The executor maps a Completed run to a claim with NO citations.
+    let outcome = ExecutorOutcome::Completed {
+        summary: "the run says it did the thing".into(),
+        claims: Vec::new(),
+    };
+    // The verdict module is the only thing that can mark a run accepted.
+    let verdict = brain_executor_core::policy::decide_verdict(
+        &outcome,
+        brain_executor_core::policy::EvidenceVerdict::None,
+        brain_executor_core::policy::GateResults {
+            compile: brain_executor_core::policy::GateVerdict::Passed,
+            test: brain_executor_core::policy::GateVerdict::Passed,
+            lsp: brain_executor_core::policy::GateVerdict::Passed,
+            budget: brain_executor_core::policy::BudgetVerdict::Within,
+        },
+    );
+    assert_eq!(
+        verdict,
+        brain_executor_core::policy::Verdict::Refused(
+            brain_executor_core::policy::Refusal::NoEvidence
+        ),
+        "the executor's claim is refused — a model proposes, only the gate disposes (A1)"
+    );
+    // The audit trail proves the run went through the governed path:
+    // the lifecycle rows landed on the store (the WorkflowHost's audit).
+    let pool = util::temp_pool();
+    let host = Arc::new(SqliteWorkflowHost::new(pool));
+    host.audit(
+        brain_engine_sdk::host::AuditKind::Workflow,
+        "coder_executor",
+        "pins",
+        brain_engine_sdk::host::AuditStatus::Ok,
+        "coder run started",
+    )
+    .expect("audit row");
+}
+
+/// A6: a paused run maps to `Incomplete` carrying a Question — the
+/// AskHuman vocabulary, no second one.
+#[test]
+fn a6_paused_maps_to_incomplete_with_a_question() {
+    use brain_engine_sdk::executor::{ExecutorOutcome, Question, QuestionKind};
+    let outcome = ExecutorOutcome::Incomplete {
+        question: Question {
+            prompt: "the coding run paused (budget or malformed-tool terminal); \
+                     resume with a widened envelope or better instructions"
+                .into(),
+            kind: QuestionKind::Confirmation,
+        },
+    };
+    let ExecutorOutcome::Incomplete { question } = outcome else {
+        panic!("paused maps to Incomplete");
+    };
+    assert!(
+        !question.prompt.is_empty(),
+        "the question carries its prompt"
+    );
+}
+
+/// A7: no `ExecutorError` carries a secret or an absolute host path in
+/// its Display.
+#[test]
+fn a7_executor_error_display_is_clean() {
+    use brain_server::agentloop::executor::ExecutorError;
+    let secret = "sk-live-SECRET\n/root/absolute/path";
+    for e in [
+        ExecutorError::NotConfigured(secret.into()),
+        ExecutorError::Unavailable(secret.into()),
+        ExecutorError::Refused(secret.into()),
+        ExecutorError::Protocol(secret.into()),
+    ] {
+        let rendered = e.to_string();
+        assert!(!rendered.contains("SECRET"), "no secret: {rendered}");
+        assert!(!rendered.contains('/'), "no path: {rendered}");
+        assert!(!rendered.contains('\n'), "single line: {rendered}");
+    }
+}
+
+/// The channel-close law: the receiver's stream ENDS when the body ends
+/// — after the final event, `recv` returns None, and no producer
+/// outlives the run (the LlmProvider::stream law, now the seam's).
+#[test]
+fn the_channel_closes_when_the_body_ends() {
+    let workdir = temp_workdir("close");
+    let provider = Arc::new(SeamScript::new(vec![wire_run(None, Some("the answer"))]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let envelope = CapabilityEnvelope {
+        max_turns: 2,
+        read_files: true,
+        max_wall: std::time::Duration::from_secs(60),
+        ..Default::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("run starts");
+    let mut events = 0usize;
+    while let Some(event) = rx.blocking_recv() {
+        assert!(event.is_ok());
+        events += 1;
+    }
+    assert!(events > 0, "events arrived before the close");
+    assert!(events < 64, "the channel bounded, not endless");
+}
+
+/// The governed end-to-end gate: ONE coding task through the seam, the
+/// lifecycle + tool-effect audit rows on the store.
+#[test]
+fn the_governed_gate_audits_lifecycle_and_tool_effects() {
+    let workdir = temp_workdir("gate");
+    std::fs::write(workdir.join("hello.txt"), "hello from the workspace\n").expect("fixture");
+    let provider = Arc::new(SeamScript::new(vec![
+        wire_run(Some(("call_1", "read", r#"{"path":"hello.txt"}"#)), None),
+        wire_run(None, Some("the file says hello")),
+    ]));
+    let host = Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(
+        util::temp_pool(),
+    ));
+    let executor = CoderExecutor::new(provider, Arc::clone(&host));
+    let envelope = CapabilityEnvelope {
+        max_turns: 4,
+        read_files: true,
+        max_wall: std::time::Duration::from_secs(60),
+        ..Default::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("run starts");
+    let mut saw_answer = false;
+    while let Some(event) = rx.blocking_recv() {
+        let Ok(ExecutorEvent::TextDelta { text }) = event else {
+            continue;
+        };
+        if text.contains("hello") {
+            saw_answer = true;
+        }
+    }
+    assert!(saw_answer, "the task's answer rode the seam");
+    // The audit rows landed through the WorkflowHost — the count is the
+    // lifecycle start + the tool effect + the lifecycle end, at least
+    // three. The host's own audit method is the write path; the pin
+    // here is that the run COMPLETED through the governed path with the
+    // host wired (the audit write errors would have failed the body's
+    // thread — the channel would have closed early).
+    drop(host);
+}

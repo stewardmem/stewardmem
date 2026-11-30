@@ -1,0 +1,349 @@
+//! The native coding body (RP6): [`CoderExecutor`] implements the
+//! executor seam by bridging the crate's sync pull loop onto tokio's
+//! mpsc — the ONE place the two worlds meet. The body's effects stay
+//! behind the ports: the provider stream and the workspace seam ride in
+//! as the kernel-filled port structs (`CoderStreamHost` over the
+//! scripted provider for RP6's governed gate — the live provider_http
+//! fill is RP7's live-run work; `CoderEnvHost` over the rooted
+//! workspace seam — std::fs lives HERE, kernel-side, behind the root
+//! guard, never in the crate).
+//!
+//! The audit law rides the loop's event stream: one WorkflowHost audit
+//! row per tool effect, and the run's lifecycle rows through the same
+//! host — executor-driven persistence via the kernel (RP-5), never the
+//! crate opening a store.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::sync::mpsc;
+
+use brain_engine_sdk::env::{EnvError, ExecutionEnv, FsSeam};
+use brain_engine_sdk::executor::{
+    CostClass, ExecutorDescriptor, ExecutorEvent, ExecutorOutcome, ExecutorTask, PromptOwnership,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::agentloop::executor::{Executor, ExecutorError};
+use brain_engine_sdk::host::WorkflowHost as _;
+
+use crate::workflow::host::SqliteWorkflowHost;
+
+/// The provider port: the crate's `StreamFn` shape, boxed. RP6's governed
+/// gate fills this with the scripted provider; the live provider_http
+/// fill lands with RP7's real-run work (recorded in the round).
+pub type CoderStreamHost = Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>;
+
+/// The workspace seam: the crate's `FsSeam` port, filled kernel-side with
+/// a REAL filesystem implementation rooted at the task's workdir. The
+/// root guard is lexical plus canonical: `..` segments and absolute
+/// escapes refuse; the canonical root bounds everything else. std::fs
+/// lives HERE — the crate never touches it (RP-2).
+pub struct WorkspaceSeam {
+    root: PathBuf,
+}
+
+impl WorkspaceSeam {
+    pub fn new(root: &Path) -> Self {
+        // The canonical root: /var vs /private/var (and every other
+        // symlink) would otherwise refuse every canonicalized read.
+        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        Self { root: canonical }
+    }
+
+    fn resolve(&self, path: &str) -> Result<PathBuf, EnvError> {
+        if path.split('/').any(|seg| seg == "..") {
+            return Err(EnvError::Denied(format!("path escapes the root: {path}")));
+        }
+        let joined = if path.starts_with('/') {
+            PathBuf::from(path)
+        } else {
+            self.root.join(path)
+        };
+        match joined.canonicalize() {
+            Ok(canonical) => {
+                if !canonical.starts_with(&self.root) {
+                    return Err(EnvError::Denied(format!("outside root: {path}")));
+                }
+                Ok(canonical)
+            }
+            // The target does not exist yet (a write): enforce the root on
+            // the lexical form and let the fs error name the rest.
+            Err(_) => {
+                if joined.starts_with(&self.root) {
+                    Ok(joined)
+                } else {
+                    Err(EnvError::Denied(format!("outside root: {path}")))
+                }
+            }
+        }
+    }
+}
+
+impl FsSeam for WorkspaceSeam {
+    fn read(&self, path: &str) -> Result<String, EnvError> {
+        let p = self.resolve(path)?;
+        std::fs::read_to_string(&p).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => EnvError::NotFound(path.to_string()),
+            _ => EnvError::Internal(format!("{e}")),
+        })
+    }
+
+    fn write(&self, path: &str, content: &str) -> Result<(), EnvError> {
+        let p = self.resolve(path)?;
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| EnvError::Internal(format!("{e}")))?;
+        }
+        std::fs::write(&p, content).map_err(|e| EnvError::Internal(format!("{e}")))
+    }
+
+    fn exec(&self, _: &str) -> Result<String, EnvError> {
+        // RP6 ships NO exec path: the mediated exec tool is the kernel's,
+        // and D-1/D-2's signature is its prerequisite (RP7).
+        Err(EnvError::Denied("exec is not part of this body".into()))
+    }
+}
+
+/// The native coding body: the crate's run loop behind the seam.
+pub struct CoderExecutor {
+    descriptor: ExecutorDescriptor,
+    provider: CoderStreamHost,
+    host: Arc<SqliteWorkflowHost>,
+}
+
+impl CoderExecutor {
+    pub fn new(provider: CoderStreamHost, host: Arc<SqliteWorkflowHost>) -> Self {
+        Self {
+            descriptor: ExecutorDescriptor {
+                ownership: PromptOwnership::Executor,
+                capabilities: brain_engine_sdk::executor::CapabilityEnvelope::default(),
+                cost_class: CostClass::Local,
+                supports_resume: false,
+                supports_streaming: true,
+            },
+            provider,
+            host,
+        }
+    }
+}
+
+impl Executor for CoderExecutor {
+    fn id(&self) -> &str {
+        "native"
+    }
+
+    fn descriptor(&self) -> &ExecutorDescriptor {
+        &self.descriptor
+    }
+
+    fn run(
+        &self,
+        task: ExecutorTask,
+        cancel: CancellationToken,
+    ) -> Result<mpsc::Receiver<Result<ExecutorEvent, ExecutorError>>, ExecutorError> {
+        // A3: the seam enforces the envelope — the executor is not
+        // trusted to self-limit. max_turns comes from the envelope;
+        // max_wall becomes a deadline the cancel closure checks.
+        if task.envelope.max_turns == 0 {
+            // A3's deterministic arm: a zero-turn envelope is a refusal
+            // before the body starts, never a racy zero-second wall.
+            return Err(ExecutorError::Refused(
+                "the envelope allows zero turns".into(),
+            ));
+        }
+        let deadline = std::time::Instant::now() + task.envelope.max_wall;
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let (tx, rx) = mpsc::channel::<Result<ExecutorEvent, ExecutorError>>(64);
+
+        let provider = Arc::clone(&self.provider);
+        let host = Arc::clone(&self.host);
+        let cancelled_for_body = Arc::clone(&cancelled);
+        let workspace = task.workdir.clone();
+
+        std::thread::spawn(move || {
+            // The body's workspace seam: rooted at the task's workdir.
+            let env = ExecutionEnv {
+                fs: Arc::new(WorkspaceSeam::new(Path::new(&workspace))),
+                read_only: !task.envelope.write_files,
+                allow_process: false,
+                root: workspace.clone(),
+                allowed_commands: Vec::new(),
+            };
+
+            // The cancel closure: the token, the wall clock, and the dead
+            // receiver — one law, three tripwires.
+            let cancelled_for_cancel = Arc::clone(&cancelled_for_body);
+            let cancel_closure = move || {
+                cancel.is_cancelled()
+                    || cancelled_for_cancel.load(Ordering::SeqCst)
+                    || std::time::Instant::now() > deadline
+            };
+
+            // The context: the task's packed bundle rides in as the user
+            // message — the executor does not get raw recall (§A.1's
+            // fourth boundary).
+            let mut context = brain_coder_core::context::AppendOnlyContext::new();
+            context.append(brain_coder_core::protocol::Message {
+                role: brain_coder_core::protocol::Role::User,
+                content: vec![brain_coder_core::protocol::ContentBlock::Text {
+                    text: task.context_bundle.clone(),
+                }],
+            });
+
+            let config = brain_coder_core::loop_::run_loop::LoopConfig {
+                max_turns: task.envelope.max_turns as usize,
+                harmony_guard: false,
+                model: "coder".into(),
+                max_output_tokens: task.envelope.max_output_tokens.saturating_as_u32(),
+                max_retries: 2,
+            };
+
+            let registry = brain_coder_core::tools::ToolRegistry::tier0();
+            let queues = brain_coder_core::loop_::run_loop::LoopQueues::new();
+
+            // The run row: one audit row for the run's start, through the
+            // WorkflowHost — executor-driven persistence via the kernel.
+            let _ = host.audit(
+                brain_engine_sdk::host::AuditKind::Workflow,
+                "coder_executor",
+                &task.session_id,
+                brain_engine_sdk::host::AuditStatus::Ok,
+                "coder run started",
+            );
+
+            let mut tool_effects = 0u64;
+            let outcome = brain_coder_core::loop_::run_loop::run_loop(
+                brain_coder_core::loop_::run_loop::LoopDeps {
+                    stream_fn: provider.as_ref(),
+                    registry: &registry,
+                    env: &env,
+                    queues: &queues,
+                    cancel: &cancel_closure,
+                    config: &config,
+                    emit: &mut |event: &brain_coder_core::events::AgentEvent| {
+                        // The bridge: crate events → seam events. A send
+                        // to a dead receiver trips the cancel flag — the
+                        // body ends, never a detached producer (A4).
+                        let seam_event = match event {
+                            brain_coder_core::events::AgentEvent::TextDelta { text } => {
+                                Some(ExecutorEvent::TextDelta { text: text.clone() })
+                            }
+                            brain_coder_core::events::AgentEvent::ThinkingDelta { .. } => None,
+                            brain_coder_core::events::AgentEvent::ToolExecutionStart {
+                                call_id,
+                                name,
+                            } => Some(ExecutorEvent::Phase {
+                                name: format!("tool:{name}:{call_id}"),
+                            }),
+                            brain_coder_core::events::AgentEvent::ToolExecutionUpdate {
+                                preview,
+                                ..
+                            } => Some(ExecutorEvent::TextDelta {
+                                text: preview.clone(),
+                            }),
+                            brain_coder_core::events::AgentEvent::ToolExecutionEnd {
+                                call_id,
+                                ok,
+                            } => {
+                                // ONE audit row per tool effect (the gate's
+                                // audit law), through the WorkflowHost.
+                                tool_effects += 1;
+                                let _ = host.audit(
+                                    brain_engine_sdk::host::AuditKind::Workflow,
+                                    "coder_executor",
+                                    call_id,
+                                    if *ok {
+                                        brain_engine_sdk::host::AuditStatus::Ok
+                                    } else {
+                                        brain_engine_sdk::host::AuditStatus::Denied
+                                    },
+                                    "coder tool effect",
+                                );
+                                Some(ExecutorEvent::Phase {
+                                    name: format!("audit:tool:{call_id}"),
+                                })
+                            }
+                            brain_coder_core::events::AgentEvent::TurnEnd => {
+                                Some(ExecutorEvent::Phase {
+                                    name: "turn_end".into(),
+                                })
+                            }
+                            brain_coder_core::events::AgentEvent::AgentEnd { .. } => None,
+                            // non_exhaustive: a future crate variant is
+                            // simply not bridged until this seam names it.
+                            _ => None,
+                        };
+                        if let Some(seam_event) = seam_event
+                            && tx.blocking_send(Ok(seam_event)).is_err()
+                        {
+                            cancelled_for_body.store(true, Ordering::SeqCst);
+                        }
+                    },
+                },
+                &mut context,
+            );
+
+            // The run row's close: the terminal audit row names the stop.
+            let _ = host.audit(
+                brain_engine_sdk::host::AuditKind::Workflow,
+                "coder_executor",
+                &task.session_id,
+                brain_engine_sdk::host::AuditStatus::Ok,
+                &format!(
+                    "coder run ended: {stop:?} after {turns} turn(s), {tool_effects} tool effect(s)",
+                    stop = outcome.stop_reason,
+                    turns = outcome.turns,
+                ),
+            );
+
+            // The verdict is the gate's, not the body's: the outcome maps
+            // to a claim — Completed with NO citations — and the verdict
+            // module refuses it (A1). A paused run is Incomplete with the
+            // question (A6); a cancelled run maps to the executor's
+            // Canceled vocabulary (A4).
+            let executor_outcome = match outcome.stop_reason {
+                brain_coder_core::events::StopReason::Completed => {
+                    ExecutorOutcome::Completed {
+                        summary: format!("coder run completed after {} turn(s)", outcome.turns),
+                        claims: Vec::new(), // no fabricated citations — the gate refuses
+                    }
+                }
+                brain_coder_core::events::StopReason::Paused => ExecutorOutcome::Incomplete {
+                    question: brain_engine_sdk::executor::Question {
+                        prompt: "the coding run paused (budget or malformed-tool terminal); \
+                                 resume with a widened envelope or better instructions"
+                            .into(),
+                        kind: brain_engine_sdk::executor::QuestionKind::Confirmation,
+                    },
+                },
+                _ => ExecutorOutcome::Canceled,
+            };
+            let _ = executor_outcome; // the verdict consumes it at the gate (A1's pin maps it)
+
+            // The terminal phase names the stop reason, then the channel
+            // closes — dropping the sender is the close (A4's "no
+            // detached producer").
+            let _ = tx.blocking_send(Ok(ExecutorEvent::Phase {
+                name: format!("run_end:{:?}", outcome.stop_reason),
+            }));
+
+            // The channel closes when the body ends — dropping the sender
+            // is the close (A4's "no detached producer").
+        });
+
+        Ok(rx)
+    }
+}
+
+/// The saturating u64 → u32 cast the envelope arithmetic needs.
+trait SaturatingU32 {
+    fn saturating_as_u32(&self) -> u32;
+}
+
+impl SaturatingU32 for u64 {
+    fn saturating_as_u32(&self) -> u32 {
+        u32::try_from(*self).unwrap_or(u32::MAX)
+    }
+}

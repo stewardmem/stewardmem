@@ -26,7 +26,7 @@ enum Lane {
     Failed,
 }
 
-pub(crate) struct SqliteWorkflowHost {
+pub struct SqliteWorkflowHost {
     inner: Arc<HostInner>,
 }
 
@@ -39,7 +39,7 @@ struct HostInner {
 }
 
 impl SqliteWorkflowHost {
-    pub(crate) fn new(pool: Pool) -> Self {
+    pub fn new(pool: Pool) -> Self {
         SqliteWorkflowHost {
             inner: Arc::new(HostInner {
                 pool,

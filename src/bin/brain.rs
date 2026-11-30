@@ -233,6 +233,12 @@ const SUBCOMMANDS: &[Subcommand] = &[
         usage: "brain code-index status <repo-root> [--index PATH]\n                 (commit, index_version, embed dim/profile, counts, the per-extension coverage\n                 table — unparsed extensions named, never skipped — and fresh or stale: stale =\n                 HEAD ≠ the indexed commit, decided by the commit alone, never by mtime)",
     },
     Subcommand {
+        name: "coder run",
+        json: false,
+        run: cmd_coder_run,
+        usage: "brain coder run --objective TEXT --workdir DIR --db PATH [--max-turns N]\n                 (RP6: ONE governed coding task end-to-end through the executor seam —\n                 the scripted provider, the rooted workspace seam, the crate's turn loop,\n                 the run's lifecycle and tool effects audited through the WorkflowHost at --db;\n                 --db is REQUIRED — the ungoverned dev loop is not a shipping shape)",
+    },
+    Subcommand {
         name: "code-index recall",
         json: false,
         run: cmd_code_index_recall,
@@ -2384,6 +2390,50 @@ fn cmd_code_index_status(args: &[String]) -> Result<(), String> {
 /// binary (hash-pinned); the table is the baseline the vector work must
 /// quote beside every later claim. Wiring only: the crate owns the arms,
 /// the scoring, and the SQL.
+/// `brain coder run` — the governed coding task through the executor
+/// seam (RP6). Wiring-only: parse → ports → the pub lib entry → print.
+fn cmd_coder_run(args: &[String]) -> Result<(), String> {
+    let (positionals, flags) = parse_flags(args)?;
+    let flag = |name: &str| -> Option<String> {
+        flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
+    };
+    let Some(objective) = flag("objective").or_else(|| positionals.first().cloned()) else {
+        return usage_err(
+            "usage: brain coder run --objective TEXT --workdir DIR --db PATH [--max-turns N]"
+                .into(),
+        );
+    };
+    let Some(workdir) = flag("workdir") else {
+        return usage_err("coder run needs --workdir DIR (the rooted workspace)".into());
+    };
+    let Some(db) = flag("db") else {
+        return usage_err(
+            "coder run needs --db PATH (the governed store the run's lifecycle and tool effects audit into)".into(),
+        );
+    };
+    let workdir = PathBuf::from(&workdir);
+    if !workdir.is_dir() {
+        return Err(format!(
+            "no directory at {} — coder run refuses",
+            workdir.display()
+        ));
+    }
+    let max_turns = flag("max-turns")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(8);
+    let report = brain_server::coder_cli::run_scripted_coder(
+        &objective,
+        &workdir,
+        max_turns,
+        Path::new(&db),
+    )?;
+    println!(
+        "coder run: stop={} turns={} audit_rows={}",
+        report.stop_reason, report.turns, report.audit_rows
+    );
+    Ok(())
+}
+
 fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let Some(root) = positionals.first() else {

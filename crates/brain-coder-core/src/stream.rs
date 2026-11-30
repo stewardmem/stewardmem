@@ -10,6 +10,8 @@
 //! and validates the whole at finish — no dependency, no partial-JSON
 //! guessing (a truncated call is a typed error, never a guessed object).
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoderError;
@@ -208,8 +210,7 @@ pub trait StreamFn {
 /// scripted-model mechanism, and the proof the port has a day-one
 /// consumer (the no-dead-code law).
 pub struct FixtureStreamFn {
-    bytes: Vec<u8>,
-    protocol: Protocol,
+    scripts: Mutex<Vec<(Vec<u8>, Protocol)>>,
 }
 
 /// Which adapter translates the fixture's bytes.
@@ -221,16 +222,18 @@ pub enum Protocol {
 
 impl FixtureStreamFn {
     pub fn openai(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
-            protocol: Protocol::OpenAiCompat,
-        }
+        Self::scripts(vec![(bytes, Protocol::OpenAiCompat)])
     }
 
     pub fn anthropic(bytes: Vec<u8>) -> Self {
+        Self::scripts(vec![(bytes, Protocol::Anthropic)])
+    }
+
+    /// The multi-script form: one script per invocation, popped in order;
+    /// exhaustion is a typed error at the next call.
+    pub fn scripts(scripts: Vec<(Vec<u8>, Protocol)>) -> Self {
         Self {
-            bytes,
-            protocol: Protocol::Anthropic,
+            scripts: Mutex::new(scripts),
         }
     }
 }
@@ -243,10 +246,19 @@ impl StreamFn for FixtureStreamFn {
         Box<dyn Iterator<Item = Result<AssistantMessageEvent, StreamError>> + '_>,
         StreamError,
     > {
-        let bytes = self.bytes.clone();
+        let mut scripts = self.scripts.lock().expect("fixture scripts");
+        let Some((bytes, protocol)) = scripts.first_mut().map(|(b, p)| (b.clone(), *p)) else {
+            return Err(StreamError::Protocol(
+                "the scripted provider ran out of scripts".into(),
+            ));
+        };
+        if scripts.len() > 1 {
+            scripts.remove(0);
+        }
+        drop(scripts);
         let iter: Box<dyn Iterator<Item = Result<Vec<u8>, StreamError>>> =
             Box::new(std::iter::once(Ok(bytes)));
-        match self.protocol {
+        match protocol {
             Protocol::OpenAiCompat => Ok(Box::new(crate::provider::openai_stream(iter))),
             Protocol::Anthropic => Ok(Box::new(crate::provider::anthropic_stream(iter))),
         }

@@ -17,6 +17,8 @@ pub(crate) mod compaction;
 mod compaction_probes;
 pub(crate) mod context;
 pub(crate) mod exec;
+pub mod executor;
+pub mod executor_impl;
 pub(crate) mod hooks;
 pub(crate) mod provider;
 pub(crate) mod provider_afm;
