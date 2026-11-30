@@ -1919,6 +1919,26 @@ pub(crate) fn kind_source(s: &str) -> Option<super::evidence::EvidenceKind> {
 pub(crate) struct KbHit {
     pub id: i64,
     pub title: String,
+    /// The validity window (graph S3, Option A): additive, serde-defaulted
+    /// (GdlCase is persisted — a pre-S3 case deserializes with both
+    /// absent). The label renders from these; the MODEL judges whether a
+    /// past bound changes its verdict.
+    #[serde(default)]
+    pub valid_from: Option<String>,
+    #[serde(default)]
+    pub valid_to: Option<String>,
+}
+
+/// The validity label (graph S3 Option A's shape): `None` when both
+/// bounds are absent; dates only, never prose — `[valid {from}]`,
+/// `[valid to {to}]`, `[valid {from} to {to}]`.
+pub(crate) fn validity_label(valid_from: Option<&str>, valid_to: Option<&str>) -> Option<String> {
+    match (valid_from, valid_to) {
+        (None, None) => None,
+        (Some(from), None) => Some(format!("[valid {from}]")),
+        (None, Some(to)) => Some(format!("[valid to {to}]")),
+        (Some(from), Some(to)) => Some(format!("[valid {from} to {to}]")),
+    }
 }
 
 /// Render a citable knowledge id. Parsing is the strict inverse: lowercase
@@ -1948,9 +1968,11 @@ pub(crate) fn triage_knowledge_hits(conn: &Connection, domain: &str, ticket: &st
     let now = chrono::Utc::now().timestamp();
     super::kcs::reuse_candidates(conn, domain, ticket, now)
         .into_iter()
-        .map(|(id, title, _content)| KbHit {
+        .map(|(id, title, _content, valid_from, valid_to)| KbHit {
             id,
             title: title.unwrap_or_default(),
+            valid_from,
+            valid_to,
         })
         .collect()
 }
@@ -3169,8 +3191,19 @@ fn triage_candidates_section(case: &GdlCase) -> String {
             .to_string(),
     ];
     for h in &case.triage_search {
-        let title: String = h.title.chars().take(KB_HIT_TITLE_CHARS).collect();
-        lines.push(format!("{} — {title}", kb_cite(h.id)));
+        let label = validity_label(h.valid_from.as_deref(), h.valid_to.as_deref());
+        // The label rides INSIDE the line clamp: the title's char budget
+        // shrinks by the label's own length, so title+label never exceed
+        // the pre-S3 line budget.
+        let title_budget = KB_HIT_TITLE_CHARS.saturating_sub(
+            // + 1: the joining space between title and label.
+            label.as_ref().map_or(0, |l| l.chars().count() + 1),
+        );
+        let title: String = h.title.chars().take(title_budget).collect();
+        match label {
+            Some(label) => lines.push(format!("{} — {title} {label}", kb_cite(h.id))),
+            None => lines.push(format!("{} — {title}", kb_cite(h.id))),
+        }
     }
     lines.join("\n")
 }
@@ -5935,6 +5968,103 @@ pub(crate) fn run_artifacts_of(
 
 #[cfg(test)]
 mod tests {
+    // ── graph S3 (plan §4, Option A): the validity labels ───────────────
+
+    fn s3_case(hits: Vec<KbHit>) -> GdlCase {
+        let mut case = gate_case("the ticket");
+        case.triage_search = hits;
+        case
+    }
+
+    /// The four shapes, verbatim from the plan's contract.
+    #[test]
+    fn s3_validity_label_renders_the_four_shapes() {
+        assert_eq!(validity_label(None, None), None);
+        assert_eq!(
+            validity_label(Some("2026-01-01"), None).as_deref(),
+            Some("[valid 2026-01-01]")
+        );
+        assert_eq!(
+            validity_label(None, Some("2026-02-01")).as_deref(),
+            Some("[valid to 2026-02-01]")
+        );
+        assert_eq!(
+            validity_label(Some("2026-01-01"), Some("2026-02-01")).as_deref(),
+            Some("[valid 2026-01-01 to 2026-02-01]")
+        );
+    }
+
+    /// A hit with NO bounds renders BYTE-IDENTICALLY to the pre-S3 line:
+    /// the default candidate set is untouched by the change.
+    #[test]
+    fn s3_no_bounds_renders_byte_identically_to_the_pre_s3_line() {
+        let case = s3_case(vec![KbHit {
+            id: 7,
+            title: "the pinned title".into(),
+            valid_from: None,
+            valid_to: None,
+        }]);
+        let rendered = triage_candidates_section(&case);
+        assert!(
+            rendered.ends_with("kb:7 — the pinned title"),
+            "the pre-S3 line, verbatim: {rendered}"
+        );
+        assert!(!rendered.contains("[valid"), "no label without bounds");
+    }
+
+    /// A past valid_to renders the label — the model judges it; the
+    /// renderer's job is only to SHOW it.
+    #[test]
+    fn s3_a_past_valid_to_renders_the_label() {
+        let case = s3_case(vec![KbHit {
+            id: 9,
+            title: "t".into(),
+            valid_from: None,
+            valid_to: Some("2020-01-01".into()),
+        }]);
+        assert!(triage_candidates_section(&case).contains("[valid to 2020-01-01]"));
+    }
+
+    /// The label rides INSIDE the line clamp: title chars shrink by the
+    /// label's length, so the line never exceeds the pre-S3 budget.
+    #[test]
+    fn s3_the_label_lives_inside_the_line_clamp() {
+        let long_title = "x".repeat(KB_HIT_TITLE_CHARS);
+        let case = s3_case(vec![KbHit {
+            id: 3,
+            title: long_title,
+            valid_from: Some("2026-01-01".into()),
+            valid_to: Some("2026-12-31".into()),
+        }]);
+        let rendered = triage_candidates_section(&case);
+        let hit_line = rendered
+            .lines()
+            .find(|l| l.starts_with("kb:3"))
+            .expect("the hit line");
+        let budget = "kb:3 — ".len() + KB_HIT_TITLE_CHARS;
+        assert!(
+            hit_line.len() <= budget,
+            "the line ({}) exceeds the pre-S3 budget ({budget}): {hit_line}",
+            hit_line.len()
+        );
+        assert!(hit_line.contains("[valid"), "the label survives the clamp");
+    }
+
+    /// Two calls render identically (the determinism law).
+    #[test]
+    fn s3_two_calls_render_identically() {
+        let case = s3_case(vec![KbHit {
+            id: 5,
+            title: "deterministic".into(),
+            valid_from: Some("2026-01-01".into()),
+            valid_to: None,
+        }]);
+        assert_eq!(
+            triage_candidates_section(&case),
+            triage_candidates_section(&case)
+        );
+    }
+
     use super::*;
     use crate::agentloop::provider::{LoopbackProvider, Usage, scripted_text};
     use crate::audit::verify_chain;
@@ -5990,6 +6120,8 @@ mod tests {
         case.triage_search = vec![KbHit {
             id: 1,
             title: "Test playbook".into(),
+            valid_from: None,
+            valid_to: None,
         }];
         case
     }
@@ -7197,14 +7329,20 @@ mod tests {
             KbHit {
                 id: 1,
                 title: "Test playbook".into(),
+                valid_from: None,
+                valid_to: None,
             },
             KbHit {
                 id: 2,
                 title: "Second playbook".into(),
+                valid_from: None,
+                valid_to: None,
             },
             KbHit {
                 id: 3,
                 title: "Third playbook".into(),
+                valid_from: None,
+                valid_to: None,
             },
         ];
         let rendered = phase_instruction_with_law(GdlPhase::Triage, &multi, &[], false);
@@ -12169,6 +12307,8 @@ all VDs not; fw 2.10 flashed last week; tsr://node-042 sel://events";
         case.triage_search = vec![KbHit {
             id: 7,
             title: "Battery playbook".into(),
+            valid_from: None,
+            valid_to: None,
         }];
         let rendered = phase_instruction_with_law(GdlPhase::Triage, &case, &[], false);
         assert!(

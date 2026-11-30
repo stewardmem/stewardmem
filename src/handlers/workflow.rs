@@ -267,7 +267,7 @@ pub async fn get_suggestions(
             // same PII-redact → markdown-ref → invisible-strip chain.
             crate::workflow::kcs::reuse_candidates(&conn, &domain2, &q2, now)
                 .into_iter()
-                .map(|(id, title, content)| {
+                .map(|(id, title, content, _valid_from, _valid_to)| {
                     let snippet: String = crate::gate::sanitize_read(&content, false, &reader)
                         .chars()
                         .take(200)

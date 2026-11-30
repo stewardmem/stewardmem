@@ -144,10 +144,10 @@ pub(crate) fn reuse_candidates(
     domain: &str,
     q: &str,
     now: i64,
-) -> Vec<(i64, Option<String>, String)> {
+) -> Vec<(i64, Option<String>, String, Option<String>, Option<String>)> {
     let mut out = Vec::new();
     let Ok(mut stmt) = conn.prepare(
-        "SELECT id,title,content FROM knowledge \
+        "SELECT id,title,content,valid_from,valid_to FROM knowledge \
          WHERE domain=?1 AND flagged=0 \
            AND (expires_at IS NULL OR expires_at >= ?3) \
            AND content LIKE ?2 ESCAPE '\\' LIMIT 5",
@@ -160,7 +160,9 @@ pub(crate) fn reuse_candidates(
         let id: i64 = r.get(0)?;
         let title: Option<String> = r.get(1)?;
         let content: String = r.get(2)?;
-        Ok((id, title, content))
+        let valid_from: Option<String> = r.get(3)?;
+        let valid_to: Option<String> = r.get(4)?;
+        Ok((id, title, content, valid_from, valid_to))
     }) {
         Ok(r) => r,
         Err(_) => return out,
@@ -1141,6 +1143,24 @@ pub(crate) fn seed_test_article(conn: &Connection, domain: &str, ticket: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// graph S3: the LIKE scan's row limit is STILL 5 (the plan's pin —
+    /// the label change must not widen the candidate set).
+    #[test]
+    fn s3_the_like_scan_row_limit_is_still_five() {
+        let source = include_str!("kcs.rs");
+        let lines: Vec<&str> = source.lines().collect();
+        let select = lines
+            .iter()
+            .position(|l| l.contains("SELECT id,title,content,valid_from,valid_to"))
+            .expect("the reuse_candidates SELECT");
+        // The statement's last line (the LIKE arm) carries the cap.
+        let statement: String = lines[select..select + 5].join("\n");
+        assert!(
+            statement.contains("LIMIT 5"),
+            "the scan's cap is still LIMIT 5: {statement}"
+        );
+    }
+
     use super::*;
     use crate::migration::run_migration;
     use crate::register_sqlite_vec::register_sqlite_vec;
