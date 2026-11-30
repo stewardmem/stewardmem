@@ -7,4 +7,5 @@
 pub mod accounting;
 pub mod attempts;
 pub mod breakers;
+pub mod compact;
 pub mod run_loop;

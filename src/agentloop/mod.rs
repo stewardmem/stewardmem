@@ -13,6 +13,7 @@
 
 pub(crate) mod bridge_afm;
 pub(crate) mod cascade;
+pub(crate) mod coder_provider;
 pub(crate) mod compaction;
 mod compaction_probes;
 pub(crate) mod context;

@@ -174,7 +174,17 @@ impl HttpProvider {
     /// Test-only constructor: pins the adapter to an exact socket (the
     /// in-process SSE server on 127.0.0.1:0) WITHOUT the egress screen —
     /// the screen's production posture is unchanged; tests must reach a
-    /// loopback server, production must never.
+    /// loopback server, production must never. The RP7 live-loop soak
+    /// reaches it through this named constructor (the coder adapter's
+    /// fill); `new_unscreened` stays the chat loop's own.
+    #[cfg(test)]
+    pub(crate) fn new_unscreened_for_coder_soak(
+        cfg: HttpProviderConfig,
+        addr: std::net::SocketAddr,
+    ) -> Arc<Self> {
+        Self::new_unscreened(cfg, addr)
+    }
+
     #[cfg(test)]
     pub(crate) fn new_unscreened(cfg: HttpProviderConfig, addr: std::net::SocketAddr) -> Arc<Self> {
         let host = addr.ip().to_string();
@@ -451,7 +461,7 @@ fn parse_line(line: &[u8]) -> Parsed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::SocketAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

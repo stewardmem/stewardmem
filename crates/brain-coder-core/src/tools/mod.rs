@@ -10,11 +10,13 @@
 //! point ported, the authority behind it the kernel's, never a
 //! model-visible mode string).
 
+pub(crate) mod edit;
 pub(crate) mod find;
 pub(crate) mod glob;
 pub(crate) mod grep;
 pub(crate) mod read;
 pub(crate) mod walker;
+pub(crate) mod write;
 
 use brain_engine_sdk::env::{EnvError, ExecutionEnv, ToolDef};
 
@@ -41,12 +43,32 @@ pub enum ToolError {
 }
 
 impl std::fmt::Display for ToolError {
+    // Label-only: the DISPLAY is what an operator's log line renders, and
+    // it carries no payload. The refusal's DIAGNOSTIC TEXT — what the
+    // model's next turn acts on (D-7's count, first line, strategy) —
+    // rides [`ToolError::refusal_text`], which the loop's preview uses.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ToolError::PathEscape(_) => write!(f, "tool path escape refused"),
             ToolError::Refused(_) => write!(f, "tool refused"),
             ToolError::Seam(_) => write!(f, "tool seam error"),
         }
+    }
+}
+
+impl ToolError {
+    /// The refusal's diagnostic text: fixed strings the model's next turn
+    /// can act on. For `Refused` this is the refusing party's own message
+    /// (the envelope's named refusal, D-7's diagnostics); for the other
+    /// arms it is the label (a path escape names no path — the payload
+    /// stays sealed). Newlines are stripped: one line per refusal.
+    pub fn refusal_text(&self) -> String {
+        let raw = match self {
+            ToolError::PathEscape(_) => return "tool path escape refused".to_string(),
+            ToolError::Refused(m) => m.clone(),
+            ToolError::Seam(_) => return "tool seam error".to_string(),
+        };
+        raw.replace('\n', " ")
     }
 }
 
@@ -75,14 +97,34 @@ pub struct ToolRegistry<'a> {
 }
 
 impl<'a> ToolRegistry<'a> {
-    /// Assemble the Tier 0 set over the given env.
+    /// Assemble the Tier 0 set over the given env. Read-only: every def
+    /// declares [`brain_engine_sdk::env::Concurrency::Shared`].
     pub fn tier0() -> Self {
         Self {
             defs: vec![
-                read::tool_def(),
-                glob::tool_def(),
-                find::tool_def(),
-                grep::tool_def(),
+                read::tool_def().shared(),
+                glob::tool_def().shared(),
+                find::tool_def().shared(),
+                grep::tool_def().shared(),
+            ],
+            before: None,
+        }
+    }
+
+    /// The Tier 1 set (RP7): Tier 0 plus the write path — `write` and
+    /// `edit` through the RP4 engine. The write tools stay
+    /// [`brain_engine_sdk::env::Concurrency::Exclusive`] (the default):
+    /// a mutation runs alone. The ENVELOPE still gates them — a
+    /// read-only env refuses at `env.write_file`, typed, nothing touched.
+    pub fn tier1() -> Self {
+        Self {
+            defs: vec![
+                read::tool_def().shared(),
+                glob::tool_def().shared(),
+                find::tool_def().shared(),
+                grep::tool_def().shared(),
+                write::tool_def(),
+                edit::tool_def(),
             ],
             before: None,
         }
@@ -98,6 +140,13 @@ impl<'a> ToolRegistry<'a> {
     pub fn with_before(mut self, before: &'a BeforeToolCall<'a>) -> Self {
         self.before = Some(before);
         self
+    }
+
+    /// Register one more def (RP7: the kernel's mediated exec def joins
+    /// the registry — the tool is VISIBLE always, and its refusal is the
+    /// environment's typed value, never a hidden tool).
+    pub fn push_def(&mut self, def: ToolDef) {
+        self.defs.push(def);
     }
 
     /// The defs (prompt assembly reads the schemas).

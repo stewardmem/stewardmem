@@ -239,6 +239,12 @@ const SUBCOMMANDS: &[Subcommand] = &[
         usage: "brain coder run --objective TEXT --workdir DIR --db PATH [--max-turns N]\n                 (RP6: ONE governed coding task end-to-end through the executor seam —\n                 the scripted provider, the rooted workspace seam, the crate's turn loop,\n                 the run's lifecycle and tool effects audited through the WorkflowHost at --db;\n                 --db is REQUIRED — the ungoverned dev loop is not a shipping shape)",
     },
     Subcommand {
+        name: "coder print",
+        json: false,
+        run: cmd_coder_print,
+        usage: "brain coder print --objective TEXT --workdir DIR --db PATH [--max-turns N] [--mode text|json] [--write] [--exec] [--live]\n                 (RP7: the headless one-shot — the crate's print contract; exit 0 completed,\n                 78 context overflow, 1 otherwise; --db REQUIRED, every tool effect audits;\n                 --write/--exec widen the envelope EXPLICITLY, never by default; --live runs\n                 the GDL provider profile from env — the one HTTP stack)",
+    },
+    Subcommand {
         name: "code-index recall",
         json: false,
         run: cmd_code_index_recall,
@@ -2432,6 +2438,55 @@ fn cmd_coder_run(args: &[String]) -> Result<(), String> {
         report.stop_reason, report.turns, report.audit_rows
     );
     Ok(())
+}
+
+fn cmd_coder_print(args: &[String]) -> Result<(), String> {
+    let (positionals, flags) = parse_flags(args)?;
+    let flag = |name: &str| -> Option<String> {
+        flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
+    };
+    let bool_flag = |name: &str| flags.get(name).map(|v| v.is_some()).unwrap_or(false);
+    let Some(objective) = flag("objective").or_else(|| positionals.first().cloned()) else {
+        return usage_err(
+            "usage: brain coder print --objective TEXT --workdir DIR --db PATH".into(),
+        );
+    };
+    let Some(workdir) = flag("workdir") else {
+        return usage_err("coder print needs --workdir DIR (the rooted workspace)".into());
+    };
+    let Some(db) = flag("db") else {
+        return usage_err(
+            "coder print needs --db PATH (the governed store the effects audit into)".into(),
+        );
+    };
+    let workdir = PathBuf::from(&workdir);
+    if !workdir.is_dir() {
+        return Err(format!(
+            "no directory at {} — coder print refuses",
+            workdir.display()
+        ));
+    }
+    let max_turns = flag("max-turns")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(8);
+    let mode = match flag("mode").as_deref() {
+        None | Some("text") => brain_server::coder_cli::PrintMode::Text,
+        Some("json") => brain_server::coder_cli::PrintMode::Json,
+        Some(other) => return Err(format!("unknown --mode {other} (text|json)")),
+    };
+    let code = brain_server::coder_cli::print_coder(
+        &objective,
+        &workdir,
+        max_turns,
+        Path::new(&db),
+        mode,
+        brain_server::coder_cli::PrintEnvelope {
+            write: bool_flag("write"),
+            exec: bool_flag("exec"),
+        },
+        bool_flag("live"),
+    )?;
+    exit(code);
 }
 
 fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {

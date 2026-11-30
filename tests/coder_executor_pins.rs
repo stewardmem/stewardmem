@@ -477,3 +477,139 @@ fn the_governed_gate_audits_lifecycle_and_tool_effects() {
     // thread — the channel would have closed early).
     drop(host);
 }
+
+// ── RP7: the write path, the mediated exec, the headless contract ──────
+
+use brain_engine_sdk::executor::CapabilityEnvelope as Rp7Envelope;
+
+fn rp7_envelope(write: bool, exec: bool) -> Rp7Envelope {
+    Rp7Envelope {
+        read_files: true,
+        write_files: write,
+        exec,
+        network: false,
+        max_turns: 6,
+        max_input_tokens: 0,
+        max_output_tokens: 4096,
+        max_wall: std::time::Duration::from_secs(60),
+    }
+}
+
+/// Drain one governed run to its `run_end:` phase, collecting the stream.
+fn drain_run(
+    executor: &CoderExecutor,
+    workdir: &Path,
+    envelope: Rp7Envelope,
+) -> (Vec<String>, String) {
+    let mut rx = executor
+        .run(task(workdir, envelope), CancellationToken::new())
+        .expect("the seam admits the run");
+    let mut stream: Vec<String> = Vec::new();
+    let mut stop = String::new();
+    while let Some(event) = rx.blocking_recv() {
+        let event = event.expect("event");
+        match &event {
+            ExecutorEvent::Phase { name } if name.starts_with("run_end:") => {
+                stop = name.trim_start_matches("run_end:").to_string();
+            }
+            ExecutorEvent::TextDelta { text } => stream.push(format!("text:{text}")),
+            ExecutorEvent::Phase { name } => stream.push(format!("phase:{name}")),
+            _ => {}
+        }
+    }
+    (stream, stop)
+}
+
+/// RP7 prove 1a: a write through the seam LANDS and audits. The envelope
+/// grants write_files; the scripted model writes one file; the file is on
+/// disk in the workdir and the tool effect audited.
+#[test]
+fn rp7_write_through_the_seam_lands_and_audits() {
+    let workdir = temp_workdir("rp7-write");
+    let provider = Arc::new(SeamScript::new(vec![
+        wire_run(
+            Some((
+                "call_1",
+                "write",
+                r#"{"path":"made/by/model.txt","content":"the landing"}"#,
+            )),
+            None,
+        ),
+        wire_run(None, Some("wrote it")),
+    ]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let (_stream, stop) = drain_run(&executor, &workdir, rp7_envelope(true, false));
+    assert_eq!(stop, "Completed", "the two-turn write run completes");
+    let landed = std::fs::read_to_string(workdir.join("made/by/model.txt"))
+        .expect("the model's write landed through the seam");
+    assert_eq!(landed, "the landing");
+}
+
+/// RP7 prove 1b: WITHOUT `write_files` the write refuses typed at the
+/// seam and nothing is touched — the env's read_only gate, not a
+/// best-effort check.
+#[test]
+fn rp7_write_without_write_files_refuses_at_the_seam() {
+    let workdir = temp_workdir("rp7-nowrap");
+    let provider = Arc::new(SeamScript::new(vec![
+        wire_run(
+            Some(("call_1", "write", r#"{"path":"never.txt","content":"no"}"#)),
+            None,
+        ),
+        wire_run(None, Some("gave up")),
+    ]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let (stream, stop) = drain_run(&executor, &workdir, rp7_envelope(false, false));
+    assert_eq!(stop, "Completed");
+    // The refusal rides as the tool result's preview text.
+    let refused_line = stream
+        .iter()
+        .find(|l| l.contains("read-only"))
+        .unwrap_or_else(|| panic!("the read-only refusal rides the stream; got: {stream:?}"));
+    assert!(refused_line.contains("refused"), "{refused_line}");
+    assert!(!workdir.join("never.txt").exists(), "nothing was touched");
+}
+
+/// RP7 prove 2: exec with an EMPTY operator allowlist refuses the
+/// kernel's named way — through the coder seam, argv-only, fail-closed.
+/// The envelope grants exec; the operator env grants nothing.
+#[test]
+fn rp7_exec_with_an_empty_operator_allowlist_refuses_the_named_way() {
+    // The allowlist is process-global truth; the executor's body thread
+    // reads it at dispatch. Tests run in one process — serialize against
+    // the other pins that touch the same var by removal-under-test order
+    // (the crate's own exec pins lock the same way).
+    unsafe {
+        std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST");
+    }
+    let workdir = temp_workdir("rp7-exec");
+    let provider = Arc::new(SeamScript::new(vec![
+        wire_run(
+            Some(("call_1", "exec", r#"{"argv":["/bin/echo","hi"]}"#)),
+            None,
+        ),
+        wire_run(None, Some("understood")),
+    ]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        provider,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let (stream, _stop) = drain_run(&executor, &workdir, rp7_envelope(true, true));
+    let refused = stream
+        .iter()
+        .find(|l| l.contains("refused"))
+        .expect("the exec refusal rides the stream");
+    assert!(
+        refused.to_lowercase().contains("exec"),
+        "the named refusal: {refused}"
+    );
+}

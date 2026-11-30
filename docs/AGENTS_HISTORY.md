@@ -15768,3 +15768,72 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > The known-flaky trio passed in most runs; the one miss
 > (the_default_pipeline_has_no_correction_surface at S4a) passed alone 8/0
 > per the law.
+
+> **RP7 — THE WRITE PATH, THE MEDIATED EXEC, THE HEADLESS CONTRACT (2026-11-30,
+> per stages note 07 §9 + the master prompt 09 §E B0's loop-completeness
+> addendum; the operator's standing instruction "finish everything of 01, 02,
+> 03" is the named act):** B0's three items closed FIRST. (1) maintainContext
+> (:1318-1340's shape): the loop's overflow arm now consults the SDK's
+> compaction ADMISSION (`harness/compaction::admission_decision` — pure,
+> fail-closed, the crate's estimate is bytes/4 documented); admitted, the
+> dropped prefix is summarized through the SAME provider port (fenced:
+> "[context compacted …]" is model-authored DATA, marked), the context
+> rebuilds as [summary, verbatim tail] ONLY after the summary fully streams,
+> and the run CONTINUES; admission refused (quota, pressure, nothing-to-drop)
+> or a failed compact invocation still ends `Maintenance` — the RP5 posture
+> kept for the unarmed config (`compaction: None`). Pinned red-first:
+> overflow-compacts-and-completes, admission-refused-ends-Maintenance,
+> unarmed-unchanged, plus the admission floor/quota pins. (2) Tool
+> concurrency vocabulary (types.ts:531): `Concurrency::{Shared, Exclusive}`
+> on the SDK `ToolDef` — `new` defaults EXCLUSIVE (fail-closed), Tier 0
+> declares `shared()`; the batch is TWO-PHASE (shared in call order, then
+> each exclusive alone — an exclusive's window holds no other effect),
+> results map back by call_id in the MODEL's order, steering still skips
+> from the boundary. The pin's observable: the shared tool runs first even
+> when the model emitted the exclusive first. (3) THE LIVE-LOOP SOAK: the
+> coder loop met a live provider over the WIRE — `coder_provider.rs`'s
+> `CoderHttpStream` fills the crate's `StreamFn` over `provider_http` (the
+> ONE HTTP stack; the runtime handle captured at construction, the loop's
+> plain thread blocks per invocation; kernel StreamEvents map to crate
+> events, tool-call Starts synthesized on first sight of an id), against
+> `provider_http`'s own loopback scripted server: two REAL runs, usage
+> folded from the wire, the tool effect landed through the seam. Zero egress
+> outside the adapter; production keeps the SSRF-screened constructor.
+> B1 THE STAGE: `tools/write.rs` + `tools/edit.rs` through RP4's engine —
+> the envelope gates them at `env.write_file` (read_only), and D-7's
+> diagnostics RIDE THE REFUSALS: the pins caught the first cut flattening
+> them (`ToolError`'s Display is label-only by law) — `ToolError::
+> refusal_text()` exposes the refusing party's message (one line, newline-
+> stripped) to the loop's preview while Display stays sealed. NoOp refuses
+> ("never a silent success"), ambiguity names count/line/strategy, not-found
+> names the closest match, the path lock holds across read-modify-write.
+> The mediated exec tool rides the registry ALWAYS and refuses at its first
+> line when the envelope denies exec — the kernel's exec path (argv-only,
+> the operator allowlist the trust anchor) stays the only process surface;
+> `RP7_EXEC` envelope pins: empty operator allowlist → the kernel's named
+> refusal through the seam. `print.rs`: the headless contract — final text
+> on stdout, `--mode json` one event per line, exit 0/78/1 (78 = the
+> admission-refused overflow, the T1 bridge's number), `brain coder print`
+> CLI row with `--write`/`--exec` widening the envelope EXPLICITLY and
+> `--live` filling the GDL profile. THE ENVELOPE MAPPING LESSON: my first
+> cut mapped `read_only` from `read_files` — wrong: the SDK's `read_only`
+> IS the write gate; `read_only = !write_files`, `allow_process = exec`,
+> and the rp7 seam pin caught it (the read-only write LANDED). THE SEAM
+> CAUGHT /tmp AGAIN: a fresh write's target has nothing to canonicalize,
+> and its lexical form was checked against the CANONICAL root — macOS's
+> /tmp → /private/var alias refused every new file; `WorkspaceSeam` now
+> keeps BOTH spellings (reads canonicalize; writes check either). D-1…D-10
+> signed per §S #4 (the texts read first — no contradiction with the
+> crate's laws; D-7 was already RP4's). THE PARITY RECORD
+> (`docs/coder/RP7_PARITY_COMPARISON_2026-11-30.md`): the native side RAN
+> (scripted brief green, live arm soaked); `gjc --print` DID NOT — the
+> binary is absent on this machine, recorded honestly; RP8's bench arms
+> (scripted-vs-live through the native loop) do not need it; the T1-side
+> parity column of the switchover record cannot run without it. Suites:
+> root 4280 passed / 2 (the docs_truth census drift, repaired in-commit;
+> `a3_the_seam_enforces_max_turns` "database is locked" — SQLite contention
+> under full-suite parallelism, PASSES ALONE, the known-flaky trio's class,
+> noted not chased); crates lane 443/0; fmt+clippy -D warnings both lanes;
+> census re-derived; badges derived. RP1–RP7 carry no per-stage CHANGELOG
+> sections by the master prompt's own design — the folded RP1–RP8 record at
+> RP8's close states that deferral (§PF flag 1).

@@ -15,13 +15,14 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use brain_engine_sdk::env::ExecutionEnv;
+use brain_engine_sdk::env::{Concurrency, ExecutionEnv};
 
 use crate::context::AppendOnlyContext;
 use crate::events::{AgentEvent, StopReason};
 use crate::loop_::accounting::UsageTotal;
 use crate::loop_::attempts::ManagedAttempt;
 use crate::loop_::breakers::{InvalidPromptBreaker, MalformedBreaker, MalformedDecision};
+use crate::loop_::compact::{CompactOutcome, CompactionArms, CompactionState, maybe_compact};
 use crate::protocol::{ContentBlock, Message, Role};
 use crate::stream::{
     AssistantMessageEvent, StreamError, StreamFn, StreamRequest, ToolArgsAssembler,
@@ -43,6 +44,12 @@ pub struct LoopConfig {
     /// may discard their attempt and retry before the run pauses (gjc's
     /// ManagedAttemptDecision::Retry, bounded).
     pub max_retries: usize,
+    /// Mid-run compaction (RP7, maintainContext's shape): `None` keeps
+    /// the RP5 posture — an overflow ends the run `Maintenance` and the
+    /// owner resumes. `Some(arms)` arms the admission-gated compact: at
+    /// an overflow the loop consults the SDK's admission, and a refusal
+    /// from admission is the only thing that still ends `Maintenance`.
+    pub compaction: Option<CompactionArms>,
 }
 
 impl Default for LoopConfig {
@@ -53,6 +60,7 @@ impl Default for LoopConfig {
             model: "coder".into(),
             max_output_tokens: 8192,
             max_retries: 2,
+            compaction: None,
         }
     }
 }
@@ -157,6 +165,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     let mut invalid_prompt = InvalidPromptBreaker::default();
     let mut retries_left = config.max_retries;
     let mut harmony = crate::loop_::breakers::HarmonyBreaker::new(config.harmony_guard);
+    let mut compaction_state = CompactionState::default();
     // Set on every exit path — the initial value is never read.
     #[allow(unused_assignments)]
     let mut stop_reason = StopReason::Completed;
@@ -197,6 +206,23 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 attempt.discard();
                 if let Some(reason) = classify_failure(&e, &mut invalid_prompt, &mut overflow) {
                     if reason == StopReason::Maintenance {
+                        // The overflow arm (maintainContext's shape): an
+                        // armed compaction consults admission — admitted,
+                        // compact and RETRY the invocation on the rebuilt
+                        // context; refused, the run ends `Maintenance`
+                        // (the owner resumes; the RP5 posture).
+                        if overflow
+                            && compact_and_continue(
+                                stream_fn,
+                                config,
+                                context,
+                                &mut usage,
+                                &mut compaction_state,
+                            )
+                        {
+                            turns -= 1;
+                            continue 'outer;
+                        }
                         stop_reason = StopReason::Maintenance;
                         break 'outer;
                     }
@@ -233,6 +259,18 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                             if classify_failure(&e, &mut invalid_prompt, &mut overflow)
                                 == Some(StopReason::Maintenance)
                             {
+                                if overflow
+                                    && compact_and_continue(
+                                        stream_fn,
+                                        config,
+                                        context,
+                                        &mut usage,
+                                        &mut compaction_state,
+                                    )
+                                {
+                                    turns -= 1;
+                                    continue 'outer;
+                                }
                                 stop_reason = StopReason::Maintenance;
                                 break 'outer;
                             }
@@ -390,58 +428,94 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             break 'outer;
         }
 
-        // The tool batch: dispatch in order; steering after the CURRENT
-        // tool skips the rest (agent.ts:945).
-        let mut result_blocks: Vec<ContentBlock> = Vec::new();
+        // The tool batch: the TWO-PHASE schedule (RP7, types.ts:531's
+        // vocabulary, now implemented). Phase 1 runs the batch's SHARED
+        // tools in call order; phase 2 runs each EXCLUSIVE tool alone —
+        // an exclusive's window holds no other effect. Results keep the
+        // calls' ORIGINAL order (indexed slots, assembled below);
+        // steering still lands after the CURRENT tool and skips the rest
+        // (agent.ts:945), checked before every dispatch.
+        let mut slots: Vec<Option<(bool, String, bool)>> = vec![None; calls.len()];
         let all_malformed = malformed_count == calls.len();
-        for (k, call) in calls.iter().enumerate() {
-            emit(&AgentEvent::ToolExecutionStart {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-            });
-            let known = registry.defs().iter().any(|d| d.name == call.name);
-            let (ok, preview, truncated) = if known {
-                match registry.dispatch(env, &call.name, &call.arguments_json) {
-                    Ok(result_json) => {
-                        let truncated = result_json.len() > 200;
-                        let preview = if truncated {
-                            result_json[..200].to_string()
-                        } else {
-                            result_json
-                        };
-                        (true, preview, truncated)
-                    }
-                    Err(e) => (false, format!("refused: {e}"), false),
+        let mut skipped_from: Option<usize> = None;
+        for phase in [Concurrency::Shared, Concurrency::Exclusive] {
+            for (k, call) in calls.iter().enumerate() {
+                if slots[k].is_some() {
+                    continue;
                 }
-            } else {
-                (false, format!("unknown tool {}", call.name), false)
+                let class = registry
+                    .defs()
+                    .iter()
+                    .find(|d| d.name == call.name)
+                    .map(|d| d.concurrency)
+                    // An unknown tool dispatches in the exclusive phase:
+                    // its refusal is the only effect, and the window law
+                    // holds trivially.
+                    .unwrap_or(Concurrency::Exclusive);
+                if class != phase {
+                    continue;
+                }
+                // The steer boundary: before THIS tool, skip the rest.
+                if queues.pending_steering() {
+                    skipped_from = Some(k);
+                    break;
+                }
+                emit(&AgentEvent::ToolExecutionStart {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                });
+                let known = registry.defs().iter().any(|d| d.name == call.name);
+                let outcome = if known {
+                    match registry.dispatch(env, &call.name, &call.arguments_json) {
+                        Ok(result_json) => {
+                            let truncated = result_json.len() > 200;
+                            let preview = if truncated {
+                                result_json[..200].to_string()
+                            } else {
+                                result_json
+                            };
+                            (true, preview, truncated)
+                        }
+                        Err(e) => (false, format!("refused: {}", e.refusal_text()), false),
+                    }
+                } else {
+                    (false, format!("unknown tool {}", call.name), false)
+                };
+                emit(&AgentEvent::ToolExecutionUpdate {
+                    call_id: call.id.clone(),
+                    preview: outcome.1.clone(),
+                });
+                emit(&AgentEvent::ToolExecutionEnd {
+                    call_id: call.id.clone(),
+                    ok: outcome.0,
+                });
+                slots[k] = Some(outcome);
+            }
+            if skipped_from.is_some() {
+                break;
+            }
+        }
+        let mut result_blocks: Vec<ContentBlock> = Vec::new();
+        for (k, call) in calls.iter().enumerate() {
+            let (ok, preview, truncated) = match slots[k].take() {
+                Some(outcome) => outcome,
+                None if skipped_from.is_some_and(|from| k >= from) => {
+                    (false, "skipped: steering arrived".to_string(), false)
+                }
+                // A slot no phase reached is a schedule fault, refused
+                // loudly — never a silent hole.
+                None => (
+                    false,
+                    "skipped: the batch schedule did not reach this call".to_string(),
+                    false,
+                ),
             };
-            emit(&AgentEvent::ToolExecutionUpdate {
-                call_id: call.id.clone(),
-                preview: preview.clone(),
-            });
-            emit(&AgentEvent::ToolExecutionEnd {
-                call_id: call.id.clone(),
-                ok,
-            });
             result_blocks.push(ContentBlock::ToolResult {
                 call_id: call.id.clone(),
                 ok,
                 preview: preview.clone(),
                 truncated,
             });
-            // The steer boundary: after the CURRENT tool, skip the rest.
-            if queues.pending_steering() && k + 1 < calls.len() {
-                for skipped in &calls[k + 1..] {
-                    result_blocks.push(ContentBlock::ToolResult {
-                        call_id: skipped.id.clone(),
-                        ok: false,
-                        preview: "skipped: steering arrived".into(),
-                        truncated: false,
-                    });
-                }
-                break;
-            }
         }
 
         // The malformed circuit: ALL calls malformed counts the TURN.
@@ -493,6 +567,53 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         stop_reason,
         usage,
         turns,
+    }
+}
+
+/// The overflow arm (RP7, maintainContext :1318-1340's shape): consult
+/// the SDK's compaction admission and, when admitted, compact — the
+/// dropped prefix summarized through the SAME provider port — and report
+/// "retry the invocation". `false` ends the run `Maintenance`: the RP5
+/// posture when compaction is unarmed, when admission refuses, or when
+/// the compact invocation itself fails. The context is rebuilt ONLY
+/// after the summary is fully streamed — a half-compacted context is
+/// never shipped.
+fn compact_and_continue(
+    stream_fn: &dyn StreamFn,
+    config: &LoopConfig,
+    context: &mut AppendOnlyContext,
+    usage: &mut UsageTotal,
+    state: &mut CompactionState,
+) -> bool {
+    let Some(arms) = config.compaction.clone() else {
+        return false;
+    };
+    let outcome = maybe_compact(
+        stream_fn,
+        &config.model,
+        config.max_output_tokens,
+        context,
+        &arms,
+        state,
+        usage,
+    );
+    if std::env::var_os("BRAIN_CODER_DEBUG").is_some() {
+        eprintln!(
+            "compact outcome: {}",
+            match &outcome {
+                Ok(o) => format!("compacted={} reason={}", o.compacted, o.reason),
+                Err(e) => format!("err={e}"),
+            }
+        );
+    }
+    match outcome {
+        Ok(CompactOutcome {
+            compacted: true, ..
+        }) => true,
+        Ok(CompactOutcome {
+            compacted: false, ..
+        })
+        | Err(_) => false,
     }
 }
 

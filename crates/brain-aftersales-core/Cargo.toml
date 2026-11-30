@@ -8,8 +8,13 @@ description = "The aftersales engine core: entitlement/window/disposition fulfil
 publish = false
 
 [dependencies]
-brain-troubleshoot-core = { path = "../brain-troubleshoot-core" }
 serde = { version = "1", features = ["derive"] }
+
+# Test-only (the TsEvidence alias in the tests module) — a dev-dependency,
+# not a production one (the unused-dependency scan's finding, c0-close
+# S5's ripple).
+[dev-dependencies]
+brain-troubleshoot-core = { path = "../brain-troubleshoot-core" }
 
 [lints.rust]
 unsafe_code = "forbid"

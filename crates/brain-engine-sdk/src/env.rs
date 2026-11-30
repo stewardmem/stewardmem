@@ -144,12 +144,41 @@ pub type ToolResult = Result<String, EnvError>;
 
 type Runner = Arc<dyn Fn(&ExecutionEnv, &str) -> ToolResult + Send + Sync>;
 
+/// The batch-scheduling vocabulary (gjc types.ts:531, ported RP7): a
+/// [`ToolDef`] declares whether it may run alongside others in a tool
+/// batch. `Exclusive` is the DEFAULT and the fail-closed posture — a tool
+/// that has not declared itself shareable runs alone, its window free of
+/// every other effect. Read-only tools declare `Shared` explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Concurrency {
+    /// The tool runs alone: no other tool of its batch is mid-flight in
+    /// its window.
+    #[default]
+    Exclusive,
+    /// The tool may run in the shared phase, grouped with the batch's
+    /// other shared tools.
+    Shared,
+}
+
+impl Concurrency {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exclusive => "exclusive",
+            Self::Shared => "shared",
+        }
+    }
+}
+
 /// A registered tool: name, JSON schema (flows into prompt assembly), and a
 /// runner that receives a cloned, narrowed env.
 pub struct ToolDef {
     pub name: String,
     pub description: String,
     pub schema_json: String,
+    /// The batch-scheduling class (RP7). `new` defaults to
+    /// [`Concurrency::Exclusive`] — fail-closed; a read-only tool opts
+    /// into [`ToolDef::shared`].
+    pub concurrency: Concurrency,
     run: Runner,
 }
 
@@ -159,6 +188,7 @@ impl Clone for ToolDef {
             name: self.name.clone(),
             description: self.description.clone(),
             schema_json: self.schema_json.clone(),
+            concurrency: self.concurrency,
             run: Arc::clone(&self.run),
         }
     }
@@ -175,8 +205,16 @@ impl ToolDef {
             name: name.to_string(),
             description: description.to_string(),
             schema_json: schema_json.to_string(),
+            concurrency: Concurrency::Exclusive,
             run: Arc::new(run),
         }
+    }
+
+    /// Declare the tool shareable (the read-only Tier 0 class). The
+    /// builder form keeps `new` fail-closed for every future def.
+    pub fn shared(mut self) -> Self {
+        self.concurrency = Concurrency::Shared;
+        self
     }
 
     pub fn execute(&self, env: &ExecutionEnv, input_json: &str) -> ToolResult {

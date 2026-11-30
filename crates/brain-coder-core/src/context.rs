@@ -82,6 +82,20 @@ impl AppendOnlyContext {
         }
         serde_json::to_string(message).unwrap_or_else(|_| "{}".to_string())
     }
+
+    /// Compaction (RP7, maintainContext :1318-1340's shape): replace the
+    /// backing store with `summary` followed by the verbatim tail. The
+    /// append-only law governs ASSEMBLY within a turn — the loop never
+    /// mutates emitted request bytes mid-conversation; a compaction is a
+    /// NEW conversation prefix (the provider's cache legitimately misses
+    /// once, which is the point), never an in-place edit of a live turn.
+    /// The dropped prefix is gone; the caller summarized it FIRST.
+    pub fn compact(&mut self, summary: Message, keep_verbatim: Vec<Message>) {
+        let mut next = Vec::with_capacity(1 + keep_verbatim.len());
+        next.push(summary);
+        next.extend(keep_verbatim);
+        self.messages = next;
+    }
 }
 
 /// The cache key: FNV-1a over the message's serialized form.
@@ -93,6 +107,12 @@ fn content_hash(message: &Message) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("{hash:016x}")
+}
+
+/// A message's serialized byte weight, as the loop's estimators and the
+/// compaction drop-prefix see it (the same bytes the cache keys).
+pub(crate) fn context_bytes_of(message: &Message) -> String {
+    serde_json::to_string(message).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]

@@ -42,6 +42,12 @@ pub type CoderStreamHost = Arc<dyn brain_coder_core::stream::StreamFn + Send + S
 /// lives HERE — the crate never touches it (RP-2).
 pub struct WorkspaceSeam {
     root: PathBuf,
+    /// The caller's RAW root spelling: a write's target does not exist
+    /// yet (nothing to canonicalize), so its lexical form must be
+    /// accepted against the root AS GIVEN — /tmp/x vs the canonical
+    /// /private/var/x would otherwise refuse every fresh write on
+    /// macOS. Reads canonicalize; writes check BOTH spellings.
+    raw_root: PathBuf,
 }
 
 impl WorkspaceSeam {
@@ -49,7 +55,10 @@ impl WorkspaceSeam {
         // The canonical root: /var vs /private/var (and every other
         // symlink) would otherwise refuse every canonicalized read.
         let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        Self { root: canonical }
+        Self {
+            root: canonical,
+            raw_root: root.to_path_buf(),
+        }
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, EnvError> {
@@ -69,9 +78,11 @@ impl WorkspaceSeam {
                 Ok(canonical)
             }
             // The target does not exist yet (a write): enforce the root on
-            // the lexical form and let the fs error name the rest.
+            // the lexical form against EITHER spelling of the root (the
+            // raw one the caller used, or the canonical alias) and let
+            // the fs error name the rest.
             Err(_) => {
-                if joined.starts_with(&self.root) {
+                if joined.starts_with(&self.root) || joined.starts_with(&self.raw_root) {
                     Ok(joined)
                 } else {
                     Err(EnvError::Denied(format!("outside root: {path}")))
@@ -159,15 +170,27 @@ impl Executor for CoderExecutor {
 
         let provider = Arc::clone(&self.provider);
         let host = Arc::clone(&self.host);
+        // The mediated exec tool (RP7): the kernel's ONE process path,
+        // argv-only, the operator allowlist its trust anchor. The def
+        // rides the registry always; the ENV decides — an envelope
+        // without `exec` refuses at the tool's first line (the named
+        // refusal, fail-closed, visible to the model as a typed value).
+        let exec_def =
+            crate::agentloop::exec::mediated_exec_tool(Arc::clone(&self.host), "coder_executor");
         let cancelled_for_body = Arc::clone(&cancelled);
         let workspace = task.workdir.clone();
 
         std::thread::spawn(move || {
             // The body's workspace seam: rooted at the task's workdir.
+            // The envelope maps capability-by-capability (RP7): the
+            // SDK's `read_only` IS the write gate (write_file/edit_file
+            // refuse on it), so it maps from `write_files`; exec maps to
+            // allow_process. The seam's law is the envelope's, enforced
+            // HERE, not trusted to the body.
             let env = ExecutionEnv {
                 fs: Arc::new(WorkspaceSeam::new(Path::new(&workspace))),
                 read_only: !task.envelope.write_files,
-                allow_process: false,
+                allow_process: task.envelope.exec,
                 root: workspace.clone(),
                 allowed_commands: Vec::new(),
             };
@@ -198,9 +221,19 @@ impl Executor for CoderExecutor {
                 model: "coder".into(),
                 max_output_tokens: task.envelope.max_output_tokens.saturating_as_u32(),
                 max_retries: 2,
+                // Mid-run compaction armed (RP7's loop-completeness): an
+                // overflow consults the SDK's admission and, admitted,
+                // compacts and CONTINUES; only a refusal ends
+                // `Maintenance`.
+                compaction: Some(brain_coder_core::loop_::compact::CompactionArms::default()),
             };
 
-            let registry = brain_coder_core::tools::ToolRegistry::tier0();
+            // Tier 1 (RP7): the read-only set plus the write path
+            // (write/edit through the RP4 engine — a read-only env
+            // refuses them at env.write_file, typed), plus the kernel's
+            // mediated exec def. Every effect refusal is typed.
+            let mut registry = brain_coder_core::tools::ToolRegistry::tier1();
+            registry.push_def(exec_def);
             let queues = brain_coder_core::loop_::run_loop::LoopQueues::new();
 
             // The run row: one audit row for the run's start, through the
