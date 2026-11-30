@@ -85,8 +85,8 @@ have no call in it.
 | `src/trace.rs:47` `trace_traversal_caps_are_bounded` |
 | `src/workflow/decide/router.rs:351` `alias_checkpoints_table_is_the_three_names` |
 | `src/workflow/decide/router.rs:361` `alias_bundle_repo_is_the_english_root` |
-| `src/workflow/gdl.rs:7464` `adversarial_task_bound_is_pinned_by_value` |
-| `src/workflow/gdl.rs:7475` `artifact_bounds_are_pinned_by_value` |
+| `src/workflow/gdl.rs:7465` `adversarial_task_bound_is_pinned_by_value` |
+| `src/workflow/gdl.rs:7476` `artifact_bounds_are_pinned_by_value` |
 | `src/workflow/reflection.rs:1173` `the_adversarial_fallback_value_is_frozen` |
 | `src/workflow/session_log.rs:1181` `scope_caps_are_pinned_by_value` |
 | `tests/watch_pins.rs:184` `rw8_the_etiquette_constants_are_pinned` |
