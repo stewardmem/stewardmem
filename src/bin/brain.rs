@@ -251,6 +251,12 @@ const SUBCOMMANDS: &[Subcommand] = &[
         usage: "brain coder bench --corpus PATH --db PATH [--arm scripted]\n                 (RP8: the preregistered bench runner — drives the executor seam per corpus\n                 task, scores the metrics per the preregistration, recounts the counters;\n                 the scripted arm replays each task's pinned reference diff — machinery\n                 validation, not model capability; --db REQUIRED, every task audits)",
     },
     Subcommand {
+        name: "entity-collisions",
+        json: false,
+        run: cmd_entity_collisions,
+        usage: "brain entity-collisions --db PATH [--limit N]\n                 (graph S4: the same-name entity collision report — READ-ONLY, --db REQUIRED\n                 and must be a COPY (drills never touch the served store); entities whose\n                 edges reach >= 2 distinct domains, ranked by source spread, up to five\n                 sanitized evidence titles each; decides nothing — the report is read)",
+    },
+    Subcommand {
         name: "code-index recall",
         json: false,
         run: cmd_code_index_recall,
@@ -828,6 +834,7 @@ const BOOL_FLAGS: &[&str] = &[
 const VALUE_FLAGS: &[&str] = &[
     "action",
     "arm",
+    "limit",
     "case",
     "corpus",
     "objective",
@@ -2454,6 +2461,46 @@ fn cmd_coder_run(args: &[String]) -> Result<(), String> {
         "coder run: stop={} turns={} audit_rows={}",
         report.stop_reason, report.turns, report.audit_rows
     );
+    Ok(())
+}
+
+fn cmd_entity_collisions(args: &[String]) -> Result<(), String> {
+    let (positionals, flags) = parse_flags(args)?;
+    let flag = |name: &str| -> Option<String> {
+        flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
+    };
+    let _ = positionals;
+    let Some(db) = flag("db") else {
+        return usage_err(
+            "entity-collisions needs --db PATH — a COPY of the store; the live store is never opened"
+                .into(),
+        );
+    };
+    let limit = flag("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(50);
+    let conn =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open {}: {e}", db))?;
+    let rows = brain_server::service::entity_collisions::collision_report(&conn, limit, 5);
+    println!(
+        "entity collision candidates (entities whose edges reach >= 2 domains): {} shown",
+        rows.len()
+    );
+    for row in &rows {
+        println!(
+            "  #{} \"{}\" — {} domain(s), {} source(s)\n    evidence: {}",
+            row.entity_id,
+            row.name,
+            row.distinct_domains,
+            row.distinct_sources,
+            if row.evidence_titles.is_empty() {
+                "(none titled)".into()
+            } else {
+                row.evidence_titles.join(" | ")
+            }
+        );
+    }
     Ok(())
 }
 
