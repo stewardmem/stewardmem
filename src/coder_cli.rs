@@ -127,7 +127,8 @@ fn scripted_demo_provider() -> brain_coder_core::stream::FixtureStreamFn {
     ])
 }
 
-fn open_pool(path: &Path) -> Result<crate::Pool, String> {
+pub(crate) fn open_pool(path: &Path) -> Result<crate::Pool, String> {
+    crate::register_sqlite_vec::register_sqlite_vec();
     let manager = crate::pool::SqliteConnectionManager::file(path);
     let pool = r2d2::Pool::builder()
         .max_size(2)

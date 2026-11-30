@@ -1,0 +1,30 @@
+[
+  {
+    "id": "seed-rs-1",
+    "commit": "f7977d85",
+    "files": [
+      "tests/error_taxonomy.rs",
+      "src/agentloop/executor_impl.rs"
+    ],
+    "brief": "c0-hygiene: the RP6 fallouts \u2014 ExecutorError classified in the error taxonomy's KNOWN_ERRORS (workflow category, display renderer); the executor_impl exec stub's comment sheds its audit labels while keeping the invariant sentence."
+  },
+  {
+    "id": "seed-rs-2",
+    "commit": "147fc0fa",
+    "files": [
+      "src/bin/brain.rs",
+      "tests/policy_anchor_pins.rs"
+    ],
+    "brief": "govpack-1 S6b: two CLI honesty fixes found by fact-checking."
+  },
+  {
+    "id": "seed-ts-1",
+    "commit": "ddd8e255",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte",
+      "shell/src/lib/shell/local-day.ts",
+      "shell/src/lib/shell/sessions.svelte.ts"
+    ],
+    "brief": "fix(shell): UI2 S11 the local-day boundary moves to a plain module."
+  }
+]

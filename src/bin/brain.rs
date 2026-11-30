@@ -245,6 +245,12 @@ const SUBCOMMANDS: &[Subcommand] = &[
         usage: "brain coder print --objective TEXT --workdir DIR --db PATH [--max-turns N] [--mode text|json] [--write] [--exec] [--live]\n                 (RP7: the headless one-shot — the crate's print contract; exit 0 completed,\n                 78 context overflow, 1 otherwise; --db REQUIRED, every tool effect audits;\n                 --write/--exec widen the envelope EXPLICITLY, never by default; --live runs\n                 the GDL provider profile from env — the one HTTP stack)",
     },
     Subcommand {
+        name: "coder bench",
+        json: false,
+        run: cmd_coder_bench,
+        usage: "brain coder bench --corpus PATH --db PATH [--arm scripted]\n                 (RP8: the preregistered bench runner — drives the executor seam per corpus\n                 task, scores the metrics per the preregistration, recounts the counters;\n                 the scripted arm replays each task's pinned reference diff — machinery\n                 validation, not model capability; --db REQUIRED, every task audits)",
+    },
+    Subcommand {
         name: "code-index recall",
         json: false,
         run: cmd_code_index_recall,
@@ -784,6 +790,11 @@ fn parse_flags(args: &[String]) -> Result<(Vec<String>, FlagMap), String> {
 
 /// The boolean flag vocabulary — never take a value, never eat the next token.
 const BOOL_FLAGS: &[&str] = &[
+    // The coder surfaces' explicit envelope widenings and the live arm —
+    // bool because each names a posture, never a parameter (RP7).
+    "write",
+    "exec",
+    "live",
     "dry-run",
     "yes",
     "all",
@@ -816,7 +827,13 @@ const BOOL_FLAGS: &[&str] = &[
 /// The value flag vocabulary — the next non-dash token (or `=v`) is the value.
 const VALUE_FLAGS: &[&str] = &[
     "action",
+    "arm",
     "case",
+    "corpus",
+    "objective",
+    "workdir",
+    "max-turns",
+    "mode",
     // the research watch's lane-create flags (IMPROVE08 S3)
     "kind",
     "url",
@@ -2436,6 +2453,39 @@ fn cmd_coder_run(args: &[String]) -> Result<(), String> {
     println!(
         "coder run: stop={} turns={} audit_rows={}",
         report.stop_reason, report.turns, report.audit_rows
+    );
+    Ok(())
+}
+
+fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
+    let (positionals, flags) = parse_flags(args)?;
+    let flag = |name: &str| -> Option<String> {
+        flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
+    };
+    let _ = positionals;
+    let Some(corpus) = flag("corpus") else {
+        return usage_err(
+            "usage: brain coder bench --corpus PATH --db PATH [--arm scripted]".into(),
+        );
+    };
+    let Some(db) = flag("db") else {
+        return usage_err(
+            "coder bench needs --db PATH (the governed store the tasks audit into)".into(),
+        );
+    };
+    match flag("arm").as_deref() {
+        None | Some("scripted") => {}
+        Some(other) => {
+            return Err(format!(
+                "unknown arm {other} — the live and T1 arms are preregistered UNAVAILABLE              (docs/coder/bench/RP8_PREREGISTRATION_2026-11-30.md §2); only `scripted` runs"
+            ));
+        }
+    }
+    let tasks = brain_server::coder_bench::load_corpus(Path::new(&corpus))?;
+    let record = brain_server::coder_bench::run_validation(&tasks, Path::new(&db))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&record).map_err(|e| format!("record: {e}"))?
     );
     Ok(())
 }

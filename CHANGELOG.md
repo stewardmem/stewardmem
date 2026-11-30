@@ -133,6 +133,62 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-11-30 — RP1–RP8: the GJC→Rust port's engineering record, folded by design
+
+**THE DEFERRAL, STATED (the master prompt 09 §PF flag 1's line):** the
+port's stages RP1 through RP7 landed WITHOUT per-stage CHANGELOG
+sections — one record here at RP8's close, by the master prompt's own
+design, each stage's commit named below. This sentence is the reason no
+per-stage section exists; without it the chain would read as the F-13
+counterexample class (graph S1+S2 landed un-changelogged at
+`53bc9379`). c0-close changelogged itself separately the same day
+(the section below this one); RP0 changelogged itself at its own close.
+
+- RP0 `47b0a508` — the executor vocabulary (SDK), the acceptance
+  verdict, the coder crate's skeleton.
+- RP1 `4912bf12` — the provider port: StreamFn, the SSE parser, the
+  OpenAI-compat + Anthropic adapters, the golden fixtures.
+- RP2 `7d06472e` — the append-only context + the session roll (the
+  prefix-cache law).
+- RP3 `4985591b` — Tier 0 tools over the seam (read/glob/find/grep),
+  the named acts similar/ignore/globset.
+- RP4 `145e041d` — the edit engine (normalize, the replace ladder,
+  diff/patch, the V4A parser, the lock) + the 50/50 parity slice.
+- RP5 `5276a64a` — the turn loop: managed attempts, breakers,
+  steer/follow-up, accounting; no-async pinned.
+- RP6 `72726a4a` — the executor seam, CoderExecutor, `brain coder
+  run`, the governed gate (10 pins).
+- RP7 `567f8f6c` — the write path (write/edit through RP4's engine,
+  D-7's diagnostics riding the refusals), the mediated exec through the
+  kernel's argv-only path, the headless contract (`coder --print`,
+  exit 78), the loop-completeness addendum (compaction admission, the
+  shared/exclusive two-phase batch, THE LIVE-LOOP SOAK — the loop met a
+  real provider over the wire through `provider_http`, loopback, the
+  one HTTP stack), the parity record (`docs/coder/
+  RP7_PARITY_COMPARISON_2026-11-30.md`; gjc absent on this machine,
+  recorded honestly), and the two catches the pins owned (the
+  envelope-mapping lesson — read_only = !write_files; the seam's /tmp
+  lesson again — fresh writes now checked against BOTH root
+  spellings).
+- RP8 (this commit) — the bench close: the preregistration written
+  BEFORE any run (`docs/coder/bench/RP8_PREREGISTRATION_2026-11-30.md`,
+  the arms' availability measured in it), the bench runner (`brain
+  coder bench`, the executor seam driven per task, the counters
+  recounted independently), the seed validation run green (resolve@1
+  3/3 by byte equality, counters zero — `docs/coder/bench/
+  RP8_SEED_RUN_2026-11-30.log`), and the runner's own two catches (the
+  coder rows' flags were never declared in the CLI parser's closed
+  vocabulary — `run`/`print` would have refused their own arguments;
+  the CLI pools never registered the vec0 auto-extension). THE GATE
+  MISSED — structurally, preregistered: the live arm cannot run (no
+  local engine; the SSRF screen refuses loopback by production law;
+  BRAIN_GDL_PROVIDER_* unset is the L-1 witness) and the T1 arm needs
+  the absent gjc. **Option C executed** (the pre-signed miss arm):
+  T1 stays the governed carrier, native stays the governed second body
+  behind the seam, the RP chain stops for re-planning, SI1–SI4 proceed,
+  SI5/SI6 are re-planning-pending. The full decision record:
+  `docs/coder/bench/RP8_GATE_RECORD_2026-11-30.md`.
+
 ## [Unreleased] — 2026-11-30 — c0-close closes: the audit goes silent on a live advisory, four bumps land on measured contracts, and the dead manifests leave
 
 The c0-close round's back half (S4–S7; S0–S3a/b landed in the 1.29.49–50

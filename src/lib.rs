@@ -164,6 +164,7 @@ pub mod auth;
 pub mod authz;
 pub mod breach;
 pub mod chunker;
+pub mod coder_bench;
 pub mod coder_cli;
 pub mod concurrency;
 pub mod config;

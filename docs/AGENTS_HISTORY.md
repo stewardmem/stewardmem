@@ -15837,3 +15837,51 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > census re-derived; badges derived. RP1–RP7 carry no per-stage CHANGELOG
 > sections by the master prompt's own design — the folded RP1–RP8 record at
 > RP8's close states that deferral (§PF flag 1).
+
+> **RP8 — THE BENCH CLOSE: THE PREREGISTERED GATE MEASURED, OPTION C EXECUTED
+> (2026-11-30, per stages note 07 §10 + master 09 §E B2):** the
+> PREREGISTRATION WAS WRITTEN BEFORE ANY RUN
+> (`docs/coder/bench/RP8_PREREGISTRATION_2026-11-30.md`) — the gate's bar
+> (compile@1 ≥ 16/20, test@1 ≥ 12/20, resolve@1 ≥ 10/20 on the 20 tasks, on
+> the LIVE arm), the three arms with their availability MEASURED IN THE
+> FILE (the live arm structurally unavailable: no local engine running, the
+> SSRF screen refuses loopback by production law — relaxing it is a
+> security decision outside this stage's signature, and BRAIN_GDL_* unset
+> is the L-1 witness; the T1 arm needs the absent gjc), the deterministic
+> 20-task corpus procedure (revert a pinned commit; 10 Rust + 10 TS; clean
+> reverts, no dependency moves), the counters' independent recount, and the
+> decision rule naming the miss arm FIRST. THE RUN THAT COULD RUN, RAN: the
+> bench runner (`brain coder bench`, src/coder_bench.rs) drives the
+> executor seam per task — rooted seam, preregistered envelope, the
+> WorkflowHost auditing each task — and the seed validation corpus (2 Rust
+> + 1 TS tasks from pinned commits f7977d85 / 147fc0fa / ddd8e255) ran
+> GREEN: resolve@1 = 3/3 BY BYTE EQUALITY against the pinned references,
+> compile@1/test@1 inherited-from-pin and recorded as such, uncited_claims
+> = 0, gate_bypasses = 0 (the recount reads the JSON lines, not the seam's
+> word). THE RUNNER CAUGHT TWO REAL DEFECTS THE PINS COULD NOT: the coder
+> rows' flags were never declared in the CLI parser's closed vocabulary
+> (--objective/--workdir/--max-turns/--mode/--write/--exec/--live/
+> --corpus/--arm — brain coder run and coder print would have REFUSED
+> their own arguments), and the CLI pools never registered the vec0
+> auto-extension (the migration refused: no such module vec0). THE TREE'S
+> OWN GUARDS CAUGHT THE REST: dup_guard refused the duplicated open_pool
+> (deduped into coder_cli, pub(crate)), spire_inventory refused the
+> missing cli-reference row for coder bench (added). THE GATE MISSED —
+> structurally, preregistered before any run — and OPTION C EXECUTED (the
+> pre-signed miss arm, no mid-run question): T1 STAYS THE GOVERNED
+> CARRIER; native stays the governed second body behind the seam (brain
+> coder run/print, demoted from switchover-candidate to candidate under
+> re-planning); the RP CHAIN STOPS FOR RE-PLANNING; SI1–SI4 proceed (no
+> RP7-write-tool dependency), SI5/SI6 are re-planning-pending per Option
+> C's own text. The gap analysis (re-planning's agenda): the loopback
+> transport (a named act with its own security review), the engine
+> actually running (qwen2.5 7b/3b are ON DISK; the daemon is not), gjc for
+> the paired arm or a preregistered absolute-only decision, and the full
+> 20-task corpus derivation. 09a §6 said the recommendation does not
+> survive a gate miss; it missed; Option C is the operator's own answer to
+> exactly this world. The folded RP1–RP8 CHANGELOG record STATED ITS
+> DEFERRAL (§PF flag 1's line, verbatim intent: without it the chain
+> reads as the F-13 class). Gates: fmt/clippy -D warnings both lanes,
+> crates 443/0, root suite re-run green after the guard fixes, docs-truth
+> zero HIGH, census re-derived. The v* tag untouched; the release wrap
+> stays the operator's act.
