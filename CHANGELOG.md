@@ -133,6 +133,56 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-11-30 — graph S3–S5 and SI1–SI2: the write-time gates mature, the port's seam meets its first live candidate shape, and the self-improvement chain stops honestly
+
+Four rounds, each changelogging ITSELF here (the F-13 lesson applied:
+no stage lands un-changelogged; per-stage records, not a folded one):
+
+- **graph S3** `0f4f7cba` — the validity window on Triage candidates
+  (Option A, the plan's recommendation): `validity_label`'s four
+  shapes; KbHit's additive serde-defaulted fields (a pre-S3 case
+  deserializes clean); the label rides INSIDE the line clamp (the pin
+  caught the off-by-one — the pre-S3 line budget is byte-exact);
+  byte-identical rendering with no bounds, pinned; the LIKE scan's
+  LIMIT still 5, pinned.
+- **graph S4** `a8d188fd` — the same-name collision report, produced
+  AND read: 179 entities reach ≥ 2 domains / 148 ≥ 2 sources on the
+  fresh copy; THE READING: one topic's evidence spread, not two real
+  things sharing a name — the DISCERN-style split stays parked.
+  `docs/graph/S4_COLLISION_REPORT_2026-11-30.md`.
+- **graph S5** `a5d600af` — cross-file edges for the code index: the
+  pure resolver (unique-visible only; ambiguity unresolved; globs name
+  nothing), `code_edge` + `INDEX_VERSION` 2, the ingest's same-tx edge
+  pass, callers_of/callees_of, the STANDALONE dense arm (the frozen
+  baseline's arms untouched — same-tree both-binary recall
+  byte-identical). THE CENSUS: 21,074 symbols / 698,140 refs / 2,096
+  call edges / 1,052 import edges / 649,629 unresolved (the stated
+  ceiling: method calls through types stay unresolved). The pins
+  caught three real bugs (phantom call edges from the use-statements'
+  own identifiers; the unbound source symbol; the pin's own wrong
+  seed). The plan-truth pin caught its anchors drifting — both sides
+  re-derived in one landing.
+- **si1** `8c309520` — A-2/A-3 land: the bench runner (`brain
+  scaffold-bench`) COMPUTES; the route (`POST
+  /workflow/scaffolds/bench-runs`) RECORDS and recomputes the digest —
+  verifying, not trusting, running nothing. The split loader's law: an
+  in-tree held-out file is refused `split_not_held_out`. The authz
+  ledger moved 221 → 222 NAMING THE ROUND.
+- **si2** `041dd73d` — A-7's seam: `run_with_depth` beside the
+  untouched baseline; the CLI plumbs `--depth`; the pin proves the
+  MECHANISM (depth reaches the arms' LIMITs) and the determinism. THE
+  EXIT IS THE FINDING SI2'S OWN TEXT ALLOWED: no operator held-out set
+  exists (A-2: ≥ 200 hand-authored entries outside any work tree), so
+  every sign still refuses `held_out_not_measured` — the first honest
+  refusal on a LIVE candidate shape. SI3–SI6 WAIT per the chain's own
+  law; the operator's set is the re-planning dependency.
+
+Gates per round: fmt/clippy -D warnings both lanes, the suites both
+lanes (the known-flaky trio passed alone per §6's law), docs-truth
+zero HIGH, census re-derived, the README badge derived (4328),
+openapi-version green (si1's wire move), the spire/dep ledgers moved
+naming their rounds.
+
 ## [Unreleased] — 2026-11-30 — RP1–RP8: the GJC→Rust port's engineering record, folded by design
 
 **THE DEFERRAL, STATED (the master prompt 09 §PF flag 1's line):** the

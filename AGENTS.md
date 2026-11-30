@@ -45,15 +45,18 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 ## Open commitments
 
 - **v1.29.49** — the claim gate should also scan the newest changelog section.
-- **SI0 CLOSED (2026-11-29)** — the sign core, the four routes, the wire, the
-  drill, and the close all landed; the registry ended as built: zero `active`
-  rows, every refusal real. The round's D2 finding — the newer-schema guard
-  exists only on the merge/rehearse paths, NOT at server boot (the old binary
-  silently re-stamps a newer store down) — is recorded in CHANGELOG
-  [Unreleased]; wiring `refuse_newer_schema` into the boot path is a candidate
-  round. **SI1–SI6** (split loader, live retrieval seam, trace verification)
-  are planned and NOT started; none may start without the operator's named
-  round.
+- **SI0 CLOSED (2026-11-29); SI1+SI2 LANDED (2026-11-30); SI3–SI6
+  RE-PLANNING-PENDING** — si1: the bench runner computes (`brain
+  scaffold-bench`), the route records (`POST /workflow/scaffolds/
+  bench-runs`, the digest recomputed, the authz ledger 221→222 named),
+  the split loader's law (in-tree held-out refused
+  `split_not_held_out`). si2: A-7's seam (`run_with_depth` beside the
+  untouched frozen baseline; `--depth` plumbed). THE CHAIN STOPS: no
+  operator held-out set exists (A-2: ≥ 200 hand-authored entries
+  outside any work tree) — every sign still refuses
+  `held_out_not_measured`, and SI3–SI6 wait per stage plans §1's own
+  law. THE RE-PLANNING DEPENDENCY IS THE OPERATOR'S SET. The SI0 D2
+  finding stands (the boot-path `refuse_newer_schema` candidate round).
 - **c0-close S4–S7 — CLOSED (2026-11-30)** — sha2 0.11.2, model2vec-rs
   0.5.1 (the aqueduct golden byte-identical), jsonwebtoken 12 + rsa
   0.10 stable, curve25519-dalek 5.1.0; `cargo audit` silent
@@ -63,6 +66,19 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   baselines are superseded by fresh baselines derived at `72726a4a`
   (`/tmp/c0close-72726a4a/`; ephemeral — re-derive per future bump
   round).
+- **RP CHAIN — OPTION C EXECUTED (2026-11-30)** — RP0–RP8 landed
+  (the seam, the loop, the write path, the headless contract, the
+  preregistered bench); the gate MISSED structurally (no local engine
+  the screened provider can reach; gjc absent; BRAIN_GDL unset is the
+  L-1 witness) → T1 stays the governed carrier, native stays the
+  governed second body, the RP chain stops for re-planning. The gap
+  analysis: `docs/coder/bench/RP8_GATE_RECORD_2026-11-30.md`.
+- **GRAPH S3–S5 LANDED (2026-11-30)** — the validity window on Triage
+  (Option A), the collision report produced and read (one topic's
+  evidence spread — the split stays parked), the code index's
+  cross-file edges (INDEX_VERSION 2; 2,096 call + 1,052 import edges;
+  the dense arm STANDALONE — the frozen arms untouched). S6 parked (S0's
+  gate never met).
 - **UI2** — the sessions e2e drill proof rides the next bridge-available session.
 - **R152** — the next stage run exercises the cryptex guard and the arm64 build
   natively; the site copy syncs to the front door's voice.

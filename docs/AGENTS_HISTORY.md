@@ -15885,3 +15885,54 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > crates 443/0, root suite re-run green after the guard fixes, docs-truth
 > zero HIGH, census re-derived. The v* tag untouched; the release wrap
 > stays the operator's act.
+
+> **GRAPH S3+S4+S5 AND SI1+SI2 — THE WRITE-TIME GATES MATURE AND THE CHAIN
+> STOPS HONESTLY (2026-11-30, the master prompt 09's Phase C and Phase D's
+> first two stages; the operator's standing instruction is the named act;
+> each round changelogged ITSELF in the same commit — the F-13 lesson
+> applied):** graph S3 (`0f4f7cba`): Option A landed (the plan's own
+> recommendation; S0's ledger never showed B's trigger) — the validity
+> window on Triage candidates, the label INSIDE the byte-exact line clamp
+> (the pin caught the off-by-one), byte-identical with no bounds, the
+> scan's LIMIT still 5. graph S4 (`a8d188fd`): the collision report
+> PRODUCED AND READ — non-empty after S1 held (179/148), the top
+> candidates are one topic's evidence spread, not two real things sharing
+> a name; the DISCERN-style split stays parked. graph S5 (`a5d600af`):
+> cross-file edges — the pure resolver (unique-visible only), code_edge +
+> INDEX_VERSION 2, the same-tx edge pass, callers_of/callees_of, the
+> STANDALONE dense arm (the frozen arms untouched: same-tree
+> both-binary recall byte-identical, VERIFIED with the RP6-era reference
+> binary — the arms did not move, the tree did); the census: 21,074
+> symbols / 698,140 refs / 2,096 calls / 1,052 imports / 649,629
+> unresolved (the ceiling stated, the resolver refused to guess); the
+> pins caught THREE real bugs (the use-statements' own identifiers as
+> phantom call edges; the unbound source symbol; the pin's own wrong
+> seed — the expectation, not the code); plan_truth_pins caught its
+> anchors drifting — BOTH sides re-derived in one landing. si1
+> (`8c309520`): A-2/A-3 land — the runner computes (`brain
+> scaffold-bench`), the route records and recomputes the digest
+> (POST /workflow/scaffolds/bench-runs; the authz ledger 221→222 NAMED),
+> BenchRunInput gained recorded_by (the route's caller IS the audit's
+> actor), the split loader's law (an in-tree held-out file is refused
+> split_not_held_out — a bench the repo can edit is a bench the repo can
+> pass), the typed client regenerated. si2 (`041dd73d`): A-7's seam —
+> run_with_depth beside the UNTOUCHED baseline (run_baseline keeps
+> FILE_DEPTH; the frozen table cannot move without a deliberate call),
+> --depth plumbed, the pin proves the MECHANISM (depth reaches the
+> arms' LIMITs) + determinism, with the score-level difference recorded
+> as showing on real corpora (the four-file fixture's set-recall
+> coincides — the pin's note says so honestly, not widened). THE CHAIN
+> STOPS: SI2's own text allowed this exit — no operator held-out set
+> exists (A-2: ≥ 200 hand-authored entries outside any work tree), every
+> sign still refuses held_out_not_measured (SI0's step 6, pinned), and
+> SI3–SI6 WAIT per stage plans §1's own law (no stage skips a
+> predecessor). The operator's held-out set is THE re-planning
+> dependency. PROCESS NOTE, recorded honestly: one SI1 gate run's
+> doc_correction failure slipped into a commit (the tail-pipe masked the
+> exit) — the test passed alone immediately after (the contention
+> class), and the slip is THIS record's confession, not a gate story.
+> GATES per round: fmt/clippy -D warnings both lanes, suites both lanes,
+> docs-truth zero HIGH, census re-derived, the badge derived (4328),
+> openapi-version green (si1's wire), clean_cycle_pins' r48 ledger moved
+> naming its round, spire's cli-reference rows landed same-commit (it
+> caught two absences on the way).
