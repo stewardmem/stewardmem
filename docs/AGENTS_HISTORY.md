@@ -16033,3 +16033,32 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > badges --verify-count at close. docs-truth: the census drift was the
 > round's own doing (new tests move a derived artifact — the release
 > wrap's recorded class, caught by the pin as designed).
+
+> **M1 ADDENDUM — THE 1024-d SECOND ATTEMPT MEASURES THE ARM INFEASIBLE
+> ON THIS HOST, TWICE (2026-12-01 21:52, the operator's own run and the
+> operator's own kill):** the operator re-ran the bge-m3 ingest
+> themselves (same pinned 78f900ec corpus via a clean worktree, 74,401
+> chunks, the round's neural binary, fresh store): killed by their
+> decision at 9 h 47 m wall / 1,673.0 CPU-minutes — the process was
+> HEALTHY the whole time (state R+, ~4.4 cores sustained, the 18:00→21:51
+> samples show 733.6 → 1,673.0 CPU-min with no stall and sleep
+> prevented), and STILL zero vec-row writes (the WAL held only the
+> lexical phase's 135 MB from minute one to the kill). The round's
+> cost model was corrected on the record: per-chunk cost is
+> heavy-tailed and a linear projection from the static model does not
+> bound it — the honest statement is unbounded on this machine, now
+> measured twice (the round's own run: 2 h wall / 531.7 CPU-min; the
+> operator's: 9 h 47 m wall / 1,673.0 CPU-min), both killed with
+> nothing committed. The context that broke the first estimate: a
+> 16 GB machine whose swap climbed to 18.3/19.0 GB under the ~6–8 GB
+> RSS run plus the operator's own working set — the wall-clock rate
+> moved under every sample (1.8 → 4.75 → 4.4 cores). The partial
+> store and worktree were deleted with the kill; nothing was measured
+> from them. THE VERDICT IS UNCHANGED: the 512-d gate stands (miss by
+> 0.004, the only gate passed is latency), the kill never fired (one
+> profile measured), the dense arm stays STANDALONE optional
+> infrastructure, the line continues lexical+graph only — and the
+> 1024-d revival path now reads, after the round's own errata: a
+> feasible ingest on bigger hardware or a smaller enterprise model,
+> never this host. Record: docs/coder/bench/M1_GATE_RECORD_2026-11-30.md
+> §5 addendum. Round: m1-gate · Base: 78f900ec.

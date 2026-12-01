@@ -187,6 +187,27 @@ preregistered gate on the 1024-d store.
 on BOTH profiles") therefore cannot fire, and the conclusion is
 recorded on ONE profile by the operator's own act.
 
+**ADDENDUM (2026-12-01 21:52, the operator's own second attempt):**
+the operator re-ran the same ingest themselves from their terminal —
+same pinned corpus (`78f900ec` worktree, 74,401 chunks), same fresh
+store, the round's neural binary. Killed by the operator's decision
+after **9 h 47 m wall / 1,673.0 CPU-minutes** (the last live sample;
+~4.4 cores sustained, state `R+` throughout, memory stable ~5–8 GB
+RSS against a 16 GB machine whose swap climbed to 18.3/19.0 GB — the
+run spent the day thrashing). STILL ZERO vec-row writes: the WAL held
+only the lexical phase's 135 MB from the first minute to the kill.
+The arm is now measured infeasible on this host TWICE, on independent
+runs with no completion and no observable chunk-level progress
+surface (the process is silent by design; the WAL does not move until
+the embedding pass ends). The per-chunk cost is heavy-tailed — a
+linear projection from the 512-d static model's profile does not
+bound it; the honest statement is: unbounded on this machine, twice
+measured. The partial store and corpus worktree were deleted with the
+kill; nothing was measured from them. The 512-d gate (§4/§6) stands
+untouched, and the revival path in the errata above now reads: a
+feasible 1024-d ingest on bigger hardware or with a smaller
+enterprise model — never this host again.
+
 ## §6 The verdict: the gate MISSES on the measured profile
 
 The preregistered bar — file recall@5 ≥ 0.70 on the frozen 46 — reads
