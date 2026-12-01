@@ -169,6 +169,20 @@ otherwise"). Measured before the kill:
 - the process was killed by the ruling; the partial store
   (`/tmp/m1-gate/index-m1-1024.db`) is never measured from.
 
+**ERRATA (2026-12-01, caught while answering the operator's
+"is potion still good enough" question):** the first bullet's last
+clause — "re-run per future rebuild" — OVERSTATES the recurring cost.
+Ingest is incremental by content hash (a same-commit re-ingest writes
+zero data rows), so the 1024-d embedding pass is a ONE-TIME cost per
+tree state (projected 3+ hours idle), after which only moved files
+re-embed. The ruling's basis stands — a 2-hour INCOMPLETE pass
+mid-round, on a machine the round's own gates needed — and the
+round's verdict is untouched; what the correction changes is the
+REVIVAL calculus: the untested hypothesis (does a stronger embedder
+close the conceptual cluster where potion scores zero?) is answerable
+by one overnight ingest, then a plain re-run of this same
+preregistered gate on the 1024-d store.
+
 `blocked_on_operator_ruling` — the kill criterion as written ("< 0.70
 on BOTH profiles") therefore cannot fire, and the conclusion is
 recorded on ONE profile by the operator's own act.
