@@ -118,7 +118,8 @@ legal-rules-db = { path = "crates/legal-rules-db" }
 # The code-index substrate (C0): the per-repo SQLite index — schema, tree-
 # sitter ingest, symbol chunks, lexical + vector tables — behind the encoder
 # port this kernel fills (P-5) and the Vec0Host port its own registration
-# satisfies. NOTHING consumes the index yet; the CLI rows are wiring only.
+# satisfies. M2's consumer (the GDL Triage provider) reads it; the CLI rows
+# remain wiring only.
 brain-code-core = { path = "crates/brain-code-core" }
 # The scaffold registry's decision core (SI0): the closed scaffold
 # vocabulary, the pure paired-sign-test verdict, the body gate, and the three

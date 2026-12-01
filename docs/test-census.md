@@ -37,12 +37,12 @@ that applies them, not in prose that can drift from it.
 
 | Class | Tests | Share |
 |---|---:|---:|
-| `behavioral_pin` | 3708 | 84.2% |
+| `behavioral_pin` | 3717 | 84.2% |
 | `structural` | 515 | 11.7% |
 | `control` | 99 | 2.2% |
 | `residual_documentation` | 72 | 1.6% |
 | `unclassified` | 11 | 0.2% |
-| **total** | **4405** | |
+| **total** | **4414** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both
@@ -59,7 +59,7 @@ eleven such cases). The census counts what the compiler does.
 | File | Tests |
 |---|---:|
 | `tests/main_suite.rs` | 360 |
-| `src/workflow/gdl.rs` | 197 |
+| `src/workflow/gdl.rs` | 201 |
 | `tests/authz_matrix.rs` | 62 |
 | `src/workflow/decide/router.rs` | 59 |
 | `src/agentloop/run_loop.rs` | 56 |
@@ -85,8 +85,8 @@ have no call in it.
 | `src/trace.rs:47` `trace_traversal_caps_are_bounded` |
 | `src/workflow/decide/router.rs:351` `alias_checkpoints_table_is_the_three_names` |
 | `src/workflow/decide/router.rs:361` `alias_bundle_repo_is_the_english_root` |
-| `src/workflow/gdl.rs:7465` `adversarial_task_bound_is_pinned_by_value` |
-| `src/workflow/gdl.rs:7476` `artifact_bounds_are_pinned_by_value` |
+| `src/workflow/gdl.rs:7540` `adversarial_task_bound_is_pinned_by_value` |
+| `src/workflow/gdl.rs:7551` `artifact_bounds_are_pinned_by_value` |
 | `src/workflow/reflection.rs:1173` `the_adversarial_fallback_value_is_frozen` |
 | `src/workflow/session_log.rs:1181` `scope_caps_are_pinned_by_value` |
 | `tests/watch_pins.rs:184` `rw8_the_etiquette_constants_are_pinned` |

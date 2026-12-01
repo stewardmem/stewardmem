@@ -863,8 +863,9 @@ fn vec_arm_rows(detail: &[VecGateEntry]) -> Vec<ArmRow> {
 }
 
 /// Nearest-rank percentile of a microsecond sample (ceil(p·n)-th of the
-/// sorted values; n=46 puts p95 at the 44th).
-fn percentile_us(values: &mut [u64], p: f64) -> f64 {
+/// sorted values; n=46 puts p95 at the 44th). Shared with the consumer
+/// gate's wall clock — the same nearest-rank rule, never a second one.
+pub(crate) fn percentile_us(values: &mut [u64], p: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }

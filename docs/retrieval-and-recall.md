@@ -120,8 +120,17 @@ holds — counts, a per-extension coverage table that names what is counted but 
 `fresh` or `stale` decided by the commit alone. Incremental: a re-ingest reparses exactly the
 files whose content hash moved (never mtime), and a same-commit re-ingest writes zero data rows.
 
-**Nothing consumes it yet.** No route, no retrieval surface, no token claim — the code index is
-not part of `/recall` or any other pipeline in this page. What exists is the baseline: a frozen
+**M2 gave the index its first consumer (2026-12-01).** The GDL Triage phase now appends
+code-index hits to its candidates when `BRAIN_CODE_INDEX_ROOT` names a repo that has an index:
+each hit carries its verified span hash (`code:{hash}`), file path, and line range, rides the
+EXISTING triage citation gate (a cite must name an entry the server retrieved), and a stale
+index (HEAD ≠ the indexed commit) labels every hit STALE — claimed, never silent. Additive-
+optional: unset the env var, or leave the repo unindexed, and Triage's instruction is
+byte-identical to the pre-M2 shape. The retrieval inside the provider is the frozen lexical
+stack (fused BM25+chunk/symbol) plus the call-edge graph surface — the dense arms are never
+consulted (M1's recorded disposition). Still no route, no wire change, and no token claim —
+bundle-token estimates are recorded as measurements, not savings. And the code index remains
+no part of `/recall` or any other pipeline in this page. The baseline stands beside it: a frozen
 46-question set (SHA-256-pinned in the crate; a changed set fails the build) run through three
 lexical control arms — file-level BM25, chunk+symbol lexical, and the two fused by reciprocal
 rank. `brain code-index recall <repo-root>` prints recall@1/5/10 (file level), recall@10 (symbol
@@ -130,7 +139,8 @@ the table. The measured floor at C0 (2026-11-27, brain-server at `1919ca34`: 827
 71,604 chunks): **file-level recall@5 = 0.652 overall, 0.800 for identifier questions, 0.611
 without**. No vector number may ever be quoted without this table beside it — that is the round's
 preregistered claim, and the vector layer (C1) must clear 0.70 at recall@5 or the plan's
-stop-and-reassess clause fires.
+stop-and-reassess clause fires. `--consumer` measures the provider's exact retrieval path
+through the same frozen set (the M2 gate: the consumer must not lose the harness's retrieval).
 
 The index lives in one file per repo (`<root>/.brain-code-index.db`, `--index` overrides) —
 rebuildable from a commit, never in the DSAR, legal-hold, or retention surface. The crate that

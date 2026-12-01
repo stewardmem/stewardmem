@@ -133,6 +133,71 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-12-01 — M2: the code index gets its first consumer, and the "nothing consumes it" law retires
+
+The round the substrate line has been building toward since C0: the
+index's first reader lands as the operator picked it — **option (b), a
+GDL Triage-side provider** — and the one-line honesty law every surface
+has carried since C0 ("NOTHING consumes this index yet") becomes false
+in the same round that sweeps it to the truth.
+
+- **The consumer** (`crates/brain-code-core/src/consumer.rs`): a pure
+  retrieval entry — `consumer_query` — that reads the frozen fused arm
+  (`compile_query` → `arm_fused`; the dense arms are NEVER consulted,
+  M1's recorded disposition, enforced by a source-scan pin and by the
+  signature taking no embedder), picks each file's best chunk from one
+  ranked chunk-fts walk, VERIFIES each hit's span hash by re-hashing
+  the stored text (a hash that cannot verify refuses the hit — named
+  `uncited`, never shipped), derives the span's file path + start/end
+  lines, and adds the resolved call-edge wiring (`callers_of`/
+  `callees_of`) for the hit symbols. The freshness law rides the
+  commit alone: HEAD moved past the indexed commit and EVERY hit is
+  marked `stale` — claimed, never silent.
+- **The provider** (`src/workflow/gdl_code_provider.rs`): the Triage
+  phase's second retrieval — the ticket through the consumer entry
+  against `$BRAIN_CODE_INDEX_ROOT/.brain-code-index.db` (the CLI's own
+  default layout; the provider reads, never ingests). **Additive-
+  optional by construction**: env unset, no index there, or any
+  provider error → empty contribution, and the triage instruction is
+  BYTE-IDENTICAL to the pre-M2 shape (pinned; the static text never
+  moved). Hits join the triage candidates under their own labeled
+  block — cite (`code:{hash}`), span, symbol, STALE label, and the
+  chunk preview SANITIZED then FENCED (a hostile chunk drill renders
+  inert: forged sentinel stripped, exfil ref dead, exactly one fence).
+- **The gate admits it without weakening**: the triage gate and the
+  `confirmed_matches` stamp extend their held-membership to `code:`
+  hashes the server retrieval returned — a model-invented hash is an
+  unknown cited id, named (L9). Accept still requires ≥1 server hit;
+  the joined kb+code set is what counts. Code cites join the
+  rule_out_basis locator universe only when the provider returned
+  hits.
+- **The gate table** (preregistered, measured on one store, two
+  binaries): the frozen 46 rode the provider's exact entry —
+  consumer-fused r@1/r@5/r@10 = **0.261/0.696/0.696** (all),
+  0.450/0.900/0.900 (with-identifier), 0.208/0.639/0.639 (without) —
+  **Δ vs the harness's fused arm = +0.000 on every stratum** (the
+  gate: within one entry-mean step, |Δ| ≤ 1/46 ≈ 0.022) — the consumer
+  path provably does not lose the harness's retrieval. Bundle tokens
+  p50 1236 / p95 8274 RECORDED with no token-reduction claim (F-7);
+  per-query wall p95 **101.8 ms** (harness reference 141.7 ms; the
+  200 ms ceiling holds); span refusals 0; the two-binary harness diff
+  is one line (the honesty print itself) — the frozen arms byte-stable
+  for the third round running. The numbers are commands' outputs, in
+  `docs/coder/bench/M2_GATE_RECORD_2026-12-01.md` — the misses list
+  through the consumer is the same 15-entry set M1 recorded, and M1's
+  miss analysis carries unchanged (the consumer does not re-rank).
+- **The pins were born red**: the contract battery (span verification,
+  freshness, byte-identity, the dense-arm prohibition, the fence, the
+  stratum recall) was written against stubs and watched failing before
+  the bodies existed; green at close (`brain-code-core` 77/77, the GDL
+  battery green, `cargo test -p brain-code-core` clean, fmt + clippy
+  clean). `--consumer` lands on `brain code-index recall` beside the
+  baseline (it refuses `--vec` by name — one measurement surface
+  each); the test census re-derived; `docs_truth` 20/20 after the §5
+  sweep moved every "nothing consumes" surface to the truth. No route,
+  no openapi change, no `x-api-version` movement — the [wire law]
+  stays armed for option (a) as a later named round.
+
 ## [Unreleased] — 2026-11-30 — M1: the vector arm runs its preregistered gate, misses the bar by 0.004 on the measured profile, and the second profile is blocked by the operator's own ruling
 
 The round the M-chain has been pointing at since C0 froze the 46: the

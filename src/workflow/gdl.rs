@@ -1167,6 +1167,16 @@ pub(crate) struct GdlCase {
     /// gated artifacts, and `apply` never touches this field.
     #[serde(default)]
     pub triage_search: Vec<KbHit>,
+    /// The current pass's code-index retrieval (the index's first
+    /// consumer): the provider appends span-cited, gate-verified code hits
+    /// beside the kb candidates. Same carrier law as `triage_search` — set
+    /// before the triage instruction is built, read by the triage gate,
+    /// never persisted as state. Additive-optional: without
+    /// `BRAIN_CODE_INDEX_ROOT` (or with no index there) it stays empty and
+    /// the instruction renders byte-identical to the pre-consumer shape. Old
+    /// states parse to `vec![]`.
+    #[serde(default)]
+    pub triage_code_hits: Vec<brain_code_core::consumer::CodeSpanHit>,
     /// The evidence-quality grade over the committed evidence set (CG-01,
     /// SPEC_ADDENDUM Gap 3) — computed ONCE per `apply`, the only point
     /// committed evidence changes. ADVISORY by construction (the
@@ -1237,6 +1247,7 @@ impl GdlCase {
             closure: None,
             back_referral: None,
             triage_search: Vec::new(),
+            triage_code_hits: Vec::new(),
             certainty: None,
             rehypothesis: None,
             rehypothesis_count: 0,
@@ -1660,8 +1671,10 @@ fn triage_gate(a: &TriageArtifact, case: &GdlCase) -> Vec<String> {
     }
     // No accept without a SERVER search hit. The model names
     // candidates; the server ran the retrieval — an accept with zero
-    // retrieved hits is a claim the knowledge layer never saw.
-    if a.verdict == "accept" && case.triage_search.is_empty() {
+    // retrieved hits is a claim the knowledge layer never saw. The
+    // code provider's hits count as server hits (the same carrier, the
+    // same gate) — the joined set decides.
+    if a.verdict == "accept" && case.triage_search.is_empty() && case.triage_code_hits.is_empty() {
         errors.push(err(
             "L9",
             "accept with no server knowledge hits — the retrieval returned \
@@ -1671,18 +1684,29 @@ fn triage_gate(a: &TriageArtifact, case: &GdlCase) -> Vec<String> {
     }
     // Every cited id must be one the server returned. A playbook
     // string from the model's weights is an unknown cited id — named,
-    // never silently carried.
+    // never silently carried. The code vocabulary (`code:{hash}`)
+    // admits ONLY hashes the server retrieval returned and the consumer
+    // verified — membership, never vibes.
     if a.verdict == "accept" {
         let held: std::collections::BTreeSet<i64> =
             case.triage_search.iter().map(|h| h.id).collect();
+        let held_code: std::collections::BTreeSet<&str> = case
+            .triage_code_hits
+            .iter()
+            .map(|h| h.content_hash.as_str())
+            .collect();
         for hit in &a.search_hits {
-            let known = parse_kb_cite(hit).is_some_and(|id| held.contains(&id));
+            let known = parse_kb_cite(hit).is_some_and(|id| held.contains(&id))
+                || hit
+                    .strip_prefix("code:")
+                    .is_some_and(|hash| held_code.contains(hash));
             if !known {
                 errors.push(err(
                     "L9",
                     &format!(
                         "unknown knowledge id {hit:?} — cite only the kb:{{id}} \
-                         ids the server retrieval returned for this case"
+                         ids or the code:{{hash}} tokens the server retrieval \
+                         returned for this case"
                     ),
                 ));
             }
@@ -2014,6 +2038,15 @@ pub(crate) fn citation_universe(case: &GdlCase) -> Vec<String> {
         }
     }
     universe.extend(case.triage_search.iter().map(|h| h.title.clone()));
+    // The code provider's hits join the citation universe — a
+    // rule_out_basis locator may name the span hash cite, the path, or
+    // the path:lines form. Only present when the provider returned hits
+    // (additive-optional: an empty contribution adds zero strings).
+    for h in &case.triage_code_hits {
+        universe.push(super::gdl_code_provider::code_cite(&h.content_hash));
+        universe.push(h.path.clone());
+        universe.push(format!("{}:{}-{}", h.path, h.start_line, h.end_line));
+    }
     for row in &case.test_log {
         universe.push(row.description.clone());
         universe.push(row.expected.clone());
@@ -3175,38 +3208,60 @@ pub(crate) fn plan_strip_with_law(case: &GdlCase, corroboration_ablated: bool) -
 pub(crate) const KB_HIT_TITLE_CHARS: usize = 120;
 
 /// Render the server's retrieved candidates into the triage instruction —
-/// the ONLY vocabulary `search_hits` may cite. Zero hits renders the
-/// explicit defer direction, not silence: an accept with no server hit
-/// fails at the gate.
+/// the ONLY vocabulary `search_hits` may cite. Zero hits (kb AND code)
+/// renders the explicit defer direction, not silence: an accept with no
+/// server hit fails at the gate. The code provider's hits append
+/// their own block beneath — and when the provider returns nothing, the
+/// rendering is BYTE-IDENTICAL to the pre-consumer shape (additive-
+/// optional; the static text never moved).
 fn triage_candidates_section(case: &GdlCase) -> String {
-    if case.triage_search.is_empty() {
+    if case.triage_search.is_empty() && case.triage_code_hits.is_empty() {
         return "SERVER KNOWLEDGE CANDIDATES: none — the retrieval returned \
                 nothing for this ticket. Verdict defer|unknown and escalate \
                 with the bundle; an accept with no server hit fails."
             .to_string();
     }
-    let mut lines = vec![
-        "SERVER KNOWLEDGE CANDIDATES (cite by id; accept requires ≥1 cited \
-         from THIS list — any other id fails as unknown):"
-            .to_string(),
-    ];
-    for h in &case.triage_search {
-        let label = validity_label(h.valid_from.as_deref(), h.valid_to.as_deref());
-        // The label rides INSIDE the line clamp: the title's char budget
-        // shrinks by the label's own length, so title+label never exceed
-        // the pre-S3 line budget.
-        let title_budget = KB_HIT_TITLE_CHARS.saturating_sub(
-            // + 1: the joining space between title and label.
-            label.as_ref().map_or(0, |l| l.chars().count() + 1),
+    let mut lines = Vec::new();
+    if case.triage_search.is_empty() {
+        // The kb layer returned nothing but code hits exist: the accept
+        // direction stays honest (≥1 cited, from the code block below).
+        lines.push(
+            "SERVER KNOWLEDGE CANDIDATES: none from the knowledge layer; \
+             the code candidates below may carry the accept citation."
+                .to_string(),
         );
-        let title: String = h.title.chars().take(title_budget).collect();
-        let line = match label {
-            Some(label) => format!("{} — {title} {label}", kb_cite(h.id)),
-            None => format!("{} — {title}", kb_cite(h.id)),
-        };
-        lines.push(line);
+    } else {
+        lines.push(
+            "SERVER KNOWLEDGE CANDIDATES (cite by id; accept requires ≥1 cited \
+             from THIS list — any other id fails as unknown):"
+                .to_string(),
+        );
+        for h in &case.triage_search {
+            let label = validity_label(h.valid_from.as_deref(), h.valid_to.as_deref());
+            // The label rides INSIDE the line clamp: the title's char budget
+            // shrinks by the label's own length, so title+label never exceed
+            // the pre-S3 line budget.
+            let title_budget = KB_HIT_TITLE_CHARS.saturating_sub(
+                // + 1: the joining space between title and label.
+                label.as_ref().map_or(0, |l| l.chars().count() + 1),
+            );
+            let title: String = h.title.chars().take(title_budget).collect();
+            let line = match label {
+                Some(label) => format!("{} — {title} {label}", kb_cite(h.id)),
+                None => format!("{} — {title}", kb_cite(h.id)),
+            };
+            lines.push(line);
+        }
     }
-    lines.join("\n")
+    let mut out = lines.join("\n");
+    // The code block appends only when the provider returned hits — zero
+    // hits contribute zero bytes (the byte-identity pin holds this).
+    let code = super::gdl_code_provider::render_code_candidates(&case.triage_code_hits);
+    if !code.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&code);
+    }
+    out
 }
 
 /// [`phase_instruction_with_law`] under a selected corroboration law (the
@@ -3312,10 +3367,19 @@ fn stamp_confirmed_matches(artifact_json: &str, case: &GdlCase) -> String {
         return artifact_json.to_string();
     };
     let held: std::collections::BTreeSet<i64> = case.triage_search.iter().map(|h| h.id).collect();
+    let held_code: std::collections::BTreeSet<&str> = case
+        .triage_code_hits
+        .iter()
+        .map(|h| h.content_hash.as_str())
+        .collect();
     a.confirmed_matches = Some(
         a.search_hits
             .iter()
-            .filter(|h| parse_kb_cite(h).is_some_and(|id| held.contains(&id)))
+            .filter(|h| {
+                parse_kb_cite(h).is_some_and(|id| held.contains(&id))
+                    || h.strip_prefix("code:")
+                        .is_some_and(|hash| held_code.contains(hash))
+            })
             .cloned()
             .collect(),
     );
@@ -4173,6 +4237,17 @@ impl GdlDriver {
                     })
                     .await
                     .map_err(persist_error)??;
+                    // The code index's first consumer — the provider
+                    // appends span-cited, gate-verified code hits beside
+                    // the kb candidates. Additive-optional: without
+                    // BRAIN_CODE_INDEX_ROOT (or with no index there) this
+                    // is empty and the instruction is byte-identical.
+                    let ticket = case.ticket.clone();
+                    case.triage_code_hits = tokio::task::spawn_blocking(move || {
+                        super::gdl_code_provider::triage_code_hits(&ticket)
+                    })
+                    .await
+                    .map_err(persist_error)?;
                 }
                 let mut instruction = phase_instruction_with_law(
                     phase,
@@ -13763,6 +13838,158 @@ all VDs not; fw 2.10 flashed last week; tsr://node-042 sel://events";
     /// the law under test.
     fn triage_errors(json: serde_json::Value) -> Vec<String> {
         triage_gate(&triage_from(json), &gate_case(GATE_TICKET))
+    }
+
+    // ---- the M2 code-citation battery (the provider rides the SAME gate) ----
+
+    /// A verified span hit as the M2 consumer ships it — the fixture the
+    /// gate/stamp pins cite against.
+    fn code_hit(hash: &str) -> brain_code_core::consumer::CodeSpanHit {
+        brain_code_core::consumer::CodeSpanHit {
+            path: "src/fusion.rs".to_string(),
+            start_line: 3,
+            end_line: 9,
+            content_hash: hash.to_string(),
+            kind: "symbol".to_string(),
+            symbol: Some("rrf_k_fusion".to_string()),
+            text: "pub fn rrf_k_fusion() {}\n".to_string(),
+            truncated: false,
+            token_estimate: 6,
+            stale: false,
+        }
+    }
+
+    fn code_case(hash: &str) -> GdlCase {
+        // kb EMPTY, code hits present: the L9 server-hit rule and the
+        // admission membership both decide on the joined vocabulary.
+        let mut case = GdlCase::fresh(GATE_TICKET);
+        case.intake = Some(serde_json::from_str(INTAKE_JSON).unwrap());
+        case.triage_code_hits = vec![code_hit(hash)];
+        case
+    }
+
+    const HELD_CODE_HASH: &str = "ab";
+
+    #[test]
+    fn a_held_code_cite_is_admitted_and_an_invented_one_refuses() {
+        let held = format!("code:{}", HELD_CODE_HASH.repeat(32));
+        let admit = triage_gate(
+            &triage_from(serde_json::json!({
+                "priority": "P3", "stabilized": false,
+                "search_hits": [held], "verdict": "accept",
+                "acuity_band": "GREEN", "esi_level": 4,
+                "care_setting": "in_person_primary",
+                "red_flag": closed_flag(),
+            })),
+            &code_case(&HELD_CODE_HASH.repeat(32)),
+        );
+        assert!(
+            !admit.iter().any(|e| e.contains("L9")),
+            "a held code cite is a server hit: {admit:?}"
+        );
+        let invented = triage_gate(
+            &triage_from(serde_json::json!({
+                "priority": "P3", "stabilized": false,
+                "search_hits": ["code:deadbeef"], "verdict": "accept",
+                "acuity_band": "GREEN", "esi_level": 4,
+                "care_setting": "in_person_primary",
+                "red_flag": closed_flag(),
+            })),
+            &code_case(&HELD_CODE_HASH.repeat(32)),
+        );
+        assert!(
+            invented.iter().any(|e| e.contains("L9")),
+            "a model-invented hash is an unknown cited id: {invented:?}"
+        );
+    }
+
+    #[test]
+    fn accept_with_only_code_hits_satisfies_the_server_hit_rule() {
+        // kb empty + code hits: an accept citing the held code cite passes
+        // the L9 empty rule (the joined set is the server retrieval).
+        let held = format!("code:{}", HELD_CODE_HASH.repeat(32));
+        let errors = triage_gate(
+            &triage_from(serde_json::json!({
+                "priority": "P3", "stabilized": false,
+                "search_hits": [held], "verdict": "accept",
+                "acuity_band": "GREEN", "esi_level": 4,
+                "care_setting": "in_person_primary",
+                "red_flag": closed_flag(),
+            })),
+            &code_case(&HELD_CODE_HASH.repeat(32)),
+        );
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.contains("no server knowledge hits")),
+            "code hits are server hits: {errors:?}"
+        );
+        // Both empty: the L9 empty rule still fires (the law is unchanged
+        // when the provider contributes nothing).
+        let both_empty = triage_gate(
+            &triage_from(serde_json::json!({
+                "priority": "P3", "stabilized": false,
+                "search_hits": ["kb:1"], "verdict": "accept",
+                "acuity_band": "GREEN", "esi_level": 4,
+                "care_setting": "in_person_primary",
+                "red_flag": closed_flag(),
+            })),
+            &GdlCase::fresh(GATE_TICKET),
+        );
+        assert!(
+            both_empty
+                .iter()
+                .any(|e| e.contains("no server knowledge hits")),
+            "zero server hits still refuses accept: {both_empty:?}"
+        );
+    }
+
+    #[test]
+    fn the_stamp_keeps_only_held_cites_from_both_vocabularies() {
+        let held_hash = HELD_CODE_HASH.repeat(32);
+        let mut case = code_case(&held_hash);
+        case.triage_search = vec![KbHit {
+            id: 1,
+            title: "Test playbook".into(),
+            valid_from: None,
+            valid_to: None,
+        }];
+        let artifact = serde_json::json!({
+            "priority": "P3", "stabilized": false,
+            "search_hits": ["kb:1", format!("code:{held_hash}"), "code:invented", "kb:999"],
+            "verdict": "accept",
+            "acuity_band": "GREEN", "esi_level": 4,
+            "care_setting": "in_person_primary",
+            "red_flag": closed_flag(),
+        })
+        .to_string();
+        let stamped = stamp_confirmed_matches(&artifact, &case);
+        let confirmed: serde_json::Value = serde_json::from_str(&stamped).unwrap();
+        let confirmed = confirmed["confirmed_matches"].as_array().unwrap();
+        let cites: Vec<&str> = confirmed.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(
+            cites,
+            vec!["kb:1".to_string(), format!("code:{held_hash}")],
+            "only held cites survive, from both vocabularies: {cites:?}"
+        );
+    }
+
+    #[test]
+    fn code_cites_join_the_locator_universe_only_when_present() {
+        // The universe grows by the provider's own strings — the cite, the
+        // path, and the path:lines form — and only when hits exist.
+        let held_hash = HELD_CODE_HASH.repeat(32);
+        let case = code_case(&held_hash);
+        let universe = citation_universe(&case);
+        let cite = crate::workflow::gdl_code_provider::code_cite(&held_hash);
+        assert!(universe.iter().any(|u| u == &cite), "the cite resolves");
+        assert!(universe.iter().any(|u| u == "src/fusion.rs"));
+        assert!(universe.iter().any(|u| u == "src/fusion.rs:3-9"));
+        let bare = citation_universe(&gate_case(GATE_TICKET));
+        assert!(
+            !bare.iter().any(|u| u.starts_with("code:")),
+            "no provider, no code vocabulary: {bare:?}"
+        );
     }
 
     fn rf_from(json: serde_json::Value) -> RedFlagArtifact {

@@ -6,7 +6,7 @@ One open-source Rust binary. One SQLite file. No cloud, no account, no subscript
 
 <p align="center">
   <a href="#"><img alt="Version 1.29.50" src="https://img.shields.io/badge/version-1.29.50-blue.svg"></a>
-  <a href="#proof-not-promises"><img alt="4329 tests passed" src="https://img.shields.io/badge/tests-4329%20passed-brightgreen.svg"></a>
+  <a href="#proof-not-promises"><img alt="4338 tests passed" src="https://img.shields.io/badge/tests-4338%20passed-brightgreen.svg"></a>
   <a href="openapi.yaml"><img alt="OpenAPI 1.29.50" src="https://img.shields.io/badge/OpenAPI-1.29.50-6b4bff.svg"></a>
   <a href="sbom/brain-server-1.29.50.cdx.json"><img alt="CycloneDX 1.5 SBOM" src="https://img.shields.io/badge/SBOM-CycloneDX%201.5-013243.svg"></a>
 </p>

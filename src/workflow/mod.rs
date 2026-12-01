@@ -221,6 +221,7 @@ pub(crate) mod evidence;
 pub(crate) mod frontdesk;
 pub(crate) mod frontdoor;
 pub(crate) mod gdl;
+pub(crate) mod gdl_code_provider;
 #[cfg(test)]
 mod gdl_eval;
 pub(crate) mod hand_down;

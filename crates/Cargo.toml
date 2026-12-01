@@ -12,8 +12,9 @@
 # The exception is brain-code-core (C0, 2026-11-27): the per-repo code-index
 # substrate — schema, tree-sitter ingest, symbol chunks, lexical + vector
 # tables behind an encoder port the kernel fills. It owns its own SQLite
-# file, writes through no workflow substrate, and NOTHING consumes its index
-# yet (C0's honesty law).
+# file and writes through no workflow substrate. M2 (2026-12-01) landed the
+# index's first consumer: the GDL Triage provider reads it through the
+# core's own consumer module.
 #
 # brain-scaffold-core (SI0, 2026-11-28) joins the same shape differently: the
 # scaffold registry's decision core holds the closed vocabulary, the pure

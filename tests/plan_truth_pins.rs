@@ -46,41 +46,46 @@ use std::path::Path;
 /// and driver deviation arm moved everything below them (needles
 /// unchanged — a plausible wrong line is the failure mode, so only
 /// the numbers moved).
+/// The M2 consumer round (2026-12-01) re-derived the six gdl.rs anchors
+/// after the triage carrier field, the gate's code-cite membership, the
+/// citation-universe extension, the candidates-section code block, and
+/// the driver's provider retrieval moved everything below them (needles
+/// unchanged — the same law).
 const ANCHORS: &[(&str, &str, usize, &str)] = &[
     (
         "F15 — the main phase exchange",
         "src/workflow/gdl.rs",
-        4198,
+        4273,
         "run_turns_owned",
     ),
     (
         "F15 — the adversarial re-check delegation",
         "src/workflow/gdl.rs",
-        3933,
+        3997,
         "delegate_owned_budgeted",
     ),
     (
         "F15 — the second-verification confirmation",
         "src/workflow/gdl.rs",
-        4556,
+        4631,
         "run_turns_owned",
     ),
     (
         "F8 — accept requires a SERVER hit",
         "src/workflow/gdl.rs",
-        1667,
+        1680,
         "no server knowledge hits",
     ),
     (
         "F8 — a cited id must be one the server returned",
         "src/workflow/gdl.rs",
-        1684,
+        1707,
         "unknown knowledge id",
     ),
     (
         "F9 — locator resolution",
         "src/workflow/gdl.rs",
-        2039,
+        2072,
         "fn locator_resolves",
     ),
     (

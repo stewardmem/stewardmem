@@ -225,7 +225,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "code-index ingest",
         json: false,
         run: cmd_code_index_ingest,
-        usage: "brain code-index ingest <repo-root> [--index PATH] [--profile NAME]\n                 (C0: builds the per-repo code index — schema, tree-sitter parse, symbol\n                 chunks, lexical + vector tables; incremental by content hash; the encoder\n                 comes from the active profile through the port; NOTHING consumes the index yet)",
+        usage: "brain code-index ingest <repo-root> [--index PATH] [--profile NAME]\n                 (C0: builds the per-repo code index — schema, tree-sitter parse, symbol\n                 chunks, lexical + vector tables; incremental by content hash; the encoder\n                 comes from the active profile through the port; M2's consumer reads it —\n                 the GDL Triage provider (BRAIN_CODE_INDEX_ROOT) — and the recall harness\n                 is the baseline)",
     },
     Subcommand {
         name: "code-index status",
@@ -267,7 +267,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "code-index recall",
         json: false,
         run: cmd_code_index_recall,
-        usage: "brain code-index recall <repo-root> [--index PATH] [--misses] [--vec] [--depth N]\n                 (C0 S6: the frozen 46-question set through the three lexical control arms —\n                 file BM25 / chunk+symbol / fused — recall@1/5/10 file level, recall@10 symbol\n                 level, each split by has_identifier; the hash of the frozen set prints beside\n                 the table; --misses names every entry any arm failed to fully recall; this is\n                 the BASELINE — no vector result may ever be quoted without it. M1's --vec adds\n                 the fourth arm (dense KNN RRF-fused with the two lexical arms, the embedder\n                 through the Encoder port, refusing a profile/dim mix per P-5) with per-query\n                 p50/p95 latency and the A-6 paired sign verdict; --depth names the\n                 candidate-list depth, A-7's one exposed parameter)",
+        usage: "brain code-index recall <repo-root> [--index PATH] [--misses] [--vec] [--consumer] [--depth N]\n                 (C0 S6: the frozen 46-question set through the three lexical control arms —\n                 file BM25 / chunk+symbol / fused — recall@1/5/10 file level, recall@10 symbol\n                 level, each split by has_identifier; the hash of the frozen set prints beside\n                 the table; --misses names every entry any arm failed to fully recall; this is\n                 the BASELINE — no vector result may ever be quoted without it. M1's --vec adds\n                 the fourth arm (dense KNN RRF-fused with the two lexical arms, the embedder\n                 through the Encoder port, refusing a profile/dim mix per P-5) with per-query\n                 p50/p95 latency and the A-6 paired sign verdict. M2's --consumer rides the\n                 frozen 46 through the Triage provider's exact retrieval entry beside the\n                 baseline — the Δ table, bundle tokens, wall, and the span refusals; the two\n                 gates refuse each other; --depth names the candidate-list depth, A-7's one\n                 exposed parameter)",
     },
     Subcommand {
         name: "watch add",
@@ -838,6 +838,12 @@ const BOOL_FLAGS: &[&str] = &[
     // sign verdict. A bool because it names a posture (the gate run), never
     // a parameter.
     "vec",
+    // `brain code-index recall --consumer`: the frozen 46 through the
+    // consumer entry (the Triage provider's exact retrieval path) beside
+    // the frozen baseline, with bundle-token percentiles and per-query
+    // wall. A bool because it names a posture (the measurement surface),
+    // never a parameter.
+    "consumer",
     "help",
     "version",
 ];
@@ -2374,7 +2380,9 @@ fn cmd_code_index_ingest(args: &[String]) -> Result<(), String> {
             ext.ext, ext.seen, ext.parsed, ext.errors
         );
     }
-    println!("  NOTHING consumes this index yet (C0)");
+    println!(
+        "  M2's consumer reads this index — the GDL Triage provider (BRAIN_CODE_INDEX_ROOT); the recall harness is the baseline"
+    );
     Ok(())
 }
 
@@ -2736,7 +2744,8 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let Some(root) = positionals.first() else {
         return Err(
-            "usage: brain code-index recall <repo-root> [--index PATH] [--misses] [--vec] [--depth N]"
+            "usage: brain code-index recall <repo-root> [--index PATH] [--misses] [--vec] \
+             [--consumer] [--depth N]"
                 .to_string(),
         );
     };
@@ -2753,6 +2762,17 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("open {}: {e}", index_path.display()))?;
     let entries = brain_code_core::recall_set::load_embedded()
         .map_err(|e| format!("the embedded recall set failed to load: {e}"))?;
+    // The consumer never consults the dense surface (the recorded
+    // vector-arm disposition) — mixing it with the vec gate would muddy
+    // the one measurement surface the consumer gate reads, so the
+    // combination refuses.
+    if flags.contains_key("consumer") && flags.contains_key("vec") {
+        return Err(
+            "--consumer and --vec refuse each other: the consumer path is lexical + graph \
+             only (the M2 disposition), the vec gate is the M1 surface — run them apart"
+                .to_string(),
+        );
+    }
     // The vec gate (--vec): the embedder arrives through the port only
     // when the gate runs — plain recall never loads a model.
     let vec_gate = if flags.contains_key("vec") {
@@ -2769,6 +2789,22 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
             depth,
             encoder.profile.clone(),
         ))
+    } else {
+        None
+    };
+    // The consumer gate (--consumer): the frozen 46 ride the provider's
+    // exact retrieval entry; the report rides beside the baseline below.
+    let consumer_gate = if flags.contains_key("consumer") {
+        let depth = flags
+            .get("depth")
+            .cloned()
+            .flatten()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(brain_code_core::recall::FILE_DEPTH);
+        Some(
+            brain_code_core::consumer::run_consumer_gate(&index, &root, &entries, depth)
+                .map_err(|e| format!("consumer gate refused: {e}"))?,
+        )
     } else {
         None
     };
@@ -2861,6 +2897,79 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    if let Some(gate) = &consumer_gate {
+        println!(
+            "  -- the M2 consumer gate: arm '{}' · through the provider entry (the Triage path) · depth {} --",
+            brain_code_core::consumer::CONSUMER_ARM_NAME,
+            flags
+                .get("depth")
+                .cloned()
+                .flatten()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(brain_code_core::recall::FILE_DEPTH)
+        );
+        for arm in &gate.rows {
+            println!(
+                "  {:14} {:16} {:>7} {:>8.3} {:>8.3} {:>8.3} {:>7.3}",
+                arm.arm,
+                arm.kind,
+                arm.entries,
+                arm.recall_at_1,
+                arm.recall_at_5,
+                arm.recall_at_10,
+                arm.hit_at_5
+            );
+        }
+        // The preregistered gate: the consumer path must not lose the
+        // harness's retrieval — recall@5 within one entry-mean step
+        // (|Δ| ≤ 1/46 ≈ 0.022), any direction accounted in the record.
+        let harness5 = |kind: &str| {
+            report
+                .arms
+                .iter()
+                .find(|a| a.arm == "fused" && a.kind == kind)
+                .map(|a| a.recall_at_5)
+                .unwrap_or(f64::NAN)
+        };
+        let consumer5 = |kind: &str| {
+            gate.rows
+                .iter()
+                .find(|a| a.kind == kind)
+                .map(|a| a.recall_at_5)
+                .unwrap_or(f64::NAN)
+        };
+        let step = 1.0 / report.entries as f64;
+        let deltas = ["all", "with_identifier", "without"]
+            .iter()
+            .map(|kind| format!("{kind} {:+.3}", consumer5(kind) - harness5(kind)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        println!(
+            "  Δ vs harness fused (recall@5): {deltas} (gate: |Δ| ≤ 1/{} ≈ {step:.3})",
+            report.entries
+        );
+        println!(
+            "  bundle tokens: p50 {} · p95 {} (the packed estimate, chars/4 — no token-reduction claim)",
+            gate.tokens_p50, gate.tokens_p95
+        );
+        println!(
+            "  per-query wall: p50 {:.1} ms · p95 {:.1} ms · mean {:.1} ms · max {:.1} ms (n={})",
+            gate.wall.p50_ms, gate.wall.p95_ms, gate.wall.mean_ms, gate.wall.max_ms, gate.wall.n
+        );
+        println!(
+            "  span refusals: {} · stale: {}",
+            gate.refused_uncited, gate.stale
+        );
+        println!("  misses (consumer below full recall@5):");
+        for miss in &gate.misses {
+            println!(
+                "    {}{}  consumer@5 {:.2}",
+                miss.id,
+                if miss.has_identifier { " (id)" } else { "" },
+                miss.at_5
+            );
+        }
+    }
     if flags.contains_key("misses") {
         println!("  misses (any arm below full recall at 10):");
         for entry in &report.detail {
@@ -2885,7 +2994,9 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    println!("  NOTHING consumes this index yet (C0) — the baseline, not a claim");
+    println!(
+        "  the recall harness is the baseline — the M2 consumer (--consumer) measures the Triage provider's path beside it"
+    );
     Ok(())
 }
 

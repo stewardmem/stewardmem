@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The code-index substrate core: the per-repo SQLite index (schema, tree-sitter ingest, symbol chunks, lexical and vector tables) behind an encoder port the kernel fills. The crate loads no model and makes no network call. C0: nothing consumes the index yet."
+description = "The code-index substrate core: the per-repo SQLite index (schema, tree-sitter ingest, symbol chunks, lexical and vector tables) behind an encoder port the kernel fills. The crate loads no model and makes no network call. M2: the consumer module is the index's first reader — the GDL Triage provider's retrieval entry and the harness's measurement surface."
 publish = false
 
 [dependencies]
