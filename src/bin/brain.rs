@@ -267,7 +267,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "code-index recall",
         json: false,
         run: cmd_code_index_recall,
-        usage: "brain code-index recall <repo-root> [--index PATH] [--misses]\n                 (C0 S6: the frozen 46-question set through the three lexical control arms —\n                 file BM25 / chunk+symbol / fused — recall@1/5/10 file level, recall@10 symbol\n                 level, each split by has_identifier; the hash of the frozen set prints beside\n                 the table; --misses names every entry any arm failed to fully recall; this is\n                 the BASELINE — no vector result may ever be quoted without it)",
+        usage: "brain code-index recall <repo-root> [--index PATH] [--misses] [--vec] [--depth N]\n                 (C0 S6: the frozen 46-question set through the three lexical control arms —\n                 file BM25 / chunk+symbol / fused — recall@1/5/10 file level, recall@10 symbol\n                 level, each split by has_identifier; the hash of the frozen set prints beside\n                 the table; --misses names every entry any arm failed to fully recall; this is\n                 the BASELINE — no vector result may ever be quoted without it. M1's --vec adds\n                 the fourth arm (dense KNN RRF-fused with the two lexical arms, the embedder\n                 through the Encoder port, refusing a profile/dim mix per P-5) with per-query\n                 p50/p95 latency and the A-6 paired sign verdict; --depth names the\n                 candidate-list depth, A-7's one exposed parameter)",
     },
     Subcommand {
         name: "watch add",
@@ -833,6 +833,11 @@ const BOOL_FLAGS: &[&str] = &[
     // frozen-set entry any arm failed to fully recall at 10. A bool flag
     // because it adds a listing, it does not parameterize one.
     "misses",
+    // `brain code-index recall --vec`: run the fourth arm (fused+vec)
+    // beside the frozen baseline, with per-query latency and the A-6 paired
+    // sign verdict. A bool because it names a posture (the gate run), never
+    // a parameter.
+    "vec",
     "help",
     "version",
 ];
@@ -954,6 +959,12 @@ const VALUE_FLAGS: &[&str] = &[
     // read-both-ways drill: the flag errored "unknown flag" before any
     // handler could see it.
     "index",
+    // `brain code-index recall --depth N` and `brain scaffold-bench --depth N`:
+    // the candidate-list depth, A-7's one exposed retrieval parameter. si2
+    // documented the flag on scaffold-bench without the vocabulary row — the
+    // flag errored "unknown flag" before its handler could see it; the vec
+    // gate names the same parameter, and this row is what makes both parse.
+    "depth",
 ];
 
 /// Exit-code discipline: parse/flag misuse is a usage error (2), distinct from
@@ -2724,7 +2735,10 @@ fn cmd_coder_print(args: &[String]) -> Result<(), String> {
 fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let Some(root) = positionals.first() else {
-        return Err("usage: brain code-index recall <repo-root> [--index PATH]".to_string());
+        return Err(
+            "usage: brain code-index recall <repo-root> [--index PATH] [--misses] [--vec] [--depth N]"
+                .to_string(),
+        );
     };
     let root = PathBuf::from(root);
     let index_path = code_index_path(&root, &flags);
@@ -2739,6 +2753,25 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("open {}: {e}", index_path.display()))?;
     let entries = brain_code_core::recall_set::load_embedded()
         .map_err(|e| format!("the embedded recall set failed to load: {e}"))?;
+    // The vec gate (--vec): the embedder arrives through the port only
+    // when the gate runs — plain recall never loads a model.
+    let vec_gate = if flags.contains_key("vec") {
+        let encoder = code_index_encoder(flags.get("profile").cloned().flatten())?;
+        let depth = flags
+            .get("depth")
+            .cloned()
+            .flatten()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(brain_code_core::recall::FILE_DEPTH);
+        Some((
+            brain_code_core::recall::run_vec_gate(&index, &entries, depth, &encoder)
+                .map_err(|e| format!("vec gate refused: {e}"))?,
+            depth,
+            encoder.profile.clone(),
+        ))
+    } else {
+        None
+    };
     let report = brain_code_core::recall::run_baseline(&index, &entries)
         .map_err(|e| format!("recall refused: {e}"))?;
     println!(
@@ -2770,6 +2803,63 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
             "    {:16} entries {:>3} · recall {:>6.3}",
             row.kind, row.entries, row.recall_at_10
         );
+    }
+    if let Some((gate, depth, profile)) = &vec_gate {
+        println!(
+            "  -- the M1 vec gate: arm '{}' · depth {depth} · encoder '{}' · primary {} --",
+            brain_code_core::recall::VEC_ARM_NAME,
+            profile,
+            brain_code_core::sign::PRIMARY_METRIC,
+        );
+        for arm in &gate.vec_arm_rows {
+            println!(
+                "  {:14} {:16} {:>7} {:>8.3} {:>8.3} {:>8.3} {:>7.3}",
+                arm.arm,
+                arm.kind,
+                arm.entries,
+                arm.recall_at_1,
+                arm.recall_at_5,
+                arm.recall_at_10,
+                arm.hit_at_5
+            );
+        }
+        println!(
+            "  per-query wall: p50 {:.1} ms · p95 {:.1} ms · mean {:.1} ms · max {:.1} ms (n={}, embed p50 {:.1} / p95 {:.1} ms)",
+            gate.latency.p50_ms,
+            gate.latency.p95_ms,
+            gate.latency.mean_ms,
+            gate.latency.max_ms,
+            gate.latency.n,
+            gate.latency.embed_p50_ms,
+            gate.latency.embed_p95_ms
+        );
+        let guard_text = brain_code_core::recall::GUARD_NAMES
+            .iter()
+            .zip(gate.sign.guards.iter())
+            .map(|(name, pair)| format!("{name} +{}/-{}", pair.improved, pair.worsened))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        println!(
+            "  sign (A-6, paired in entries, fused → fused+vec): primary +{}/-{}/={} ties · verdict {:?}",
+            gate.sign.primary.improved,
+            gate.sign.primary.worsened,
+            gate.sign.ties,
+            gate.sign.verdict
+        );
+        println!("  guards: {guard_text}");
+        println!("  misses (fused+vec below full recall@5):");
+        for entry in &gate.detail {
+            if entry.fused_vec.at_5 < 1.0 {
+                println!(
+                    "    {}{}  fused {:.2} · fused+vec {:.2} (fused+vec@10 {:.2})",
+                    entry.id,
+                    if entry.has_identifier { " (id)" } else { "" },
+                    entry.fused.at_5,
+                    entry.fused_vec.at_5,
+                    entry.fused_vec.at_10
+                );
+            }
+        }
     }
     if flags.contains_key("misses") {
         println!("  misses (any arm below full recall at 10):");
@@ -8368,6 +8458,34 @@ mod tests {
             parse_safety_violations(&bad).is_err(),
             "a negative count must not become a zero"
         );
+    }
+
+    /// A documented retrieval flag parses: `--depth` (A-7's candidate-list
+    /// depth) and `--vec` (M1's fourth arm) sit in the closed vocabularies.
+    /// si2 shipped `--depth` documented on scaffold-bench WITHOUT its
+    /// vocabulary row — the flag died at the parser, before any handler —
+    /// and this pin is the class closure: every documented retrieval flag
+    /// must parse through the real path.
+    #[test]
+    fn the_retrieval_gate_flags_parse_through_the_real_path() {
+        let (pos, flags) = parse_flags(&[
+            "--vec".into(),
+            "--depth".into(),
+            "5".into(),
+            "--misses".into(),
+        ])
+        .expect("--vec/--depth/--misses must be in their vocabularies");
+        assert!(
+            pos.is_empty(),
+            "the flags must not swallow a positional: {pos:?}"
+        );
+        assert!(flags.contains_key("vec"), "--vec must be a BOOL_FLAG");
+        assert!(flags.contains_key("misses"));
+        assert_eq!(flags.get("depth").cloned().flatten().as_deref(), Some("5"));
+        // The `--depth=7` form too.
+        let (_, flags) = parse_flags(&["--depth=7".into()])
+            .expect("--depth must be in the VALUE_FLAGS vocabulary");
+        assert_eq!(flags.get("depth").cloned().flatten().as_deref(), Some("7"));
     }
 
     /// `brain ump` rejects a missing subcommand and `import`

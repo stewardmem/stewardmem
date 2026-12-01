@@ -17,9 +17,11 @@
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use serde::Serialize;
 
+use crate::encoder::Encoder;
 use crate::error::CodeIndexError;
 use crate::recall_set::RecallEntry;
 use crate::schema::CodeIndex;
+use crate::sign;
 
 /// The rank-fusion constant — the kernel's own `RRF_K` precedent (k = 60).
 const RRF_K: f64 = 60.0;
@@ -697,6 +699,344 @@ pub fn arm_dense_fused(
         .collect())
 }
 
+// ── The M1 vec gate: the fourth arm (fused+vec) ─────────────────────────────
+
+/// The fourth arm's name, in the report tables. It is ADDITIVE-ONLY: the
+/// frozen arms (`ARM_NAMES`) keep their names, order, and numbers — the
+/// frozen baseline's table cannot move without a deliberate call (the C0
+/// hard stop), and `run_baseline` never calls anything in this section.
+pub const VEC_ARM_NAME: &str = "fused+vec";
+
+/// The fourth arm's knobs, in A-7's exposure order — candidate-list depth
+/// first (this round's parameter, plumbed through [`run_vec_gate`]'s
+/// `depth`), then arm weight (the second ask per si2's record — NOT
+/// exposed this round: the dense leg enters the fusion at weight 1 like
+/// every other arm), `RRF_K` last (the kernel's own constant, untouched).
+pub const EXPOSURE_ORDER: &str = "depth, arm-weight (not exposed this round), RRF_K";
+
+/// Fuse already-ranked file lists by reciprocal rank over their file ids —
+/// [`arm_fused`]'s exact construction lifted into a form the vec gate can
+/// reuse without re-running the lexical arms: the whole-table id map, the
+/// rank-negated scores, the SAME [`rrf_fuse`], the same
+/// take(`depth`)-then-resolve. The fusion only ever merges the lists it is
+/// given — it cannot rank a file no arm brought (the no-hallucinated-
+/// fusion law, pinned below).
+pub fn fuse_file_lists(
+    index: &CodeIndex,
+    lists: &[&[FileHit]],
+    depth: usize,
+) -> Result<Vec<FileHit>, CodeIndexError> {
+    let id_of: std::collections::BTreeMap<String, i64> = {
+        let conn = index.conn();
+        let mut stmt = conn.prepare("SELECT id, path FROM code_file")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(0)?)))?;
+        rows.collect::<Result<std::collections::BTreeMap<String, i64>, rusqlite::Error>>()?
+    };
+    let to_ids = |hits: &[FileHit]| -> Vec<(i64, f64)> {
+        hits.iter()
+            .enumerate()
+            .filter_map(|(rank, hit)| id_of.get(&hit.path).map(|id| (*id, -(rank as f64))))
+            .collect()
+    };
+    let id_lists: Vec<Vec<(i64, f64)>> = lists.iter().map(|l| to_ids(l)).collect();
+    let fused = rrf_fuse(&id_lists);
+    let top: Vec<i64> = fused.iter().take(depth).map(|(id, _)| *id).collect();
+    let mut by_id: std::collections::BTreeMap<i64, f64> = fused.into_iter().collect();
+    let paths = paths_for_ids(index.conn(), &top)?;
+    Ok(paths
+        .into_iter()
+        .map(|(id, path)| FileHit {
+            path,
+            score: by_id.remove(&id).unwrap_or(0.0),
+        })
+        .collect())
+}
+
+/// One entry's vec-gate detail: the frozen arms' recalls beside the fourth
+/// arm's, plus the per-query wall clock (the F-14 surface — the per-query
+/// number, never the batch mean).
+#[derive(Debug, Clone, Serialize)]
+pub struct VecGateEntry {
+    pub id: String,
+    pub has_identifier: bool,
+    pub file_bm25: ArmRecall,
+    pub chunk_symbol: ArmRecall,
+    pub fused: ArmRecall,
+    pub fused_vec: ArmRecall,
+    /// The whole per-query pipeline (embed + three lexical reads + KNN +
+    /// two fusions), microseconds.
+    pub micros: u64,
+    /// The embed leg alone, microseconds — reported beside the total so a
+    /// slow model never hides inside the retrieval number.
+    pub embed_micros: u64,
+}
+
+/// Per-query wall clock over the run: nearest-rank percentiles of the
+/// entries' [`VecGateEntry::micros`]. The embed leg's own percentiles ride
+/// beside them — a slow model must never hide inside the retrieval number.
+#[derive(Debug, Clone, Serialize)]
+pub struct LatencyReport {
+    pub n: usize,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub mean_ms: f64,
+    pub max_ms: f64,
+    pub embed_p50_ms: f64,
+    pub embed_p95_ms: f64,
+}
+
+/// The paired sign counts the gate decides on, reported beside the verdict
+/// so every number is reconstructible from the table (badges discipline).
+#[derive(Debug, Clone, Serialize)]
+pub struct SignSummary {
+    /// The primary: recall@5 (all entries), fused → fused+vec, in entries.
+    pub primary: sign::Pair,
+    /// The guard pairs, in [`GUARD_NAMES`] order.
+    pub guards: Vec<sign::Pair>,
+    pub verdict: sign::SignVerdict,
+    /// Ties on the primary (counted neither way, reported for the record).
+    pub ties: usize,
+}
+
+/// The gate's binding guard list — the M1 preregistration's own words:
+/// guards on recall@1 and recall@5, on BOTH strata, non-inferior (a guard
+/// that loses more entries than it gains is fail before the tail is
+/// consulted). A-6's canonical scaffold guard list (recall@1, recall@5,
+/// recall@10 both strata) is reported in the gate record beside these as
+/// observations; the binding list is this one.
+pub const GUARD_NAMES: [&str; 4] = [
+    "recall_at_1_with_identifier",
+    "recall_at_1_without",
+    "recall_at_5_with_identifier",
+    "recall_at_5_without",
+];
+
+/// The M1 gate report: the fourth arm's rows and every number the
+/// preregistered gate reads off. The frozen arms' own table is NOT
+/// reproduced here — the caller runs [`run_baseline`]/[`run_with_depth`]
+/// for it, so the frozen output stays byte-identical by construction.
+#[derive(Debug, Clone, Serialize)]
+pub struct VecGateReport {
+    pub entries: usize,
+    pub with_identifier: usize,
+    pub without_identifier: usize,
+    /// The fourth arm's rows: 3 kinds (all / with_identifier / without),
+    /// in the frozen tables' kind order.
+    pub vec_arm_rows: Vec<ArmRow>,
+    pub latency: LatencyReport,
+    pub sign: SignSummary,
+    pub detail: Vec<VecGateEntry>,
+}
+
+/// The fourth arm's aggregate rows from the per-entry detail — the same
+/// mean-of-per-entry-set-recall the frozen tables use, for the fused+vec
+/// arm only.
+fn vec_arm_rows(detail: &[VecGateEntry]) -> Vec<ArmRow> {
+    let mut rows = Vec::new();
+    for kind_name in ["all", "with_identifier", "without"] {
+        let slice: Vec<&VecGateEntry> = detail
+            .iter()
+            .filter(|d| match kind_name {
+                "all" => true,
+                "with_identifier" => d.has_identifier,
+                _ => !d.has_identifier,
+            })
+            .collect();
+        let r1: Vec<f64> = slice.iter().map(|d| d.fused_vec.at_1).collect();
+        let r5: Vec<f64> = slice.iter().map(|d| d.fused_vec.at_5).collect();
+        let r10: Vec<f64> = slice.iter().map(|d| d.fused_vec.at_10).collect();
+        let h5: Vec<f64> = slice
+            .iter()
+            .map(|d| if d.fused_vec.at_5 > 0.0 { 1.0 } else { 0.0 })
+            .collect();
+        rows.push(ArmRow {
+            arm: VEC_ARM_NAME,
+            kind: kind_name_kind(kind_name),
+            entries: slice.len(),
+            recall_at_1: mean(&r1),
+            recall_at_5: mean(&r5),
+            recall_at_10: mean(&r10),
+            hit_at_5: mean(&h5),
+        });
+    }
+    rows
+}
+
+/// Nearest-rank percentile of a microsecond sample (ceil(p·n)-th of the
+/// sorted values; n=46 puts p95 at the 44th).
+fn percentile_us(values: &mut [u64], p: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_unstable();
+    let rank = ((p * values.len() as f64).ceil() as usize).clamp(1, values.len());
+    values[rank - 1] as f64 / 1000.0
+}
+
+/// The index's own embedding identity — what [`run_vec_gate`] pins the
+/// query encoder against (P-5: a profile change is a rebuild, never a
+/// silent mix; querying at the wrong width is not a slow query, it is a
+/// refusal).
+fn index_embed_identity(index: &CodeIndex) -> Result<(i64, String), CodeIndexError> {
+    let conn = index.conn();
+    conn.query_row(
+        "SELECT embed_dim, embed_profile FROM code_repo LIMIT 1",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+    )
+    .map_err(|_| {
+        CodeIndexError::Refusal(
+            "the index holds no repo row — build it with `ingest` before the gate runs".to_string(),
+        )
+    })
+}
+
+/// Run the M1 vec gate: the frozen 46 (caller-supplied, hash-pinned as in
+/// the baseline) through the three frozen arms AND the fourth arm — the
+/// dense KNN over `code_chunk_vec` fused by RRF with the two lexical arms
+/// — at one candidate-list depth, with per-query wall time and the paired
+/// sign counts. The embedder arrives through the port (`encoder`); the
+/// crate never loads a model and the query encoder must be the index's own
+/// profile at the index's own width, or the run refuses (P-5).
+///
+/// A-7's exposure order is [`EXPOSURE_ORDER`]: depth is this round's named
+/// parameter; the arm weight is not exposed (weight 1, the si2 record's
+/// second ask); `RRF_K` stays the kernel's constant.
+pub fn run_vec_gate(
+    index: &CodeIndex,
+    entries: &[RecallEntry],
+    depth: usize,
+    encoder: &dyn Encoder,
+) -> Result<VecGateReport, CodeIndexError> {
+    let (index_dim, index_profile) = index_embed_identity(index)?;
+    if index_dim as usize != encoder.dim() {
+        return Err(CodeIndexError::Refusal(format!(
+            "embed_dim_mismatch: the index holds {}-d vectors, the encoder emits {}-d — a \
+             profile change is a rebuild (P-5), never a query-time mix",
+            index_dim,
+            encoder.dim()
+        )));
+    }
+    if index_profile != encoder.profile() {
+        return Err(CodeIndexError::Refusal(format!(
+            "embed_profile_mismatch: the index was built with '{}', the query encoder is '{}' \
+             — rebuild or name the index's own profile",
+            index_profile,
+            encoder.profile()
+        )));
+    }
+
+    let mut detail = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let started = std::time::Instant::now();
+        let embed_started = std::time::Instant::now();
+        let vectors = encoder.embed(std::slice::from_ref(&entry.question))?;
+        let embed_micros = embed_started.elapsed().as_micros() as u64;
+        let query_vec = vectors.into_iter().next().ok_or_else(|| {
+            CodeIndexError::Refusal(format!(
+                "the encoder port returned no vector for entry {} — a failed input is a named \
+                 refusal, never a silent gap",
+                entry.id
+            ))
+        })?;
+        if query_vec.is_empty() {
+            return Err(CodeIndexError::Refusal(format!(
+                "the encoder port returned an empty vector for entry {} — the kernel's \
+                 empty-vec-for-failed contract reached the gate unmediated",
+                entry.id
+            )));
+        }
+        if query_vec.len() != encoder.dim() {
+            return Err(CodeIndexError::Refusal(format!(
+                "the encoder port lied: profile '{}' declares {}-d, emitted {}-d",
+                encoder.profile(),
+                encoder.dim(),
+                query_vec.len()
+            )));
+        }
+        let plan = compile_query(&entry.question)?;
+        let file_bm25 = arm_file_bm25(index, &plan, depth)?;
+        let chunk_symbol = arm_chunk_symbol(index, &plan, depth)?;
+        let dense = arm_dense(index, &query_vec, depth)?;
+        let fused = fuse_file_lists(index, &[&file_bm25, &chunk_symbol], depth)?;
+        let fused_vec = fuse_file_lists(index, &[&file_bm25, &chunk_symbol, &dense], depth)?;
+        let micros = started.elapsed().as_micros() as u64;
+        detail.push(VecGateEntry {
+            id: entry.id.clone(),
+            has_identifier: entry.has_identifier,
+            file_bm25: arm_recall_of(&entry.gold_files, &file_bm25),
+            chunk_symbol: arm_recall_of(&entry.gold_files, &chunk_symbol),
+            fused: arm_recall_of(&entry.gold_files, &fused),
+            fused_vec: arm_recall_of(&entry.gold_files, &fused_vec),
+            micros,
+            embed_micros,
+        });
+    }
+
+    // The paired sign counts, from the per-entry recalls: the primary is
+    // recall@5 (all), fused → fused+vec; the guards are A-6's list.
+    let base5: Vec<f64> = detail.iter().map(|d| d.fused.at_5).collect();
+    let cand5: Vec<f64> = detail.iter().map(|d| d.fused_vec.at_5).collect();
+    let ties = base5
+        .iter()
+        .zip(cand5.iter())
+        .filter(|(b, c)| b.partial_cmp(c) == Some(std::cmp::Ordering::Equal))
+        .count();
+    let primary = sign::count_pairs(&base5, &cand5)?;
+    // The binding guards, per GUARD_NAMES: recall@1 and recall@5 on both
+    // strata, each fused → fused+vec, counted in entries.
+    let guard_pair = |pick_base: fn(&VecGateEntry) -> f64,
+                      pick_cand: fn(&VecGateEntry) -> f64,
+                      with: bool|
+     -> Result<sign::Pair, CodeIndexError> {
+        let base: Vec<f64> = detail
+            .iter()
+            .filter(|d| d.has_identifier == with)
+            .map(pick_base)
+            .collect();
+        let cand: Vec<f64> = detail
+            .iter()
+            .filter(|d| d.has_identifier == with)
+            .map(pick_cand)
+            .collect();
+        sign::count_pairs(&base, &cand)
+    };
+    let guards = vec![
+        guard_pair(|d| d.fused.at_1, |d| d.fused_vec.at_1, true)?,
+        guard_pair(|d| d.fused.at_1, |d| d.fused_vec.at_1, false)?,
+        guard_pair(|d| d.fused.at_5, |d| d.fused_vec.at_5, true)?,
+        guard_pair(|d| d.fused.at_5, |d| d.fused_vec.at_5, false)?,
+    ];
+    let verdict = sign::decide(primary, &guards, 1);
+
+    let mut micros: Vec<u64> = detail.iter().map(|d| d.micros).collect();
+    let mut embeds: Vec<u64> = detail.iter().map(|d| d.embed_micros).collect();
+    let latency = LatencyReport {
+        n: micros.len(),
+        p50_ms: percentile_us(&mut micros, 0.50),
+        p95_ms: percentile_us(&mut micros, 0.95),
+        mean_ms: micros.iter().sum::<u64>() as f64 / micros.len().max(1) as f64 / 1000.0,
+        max_ms: micros.iter().copied().max().unwrap_or(0) as f64 / 1000.0,
+        embed_p50_ms: percentile_us(&mut embeds, 0.50),
+        embed_p95_ms: percentile_us(&mut embeds, 0.95),
+    };
+
+    Ok(VecGateReport {
+        entries: entries.len(),
+        with_identifier: detail.iter().filter(|d| d.has_identifier).count(),
+        without_identifier: detail.iter().filter(|d| !d.has_identifier).count(),
+        vec_arm_rows: vec_arm_rows(&detail),
+        latency,
+        sign: SignSummary {
+            primary,
+            guards,
+            verdict,
+            ties,
+        },
+        detail,
+    })
+}
+
 /// Run the frozen set through the three arms against a built index. The set
 /// is caller-supplied (the CLI passes the embedded, hash-pinned fixture);
 /// every score is a mean of per-entry set-recall, split by `has_identifier`.
@@ -817,7 +1157,6 @@ fn kind_name_kind(kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoder::Encoder as _;
     use crate::encoder::fake::FakeEncoder;
     use crate::host::Vec0Host;
     use crate::ingest::ingest;
@@ -1354,6 +1693,369 @@ mod tests {
             "pin-11 metadata-column form: {} of 5 expected rows on this platform",
             got.len()
         );
+    }
+
+    // ── The M1 vec gate's pins ─────────────────────────────────────────────
+
+    fn entry(id: &str, question: &str, gold: &[&str], has_identifier: bool) -> RecallEntry {
+        RecallEntry {
+            id: id.to_string(),
+            question: question.to_string(),
+            gold_files: gold.iter().map(|g| g.to_string()).collect(),
+            gold_symbols: Vec::new(),
+            origin: "pin".to_string(),
+            has_identifier,
+        }
+    }
+
+    fn paths_of(hits: &[FileHit]) -> Vec<String> {
+        hits.iter().map(|h| h.path.clone()).collect()
+    }
+
+    /// The lifted fusion is arm_fused's own construction: given the two
+    /// lexical lists it returns exactly what `arm_fused` returns — byte for
+    /// byte, paths order and scores. The frozen arm itself is untouched;
+    /// this pin binds the copy to the original.
+    #[test]
+    fn fuse_file_lists_matches_arm_fused_exactly() {
+        let (_dir, index) = fixture_repo(
+            "fusematch",
+            &[
+                (
+                    "src/fusion.rs",
+                    "pub const RRF_K: usize = 60;\n\npub fn rrf_k_fusion(a: &[f64], b: &[f64]) -> f64 {\n    a.iter().zip(b).map(|(x, y)| x + y).sum()\n}\n",
+                ),
+                (
+                    "src/other.rs",
+                    "pub struct UnrelatedThing {\n    pub value: u32,\n}\n",
+                ),
+            ],
+        );
+        let plan = compile_query("where does rrf_k_fusion fuse the ranks?").unwrap();
+        for depth in [1usize, 3, 10] {
+            let a = arm_file_bm25(&index, &plan, depth).unwrap();
+            let b = arm_chunk_symbol(&index, &plan, depth).unwrap();
+            let lifted = fuse_file_lists(&index, &[&a, &b], depth).unwrap();
+            let original = arm_fused(&index, &plan, depth).unwrap();
+            assert_eq!(
+                paths_of(&lifted),
+                paths_of(&original),
+                "depth {depth}: the lifted fusion ranks exactly as arm_fused"
+            );
+            assert_eq!(
+                lifted.iter().map(|h| h.score.to_bits()).collect::<Vec<_>>(),
+                original
+                    .iter()
+                    .map(|h| h.score.to_bits())
+                    .collect::<Vec<_>>(),
+                "depth {depth}: the scores are bit-identical too"
+            );
+        }
+    }
+
+    /// The vec arm's law at the empty edge: no vec rows → the dense leg
+    /// returns nothing → the fused+vec ranking IS the frozen fused ranking
+    /// (an empty third list contributes nothing to the RRF sum). The gate
+    /// degrades to the baseline, never to an error.
+    #[test]
+    fn the_fused_vec_arm_equals_the_fused_arm_when_the_vec_table_is_empty() {
+        let (_dir, index) = fixture_repo(
+            "emptyvec",
+            &[
+                (
+                    "src/fusion.rs",
+                    "pub fn rrf_k_fusion(a: &[f64], b: &[f64]) -> f64 {\n    a.iter().zip(b).map(|(x, y)| x + y).sum()\n}\n",
+                ),
+                (
+                    "src/other.rs",
+                    "pub struct UnrelatedThing {\n    pub value: u32,\n}\n",
+                ),
+            ],
+        );
+        index
+            .conn()
+            .execute("DELETE FROM code_chunk_vec", [])
+            .unwrap();
+        let encoder = FakeEncoder::new("test", 8);
+        let question = "where does rrf_k_fusion fuse the ranks?";
+        let vector = encoder
+            .embed(&[question.to_string()])
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let dense = arm_dense(&index, &vector, FILE_DEPTH).unwrap();
+        assert!(dense.is_empty(), "no vec rows, no dense hits");
+        let plan = compile_query(question).unwrap();
+        let a = arm_file_bm25(&index, &plan, FILE_DEPTH).unwrap();
+        let b = arm_chunk_symbol(&index, &plan, FILE_DEPTH).unwrap();
+        let fused = arm_fused(&index, &plan, FILE_DEPTH).unwrap();
+        let fused_vec = fuse_file_lists(&index, &[&a, &b, &dense], FILE_DEPTH).unwrap();
+        assert_eq!(
+            paths_of(&fused_vec),
+            paths_of(&fused),
+            "an empty dense leg leaves the fused ranking untouched"
+        );
+        // And the whole gate runs to a report on the empty table.
+        let entries = vec![entry("pin-empty-1", question, &["src/fusion.rs"], true)];
+        let report = run_vec_gate(&index, &entries, FILE_DEPTH, &encoder).unwrap();
+        assert_eq!(report.entries, 1);
+        assert_eq!(report.vec_arm_rows[0].arm, VEC_ARM_NAME);
+    }
+
+    /// No hallucinated fusion, stated twice: (1) the dense leg's file list
+    /// IS the first-appearance fold of the KNN's honest id output — the
+    /// fusion never reads the vector table behind the KNN's back; (2) the
+    /// fused+vec ranking never contains a file that NO arm brought — the
+    /// fusion merges the given lists, it cannot invent entries.
+    #[test]
+    fn the_dense_leg_is_exactly_the_knn_fold_and_fusion_never_invents() {
+        let (_dir, index) = fixture_repo(
+            "nohallucinate",
+            &[
+                (
+                    "src/fusion.rs",
+                    "pub fn rrf_k_fusion(a: &[f64], b: &[f64]) -> f64 {\n    a.iter().zip(b).map(|(x, y)| x + y).sum()\n}\n",
+                ),
+                (
+                    "src/other.rs",
+                    "pub struct UnrelatedThing {\n    pub value: u32,\n}\n",
+                ),
+                ("src/third.rs", "pub fn third_thing() -> u32 {\n    3\n}\n"),
+            ],
+        );
+        let encoder = FakeEncoder::new("test", 8);
+        let question = "where does rrf_k_fusion fuse the ranks?";
+        let vector = encoder
+            .embed(&[question.to_string()])
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        // (1) the fold law: KNN over the FULL id set at a k larger than the
+        // store, folded first-appearance per file, equals arm_dense.
+        let all_chunks: Vec<i64> = {
+            let mut stmt = index.conn().prepare("SELECT id FROM code_chunk").unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        let depth = 2usize;
+        let knn_ids = knn_chunk_ids(&index, &vector, all_chunks.len(), &all_chunks).unwrap();
+        let mut folded: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for chunk_id in &knn_ids {
+            let (file_id, path): (i64, String) = index
+                .conn()
+                .query_row(
+                    "SELECT f.id, f.path FROM code_chunk c JOIN code_file f ON f.id = c.file_id \
+                     WHERE c.id = ?1",
+                    [chunk_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            if seen.insert(file_id) {
+                folded.push(path);
+                if folded.len() >= depth {
+                    break;
+                }
+            }
+        }
+        let dense = arm_dense(&index, &vector, depth).unwrap();
+        assert_eq!(paths_of(&dense), folded, "the dense leg IS the KNN fold");
+
+        // (2) the containment law: fused+vec ⊆ file-bm25 ∪ chunk+symbol ∪ dense.
+        let plan = compile_query(question).unwrap();
+        let a = arm_file_bm25(&index, &plan, FILE_DEPTH).unwrap();
+        let b = arm_chunk_symbol(&index, &plan, FILE_DEPTH).unwrap();
+        let d = arm_dense(&index, &vector, FILE_DEPTH).unwrap();
+        let fused_vec = fuse_file_lists(&index, &[&a, &b, &d], FILE_DEPTH).unwrap();
+        let universe: std::collections::HashSet<String> = paths_of(&a)
+            .into_iter()
+            .chain(paths_of(&b))
+            .chain(paths_of(&d))
+            .collect();
+        for path in paths_of(&fused_vec) {
+            assert!(
+                universe.contains(&path),
+                "fused+vec ranked {path} — no arm brought it: hallucinated fusion"
+            );
+        }
+    }
+
+    /// The additive-only law, end to end: the frozen baseline's report is
+    /// byte-identical with the vector table populated and with it emptied —
+    /// the dense arm's presence (this round's whole point) cannot leak into
+    /// the frozen arms' numbers.
+    #[test]
+    fn the_frozen_arms_stay_byte_identical_with_and_without_the_vec_table() {
+        let (_dir, index) = fixture_repo(
+            "additive",
+            &[
+                (
+                    "src/fusion.rs",
+                    "pub fn rrf_k_fusion(a: &[f64], b: &[f64]) -> f64 {\n    a.iter().zip(b).map(|(x, y)| x + y).sum()\n}\n",
+                ),
+                (
+                    "src/other.rs",
+                    "pub struct UnrelatedThing {\n    pub value: u32,\n}\n",
+                ),
+            ],
+        );
+        let entries = vec![
+            entry(
+                "pin-add-1",
+                "where does rrf_k_fusion fuse the ranks?",
+                &["src/fusion.rs"],
+                true,
+            ),
+            entry(
+                "pin-add-2",
+                "what holds the unrelated value?",
+                &["src/other.rs"],
+                false,
+            ),
+        ];
+        let with_vec = run_baseline(&index, &entries).unwrap();
+        index
+            .conn()
+            .execute("DELETE FROM code_chunk_vec", [])
+            .unwrap();
+        let without_vec = run_baseline(&index, &entries).unwrap();
+        let table = |r: &RecallReport| -> Vec<(String, String, [u64; 3])> {
+            r.arms
+                .iter()
+                .map(|row| {
+                    (
+                        row.arm.to_string(),
+                        row.kind.to_string(),
+                        [
+                            row.recall_at_1.to_bits(),
+                            row.recall_at_5.to_bits(),
+                            row.recall_at_10.to_bits(),
+                        ],
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            table(&with_vec),
+            table(&without_vec),
+            "the frozen arms' table moved"
+        );
+        for (w, o) in with_vec.detail.iter().zip(without_vec.detail.iter()) {
+            assert_eq!(w.id, o.id);
+            assert_eq!(
+                w.file_bm25.at_5.to_bits(),
+                o.file_bm25.at_5.to_bits(),
+                "entry {}: file-bm25 moved",
+                w.id
+            );
+            assert_eq!(
+                w.chunk_symbol.at_5.to_bits(),
+                o.chunk_symbol.at_5.to_bits(),
+                "entry {}: chunk+symbol moved",
+                w.id
+            );
+            assert_eq!(
+                w.fused.at_5.to_bits(),
+                o.fused.at_5.to_bits(),
+                "entry {}: fused moved",
+                w.id
+            );
+        }
+    }
+
+    /// P-5 at query time: the gate refuses an encoder that is not the
+    /// index's own profile at the index's own width — a mix is a rebuild,
+    /// never a query.
+    #[test]
+    fn run_vec_gate_refuses_a_profile_or_dim_mix() {
+        let (_dir, index) = fixture_repo("p5mix", &[("src/only.rs", "pub fn only() {}\n")]);
+        let entries = vec![entry("pin-p5-1", "what is only?", &["src/only.rs"], true)];
+        let wrong_profile = run_vec_gate(
+            &index,
+            &entries,
+            FILE_DEPTH,
+            &FakeEncoder::new("elsewhere", 8),
+        );
+        let err = wrong_profile.unwrap_err().to_string();
+        assert!(
+            err.contains("embed_profile_mismatch"),
+            "the profile mix names itself: {err}"
+        );
+        let wrong_dim = run_vec_gate(&index, &entries, FILE_DEPTH, &FakeEncoder::new("test", 16));
+        let err = wrong_dim.unwrap_err().to_string();
+        assert!(
+            err.contains("embed_dim_mismatch"),
+            "the dim mix names itself: {err}"
+        );
+    }
+
+    /// The gate's report shape: per-stratum rows for the fourth arm, the
+    /// per-query latency over every entry, and paired sign counts that
+    /// partition the entries (improved + worsened + ties = entries).
+    #[test]
+    fn run_vec_gate_reports_strata_latency_and_sign() {
+        let (_dir, index) = fixture_repo(
+            "gatewire",
+            &[
+                (
+                    "src/fusion.rs",
+                    "pub fn rrf_k_fusion(a: &[f64], b: &[f64]) -> f64 {\n    a.iter().zip(b).map(|(x, y)| x + y).sum()\n}\n",
+                ),
+                (
+                    "src/other.rs",
+                    "pub struct UnrelatedThing {\n    pub value: u32,\n}\n",
+                ),
+                ("src/third.rs", "pub fn third_thing() -> u32 {\n    3\n}\n"),
+            ],
+        );
+        let entries = vec![
+            entry(
+                "pin-gate-1",
+                "where does rrf_k_fusion fuse the ranks?",
+                &["src/fusion.rs"],
+                true,
+            ),
+            entry(
+                "pin-gate-2",
+                "what holds the unrelated value?",
+                &["src/other.rs"],
+                false,
+            ),
+            entry(
+                "pin-gate-3",
+                "what does third_thing return?",
+                &["src/third.rs"],
+                true,
+            ),
+        ];
+        let report =
+            run_vec_gate(&index, &entries, FILE_DEPTH, &FakeEncoder::new("test", 8)).unwrap();
+        assert_eq!(report.entries, 3);
+        assert_eq!(report.with_identifier, 2);
+        assert_eq!(report.without_identifier, 1);
+        // The fourth arm's rows: three strata, in the frozen tables' order.
+        let kinds: Vec<&str> = report.vec_arm_rows.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, vec!["all", "with_identifier", "without"]);
+        assert!(report.vec_arm_rows.iter().all(|r| r.arm == VEC_ARM_NAME));
+        assert_eq!(report.vec_arm_rows[1].entries, 2);
+        assert_eq!(report.vec_arm_rows[2].entries, 1);
+        // Latency covers every entry; the percentiles are ordered.
+        assert_eq!(report.latency.n, 3);
+        assert!(report.latency.p50_ms >= 0.0);
+        assert!(report.latency.p95_ms >= report.latency.p50_ms);
+        assert!(report.latency.max_ms >= report.latency.p95_ms);
+        assert!(report.detail.iter().all(|d| d.micros > 0));
+        // The primary's counts partition the entries with the ties.
+        assert_eq!(
+            (report.sign.primary.improved + report.sign.primary.worsened) as usize
+                + report.sign.ties,
+            3,
+            "improved + worsened + ties = entries"
+        );
+        // Four binding guards ride along, in GUARD_NAMES order.
+        assert_eq!(report.sign.guards.len(), GUARD_NAMES.len());
     }
 }
 

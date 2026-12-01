@@ -22,5 +22,6 @@ pub mod recall;
 pub mod recall_set;
 pub mod resolve;
 pub mod schema;
+pub mod sign;
 pub mod snapshot;
 pub mod status;
