@@ -133,6 +133,72 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-11-30 — M1: the vector arm runs its preregistered gate, misses the bar by 0.004 on the measured profile, and the second profile is blocked by the operator's own ruling
+
+The round the M-chain has been pointing at since C0 froze the 46: the
+fourth arm `fused+vec` — dense KNN over the chunk vectors RRF-fused
+with the two lexical arms, the query embedder arriving through the
+existing Encoder port, the crate still loading no model — ran its
+gate on the pinned corpus (`78f900ec`, 886 files, 74,401 chunks,
+clean-worktree measured so the round's own edits never enter the
+corpus).
+
+- **The first gate held in both senses.** The C0 triple
+  (0.326/0.652/0.696, fused all) reproduces byte-identical on the C0
+  tree itself (`1919ca34`) with the current arms' code — bit-stable
+  across the whole C0 → RP6 → M1 span — AND the RP6-era reference
+  binary (`72726a4a`, the same reference graph S5 used) and the M1
+  binary produce byte-identical frozen lexical tables on the current
+  corpus: the tree moved (the fused arm reads 0.239/0.696/0.696 on
+  886 files), the arms did not. No frozen-arm byte drift — the hard
+  stop cleared.
+- **The build stayed additive-only.** `fuse_file_lists` lifts
+  `arm_fused`'s exact construction beside it (pinned byte-equal,
+  scores bit-exact); `run_vec_gate` refuses a profile/dim mismatch
+  with the index (P-5, named); the A-7 exposure order is depth first
+  (`--depth`), arm weight not exposed this round, `RRF_K` last. Pins
+  born red and green: the sign test mirrored from the scaffold rule's
+  exact binomial (zero new dependency edges; 5 pins), the empty-vec
+  edge (an empty dense leg leaves the fused ranking untouched), no
+  hallucinated fusion (the dense leg IS the KNN fold; the fusion
+  contains no file no arm brought), frozen arms byte-identical with
+  and without vec rows, and the CLI flag-vocabulary pin.
+- **THE PIN CAUGHT A REAL SI2 BUG**: si2's `--depth` — documented on
+  `brain scaffold-bench`, the CLI half of si2's landed seam — was
+  never in `VALUE_FLAGS`; the flag died at the parser before any
+  handler. This round's vocabulary row (needed for its own `--depth`)
+  repairs si2's — the same class si2 itself pinned closed for
+  `--safety-violations`.
+- **The gate MISSED on the measured profile**: fused+vec all r@5 =
+  0.696 against the preregistered ≥ 0.70 — short by 0.004; the
+  without-identifier stratum 0.639 (target 0.70), unmoved at @5; the
+  paired sign test +2/−2/42 ties is below A-6's ten-changed-entries
+  floor (Inconclusive — no significant movement in either direction);
+  guards clean on all four; per-query p95 141.7 ms ≤ 200 ms — the
+  latency exit, the one gate the round passes. What the dense leg
+  bought: r@1 0.239 → 0.359 and r@10 0.696 → 0.739 at zero lexical
+  cost — re-ranking depth, not top-5 recall.
+- **The 1024-d arm is `blocked_on_operator_ruling` — not
+  `blocked_on_model_fetch`**: bge-m3 loaded from the local cache and
+  a probe store recorded `1024/enterprise`, but the pinned corpus's
+  embedding pass ran 2 h 00 m wall / 531.7 CPU-minutes with ZERO vec
+  rows committed (≥ 429 ms CPU per chunk, incomplete), and the
+  operator ruled the profile infeasible for the round — the prompt's
+  own escape ("unless the operator says otherwise"). The kill
+  ("< 0.70 on BOTH profiles") therefore cannot fire; the conclusion
+  is recorded on one profile by that act, and the round says so.
+- **The dense arm's disposition** (optional infrastructure, per the
+  preregistration): stays STANDALONE exactly as S5 shipped it, no
+  consumer wires to it, the line continues lexical+graph only (M3
+  inherits its landed edges per 09b §8), and the 1024-d question
+  stays open as a named measurement blocker (feasible ingest), not a
+  decision. The miss analysis — two fusion harms (q012, q015: lexical
+  1.00@5 → fused+vec 0.00@5, rank dilution, the arm-weight
+  counterfactual) and the shell-TypeScript conceptual cluster (nine
+  of fifteen misses; potion's weak retrieval axis, the hypothesis the
+  blocked profile was to test) — is committed in the gate record
+  (`docs/coder/bench/M1_GATE_RECORD_2026-11-30.md`).
+
 ## [Unreleased] — 2026-11-30 — graph S3–S5 and SI1–SI2: the write-time gates mature, the port's seam meets its first live candidate shape, and the self-improvement chain stops honestly
 
 Four rounds, each changelogging ITSELF here (the F-13 lesson applied:

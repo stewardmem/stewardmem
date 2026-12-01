@@ -15942,3 +15942,94 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > `26ed28dc` (one file, one row; the file-set honesty kept: the S5
 > commit `a5d600af` carries code + tests, the row rides separately,
 > both under Round: graph-s5 · Base: 0f4f7cba).
+
+> **M1 — THE VECTOR ARM RUNS ITS GATE: A MISS BY 0.004 ON THE MEASURED
+> PROFILE, THE SECOND PROFILE BLOCKED BY THE OPERATOR'S OWN RULING
+> (2026-11-30, the measurement-rollout chain's M1 per note 03 §3 and
+> execution prompt 09; the round's commit trailer `Round: m1-gate ·
+> Base: 78f900ec`):** preflight clean at `78f900ec`, BRAIN_GDL_PROVIDER_*
+> unset (the L-1 witness), both embedder models on disk. THE MEASURED
+> CORPUS was a clean worktree pinned at HEAD (886 files / 21,096 symbols
+> / 74,401 chunks) — the working tree carried the round's edits, so the
+> corpus had to be the committed tree. THE FIRST GATE HELD IN BOTH
+> SENSES: the C0 triple (fused all 0.326/0.652/0.696; chunk+symbol all
+> 0.098/0.196/0.424; counts 827/20,209/693,878/71,604) reproduces
+> byte-identical on the C0 tree itself (`1919ca34`) with the current
+> arms' code — bit-stable across the whole C0→RP6→M1 span — AND the
+> RP6-era reference binary (72726a4a, the same reference S5 used, built
+> in a throwaway worktree) vs the M1 binary print byte-identical frozen
+> lexical tables on the current corpus (diff empty): the tree moved (the
+> fused arm reads 0.239/0.696/0.696 on 886 files), the arms did not —
+> S5's finding re-proven one span further, the hard stop cleared. THE
+> BUILD (`brain-code-core/src/recall.rs` + `src/sign.rs`): the fourth
+> arm fused+vec — dense KNN over code_chunk_vec through S5's untouched
+> arm_dense, RRF-fused with the two lexical arms through fuse_file_lists
+> (arm_fused's exact construction lifted beside it, pinned byte-equal,
+> scores bit-exact at depths 1/3/10); the query embedder through the
+> EXISTING Encoder port (the crate never loads a model; a profile/dim
+> mismatch with the index is a NAMED refusal — embed_profile_mismatch /
+> embed_dim_mismatch, P-5); the A-7 exposure order depth first (--depth,
+> absent = FILE_DEPTH), arm weight NOT exposed this round (weight 1 —
+> si2's second ask), RRF_K last. Pins born red (the sign module's E0432)
+> and green: the A-6 paired sign test MIRRORED from the scaffold rule's
+> exact binomial (5 pins, hand-derived cells, zero new dependency edges
+> — the ceiling pins count them), the vec-gate pins ×6 (an empty dense
+> leg leaves the fused ranking untouched; no hallucinated fusion — the
+> dense leg IS the KNN fold and the fusion contains no file no arm
+> brought; the frozen arms byte-identical with and without vec rows;
+> the P-5 refusals; the report shape), and the CLI flag pin. THE PIN
+> CAUGHT A REAL SI2 BUG: si2's --depth — documented on `brain
+> scaffold-bench`, the CLI half of si2's landed seam — was never in
+> VALUE_FLAGS; the flag died at the parser with "unknown flag" before
+> any handler could see it (si2's core seam was pinned; its CLI flag
+> was never end-to-end parseable). This round's vocabulary row (needed
+> for its own --depth) repairs si2's — the same class si2 itself pinned
+> closed for --safety-violations at 041dd73d. THE GATE, 512-d potion
+> (the local profile, measured): fused+vec all r@1 0.359 / r@5 0.696 /
+> r@10 0.739 — against the preregistered ≥ 0.70 at r@5: MISS BY 0.004;
+> with-id 0.750/0.900/0.900 (r@1 0.450 → 0.750, +3/-0); without
+> 0.250/0.639/0.694 (the target stratum unmoved at @5). The paired sign
+> test +2/-2/42 ties → CHANGED ENTRIES 4, BELOW A-6'S TEN-ENTRY FLOOR →
+> Inconclusive (no significant movement either way). Guards (r@1/r@5 ×
+> both strata): no regression on any of the four. THE LATENCY EXIT
+> PASSED: per-query p95 141.7 ms ≤ 200 ms (p50 127.1, the embed leg
+> sub-ms) — the one gate the round passes. THE 1024-d ARM IS
+> blocked_on_operator_ruling — NOT blocked_on_model_fetch: bge-m3 loaded
+> from the local .fastembed_cache (no network; a probe store recorded
+> embed_dim=1024, embed_profile='enterprise' in 2.2 s), but the pinned
+> corpus's embedding pass ran 2 h 00 m 20 s wall / 531.7 CPU-minutes
+> (441% CPU) with ZERO vec rows committed (≥ 429 ms CPU per chunk,
+> incomplete — the WAL held only the lexical phase's 135 MB), and the
+> operator ruled the profile infeasible mid-round, invoking the prompt's
+> own escape ("the verdict WAITS for both profiles unless the operator
+> says otherwise"). The kill ("< 0.70 on BOTH profiles") therefore
+> cannot fire; the conclusion is recorded on ONE profile by that named
+> act, and the record says so. THE DENSE ARM'S DISPOSITION (optional
+> infrastructure, per the preregistration): it STAYS as landed —
+> STANDALONE behind its opt-in surface exactly as S5 shipped it, the
+> frozen arms untouched (the both-binary proof re-run with the round's
+> final binary); NO consumer wires to it; the line continues
+> lexical+graph only (M3 inherits its landed edges per 09b §8's
+> amendment); the 1024-d question stays open as a named MEASUREMENT
+> blocker (a feasible ingest — batched/overnight or a smaller
+> enterprise model), not a decision. THE MISS ANALYSIS is committed
+> (docs/coder/bench/M1_GATE_RECORD_2026-11-30.md, every number quoted
+> from command output): two fusion harms (q012 src/migration.rs, q015
+> shell/src/lib/shell/local-day.ts — the lexical fused arm recalls both
+> at 1.00@5, the dense leg's contribution pushes the gold OUT of the
+> top-5, both still found at @10: rank dilution, and the arm-weight
+> experiment is A-7's named second-ask counterfactual, un-run this
+> round by the preregistration's own exposure order); the conceptual
+> core is a shell-TypeScript cluster (nine of the fifteen misses name
+> shell/src/lib/** files through purely conceptual questions — zero
+> lexical AND zero dense signal from the 32M static model: exactly
+> potion's weak retrieval axis, exactly the hypothesis the blocked
+> profile was to test). What the dense leg bought: re-ranking depth
+> (r@1 +0.120 all, r@10 +0.043 all) at zero lexical cost, never the
+> gated r@5. GATES: fmt/clippy -D warnings both lanes (crates 53/0 lib
+> + the pins; root suite green after the census re-derive — 2880 lib
+> tests, the census pin itself naming the regenerate command), census
+> re-derived by scripts/test-census.py (the pin's own instruction),
+> badges --verify-count at close. docs-truth: the census drift was the
+> round's own doing (new tests move a derived artifact — the release
+> wrap's recorded class, caught by the pin as designed).
