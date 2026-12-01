@@ -13,6 +13,157 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.51] — 2026-12-02 — the measurement chain finds its first consumer, the port meets its gate, and the nothing-consumes law retires
+
+The widest range since the registry release — 36 commits, five rounds
+of record — and its headline is the moment the C0 substrate line has
+been building toward: **the code index gets its first consumer**. The
+GDL Triage phase now appends code-index hits to its candidates when
+`BRAIN_CODE_INDEX_ROOT` names a repo that has an index — every hit
+span-hash-verified, gate-cited, and freshness-labeled — and the
+preregistered gate PASSES: the consumer path loses nothing of the
+harness's retrieval (Δ +0.000 on every stratum, measured on one store
+by two binaries). Beside it, the GJC→Rust port runs RP0–RP8 to its
+preregistered close (the gate MISSED structurally and is recorded as
+such), the dependency debt closes (the audit is silent), the scaffold
+registry's sign core and routes land, the graph layer gains its
+validity window and cross-file edges, and the self-improvement chain
+lands its bench runner and its depth seam — then stops honestly where
+the law says stop.
+
+### Release notes
+
+**New**
+
+- **The code index's first consumer** — the GDL Triage-side provider:
+  with `BRAIN_CODE_INDEX_ROOT` set to a repo that has an index, the
+  Triage phase appends code-index hits to its candidates beside the
+  knowledge candidates. Every hit carries its VERIFIED span hash
+  (`code:{hash}` — re-hashed from the stored chunk before it ships; a
+  hash that cannot verify refuses the hit, named `uncited`), its file
+  path and line span, and the resolved call-edge wiring for the hit
+  symbols; a stale index (HEAD ≠ the indexed commit) labels EVERY hit
+  `STALE` — claimed, never silent. The chunk previews ride the
+  instruction SANITIZED then FENCED (a hostile chunk drill renders
+  inert: forged fence stripped, exfil ref dead). **Additive-optional
+  by construction**: unset the env var, or leave the repo unindexed,
+  and Triage's output is byte-identical to before — the static text
+  never moved, pinned. The triage gate admits `code:` cites ONLY from
+  the server's own retrieval (a model-invented hash is an unknown
+  cited id, named); the durable `confirmed_matches` stamp filters both
+  vocabularies. No route, no wire change from the consumer itself.
+  The preregistered gate: harness-vs-consumer on one store, two
+  binaries — **Δ +0.000 on all three strata** (gate |Δ| ≤ 1/46 ≈
+  0.022), per-query wall p95 **101.8 ms** (ceiling 200 ms), bundle
+  tokens p50 1236 / p95 8274 RECORDED with no token-reduction claim,
+  frozen arms byte-stable across both binaries. Numbers from
+  commands: `docs/coder/bench/M2_GATE_RECORD_2026-12-01.md`. New CLI
+  surface: `brain code-index recall --consumer` measures the
+  provider's exact retrieval path beside the baseline (it refuses
+  `--vec` by name). (362bd0c3)
+- **The scaffold registry's decision core and routes** (the SI0
+  close): the sign core re-derived and digest-bound with proposer ≠
+  signer (a1d4103a), four routes under `/workflow/scaffolds*`
+  (ac19c6a8), the wire rows (083713a6), and the registry closes as it
+  began — EMPTY, every refusal drilled (44515775).
+- **The bench runner computes** (SI1): `brain scaffold-bench` — the
+  CLI computes the recall run over a split and POSTs it to
+  `POST /workflow/scaffolds/bench-runs`, the route records and
+  recomputes the digest; a held-out set must live OUTSIDE any work
+  tree — an in-tree file is refused `split_not_held_out` (a bench the
+  repo can edit is a bench the repo can pass). (8c309520)
+- **The depth seam** (SI2): the candidate-list depth — the
+  preregistered one exposed retrieval parameter — lands behind
+  `run_with_depth` beside the untouched frozen baseline; the frozen
+  baseline's numbers cannot move without a deliberate call. (041dd73d)
+
+**Improvements**
+
+- **The vector arm runs its preregistered gate** (M1): the fourth arm
+  `fused+vec` — dense KNN over the chunk vectors RRF-fused with the
+  two lexical arms, the query embedder through the existing Encoder
+  port, the crate still loading no model — measured on the pinned
+  corpus. The outcome, stated as the preregistration allowed: the bar
+  (file recall@5 ≥ 0.70) reads **0.696 on the measured 512-d profile —
+  a miss by 0.004**; the paired sign test is Inconclusive (4 changed
+  entries, below the ten-entry floor); per-query p95 141.7 ms passes;
+  the 1024-d enterprise profile is `blocked_on_operator_ruling` —
+  the ingest measured infeasible on this host TWICE (2h incomplete,
+  then the operator's own 9h47m run with zero vec rows written) — and
+  the line continues **lexical + graph only**, the dense arm STANDALONE
+  opt-in infrastructure with no consumer wired to it. The frozen
+  lexical arms reproduce byte-identically through the whole landing
+  (both binaries, same store). The `--depth` vocabulary bug the pins
+  caught (si2's documented flag was unparseable) is repaired in the
+  same range. (ec127b15, 6d519ffa, 8d5b2bf2, a7694a22, 78f900ec)
+- **Cross-file edges for the code index** (graph S3–S5): the Triage
+  candidates' validity window (Option A — additive, serde-defaulted;
+  a past bound is a label the model judges, never a silent drop)
+  (0f4f7cba); the same-name entity collision report produced and read,
+  deciding nothing (a8d188fd, 26ed28dc); `code_edge` — cross-file call
+  and import edges, `INDEX_VERSION` 1→2, the dense arm landing
+  STANDALONE beside the untouched frozen arms (a5d600af); the write-time
+  edge gate at every graph write site with the self-loop path closed
+  (53bc9379).
+- **The GJC→Rust port, RP0–RP8** (the engineering record, folded by
+  design): the executor vocabulary and acceptance verdict (47b0a508),
+  the provider port with its StreamFn seam and golden fixtures
+  (4912bf12), the append-only context and session roll (7d06472e), the
+  Tier 0 tools with the two named acts (4985591b), the edit engine at
+  50/50 parity on the slice (145e041d), the turn loop with breakers
+  and accounting (5276a64a), the executor seam + the CoderExecutor +
+  the governed coder CLI (72726a4a), the write path and the mediated
+  exec with the headless contract (567f8f6c), and the preregistered
+  bench (9be4e417). The RP8 gate MISSED STRUCTURALLY and is recorded:
+  no local engine the screened provider can reach, the T1 governed
+  carrier stays, native stays the governed second body — the gap
+  analysis committed (`docs/coder/bench/RP8_GATE_RECORD_2026-11-30.md`).
+
+**Security fixes**
+
+- **The dependency debt closes** (c0-close S4–S7): sha2 0.11.2
+  (3f0a2b89), model2vec-rs 0.5.1 with the embedding aqueduct's golden
+  byte-identical (2f48ac7d), jsonwebtoken 12 + rsa 0.10 stable, the
+  curve25519-dalek 4.1.3 copy gone (9db9c933), curve25519-dalek 5.1.0
+  clearing RUSTSEC-2026-0620 — `cargo audit` SILENT (fa05ac86), three
+  dead SDK manifests out and the dep scan over every member (6b0629cc),
+  the close recording what remains (c1d5af88).
+- The graph layer's write-time edge gate lands at EVERY write site,
+  closing the self-loop path (53bc9379).
+
+**Bug fixes**
+
+- The lipstyk gate's two findings fixed (the verbose match factored,
+  the redundant annotations dropped) with the F15 anchors re-derived
+  on both sides (7e7b1201); the census re-derived to its true final
+  state (78f900ec).
+- The plan-truth anchors re-derived with needles unchanged after the
+  range's insertions — the ledger's F15 evidence chains extended in
+  the same landing as the table (the F23 law), through this release's
+  own round (362bd0c3).
+
+**The wire this release** — `openapi.yaml` 235 → 239 paths: the four
+scaffold-registry routes (si0) and, in-range, the bench-run POST
+(si1) with the route-coverage and route-authz rows (the authz ledger
+221 → 222, named). The version stamps move in lockstep with the
+package (si1's wire), and the regenerated typed client is
+byte-identical (the stamps do not feed the schema). The honesty sweep
+this round retires the code index's "nothing consumes it" note
+tree-wide — the CLI prints, the crate header, both workspace
+manifests, and both doc pages now say what is true (362bd0c3).
+
+### Engineering record
+
+- `f7977d85` — c0-hygiene: the RP6 fallouts (ExecutorError classified,
+  the exec comment sheds its audit labels) — engineering-only, ships
+  no user-facing note.
+- `9c2a0eb2` — history: the graph S5 record names its own follow-up
+  (the cli-reference row appended, not amended) — records append,
+  nothing user-facing.
+- `9764f477` — close: the graph S3–S5 and SI1–SI2 records changelog
+  themselves below (the F-13 lesson applied), the chain's stop named,
+  the commitments retired with their dependencies — bookkeeping.
+
 ## [1.29.50] — 2026-11-28 — the scaffold registry's foundation lands empty, and every doc is re-derived from source
 
 This release carries no wire change and no new route: openapi's 235 paths

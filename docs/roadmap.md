@@ -11,7 +11,25 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.50 — the scaffold registry's
+**v1.29.x — the current server line (1.29.51 — the measurement chain
+finds its first consumer and the port meets its gate: the code index's
+first reader lands as the GDL Triage-side provider (additive-optional
+over `BRAIN_CODE_INDEX_ROOT` — unset, and Triage is byte-identical),
+every hit span-hash-verified and gate-cited, a stale index labeled on
+every hit; the preregistered harness-vs-consumer gate PASSES at
+Δ +0.000 on every stratum with per-query wall p95 101.8 ms, and the
+"nothing consumes the index" honesty law retires tree-wide; the range
+also carries the GJC→Rust port RP0–RP8 (the executor seam, the coder
+CLI, the bench — the gate MISSED structurally and is recorded), the
+dependency-close c0-close S4–S7 (the audit silent, the aqueduct
+byte-identical), SI0's close (the sign core, the routes, the wire, the
+drill — the registry ends empty with every refusal real), graph S3–S5
+(the validity window, the collision report, cross-file edges at
+INDEX_VERSION 2, the dense arm STANDALONE), SI1/SI2 (the bench runner
+computes + the range's one wire change, authz ledger 221→222), and M1
+(the vec gate misses the bar by 0.004 on the measured profile; the
+1024-d arm blocked twice-measured on this host; the line continues
+lexical+graph only) — before it, 1.29.50 — the scaffold registry's
 foundation lands empty: `crates/brain-scaffold-core` — the closed
 vocabulary, the paired-sign-test verdict in exact u128 arithmetic,
 zero DDL and zero transactions, pinned by source with 11 pins born

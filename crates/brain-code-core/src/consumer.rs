@@ -297,30 +297,28 @@ pub fn consumer_query(
     let mut wiring = Vec::new();
     let mut refused_uncited = Vec::new();
     for file in &fused {
-        let file_id: i64 = match conn
+        let Some(file_id): Option<i64> = conn
             .query_row("SELECT id FROM code_file WHERE path = ?1", [&file.path], |r| r.get(0))
             .optional()?
-        {
-            Some(id) => id,
-            None => continue,
+        else {
+            continue;
         };
-        let chunk_id = match best.get(&file_id) {
-            Some(id) => *id,
-            None => {
-                // The file matched the file-level leg but no chunk matched:
-                // its first chunk (deterministic) rides as the span.
-                match conn
-                    .query_row(
-                        "SELECT id FROM code_chunk WHERE file_id = ?1 ORDER BY id LIMIT 1",
-                        [file_id],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()?
-                {
-                    Some(id) => id,
-                    None => continue,
-                }
-            }
+        let chunk_id = if let Some(id) = best.get(&file_id) {
+            *id
+        } else {
+            // The file matched the file-level leg but no chunk matched:
+            // its first chunk (deterministic) rides as the span.
+            let Some(id) = conn
+                .query_row(
+                    "SELECT id FROM code_chunk WHERE file_id = ?1 ORDER BY id LIMIT 1",
+                    [file_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            else {
+                continue;
+            };
+            id
         };
         let Some((text, content_hash, kind, token_estimate, symbol_id, symbol_name)) =
             chunk_row(conn, chunk_id)?

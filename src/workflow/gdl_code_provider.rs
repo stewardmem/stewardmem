@@ -73,16 +73,14 @@ pub(crate) fn triage_code_hits(ticket: &str) -> Vec<CodeSpanHit> {
         return Vec::new();
     }
     let opened = brain_code_core::schema::CodeIndex::open(&index_path, &ProviderHost);
-    let index = match opened {
-        Ok(index) => index,
-        Err(_) => return Vec::new(),
+    let Some(index) = opened.ok() else {
+        return Vec::new();
     };
-    match consumer_query(&index, &root, ticket, PROVIDER_DEPTH) {
-        Ok(bundle) => bundle.hits,
-        // A refused question (no searchable terms, unreadable .git, a
-        // repo-row-less store) is zero candidates — never a failed case.
-        Err(_) => Vec::new(),
-    }
+    // A refused question (no searchable terms, unreadable .git, a
+    // repo-row-less store) is zero candidates — never a failed case.
+    consumer_query(&index, &root, ticket, PROVIDER_DEPTH)
+        .map(|bundle| bundle.hits)
+        .unwrap_or_default()
 }
 
 /// The code candidates block appended to the triage instruction. Empty
