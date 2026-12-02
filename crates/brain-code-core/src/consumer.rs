@@ -156,7 +156,9 @@ pub struct ConsumerGateReport {
 fn index_head_commit(index: &CodeIndex) -> Result<String, CodeIndexError> {
     index
         .conn()
-        .query_row("SELECT head_commit FROM code_repo LIMIT 1", [], |r| r.get(0))
+        .query_row("SELECT head_commit FROM code_repo LIMIT 1", [], |r| {
+            r.get(0)
+        })
         .map_err(|_| {
             CodeIndexError::Refusal(
                 "the index holds no repo row — build it with `ingest` before the consumer reads it"
@@ -183,10 +185,9 @@ fn best_chunk_per_file(
          WHERE code_chunk_fts MATCH ?1 \
          ORDER BY bm25(code_chunk_fts) LIMIT ?2",
     )?;
-    let rows = stmt.query_map(
-        rusqlite::params![match_str, scan as i64],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-    )?;
+    let rows = stmt.query_map(rusqlite::params![match_str, scan as i64], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
     for row in rows {
         let (chunk_id, file_id) = row?;
         out.entry(file_id).or_insert(chunk_id);
@@ -196,14 +197,7 @@ fn best_chunk_per_file(
 
 /// One chunk row: (text, content_hash, kind, token_estimate, symbol_id,
 /// qualified_name) — the tuple the span gate reads.
-type ChunkRow = (
-    String,
-    String,
-    String,
-    i64,
-    Option<i64>,
-    Option<String>,
-);
+type ChunkRow = (String, String, String, i64, Option<i64>, Option<String>);
 
 /// One chunk row with its symbol's qualified name when it has one.
 fn chunk_row(
@@ -298,7 +292,11 @@ pub fn consumer_query(
     let mut refused_uncited = Vec::new();
     for file in &fused {
         let Some(file_id): Option<i64> = conn
-            .query_row("SELECT id FROM code_file WHERE path = ?1", [&file.path], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM code_file WHERE path = ?1",
+                [&file.path],
+                |r| r.get(0),
+            )
             .optional()?
         else {
             continue;
@@ -370,8 +368,7 @@ pub fn consumer_query(
                 + e.caller_symbol.len()
                 + e.callee_path.len()
                 + e.callee_symbol.len()
-                + 6)
-                as i64
+                + 6) as i64
                 / 4
         })
         .sum();
@@ -602,7 +599,10 @@ mod tests {
         let bundle = consumer_query(&index, &dir, "where does rrf_k_fusion fuse the ranks?", 10)
             .expect("the consumer answers");
         assert!(!bundle.hits.is_empty(), "the fused ranking surfaced files");
-        assert!(bundle.refused_uncited.is_empty(), "an honest store refuses nothing");
+        assert!(
+            bundle.refused_uncited.is_empty(),
+            "an honest store refuses nothing"
+        );
         for hit in &bundle.hits {
             assert_eq!(hit.content_hash.len(), 64, "the span hash rides");
             assert!(hit.start_line >= 1, "1-based lines");
@@ -659,9 +659,24 @@ mod tests {
         let fresh = consumer_query(&index, &dir, "rrf_k_fusion", 10).unwrap();
         assert!(!fresh.stale && fresh.hits.iter().all(|h| !h.stale));
         // Move HEAD past the indexed commit (commit alone decides — pin 3).
-        std::fs::write(dir.join("src/posture.rs"), "pub struct ComposerBadge {\n    pub posture: u32,\n    pub moved: bool,\n}\n").unwrap();
+        std::fs::write(
+            dir.join("src/posture.rs"),
+            "pub struct ComposerBadge {\n    pub posture: u32,\n    pub moved: bool,\n}\n",
+        )
+        .unwrap();
         git(&dir, &["add", "-A"]);
-        git(&dir, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "move head"]);
+        git(
+            &dir,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-m",
+                "move head",
+            ],
+        );
         let stale = consumer_query(&index, &dir, "rrf_k_fusion", 10).unwrap();
         assert!(stale.stale, "the bundle claims staleness once");
         assert!(
@@ -742,7 +757,11 @@ mod tests {
         assert_eq!(kinds, vec!["all", "with_identifier", "without"]);
         assert!(report.rows.iter().all(|r| r.arm == CONSUMER_ARM_NAME));
         // The identifier question must fully recall through the consumer.
-        let id_row = report.rows.iter().find(|r| r.kind == "with_identifier").unwrap();
+        let id_row = report
+            .rows
+            .iter()
+            .find(|r| r.kind == "with_identifier")
+            .unwrap();
         assert!((id_row.recall_at_5 - 1.0).abs() < 1e-9);
         // Tokens and wall ride per query.
         assert!(report.tokens_p50 > 0, "the bundle's own estimate rides");
@@ -760,7 +779,12 @@ mod tests {
         // so the pin's own source never carries the call shapes it hunts.
         let src = include_str!("consumer.rs");
         let call_shape = |name: &str| format!("{name}(");
-        for parked in ["arm_dense", "arm_dense_fused", "run_vec_gate", "knn_chunk_ids"] {
+        for parked in [
+            "arm_dense",
+            "arm_dense_fused",
+            "run_vec_gate",
+            "knn_chunk_ids",
+        ] {
             assert!(
                 !src.contains(&call_shape(parked)),
                 "the consumer path must never call the parked surface: {parked}"
