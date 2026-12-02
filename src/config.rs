@@ -1157,6 +1157,38 @@ pub fn egress_allow_private() -> Result<bool, String> {
     }
 }
 
+/// The env var that admits loopback endpoints for `brain coder print --live`
+/// (rp8-replan W3, the A-RP2 named act; review:
+/// `docs/coder/bench/W3_LOCAL_PROFILE_SECURITY_REVIEW_2026-12-02.md`).
+pub const PROVIDER_LOCAL_PROFILE_ENV: &str = "BRAIN_PROVIDER_LOCAL_PROFILE";
+
+/// The local provider profile: `BRAIN_PROVIDER_LOCAL_PROFILE=1` lets the
+/// coder CLI's live wire reach a loopback IP literal (`127.0.0.0/8`,
+/// `[::1]`, http or https) — never a name, never another address. Read in
+/// exactly ONE place (this function; a source pin holds it), by the live
+/// wire's construction only: the server, the GDL chat path and the webhook
+/// screen never see it. Unset/empty = off; `1` = on; anything else refuses
+/// the run (the `BRAIN_EGRESS_ALLOW_PRIVATE` pattern).
+pub fn provider_local_profile() -> Result<bool, String> {
+    parse_provider_local_profile(
+        std::env::var("BRAIN_PROVIDER_LOCAL_PROFILE")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// The pure half of [`provider_local_profile`], so the parse is pinned
+/// without mutating the process environment.
+pub fn parse_provider_local_profile(raw: Option<&str>) -> Result<bool, String> {
+    match raw.unwrap_or_default() {
+        "" => Ok(false),
+        "1" => Ok(true),
+        other => Err(format!(
+            "{PROVIDER_LOCAL_PROFILE_ENV}='{other}' is invalid; must be 1 or unset"
+        )),
+    }
+}
+
 /// this round : the deny posture for a principal whose `roles` claim is EMPTY.
 ///
 /// **The default is `pass`, and that is load-bearing.** A principal with no

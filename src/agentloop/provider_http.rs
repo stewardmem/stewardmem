@@ -48,7 +48,7 @@ pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
 /// Provider endpoints are operator configuration, not arbitrary request
 /// strings. Keep URL-shape validation bounded before DNS or secret work.
-const MAX_ENDPOINT_URL_BYTES: usize = 2048;
+pub(super) const MAX_ENDPOINT_URL_BYTES: usize = 2048;
 const MAX_PROVIDER_MODEL_BYTES: usize = 256;
 const MAX_PROVIDER_SECRET_HEADER_BYTES: usize = 16 * 1024 + 16;
 

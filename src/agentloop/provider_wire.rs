@@ -101,6 +101,121 @@ impl WireEndpoint {
         })
     }
 
+    /// The endpoint for a run under the given profile (rp8-replan W3).
+    /// With the local profile ON and a URL that passes
+    /// [`local_loopback`](Self::local_loopback), that endpoint; in EVERY
+    /// other case the production screen, unchanged — so the profile never
+    /// changes the answer for a name, a private address or a public host.
+    pub(crate) fn for_profile(url: &str, local_profile: bool) -> Result<Self, ProviderError> {
+        if local_profile && let Ok(endpoint) = Self::local_loopback(url) {
+            return Ok(endpoint);
+        }
+        Self::screened(url)
+    }
+
+    /// The local profile's constructor (A-RP2, signed 2026-12-02): a
+    /// loopback IP LITERAL only — `127.0.0.0/8` or `[::1]`, canonical text,
+    /// http or https, no userinfo/query/fragment, no `%` or `\`, an explicit
+    /// decimal port or the scheme default. Pinned to exactly that socket;
+    /// no name is ever resolved, so DNS is never consulted. A
+    /// parser-differential check against `reqwest::Url` refuses any URL the
+    /// two parsers read differently. Reachable only through
+    /// [`for_profile`](Self::for_profile) with the profile on.
+    pub(crate) fn local_loopback(url: &str) -> Result<Self, ProviderError> {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        if url.len() > super::provider_http::MAX_ENDPOINT_URL_BYTES
+            || url
+                .bytes()
+                .any(|b| b <= b' ' || b == 0x7f || matches!(b, b'@' | b'?' | b'#' | b'%' | b'\\'))
+        {
+            return Err(ProviderError::Refused);
+        }
+        let (https, rest) = if let Some(rest) = url.strip_prefix("http://") {
+            (false, rest)
+        } else if let Some(rest) = url.strip_prefix("https://") {
+            (true, rest)
+        } else {
+            return Err(ProviderError::Refused);
+        };
+        let (authority, _path) = match rest.find('/') {
+            Some(i) => rest.split_at(i),
+            None => (rest, ""),
+        };
+        let (ip, port_text): (IpAddr, Option<&str>) = if let Some(v6) = authority.strip_prefix('[')
+        {
+            let (literal, after) = v6.split_once(']').ok_or(ProviderError::Refused)?;
+            let ip: Ipv6Addr = literal.parse().map_err(|_| ProviderError::Refused)?;
+            if ip.to_string() != literal {
+                return Err(ProviderError::Refused);
+            }
+            let port = match after {
+                "" => None,
+                p => Some(p.strip_prefix(':').ok_or(ProviderError::Refused)?),
+            };
+            (IpAddr::V6(ip), port)
+        } else {
+            let (literal, port) = match authority.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            };
+            let ip: Ipv4Addr = literal.parse().map_err(|_| ProviderError::Refused)?;
+            if ip.to_string() != literal {
+                return Err(ProviderError::Refused);
+            }
+            (IpAddr::V4(ip), port)
+        };
+        if !ip.is_loopback() {
+            return Err(ProviderError::Refused);
+        }
+        let port: u16 = match port_text {
+            None => {
+                if https {
+                    443
+                } else {
+                    80
+                }
+            }
+            Some(p) => {
+                if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(ProviderError::Refused);
+                }
+                match p.parse::<u16>() {
+                    Ok(0) | Err(_) => return Err(ProviderError::Refused),
+                    Ok(port) => port,
+                }
+            }
+        };
+        // The parser-differential check: what the client will connect to
+        // must be exactly what this screen admitted.
+        let parsed = reqwest::Url::parse(url).map_err(|_| ProviderError::Refused)?;
+        let same_host = match (parsed.host(), ip) {
+            (Some(url::Host::Ipv4(a)), IpAddr::V4(b)) => a == b,
+            (Some(url::Host::Ipv6(a)), IpAddr::V6(b)) => a == b,
+            _ => false,
+        };
+        if !same_host
+            || parsed.scheme() != if https { "https" } else { "http" }
+            || parsed.port_or_known_default() != Some(port)
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(ProviderError::Refused);
+        }
+        Ok(Self {
+            url: url.to_string(),
+            host: ip.to_string(),
+            addrs: vec![SocketAddr::new(ip, port)],
+            require_https: false,
+        })
+    }
+
+    /// The pinned address set (the operator's warning line names it).
+    pub(crate) fn addrs(&self) -> &[SocketAddr] {
+        &self.addrs
+    }
+
     /// Test-only: pin an exact socket (an in-process loopback witness)
     /// WITHOUT the screen. The host may be a name that cannot resolve
     /// (`*.invalid`) — the pin answers for it, which is the witness that
@@ -582,25 +697,8 @@ mod tests {
         source.filter_map(Result::err).next()
     }
 
-    /// THE NETWORK WITNESS (W2's verify): a real coder run over the live
-    /// wire — the crate encodes the Responses body, the pinned transport
-    /// streams it to the ONE named loopback host, the crate's adapter
-    /// translates, the loop completes. The host is a `.invalid` name that
-    /// no resolver can answer: the run reaching the witness proves DNS was
-    /// never consulted, and the witness counting exactly one connection
-    /// proves nothing else was dialed.
-    #[test]
-    fn the_live_wire_runs_a_coder_turn_and_never_leaves_the_named_loopback_host() {
-        let rt = runtime();
-        let (addr, log) = spawn_witness(&rt, vec![Reply::Whole(sse_reply(RESPONSES_PLAIN))]);
-        let url = format!("http://wire-witness.invalid:{}/v1/responses", addr.port());
-        let stream = WireStream::new(
-            Protocol::OpenAiResponses,
-            transport(&rt, &url, addr, fast_limits()),
-            Some("witness-key"),
-        )
-        .expect("the responses wire binds");
-
+    /// One coder turn over `stream` in a throwaway read-only workspace.
+    fn coder_turn(stream: &WireStream) -> brain_coder_core::print::PrintOutput {
         let ws = std::env::temp_dir().join(format!(
             "rp8w2-witness-{}-{}",
             std::process::id(),
@@ -631,13 +729,37 @@ mod tests {
             }],
         });
         let out = brain_coder_core::print::print_run(
-            &stream,
+            stream,
             &registry,
             &env,
             &config,
             &mut ctx,
             brain_coder_core::print::PrintMode::Json,
         );
+        let _ = std::fs::remove_dir_all(&ws);
+        out
+    }
+
+    /// THE NETWORK WITNESS (W2's verify): a real coder run over the live
+    /// wire — the crate encodes the Responses body, the pinned transport
+    /// streams it to the ONE named loopback host, the crate's adapter
+    /// translates, the loop completes. The host is a `.invalid` name that
+    /// no resolver can answer: the run reaching the witness proves DNS was
+    /// never consulted, and the witness counting exactly one connection
+    /// proves nothing else was dialed.
+    #[test]
+    fn the_live_wire_runs_a_coder_turn_and_never_leaves_the_named_loopback_host() {
+        let rt = runtime();
+        let (addr, log) = spawn_witness(&rt, vec![Reply::Whole(sse_reply(RESPONSES_PLAIN))]);
+        let url = format!("http://wire-witness.invalid:{}/v1/responses", addr.port());
+        let stream = WireStream::new(
+            Protocol::OpenAiResponses,
+            transport(&rt, &url, addr, fast_limits()),
+            Some("witness-key"),
+        )
+        .expect("the responses wire binds");
+
+        let out = coder_turn(&stream);
         assert_eq!(
             out.exit_code, 0,
             "the live run completes (stop {:?}): {}",
@@ -685,7 +807,6 @@ mod tests {
             "the objective rode in the encoded input: {body}"
         );
         drop(requests);
-        let _ = std::fs::remove_dir_all(&ws);
     }
 
     /// A redirect is a different endpoint: refused, and the redirect target
@@ -855,6 +976,207 @@ mod tests {
                 .get("authorization")
                 .expect("auth")
                 .is_sensitive()
+        );
+    }
+
+    // ---- W3: the local profile (A-RP2, signed 2026-12-02) ----
+
+    /// The profile admits loopback IP literals only, http or https, each
+    /// pinned to exactly the literal's socket.
+    #[test]
+    fn the_local_profile_admits_loopback_literals_pinned_exactly() {
+        for (url, pin) in [
+            ("http://127.0.0.1:8080/v1/responses", "127.0.0.1:8080"),
+            ("http://127.5.6.7:9/v1/responses", "127.5.6.7:9"),
+            ("http://127.0.0.1/v1/responses", "127.0.0.1:80"),
+            ("https://127.0.0.1/v1/responses", "127.0.0.1:443"),
+            ("https://127.0.0.1:8443/v1/responses", "127.0.0.1:8443"),
+            ("http://[::1]:8080/v1/responses", "[::1]:8080"),
+            ("http://127.0.0.1:65535", "127.0.0.1:65535"),
+        ] {
+            let endpoint = WireEndpoint::for_profile(url, true)
+                .unwrap_or_else(|e| panic!("{url} must be admitted: {e:?}"));
+            let want: SocketAddr = pin.parse().expect("pin");
+            assert_eq!(endpoint.addrs(), &[want], "{url}");
+            assert!(!endpoint.require_https, "{url}");
+        }
+    }
+
+    /// The profile is NOT a relaxation: names, non-canonical literals,
+    /// mapped forms, non-loopback addresses, userinfo, query, fragment,
+    /// escapes and bad ports are all refused with it on.
+    #[test]
+    fn the_local_profile_still_refuses_everything_but_a_loopback_literal() {
+        for url in [
+            "http://localhost:8080/v1/responses",
+            "https://localhost:8080/v1/responses",
+            "http://127.1:8080/v1/responses",
+            "http://0127.0.0.1:8080/v1/responses",
+            "http://0x7f.0.0.1:8080/v1/responses",
+            "http://2130706433:8080/v1/responses",
+            "http://127.000.0.1:8080/v1/responses",
+            "http://[::ffff:127.0.0.1]:8080/v1/responses",
+            "http://[0:0:0:0:0:0:0:1]:8080/v1/responses",
+            "http://[::1%lo0]:8080/v1/responses",
+            "http://10.0.0.1:8080/v1/responses",
+            "http://192.168.1.1/v1/responses",
+            "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0:8080/v1/responses",
+            "http://example.com/v1/responses",
+            "http://user@127.0.0.1:8080/v1/responses",
+            "http://user:pw@127.0.0.1:8080/v1/responses",
+            "http://127.0.0.1:8080/v1/responses?x=1",
+            "http://127.0.0.1:8080/v1/responses#f",
+            "http://%31%32%37.0.0.1:8080/v1/responses",
+            "http://127.0.0.1:8080\\@example.com/v1",
+            "http://127.0.0.1:0/v1/responses",
+            "http://127.0.0.1:65536/v1/responses",
+            "http://127.0.0.1:80a/v1/responses",
+            "http://127.0.0.1:/v1/responses",
+            "http://127.0.0.1:+80/v1/responses",
+            "ftp://127.0.0.1/v1/responses",
+            "HTTP://127.0.0.1/v1/responses",
+            "http:/127.0.0.1/v1/responses",
+            "http://127.0.0.1 /v1/responses",
+        ] {
+            assert!(
+                matches!(
+                    WireEndpoint::for_profile(url, true),
+                    Err(ProviderError::Refused)
+                ),
+                "{url} must be refused even with the local profile on"
+            );
+        }
+    }
+
+    /// The default posture re-pinned: with the profile OFF, the dispatch is
+    /// the production screen — every loopback form is refused, http or not.
+    #[test]
+    fn with_the_profile_off_loopback_is_refused_as_before() {
+        for url in [
+            "http://127.0.0.1:8080/v1/responses",
+            "https://127.0.0.1:8080/v1/responses",
+            "http://[::1]:8080/v1/responses",
+            // `https://[::1]` is refused too, but not here: the shared shape
+            // screen hands the bracketed host to the resolver (the GDL path's
+            // inherited behavior, recorded in the W3 review, not changed by
+            // A-RP2), so it refuses only after a resolver timeout.
+            "https://localhost:8080/v1/responses",
+        ] {
+            assert!(
+                matches!(
+                    WireEndpoint::for_profile(url, false),
+                    Err(ProviderError::Refused)
+                ),
+                "{url} must be refused with the profile off"
+            );
+            assert!(
+                matches!(WireEndpoint::screened(url), Err(ProviderError::Refused)),
+                "{url}: the production screen itself is unchanged"
+            );
+        }
+        // The GDL chat path's shape screen does not know the profile
+        // exists: plain http to loopback is refused there. (Its
+        // address-level loopback refusal for https is pinned by
+        // provider_http::tests::screen_refuses_loopback_endpoint; the
+        // single-read pin below proves it cannot see the profile.)
+        for url in ["http://127.0.0.1:8080/v1", "http://[::1]:8080/v1"] {
+            assert!(
+                crate::agentloop::provider_http::HttpProvider::validate_endpoint(url).is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    /// The env parse: only `1` or unset/empty; anything else refuses the
+    /// run with the bad value named.
+    #[test]
+    fn the_local_profile_parse_accepts_only_one_or_unset() {
+        use crate::config::parse_provider_local_profile as parse;
+        assert_eq!(parse(None), Ok(false));
+        assert_eq!(parse(Some("")), Ok(false));
+        assert_eq!(parse(Some("1")), Ok(true));
+        for bad in ["0", "true", "yes", "on", " 1", "1 ", "01", "TRUE"] {
+            let err = parse(Some(bad)).expect_err(bad);
+            assert!(err.contains("BRAIN_PROVIDER_LOCAL_PROFILE"), "{err}");
+            assert!(err.contains(&format!("'{bad}'")), "{err}");
+        }
+    }
+
+    /// The single-read law: exactly one `std::env::var` read of the profile
+    /// in src/ (config.rs), and the GDL chat path, the webhook screen and
+    /// the server never name it — so no other path can be widened by it.
+    #[test]
+    fn the_local_profile_is_read_in_exactly_one_place() {
+        let needle = concat!("env::var(\"BRAIN_PROVIDER_", "LOCAL_PROFILE\")");
+        let name = concat!("PROVIDER_", "LOCAL_PROFILE");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut reads = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("read file");
+                let rel = path.strip_prefix(&root).expect("under src").to_path_buf();
+                for _ in text.matches(needle) {
+                    reads.push(rel.clone());
+                }
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if rel_s == "agentloop/provider_http.rs"
+                    || rel_s == "webhook.rs"
+                    || rel_s.starts_with("server/")
+                    || rel_s == "main.rs"
+                {
+                    assert!(
+                        !text.contains(name),
+                        "{rel_s} must not name the local profile"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            reads,
+            vec![std::path::PathBuf::from("config.rs")],
+            "exactly one env read of the local profile, in config.rs"
+        );
+    }
+
+    /// THE W3 WITNESS: a coder turn through the PRODUCTION dispatch (not
+    /// the test constructor) with the profile on, to a plain-http loopback
+    /// literal — exactly one connection, to that literal.
+    #[test]
+    fn the_local_profile_runs_a_coder_turn_over_loopback_http() {
+        let rt = runtime();
+        let (addr, log) = spawn_witness(&rt, vec![Reply::Whole(sse_reply(RESPONSES_PLAIN))]);
+        let url = format!("http://127.0.0.1:{}/v1/responses", addr.port());
+        let endpoint =
+            WireEndpoint::for_profile(&url, true).expect("the local profile admits the literal");
+        assert_eq!(endpoint.addrs(), &[addr]);
+        let transport =
+            WireTransport::new(endpoint, fast_limits(), rt.handle().clone()).expect("transport");
+        let stream = WireStream::new(Protocol::OpenAiResponses, transport, None)
+            .expect("the responses wire binds");
+        let out = coder_turn(&stream);
+        assert_eq!(
+            out.exit_code, 0,
+            "{:?}: {}",
+            out.stop_reason, out.final_text
+        );
+        assert_eq!(out.final_text, "Hello there.");
+        assert_eq!(log.accepts.load(Ordering::SeqCst), 1);
+        let requests = log.requests.lock().expect("witness log");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.starts_with("post /v1/responses http/1.1\r\n"));
+        assert!(
+            !requests[0].0.contains("authorization:"),
+            "no key configured, none sent"
         );
     }
 }

@@ -312,10 +312,13 @@ pub fn print_coder(
 }
 
 /// The live wire fill (rp8-replan W2): the operator's named wire, the
-/// production endpoint screen (https + a public address only; loopback
-/// waits on W3's local profile), the optional API key from an owner-only
-/// file, and the crate's own encoder/adapter pair over the streaming
-/// transport. The `BRAIN_GDL_PROVIDER_*` chat path is not read here.
+/// production endpoint screen (https + a public address only), the
+/// optional API key from an owner-only file, and the crate's own
+/// encoder/adapter pair over the streaming transport. W3 (A-RP2):
+/// `BRAIN_PROVIDER_LOCAL_PROFILE=1` additionally admits a loopback IP
+/// literal (http or https), announced loudly on stderr; every other URL
+/// meets the production screen unchanged. The `BRAIN_GDL_PROVIDER_*` chat
+/// path is not read here.
 fn live_wire_provider(
     wire: &LiveWire,
     handle: tokio::runtime::Handle,
@@ -335,11 +338,29 @@ fn live_wire_provider(
         wire.base_url.trim_end_matches('/'),
         protocol.request_path()
     );
-    let endpoint = WireEndpoint::screened(&url).map_err(|_| {
-        "live wire endpoint refused (https and a publicly routable address only; \
-         loopback needs the local profile)"
-            .to_string()
+    let local_profile = crate::config::provider_local_profile()?;
+    let endpoint = WireEndpoint::for_profile(&url, local_profile).map_err(|_| {
+        if local_profile {
+            "live wire endpoint refused (the local profile admits only a loopback IP \
+             literal — 127.0.0.0/8 or [::1], never a name; anything else needs https \
+             and a publicly routable address)"
+                .to_string()
+        } else {
+            "live wire endpoint refused (https and a publicly routable address only; \
+             a loopback literal needs BRAIN_PROVIDER_LOCAL_PROFILE=1)"
+                .to_string()
+        }
     })?;
+    if local_profile {
+        // The loud warning (A-RP2): stderr, before any request, never the
+        // key; stdout stays the print contract's.
+        eprintln!(
+            "WARNING: BRAIN_PROVIDER_LOCAL_PROFILE=1 is set: the live wire admits \
+             loopback endpoints (plain http allowed for loopback only). Endpoint \
+             pinned to {:?}.",
+            endpoint.addrs()
+        );
+    }
     let api_key = match &wire.api_key_file {
         Some(path) => Some(read_api_key(path)?),
         None => None,
