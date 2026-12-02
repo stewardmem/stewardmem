@@ -24,8 +24,14 @@ mod util {
         // The vec0 extension registers per-connection — the migration's
         // CREATE VIRTUAL TABLE needs it loaded first.
         brain_server::register_sqlite_vec::register_sqlite_vec();
+        // pid + nanos alone is NOT unique: macOS `SystemTime` ticks in
+        // microseconds, so two parallel tests in this binary can land on
+        // the same dir and race one migration's check-then-ALTER
+        // ("duplicate column name: invalid_at"). The sequence makes it unique.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "coder-executor-{}-{:?}",
+            "coder-executor-{}-{seq}-{:?}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
