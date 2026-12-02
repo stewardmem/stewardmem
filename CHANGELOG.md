@@ -163,6 +163,17 @@ manifests, and both doc pages now say what is true (362bd0c3).
 - `9764f477` — close: the graph S3–S5 and SI1–SI2 records changelog
   themselves below (the F-13 lesson applied), the chain's stop named,
   the commitments retired with their dependencies — bookkeeping.
+- `15f4f548` — history: the wrap record's gate-suite line corrected by
+  append (the suite ran compressed on the operator's too-long call: the
+  superset bench lane green, the docling flake green on solo re-run,
+  clippy/fmt/lipstyk/selfcheck green, verify-count and the untouched
+  lanes carried, named as it happened) — record correction, ships no
+  user-facing note.
+- `7dfcb88f` — sbom: `brain-server-1.29.51.cdx.json` re-derived over the
+  dependency round's lockfile — the committed manifest must name the
+  dependency set the audit ran against (the `sbom_staging_pins` pin
+  caught the drift in CI; the honest no-fail-fast count is 4330/4330) —
+  supply-chain evidence, ships no user-facing note.
 
 ## [1.29.50] — 2026-11-28 — the scaffold registry's foundation lands empty, and every doc is re-derived from source
 
