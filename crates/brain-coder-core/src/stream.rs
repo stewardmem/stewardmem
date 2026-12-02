@@ -310,15 +310,21 @@ impl Protocol {
 
     /// The request body for this wire, pure over the port's own words. A
     /// wire whose encoder has not landed refuses typed — never a guessed
-    /// body (rp8-replan W2: only the Responses encoder exists; the
-    /// completions and messages encoders land in W4).
+    /// body (rp8-replan W4: Responses and chat-completions encode; the
+    /// messages encoder lands with the anthropic completion stage).
     pub fn encode_request(
         self,
         request: &StreamRequest<'_>,
     ) -> Result<serde_json::Value, StreamError> {
         match self {
             Protocol::OpenAiResponses => crate::provider::encode_openai_responses_request(request),
-            Protocol::OpenAiCompat | Protocol::Anthropic => Err(StreamError::Protocol(format!(
+            // The local profile's quirks (OpenAiCompat::default); a caller
+            // with another endpoint's calls the encoder directly.
+            Protocol::OpenAiCompat => crate::provider::encode_openai_completions_request(
+                request,
+                &crate::provider::OpenAiCompat::default(),
+            ),
+            Protocol::Anthropic => Err(StreamError::Protocol(format!(
                 "no request encoder for wire {} yet",
                 self.name()
             ))),
@@ -797,12 +803,19 @@ mod tests {
         assert_eq!(body["model"], "m");
         assert_eq!(body["stream"], true);
         assert_eq!(body["max_output_tokens"], 7);
-        for wire in [Protocol::OpenAiCompat, Protocol::Anthropic] {
-            assert!(
-                matches!(wire.encode_request(&request), Err(StreamError::Protocol(_))),
-                "{} refuses typed until its encoder lands",
-                wire.name()
-            );
-        }
+        let body = Protocol::OpenAiCompat
+            .encode_request(&request)
+            .expect("the completions wire encodes (W4)");
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_tokens"], 7, "the local profile's cap field");
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert!(
+            matches!(
+                Protocol::Anthropic.encode_request(&request),
+                Err(StreamError::Protocol(_))
+            ),
+            "anthropic refuses typed until its encoder lands"
+        );
     }
 }

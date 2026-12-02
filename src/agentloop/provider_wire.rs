@@ -551,6 +551,9 @@ mod tests {
     const RESPONSES_PLAIN: &[u8] = include_bytes!(
         "../../crates/brain-coder-core/tests/fixtures/openai-responses/plain_text_with_usage.sse"
     );
+    const COMPLETIONS_PLAIN: &[u8] = include_bytes!(
+        "../../crates/brain-coder-core/tests/fixtures/openai/plain_text_with_usage.sse"
+    );
 
     #[derive(Default)]
     struct WitnessLog {
@@ -809,6 +812,52 @@ mod tests {
         drop(requests);
     }
 
+    /// W4: a coder turn over the chat-completions wire, end to end — the
+    /// crate's completions encoder writes the body, the kernel stamps the
+    /// sampling contract, the request lands on the wire's own route.
+    #[test]
+    fn the_completions_wire_runs_a_coder_turn() {
+        let rt = runtime();
+        let (addr, log) = spawn_witness(&rt, vec![Reply::Whole(sse_reply(COMPLETIONS_PLAIN))]);
+        let url = format!(
+            "http://127.0.0.1:{}/v1{}",
+            addr.port(),
+            Protocol::OpenAiCompat.request_path()
+        );
+        let stream = WireStream::new(
+            Protocol::OpenAiCompat,
+            transport(&rt, &url, addr, fast_limits()),
+            None,
+        )
+        .expect("the completions wire binds");
+        let out = coder_turn(&stream);
+        assert_eq!(
+            out.exit_code, 0,
+            "{:?}: {}",
+            out.stop_reason, out.final_text
+        );
+        assert_eq!(out.final_text, "Hello world");
+        assert_eq!(log.accepts.load(Ordering::SeqCst), 1);
+        let requests = log.requests.lock().expect("witness log");
+        let (head, body) = &requests[0];
+        assert!(
+            head.starts_with("post /v1/chat/completions http/1.1\r\n"),
+            "{head}"
+        );
+        let body: serde_json::Value = serde_json::from_slice(body).expect("a JSON body");
+        assert_eq!(body["model"], "witness-model");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert!(body["max_tokens"].as_u64().is_some_and(|n| n > 0), "{body}");
+        assert_eq!(body["temperature"].as_f64(), Some(0.0));
+        assert!(
+            body["messages"]
+                .to_string()
+                .contains("say hello to the witness"),
+            "{body}"
+        );
+    }
+
     /// A redirect is a different endpoint: refused, and the redirect target
     /// is never dialed (its witness counts zero connections).
     #[test]
@@ -949,13 +998,24 @@ mod tests {
         let rt = runtime();
         let addr: SocketAddr = "127.0.0.1:9".parse().expect("addr");
         let url = "http://127.0.0.1:9/v1/x";
-        for wire in [Protocol::OpenAiCompat, Protocol::Anthropic] {
-            assert!(
-                WireStream::new(wire, transport(&rt, url, addr, fast_limits()), None).is_err(),
-                "{} has no encoder yet",
-                wire.name()
-            );
-        }
+        assert!(
+            WireStream::new(
+                Protocol::Anthropic,
+                transport(&rt, url, addr, fast_limits()),
+                None
+            )
+            .is_err(),
+            "anthropic-messages has no encoder yet"
+        );
+        assert!(
+            WireStream::new(
+                Protocol::OpenAiCompat,
+                transport(&rt, url, addr, fast_limits()),
+                None
+            )
+            .is_ok(),
+            "openai-completions encodes since W4"
+        );
         assert!(
             WireStream::new(
                 Protocol::OpenAiResponses,

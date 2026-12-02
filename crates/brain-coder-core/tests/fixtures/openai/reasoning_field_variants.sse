@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-r","choices":[{"index":0,"delta":{"reasoning_content":"first ","reasoning":"first "}}]}
+
+data: {"id":"chatcmpl-r","choices":[{"index":0,"delta":{"reasoning":"second "}}]}
+
+data: {"id":"chatcmpl-r","choices":[{"index":0,"delta":{"reasoning_content":"","reasoning_text":"third"}}]}
+
+data: {"id":"chatcmpl-r","choices":[{"index":0,"delta":{"content":"Answer."}}]}
+
+data: {"id":"chatcmpl-r","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

@@ -19,6 +19,11 @@ mod openai_responses;
 pub use anthropic::anthropic_stream;
 pub use openai_compat::openai_stop_reason;
 pub use openai_compat::openai_stream;
+/// The request-side half of the chat-completions wire (rp8-replan W4): the
+/// body for `POST {base}/chat/completions` under an endpoint's quirks.
+pub use openai_compat::{
+    MaxTokensField, OpenAiCompat, encode_request as encode_openai_completions_request,
+};
 /// The request-side half of the Responses wire: the body for
 /// `POST {base}/responses`, pure over the port's own words.
 pub use openai_responses::encode_request as encode_openai_responses_request;
