@@ -141,6 +141,32 @@ leaves every non-local refusal untouched, so W3 does not change this; it
 is named here as a separate follow-up. The local profile's own
 constructor parses brackets itself and never reaches the resolver.
 
+**Resolved (2026-12-02, operator OK, a separate commit after W3).**
+`split_host_port` now strips the brackets before the address screen, the
+same way `webhook::sink_host_port` does, so both callers
+(`HttpProvider::new`, `WireEndpoint::screened`) hand
+`resolve_and_validate_sink` a bare literal it parses as an `IpAddr` and
+validates directly. No resolver call happens for an IPv6 literal.
+
+- **Refusals kept.** Every non-public IPv6 class still refuses, now at the
+  address screen instead of after a resolver timeout: `::1`, `::`,
+  `fe80::/10`, ULA `fc00::/7` (including AWS IMDS `fd00:ec2::254`),
+  IPv4-mapped private and metadata forms (`::ffff:169.254.169.254`,
+  `::ffff:10.0.0.1`), and the documentation range `2001:db8::/32`, which
+  is in the IPv6 deny table.
+- **Posture change (the reason for the operator's OK).** A public IPv6
+  literal (for example `https://[2606:4700:4700::1111]`) now PASSES the
+  non-local production screen and is pinned to exactly that socket. Before
+  this change no IPv6 literal could pass. It gets the same screen a public
+  IPv4 literal or a public name already gets: https only, no
+  userinfo/query/fragment, every address checked against the deny table,
+  no redirects, no proxy. The local profile (A-RP2) is unchanged.
+- **Tests.** `provider_http::tests::screen_parses_ipv6_literals_without_the_resolver`
+  and `provider_wire::tests::the_production_screen_parses_ipv6_literals_without_the_resolver`
+  pin each refusal under 100 ms and the public admission;
+  `with_the_profile_off_loopback_is_refused_as_before` has its
+  `https://[::1]` case back.
+
 ## 7. Residual risk and the reviewer's call
 
 The change admits cleartext http to the local host for one CLI command,

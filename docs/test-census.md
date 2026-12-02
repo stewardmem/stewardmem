@@ -37,12 +37,12 @@ that applies them, not in prose that can drift from it.
 
 | Class | Tests | Share |
 |---|---:|---:|
-| `behavioral_pin` | 3733 | 84.2% |
+| `behavioral_pin` | 3735 | 84.2% |
 | `structural` | 517 | 11.7% |
 | `control` | 99 | 2.2% |
 | `residual_documentation` | 72 | 1.6% |
 | `unclassified` | 11 | 0.2% |
-| **total** | **4432** | |
+| **total** | **4434** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both

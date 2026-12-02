@@ -386,7 +386,19 @@ pub(super) fn split_host_port(url: &str) -> Result<(String, u16), ProviderError>
     if raw.is_empty() || raw.chars().any(char::is_whitespace) {
         return Err(ProviderError::Refused);
     }
-    let host = raw.to_ascii_lowercase();
+    // An IPv6 literal serializes bracketed (`[::1]`); the address screen
+    // parses only the bare form. Unstripped, it fell through to the system
+    // resolver (a ~10 s fail-closed wait, DNS consulted for a literal) and a
+    // public IPv6 literal could never pass. Stripped here, both callers
+    // (`HttpProvider::new`, `WireEndpoint::screened`) hand the screen an
+    // `IpAddr` it validates directly: the IPv6 deny table refuses loopback,
+    // ULA, link-local and the embedded-v4 metadata forms with no resolver
+    // call. `webhook::sink_host_port` strips the same way on its own path.
+    let host = raw
+        .strip_prefix('[')
+        .and_then(|bare| bare.strip_suffix(']'))
+        .unwrap_or(raw)
+        .to_ascii_lowercase();
     Ok((host, port))
 }
 
@@ -1231,6 +1243,47 @@ pub(crate) mod tests {
                 "{url} refused at construction: {err}"
             );
         }
+    }
+
+    /// The bracket strip: an IPv6 literal reaches the address screen as a
+    /// bare `IpAddr`. Every non-public class refuses fast (no resolver
+    /// call: a resolver miss on a bracketed host took ~10 s), and a public
+    /// literal is admitted, the posture change the strip makes.
+    #[test]
+    fn screen_parses_ipv6_literals_without_the_resolver() {
+        assert_eq!(
+            split_host_port("https://[2606:4700:4700::1111]:8443/v1").unwrap(),
+            ("2606:4700:4700::1111".to_string(), 8443)
+        );
+        for url in [
+            "https://[::1]/v1/stream",
+            "https://[::1]:9/v1/stream",
+            "https://[fe80::1]/v1/stream",
+            "https://[fd00:ec2::254]/v1/stream",
+            "https://[fc00::1]/v1/stream",
+            "https://[::]/v1/stream",
+            "https://[::ffff:169.254.169.254]/v1/stream",
+            "https://[::ffff:10.0.0.1]/v1/stream",
+            "https://[2001:db8::1]/v1/stream",
+        ] {
+            let started = std::time::Instant::now();
+            let refused = HttpProvider::new(cfg(url.to_string()));
+            let elapsed = started.elapsed();
+            assert!(
+                matches!(refused, Err(ProviderError::Refused)),
+                "{url} must be refused"
+            );
+            assert!(
+                elapsed < Duration::from_millis(100),
+                "{url} refused in {elapsed:?}: the resolver was consulted"
+            );
+        }
+        let started = std::time::Instant::now();
+        assert!(
+            HttpProvider::new(cfg("https://[2606:4700:4700::1111]/v1/stream".to_string())).is_ok(),
+            "a public IPv6 literal passes the shape and address screens"
+        );
+        assert!(started.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

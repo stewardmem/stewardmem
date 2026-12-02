@@ -1271,6 +1271,43 @@ mod tests {
         }
     }
 
+    /// The production screen reads an IPv6 literal as an IP: the
+    /// non-public classes refuse with no resolver wait, a public literal
+    /// is admitted and pinned to exactly that socket.
+    #[test]
+    fn the_production_screen_parses_ipv6_literals_without_the_resolver() {
+        for url in [
+            "https://[::1]/v1/responses",
+            "https://[::1]:8080/v1/responses",
+            "https://[fe80::1]/v1/responses",
+            "https://[fd00:ec2::254]/v1/responses",
+            "https://[::ffff:169.254.169.254]/v1/responses",
+            "https://[2001:db8::1]/v1/responses",
+        ] {
+            let started = std::time::Instant::now();
+            let refused = WireEndpoint::screened(url);
+            let elapsed = started.elapsed();
+            assert!(
+                matches!(refused, Err(ProviderError::Refused)),
+                "{url} must be refused"
+            );
+            assert!(
+                elapsed < Duration::from_millis(100),
+                "{url} refused in {elapsed:?}: the resolver was consulted"
+            );
+        }
+        let started = std::time::Instant::now();
+        let endpoint = WireEndpoint::screened("https://[2606:4700:4700::1111]:8443/v1/responses")
+            .expect("a public IPv6 literal passes the shape and address screens");
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(endpoint.host, "2606:4700:4700::1111");
+        assert_eq!(
+            endpoint.addrs,
+            vec!["[2606:4700:4700::1111]:8443".parse::<SocketAddr>().unwrap()]
+        );
+        assert!(endpoint.require_https);
+    }
+
     /// The default posture re-pinned: with the profile OFF, the dispatch is
     /// the production screen — every loopback form is refused, http or not.
     #[test]
@@ -1279,10 +1316,9 @@ mod tests {
             "http://127.0.0.1:8080/v1/responses",
             "https://127.0.0.1:8080/v1/responses",
             "http://[::1]:8080/v1/responses",
-            // `https://[::1]` is refused too, but not here: the shared shape
-            // screen hands the bracketed host to the resolver (the GDL path's
-            // inherited behavior, recorded in the W3 review, not changed by
-            // A-RP2), so it refuses only after a resolver timeout.
+            // The shared shape screen strips IPv6 brackets, so this refuses
+            // at the address screen as a loopback literal, no resolver wait.
+            "https://[::1]:8080/v1/responses",
             "https://localhost:8080/v1/responses",
         ] {
             assert!(
