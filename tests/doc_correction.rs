@@ -327,6 +327,11 @@ async fn unconfigured_correct_refuses_named_and_nothing_lands() {
 /// verbatim row. GREEN before AND after the lane lands.
 #[tokio::test]
 async fn the_default_pipeline_has_no_correction_surface() {
+    // The default pipeline reads process env too: `BRAIN_WRITE_POSTURE`
+    // (the CA-6 test sets `review` under the lock) turns a plain ingest into
+    // a 202 proposal. Hold the lock so no sibling's env leaks in.
+    let _env = ENV_LOCK.lock().await;
+    clear_corrector_env();
     let server = server();
     let pdf = tiny_pdf(&["The quick brown fox."]);
     let (status, resp) = post_document(&server.state, document_body(&pdf, "CA1b", false)).await;
