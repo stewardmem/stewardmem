@@ -355,7 +355,10 @@ impl LlmProvider for HttpProvider {
     }
 }
 
-fn split_host_port(url: &str) -> Result<(String, u16), ProviderError> {
+/// The endpoint-shape screen (https only, no userinfo/query/fragment,
+/// bounded): shared with the live wire bridge (`provider_wire`), whose
+/// production endpoint passes the SAME shape law before the address screen.
+pub(super) fn split_host_port(url: &str) -> Result<(String, u16), ProviderError> {
     if url.len() > MAX_ENDPOINT_URL_BYTES || url.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
         return Err(ProviderError::Refused);
     }

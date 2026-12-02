@@ -243,7 +243,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "coder print",
         json: false,
         run: cmd_coder_print,
-        usage: "brain coder print --objective TEXT --workdir DIR --db PATH [--max-turns N] [--mode text|json] [--write] [--exec] [--live]\n                 (RP7: the headless one-shot — the crate's print contract; exit 0 completed,\n                 78 context overflow, 1 otherwise; --db REQUIRED, every tool effect audits;\n                 --write/--exec widen the envelope EXPLICITLY, never by default; --live runs\n                 the GDL provider profile from env — the one HTTP stack)",
+        usage: "brain coder print --objective TEXT --workdir DIR --db PATH [--max-turns N] [--mode text|json] [--write] [--exec] [--live --wire NAME --base-url URL --model ID [--api-key-file PATH]]\n                 (RP7: the headless one-shot — the crate's print contract; exit 0 completed,\n                 78 context overflow, 1 otherwise; --db REQUIRED, every tool effect audits;\n                 --write/--exec widen the envelope EXPLICITLY, never by default; --live streams\n                 the named wire (openai-responses today; openai-completions/anthropic-messages\n                 refuse until their encoders land) to --base-url + the wire's route, screened:\n                 https and a public address only; --api-key-file is an owner-only file)",
     },
     Subcommand {
         name: "coder bench",
@@ -971,6 +971,11 @@ const VALUE_FLAGS: &[&str] = &[
     // flag errored "unknown flag" before its handler could see it; the vec
     // gate names the same parameter, and this row is what makes both parse.
     "depth",
+    // `brain coder print --live`: the named wire, its model id, and the
+    // owner-only API key file (rp8-replan W2; `base-url` is already a row).
+    "wire",
+    "model",
+    "api-key-file",
 ];
 
 /// Exit-code discipline: parse/flag misuse is a usage error (2), distinct from
@@ -2725,6 +2730,36 @@ fn cmd_coder_print(args: &[String]) -> Result<(), String> {
         Some("json") => brain_server::coder_cli::PrintMode::Json,
         Some(other) => return Err(format!("unknown --mode {other} (text|json)")),
     };
+    // rp8-replan W2: --live names its wire explicitly; the wire flags ride
+    // only with --live (a stray --wire on a scripted run is a usage error,
+    // never silently ignored).
+    let live = if bool_flag("live") {
+        let (Some(wire), Some(base_url), Some(model)) =
+            (flag("wire"), flag("base-url"), flag("model"))
+        else {
+            return usage_err(
+                "coder print --live needs --wire NAME --base-url URL --model ID \
+                 [--api-key-file PATH]"
+                    .into(),
+            );
+        };
+        Some(brain_server::coder_cli::LiveWire {
+            wire,
+            base_url,
+            model,
+            api_key_file: flag("api-key-file").map(PathBuf::from),
+        })
+    } else {
+        if ["wire", "base-url", "model", "api-key-file"]
+            .iter()
+            .any(|name| flags.contains_key(*name))
+        {
+            return usage_err(
+                "--wire/--base-url/--model/--api-key-file ride only with --live".into(),
+            );
+        }
+        None
+    };
     let code = brain_server::coder_cli::print_coder(
         &objective,
         &workdir,
@@ -2735,7 +2770,7 @@ fn cmd_coder_print(args: &[String]) -> Result<(), String> {
             write: bool_flag("write"),
             exec: bool_flag("exec"),
         },
-        bool_flag("live"),
+        live,
     )?;
     exit(code);
 }

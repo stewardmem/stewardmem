@@ -1,3 +1,7 @@
+//! SUPERSEDED on the live path by `provider_wire` (rp8-replan W2): this
+//! buffering adapter no longer routes any CLI run; it is compiled for
+//! tests only, where it remains the RP7 soak's subject. Original record:
+//!
 //! The live provider fill (RP7): the kernel-side adapter struct that
 //! fills the crate's [`StreamFn`] port over `provider_http`'s mediated
 //! path — the ONE HTTP stack, kernel-owned; the crate never grows a
@@ -227,9 +231,9 @@ mod rp7_soak {
     /// the ONE HTTP stack, loopback only, events and usage recorded, zero
     /// network paths outside the adapter. The provider is the kernel's
     /// in-process SSE server (provider_http's own test fixture); the fill
-    /// is this module's `CoderHttpStream` — the same adapter the CLI's
-    /// `--live` arm uses. RP8's bench numbers come from a loop that has
-    /// done this at least once.
+    /// is this module's `CoderHttpStream` — the adapter the CLI's `--live`
+    /// arm used through RP7 (rp8-replan W2 moved `--live` to
+    /// `provider_wire`, whose own witness runs a coder turn over the wire).
     #[tokio::test(flavor = "multi_thread")]
     async fn the_live_loop_soak_runs_real_sse_through_the_one_http_stack() {
         use crate::agentloop::provider_http::HttpProviderConfig;

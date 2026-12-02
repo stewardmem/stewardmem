@@ -273,6 +273,58 @@ impl Protocol {
         }
     }
 
+    /// The route under the operator's base URL (`--base-url …/v1` +
+    /// this). The wire's own path, as the local engines serve it
+    /// (llama-server's native `/v1/chat/completions`, `/v1/responses`,
+    /// `/v1/messages`).
+    pub fn request_path(self) -> &'static str {
+        match self {
+            Protocol::OpenAiCompat => "/chat/completions",
+            Protocol::Anthropic => "/messages",
+            Protocol::OpenAiResponses => "/responses",
+        }
+    }
+
+    /// The wire's own request headers beyond the content negotiation the
+    /// transport sets: the version pin Anthropic requires, and the auth
+    /// header in this wire's spelling when an API key rides. Names are
+    /// lowercase literals; values are the caller's to validate as header
+    /// values (a key with a line break is refused there, never here).
+    pub fn request_headers(self, api_key: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut headers = Vec::new();
+        match self {
+            Protocol::Anthropic => {
+                headers.push(("anthropic-version", "2023-06-01".to_string()));
+                if let Some(key) = api_key {
+                    headers.push(("x-api-key", key.to_string()));
+                }
+            }
+            Protocol::OpenAiCompat | Protocol::OpenAiResponses => {
+                if let Some(key) = api_key {
+                    headers.push(("authorization", format!("Bearer {key}")));
+                }
+            }
+        }
+        headers
+    }
+
+    /// The request body for this wire, pure over the port's own words. A
+    /// wire whose encoder has not landed refuses typed — never a guessed
+    /// body (rp8-replan W2: only the Responses encoder exists; the
+    /// completions and messages encoders land in W4).
+    pub fn encode_request(
+        self,
+        request: &StreamRequest<'_>,
+    ) -> Result<serde_json::Value, StreamError> {
+        match self {
+            Protocol::OpenAiResponses => crate::provider::encode_openai_responses_request(request),
+            Protocol::OpenAiCompat | Protocol::Anthropic => Err(StreamError::Protocol(format!(
+                "no request encoder for wire {} yet",
+                self.name()
+            ))),
+        }
+    }
+
     /// Translate a byte stream under this wire into neutral events.
     pub fn stream(
         self,
@@ -701,5 +753,56 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, AssistantMessageEvent::Done { .. }))
         );
+    }
+
+    /// The wire table's request half (rp8-replan W2): every wire has a
+    /// route and a header spelling; only the Responses wire encodes yet,
+    /// and the others refuse typed rather than guessing a body.
+    #[test]
+    fn pinned_wire_routes_headers_and_encoder_presence() {
+        assert_eq!(Protocol::OpenAiResponses.request_path(), "/responses");
+        assert_eq!(Protocol::OpenAiCompat.request_path(), "/chat/completions");
+        assert_eq!(Protocol::Anthropic.request_path(), "/messages");
+
+        assert!(Protocol::OpenAiResponses.request_headers(None).is_empty());
+        assert_eq!(
+            Protocol::OpenAiResponses.request_headers(Some("k")),
+            vec![("authorization", "Bearer k".to_string())]
+        );
+        assert_eq!(
+            Protocol::OpenAiCompat.request_headers(Some("k")),
+            vec![("authorization", "Bearer k".to_string())]
+        );
+        assert_eq!(
+            Protocol::Anthropic.request_headers(Some("k")),
+            vec![
+                ("anthropic-version", "2023-06-01".to_string()),
+                ("x-api-key", "k".to_string())
+            ]
+        );
+        assert_eq!(
+            Protocol::Anthropic.request_headers(None),
+            vec![("anthropic-version", "2023-06-01".to_string())]
+        );
+
+        let request = StreamRequest {
+            model: "m",
+            messages: &[],
+            max_output_tokens: 7,
+            tools: &[],
+        };
+        let body = Protocol::OpenAiResponses
+            .encode_request(&request)
+            .expect("the responses wire encodes");
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_output_tokens"], 7);
+        for wire in [Protocol::OpenAiCompat, Protocol::Anthropic] {
+            assert!(
+                matches!(wire.encode_request(&request), Err(StreamError::Protocol(_))),
+                "{} refuses typed until its encoder lands",
+                wire.name()
+            );
+        }
     }
 }

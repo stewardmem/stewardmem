@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use brain_engine_sdk::executor::ExecutorEvent;
 
-use crate::agentloop::coder_provider::CoderHttpStream;
 use crate::agentloop::executor::Executor as _;
 use crate::agentloop::executor_impl::{CoderExecutor, CoderStreamHost};
+use crate::agentloop::provider_wire::{WireEndpoint, WireLimits, WireStream, WireTransport};
 use crate::workflow::host::SqliteWorkflowHost;
 
 use brain_engine_sdk::host::WorkflowHost as _;
@@ -167,6 +167,19 @@ pub struct PrintEnvelope {
     pub exec: bool,
 }
 
+/// The live wire the operator names on the command line (rp8-replan W2):
+/// `--wire NAME --base-url URL --model ID [--api-key-file PATH]`. The
+/// request goes to `base_url` + the wire's own route (`/responses`,
+/// `/chat/completions`, `/messages`) — `--base-url` is the API root
+/// (`https://host/v1`), never a full endpoint.
+#[derive(Debug, Clone)]
+pub struct LiveWire {
+    pub wire: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_file: Option<PathBuf>,
+}
+
 /// The `coder --print` one-shot (RP7): the crate's headless contract
 /// over the GOVERNED path — the workspace seam stays rooted, `--db`
 /// stays required, and every tool effect still audits through the
@@ -180,13 +193,28 @@ pub fn print_coder(
     db: &Path,
     mode: PrintMode,
     envelope: PrintEnvelope,
-    live: bool,
+    live: Option<LiveWire>,
 ) -> Result<i32, String> {
     let host = Arc::new(SqliteWorkflowHost::new(open_pool(db)?));
-    let provider: CoderStreamHost = if live {
-        Arc::new(live_provider()?)
-    } else {
-        Arc::new(scripted_demo_provider())
+    // The live wire's runtime: the CLI has none of its own. The transport's
+    // pump tasks run on its workers; THIS thread (a plain thread, never a
+    // worker) pulls the bytes through Handle::block_on. Declared before the
+    // provider so it outlives every pull.
+    let runtime = match &live {
+        Some(_) => Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|e| format!("live wire runtime: {e}"))?,
+        ),
+        None => None,
+    };
+    let provider: CoderStreamHost = match (&live, &runtime) {
+        (Some(wire), Some(runtime)) => {
+            Arc::new(live_wire_provider(wire, runtime.handle().clone())?)
+        }
+        _ => Arc::new(scripted_demo_provider()),
     };
 
     // The print run's env: the same rooted seam the executor builds,
@@ -217,11 +245,16 @@ pub fn print_coder(
             text: objective.to_string(),
         }],
     });
-    let config = brain_coder_core::loop_::run_loop::LoopConfig {
+    let mut config = brain_coder_core::loop_::run_loop::LoopConfig {
         max_turns: max_turns as usize,
         compaction: Some(brain_coder_core::loop_::compact::CompactionArms::default()),
         ..Default::default()
     };
+    // The live run's model id rides the port (StreamRequest.model) — the
+    // crate's encoder writes it; nothing kernel-side spells a body.
+    if let Some(wire) = &live {
+        config.model = wire.model.clone();
+    }
 
     let mode_crate = match mode {
         PrintMode::Text => brain_coder_core::print::PrintMode::Text,
@@ -278,34 +311,56 @@ pub fn print_coder(
     Ok(out.exit_code)
 }
 
-/// The live provider fill (RP7's named act): the GDL profile from env,
-/// the secret from its root-confined file, `provider_http`'s screened
-/// client — the ONE HTTP stack. Zero egress configuration lives here.
-fn live_provider() -> Result<CoderHttpStream, String> {
-    let profile = crate::config::GdlProviderProfile::from_env()
-        .map_err(|_| "live provider env invalid".to_string())?
-        .ok_or_else(|| {
-            "live provider needs BRAIN_GDL_PROVIDER_BASE_URL/_MODEL/_SECRET_FILE set".to_string()
-        })?;
-    crate::agentloop::provider_http::HttpProvider::validate_endpoint(&profile.base_url)
-        .map_err(|_| "live provider endpoint refused".to_string())?;
-    let secret =
-        crate::secret_file::read_provider_secret(&profile.secret_root, &profile.secret_file)
-            .map_err(|_| "live provider secret invalid".to_string())?;
-    let cfg = crate::agentloop::provider_http::HttpProviderConfig {
-        base_url: profile.base_url,
-        model: profile.model,
-        auth_header: format!("Bearer {secret}"),
-        connect_timeout: std::time::Duration::from_secs(5),
-        first_byte_timeout: std::time::Duration::from_secs(30),
-        total_timeout: std::time::Duration::from_secs(120),
-        max_response_bytes: crate::agentloop::provider_http::DEFAULT_MAX_RESPONSE_BYTES,
+/// The live wire fill (rp8-replan W2): the operator's named wire, the
+/// production endpoint screen (https + a public address only; loopback
+/// waits on W3's local profile), the optional API key from an owner-only
+/// file, and the crate's own encoder/adapter pair over the streaming
+/// transport. The `BRAIN_GDL_PROVIDER_*` chat path is not read here.
+fn live_wire_provider(
+    wire: &LiveWire,
+    handle: tokio::runtime::Handle,
+) -> Result<WireStream, String> {
+    use brain_coder_core::stream::Protocol;
+    let protocol = Protocol::from_name(&wire.wire).ok_or_else(|| {
+        "unknown --wire (openai-responses | openai-completions | anthropic-messages)".to_string()
+    })?;
+    if wire.model.trim().is_empty()
+        || wire.model.len() > 256
+        || wire.model.chars().any(char::is_control)
+    {
+        return Err("--model refused (empty, over 256 bytes, or a control character)".into());
+    }
+    let url = format!(
+        "{}{}",
+        wire.base_url.trim_end_matches('/'),
+        protocol.request_path()
+    );
+    let endpoint = WireEndpoint::screened(&url).map_err(|_| {
+        "live wire endpoint refused (https and a publicly routable address only; \
+         loopback needs the local profile)"
+            .to_string()
+    })?;
+    let api_key = match &wire.api_key_file {
+        Some(path) => Some(read_api_key(path)?),
+        None => None,
     };
-    let http: Arc<dyn crate::agentloop::provider::LlmProvider> =
-        crate::agentloop::provider_http::HttpProvider::new(cfg)
-            .map_err(|_| "live provider construction refused".to_string())?;
-    Ok(crate::agentloop::coder_provider::CoderHttpStream::new(
-        http,
-        Vec::new(),
-    ))
+    let transport = WireTransport::new(endpoint, WireLimits::default(), handle)
+        .map_err(|_| "live wire transport refused".to_string())?;
+    WireStream::new(protocol, transport, api_key.as_deref())
+        .map_err(|e| format!("wire {} refused: {e:?}", protocol.name()))
+}
+
+/// The API key from an owner-only file (0600/0400), through the server's
+/// confined secret reader with the file's own directory as the root: no
+/// symlinks, bounded, one line.
+fn read_api_key(path: &Path) -> Result<String, String> {
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| "--api-key-file names no file".to_string())?;
+    crate::secret_file::read_provider_secret(root, Path::new(name))
+        .map_err(|e| format!("--api-key-file refused: {e}"))
 }

@@ -13,6 +13,9 @@
 
 pub(crate) mod bridge_afm;
 pub(crate) mod cascade;
+// The buffering adapter (RP7): since rp8-replan W2 it is no longer the
+// live route (`provider_wire` streams); it stays as the soak's subject.
+#[cfg(test)]
 pub(crate) mod coder_provider;
 pub(crate) mod compaction;
 mod compaction_probes;
@@ -24,6 +27,7 @@ pub(crate) mod hooks;
 pub(crate) mod provider;
 pub(crate) mod provider_afm;
 pub(crate) mod provider_http;
+pub(crate) mod provider_wire;
 pub(crate) mod run_loop;
 pub(crate) mod services;
 pub(crate) mod subagents;
