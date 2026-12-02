@@ -1152,7 +1152,17 @@ describe('the envelope law', () => {
 		// bytes: every SENTENCE the old rows carried stays rendered by law,
 		// so the i18n payload did not shrink, and the quiet came from
 		// collapsing STRUCTURE, not from deleting copy).
-		const R0_BASELINE = 1_808_365;
+		// AND AGAIN (2026-12-02, the whole-tree dependency round): in-range
+		// bumps with NO surface change — Tauri 2.13 (crate + @tauri-apps/api
+		// + cli, one release), SvelteKit 3.4, Svelte 5.59, @zag-js 1.49,
+		// vite 8.4, tailwind-variants 4.1 — → 1_814_633 gzipped (+6,268). The
+		// growth was BISECTED, not assumed: reverting @zag-js to 1.47 alone
+		// gives back ~1.4 KB of it; the rest is spread across ~30 small route
+		// chunks (the shared runtime each one imports). mermaid 12.4.0 is NOT
+		// in this number — it costs +72 KB on its own and is held off by the
+		// override in pnpm-workspace.yaml until it gets its own named act.
+		// Named act, midpoint moves, register carries it.
+		const R0_BASELINE = 1_814_633;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

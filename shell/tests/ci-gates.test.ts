@@ -69,9 +69,9 @@ test('shell_ci_contract_is_fail_closed_clean_runner_and_e2e_gated', () => {
 
 	for (const action of [
 		'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-		'pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413',
+		'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115', // v6.1.1
 		'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
-		'Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6',
+		'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0', // v2.9.3
 		'dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87'
 	]) {
 		expect(workflow).toContain(action);
