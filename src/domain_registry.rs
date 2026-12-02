@@ -213,6 +213,15 @@ impl DomainRegistry {
             .unwrap_or(false)
     }
 
+    /// The directory this registry opens `brain-<domain>.db` files from (the
+    /// served store's parent). Write paths that create a domain file (the
+    /// import) resolve against THIS directory, so the file lands exactly
+    /// where [`Self::register`] will open it, and a test registry built over
+    /// a temp root never reaches the process-env default data root.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Domain names known to the registry: `global` plus any `brain-<domain>.db`
     /// files present on disk (multi-db mode).
     pub fn known_domains(&self) -> Vec<String> {

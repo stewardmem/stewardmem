@@ -8635,9 +8635,17 @@ Final paragraph after the rule.";
     /// A local full-state harness for the round's behavioral drills (the
     /// tokenless loopback posture: the None principal is the superuser).
     fn drill_state() -> Arc<AppState> {
-        brain_server::register_sqlite_vec::register_sqlite_vec();
         let tmp = tempfile::NamedTempFile::new().expect("temp file");
-        let mgr = SqliteConnectionManager::file(tmp.path());
+        drill_state_at(tmp.path())
+    }
+
+    /// [`drill_state`] over a caller-owned store path. The domain registry
+    /// (and every domain file a drill creates or imports) lives in the
+    /// path's parent, so a drill that writes `brain-<domain>.db` files passes
+    /// a path inside its own `TempDir` and the files go with it.
+    fn drill_state_at(db: &std::path::Path) -> Arc<AppState> {
+        brain_server::register_sqlite_vec::register_sqlite_vec();
+        let mgr = SqliteConnectionManager::file(db);
         let pool: brain_server::Pool = r2d2::Pool::builder().max_size(4).build(mgr).expect("pool");
         run_migration(&mut pool.get().unwrap(), config::DB_MMAP_SIZE_MIB).expect("migration");
         let model: Arc<dyn brain_server::embed::Embedder> = Arc::new(
@@ -8648,7 +8656,7 @@ Final paragraph after the rule.";
             token_store: auth::TokenStore::new(),
             jwt_middleware_state: Arc::new(JwtMiddlewareState::opaque_for_tests(
                 pool.clone(),
-                tmp.path().to_path_buf(),
+                db.to_path_buf(),
             )),
             cors: tower_http::cors::CorsLayer::new(),
             chat_answer_cache: std::sync::Arc::new(
@@ -8657,9 +8665,9 @@ Final paragraph after the rule.";
             durability: Default::default(),
             loom: Default::default(),
             model,
-            registry: domain_registry::DomainRegistry::new(pool.clone(), tmp.path(), false),
+            registry: domain_registry::DomainRegistry::new(pool.clone(), db, false),
             pool,
-            db_path: tmp.path().to_path_buf(),
+            db_path: db.to_path_buf(),
             connection_tracker: Arc::new(ConnectionTracker::new()),
             rate_limiter: Arc::new(RateLimiter::new()),
             snapshot: integrity::SnapshotState::default(),
@@ -8804,7 +8812,11 @@ Final paragraph after the rule.";
     #[tokio::test]
     async fn domain_create_and_import_each_write_an_audit_row() {
         use tower::ServiceExt;
-        let state = drill_state();
+        // The import lane writes `brain-<name>.db` into the registry's
+        // directory; a per-test root keeps it out of every shared directory
+        // (the system temp dir, and above all the operator's real data root).
+        let root = tempfile::tempdir().expect("temp root");
+        let state = drill_state_at(&root.path().join("brain.db"));
         let app = brain_server::server::router::app(state.clone());
 
         // CREATE
@@ -8839,16 +8851,16 @@ Final paragraph after the rule.";
             .unwrap();
         assert_eq!(created, 1, "the create act is ON the chain");
 
-        // IMPORT (a fresh domain; the body is a real SQLite file). The name
-        // is unique per run AND cleaned up after: the import lane writes the
-        // domain file into the registry's real domain dir, so a fixed name
-        // would collide with the previous run's leftover.
+        // IMPORT (a fresh domain; the body is a real SQLite file). The file
+        // lands in the per-test root above and is removed with it; the name
+        // still carries pid + full nanos so no two runs can ever share one.
         let unique = format!(
-            "import-dom-{}",
+            "import-dom-{}-{}",
+            std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .subsec_nanos()
+                .as_nanos()
         );
         let import_uri = format!("/domains/{unique}/import");
         let import_db = tempfile::NamedTempFile::new().unwrap();
@@ -8892,8 +8904,55 @@ Final paragraph after the rule.";
             imported, 2,
             "the corpus-replacing import is ON the chain (create + import)"
         );
-        // the census now includes this run's two rows; a later drill in the
-        // same process would see them too — hence the unique name.
+        // Where the file went: the registry's root, never the env default.
+        let landed = root.path().join(format!("brain-{unique}.db"));
+        assert!(landed.exists(), "the import lands in the registry's root");
+        if let Some(home) = dirs::home_dir() {
+            assert!(
+                !home
+                    .join(".openclaw/workspace")
+                    .join(format!("brain-{unique}.db"))
+                    .exists(),
+                "the import must never reach the operator's real data root"
+            );
+        }
+    }
+
+    /// The guard for the drill above, cheap and race-free: a domain-file
+    /// write path that resolves its root from `StorageLayout::detect()`
+    /// (process env, then the `~/.openclaw/workspace` default) ignores the
+    /// registry a test built over a temp root, and writes into the
+    /// operator's live data directory. Handlers take the root from
+    /// `state.registry.dir()`; this pin fails if `detect()` returns under
+    /// `src/handlers/**`.
+    #[test]
+    fn handlers_never_resolve_the_data_root_from_env() {
+        fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("read handlers dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    walk(&path, hits);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let src = std::fs::read_to_string(&path).expect("read source");
+                    for (i, line) in src.lines().enumerate() {
+                        let code = line.split("//").next().unwrap_or("");
+                        if code.contains("StorageLayout::detect") {
+                            hits.push(format!("{}:{}", path.display(), i + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers"),
+            &mut hits,
+        );
+        assert!(
+            hits.is_empty(),
+            "handlers must resolve domain files via state.registry.dir(), \
+             not StorageLayout::detect(): {hits:?}"
+        );
     }
 
     /// F4-08's staging step: the router's SQL mass is a CENSUS, not a

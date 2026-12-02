@@ -38,11 +38,11 @@ that applies them, not in prose that can drift from it.
 | Class | Tests | Share |
 |---|---:|---:|
 | `behavioral_pin` | 3733 | 84.2% |
-| `structural` | 516 | 11.6% |
+| `structural` | 517 | 11.7% |
 | `control` | 99 | 2.2% |
 | `residual_documentation` | 72 | 1.6% |
 | `unclassified` | 11 | 0.2% |
-| **total** | **4431** | |
+| **total** | **4432** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both
@@ -58,7 +58,7 @@ eleven such cases). The census counts what the compiler does.
 
 | File | Tests |
 |---|---:|
-| `tests/main_suite.rs` | 360 |
+| `tests/main_suite.rs` | 361 |
 | `src/workflow/gdl.rs` | 201 |
 | `tests/authz_matrix.rs` | 62 |
 | `src/workflow/decide/router.rs` | 59 |

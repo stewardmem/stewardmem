@@ -147,10 +147,9 @@ pub async fn domains(
             // Multi-db: open a connection to each per-domain file.
             // ponytail: opens N connections sequentially; upgrade to parallel if > 100 domains.
             let names = state.registry.known_domains();
+            let layout =
+                crate::storage_layout::StorageLayout::new(state.registry.dir().to_path_buf());
             for name in &names {
-                let Ok(layout) = crate::storage_layout::StorageLayout::detect() else {
-                    continue;
-                };
                 let Ok(path) = layout.domain_db(name) else {
                     continue;
                 };
@@ -482,8 +481,11 @@ pub async fn import_domain(
 
     // Resolve the target path via StorageLayout so the security check (path
     // traversal) lives in exactly one place. Refuse if the file already exists.
-    let layout = crate::storage_layout::StorageLayout::detect()
-        .map_err(|e| HandlerError::internal(format!("storage layout: {e}")))?;
+    // The root is the REGISTRY's directory (the served store's parent), not
+    // `StorageLayout::detect()`: the file must land where `register` below
+    // opens it, and an env-derived root sent test imports into the
+    // operator's real data root.
+    let layout = crate::storage_layout::StorageLayout::new(state.registry.dir().to_path_buf());
     let final_path = layout.domain_db(&name).map_err(|_| {
         HandlerError::bad_request("domain_invalid", format!("invalid domain: {name}"))
     })?;
