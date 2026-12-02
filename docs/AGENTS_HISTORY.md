@@ -16142,3 +16142,20 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > docling golden's contention flake fired during derivation attempts
 > and passed on the verified run (the wrap's recorded class). Round:
 > release-1.29.51 · Base: 362bd0c3.
+>
+> **WRAP CORRECTION (2026-12-02, appended per the append-only law):**
+> the wrap record above says "THE GATE SUITE before the tag, per the
+> release skill's list, all lanes" — it OVERSTATES what ran. The
+> operator called the full-suite duration too long mid-run; the gate
+> was COMPRESSED on that call and the compression is the record: the
+> superset lane `cargo test --features bench` ran GREEN on the tagged
+> tree (08ee2d3d) — every binary green but the docling golden, which
+> flaked under contention and passed on its solo rerun (the recorded
+> class, again); fmt, clippy (lib+bin), lipstyk, the release-notes
+> gate, and `badges.sh --selfcheck` ran GREEN post-fix; verify-count
+> is CARRIED green at 4338 (derived on 362bd0c3; the wrap adds no
+> tests, and the bench lane's totals re-confirm the same test set);
+> the crates, harness, and otel lanes are CARRIED untouched (the
+> wrap's delta is docs, version stamps, SBOM, README, history, and
+> two behavior-identical expression rewrites whose own pins passed).
+> The tag was cut from that state on the operator's explicit go.
