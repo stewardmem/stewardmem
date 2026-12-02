@@ -2,9 +2,11 @@
 
 Every fixture here was written by hand against the providers' DOCUMENTED
 wire shapes (OpenAI chat-completions `stream_options.include_usage`;
-Anthropic messages raw stream events) and gjc's provider sources
-(`openai-completions.ts` :775-785/:1208/:1407-1444, `anthropic.ts`
-:1041-1085/:1191-1212). No test in this crate hits a network; nothing here
+Anthropic messages raw stream events; OpenAI Responses typed event
+stream) and gjc's provider sources (`openai-completions.ts`
+:775-785/:1208/:1407-1444, `anthropic.ts` :1041-1085/:1191-1212,
+`openai-responses-shared.ts` :509-1113 — gjc v0.22.3, the wire-port round).
+No test in this crate hits a network; nothing here
 claims to be recorded provider traffic. A fixture that WAS recorded from a
 live provider must say so in its own header and name the recording date.
 
@@ -20,3 +22,17 @@ Wire shapes the fixtures pin:
   `message_delta` (cumulative `usage.output_tokens` + `stop_reason`),
   `message_stop`. A stream that ends before `message_stop` is an
   envelope error (the gjc law).
+- OpenAI Responses (`openai-responses/`): `event: {type}\ndata: {json}\n\n`
+  pairs, the `type` repeated in the payload — `response.created`,
+  `response.output_item.added` (`reasoning` / `message` /
+  `function_call` items), `response.reasoning_summary_part.added`,
+  `response.reasoning_summary_text.delta`, `response.reasoning_summary_part.done`
+  (a paragraph break), `response.function_call_arguments.{delta,done}`,
+  `response.output_text.delta`, `response.output_item.done` (the CANONICAL
+  item — the source of a call's arguments), and exactly one terminal
+  `response.completed` / `response.incomplete` carrying `response.status`
+  and `response.usage` (`input_tokens_details`, `output_tokens_details`).
+  A stream that ends without a terminal event is a protocol error; an
+  `error` event or a `failed`/`cancelled` status is an upstream error; an
+  `incomplete` response pauses and any call still open hands the assembler
+  its partial bytes (refused there, never executed).

@@ -26,6 +26,32 @@ pub struct StreamRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [Message],
     pub max_output_tokens: u32,
+    /// The tools the model may call this turn, in registry order. The
+    /// definitions only — a runner never crosses the port. An encoder that
+    /// cannot serialize one refuses the request (typed), never drops it.
+    pub tools: &'a [ToolSpec],
+}
+
+/// One tool as the model sees it: name, description, and the parameters
+/// JSON schema exactly as the registry holds it (a JSON string — the
+/// encoder parses and validates it at the boundary, fail-closed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters_json: String,
+}
+
+impl ToolSpec {
+    /// The registry-definition projection: everything the model may see,
+    /// nothing of the runner.
+    pub fn from_def(def: &brain_engine_sdk::env::ToolDef) -> Self {
+        Self {
+            name: def.name.to_string(),
+            description: def.description.to_string(),
+            parameters_json: def.schema_json.to_string(),
+        }
+    }
 }
 
 /// The transport seam under every adapter: the next chunk of response
@@ -213,11 +239,51 @@ pub struct FixtureStreamFn {
     scripts: Mutex<Vec<(Vec<u8>, Protocol)>>,
 }
 
-/// Which adapter translates the fixture's bytes.
+/// Which adapter translates the fixture's bytes — the wire formats the
+/// crate speaks. This is the crate's ONE table of them: the kernel selects
+/// by name ([`Protocol::from_name`]) and dispatches through
+/// [`Protocol::stream`], never through a match of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
     OpenAiCompat,
     Anthropic,
+    /// The OpenAI Responses API (`POST /responses`, SSE of typed events).
+    OpenAiResponses,
+}
+
+impl Protocol {
+    /// The wire's name as an operator types it (`--wire openai-responses`).
+    /// An unknown name is `None` — a typed refusal at the caller, never a
+    /// default.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "openai-completions" | "openai-compat" | "openai" => Some(Protocol::OpenAiCompat),
+            "anthropic-messages" | "anthropic" => Some(Protocol::Anthropic),
+            "openai-responses" | "responses" => Some(Protocol::OpenAiResponses),
+            _ => None,
+        }
+    }
+
+    /// The canonical wire name (the [`Self::from_name`] spellings' head).
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::OpenAiCompat => "openai-completions",
+            Protocol::Anthropic => "anthropic-messages",
+            Protocol::OpenAiResponses => "openai-responses",
+        }
+    }
+
+    /// Translate a byte stream under this wire into neutral events.
+    pub fn stream(
+        self,
+        source: impl ByteSource + 'static,
+    ) -> Box<dyn Iterator<Item = Result<AssistantMessageEvent, StreamError>>> {
+        match self {
+            Protocol::OpenAiCompat => Box::new(crate::provider::openai_stream(source)),
+            Protocol::Anthropic => Box::new(crate::provider::anthropic_stream(source)),
+            Protocol::OpenAiResponses => Box::new(crate::provider::openai_responses_stream(source)),
+        }
+    }
 }
 
 impl FixtureStreamFn {
@@ -227,6 +293,10 @@ impl FixtureStreamFn {
 
     pub fn anthropic(bytes: Vec<u8>) -> Self {
         Self::scripts(vec![(bytes, Protocol::Anthropic)])
+    }
+
+    pub fn openai_responses(bytes: Vec<u8>) -> Self {
+        Self::scripts(vec![(bytes, Protocol::OpenAiResponses)])
     }
 
     /// The multi-script form: one script per invocation, popped in order;
@@ -258,10 +328,7 @@ impl StreamFn for FixtureStreamFn {
         drop(scripts);
         let iter: Box<dyn Iterator<Item = Result<Vec<u8>, StreamError>>> =
             Box::new(std::iter::once(Ok(bytes)));
-        match protocol {
-            Protocol::OpenAiCompat => Ok(Box::new(crate::provider::openai_stream(iter))),
-            Protocol::Anthropic => Ok(Box::new(crate::provider::anthropic_stream(iter))),
-        }
+        Ok(protocol.stream(iter))
     }
 }
 
@@ -620,6 +687,7 @@ mod tests {
                 model: "fixture",
                 messages: &[],
                 max_output_tokens: 64,
+                tools: &[],
             })
             .expect("the fixture stream opens");
         let events = drain(&mut ev);

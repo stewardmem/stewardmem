@@ -1,0 +1,12 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_4","status":"in_progress"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_4","role":"assistant","content":[],"status":"in_progress"}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_4","output_index":0,"content_index":0,"delta":"Partial "}
+
+event: error
+data: {"type":"error","code":"server_error","message":"The server had an error while processing your request."}
+

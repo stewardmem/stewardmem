@@ -25,7 +25,7 @@ use crate::loop_::breakers::{InvalidPromptBreaker, MalformedBreaker, MalformedDe
 use crate::loop_::compact::{CompactOutcome, CompactionArms, CompactionState, maybe_compact};
 use crate::protocol::{ContentBlock, Message, Role};
 use crate::stream::{
-    AssistantMessageEvent, StreamError, StreamFn, StreamRequest, ToolArgsAssembler,
+    AssistantMessageEvent, StreamError, StreamFn, StreamRequest, ToolArgsAssembler, ToolSpec,
 };
 use crate::tools::ToolRegistry;
 
@@ -187,10 +187,12 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         emit(&AgentEvent::TurnStart);
 
         // ── the inner turn: one staged provider invocation ──────────
+        let tool_specs: Vec<ToolSpec> = registry.defs().iter().map(ToolSpec::from_def).collect();
         let request = StreamRequest {
             model: &config.model,
             messages: context.messages(),
             max_output_tokens: config.max_output_tokens,
+            tools: &tool_specs,
         };
         let mut attempt = ManagedAttempt::new();
         let mut text = String::new();

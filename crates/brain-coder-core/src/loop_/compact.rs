@@ -159,6 +159,8 @@ pub fn maybe_compact(
         model,
         messages: &request_messages,
         max_output_tokens,
+        // The summary invocation is text-only: no tool may be called.
+        tools: &[],
     })? {
         match event? {
             AssistantMessageEvent::TextDelta { text } => summary.push_str(&text),

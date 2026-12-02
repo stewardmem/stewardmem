@@ -1,9 +1,11 @@
 //! The provider port's crate-side half (RP1): the byte-level SSE frame
-//! parser, the two protocol adapters (OpenAI-completions and
-//! Anthropic-messages, semantics ported from gjc's providers), and the
-//! retry classification. The adapters read a [`ByteSource`](crate::stream::ByteSource)
-//! the CALLER owns; the crate holds no HTTP stack — the kernel's locked
-//! reqwest fills the port at RP6 (one HTTP stack, per the standing law).
+//! parser, the protocol adapters (OpenAI-completions, Anthropic-messages,
+//! and — since the wire-port round — OpenAI-responses; semantics ported
+//! from gjc's providers), and the retry classification. The adapters read a
+//! [`ByteSource`](crate::stream::ByteSource) the CALLER owns; the crate
+//! holds no HTTP stack — the kernel's locked reqwest fills the port (one
+//! HTTP stack, per the standing law). Which adapter translates a stream is
+//! the crate's own table: [`Protocol`](crate::stream::Protocol).
 //!
 //! Parse discipline (note 06 §5, fail-closed): a malformed frame is a
 //! typed [`StreamError`](crate::stream::StreamError), never a skip; a
@@ -12,10 +14,15 @@
 
 mod anthropic;
 mod openai_compat;
+mod openai_responses;
 
 pub use anthropic::anthropic_stream;
 pub use openai_compat::openai_stop_reason;
 pub use openai_compat::openai_stream;
+/// The request-side half of the Responses wire: the body for
+/// `POST {base}/responses`, pure over the port's own words.
+pub use openai_responses::encode_request as encode_openai_responses_request;
+pub use openai_responses::openai_responses_stream;
 
 /// One parsed SSE frame: an optional `event:` name (Anthropic's vocabulary)
 /// and the joined `data:` payload. Comment lines (`:` prefix) are
