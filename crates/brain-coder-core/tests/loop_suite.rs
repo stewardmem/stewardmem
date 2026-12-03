@@ -619,6 +619,63 @@ fn scenario_i_ollama_truncated_call_pauses_and_is_kept() {
     assert_eq!(messages[2]["tool_name"], "write");
 }
 
+/// (j) THE PI-NATIVE CALL AFTER THINKING (rp8-replan W4, the W4d review's
+/// finding): a reply whose call sits after a thinking block at content
+/// index 1 commits exactly ONE call — no empty ghost call at slot 0 — and
+/// the next request still encodes.
+#[test]
+fn scenario_j_pi_native_call_after_thinking_commits_one_call() {
+    let provider = brain_coder_core::stream::FixtureStreamFn::pi_native(
+        include_bytes!("fixtures/pi-native/signed_thinking_tool_call.sse").to_vec(),
+    );
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let mut context = AppendOnlyContext::new();
+    context.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "read a.rs".into(),
+        }],
+    });
+    let config = LoopConfig {
+        max_turns: 1,
+        ..Default::default()
+    };
+    run_loop(
+        brain_coder_core::loop_::run_loop::LoopDeps {
+            stream_fn: &provider,
+            registry: &reg,
+            env: &loop_env(),
+            queues: &fx.queues,
+            cancel: &|| false,
+            config: &config,
+            emit: &mut |_| {},
+        },
+        &mut context,
+    );
+    let reply = context
+        .messages()
+        .iter()
+        .find(|m| m.role == Role::Assistant)
+        .expect("the reply");
+    let calls: Vec<(&str, &str)> = reply
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, vec![("toolu_1", "read"), ("toolu_2", "list")]);
+    brain_coder_core::provider::encode_pi_native_request(&StreamRequest {
+        model: "m",
+        messages: context.messages(),
+        max_output_tokens: 8,
+        tools: &[],
+    })
+    .expect("the next request encodes");
+}
+
 /// (g) CANCEL (A4 rehearsal): the tool sets the cancel flag; the run
 /// ends `cancelled` — never `completed` — and takes no further turns.
 /// The real seam enforces the same law at RP6 by dropping the receiver.

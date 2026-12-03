@@ -1,0 +1,12 @@
+data: {"type":"start","partial":{"role":"assistant","content":[],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":0}}
+
+data: {"type":"toolcall_start","contentIndex":0,"partial":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_9","name":"write","arguments":{}}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":0}}
+
+data: {"type":"toolcall_delta","contentIndex":0,"delta":"{\"path\":\"a.ts\",\"content\":\"line1","partial":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_9","name":"write","arguments":{"path":"a.ts"}}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":0}}
+
+data: {"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"toolu_9","name":"write","arguments":{"path":"a.ts"},"incompleteArguments":true,"incompleteArgumentsReason":"truncated"},"partial":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_9","name":"write","arguments":{"path":"a.ts"},"incompleteArguments":true,"incompleteArgumentsReason":"truncated"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":0}}
+
+data: {"type":"done","reason":"length","message":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_9","name":"write","arguments":{"path":"a.ts"},"incompleteArguments":true,"incompleteArgumentsReason":"truncated"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":5,"output":64,"cacheRead":0,"cacheWrite":0,"totalTokens":69,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"length","timestamp":0}}
+
+data: [DONE]
+

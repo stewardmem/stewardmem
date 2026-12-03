@@ -49,3 +49,16 @@ Wire shapes the fixtures pin:
   the message so the call never runs. Shapes from Ollama's documented
   `/api/chat` stream and gjc's `ollama.ts` plus its
   `ollama-truncated-toolcall` tests (gjc v0.22.3).
+- pi-native (`pi-native/`, rp8-replan W4): gjc's model-proxy wire.
+  `data: {AssistantMessageEvent}\n\n` frames with no `event:` names,
+  ending `data: [DONE]\n\n`; each event is canonical (`start`,
+  `text_start/delta/end`, `thinking_start/delta/end`,
+  `toolcall_start/delta/end`, `done` with `reason` and `message`,
+  `error` with `reason` and `error`), deltas carry the rolling `partial`
+  message, and `toolcall_end` carries the parsed `toolCall`. A body
+  without a `done`/`error` event (even with `[DONE]`) is a protocol
+  error; an `error` event, with or without its message (gjc's server
+  envelope `{"type":"error","reason":"error","errorMessage":…}`), is an
+  upstream error. Shapes from gjc's `pi-native-client.ts`,
+  `pi-native-server.ts`, `types.ts` and `pi-native-client.test.ts`
+  (gjc v0.22.3).

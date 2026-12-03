@@ -1475,6 +1475,7 @@ mod tests {
             ("anthropic-messages", Protocol::Anthropic),
             ("ollama-chat", Protocol::OllamaChat),
             ("Ollama", Protocol::OllamaChat),
+            ("pi_native", Protocol::PiNative),
         ] {
             assert_eq!(crate::stream::Protocol::from_name(name), Some(protocol));
             assert_eq!(
@@ -1484,6 +1485,7 @@ mod tests {
                     Protocol::Anthropic => "anthropic-messages",
                     Protocol::OpenAiResponses => "openai-responses",
                     Protocol::OllamaChat => "ollama-chat",
+                    Protocol::PiNative => "pi-native",
                 }
             );
         }

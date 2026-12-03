@@ -560,6 +560,9 @@ mod tests {
     const OLLAMA_PLAIN: &[u8] = include_bytes!(
         "../../crates/brain-coder-core/tests/fixtures/ollama-chat/plain_text_with_usage.ndjson"
     );
+    const PI_NATIVE_PLAIN: &[u8] = include_bytes!(
+        "../../crates/brain-coder-core/tests/fixtures/pi-native/plain_text_with_usage.sse"
+    );
 
     #[derive(Default)]
     struct WitnessLog {
@@ -962,6 +965,67 @@ mod tests {
         );
     }
 
+    /// W4: a coder turn over the pi-native wire as its CLIENT — the
+    /// canonical Context body on `/v1/pi/stream`, the cap and the sampling
+    /// contract in `options`, the bearer, and the canonical event stream
+    /// translated back. The server side (the route) is W5's; this run
+    /// only proves the client half against a scripted gjc-shaped server.
+    #[test]
+    fn the_pi_native_wire_runs_a_coder_turn() {
+        let rt = runtime();
+        let (addr, log) = spawn_witness(&rt, vec![Reply::Whole(sse_reply(PI_NATIVE_PLAIN))]);
+        let url = format!(
+            "http://127.0.0.1:{}{}",
+            addr.port(),
+            Protocol::PiNative.request_path()
+        );
+        let stream = WireStream::new(
+            Protocol::PiNative,
+            transport(&rt, &url, addr, fast_limits()),
+            Some("gw-bearer"),
+        )
+        .expect("the pi-native wire binds");
+        let out = coder_turn(&stream);
+        assert_eq!(
+            out.exit_code, 0,
+            "{:?}: {}",
+            out.stop_reason, out.final_text
+        );
+        assert_eq!(out.final_text, "hi there");
+        assert_eq!(out.usage.input, 4, "{:?}", out.usage);
+        assert_eq!(out.usage.output, 2, "{:?}", out.usage);
+        assert_eq!(log.accepts.load(Ordering::SeqCst), 1);
+        let requests = log.requests.lock().expect("witness log");
+        let (head, body) = &requests[0];
+        assert!(
+            head.starts_with("post /v1/pi/stream http/1.1\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains("authorization: bearer gw-bearer\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("accept: text/event-stream\r\n"), "{head}");
+        let body: serde_json::Value = serde_json::from_slice(body).expect("a JSON body");
+        assert_eq!(body["modelId"], "witness-model");
+        assert_eq!(body["stream"], true);
+        assert!(
+            body["options"]["maxTokens"].as_u64().is_some_and(|n| n > 0),
+            "{body}"
+        );
+        assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
+        assert!(
+            body["context"]["messages"]
+                .to_string()
+                .contains("say hello to the witness"),
+            "{body}"
+        );
+        assert!(
+            body["context"]["tools"].is_array(),
+            "tools ride as definitions: {body}"
+        );
+    }
+
     /// A redirect is a different endpoint: refused, and the redirect target
     /// is never dialed (its witness counts zero connections).
     #[test]
@@ -1106,6 +1170,7 @@ mod tests {
             Protocol::OpenAiCompat,
             Protocol::Anthropic,
             Protocol::OllamaChat,
+            Protocol::PiNative,
         ] {
             assert!(
                 WireStream::new(wire, transport(&rt, url, addr, fast_limits()), None).is_ok(),

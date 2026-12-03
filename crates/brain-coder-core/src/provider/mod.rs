@@ -1,7 +1,8 @@
 //! The provider port's crate-side half (RP1): the byte-level SSE frame
 //! parser, the protocol adapters (OpenAI-completions, Anthropic-messages,
 //! and — since the wire-port round — OpenAI-responses; since rp8-replan W4
-//! also Ollama chat over the NDJSON line parser; semantics ported
+//! also Ollama chat over the NDJSON line parser and the pi-native
+//! model-proxy wire in both directions; semantics ported
 //! from gjc's providers), and the retry classification. The adapters read a
 //! [`ByteSource`](crate::stream::ByteSource) the CALLER owns; the crate
 //! holds no HTTP stack — the kernel's locked reqwest fills the port (one
@@ -18,6 +19,7 @@ mod ndjson;
 mod ollama_chat;
 mod openai_compat;
 mod openai_responses;
+mod pi_native;
 
 pub use anthropic::anthropic_stream;
 /// The request-side half of the Messages wire (rp8-replan W4).
@@ -42,6 +44,13 @@ pub use openai_compat::{
 /// `POST {base}/responses`, pure over the port's own words.
 pub use openai_responses::encode_request as encode_openai_responses_request;
 pub use openai_responses::openai_responses_stream;
+/// The pi-native wire (rp8-replan W4): gjc's model-proxy transport, both
+/// halves — the client (encoder + stream) and the server (request decode +
+/// event encoder). No tool execution on this wire.
+pub use pi_native::{
+    PI_NATIVE_PATH, PiEventEncoder, PiNativeRequest, decode_request as decode_pi_native_request,
+    encode_request as encode_pi_native_request, pi_native_stream,
+};
 
 /// One parsed SSE frame: an optional `event:` name (Anthropic's vocabulary)
 /// and the joined `data:` payload. Comment lines (`:` prefix) are

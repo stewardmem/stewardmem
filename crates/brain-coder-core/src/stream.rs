@@ -265,6 +265,9 @@ pub enum Protocol {
     OpenAiResponses,
     /// Ollama's native chat (`POST /api/chat`, NDJSON) — rp8-replan W4.
     OllamaChat,
+    /// gjc's pi-native model proxy (`POST /v1/pi/stream`, SSE of canonical
+    /// assistant-message events) — rp8-replan W4.
+    PiNative,
 }
 
 impl Protocol {
@@ -277,6 +280,7 @@ impl Protocol {
             "anthropic-messages" | "anthropic" => Some(Protocol::Anthropic),
             "openai-responses" | "responses" => Some(Protocol::OpenAiResponses),
             "ollama-chat" | "ollama" => Some(Protocol::OllamaChat),
+            "pi-native" | "pi" => Some(Protocol::PiNative),
             _ => None,
         }
     }
@@ -288,6 +292,7 @@ impl Protocol {
             Protocol::Anthropic => "anthropic-messages",
             Protocol::OpenAiResponses => "openai-responses",
             Protocol::OllamaChat => "ollama-chat",
+            Protocol::PiNative => "pi-native",
         }
     }
 
@@ -303,6 +308,7 @@ impl Protocol {
             Protocol::Anthropic => "/messages",
             Protocol::OpenAiResponses => "/responses",
             Protocol::OllamaChat => "/api/chat",
+            Protocol::PiNative => crate::provider::PI_NATIVE_PATH,
         }
     }
 
@@ -311,16 +317,17 @@ impl Protocol {
     pub fn response_media_type(self) -> &'static str {
         match self {
             Protocol::OllamaChat => "application/x-ndjson",
-            Protocol::OpenAiCompat | Protocol::Anthropic | Protocol::OpenAiResponses => {
-                "text/event-stream"
-            }
+            Protocol::OpenAiCompat
+            | Protocol::Anthropic
+            | Protocol::OpenAiResponses
+            | Protocol::PiNative => "text/event-stream",
         }
     }
 
     /// Stamp the caller's sampling temperature where this wire reads it:
     /// the top-level `temperature` on every wire (the kernel's send seam
-    /// checks it there), and also `options.temperature` on Ollama, whose
-    /// chat route ignores a top-level field. A body that is not an object,
+    /// checks it there), and also `options.temperature` on Ollama and
+    /// pi-native, which read sampling from `options` only. A body that is not an object,
     /// or whose `options` is not one, is a typed refusal.
     pub fn stamp_temperature(
         self,
@@ -333,7 +340,7 @@ impl Protocol {
             ));
         };
         fields.insert("temperature".to_string(), serde_json::json!(temperature));
-        if self == Protocol::OllamaChat {
+        if matches!(self, Protocol::OllamaChat | Protocol::PiNative) {
             let options = fields
                 .entry("options")
                 .or_insert_with(|| serde_json::json!({}));
@@ -361,7 +368,10 @@ impl Protocol {
                     headers.push(("x-api-key", key.to_string()));
                 }
             }
-            Protocol::OpenAiCompat | Protocol::OpenAiResponses | Protocol::OllamaChat => {
+            Protocol::OpenAiCompat
+            | Protocol::OpenAiResponses
+            | Protocol::OllamaChat
+            | Protocol::PiNative => {
                 if let Some(key) = api_key {
                     headers.push(("authorization", format!("Bearer {key}")));
                 }
@@ -395,6 +405,7 @@ impl Protocol {
                 request,
                 &crate::provider::OllamaCompat::default(),
             ),
+            Protocol::PiNative => crate::provider::encode_pi_native_request(request),
         }
     }
 
@@ -408,6 +419,7 @@ impl Protocol {
             Protocol::Anthropic => Box::new(crate::provider::anthropic_stream(source)),
             Protocol::OpenAiResponses => Box::new(crate::provider::openai_responses_stream(source)),
             Protocol::OllamaChat => Box::new(crate::provider::ollama_chat_stream(source)),
+            Protocol::PiNative => Box::new(crate::provider::pi_native_stream(source)),
         }
     }
 }
@@ -427,6 +439,10 @@ impl FixtureStreamFn {
 
     pub fn ollama_chat(bytes: Vec<u8>) -> Self {
         Self::scripts(vec![(bytes, Protocol::OllamaChat)])
+    }
+
+    pub fn pi_native(bytes: Vec<u8>) -> Self {
+        Self::scripts(vec![(bytes, Protocol::PiNative)])
     }
 
     /// The multi-script form: one script per invocation, popped in order;
@@ -903,6 +919,26 @@ mod tests {
             vec![("authorization", "Bearer k".to_string())]
         );
         assert!(Protocol::OllamaChat.request_headers(None).is_empty());
+        let body = Protocol::PiNative
+            .encode_request(&request)
+            .expect("the pi-native wire encodes (W4)");
+        assert_eq!(body["modelId"], "m");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["options"]["maxTokens"], 7);
+        assert_eq!(Protocol::PiNative.request_path(), "/v1/pi/stream");
+        assert_eq!(
+            Protocol::PiNative.request_headers(Some("k")),
+            vec![("authorization", "Bearer k".to_string())]
+        );
+        assert_eq!(
+            Protocol::PiNative.response_media_type(),
+            "text/event-stream"
+        );
+        let mut body = serde_json::json!({ "options": { "maxTokens": 7 } });
+        Protocol::PiNative
+            .stamp_temperature(&mut body, 0.0)
+            .expect("stamps");
+        assert_eq!(body["options"]["temperature"], 0.0);
     }
 
     /// The response media type per wire, and the temperature stamp: the
