@@ -472,18 +472,18 @@ impl Executor for GjcExecutor {
 
         // A run that fails before its reader starts still closes its row.
         let close_early = |why: &str| -> ExecutorError {
-            match self.host.audit(
+            let closed = self.host.audit(
                 AuditKind::Workflow,
                 GJC_AUDIT_ACTOR,
                 &task.session_id,
                 AuditStatus::Denied,
                 &format!("gjc run ended: {why}"),
-            ) {
-                Ok(()) => ExecutorError::Unavailable(why.to_string()),
-                Err(_) => ExecutorError::Unavailable(format!(
-                    "{why}; the run's closing audit row also failed"
-                )),
-            }
+            );
+            ExecutorError::Unavailable(if closed.is_ok() {
+                why.to_string()
+            } else {
+                format!("{why}; the run's closing audit row also failed")
+            })
         };
         let mut child = command
             .spawn()
@@ -559,11 +559,11 @@ impl Executor for GjcExecutor {
             };
 
             let mut end: Option<End> = None;
-            let mut turns: u32 = 0; // turns OPENED
-            let mut effects: u64 = 0;
+            let mut turns = 0u32; // turns OPENED
+            let mut effects = 0u64;
             // Any audit write that failed, whatever else named the end.
             let mut audit_failed = false;
-            let mut read_total: usize = 0;
+            let mut read_total = 0usize;
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
             loop {
