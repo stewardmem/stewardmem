@@ -249,7 +249,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "coder bench",
         json: false,
         run: cmd_coder_bench,
-        usage: "brain coder bench --corpus PATH --db PATH [--arm scripted]\n                 (RP8: the preregistered bench runner — drives the executor seam per corpus\n                 task, scores the metrics per the preregistration, recounts the counters;\n                 the scripted arm replays each task's pinned reference diff — machinery\n                 validation, not model capability; --db REQUIRED, every task audits)",
+        usage: "brain coder bench --corpus PATH --db PATH [--arm scripted|live|gjc] [--wire NAME --base-url URL --model ID [--api-key-file PATH]]\n                 (RP8: the preregistered bench runner — drives the executor seam per corpus\n                 task, scores the metrics per the preregistration, recounts the counters;\n                 scripted replays each task's pinned reference diff (machinery validation,\n                 not model capability); live (rp8-replan W7) runs the native loop over the\n                 named wire, screened as coder print --live; gjc runs the second body at\n                 BRAIN_GJC_PATH (else beside brain), --model passed to gjc; live and gjc\n                 record compile@1/test@1 as not measured; --db REQUIRED, every task audits)",
     },
     Subcommand {
         name: "entity-collisions",
@@ -2669,26 +2669,84 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
         flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
     };
     let _ = positionals;
+    const USAGE: &str = "usage: brain coder bench --corpus PATH --db PATH [--arm scripted|live|gjc] \
+         [--wire NAME --base-url URL --model ID [--api-key-file PATH]]";
     let Some(corpus) = flag("corpus") else {
-        return usage_err(
-            "usage: brain coder bench --corpus PATH --db PATH [--arm scripted]".into(),
-        );
+        return usage_err(USAGE.into());
     };
     let Some(db) = flag("db") else {
         return usage_err(
             "coder bench needs --db PATH (the governed store the tasks audit into)".into(),
         );
     };
-    match flag("arm").as_deref() {
-        None | Some("scripted") => {}
-        Some(other) => {
+    // Each arm takes only its own flags: a stray one is a usage error,
+    // never silently ignored.
+    let stray = |allowed: &[&str]| -> Option<String> {
+        ["wire", "base-url", "model", "api-key-file"]
+            .iter()
+            .find(|name| flags.contains_key(**name) && !allowed.contains(name))
+            .map(|name| format!("--{name}"))
+    };
+    if flags.contains_key("arm") && flag("arm").is_none() {
+        return usage_err("--arm needs a value (scripted | live | gjc)".into());
+    }
+    let arm = flag("arm").unwrap_or_else(|| "scripted".into());
+    let allowed: &[&str] = match arm.as_str() {
+        "scripted" => &[],
+        "live" => &["wire", "base-url", "model", "api-key-file"],
+        "gjc" => &["model"],
+        other => {
             return Err(format!(
-                "unknown arm {other} — the live and T1 arms are preregistered UNAVAILABLE              (docs/coder/bench/RP8_PREREGISTRATION_2026-11-30.md §2); only `scripted` runs"
+                "unknown arm {other} (scripted | live | gjc); the T1 arm stays preregistered \
+                 UNAVAILABLE (docs/coder/bench/RP8_PREREGISTRATION_2026-11-30.md section 2)"
             ));
         }
+    };
+    if let Some(name) = stray(allowed) {
+        return usage_err(format!("{name} does not ride with --arm {arm}"));
+    }
+    // A named flag with no value is a usage error, never silently dropped.
+    if let Some(name) = allowed
+        .iter()
+        .find(|name| flags.contains_key(**name) && flag(name).is_none())
+    {
+        return usage_err(format!("--{name} needs a value"));
     }
     let tasks = brain_server::coder_bench::load_corpus(Path::new(&corpus))?;
-    let record = brain_server::coder_bench::run_validation(&tasks, Path::new(&db))?;
+    let record = match arm.as_str() {
+        "live" => {
+            let (Some(wire), Some(base_url), Some(model)) =
+                (flag("wire"), flag("base-url"), flag("model"))
+            else {
+                return usage_err(
+                    "coder bench --arm live needs --wire NAME --base-url URL --model ID \
+                     [--api-key-file PATH]"
+                        .into(),
+                );
+            };
+            let wire = brain_server::coder_cli::LiveWire {
+                wire,
+                base_url,
+                model,
+                api_key_file: flag("api-key-file").map(PathBuf::from),
+            };
+            brain_server::coder_bench::run_live(&tasks, Path::new(&db), &wire)?
+        }
+        "gjc" => {
+            let gjc = brain_server::config::gjc_path().ok_or_else(|| {
+                "no gjc path (BRAIN_GJC_PATH is unset and brain's own path is unreadable)"
+                    .to_string()
+            })?;
+            if !gjc.is_file() {
+                return Err(format!(
+                    "no gjc at {} (set BRAIN_GJC_PATH, or install it beside brain)",
+                    gjc.display()
+                ));
+            }
+            brain_server::coder_bench::run_gjc(&tasks, Path::new(&db), gjc, flag("model"))?
+        }
+        _ => brain_server::coder_bench::run_validation(&tasks, Path::new(&db))?,
+    };
     println!(
         "{}",
         serde_json::to_string_pretty(&record).map_err(|e| format!("record: {e}"))?

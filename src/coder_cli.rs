@@ -319,7 +319,7 @@ pub fn print_coder(
 /// literal (http or https), announced loudly on stderr; every other URL
 /// meets the production screen unchanged. The `BRAIN_GDL_PROVIDER_*` chat
 /// path is not read here.
-fn live_wire_provider(
+pub(crate) fn live_wire_provider(
     wire: &LiveWire,
     handle: tokio::runtime::Handle,
 ) -> Result<WireStream, String> {

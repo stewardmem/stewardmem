@@ -179,3 +179,20 @@ conditions an operator controls.
 
 **Operator signature (A-RP2):** signed in-session, 2026-12-02 ("Sign
 A-RP2"), against the wording at the top of this record.
+
+## 8. Addendum (2026-12-03, rp8-replan W7): a second caller, no new reader
+
+`brain coder bench --arm live` (W7) builds its provider with the same
+function `brain coder print --live` uses (`coder_cli::live_wire_provider`,
+now `pub(crate)` for that reason). The variable is still read by exactly
+one `std::env::var` call (`config::provider_local_profile`), from that one
+function, so the source pin in section 5 still holds. What changed is that
+two CLI commands now reach it, not one: section 2's "read in exactly one
+place (the `coder print --live` wire construction)" stays true of the
+place and no longer of the command. The act signed (A-RP2, verbatim at the
+top) names no command, and nothing about the screen moved: the same
+constructor, the same refusals, the same stderr warning, the same
+loopback-literal-only admission. The bench is the use the round's own
+runbook names for the profile (`--arm live` against llama-server on
+`127.0.0.1`). Recorded here for the operator; nothing new is signed.
+

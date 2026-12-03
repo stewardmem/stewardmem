@@ -22,6 +22,7 @@ mod compaction_probes;
 pub(crate) mod context;
 pub(crate) mod exec;
 pub mod executor;
+pub(crate) mod executor_gjc;
 pub mod executor_impl;
 pub(crate) mod hooks;
 pub(crate) mod pi_proxy;
