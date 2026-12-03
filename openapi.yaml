@@ -451,6 +451,74 @@ paths:
                     properties:
                       prompt_tokens: { type: integer }
                       total_tokens: { type: integer }
+  /v1/pi/stream:
+    post:
+      summary: >
+        The pi-native model proxy (rp8-replan W5): gjc's own wire, served.
+        A canonical pi-native Context comes in (`modelId`, `context`
+        {systemPrompt, messages, tools}, `options.maxTokens`); the kernel
+        asks the ONE configured local engine (`BRAIN_PI_UPSTREAM_URL`, a
+        loopback IP literal only, over `BRAIN_PI_UPSTREAM_WIRE`, default
+        openai-completions) and streams the reply back as canonical
+        AssistantMessageEvent SSE frames (`start`, `text_*`, `thinking_*`,
+        `toolcall_start`/`toolcall_end` (argument deltas are not sent; the
+        call rides whole in `toolcall_end`), then one `done` or `error`,
+        then `data: [DONE]`).
+        Tools ride as DEFINITIONS only: the model's calls come back as
+        events and the client runs its own tools. This route executes no
+        tool, reads and writes no store, and honours no client sampling
+        option (the kernel's sampling contract rides the upstream body).
+        Every string in every frame passes the read seam. At most two
+        streams run at once; a stream ends with an `error` event past 16 MiB
+        emitted or 660 s, and a client that stops reading for 30 s is dropped.
+      operationId: piStream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [context]
+              properties:
+                modelId:
+                  type: string
+                  description: Forwarded to the engine (≤ 256 bytes, no control characters).
+                context:
+                  type: object
+                  required: [messages]
+                  properties:
+                    systemPrompt: { type: array, items: { type: string } }
+                    messages: { type: array, items: { type: object } }
+                    tools: { type: array, items: { type: object } }
+                options:
+                  type: object
+                  properties:
+                    maxTokens:
+                      type: integer
+                      description: "Default 4096; capped at 32768."
+                stream:
+                  type: boolean
+                  description: "Only true (or absent) is served."
+      responses:
+        "200":
+          description: >
+            The turn as a text/event-stream; every data line is one JSON
+            AssistantMessageEvent, the last line `data: [DONE]`. An upstream
+            failure is an `error` event naming its class, never the
+            engine's prose. A disconnect closes the upstream request.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          description: pi_request_invalid — the body is not a pi-native request this route serves
+        "413":
+          description: payload_too_large — over the shared 1 MiB request cap
+        "503":
+          description: >
+            pi_upstream_unconfigured (the route is off) ·
+            pi_upstream_not_loopback (the configured URL is not a loopback IP
+            literal) · pi_upstream_misconfigured · pi_upstream_busy
   /ingest/markdown:
     post:
       summary: Ingest a markdown document (requires title)

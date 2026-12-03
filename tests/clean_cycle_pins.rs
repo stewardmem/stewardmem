@@ -469,7 +469,10 @@ fn r48_the_route_tables_are_unchanged() {
     // +4 rows (233): the scaffold registry's four surfaces (SI0, A-4,
     // 2026-11-29) - the two reads, the propose act, the sign. A named act,
     // not drift.
-    const OPEN_ROUTES: usize = 233;
+    // +1 row (234): rp8-replan W5's POST /v1/pi/stream (2026-12-03) - the
+    // pi-native model proxy (no tool execution); openapi.yaml + docs/api.md
+    // + gen:api in the same commit. A named act, not drift.
+    const OPEN_ROUTES: usize = 234;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -495,7 +498,10 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (222): SI1's bench-runs recording route (2026-11-30) — the
     // POST's Write gate beside the existing Read (A-3's shape: the CLI
     // computes, the route records). A named act, not drift.
-    const OPEN_GATES: usize = 222;
+    // +1 row (223): rp8-replan W5's POST /v1/pi/stream (2026-12-03) - Read
+    // on global, the /chat/turns posture (a model call, no store read or
+    // write). A named act, not drift.
+    const OPEN_GATES: usize = 223;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
@@ -515,11 +521,11 @@ fn r48_the_route_tables_are_unchanged() {
         .count();
     assert_eq!(
         routes, OPEN_ROUTES,
-        "OPENAPI_ROUTES holds {routes} rows; the count moves only with a round that names its routes (SI0, 2026-11-29, moved it 229 -> 233 with the scaffold registry's four surfaces)"
+        "OPENAPI_ROUTES holds {routes} rows; the count moves only with a round that names its routes (rp8-replan W5, 2026-12-03, moved it 233 -> 234 with POST /v1/pi/stream)"
     );
     assert_eq!(
         gates, OPEN_GATES,
-        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (SI1, 2026-11-30, moved it 221 -> 222 with the bench-runs recording route's Write gate)"
+        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (rp8-replan W5, 2026-12-03, moved it 222 -> 223 with POST /v1/pi/stream's Read gate)"
     );
 
     let role = read_repo("src/role.rs");

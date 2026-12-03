@@ -228,6 +228,7 @@ fn registered_methods() -> std::collections::HashMap<&'static str, Vec<(&'static
         include_str!("../src/server/router/compliance.rs"),
         include_str!("../src/server/router/workflow.rs"),
         include_str!("../src/server/router/auth.rs"),
+        include_str!("../src/server/router/pi.rs"),
     );
     let flat: &'static str = Box::leak(
         chain

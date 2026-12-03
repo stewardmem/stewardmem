@@ -10,6 +10,7 @@ pub mod chat;
 pub(crate) mod compliance;
 pub mod core;
 pub mod memory;
+pub(crate) mod pi;
 pub(crate) mod ump;
 pub(crate) mod workflow;
 // the route-coverage + route-authz guard tables (the wire's data): re-homed
@@ -211,7 +212,8 @@ pub fn app(state: Arc<AppState>) -> Router {
         .merge(ump::router())
         .merge(workflow::router())
         .merge(compliance::router())
-        .merge(auth::router());
+        .merge(auth::router())
+        .merge(pi::router());
     // the shared 1 MiB body limit FIRST, then the 1 GiB import dial merged
     // AFTER it (tower-http eager-application pitfall: an outer limit can
     // never be raised by an inner one — see memory::import_router).

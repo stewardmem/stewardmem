@@ -203,6 +203,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pi/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The pi-native model proxy (rp8-replan W5): gjc's own wire, served. A canonical pi-native Context comes in (`modelId`, `context` {systemPrompt, messages, tools}, `options.maxTokens`); the kernel asks the ONE configured local engine (`BRAIN_PI_UPSTREAM_URL`, a loopback IP literal only, over `BRAIN_PI_UPSTREAM_WIRE`, default openai-completions) and streams the reply back as canonical AssistantMessageEvent SSE frames (`start`, `text_*`, `thinking_*`, `toolcall_start`/`toolcall_end` (argument deltas are not sent; the call rides whole in `toolcall_end`), then one `done` or `error`, then `data: [DONE]`). Tools ride as DEFINITIONS only: the model's calls come back as events and the client runs its own tools. This route executes no tool, reads and writes no store, and honours no client sampling option (the kernel's sampling contract rides the upstream body). Every string in every frame passes the read seam. At most two streams run at once; a stream ends with an `error` event past 16 MiB emitted or 660 s, and a client that stops reading for 30 s is dropped. */
+        post: operations["piStream"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ingest/markdown": {
         parameters: {
             query?: never;
@@ -6476,6 +6493,65 @@ export interface operations {
                         };
                     };
                 };
+            };
+        };
+    };
+    piStream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Forwarded to the engine (≤ 256 bytes, no control characters). */
+                    modelId?: string;
+                    context: {
+                        systemPrompt?: string[];
+                        messages: Record<string, never>[];
+                        tools?: Record<string, never>[];
+                    };
+                    options?: {
+                        /** @description Default 4096; capped at 32768. */
+                        maxTokens?: number;
+                    };
+                    /** @description Only true (or absent) is served. */
+                    stream?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The turn as a text/event-stream; every data line is one JSON AssistantMessageEvent, the last line `data: [DONE]`. An upstream failure is an `error` event naming its class, never the engine's prose. A disconnect closes the upstream request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description pi_request_invalid — the body is not a pi-native request this route serves */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description payload_too_large — over the shared 1 MiB request cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description pi_upstream_unconfigured (the route is off) · pi_upstream_not_loopback (the configured URL is not a loopback IP literal) · pi_upstream_misconfigured · pi_upstream_busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -7296,6 +7296,10 @@ Final paragraph after the rule.";
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/auth.rs"
             )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/pi.rs"
+            )),
         );
         let mut handlers_for: std::collections::HashMap<(String, String), Vec<String>> =
             std::collections::HashMap::new();
@@ -7538,6 +7542,10 @@ Final paragraph after the rule.";
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/chat.rs"
                             )),
+                            "pi" => include_str!(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/src/handlers/pi.rs"
+                            )),
                             "chat_sessions" => include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/chat_sessions.rs"
@@ -7655,6 +7663,10 @@ Final paragraph after the rule.";
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/auth.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/pi.rs"
             )),
         );
         let pairs = collect_registrations(chain_src);
@@ -7800,6 +7812,10 @@ Final paragraph after the rule.";
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/auth.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/pi.rs"
             )),
         );
         let flat_chain: String = chain_src
@@ -9345,6 +9361,10 @@ Final paragraph after the rule.";
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/auth.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/pi.rs"
             )),
         );
         assert!(

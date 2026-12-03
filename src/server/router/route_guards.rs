@@ -163,6 +163,8 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/ingest/memory",
     "/search",
     "/v1/embeddings",
+    // rp8-replan W5: the pi-native model proxy (no tool execution).
+    "/v1/pi/stream",
     "/ingest/markdown",
     "/scholar/fetch",
     "/scholar/override",
@@ -480,6 +482,8 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/ingest/memory", "Write"),
     ("/search", "Read"),
     ("/v1/embeddings", "Write"),
+    // rp8-replan W5: the pi-native model proxy, the /chat/turns posture.
+    ("/v1/pi/stream", "Read"),
     ("/ingest/markdown", "Write"),
     ("/scholar/fetch", "Write"),
     ("/scholar/override", "Admin"),

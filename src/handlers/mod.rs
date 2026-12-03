@@ -51,6 +51,7 @@ pub mod mesh;
 pub mod model_registry;
 pub mod observe;
 pub mod parcels;
+pub mod pi;
 pub mod procedure;
 pub mod profiles;
 pub mod recall;

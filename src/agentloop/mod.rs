@@ -24,6 +24,7 @@ pub(crate) mod exec;
 pub mod executor;
 pub mod executor_impl;
 pub(crate) mod hooks;
+pub(crate) mod pi_proxy;
 pub(crate) mod provider;
 pub(crate) mod provider_afm;
 pub(crate) mod provider_http;

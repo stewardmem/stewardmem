@@ -1189,6 +1189,68 @@ pub fn parse_provider_local_profile(raw: Option<&str>) -> Result<bool, String> {
     }
 }
 
+/// The pi-native route's upstream engine (rp8-replan W5): the base URL of
+/// ONE local engine `POST /v1/pi/stream` proxies to. Review:
+/// `docs/coder/bench/W5_PI_ROUTE_SECURITY_NOTE_2026-12-03.md`.
+pub const PI_UPSTREAM_URL_ENV: &str = "BRAIN_PI_UPSTREAM_URL";
+/// The wire the pi-native route speaks to its upstream (default
+/// `openai-completions`, llama-server's native route).
+pub const PI_UPSTREAM_WIRE_ENV: &str = "BRAIN_PI_UPSTREAM_WIRE";
+
+/// The pi-native route's upstream, as configured: the operator's base URL
+/// and the wire's canonical name. The loopback screen is NOT here: the
+/// route admits the URL only through the live wire's loopback-literal
+/// constructor, at request time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiUpstream {
+    pub base_url: String,
+    pub wire: String,
+}
+
+/// `BRAIN_PI_UPSTREAM_URL` / `BRAIN_PI_UPSTREAM_WIRE`, read on each call.
+/// Unset or empty URL = the route is OFF (`Ok(None)`, a named refusal at
+/// the route). This is the route's own knob: it is not the coder CLI's
+/// local profile and does not read it.
+pub fn pi_upstream() -> Result<Option<PiUpstream>, String> {
+    parse_pi_upstream(
+        std::env::var("BRAIN_PI_UPSTREAM_URL").ok().as_deref(),
+        std::env::var("BRAIN_PI_UPSTREAM_WIRE").ok().as_deref(),
+    )
+}
+
+/// The pure half of [`pi_upstream`]. The wire must name one the crate
+/// encodes, and never `pi-native` itself (the route would proxy to a pi
+/// route, possibly its own). The URL is only bounded here; its screen is
+/// the loopback constructor's.
+pub fn parse_pi_upstream(
+    url: Option<&str>,
+    wire: Option<&str>,
+) -> Result<Option<PiUpstream>, String> {
+    let url = url.unwrap_or_default();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    if url.len() > 2048 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!(
+            "{PI_UPSTREAM_URL_ENV} is invalid (over 2048 bytes, whitespace or a control character)"
+        ));
+    }
+    let wire = match wire.unwrap_or_default() {
+        "" => brain_coder_core::stream::Protocol::OpenAiCompat,
+        name => brain_coder_core::stream::Protocol::from_name(name)
+            .ok_or_else(|| format!("{PI_UPSTREAM_WIRE_ENV}='{name}' names no known wire"))?,
+    };
+    if wire == brain_coder_core::stream::Protocol::PiNative {
+        return Err(format!(
+            "{PI_UPSTREAM_WIRE_ENV} may not be pi-native (the route would proxy to a pi route)"
+        ));
+    }
+    Ok(Some(PiUpstream {
+        base_url: url.trim_end_matches('/').to_string(),
+        wire: wire.name().to_string(),
+    }))
+}
+
 /// this round : the deny posture for a principal whose `roles` claim is EMPTY.
 ///
 /// **The default is `pass`, and that is load-bearing.** A principal with no
