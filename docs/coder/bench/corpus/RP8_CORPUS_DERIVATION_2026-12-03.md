@@ -1,7 +1,7 @@
 # S5: the RP8 corpus, derived (2026-12-03, rp8-replan)
 
 **Status:** 17 of 20. The rule yields 10 Rust tasks and **7** TS tasks.
-The gap needs an operator decision; nothing was substituted.
+The gap needed an operator decision; nothing was substituted. Decided 2026-12-04: run with 17 (see the end of this record).
 
 ## The rule (RP8 preregistration section 3, unchanged)
 
@@ -89,10 +89,10 @@ docs/coder/bench/corpus/rp8_corpus_2026-12-03.json --db <store>`
 (scripted arm) gives resolve@1 17/17, uncited claims 0, gate bypasses
 0.
 
-## The decision owed (the operator's)
+## The decision (the operator's)
 
 The preregistration says 20 tasks, 10 per language, no substitution.
-Options, none taken here:
+Options as presented:
 
 1. Run with 17 (10 Rust, 7 TS) and record the shortfall in the gate
    record.
@@ -103,3 +103,9 @@ Options, none taken here:
    before any run. Only 2 TS-only commits exist between `567f8f6c` and
    this record's base, so this alone gives at most 12 TS candidates and
    may still fall short.
+
+**Decided 2026-12-04, in-session, before any model run:** option 1, run
+with 17 tasks (10 Rust, 7 TS). The corpus file is used as derived; no
+task is added or substituted. The gate record states the shortfall:
+the TS half is 7, not 10, and per-language results are reported over
+the tasks that exist.
