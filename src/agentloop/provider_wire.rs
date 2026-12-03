@@ -481,7 +481,10 @@ impl WireStream {
         })?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static(protocol.response_media_type()),
+        );
         for (name, value) in protocol.request_headers(api_key) {
             let mut value = HeaderValue::from_str(&value).map_err(|_| {
                 StreamError::Protocol("a wire header value is not a valid header".into())
@@ -516,15 +519,12 @@ impl StreamFn for WireStream {
         // (provider_http's law, carried onto the wire path): stamped here at
         // the send seam and checked before the bytes leave — a body without
         // it is refused, never sent to inherit an upstream default.
-        let Some(fields) = body.as_object_mut() else {
-            return Err(StreamError::Protocol(
-                "the encoded body is not an object".into(),
-            ));
-        };
-        fields.insert(
-            "temperature".to_string(),
-            serde_json::json!(super::provider::SamplingContract::DECLARED.temperature),
-        );
+        // The crate's table places it where the wire reads it (Ollama:
+        // `options.temperature` too); the check below reads the top level.
+        self.protocol.stamp_temperature(
+            &mut body,
+            f64::from(super::provider::SamplingContract::DECLARED.temperature),
+        )?;
         super::provider::SamplingContract::check(&body)
             .map_err(|reason| StreamError::Protocol(reason.to_string()))?;
         let bytes = serde_json::to_vec(&body)
@@ -556,6 +556,9 @@ mod tests {
     );
     const COMPLETIONS_PLAIN: &[u8] = include_bytes!(
         "../../crates/brain-coder-core/tests/fixtures/openai/plain_text_with_usage.sse"
+    );
+    const OLLAMA_PLAIN: &[u8] = include_bytes!(
+        "../../crates/brain-coder-core/tests/fixtures/ollama-chat/plain_text_with_usage.ndjson"
     );
 
     #[derive(Default)]
@@ -900,6 +903,65 @@ mod tests {
         assert!(body.get("cache_control").is_none());
     }
 
+    /// W4: a coder turn over Ollama's native chat wire — the NDJSON body
+    /// (not SSE) on the server-root route `/api/chat`, the ndjson accept
+    /// header, the cap as `options.num_predict` and the sampling contract
+    /// stamped where Ollama reads it (`options.temperature`) as well as at
+    /// the top level the send seam checks.
+    #[test]
+    fn the_ollama_chat_wire_runs_a_coder_turn() {
+        let rt = runtime();
+        let mut reply = b"HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\n\
+                          connection: close\r\n\r\n"
+            .to_vec();
+        reply.extend_from_slice(OLLAMA_PLAIN);
+        let (addr, log) = spawn_witness(&rt, vec![Reply::Whole(reply)]);
+        let url = format!(
+            "http://127.0.0.1:{}{}",
+            addr.port(),
+            Protocol::OllamaChat.request_path()
+        );
+        let stream = WireStream::new(
+            Protocol::OllamaChat,
+            transport(&rt, &url, addr, fast_limits()),
+            None,
+        )
+        .expect("the ollama chat wire binds");
+        let out = coder_turn(&stream);
+        assert_eq!(
+            out.exit_code, 0,
+            "{:?}: {}",
+            out.stop_reason, out.final_text
+        );
+        assert_eq!(out.final_text, "Hello there.");
+        assert_eq!(out.usage.input, 26, "{:?}", out.usage);
+        assert_eq!(out.usage.output, 9, "{:?}", out.usage);
+        assert_eq!(log.accepts.load(Ordering::SeqCst), 1);
+        let requests = log.requests.lock().expect("witness log");
+        let (head, body) = &requests[0];
+        assert!(head.starts_with("post /api/chat http/1.1\r\n"), "{head}");
+        assert!(head.contains("accept: application/x-ndjson\r\n"), "{head}");
+        assert!(!head.contains("authorization:"), "{head}");
+        let body: serde_json::Value = serde_json::from_slice(body).expect("a JSON body");
+        assert_eq!(body["model"], "witness-model");
+        assert_eq!(body["stream"], true);
+        assert!(
+            body["options"]["num_predict"]
+                .as_u64()
+                .is_some_and(|n| n > 0),
+            "{body}"
+        );
+        assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
+        assert_eq!(body["temperature"].as_f64(), Some(0.0));
+        assert!(body.get("tool_choice").is_none(), "{body}");
+        assert!(
+            body["messages"]
+                .to_string()
+                .contains("say hello to the witness"),
+            "{body}"
+        );
+    }
+
     /// A redirect is a different endpoint: refused, and the redirect target
     /// is never dialed (its witness counts zero connections).
     #[test]
@@ -1040,7 +1102,11 @@ mod tests {
         let rt = runtime();
         let addr: SocketAddr = "127.0.0.1:9".parse().expect("addr");
         let url = "http://127.0.0.1:9/v1/x";
-        for wire in [Protocol::OpenAiCompat, Protocol::Anthropic] {
+        for wire in [
+            Protocol::OpenAiCompat,
+            Protocol::Anthropic,
+            Protocol::OllamaChat,
+        ] {
             assert!(
                 WireStream::new(wire, transport(&rt, url, addr, fast_limits()), None).is_ok(),
                 "{} encodes since W4",

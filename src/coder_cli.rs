@@ -325,7 +325,8 @@ fn live_wire_provider(
 ) -> Result<WireStream, String> {
     use brain_coder_core::stream::Protocol;
     let protocol = Protocol::from_name(&wire.wire).ok_or_else(|| {
-        "unknown --wire (openai-responses | openai-completions | anthropic-messages)".to_string()
+        "unknown --wire (openai-responses | openai-completions | anthropic-messages | ollama-chat)"
+            .to_string()
     })?;
     if wire.model.trim().is_empty()
         || wire.model.len() > 256

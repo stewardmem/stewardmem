@@ -1,0 +1,2 @@
+{"model":"qwen3:8b","message":{"role":"assistant","content":"","tool_calls":[{"type":"function","function":{"name":"glob","arguments":"{\"pattern\": \"*.rs\" }"}}]},"done":false}
+{"model":"qwen3:8b","message":{"role":"assistant","content":""},"done":true,"done_reason":"tool_calls","prompt_eval_count":12,"eval_count":7}

@@ -554,6 +554,71 @@ fn scenario_h_signed_and_redacted_reasoning_commit_for_replay() {
     );
 }
 
+/// (i) THE OLLAMA TRUNCATED CALL (rp8-replan W4): the wire's own bytes
+/// through the loop. A call whose string arguments were cut pauses the
+/// run before any tool round: the call is committed to the context (the
+/// record keeps it), the tool never runs, and the next request pairs it
+/// with the "no result" note and sends its arguments as `{}`.
+#[test]
+fn scenario_i_ollama_truncated_call_pauses_and_is_kept() {
+    let provider = brain_coder_core::stream::FixtureStreamFn::ollama_chat(
+        include_bytes!("fixtures/ollama-chat/truncated_tool_call.ndjson").to_vec(),
+    );
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let mut context = AppendOnlyContext::new();
+    context.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "write the file".into(),
+        }],
+    });
+    let out = run_loop(
+        brain_coder_core::loop_::run_loop::LoopDeps {
+            stream_fn: &provider,
+            registry: &reg,
+            env: &loop_env(),
+            queues: &fx.queues,
+            cancel: &|| false,
+            config: &LoopConfig::default(),
+            emit: &mut |_| {},
+        },
+        &mut context,
+    );
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    let last = context.messages().last().expect("the reply");
+    assert_eq!(last.role, Role::Assistant);
+    let call_name = last.content.iter().find_map(|b| match b {
+        ContentBlock::ToolUse { name, .. } => Some(name.as_str()),
+        _ => None,
+    });
+    assert_eq!(call_name, Some("write"), "the cut call is kept: {last:?}");
+    assert!(
+        !context.messages().iter().any(|m| m
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))),
+        "the tool never ran"
+    );
+    let body = brain_coder_core::provider::encode_ollama_chat_request(
+        &StreamRequest {
+            model: "m",
+            messages: context.messages(),
+            max_output_tokens: 8,
+            tools: &[],
+        },
+        &brain_coder_core::provider::OllamaCompat::default(),
+    )
+    .expect("the paused context still encodes");
+    let messages = body["messages"].as_array().expect("messages");
+    assert_eq!(
+        messages[1]["tool_calls"][0]["function"]["arguments"],
+        serde_json::json!({})
+    );
+    assert_eq!(messages[2]["role"], "tool");
+    assert_eq!(messages[2]["tool_name"], "write");
+}
+
 /// (g) CANCEL (A4 rehearsal): the tool sets the cancel flag; the run
 /// ends `cancelled` — never `completed` — and takes no further turns.
 /// The real seam enforces the same law at RP6 by dropping the receiver.

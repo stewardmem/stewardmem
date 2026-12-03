@@ -263,6 +263,8 @@ pub enum Protocol {
     Anthropic,
     /// The OpenAI Responses API (`POST /responses`, SSE of typed events).
     OpenAiResponses,
+    /// Ollama's native chat (`POST /api/chat`, NDJSON) — rp8-replan W4.
+    OllamaChat,
 }
 
 impl Protocol {
@@ -274,6 +276,7 @@ impl Protocol {
             "openai-completions" | "openai-compat" | "openai" => Some(Protocol::OpenAiCompat),
             "anthropic-messages" | "anthropic" => Some(Protocol::Anthropic),
             "openai-responses" | "responses" => Some(Protocol::OpenAiResponses),
+            "ollama-chat" | "ollama" => Some(Protocol::OllamaChat),
             _ => None,
         }
     }
@@ -284,19 +287,64 @@ impl Protocol {
             Protocol::OpenAiCompat => "openai-completions",
             Protocol::Anthropic => "anthropic-messages",
             Protocol::OpenAiResponses => "openai-responses",
+            Protocol::OllamaChat => "ollama-chat",
         }
     }
 
     /// The route under the operator's base URL (`--base-url …/v1` +
     /// this). The wire's own path, as the local engines serve it
     /// (llama-server's native `/v1/chat/completions`, `/v1/responses`,
-    /// `/v1/messages`).
+    /// `/v1/messages`). Ollama's native route sits at the server root, so
+    /// its base URL carries no `/v1` (`http://127.0.0.1:11434` +
+    /// `/api/chat`).
     pub fn request_path(self) -> &'static str {
         match self {
             Protocol::OpenAiCompat => "/chat/completions",
             Protocol::Anthropic => "/messages",
             Protocol::OpenAiResponses => "/responses",
+            Protocol::OllamaChat => "/api/chat",
         }
+    }
+
+    /// The media type the wire's response body streams in — the `accept`
+    /// header the transport sends.
+    pub fn response_media_type(self) -> &'static str {
+        match self {
+            Protocol::OllamaChat => "application/x-ndjson",
+            Protocol::OpenAiCompat | Protocol::Anthropic | Protocol::OpenAiResponses => {
+                "text/event-stream"
+            }
+        }
+    }
+
+    /// Stamp the caller's sampling temperature where this wire reads it:
+    /// the top-level `temperature` on every wire (the kernel's send seam
+    /// checks it there), and also `options.temperature` on Ollama, whose
+    /// chat route ignores a top-level field. A body that is not an object,
+    /// or whose `options` is not one, is a typed refusal.
+    pub fn stamp_temperature(
+        self,
+        body: &mut serde_json::Value,
+        temperature: f64,
+    ) -> Result<(), StreamError> {
+        let Some(fields) = body.as_object_mut() else {
+            return Err(StreamError::Protocol(
+                "the encoded body is not an object".into(),
+            ));
+        };
+        fields.insert("temperature".to_string(), serde_json::json!(temperature));
+        if self == Protocol::OllamaChat {
+            let options = fields
+                .entry("options")
+                .or_insert_with(|| serde_json::json!({}));
+            let Some(options) = options.as_object_mut() else {
+                return Err(StreamError::Protocol(
+                    "the encoded options are not an object".into(),
+                ));
+            };
+            options.insert("temperature".to_string(), serde_json::json!(temperature));
+        }
+        Ok(())
     }
 
     /// The wire's own request headers beyond the content negotiation the
@@ -313,7 +361,7 @@ impl Protocol {
                     headers.push(("x-api-key", key.to_string()));
                 }
             }
-            Protocol::OpenAiCompat | Protocol::OpenAiResponses => {
+            Protocol::OpenAiCompat | Protocol::OpenAiResponses | Protocol::OllamaChat => {
                 if let Some(key) = api_key {
                     headers.push(("authorization", format!("Bearer {key}")));
                 }
@@ -343,6 +391,10 @@ impl Protocol {
                 request,
                 &crate::provider::AnthropicCompat::default(),
             ),
+            Protocol::OllamaChat => crate::provider::encode_ollama_chat_request(
+                request,
+                &crate::provider::OllamaCompat::default(),
+            ),
         }
     }
 
@@ -355,6 +407,7 @@ impl Protocol {
             Protocol::OpenAiCompat => Box::new(crate::provider::openai_stream(source)),
             Protocol::Anthropic => Box::new(crate::provider::anthropic_stream(source)),
             Protocol::OpenAiResponses => Box::new(crate::provider::openai_responses_stream(source)),
+            Protocol::OllamaChat => Box::new(crate::provider::ollama_chat_stream(source)),
         }
     }
 }
@@ -370,6 +423,10 @@ impl FixtureStreamFn {
 
     pub fn openai_responses(bytes: Vec<u8>) -> Self {
         Self::scripts(vec![(bytes, Protocol::OpenAiResponses)])
+    }
+
+    pub fn ollama_chat(bytes: Vec<u8>) -> Self {
+        Self::scripts(vec![(bytes, Protocol::OllamaChat)])
     }
 
     /// The multi-script form: one script per invocation, popped in order;
@@ -833,6 +890,64 @@ mod tests {
         assert!(
             body.get("cache_control").is_none(),
             "the local profile caches nothing"
+        );
+        let body = Protocol::OllamaChat
+            .encode_request(&request)
+            .expect("the ollama chat wire encodes (W4)");
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["options"]["num_predict"], 7);
+        assert_eq!(Protocol::OllamaChat.request_path(), "/api/chat");
+        assert_eq!(
+            Protocol::OllamaChat.request_headers(Some("k")),
+            vec![("authorization", "Bearer k".to_string())]
+        );
+        assert!(Protocol::OllamaChat.request_headers(None).is_empty());
+    }
+
+    /// The response media type per wire, and the temperature stamp: the
+    /// top level on every wire, and `options.temperature` on Ollama too.
+    #[test]
+    fn pinned_media_types_and_the_temperature_stamp() {
+        assert_eq!(
+            Protocol::OllamaChat.response_media_type(),
+            "application/x-ndjson"
+        );
+        for wire in [
+            Protocol::OpenAiCompat,
+            Protocol::Anthropic,
+            Protocol::OpenAiResponses,
+        ] {
+            assert_eq!(wire.response_media_type(), "text/event-stream");
+            let mut body = serde_json::json!({ "model": "m" });
+            wire.stamp_temperature(&mut body, 0.0).expect("stamps");
+            assert_eq!(
+                body,
+                serde_json::json!({ "model": "m", "temperature": 0.0 })
+            );
+        }
+        let mut body = serde_json::json!({ "options": { "num_predict": 7 } });
+        Protocol::OllamaChat
+            .stamp_temperature(&mut body, 0.0)
+            .expect("stamps");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "temperature": 0.0,
+                "options": { "num_predict": 7, "temperature": 0.0 }
+            })
+        );
+        let mut bad = serde_json::json!({ "options": 1 });
+        assert!(
+            Protocol::OllamaChat
+                .stamp_temperature(&mut bad, 0.0)
+                .is_err()
+        );
+        let mut bad = serde_json::json!([]);
+        assert!(
+            Protocol::OpenAiCompat
+                .stamp_temperature(&mut bad, 0.0)
+                .is_err()
         );
     }
 }

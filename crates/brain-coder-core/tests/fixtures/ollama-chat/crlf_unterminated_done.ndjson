@@ -1,0 +1,3 @@
+{"model":"qwen3:8b","message":{"role":"assistant","content":"Hi"},"done":false}
+
+{"model":"qwen3:8b","message":{"role":"assistant","content":""},"done":true,"done_reason":"length","prompt_eval_count":3,"eval_count":1}

@@ -1,6 +1,7 @@
 //! The provider port's crate-side half (RP1): the byte-level SSE frame
 //! parser, the protocol adapters (OpenAI-completions, Anthropic-messages,
-//! and — since the wire-port round — OpenAI-responses; semantics ported
+//! and — since the wire-port round — OpenAI-responses; since rp8-replan W4
+//! also Ollama chat over the NDJSON line parser; semantics ported
 //! from gjc's providers), and the retry classification. The adapters read a
 //! [`ByteSource`](crate::stream::ByteSource) the CALLER owns; the crate
 //! holds no HTTP stack — the kernel's locked reqwest fills the port (one
@@ -13,6 +14,8 @@
 //! error; Display everywhere carries labels only.
 
 mod anthropic;
+mod ndjson;
+mod ollama_chat;
 mod openai_compat;
 mod openai_responses;
 
@@ -20,6 +23,13 @@ pub use anthropic::anthropic_stream;
 /// The request-side half of the Messages wire (rp8-replan W4).
 pub use anthropic::{
     AnthropicCompat, AnthropicToolChoice, encode_request as encode_anthropic_messages_request,
+};
+/// The NDJSON frame layer (rp8-replan W4): bounded line reassembly.
+pub use ndjson::{MAX_NDJSON_LINE_BYTES, NdjsonParser};
+/// The Ollama chat wire (rp8-replan W4): `POST {base}/api/chat`, NDJSON.
+pub use ollama_chat::{
+    OllamaCompat, OllamaThink, OllamaToolChoice, encode_request as encode_ollama_chat_request,
+    ollama_chat_stream, ollama_stop_reason,
 };
 pub use openai_compat::openai_stop_reason;
 pub use openai_compat::openai_stream;

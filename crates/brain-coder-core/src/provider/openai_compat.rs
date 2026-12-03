@@ -561,7 +561,7 @@ fn encode_assistant(message: &Message, out: &mut Vec<Value>) -> Result<(), Strea
 /// A `tool` message must answer a call of the assistant message right
 /// before its run; one whose call is gone (a compacted-away request) is
 /// refused by the wire, so it becomes a user text message, content kept.
-fn demote_orphan_tool_messages(messages: &mut [Value]) {
+pub(super) fn demote_orphan_tool_messages(messages: &mut [Value]) {
     let mut open: Vec<String> = Vec::new();
     for message in messages.iter_mut() {
         match message.get("role").and_then(Value::as_str) {
@@ -604,7 +604,7 @@ fn demote_orphan_tool_messages(messages: &mut [Value]) {
 /// Every assistant tool call must be answered by a `tool` message before
 /// the next non-tool message; a missing answer gets an explicit note,
 /// placed after the answers that did arrive.
-fn pair_orphan_calls(messages: &mut Vec<Value>) {
+pub(super) fn pair_orphan_calls(messages: &mut Vec<Value>) {
     let mut i = 0;
     while i < messages.len() {
         let open: Vec<String> = messages[i]

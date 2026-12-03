@@ -1473,6 +1473,8 @@ mod tests {
             ("Responses", Protocol::OpenAiResponses),
             ("openai_completions", Protocol::OpenAiCompat),
             ("anthropic-messages", Protocol::Anthropic),
+            ("ollama-chat", Protocol::OllamaChat),
+            ("Ollama", Protocol::OllamaChat),
         ] {
             assert_eq!(crate::stream::Protocol::from_name(name), Some(protocol));
             assert_eq!(
@@ -1481,6 +1483,7 @@ mod tests {
                     Protocol::OpenAiCompat => "openai-completions",
                     Protocol::Anthropic => "anthropic-messages",
                     Protocol::OpenAiResponses => "openai-responses",
+                    Protocol::OllamaChat => "ollama-chat",
                 }
             );
         }

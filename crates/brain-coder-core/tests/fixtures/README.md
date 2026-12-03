@@ -36,3 +36,16 @@ Wire shapes the fixtures pin:
   `error` event or a `failed`/`cancelled` status is an upstream error; an
   `incomplete` response pauses and any call still open hands the assembler
   its partial bytes (refused there, never executed).
+- Ollama chat (`ollama-chat/`, rp8-replan W4): NDJSON, one JSON object per
+  line (`application/x-ndjson`), no `data:` prefix and no terminator line.
+  Each line carries `message` (`role`, `content`, `thinking`,
+  `tool_calls[{id?, function:{index?, name, arguments}}]`, where
+  `arguments` is a JSON object on Ollama and a JSON string on some
+  compatible servers) and `done`; the last line has `done: true`,
+  `done_reason` (`stop` / `length` / `tool_calls` / absent) and the counts
+  `prompt_eval_count` / `eval_count`. An `{"error": "..."}` line is an
+  upstream failure. A stream without its `done` line is a protocol error;
+  a `length` stop, or string arguments that are not complete JSON, pause
+  the message so the call never runs. Shapes from Ollama's documented
+  `/api/chat` stream and gjc's `ollama.ts` plus its
+  `ollama-truncated-toolcall` tests (gjc v0.22.3).
