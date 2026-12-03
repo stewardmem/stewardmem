@@ -1,0 +1,189 @@
+[
+  {
+    "id": "rp8-rs-01",
+    "commit": "62ede8376b35ea4230ea9fcc65dd84ead0301ddd",
+    "files": [
+      "src/agentloop/cascade.rs",
+      "src/service/chat_support.rs"
+    ],
+    "brief": "22A S2 — cascade delegates: ONE matcher, two callers (the cors_layer_from_config precedent). judge_answer's span logic now calls service::chat_support — normalize_claim_span for both the sentence and each chunk, spans_verified for the per-chunk predicate, both QUALIFIED so the structural pin reads the delegation at the call sites — and cascade.rs hosts no second matcher: its own normalize + spans_verified + SPAN_NGRAM are DELETED (moved verbatim to chat_support at S1). The tc4 span-law pin re-points at the shared law (same fixtures, same law — the pin now proves the DELEGATION reads the same text the same way). THE NO-OP THEOREM, pinned (judge_derived_claims_are_quoted_exactly_when_cited): judge_answer derives cites BY the shared span law and claim_is_quoted's span arm IS that law, so every kernel-derived claim is quoted exactly when cited — the pin's prose is the adversarial shape (a sentence that shares the six-word span but is NOT contained, so the containment arm alone would call it paraphrase), and the cascade arm's support verdicts are unchanged by the cite-truth law. THE THREE DILLS, run and reverted from the round's own copies: (1) cascade's in-file suite green UNCHANGED at delegation — 25/25 (tc4 span law, sentence split, s3 writer config, tc5 escalation) — the F2 acceptance, delegation is a no-op for the judge; (2) a planted second matcher (a local fn normalize in cascade.rs) reds the S0e structural pin — 'cascade.rs hosts a SECOND matcher — the span law lives in service::chat_support and cascade delegates (one matcher, two callers)' — reverted green; (3) the span arm removed from claim_is_quoted (containment only) reds the no-op theorem — 'left: 0 right: 1' over the span-covered-not-contained sentence, proving the theorem's pin bites on exactly the arm that makes delegation a no-op — reverted green. NAMED DIVERGENCE: src/bin/cascade_bench.rs carries its own pre-existing copy of the span predicate — a bench harness's measured device, out of this round's surface, recorded in the register row; the dup-guard (git log -S normalize_claim_span) names one PRODUCTION implementation. NAMED SEMANTICS NOTE: the shared normalizer strips [n] cite markers, so a writer sentence quoting ACROSS a '[0]' marker now verifies where the old form counted the marker's digit as a foreign word — the prompt's ONE-normalizer law, applied symmetrically to claims and evidence; the tc4 fixtures carry no markers, so the suite is unchanged.",
+    "checker": "cargo check --all-targets; cargo test judge_derived_claims_are_quoted_exactly_when_cited",
+    "checker_tests_added_by_commit": [
+      "judge_derived_claims_are_quoted_exactly_when_cited"
+    ]
+  },
+  {
+    "id": "rp8-rs-02",
+    "commit": "6bee61d4802bd2ea4f063c47513b2570ed380d19",
+    "files": [
+      "src/agentloop/cascade.rs",
+      "src/handlers/chat.rs"
+    ],
+    "brief": "21 PIN COMPLIANCE — the round's own comments and log line met the standing gates, the pins doing their job on the round's code: the comments gate flagged four label-bearing lines (the S4/F4/F5/F3 references in the guard's and filter's doc comments) — dropped the labels, kept the invariant sentences (the round-20 house form; the gold-derivation line now states the shape it guards: an answer assembled from the stubs is the unverified-evidence shape the citation gate exists to close); the log-injection pin flagged the media-filter's dropped-count interpolation — the count now rides the LogValue sanitised seam (an interpolated value without it is a forged-entry shape, whatever its type). main_suite green 354/0 after; fmt clean.",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-03",
+    "commit": "f4c33c6bbd4f4808f111b39cb00848fa6d244c44",
+    "files": [
+      "src/doc_corrector.rs"
+    ],
+    "brief": "tests: the doc-corrector fixture root is per-call — the compliance-pack lane's 'write secret: NotFound' red (run 43627356511, job 132546218533) was a parallel-test race, not a regression. fixture_client keyed its temp root on the process id ALONE, so every test in the binary shared ONE directory while each test's end-of-run remove_dir_all deleted it out from under a sibling sitting between its create_dir_all and its secret write — the exact class of the scholar sa8 vec0 race fixed earlier this release window (shared global state + libtest's arbitrary thread order). The root now carries a per-call AtomicU64 sequence number, so the cleanups are independent by construction. VERIFIED locally: doc_corrector 12/12 ×3 consecutive parallel runs, and the full lib suite 2844 passed / 0 failed on this tree; cargo fmt --check clean.",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-04",
+    "commit": "8105ec9d979ea39c3be6438ee5218af605fccb06",
+    "files": [
+      "src/scholar.rs",
+      "src/watch.rs"
+    ],
+    "brief": "20 CODEQL REPAIR — rust/non-https-url #87 + #88 closed at the sink, not in the tests: both alerts' taint path is a TEST literal (the SSRF pin's http://www.ebi.ac.uk.evil.example.com at tests/scholar_adapter_pins.rs:212; the http://lobste.rs/rss.rss refusal pin at tests/watch_pins.rs:795) flowing through the shared transport get() into client.get(url) — the guards exist (assert_allowed_host's https:// strip_prefix; watch's parse + scheme check) but the RAW STRING reached the sink, so the analyzer could not connect guard to request. The enforcement point is now value-connected: scholar's live arm parses the URL, enforces scheme==https on the parsed value BEFORE any throttle budget is spent, and builds the request from that verified Url; watch hands the already-scheme-checked parsed Url to the client (was: the raw string). The pins stay intact — every refusal test still asserts its named error (10/10 scholar_adapter_pins, 31/31 watch_pins locally). CodeQL re-probes on the next analysis.",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-05",
+    "commit": "87cfe34323b1ee2d10380d84497315e0abe4a39e",
+    "files": [
+      "src/agentloop/cascade.rs",
+      "src/bin/cascade_bench.rs"
+    ],
+    "brief": "plans/improvements 17 verify-after 2: the pre-push lipstyk hook blocks on findings (hook mode: findings fail — my earlier manual run piped the exit through tail and read the wrong code) — the four findings fixed in the round's own files: parse_route_call's two-arm match simplified to the is_some/unwrap_or_else pair (the roster verdict and the fallback decision stay exactly the pinned semantics), escalation_refusal's value-match to the if-let (the refusal law unchanged), the bench's arm-B Option match to if-let and ngrams' elided lifetime (the S0 metric device byte-identical in behavior); hook gate exit 0, all 23 in-module pins green, fmt clean",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-06",
+    "commit": "aef9f3e89325901ff1ac000cbaf1c73fd2571c2b",
+    "files": [
+      "src/doc_corrector.rs"
+    ],
+    "brief": "plans/improvements 16 verify-after: the pre-push lipstyk hook scanned the WHOLE round's diff (base = origin/main — the per-commit gates each scanned only their working diff) and found ONE hint: the needless type annotation at doc_corrector.rs:241, answered in-kind (attempts = 0u32 — the annotation's intent kept, the redundancy gone); the gate is now clean on the full round diff",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-07",
+    "commit": "7fc6bb51334960f75f44ec14eff6e67bb739db1c",
+    "files": [
+      "src/bin/portal.rs",
+      "src/handlers/clients.rs",
+      "src/handlers/gate.rs",
+      "src/handlers/mod.rs",
+      "src/portal/mod.rs",
+      "src/service/journey.rs",
+      "src/service/mod.rs",
+      "src/spire_inventory.rs"
+    ],
+    "brief": "plans/improvements 15 verify-after: the architecture gates caught the round and were answered in-kind — the journey SQL moved to the service core, the portal fenced, the lipstyk warns answered",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-08",
+    "commit": "597fe74f7827a07e69a0856b54f6ad98001c7eac",
+    "files": [
+      "src/config.rs",
+      "src/scholar.rs"
+    ],
+    "brief": "improve07 S4+: the lipstyk gate's three findings on the changed lines fixed — the redundant attempt annotation dropped, the renderer's retracted match expressed as map/unwrap_or_else, the rate parse as let-else (semantics identical; scholar + config suites green)",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-09",
+    "commit": "9de29c41ae9e9ce4884e6d3b9b9891879f110ce8",
+    "files": [
+      "src/ingest_document.rs"
+    ],
+    "brief": "improve04: the lipstyk-gate's one warn — the two-arm match folds to transpose",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-rs-10",
+    "commit": "ec2f0b9a30d48e9a0aa9e4fcd9598d563e3f194d",
+    "files": [
+      "src/migrate_merge.rs",
+      "src/workflow/reflection.rs"
+    ],
+    "brief": "fix(audit): the frozen reflection split is unkeyed by construction; the merge tests fence the process chain key",
+    "checker": "cargo check --all-targets; cargo test ",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-01",
+    "commit": "5507455ce64d8843d63adc8f9c381a2ad73abb68",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte"
+    ],
+    "brief": "fix(shell): the session date-group container becomes a section — the pre-push gate's slop law caught the S11 markup's 5-level div nest (div > div > div > ul > li); section + heading breaks the div chain with the same testids, the 13 session/appshell pins green, svelte-check 0/0",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-02",
+    "commit": "ddd8e255747d91e075de4d91a786cd91bebc335d",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte",
+      "shell/src/lib/shell/local-day.ts",
+      "shell/src/lib/shell/sessions.svelte.ts"
+    ],
+    "brief": "fix(shell): UI2 S11 the local-day boundary moves to a plain module",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-03",
+    "commit": "9b82b98bca1bc117ad86c9409bedb4282f56422e",
+    "files": [
+      "shell/src/routes/+page.svelte"
+    ],
+    "brief": "feat(shell): UI2 S8 composer breathing room",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-04",
+    "commit": "92b25503578d4a249b98f3901250f89edf1d7698",
+    "files": [
+      "shell/src/routes/+page.svelte"
+    ],
+    "brief": "feat(shell): UI2 S6 the three chips read as buttons",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-05",
+    "commit": "db117df364b45f9d5c93e65f48572a7e0cbdc490",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte"
+    ],
+    "brief": "feat(shell): UI2 S5 a ring on the review badge",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-06",
+    "commit": "81370824c10f458864bba9aa3496b0004385d6ba",
+    "files": [
+      "shell/src/lib/components/KernelGate.svelte"
+    ],
+    "brief": "style(shell): the posture labels' has-[:checked] arbitrary variant becomes the has-checked shorthand — the tailwind linter's three warnings on KernelGate.svelte cleared at the source, same compiled CSS (&:has(*:checked)) in the modern spelling. Caught by the editor's diagnostics sweep alongside a pre-existing type error in sidecar-bundle.test.ts's cryptex tests — that fix (PathLike probe param) rides the concurrent session's uncommitted round it belongs to, not this commit.",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  },
+  {
+    "id": "rp8-ts-07",
+    "commit": "36195da9070140fbf0ea3a16be14eb36cf44074e",
+    "files": [
+      "shell/src/lib/api/schema.d.ts"
+    ],
+    "brief": "regen: the typed client was stale at 1.29.22 — the drift gate was RED at HEAD",
+    "checker": "pnpm -C shell check",
+    "checker_tests_added_by_commit": []
+  }
+]
