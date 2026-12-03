@@ -121,6 +121,20 @@ pub enum AssistantMessageEvent {
     ThinkingDelta {
         text: String,
     },
+    /// A thinking block closed on the wire (rp8-replan W4, Anthropic's
+    /// `content_block_stop` for a thinking block): it closes the thinking
+    /// streamed since the last close into ONE block, with the block's
+    /// `signature_delta` when it had one. Emitted for every thinking block,
+    /// signed or not, so an unsigned block never merges into a later
+    /// signed one. Wires without block boundaries never emit it.
+    ThinkingBlockEnd {
+        signature: Option<String>,
+    },
+    /// An encrypted reasoning block (Anthropic's `redacted_thinking`):
+    /// opaque, never shown, kept for replay.
+    RedactedThinking {
+        data: String,
+    },
     /// A tool call opened: its index (the wire's own slot number), id, name.
     ToolCallStart {
         index: u32,
@@ -308,10 +322,11 @@ impl Protocol {
         headers
     }
 
-    /// The request body for this wire, pure over the port's own words. A
-    /// wire whose encoder has not landed refuses typed — never a guessed
-    /// body (rp8-replan W4: Responses and chat-completions encode; the
-    /// messages encoder lands with the anthropic completion stage).
+    /// The request body for this wire, pure over the port's own words,
+    /// under each wire's local-profile defaults (rp8-replan W4: every wire
+    /// encodes; the match is exhaustive, so a new wire without an encoder
+    /// does not compile). A caller with another endpoint's quirks calls the
+    /// wire's encoder directly.
     pub fn encode_request(
         self,
         request: &StreamRequest<'_>,
@@ -324,10 +339,10 @@ impl Protocol {
                 request,
                 &crate::provider::OpenAiCompat::default(),
             ),
-            Protocol::Anthropic => Err(StreamError::Protocol(format!(
-                "no request encoder for wire {} yet",
-                self.name()
-            ))),
+            Protocol::Anthropic => crate::provider::encode_anthropic_messages_request(
+                request,
+                &crate::provider::AnthropicCompat::default(),
+            ),
         }
     }
 
@@ -810,12 +825,14 @@ mod tests {
         assert_eq!(body["stream"], true);
         assert_eq!(body["max_tokens"], 7, "the local profile's cap field");
         assert_eq!(body["stream_options"]["include_usage"], true);
+        let body = Protocol::Anthropic
+            .encode_request(&request)
+            .expect("the messages wire encodes (W4)");
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["max_tokens"], 7);
         assert!(
-            matches!(
-                Protocol::Anthropic.encode_request(&request),
-                Err(StreamError::Protocol(_))
-            ),
-            "anthropic refuses typed until its encoder lands"
+            body.get("cache_control").is_none(),
+            "the local profile caches nothing"
         );
     }
 }

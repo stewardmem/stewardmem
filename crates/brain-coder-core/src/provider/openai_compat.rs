@@ -420,6 +420,7 @@ pub fn encode_request(
         }
     }
     pair_orphan_calls(&mut messages);
+    demote_orphan_tool_messages(&mut messages);
 
     let mut all: Vec<Value> = Vec::new();
     if !systems.is_empty() {
@@ -516,7 +517,11 @@ fn encode_assistant(message: &Message, out: &mut Vec<Value>) -> Result<(), Strea
     for block in &message.content {
         match block {
             ContentBlock::Text { text: t } if !t.trim().is_empty() => text.push_str(t),
-            ContentBlock::Text { .. } | ContentBlock::Thinking { .. } => {}
+            // Reasoning is not replayed on this wire; Anthropic's redacted
+            // blocks belong to the wire that produced them.
+            ContentBlock::Text { .. }
+            | ContentBlock::Thinking { .. }
+            | ContentBlock::RedactedThinking { .. } => {}
             ContentBlock::ToolUse {
                 id,
                 name,
@@ -551,6 +556,49 @@ fn encode_assistant(message: &Message, out: &mut Vec<Value>) -> Result<(), Strea
     }
     out.push(msg);
     Ok(())
+}
+
+/// A `tool` message must answer a call of the assistant message right
+/// before its run; one whose call is gone (a compacted-away request) is
+/// refused by the wire, so it becomes a user text message, content kept.
+fn demote_orphan_tool_messages(messages: &mut [Value]) {
+    let mut open: Vec<String> = Vec::new();
+    for message in messages.iter_mut() {
+        match message.get("role").and_then(Value::as_str) {
+            Some("tool") => {
+                let id = message
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !open.iter().any(|o| o == id) {
+                    let body = message
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    *message = json!({
+                        "role": "user",
+                        "content": [{
+                            "type": "text",
+                            "text": format!("(the result of an earlier tool call whose request is no longer in context)\n{body}"),
+                        }],
+                    });
+                    open.clear();
+                }
+            }
+            _ => {
+                open = message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+        }
+    }
 }
 
 /// Every assistant tool call must be answered by a `tool` message before
@@ -787,6 +835,10 @@ mod tests {
                 content: vec![
                     ContentBlock::Thinking {
                         text: "need the file".into(),
+                        signature: None,
+                    },
+                    ContentBlock::RedactedThinking {
+                        data: "opaque".into(),
                     },
                     ContentBlock::Text {
                         text: "Reading.".into(),
@@ -938,6 +990,50 @@ mod tests {
             })
         );
         assert_eq!(msgs[4]["role"], "user");
+    }
+
+    /// A tool message whose call is no longer in context becomes user text,
+    /// content kept; answered ones stay tool messages.
+    #[test]
+    fn pinned_orphan_tool_messages_become_user_text() {
+        let result = |id: &str, body: &str| ContentBlock::ToolResult {
+            call_id: id.into(),
+            ok: true,
+            preview: body.into(),
+            truncated: false,
+        };
+        let messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![result("gone", "OLD")],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "a".into(),
+                    name: "read".into(),
+                    arguments_json: "{}".into(),
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![result("a", "A")],
+            },
+        ];
+        let body =
+            encode_request(&request(&messages, &[]), &OpenAiCompat::default()).expect("encodes");
+        let msgs = body["messages"].as_array().expect("messages");
+        assert_eq!(msgs[0]["role"], "user");
+        assert!(
+            msgs[0]["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .ends_with("\nOLD")
+        );
+        assert_eq!(
+            msgs[2],
+            json!({ "role": "tool", "tool_call_id": "a", "content": "A" })
+        );
     }
 
     /// The typed refusals: an empty call id, a tool result on an assistant

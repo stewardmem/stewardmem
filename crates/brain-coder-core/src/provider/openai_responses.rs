@@ -965,10 +965,11 @@ fn encode_message<'m>(
                         "content": [{ "type": "output_text", "text": text, "annotations": [] }],
                         "status": "completed",
                     })),
-                    // No signature to replay yet (the completion stage
-                    // carries it); the text itself is never re-sent as a
-                    // visible message.
-                    ContentBlock::Thinking { .. } => {}
+                    // Reasoning is not replayed on this wire (its items
+                    // carry no signature the port keeps); the text itself is
+                    // never re-sent as a visible message. Anthropic's
+                    // redacted blocks belong to the wire that produced them.
+                    ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. } => {}
                     ContentBlock::ToolUse {
                         id,
                         name,
@@ -1287,6 +1288,10 @@ mod tests {
                 content: vec![
                     ContentBlock::Thinking {
                         text: "hidden".into(),
+                        signature: Some("sig".into()),
+                    },
+                    ContentBlock::RedactedThinking {
+                        data: "opaque".into(),
                     },
                     ContentBlock::ToolUse {
                         id: "call_a|item_a".into(),

@@ -197,6 +197,10 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         let mut attempt = ManagedAttempt::new();
         let mut text = String::new();
         let mut thinking = String::new();
+        // Reasoning blocks the wire closed (rp8-replan W4: thinking, signed
+        // or not, and redacted), in WIRE order — the replay needs it;
+        // `thinking` holds the still-open tail.
+        let mut reasoning: Vec<ContentBlock> = Vec::new();
         let mut calls: Vec<PendingCall> = Vec::new();
         let mut assembler = ToolArgsAssembler::default();
         let mut wire_stop: Option<StopReason> = None;
@@ -294,6 +298,24 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                             thinking.push_str(&t);
                             attempt.stage(AgentEvent::ThinkingDelta { text: t });
                         }
+                        // Not shown: kept for the wire's replay only.
+                        AssistantMessageEvent::ThinkingBlockEnd { signature } => {
+                            let text = std::mem::take(&mut thinking);
+                            let signature = signature.filter(|s| !s.is_empty());
+                            if !text.is_empty() || signature.is_some() {
+                                reasoning.push(ContentBlock::Thinking { text, signature });
+                            }
+                        }
+                        AssistantMessageEvent::RedactedThinking { data } => {
+                            // An open thinking tail precedes it on the wire.
+                            if !thinking.is_empty() {
+                                reasoning.push(ContentBlock::Thinking {
+                                    text: std::mem::take(&mut thinking),
+                                    signature: None,
+                                });
+                            }
+                            reasoning.push(ContentBlock::RedactedThinking { data });
+                        }
                         AssistantMessageEvent::ToolCallStart { index, id, name } => {
                             assembler.start(index, &id, &name);
                             while calls.len() <= index as usize {
@@ -367,9 +389,11 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         if !text.is_empty() {
             blocks.push(ContentBlock::Text { text: text.clone() });
         }
+        blocks.extend(reasoning.iter().cloned());
         if !thinking.is_empty() {
             blocks.push(ContentBlock::Thinking {
                 text: thinking.clone(),
+                signature: None,
             });
         }
         let mut malformed_count = 0usize;

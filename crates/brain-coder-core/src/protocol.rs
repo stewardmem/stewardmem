@@ -34,8 +34,19 @@ pub enum ContentBlock {
     Text {
         text: String,
     },
+    /// Reasoning text. `signature` is the provider's proof over it
+    /// (Anthropic's `signature_delta`), replayed verbatim; absent for the
+    /// wires that sign nothing. Optional on the wire so contexts written
+    /// before rp8-replan W4 still read.
     Thinking {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    /// Anthropic's encrypted reasoning (rp8-replan W4): opaque bytes,
+    /// never shown, replayed verbatim to the wire that produced them.
+    RedactedThinking {
+        data: String,
     },
     ToolUse {
         id: String,
@@ -73,7 +84,17 @@ mod tests {
     fn pinned_protocol_roundtrips_every_variant() {
         let blocks = vec![
             ContentBlock::Text { text: "hi".into() },
-            ContentBlock::Thinking { text: "hm".into() },
+            ContentBlock::Thinking {
+                text: "hm".into(),
+                signature: None,
+            },
+            ContentBlock::Thinking {
+                text: "hm".into(),
+                signature: Some("sig".into()),
+            },
+            ContentBlock::RedactedThinking {
+                data: "opaque".into(),
+            },
             ContentBlock::ToolUse {
                 id: "t1".into(),
                 name: "read".into(),

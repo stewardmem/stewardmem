@@ -483,6 +483,77 @@ fn scenario_f_budget_exhaustion_stops_cleanly() {
     assert_eq!(provider.invocations(), 2, "the third turn never invoked");
 }
 
+/// (h) SIGNED REASONING (rp8-replan W4): every block end closes the
+/// thinking streamed before it, so blocks stay separate and an unsigned
+/// block never takes the next block's signature; a redacted block is kept
+/// verbatim; all in wire order; the open tail commits as before. None of
+/// them reaches the event stream beyond the thinking text itself.
+#[test]
+fn scenario_h_signed_and_redacted_reasoning_commit_for_replay() {
+    let provider = ScriptedProvider::new(vec![ScriptedRun::Events(vec![
+        thinking_delta("first"),
+        AssistantMessageEvent::ThinkingBlockEnd {
+            signature: Some("sig-1".into()),
+        },
+        thinking_delta("unsigned"),
+        AssistantMessageEvent::ThinkingBlockEnd { signature: None },
+        thinking_delta("second"),
+        AssistantMessageEvent::ThinkingBlockEnd {
+            signature: Some("sig-2".into()),
+        },
+        AssistantMessageEvent::RedactedThinking {
+            data: "opaque".into(),
+        },
+        thinking_delta("tail"),
+        text_delta("done"),
+        done_completed(),
+    ])]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, events, ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let last = ctx.messages().last().expect("the reply");
+    assert_eq!(last.role, Role::Assistant);
+    assert_eq!(
+        last.content,
+        vec![
+            ContentBlock::Text {
+                text: "done".into()
+            },
+            ContentBlock::Thinking {
+                text: "first".into(),
+                signature: Some("sig-1".into()),
+            },
+            ContentBlock::Thinking {
+                text: "unsigned".into(),
+                signature: None,
+            },
+            ContentBlock::Thinking {
+                text: "second".into(),
+                signature: Some("sig-2".into()),
+            },
+            ContentBlock::RedactedThinking {
+                data: "opaque".into()
+            },
+            ContentBlock::Thinking {
+                text: "tail".into(),
+                signature: None,
+            },
+        ]
+    );
+    let shown: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ThinkingDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown, "firstunsignedsecondtail",
+        "signatures and redacted data are never shown"
+    );
+}
+
 /// (g) CANCEL (A4 rehearsal): the tool sets the cancel flag; the run
 /// ends `cancelled` — never `completed` — and takes no further turns.
 /// The real seam enforces the same law at RP6 by dropping the receiver.

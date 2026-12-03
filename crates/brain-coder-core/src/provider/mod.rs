@@ -17,6 +17,10 @@ mod openai_compat;
 mod openai_responses;
 
 pub use anthropic::anthropic_stream;
+/// The request-side half of the Messages wire (rp8-replan W4).
+pub use anthropic::{
+    AnthropicCompat, AnthropicToolChoice, encode_request as encode_anthropic_messages_request,
+};
 pub use openai_compat::openai_stop_reason;
 pub use openai_compat::openai_stream;
 /// The request-side half of the chat-completions wire (rp8-replan W4): the
