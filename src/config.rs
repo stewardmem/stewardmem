@@ -2796,6 +2796,36 @@ pub fn afm_bridge_path() -> Option<std::path::PathBuf> {
     exe.parent().map(|dir| dir.join("brain-afm"))
 }
 
+/// The env knob that names gjc explicitly (rp8-replan W6).
+pub const GJC_PATH_ENV: &str = "BRAIN_GJC_PATH";
+
+/// gjc, the governed second body (rp8-replan W6): `BRAIN_GJC_PATH` when set
+/// and non-empty, else `gjc` beside the running executable (the
+/// `afm_bridge_path` pattern: the Tools pkg, the Linux tarball and
+/// `scripts/install-service.sh` all land it there). `None` only when the
+/// executable's own path cannot be read. The caller checks the file exists;
+/// a missing gjc is a named refusal at the executor, never a crash.
+pub fn gjc_path() -> Option<std::path::PathBuf> {
+    gjc_path_from(
+        std::env::var(GJC_PATH_ENV).ok().as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    )
+}
+
+/// The pure half of [`gjc_path`], so both arms are testable without env.
+pub fn gjc_path_from(
+    explicit: Option<&str>,
+    exe: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    if let Some(explicit) = explicit {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(std::path::PathBuf::from(trimmed));
+        }
+    }
+    exe?.parent().map(|dir| dir.join("gjc"))
+}
+
 /// The Tier-2 document converter path (`BRAIN_DOCLING_PATH`, IMPROVE04 S4) —
 /// the operator-configured seam for the ocr/docling tier of
 /// `POST /ingest/document`. Strictly operator-configured (unlike
@@ -3001,6 +3031,26 @@ impl QualityConfig {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// gjc resolves the afm_bridge_path way: the explicit knob first, then
+    /// `gjc` beside the running executable (rp8-replan W6).
+    #[test]
+    fn gjc_path_is_the_knob_then_the_exe_sibling() {
+        let exe = std::path::Path::new("/opt/stewardmem/bin/brain-server");
+        assert_eq!(
+            gjc_path_from(Some(" /x/gjc "), Some(exe)),
+            Some(std::path::PathBuf::from("/x/gjc"))
+        );
+        assert_eq!(
+            gjc_path_from(Some("  "), Some(exe)),
+            Some(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
+        );
+        assert_eq!(
+            gjc_path_from(None, Some(exe)),
+            Some(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
+        );
+        assert_eq!(gjc_path_from(None, None), None);
+    }
 
     /// A cleartext sink carries signed, subject-bearing payloads (an alert, an
     /// Art-19 DSAR notification). `https://` is the only admitted scheme and

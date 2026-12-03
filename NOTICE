@@ -4,3 +4,19 @@ Copyright 2026 Mark Fietje
 This product includes software developed by Mark Fietje
 (https://github.com/markfietje/brain-server), licensed to the public under
 the Apache License, Version 2.0.
+
+This product's desktop app (StewardMem.app, Developer ID edition), Tools
+package and Linux tarball include gjc (gajae-code's
+coding agent, https://github.com/markfietje/gajae-code), built unmodified
+from its pinned source commit and distributed under the MIT License:
+
+  Copyright (c) 2025-2026 Yeachan-Heo and Gajae Code Contributors
+
+gjc vendors MIT-licensed code from pi-mono and oh-my-pi:
+
+  Copyright (c) 2025 Mario Zechner, 2025-2026 Can Bölük, and 2026 Stencil
+  Labs, Inc.
+
+and other MIT-licensed sources (reuben olinsky, Michael Liv, fivetaku). The
+full attribution is gajae-code's NOTICE.md and LICENSE at the pinned commit
+named in scripts/gjc-sidecar.sh.

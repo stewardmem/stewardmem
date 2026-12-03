@@ -114,6 +114,67 @@ const TARGETS = [
 // from the release assets.
 const SWIFT_TARGET = { triple: 'aarch64-apple-darwin', arch: 'arm64' };
 
+// gjc (rp8-replan W6, the operator's decision B, 2026-12-03): the governed
+// second coding body rides INSIDE the Developer ID app beside the kernel. It
+// is not built here: `scripts/gjc-sidecar.sh` builds it from its pinned
+// source into target/gjc/ with a provenance record (CI downloads the
+// build-gjc artifact there). The stage checks the record against the pins
+// and the bytes, then stages ONE thin arm64 file like the Swift sidecars.
+// In the bundle gjc carries its OWN entitlements (scripts/gjc-entitlements
+// .plist, applied by scripts/seal-gjc-in-app.sh: the Bun JIT set, no
+// sandbox); the verify walk below demands them on gjc and refuses them on
+// every other Mach-O.
+const GJC_NAME = 'gjc';
+const GJC_BUILT = join(REPO_ROOT, 'target', 'gjc', 'gjc-darwin-arm64');
+const GJC_SCRIPT = join(REPO_ROOT, 'scripts', 'gjc-sidecar.sh');
+export const GJC_ENTITLEMENT_KEYS = [
+	'com.apple.security.cs.allow-dyld-environment-variables',
+	'com.apple.security.cs.allow-jit',
+	'com.apple.security.cs.allow-unsigned-executable-memory',
+	'com.apple.security.cs.disable-executable-page-protection',
+	'com.apple.security.cs.disable-library-validation'
+];
+
+/** The gjc pins (`GJC_VERSION`, `GJC_SOURCE_COMMIT`) from the sidecar script's text. */
+export function gjcPins(scriptText) {
+	const pin = (key) => new RegExp(`^${key}="([^"]*)"$`, 'm').exec(scriptText)?.[1] ?? null;
+	return { version: pin('GJC_VERSION'), commit: pin('GJC_SOURCE_COMMIT') };
+}
+
+/**
+ * Why a built gjc may not be staged: the record must name the pins and the
+ * bytes must hash to it. Pure over its inputs, so the law is pinned by test.
+ */
+export function gjcRecordFailures(record, pins, sha256) {
+	const failures = [];
+	if (record === null || typeof record !== 'object') return ['gjc: no provenance record'];
+	if (record.version !== pins.version) {
+		failures.push(`gjc: the record names version ${String(record.version)}, the pin is ${String(pins.version)}`);
+	}
+	if (record.source_commit !== pins.commit) {
+		failures.push(`gjc: the record names commit ${String(record.source_commit)}, the pin is ${String(pins.commit)}`);
+	}
+	if (record.target !== 'darwin-arm64') {
+		failures.push(`gjc: the record names target ${String(record.target)}, the app stages darwin-arm64`);
+	}
+	if (record.sha256 !== sha256) {
+		failures.push(`gjc: the bytes hash to ${sha256}, the record says ${String(record.sha256)}`);
+	}
+	return failures;
+}
+
+/**
+ * The `<key>` entries a codesign entitlements display grants as `<true/>`.
+ * Pure: the display is passed in, so the parse is pinned by test.
+ */
+export function grantedEntitlements(displayXml) {
+	const granted = [];
+	const re = /<key>([^<]+)<\/key>\s*<true\s*\/>/g;
+	let match;
+	while ((match = re.exec(displayXml)) !== null) granted.push(match[1]);
+	return granted.sort();
+}
+
 /** cputype -> the spelling `file`/`lipo` use. */
 const CPU_ARCH = new Map([
 	[0x01000007, 'x86_64'],
@@ -693,6 +754,37 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 		}
 	}
 
+	// THE gjc ENTITLEMENT LAW (rp8-replan W6, decision B): gjc must be in
+	// the bundle carrying EXACTLY the gjc entitlement set (no sandbox), and
+	// no other Mach-O may carry any of it — the JIT set is gjc's alone.
+	// gjc is demanded where the stage recorded it (the stage always does:
+	// it refuses to stage without gjc), so a record naming gjc and a bundle
+	// without it is a bundle that lost its second body.
+	const gjcPath = `Contents/MacOS/${GJC_NAME}`;
+	const gjcRecorded =
+		Array.isArray(record?.artifacts) &&
+		record.artifacts.some((artifact) => artifact?.name === `${GJC_NAME}-${SWIFT_TARGET.triple}`);
+	if (gjcRecorded && !entries.some((entry) => entry.path === gjcPath)) {
+		failures.push(`membership: ${gjcPath} is not among the Mach-O files — the Developer ID app ships gjc`);
+	}
+	for (const entry of entries) {
+		const display = run('codesign', ['-d', '--entitlements', '-', '--xml', join(bundle, entry.path)]);
+		const granted = grantedEntitlements(`${display.stdout}`);
+		if (entry.path === gjcPath) {
+			const want = [...GJC_ENTITLEMENT_KEYS].sort();
+			if (granted.join(',') !== want.join(',')) {
+				failures.push(
+					`entitlements ${entry.path}: [${granted.join(' ')}] is not the gjc set [${want.join(' ')}] — run scripts/seal-gjc-in-app.sh`
+				);
+			}
+		} else {
+			const leaked = granted.filter((key) => GJC_ENTITLEMENT_KEYS.includes(key));
+			if (leaked.length > 0) {
+				failures.push(`entitlements ${entry.path}: carries gjc's JIT entitlements [${leaked.join(' ')}] — they are gjc's alone`);
+			}
+		}
+	}
+
 	// THE METALLIB BUNDLE LAW (round 21): a brain-afm in the bundle without
 	// mlx-swift_Cmlx.bundle beside it dies at first MLX use — the exact
 	// recurrence the deployment layout shipped on 2026-11-15 (both writer
@@ -916,6 +1008,42 @@ function stage() {
 				console.log(`[stage] removed a prior stage's ${stalePath} (a shape this stage no longer writes)`);
 			}
 		}
+	}
+
+	// gjc (decision B): checked against its pins and its own record, then
+	// staged as one thin arm64 file. Absent or stale, the stage refuses:
+	// the Developer ID app ships gjc, and its externalBin needs the file.
+	{
+		const pins = gjcPins(readFileSync(GJC_SCRIPT, 'utf8'));
+		const recordPath = `${GJC_BUILT}.provenance.json`;
+		if (!existsSync(GJC_BUILT) || !existsSync(recordPath)) {
+			console.error(
+				`[stage] gjc is not built: ${GJC_BUILT} (+ .provenance.json) — build it first: scripts/gjc-sidecar.sh`
+			);
+			process.exit(1);
+		}
+		let gjcRecord = null;
+		try {
+			gjcRecord = JSON.parse(readFileSync(recordPath, 'utf8'));
+		} catch {
+			gjcRecord = null;
+		}
+		const gjcSha = createHash('sha256').update(readFileSync(GJC_BUILT)).digest('hex');
+		const gjcFailures = gjcRecordFailures(gjcRecord, pins, gjcSha);
+		if (gjcFailures.length > 0) {
+			for (const failure of gjcFailures) console.error(`[stage] ${failure}`);
+			process.exit(1);
+		}
+		const gjcArchs = machoArchs(GJC_BUILT);
+		if (gjcArchs.length !== 1 || gjcArchs[0] !== SWIFT_TARGET.arch) {
+			console.error(`[stage] gjc carries [${gjcArchs.join(' ')}], expected exactly [${SWIFT_TARGET.arch}]`);
+			process.exit(1);
+		}
+		const gjcThin = join(STAGED_DIR, `${GJC_NAME}-${SWIFT_TARGET.triple}`);
+		copyFileSync(GJC_BUILT, gjcThin);
+		chmodSync(gjcThin, 0o755);
+		artifacts.push({ name: `${GJC_NAME}-${SWIFT_TARGET.triple}`, target: SWIFT_TARGET.triple, path: gjcThin });
+		console.log(`[stage] staged gjc ${pins.version} @ ${String(pins.commit).slice(0, 9)} (record and bytes agree)`);
 	}
 
 	// The metallib bundle rides the SAME SwiftPM build (same-build-pass law:

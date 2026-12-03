@@ -35,9 +35,13 @@ VERSION="${1:?usage: check-dist-sbom.sh <version> [dist-dir] [--against-lockfile
 shift
 DIST="dist"
 AGAINST_LOCKFILE=0
+REQUIRE_GJC=0
 for arg in "$@"; do
   case "$arg" in
     --against-lockfile) AGAINST_LOCKFILE=1 ;;
+    # rp8-replan W6: the release ships gjc, so its SBOM must name it. A flag,
+    # because manifests written before W6 (published releases) do not.
+    --require-gjc) REQUIRE_GJC=1 ;;
     *) DIST="$arg" ;;
   esac
 done
@@ -77,10 +81,11 @@ LOCK_FILE="$(mktemp)"
 trap 'rm -f "$LOCK_FILE"' EXIT
 printf '%s\n' "$LOCK" > "$LOCK_FILE"
 
-python3 - "$SBOM" "$LOCK_FILE" <<'PY'
+python3 - "$SBOM" "$LOCK_FILE" "$REPO/scripts/gjc-sidecar.sh" "$REQUIRE_GJC" <<'PY'
 import json, re, sys
 
-sbom_path, lock_path = sys.argv[1], sys.argv[2]
+sbom_path, lock_path, gjc_script = sys.argv[1], sys.argv[2], sys.argv[3]
+require_gjc = sys.argv[4] == "1"
 lock_text = open(lock_path, encoding="utf-8", errors="replace").read()
 
 # The lockfile's (name, version) pairs. A crate can appear at TWO versions
@@ -97,14 +102,30 @@ if not components:
           "would satisfy every comparison", file=sys.stderr)
     raise SystemExit(1)
 
+# gjc (rp8-replan W6) is not a cargo dependency: exactly ONE component may
+# stand beside the lockfile's, and only at the version and source commit the
+# pins in scripts/gjc-sidecar.sh name.
+gjc_pins = dict(re.findall(r'^(GJC_[A-Z_]+)="([^"]*)"', open(gjc_script).read(), re.M))
+gjc_purl = f"pkg:github/markfietje/gajae-code@{gjc_pins['GJC_SOURCE_COMMIT']}"
+
 offenders = []
+gjc_seen = 0
 for c in components:
     name, version = c.get("name"), c.get("version")
+    if name == "gjc" and version == gjc_pins["GJC_VERSION"] and c.get("purl") == gjc_purl:
+        gjc_seen += 1
+        if gjc_seen > 1:
+            offenders.append("gjc listed twice")
+        continue
     if not name or not version:
         offenders.append(f"{name!r} {version!r} (a component with no name or version)")
         continue
     if (name, version) not in pinned:
         offenders.append(f"{name} {version} (not pinned at that version in the committed Cargo.lock)")
+
+if require_gjc and gjc_seen == 0:
+    offenders.append(f"gjc {gjc_pins['GJC_VERSION']} is missing (the release ships it inside the "
+                     "tarball, the Tools pkg and the app; re-run scripts/sbom.sh)")
 
 if offenders:
     print("ERR: the shipped SBOM and the committed Cargo.lock disagree — the "
@@ -115,8 +136,9 @@ if offenders:
         print(f"  ... and {len(offenders) - 20} more", file=sys.stderr)
     raise SystemExit(1)
 
+gjc_note = " (gjc at the pins in scripts/gjc-sidecar.sh)" if gjc_seen else ""
 print(f"OK  {sbom_path}: {len(components)} components, every one at the "
-      f"version the committed Cargo.lock pins")
+      f"version the committed Cargo.lock pins{gjc_note}")
 PY
 fi
 

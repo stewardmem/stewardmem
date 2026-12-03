@@ -269,6 +269,38 @@ jobs:
 
       # The provenance law: a build record names a commit, so `stage` refuses
       # a dirty tree. The checkout is clean by construction on the runner.
+      # gjc rides inside the app (rp8-replan W6, decision B): built here from
+      # its pinned source by the same script the release's build-gjc job
+      # runs, so the stage can check its record against the pins.
+      - name: Read the gjc pins
+        id: gjcpins
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^GJC_(SOURCE_COMMIT|BUN_VERSION|RUST_TOOLCHAIN)="' scripts/gjc-sidecar.sh)"
+          {
+            echo "commit=$GJC_SOURCE_COMMIT"
+            echo "bun=$GJC_BUN_VERSION"
+            echo "rust=$GJC_RUST_TOOLCHAIN"
+          } >> "$GITHUB_OUTPUT"
+      - name: Checkout gajae-code at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: markfietje/gajae-code
+          ref: ${{ steps.gjcpins.outputs.commit }}
+          path: gajae-code
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.gjcpins.outputs.bun }}
+      - name: Build gjc (darwin-arm64)
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${{ steps.gjcpins.outputs.rust }}" --profile minimal
+          scripts/gjc-sidecar.sh --source gajae-code --target darwin-arm64 --out target/gjc
+          # The stage refuses a dirty tree: the gajae-code checkout is a
+          # nested clone under the workspace, so it leaves before staging.
+          rm -rf gajae-code
+
       - name: Stage both kernel arches, lipo, write provenance
         run: node shell/scripts/sidecar.mjs stage
 
@@ -289,6 +321,12 @@ jobs:
       # brain-afm), so it needs the same placement. The tauri conf carries NO
       # MacOS files mapping: the bundler's own seal refuses an unsigned
       # nested bundle there (measured, Posture L 2026-11-15).
+      - name: Seal gjc with its own entitlements
+        run: |
+          scripts/seal-gjc-in-app.sh \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
+            --sign -
+
       - name: Place the metallib bundle beside brain-afm
         run: |
           scripts/stage-metallib-bundle.sh \

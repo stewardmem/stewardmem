@@ -26,7 +26,11 @@ import {
 	machoArchs,
 	provenanceFor,
 	readVersions,
-	stageBuildArgs
+	stageBuildArgs,
+	GJC_ENTITLEMENT_KEYS,
+	gjcPins,
+	gjcRecordFailures,
+	grantedEntitlements
 } from '../scripts/sidecar.mjs';
 
 /**
@@ -142,6 +146,7 @@ mode=""
 for arg in "$@"; do
 	case "$arg" in
 		-dv|--display) mode="display" ;;
+		--entitlements) mode="entitlements" ;;
 		--verify) mode="verify" ;;
 		-*) ;;
 		*) target="$arg" ;;
@@ -155,6 +160,19 @@ if [ -n "$unsigned" ]; then
 			exit 1
 			;;
 	esac
+fi
+if [ "$mode" = "entitlements" ]; then
+	# The entitlements display (rp8-replan W6): the gjc JIT set for files
+	# whose path matches STUB_JIT_FOR (a space-separated list), none otherwise.
+	for want in \${STUB_JIT_FOR:-}; do
+		case "$target" in
+			*"$want")
+				printf '%s' '<?xml version="1.0"?><plist><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/><key>com.apple.security.cs.allow-jit</key><true/><key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/><key>com.apple.security.cs.disable-executable-page-protection</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>'
+				exit 0
+				;;
+		esac
+	done
+	exit 0
 fi
 if [ "$mode" = "display" ]; then
 	linker="\${STUB_LINKER_SIGNED:-}"
@@ -725,7 +743,10 @@ test('the_sidecar_is_wired_macos_only_and_its_artifacts_are_ignored', () => {
 	expect(overlay.bundle.externalBin).toEqual([
 		'binaries/brain-server',
 		'binaries/brain-afm',
-		'binaries/shell-vision'
+		'binaries/shell-vision',
+		// gjc (rp8-replan W6, the operator's decision B): the governed
+		// second coding body, Developer ID lane only, its own entitlements.
+		'binaries/gjc'
 	]);
 	expect(overlay.bundle.resources).toEqual(['binaries/SIDECAR_PROVENANCE.json']);
 	expect(overlay.bundle.macOS).toEqual({
@@ -804,4 +825,133 @@ test('the_sidecar_is_wired_macos_only_and_its_artifacts_are_ignored', () => {
 			encoding: 'utf8'
 		}).trim()
 	).toBe('');
+});
+
+
+// ── gjc inside the Developer ID app (rp8-replan W6, decision B) ────────────
+
+/**
+ * The gjc entitlements file is pinned EXACTLY: the Bun JIT set, every key
+ * true, and nothing else — no app-sandbox, no identity keys. gjc breaks the
+ * app-sandbox posture on purpose and for itself only.
+ */
+test('gjc-entitlements.plist is exactly the Bun JIT set, no sandbox', () => {
+	const plist = readFileSync(join(kernelRoot, 'scripts', 'gjc-entitlements.plist'), 'utf8');
+	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
+	const keys = [...body.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
+	expect(keys).toEqual([...GJC_ENTITLEMENT_KEYS].sort());
+	expect(grantedEntitlements(body)).toEqual([...GJC_ENTITLEMENT_KEYS].sort());
+	expect(body).not.toContain('<false');
+	expect(body).not.toContain('app-sandbox');
+});
+
+/**
+ * No other sidecar uses gjc's entitlements: the sidecar entitlements file
+ * carries none of the JIT keys, and the only scripts that name the gjc file
+ * are gjc's own (the build, the in-app seal, the Tools signing pass).
+ */
+test('no other sidecar uses the gjc entitlements', () => {
+	const sidecar = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements-sidecar.plist'), 'utf8');
+	const app = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements.plist'), 'utf8');
+	for (const key of GJC_ENTITLEMENT_KEYS) {
+		expect(sidecar).not.toContain(key);
+		expect(app).not.toContain(key);
+	}
+	const seal = readFileSync(join(kernelRoot, 'scripts', 'seal-gjc-in-app.sh'), 'utf8');
+	expect(seal).toContain('GJC="$APP/Contents/MacOS/gjc"');
+	expect(seal).toContain('--entitlements "$ENTITLEMENTS" "$GJC"');
+	// The parent re-seal carries NO entitlements: the Developer ID app has none.
+	expect(seal).toMatch(/codesign --force --sign "\$SIGN" --options runtime \$\{TS\[@\]\+"\$\{TS\[@\]\}"\} "\$APP"/);
+	const sign = readFileSync(join(kernelRoot, 'scripts', 'release-app-sign.sh'), 'utf8');
+	expect(sign).toContain('gjc-*) sign_ents=(--entitlements "$REPO_ROOT/scripts/gjc-entitlements.plist") ;;');
+	expect(sign).toContain('scripts/seal-gjc-in-app.sh');
+	// The App Store lane removes gjc and never names its entitlements.
+	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+	expect(mas).not.toContain('gjc-entitlements.plist');
+	expect(mas).toContain('rm -f "$APP/Contents/MacOS/gjc"');
+	const masConf = readFileSync(join(shellRoot, 'src-tauri', 'tauri.appstore.conf.json'), 'utf8');
+	expect(masConf).not.toContain('gjc');
+});
+
+/** Both CI app lanes seal gjc BEFORE the metallib placement and the verify walk. */
+test('the CI app lanes seal gjc before the verify walk', () => {
+	for (const workflow of ['release.yml', 'shell.yml']) {
+		const yml = readFileSync(join(kernelRoot, '.github', 'workflows', workflow), 'utf8');
+		const seal = yml.indexOf('scripts/seal-gjc-in-app.sh');
+		const metallib = yml.indexOf('scripts/stage-metallib-bundle.sh');
+		const verify = yml.indexOf('node shell/scripts/sidecar.mjs verify');
+		expect(seal, workflow).toBeGreaterThan(-1);
+		expect(seal, workflow).toBeLessThan(metallib);
+		expect(seal, workflow).toBeLessThan(verify);
+	}
+});
+
+/** The stage's gjc law: record names the pins, the target, and the bytes. */
+test('gjc stages only when its record names the pins and the bytes', () => {
+	const pins = gjcPins(readFileSync(join(kernelRoot, 'scripts', 'gjc-sidecar.sh'), 'utf8'));
+	expect(pins.version).toMatch(/^\d+\.\d+\.\d+$/);
+	expect(pins.commit).toMatch(/^[0-9a-f]{40}$/);
+	const good = { version: pins.version, source_commit: pins.commit, target: 'darwin-arm64', sha256: 'ab' };
+	expect(gjcRecordFailures(good, pins, 'ab')).toEqual([]);
+	expect(gjcRecordFailures({ ...good, version: '0.0.1' }, pins, 'ab')[0]).toContain('version 0.0.1');
+	expect(gjcRecordFailures({ ...good, source_commit: 'x' }, pins, 'ab')[0]).toContain('commit x');
+	expect(gjcRecordFailures({ ...good, target: 'linux-x64' }, pins, 'ab')[0]).toContain('target linux-x64');
+	expect(gjcRecordFailures(good, pins, 'cd')[0]).toContain('hash to cd');
+	expect(gjcRecordFailures(null, pins, 'ab')).toEqual(['gjc: no provenance record']);
+});
+
+/** The entitlements display parse reads only granted (true) keys. */
+test('grantedEntitlements reads true keys only', () => {
+	const xml =
+		'<plist><dict><key>a.b</key><true/><key>c.d</key><false/><key>e.f</key>\n  <true />' +
+		'<key>g.h</key><string>x</string></dict></plist>';
+	expect(grantedEntitlements(xml)).toEqual(['a.b', 'e.f']);
+	expect(grantedEntitlements('')).toEqual([]);
+});
+
+
+/**
+ * The verify walk's gjc law on a fixture (decision B): a record that names
+ * the staged gjc demands Contents/MacOS/gjc carrying exactly the gjc set;
+ * gjc without it reds; the set on any OTHER Mach-O reds.
+ */
+test('the walker demands gjc with its own entitlements and refuses them elsewhere', () => {
+	const fixture = makeFixture();
+	const versions = readVersions(kernelRoot) as Versions;
+	const gjcBundled = join(fixture.bundle, 'Contents', 'MacOS', 'gjc');
+	writeFileSync(gjcBundled, fat(['x86_64', 'arm64'], 'gjc/0.22.3'));
+	chmodSync(gjcBundled, 0o755);
+	const gjcStaged = join(fixture.staged, 'gjc-aarch64-apple-darwin');
+	writeFileSync(gjcStaged, thin('arm64', 'gjc'));
+	const specs = [
+		...fixture.record.artifacts.map((a) => ({
+			name: a.name,
+			target: a.target,
+			path: join(fixture.staged, a.name)
+		})),
+		{ name: 'gjc-aarch64-apple-darwin', target: 'aarch64-apple-darwin', path: gjcStaged }
+	];
+	const record = provenanceFor({ root: kernelRoot, artifacts: specs }) as ProvenanceRecord;
+	record.source_dirty = false;
+	writeRecord(fixture, record);
+	expect(versions.kernelVersion).toBeTruthy();
+
+	const green = verify(fixture.bundle, fixture.staged, { STUB_JIT_FOR: 'MacOS/gjc' });
+	expect(output(green)).not.toContain('FAIL');
+	expect(green.status).toBe(0);
+
+	const bare = verify(fixture.bundle, fixture.staged, { STUB_JIT_FOR: '' });
+	expect(bare.status).toBe(1);
+	expect(output(bare)).toContain('FAIL entitlements Contents/MacOS/gjc');
+
+	const leaked = verify(fixture.bundle, fixture.staged, {
+		STUB_JIT_FOR: 'MacOS/gjc MacOS/brain-server'
+	});
+	expect(leaked.status).toBe(1);
+	expect(output(leaked)).toContain("FAIL entitlements Contents/MacOS/brain-server: carries gjc's JIT entitlements");
+
+	rmSync(gjcBundled);
+	const lost = verify(fixture.bundle, fixture.staged, { STUB_JIT_FOR: 'MacOS/gjc' });
+	expect(lost.status).toBe(1);
+	expect(output(lost)).toContain('FAIL membership: Contents/MacOS/gjc');
 });

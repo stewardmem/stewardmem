@@ -23,7 +23,8 @@
 		"externalBin": [
 			"binaries/brain-server",
 			"binaries/brain-afm",
-			"binaries/shell-vision"
+			"binaries/shell-vision",
+			"binaries/gjc"
 		],
 		"resources": [
 			"binaries/SIDECAR_PROVENANCE.json"

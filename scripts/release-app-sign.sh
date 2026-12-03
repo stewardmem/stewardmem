@@ -679,6 +679,16 @@ fi
 # bundle, not a Mach-O; its presence is what the walker's metallib check
 # demands). The tauri conf carries NO MacOS files mapping: the bundler's
 # own seal refuses an unsigned nested bundle there (measured, Posture L).
+# gjc (rp8-replan W6, the operator's decision B): the bundler signed the
+# bundled gjc with the hardened runtime and no entitlements, and a Bun
+# binary dies at first JIT without them. It is re-signed here with its OWN
+# entitlements (scripts/gjc-entitlements.plist: the JIT set, no sandbox) and
+# the parent re-sealed, BEFORE the metallib placement (which re-seals again)
+# and before the identity walk, which demands gjc's set on gjc and refuses
+# it on every other Mach-O.
+echo ">> sealing gjc with its own entitlements (decision B)…"
+"$REPO_ROOT/scripts/seal-gjc-in-app.sh" "$BUNDLE" --sign "$SIGNING_IDENTITY"
+
 echo ">> placing the metallib bundle beside brain-afm (the metallib law)…"
 "$REPO_ROOT/scripts/stage-metallib-bundle.sh" "$BUNDLE" \
 	--staged "$SHELL_DIR/src-tauri/binaries" \
@@ -1033,6 +1043,7 @@ publish_tools_dmg() {
 		brain-darwin-arm64 brain-darwin-x86_64
 		mcp-darwin-arm64 mcp-darwin-x86_64
 		brain-afm-darwin-arm64
+		gjc-darwin-arm64 gjc-darwin-x86_64
 		bench-darwin-arm64 bench-darwin-x86_64
 		brain-migrate-rehearse-darwin-arm64 brain-migrate-rehearse-darwin-x86_64
 		brain-connector-stub-darwin-arm64 brain-connector-stub-darwin-x86_64
@@ -1084,7 +1095,7 @@ publish_tools_dmg() {
 	# were always demanding.
 	local name art_id leg2="$dir/leg2"
 	mkdir -p "$leg2"
-	for name in dist-darwin-arm64 dist-darwin-x86_64 sidecar-staged; do
+	for name in dist-darwin-arm64 dist-darwin-x86_64 sidecar-staged gjc-darwin-arm64 gjc-darwin-x86_64; do
 		echo ">> downloading the run's $name artifact (leg 1: gh run download)…"
 		gh run download "$run_id" --repo "$REPO_SLUG" --name "$name" --dir "$dir/download" ||
 			die "refusing: the $name artifact would not download"
@@ -1151,6 +1162,27 @@ print(next(a["sha256"] for a in rec["artifacts"] if a["name"]=="brain-afm-aarch6
 	# the bundle's FIRST signature is this lane's Developer ID pass below.
 	cp -R "$bundle_src" "$dir/Binaries-Signed/mlx-swift_Cmlx.bundle"
 
+	# gjc (rp8-replan W6): built by the workflow's build-gjc job from the
+	# pinned source; each binary carries its own provenance record. The
+	# bytes must hash to the record and the record must name the pins in
+	# scripts/gjc-sidecar.sh, before anything signs.
+	local gjc_name gjc_want gjc_got gjc_pin_version gjc_pin_commit
+	gjc_pin_version="$(sed -n 's/^GJC_VERSION="\(.*\)"/\1/p' "$REPO_ROOT/scripts/gjc-sidecar.sh")"
+	gjc_pin_commit="$(sed -n 's/^GJC_SOURCE_COMMIT="\(.*\)"/\1/p' "$REPO_ROOT/scripts/gjc-sidecar.sh")"
+	for gjc_name in gjc-darwin-arm64 gjc-darwin-x86_64; do
+		[[ -f "$dir/download/$gjc_name.provenance.json" ]] ||
+			die "refusing: $gjc_name carries no provenance record — gjc ships only from the pinned build"
+		gjc_want="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["sha256"], r["version"], r["source_commit"], r["target"])' "$dir/download/$gjc_name.provenance.json")" ||
+			die "refusing: $gjc_name's provenance record does not parse"
+		local gjc_target="darwin-${gjc_name##*-darwin-}"
+		[[ "$gjc_target" == "darwin-x86_64" ]] && gjc_target="darwin-x64"
+		[[ "$gjc_want" == *" $gjc_pin_version $gjc_pin_commit $gjc_target" ]] ||
+			die "refusing: $gjc_name's record ($gjc_want) does not name the pins ($gjc_pin_version @ $gjc_pin_commit)"
+		gjc_got="$(shasum -a 256 "$dir/download/$gjc_name" | awk '{print $1}')"
+		[[ "$gjc_want" == "$gjc_got "* ]] ||
+			die "refusing: $gjc_name's bytes ($gjc_got) do not match its own provenance record — a truncated or altered transport; re-run the lane"
+	done
+
 	for name in "${assets[@]}"; do
 		[[ -f "$dir/download/$name" ]] || die "refusing: the run's artifacts are missing $name — the Tools set cannot be cut from a partial build"
 		codesign --verify --strict "$dir/download/$name" ||
@@ -1162,7 +1194,14 @@ print(next(a["sha256"] for a in rec["artifacts"] if a["name"]=="brain-afm-aarch6
 	# ── 3 · THE SIGNING PASS (the §7 recipe — run, never re-derived) ───────
 	for name in "${assets[@]}"; do
 		echo ">> signing $name…"
-		codesign --force --options runtime --timestamp \
+		# gjc is a Bun-compiled binary: its engine JITs, so under the
+		# hardened runtime it needs the JIT entitlements (rp8-replan W6).
+		# Every other binary signs with none.
+		local -a sign_ents=()
+		case "$name" in
+			gjc-*) sign_ents=(--entitlements "$REPO_ROOT/scripts/gjc-entitlements.plist") ;;
+		esac
+		codesign --force --options runtime --timestamp ${sign_ents[@]+"${sign_ents[@]}"} \
 			--sign "$SIGNING_IDENTITY" "$dir/Binaries-Signed/$name" 2>&1 |
 			grep -v "replacing existing signature" || true
 		verify_apple_signature "$dir/Binaries-Signed/$name"

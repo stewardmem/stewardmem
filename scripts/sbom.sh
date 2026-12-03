@@ -39,4 +39,32 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 mv -f "$SRC" "$OUT"
+
+# gjc (rp8-replan W6) ships inside the Tools pkg and the Linux tarball, but
+# it is not a cargo dependency, so cargo-cyclonedx cannot see it. It joins
+# the manifest as ONE application component named from the pins in
+# scripts/gjc-sidecar.sh (MIT, its pinned source commit); check-dist-sbom.sh
+# admits exactly that component beside the lockfile's.
+python3 - "$OUT" "$REPO/scripts/gjc-sidecar.sh" <<'GJC'
+import json, re, sys
+out, script = sys.argv[1], sys.argv[2]
+pins = dict(re.findall(r'^(GJC_[A-Z_]+)="([^"]*)"', open(script).read(), re.M))
+version, commit = pins["GJC_VERSION"], pins["GJC_SOURCE_COMMIT"]
+doc = json.load(open(out))
+comps = [c for c in doc.get("components", []) if c.get("name") != "gjc"]
+comps.append({
+    "type": "application",
+    "bom-ref": f"gjc@{version}",
+    "name": "gjc",
+    "version": version,
+    "description": "gajae-code's coding agent, the governed second body; built from the pinned source commit",
+    "licenses": [{"license": {"id": "MIT"}}],
+    "purl": f"pkg:github/markfietje/gajae-code@{commit}",
+    "externalReferences": [{"type": "vcs", "url": "https://github.com/markfietje/gajae-code"}],
+})
+doc["components"] = comps
+with open(out, "w") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+GJC
 echo "OK  wrote $OUT"

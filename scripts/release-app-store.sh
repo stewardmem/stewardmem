@@ -179,6 +179,13 @@ echo ">> building the MAS edition (mas feature, appstore overlay)…"
 
 APP="shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
 [[ -d "$APP" ]] || fail "the MAS bundle did not appear at $APP"
+# gjc is EXCLUDED from the App Store lane (rp8-replan W6, the operator's
+# decision B, 2026-12-03): it ships in the Developer ID app with its own
+# JIT entitlements and no sandbox, which the store's sandbox law forbids.
+# If the macOS overlay's externalBin carried it into this build, it leaves
+# the bundle here, before the nested re-sign and the re-seal below.
+rm -f "$APP/Contents/MacOS/gjc"
+[[ ! -e "$APP/Contents/MacOS/gjc" ]] || fail "gjc is still in the MAS bundle — the App Store lane excludes it"
 # The PRODUCT LAW: the store edition IS the app + kernel + bridge. externalBin
 # lives in the appstore OVERLAY (the merge chain is base + appstore + profile
 # overlay — tauri.macos.conf.json is NOT in it), so a config typo would ship a

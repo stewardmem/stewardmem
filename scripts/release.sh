@@ -272,6 +272,15 @@ CHAIN_NOTES="$(awk -v ver="${TAG#v}" '
 # 1. The sidecar must be staged for THIS release's commit: the manifest
 #    writer refuses a staged record that names another commit, and the record
 #    is what says which kernel the bundle carries.
+# gjc rides inside the app (rp8-replan W6, decision B): the stage refuses
+# without the pinned gjc build, so it is built first when absent.
+if [[ ! -f target/gjc/gjc-darwin-arm64.provenance.json ]]; then
+  echo "-- building the pinned gjc (scripts/gjc-sidecar.sh)…"
+  scripts/gjc-sidecar.sh || {
+    echo "error: gjc could not be built — the app ships it (decision B); the chain needs it." >&2
+    exit 1
+  }
+fi
 echo "-- staging the sidecar for $(git rev-parse --short HEAD)…"
 if ! node shell/scripts/sidecar.mjs stage; then
   echo "error: the sidecar could not be staged for ${TAG} — the chain needs it." >&2

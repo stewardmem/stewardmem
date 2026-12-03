@@ -96,10 +96,25 @@ BUILD_VERSION="$("$SRC_BIN" --version 2>/dev/null | awk '{print $2}')"
 #     provenance; Tauri then embeds that exact set in the .app. The stage
 #     command intentionally refuses dirty trees because its provenance names
 #     a commit, so local installs must run from a committed checkout.
+# gjc rides inside the app (rp8-replan W6, the operator's decision B), so
+# the stage refuses without the pinned gjc build. Build it when it is absent
+# (scripts/gjc-sidecar.sh refuses by name if its pins cannot be met: the
+# gajae-code checkout, Bun, the Rust toolchain); a stale build is refused by
+# the stage itself.
+if [[ ! -f "$REPO/target/gjc/gjc-darwin-arm64.provenance.json" ]]; then
+	log "no pinned gjc build — building it (scripts/gjc-sidecar.sh)..."
+	"$REPO/scripts/gjc-sidecar.sh" || die "gjc could not be built — the app ships gjc (decision B); fix the named pin and re-run"
+fi
 log "staging version-matched app sidecars..."
 ( cd "$REPO" && node shell/scripts/sidecar.mjs stage )
 log "building StewardMem.app..."
 ( cd "$REPO/shell" && pnpm tauri build --bundles app --target aarch64-apple-darwin )
+# gjc's OWN entitlements (decision B): the bundler signed Contents/MacOS/gjc
+# with the hardened runtime and none, and a Bun binary needs the JIT set.
+# Re-signed with the identity the bundler used, parent re-sealed.
+APP_BUILT="$REPO/shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
+GJC_SIGN_ID="${APPLE_SIGNING_IDENTITY:-$(node -e 'const c=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(c?.bundle?.macOS?.signingIdentity??"-")' "$REPO/shell/src-tauri/tauri.macos.conf.json")}"
+"$REPO/scripts/seal-gjc-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "gjc in the app could not be sealed with its entitlements"
 # Tauri's beforeBuildCommand leaves shell/build in the webview's root posture;
 # the launchd-served /app seat needs the regular /app-prefixed shell build.
 log "building the launchd-served /app client..."
@@ -267,6 +282,42 @@ if [[ -x "$AFM_SRC" && -f "$SIDECAR_PROV" ]]; then
 	fi
 else
 	log "brain-afm NOT updated: no staged sidecar artifact (stage first: node shell/scripts/sidecar.mjs stage) — an old bridge beside the new kernel breaks the chat writer: unknown op prewarm"
+fi
+
+# 1e. gjc, the governed second body (rp8-replan W6), beside the kernel.
+#     Built by scripts/gjc-sidecar.sh from its pinned source, never by cargo
+#     (step 1d builds it when absent: the app ships it too, decision B). It
+#     lands beside the kernel (the exe-sibling `config::gjc_path()`
+#     resolves) only when its provenance record names THIS script's pinned
+#     version and the bytes hash to the record; otherwise the skip is logged
+#     and the kernel install goes on (the native loop does not need gjc).
+GJC_HOST=""
+case "$(uname -m)" in
+	arm64) GJC_HOST="darwin-arm64" ;;
+	x86_64) GJC_HOST="darwin-x64" ;;
+esac
+GJC_SRC="$REPO/target/gjc/gjc-$GJC_HOST"
+GJC_PROV="$GJC_SRC.provenance.json"
+GJC_PIN="$(sed -n 's/^GJC_VERSION="\(.*\)"/\1/p' "$REPO/scripts/gjc-sidecar.sh")"
+if [[ -n "$GJC_HOST" && -x "$GJC_SRC" && -f "$GJC_PROV" ]]; then
+	gjc_rec_version="$(plutil -extract version raw "$GJC_PROV" 2>/dev/null || true)"
+	gjc_rec_sha="$(plutil -extract sha256 raw "$GJC_PROV" 2>/dev/null || true)"
+	gjc_sha="$(shasum -a 256 "$GJC_SRC" | awk '{print $1}')"
+	if [[ "$gjc_rec_version" != "$GJC_PIN" ]]; then
+		log "gjc NOT installed: the staged record names ${gjc_rec_version:-none}, the pin is $GJC_PIN (rebuild: scripts/gjc-sidecar.sh)"
+	elif [[ "$gjc_rec_sha" != "$gjc_sha" ]]; then
+		log "gjc NOT installed: the staged bytes ($gjc_sha) do not match their own record ($gjc_rec_sha) — rebuild: scripts/gjc-sidecar.sh"
+	else
+		install_bin "$GJC_SRC" "$DEST_DIR/gjc"
+		gjc_reported="$("$DEST_DIR/gjc" --version 2>/dev/null | head -1 || true)"
+		if [[ "$gjc_reported" == "gjc/$GJC_PIN" ]]; then
+			ok "installed gjc beside the kernel ($gjc_reported, sha256 ${gjc_sha:0:12})"
+		else
+			log "gjc installed but reports '${gjc_reported:-nothing}' from $DEST_DIR/gjc, the pin is gjc/$GJC_PIN"
+		fi
+	fi
+else
+	log "gjc NOT installed: no staged build at $GJC_SRC (optional; build it: scripts/gjc-sidecar.sh)"
 fi
 
 # 2a. Install the StewardMem desktop app (v1.29.31: the chat-first IA — the

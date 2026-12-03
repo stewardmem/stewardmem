@@ -69,7 +69,7 @@ fi
 # pkg carries the TOOL names. The arch is the app's own floor (arm64) — an
 # x86_64 variant is a mechanical later addition, recorded in the round doc.
 echo "== assembling payloads from $STAGED_DIR (arch $ARCH) =="
-for tool in brain-server brain mcp brain-afm bench brain-connector-stub brain-connector-gh brain-connector-crm; do
+for tool in brain-server brain mcp brain-afm gjc bench brain-connector-stub brain-connector-gh brain-connector-crm; do
     [ -f "$STAGED_DIR/$tool-darwin-$ARCH" ] || { echo "the staged dir is missing $tool-darwin-$ARCH — refusing to rebuild beside the release" >&2; exit 1; }
 done
 # THE METALLIB BUNDLE LAW (round 21): brain-afm loads mlx-swift_Cmlx.bundle
@@ -84,6 +84,10 @@ cp "$STAGED_DIR/brain-server-darwin-$ARCH" "$WORK/core/brain-server"
 cp "$STAGED_DIR/brain-darwin-$ARCH" "$WORK/core/brain"
 cp "$STAGED_DIR/mcp-darwin-$ARCH" "$WORK/core/mcp"
 cp "$STAGED_DIR/brain-afm-darwin-$ARCH" "$WORK/core/brain-afm"
+# gjc, the governed second body (rp8-replan W6): signed by the operator lane
+# with scripts/gjc-entitlements.plist (a Bun binary JITs under the hardened
+# runtime); it rides the core payload so the kernel finds it beside itself.
+cp "$STAGED_DIR/gjc-darwin-$ARCH" "$WORK/core/gjc"
 cp -R "$STAGED_DIR/mlx-swift_Cmlx.bundle" "$WORK/core/mlx-swift_Cmlx.bundle"
 cp "$DETECT_BIN" "$WORK/core/stewardmem-detect"
 cp "$STAGED_DIR/bench-darwin-$ARCH" "$WORK/bench/bench"

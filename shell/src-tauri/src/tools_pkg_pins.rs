@@ -373,6 +373,37 @@ fn the_builder_carries_the_metallib_bundle_law() {
     );
 }
 
+/// gjc rides the core payload (rp8-replan W6): the builder demands it in the
+/// staged dir (fail-closed, beside brain-afm) and packs it as `core/gjc`, the
+/// exe-sibling path `config::gjc_path()` resolves; the signing lane signs it
+/// with its own JIT entitlements, never the sandboxed app's.
+#[test]
+fn the_builder_carries_gjc_in_the_core_payload() {
+    let builder = read_pkg_file("build-tools-pkg.sh");
+    assert!(
+        builder.contains("for tool in brain-server brain mcp brain-afm gjc bench"),
+        "the builder's required payload list carries gjc"
+    );
+    assert!(
+        builder.contains("cp \"$STAGED_DIR/gjc-darwin-$ARCH\" \"$WORK/core/gjc\""),
+        "the core payload packs gjc under its tool name"
+    );
+    let scripts = pkg_dir().join("..");
+    let sign =
+        fs::read_to_string(scripts.join("release-app-sign.sh")).expect("release-app-sign.sh reads");
+    assert!(
+        sign.contains("--entitlements \"$REPO_ROOT/scripts/gjc-entitlements.plist\""),
+        "the signing lane signs gjc with its own JIT entitlements"
+    );
+    let ents = fs::read_to_string(scripts.join("gjc-entitlements.plist"))
+        .expect("gjc-entitlements.plist reads");
+    assert!(ents.contains("com.apple.security.cs.allow-jit"));
+    assert!(
+        !ents.contains("com.apple.security.app-sandbox"),
+        "gjc runs the operator's tools in the operator's tree: no sandbox"
+    );
+}
+
 /// The GREEN pair: an anchor carrying brain-afm WITH mlx-swift_Cmlx.bundle
 /// beside it links the tool AND places the bundle beside the link — the
 /// invoked-path law the child's loader measures (a symlink-invoked child

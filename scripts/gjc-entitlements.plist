@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  gjc's entitlements (rp8-replan W6). gjc is a Bun-compiled executable: its
+  JavaScript engine JITs, so under the hardened runtime (Developer ID +
+  notarization) it needs the JIT set Bun documents for compiled executables
+  (docs/compiler/executables, "Code signing on macOS"). No sandbox and no
+  identity entitlements: gjc runs the operator's tools in the operator's
+  tree. Used for gjc ONLY: scripts/gjc-sidecar.sh (ad-hoc seal),
+  scripts/release-app-sign.sh (the Tools pkg's Developer ID pass) and
+  scripts/seal-gjc-in-app.sh (gjc inside the Developer ID StewardMem.app,
+  decision B). The App Store lane excludes gjc. The key set is pinned
+  exactly by shell/tests/sidecar-bundle.test.ts.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.cs.disable-executable-page-protection</key>
+	<true/>
+	<key>com.apple.security.cs.allow-dyld-environment-variables</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

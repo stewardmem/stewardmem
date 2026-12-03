@@ -133,7 +133,7 @@ fn write_dist_sbom_with_components(dist: &Path, version: &str, components: serde
 fn release_verify_compares_the_sbom_with_the_committed_lockfile() {
     let yml = workflow();
     assert!(
-        yml.contains("check-dist-sbom.sh \"$version\" dist --against-lockfile"),
+        yml.contains("check-dist-sbom.sh \"$version\" dist --against-lockfile --require-gjc"),
         "the release verify step must run the dist SBOM check WITH \
          --against-lockfile — the version-and-uniqueness contract alone lets a \
          re-resolved dependency set ride a release"
@@ -379,4 +379,114 @@ fn dist_check_refuses_historicals() {
         !out.status.success(),
         "a historical SBOM beside the matched one must fail"
     );
+}
+
+/// The gjc pins as `scripts/gjc-sidecar.sh` names them (rp8-replan W6).
+fn gjc_pins() -> (String, String) {
+    let script = std::fs::read_to_string(repo().join("scripts/gjc-sidecar.sh"))
+        .expect("gjc-sidecar.sh reads");
+    let pin = |key: &str| {
+        script
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=\"")))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("{key} pinned in gjc-sidecar.sh"))
+            .to_string()
+    };
+    (pin("GJC_VERSION"), pin("GJC_SOURCE_COMMIT"))
+}
+
+/// gjc is not a cargo dependency (rp8-replan W6): the lockfile comparison
+/// admits exactly ONE gjc component, at the version AND source commit the
+/// sidecar script pins. Any other version, another commit, or a second copy
+/// is refused by name.
+#[test]
+fn dist_check_admits_gjc_only_at_its_pins() {
+    let (version, commit) = gjc_pins();
+    let gjc = |v: &str, c: &str| {
+        serde_json::json!({
+            "type": "application", "name": "gjc", "version": v,
+            "purl": format!("pkg:github/markfietje/gajae-code@{c}"),
+        })
+    };
+    let run = |components: serde_json::Value| {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dist = tmp.path().join("dist");
+        std::fs::create_dir_all(&dist).expect("dist dir");
+        write_dist_sbom_with_components(&dist, "1.29.51", components);
+        let out = check_dist_against_lockfile("1.29.51", &dist);
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = run(serde_json::json!([gjc(&version, &commit)]));
+    assert!(ok, "gjc at its pins is admitted: {err}");
+    let (ok, err) = run(serde_json::json!([gjc("0.0.1", &commit)]));
+    assert!(
+        !ok && err.contains("gjc 0.0.1"),
+        "another version is refused: {err}"
+    );
+    let other = "0".repeat(40);
+    let (ok, _) = run(serde_json::json!([gjc(&version, &other)]));
+    assert!(!ok, "another source commit is refused");
+    let (ok, err) = run(serde_json::json!([
+        gjc(&version, &commit),
+        gjc(&version, &commit)
+    ]));
+    assert!(
+        !ok && err.contains("gjc listed twice"),
+        "a second gjc is refused: {err}"
+    );
+}
+
+/// The release SBOM names gjc: `scripts/sbom.sh` appends the one component
+/// from the same pins (cargo-cyclonedx cannot see a non-cargo binary).
+#[test]
+fn sbom_script_appends_the_gjc_component_from_the_pins() {
+    let script = std::fs::read_to_string(repo().join("scripts/sbom.sh")).expect("sbom.sh reads");
+    assert!(script.contains("\"$REPO/scripts/gjc-sidecar.sh\""));
+    assert!(script.contains("\"purl\": f\"pkg:github/markfietje/gajae-code@{commit}\""));
+    assert!(script.contains("\"licenses\": [{\"license\": {\"id\": \"MIT\"}}]"));
+}
+
+/// The release gate REQUIRES the gjc component (rp8-replan W6): the release
+/// ships gjc, so a manifest without it is refused under `--require-gjc`; a
+/// manifest written before W6 still passes without the flag.
+#[test]
+fn the_release_gate_requires_gjc_in_the_sbom() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let dist = tmp.path().join("dist");
+    std::fs::create_dir_all(&dist).expect("dist dir");
+    let lock = std::fs::read_to_string(repo().join("Cargo.lock")).expect("lock");
+    let serde_version = lock
+        .split("[[package]]")
+        .find(|block| block.contains("\nname = \"serde\"\n"))
+        .and_then(|block| block.lines().find_map(|l| l.strip_prefix("version = \"")))
+        .and_then(|v| v.strip_suffix('"'))
+        .expect("serde pinned in Cargo.lock")
+        .to_string();
+    write_dist_sbom_with_components(
+        &dist,
+        "1.29.51",
+        serde_json::json!([{"type": "library", "name": "serde", "version": serde_version}]),
+    );
+    assert!(
+        check_dist_against_lockfile("1.29.51", &dist)
+            .status
+            .success()
+    );
+    let out = Command::new("bash")
+        .arg(repo().join("scripts/check-dist-sbom.sh"))
+        .arg("1.29.51")
+        .arg(&dist)
+        .arg("--against-lockfile")
+        .arg("--require-gjc")
+        .output()
+        .expect("check-dist-sbom.sh executes");
+    assert!(
+        !out.status.success(),
+        "a release SBOM without gjc is refused"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is missing"));
 }

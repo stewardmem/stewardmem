@@ -145,6 +145,7 @@ The served chat's writer and the bridge children it runs.
 | `BRAIN_CHAT_MODEL` | `qwen3.5-4b-4bit` | The served chat's on-device writer model id (the 1.29.45 measured default). An explicit EMPTY value omits the model field from the bridge wire — the documented escape for a kernel that runs no writer |
 | `BRAIN_CHAT_CASCADE` | OFF | Arms the chat routing gate (armed-values law: set-but-unrecognized is NOT armed). Armed, each turn routes by its grounding: `answer_from_memory` (deterministic, zero generative tokens), `read_more` (deeper recall, one shared evidence universe), `synthesize` (the writer tier), `escalate_frontier` (no grant in a chat turn — the refusal is audited and execution falls back to the writer). See [TIERED_CASCADE.md](./TIERED_CASCADE.md) |
 | `BRAIN_AFM_BRIDGE` | resolved | Explicit path to the AFM bridge child binary; absent, the resolver walks its default order (there is no exe-sibling default) |
+| `BRAIN_GJC_PATH` | `gjc` beside the running executable | Explicit path to gjc, the governed second coding body (rp8-replan W6). Unset or empty, the exe sibling is used: the Tools pkg, the Linux tarball and `scripts/install-service.sh` land gjc there. A missing gjc is a named refusal at the executor |
 | `BRAIN_CASCADE_WRITER_MODEL` | `qwen3.5-4b-4bit` | The cascade writer's model id |
 | `BRAIN_VISION_BRIDGE` | resolved | Explicit path to the shell-vision sidecar — the OCR tier's child process |
 | `BRAIN_VLM_OCR_PATH` | resolved | Explicit path override for the VLM OCR binary |

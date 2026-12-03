@@ -11,6 +11,7 @@ presence is machine-checked by the Spire `license_header_present` pin.
 | `brain-server`, `brain`, `mcp`, `brain-connector-stub` | image · shell sidecar | Apache-2.0 (`LICENSE` + `NOTICE`) | this repo |
 | desktop shell (Tauri) | macOS/Windows updater | Apache-2.0 | this repo |
 | `plugin` | npm / ClawHub | Apache-2.0 | this repo |
+| `gjc` 0.22.3 (gajae-code, source `5389a2dd3`) | StewardMem.app (Developer ID) · Tools pkg · Linux tarball (rp8-replan W6) | MIT ("Copyright (c) 2025-2026 Yeachan-Heo and Gajae Code Contributors"); its own `NOTICE.md` at the pinned commit lists the MIT code it vendors from pi-mono / oh-my-pi (Mario Zechner, Can Bölük, Stencil Labs, Inc.) and other MIT sources (reuben olinsky, Michael Liv, fivetaku) | github.com/markfietje/gajae-code |
 | `signal-gateway` | optional, added at deployment | AGPL-3.0-only | this repo |
 | ↳ `presage`, `presage-store-sqlite` (rev `6f630791`) | linked into signal-gateway | AGPL-3.0-only | whisperfish/presage |
 | ↳ `libsignal-service` (rev `fae0679d`) | linked into signal-gateway | AGPL-3.0-only | whisperfish/libsignal-service-rs |

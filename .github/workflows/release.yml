@@ -234,6 +234,61 @@ jobs:
           name: dist-darwin-x86_64
           path: dist/
 
+  build-gjc:
+    # rp8-replan W6 — gjc, the governed second body, built from its PINNED
+    # source (scripts/gjc-sidecar.sh holds the pins: version, source commit,
+    # Bun, Rust). gjc embeds a HOST-built native addon, so each target builds
+    # on its own runner. It ships INSIDE the Tools pkg (darwin, signed by the
+    # operator lane with scripts/gjc-entitlements.plist) and INSIDE the Linux
+    # tarball — never as a page asset of its own (the 9-asset set holds).
+    name: Build gjc (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: darwin-arm64, asset: gjc-darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64, asset: gjc-darwin-x86_64 }
+          - { runner: ubuntu-22.04, target: linux-x64, asset: gjc-linux-x86_64 }
+          - { runner: ubuntu-22.04-arm, target: linux-arm64, asset: gjc-linux-aarch64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the pins (one place — the sidecar script)
+        id: pins
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^GJC_(VERSION|SOURCE_COMMIT|BUN_VERSION|RUST_TOOLCHAIN)="' scripts/gjc-sidecar.sh)"
+          {
+            echo "commit=$GJC_SOURCE_COMMIT"
+            echo "bun=$GJC_BUN_VERSION"
+            echo "rust=$GJC_RUST_TOOLCHAIN"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: markfietje/gajae-code
+          ref: ${{ steps.pins.outputs.commit }}
+          path: gajae-code
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.pins.outputs.bun }}
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "${{ steps.pins.outputs.rust }}" --profile minimal
+      - name: Build gjc (the sidecar script — the pins are checked again there)
+        run: scripts/gjc-sidecar.sh --source gajae-code --target "${{ matrix.target }}" --out dist-gjc
+      - name: Stage under the release-asset name
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mv "dist-gjc/gjc-${{ matrix.target }}" "dist/${{ matrix.asset }}"
+          mv "dist-gjc/gjc-${{ matrix.target }}.provenance.json" "dist/${{ matrix.asset }}.provenance.json"
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/
+
   build-app-macos:
     # III-7 — the APP the release ships. This job PROVES the application
     # builds and is a real, verified bundle; it does NOT sign anything and it
@@ -268,6 +323,9 @@ jobs:
 # with a separate owner from the updater's own signing key — and they live
 # in the signing lane, where the certificate is.
     name: Build the macOS app bundle (proof; never signed here)
+    # gjc rides inside the app (rp8-replan W6, decision B): the stage takes
+    # it from build-gjc's darwin-arm64 artifact, never a second build.
+    needs: [build-gjc]
     # This job STAGES the sidecar, and staging builds brain-afm, whose
     # FoundationModels surface (variant/capabilities vocabulary and the PCC
     # model) exists only in the macOS 27 SDK. The macos-latest image's newest
@@ -319,6 +377,13 @@ jobs:
 
       # The provenance law: a build record names a commit, so `stage` refuses
       # a dirty tree. The checkout is clean by construction on the runner.
+      # gjc (decision B): the pinned build from build-gjc, with its record.
+      # The stage checks the record against the pins and the bytes.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gjc-darwin-arm64
+          path: target/gjc
+
       - name: Stage both kernel arches, lipo, write provenance
         run: node shell/scripts/sidecar.mjs stage
 
@@ -351,6 +416,15 @@ jobs:
       # the pair on the bytes. The tauri conf carries NO MacOS files
       # mapping: the bundler's own seal refuses an unsigned nested bundle
       # there (measured, Posture L 2026-11-15).
+      # gjc's OWN entitlements (decision B), ad-hoc here like every public
+      # signature: the bundler gave gjc none, and the verify walk demands
+      # them on gjc and refuses them anywhere else.
+      - name: Seal gjc with its own entitlements
+        run: |
+          scripts/seal-gjc-in-app.sh \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
+            --sign -
+
       - name: Place the metallib bundle beside brain-afm
         run: |
           scripts/stage-metallib-bundle.sh \
@@ -429,7 +503,7 @@ jobs:
     name: Assemble release + notes
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [build-linux-x86_64, build-linux-aarch64, build-darwin-arm64, build-darwin-x86_64, build-app-macos]
+    needs: [build-linux-x86_64, build-linux-aarch64, build-darwin-arm64, build-darwin-x86_64, build-gjc, build-app-macos]
     permissions:
       contents: write
       actions: read   # the green-CI verification step queries the Actions API
@@ -540,6 +614,18 @@ jobs:
           name: dist-linux-aarch64
           path: dist
           merge-multiple: true
+      # gjc (rp8-replan W6) rides INSIDE the Linux tarball with its
+      # provenance records; it is never a page asset of its own.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gjc-linux-x86_64
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gjc-linux-aarch64
+          path: dist
+          merge-multiple: true
 
       - name: The Linux set ships as ONE tarball (the trim's shape)
         # Both arches, one artifact, no signing concept (no Gatekeeper on
@@ -556,9 +642,11 @@ jobs:
             brain-server-linux-aarch64 brain-linux-aarch64 mcp-linux-aarch64 \
             bench-linux-aarch64 brain-migrate-rehearse-linux-aarch64 \
             brain-connector-stub-linux-aarch64 brain-connector-gh-linux-aarch64 \
-            brain-connector-crm-linux-aarch64
+            brain-connector-crm-linux-aarch64 \
+            gjc-linux-x86_64 gjc-linux-x86_64.provenance.json \
+            gjc-linux-aarch64 gjc-linux-aarch64.provenance.json
           rm -f brain-server-linux-* brain-linux-* mcp-linux-* bench-linux-* \
-            brain-migrate-rehearse-linux-* brain-connector-*-linux-*
+            brain-migrate-rehearse-linux-* brain-connector-*-linux-* gjc-linux-*
           echo "dist now stages:"; ls
       # THE TRIM (the Tools round, W-T3): the darwin binaries LEAVE the page
       # — they ship inside the stapled StewardMem-Tools.dmg, signed and
@@ -574,6 +662,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-darwin-x86_64
+          path: dist-darwin-staging
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gjc-darwin-arm64
+          path: dist-darwin-staging
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gjc-darwin-x86_64
           path: dist-darwin-staging
           merge-multiple: true
 
@@ -862,7 +960,7 @@ jobs:
           # required-list did not name it. A partial release reported success.
           for f in \
             brain-server brain mcp bench brain-migrate-rehearse \
-            brain-connector-stub brain-connector-gh brain-connector-crm; do
+            brain-connector-stub brain-connector-gh brain-connector-crm gjc; do
             for plat in linux-x86_64 linux-aarch64; do
               tar -tzf "dist/StewardMem-CLI-linux.tar.gz" | grep -qx "$f-$plat" || {
                 echo "::error::required binary missing from the Linux tarball: $f-$plat"; exit 1; }
@@ -872,15 +970,20 @@ jobs:
           # cut from exactly these bytes — even though the binaries no
           # longer ride the page.
           for plat in arm64 x86_64; do
-            ls "dist-darwin-staging"/*-darwin-$plat >/dev/null 2>&1 || {
+            # brain-server by name: gjc's artifacts share this folder, so a
+            # glob would be satisfied by gjc alone (rp8-replan W6).
+            [[ -f "dist-darwin-staging/brain-server-darwin-$plat" ]] || {
               echo "::error::the darwin $plat build produced nothing — the Tools DMG cannot be cut"; exit 1; }
+            # gjc rides the Tools pkg's core payload (rp8-replan W6).
+            [[ -f "dist-darwin-staging/gjc-darwin-$plat" && -f "dist-darwin-staging/gjc-darwin-$plat.provenance.json" ]] || {
+              echo "::error::gjc-darwin-$plat or its provenance record is missing — the Tools DMG cannot be cut"; exit 1; }
           done
           # The SBOM integrity gate: the merged multi-platform dist carries
           # EXACTLY the release-matched manifest — a missing, mismatched, or
           # historical SBOM refuses to publish (fail-closed). Implemented in
           # a script file, not inline: run-block quoting layers do not
           # survive the transport intact.
-          ./scripts/check-dist-sbom.sh "$version" dist --against-lockfile
+          ./scripts/check-dist-sbom.sh "$version" dist --against-lockfile --require-gjc
 
       # BEST-EFFORT, AND THE JOB SAYS SO (2026-10-13). Observed on v1.29.15:
       # all 34 assets uploaded, then the job died with `##[error]other side

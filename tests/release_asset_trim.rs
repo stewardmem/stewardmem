@@ -118,3 +118,62 @@ fn the_trim_pin_fires_when_the_bloat_is_planted_back() {
         "the drill plants the bloat back — the pin's own law must read it as a leak"
     );
 }
+
+/// gjc ships INSIDE the release, never beside it (rp8-replan W6): the
+/// build-gjc job builds each target on its own runner from the pins in
+/// `scripts/gjc-sidecar.sh`; the Linux pair rides INSIDE the one tarball
+/// (with its provenance records), the darwin pair stages beside the page for
+/// the Tools pkg, and the integrity gate refuses a release without either.
+/// The 9-asset page set does not move.
+#[test]
+fn gjc_rides_inside_the_tarball_and_the_tools_pkg_never_the_page() {
+    let yml = release_yml();
+    assert!(yml.contains("\n  build-gjc:\n"), "the build-gjc job exists");
+    assert!(
+        yml.contains("build-darwin-x86_64, build-gjc, build-app-macos]"),
+        "the release job needs build-gjc — no release without gjc"
+    );
+    assert!(
+        yml.contains("scripts/gjc-sidecar.sh --source gajae-code"),
+        "CI builds gjc through the sidecar script, so the pins are checked there"
+    );
+    assert!(
+        yml.contains("repository: markfietje/gajae-code")
+            && yml.contains("ref: ${{ steps.pins.outputs.commit }}"),
+        "the source checkout is the pinned commit, read from the script"
+    );
+    for target in [
+        "{ runner: macos-15, target: darwin-arm64, asset: gjc-darwin-arm64 }",
+        "{ runner: macos-15-intel, target: darwin-x64, asset: gjc-darwin-x86_64 }",
+        "{ runner: ubuntu-22.04, target: linux-x64, asset: gjc-linux-x86_64 }",
+        "{ runner: ubuntu-22.04-arm, target: linux-arm64, asset: gjc-linux-aarch64 }",
+    ] {
+        assert!(yml.contains(target), "the build-gjc matrix names {target}");
+    }
+    // Linux: inside the tarball, then out of dist/.
+    assert!(
+        yml.contains("gjc-linux-x86_64 gjc-linux-x86_64.provenance.json")
+            && yml.contains("gjc-linux-aarch64 gjc-linux-aarch64.provenance.json"),
+        "the tarball carries the Linux gjc pair with their records"
+    );
+    assert!(
+        yml.contains("brain-connector-*-linux-* gjc-linux-*"),
+        "the bare gjc files leave dist/ after the tarball"
+    );
+    assert!(
+        yml.contains("brain-connector-stub brain-connector-gh brain-connector-crm gjc; do"),
+        "the integrity gate requires gjc inside the tarball"
+    );
+    // Darwin: staged beside the page, demanded by the gate.
+    for name in ["gjc-darwin-arm64", "gjc-darwin-x86_64"] {
+        let staged = yml.split("download-artifact").skip(1).any(|block| {
+            block.contains(&format!("name: {name}\n"))
+                && block.contains("path: dist-darwin-staging")
+        });
+        assert!(staged, "{name} stages beside the page, never in dist/");
+    }
+    assert!(
+        yml.contains("or its provenance record is missing — the Tools DMG cannot be cut"),
+        "the integrity gate refuses a release without the darwin gjc pair"
+    );
+}
