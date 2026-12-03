@@ -2696,12 +2696,20 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a flag was given at all (a boolean flag carries no value).
+fn flag_present(flags: &FlagMap, name: &str) -> bool {
+    flags.contains_key(name)
+}
+
 fn cmd_coder_print(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let flag = |name: &str| -> Option<String> {
         flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
     };
-    let bool_flag = |name: &str| flags.get(name).map(|v| v.is_some()).unwrap_or(false);
+    // A boolean flag is stored with NO value (`parse_flags`), so presence
+    // is the whole answer: reading the value made --live/--write/--exec
+    // dead flags (RP7 to rp8-replan W5, found by W5's CLI round trip).
+    let bool_flag = |name: &str| flag_present(&flags, name);
     let Some(objective) = flag("objective").or_else(|| positionals.first().cloned()) else {
         return usage_err(
             "usage: brain coder print --objective TEXT --workdir DIR --db PATH".into(),
@@ -8084,6 +8092,27 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// The coder print postures (`--live`, `--write`, `--exec`) are
+    /// boolean flags: `parse_flags` stores them with NO value, and presence
+    /// alone turns each on. (The old reader asked for a value and so never
+    /// saw any of them.)
+    #[test]
+    fn coder_print_boolean_flags_are_read_by_presence() {
+        let args: Vec<String> = ["--live", "--write", "--exec", "--wire", "pi-native"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (_, flags) = parse_flags(&args).expect("the flags parse");
+        for name in ["live", "write", "exec"] {
+            assert!(flag_present(&flags, name), "--{name}");
+        }
+        assert!(!flag_present(&flags, "dry-run"));
+        assert_eq!(
+            flags.get("wire").cloned().flatten().as_deref(),
+            Some("pi-native")
+        );
+    }
+
     /// SI1's split-loader law: an in-tree held-out file is refused
     /// `split_not_held_out` — a bench the repo can edit is a bench the
     /// repo can pass. A file OUTSIDE the tree loads.
