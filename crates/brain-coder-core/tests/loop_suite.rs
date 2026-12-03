@@ -754,3 +754,64 @@ fn the_loop_has_no_async_and_no_tokio() {
     }
     let _ = PathBuf::new(); // silence the unused-import lint when cfg strips
 }
+
+/// (k) AN ANTHROPIC CALL AFTER REASONING COMMITS ONE CALL: the wire puts
+/// thinking, redacted thinking and text ahead of `tool_use` (content index
+/// 3); the adapter's dense slots mean the loop commits exactly the real
+/// call — no empty-id ghost padded in below it — and the next Messages
+/// request encodes. The pi-native twin of this law is scenario (j).
+#[test]
+fn scenario_k_anthropic_call_after_thinking_commits_one_call() {
+    let provider = brain_coder_core::stream::FixtureStreamFn::anthropic(
+        include_bytes!("fixtures/anthropic/signed_thinking_redacted.sse").to_vec(),
+    );
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let mut context = AppendOnlyContext::new();
+    context.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "read a.rs".into(),
+        }],
+    });
+    let config = LoopConfig {
+        max_turns: 1,
+        ..Default::default()
+    };
+    run_loop(
+        brain_coder_core::loop_::run_loop::LoopDeps {
+            stream_fn: &provider,
+            registry: &reg,
+            env: &loop_env(),
+            queues: &fx.queues,
+            cancel: &|| false,
+            config: &config,
+            emit: &mut |_| {},
+        },
+        &mut context,
+    );
+    let reply = context
+        .messages()
+        .iter()
+        .find(|m| m.role == Role::Assistant)
+        .expect("the reply");
+    let calls: Vec<(&str, &str)> = reply
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, vec![("toolu_01", "read")]);
+    brain_coder_core::provider::encode_anthropic_messages_request(
+        &StreamRequest {
+            model: "m",
+            messages: context.messages(),
+            max_output_tokens: 8,
+            tools: &[],
+        },
+        &brain_coder_core::provider::AnthropicCompat::default(),
+    )
+    .expect("the next request encodes");
+}

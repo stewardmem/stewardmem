@@ -40,7 +40,8 @@ pub fn anthropic_stream(
         pending_events: std::collections::VecDeque::new(),
         saw_message_start: false,
         saw_message_stop: false,
-        tool_blocks_open: std::collections::BTreeSet::new(),
+        tool_blocks_open: std::collections::BTreeMap::new(),
+        next_tool_slot: 0,
         output_tokens: 0,
         pending_stop_reason: None,
         envelope_error_reported: false,
@@ -56,7 +57,15 @@ struct AnthropicStream<S: ByteSource> {
     pending_events: std::collections::VecDeque<AssistantMessageEvent>,
     saw_message_start: bool,
     saw_message_stop: bool,
-    tool_blocks_open: std::collections::BTreeSet<u32>,
+    /// Open tool_use blocks: wire `content_block` index → the crate's
+    /// dense call slot. The wire index counts every block (thinking, text,
+    /// tool_use), so a call after reasoning sits at 2 or 3; the loop pads
+    /// its call vector up to the slot it is given, so emitting the wire
+    /// index would commit empty ghost calls. Slots go 0, 1, 2… in arrival
+    /// order; the wire index is only the lookup key.
+    tool_blocks_open: std::collections::BTreeMap<u32, u32>,
+    /// The next dense call slot.
+    next_tool_slot: u32,
     output_tokens: u64,
     /// The stop_reason seen on message_delta — Done waits for message_stop,
     /// so a later cumulative-total delta still lands in the final usage.
@@ -195,10 +204,12 @@ impl<S: ByteSource> AnthropicStream<S> {
                         .and_then(|b| b.get("name"))
                         .and_then(|x| x.as_str())
                         .unwrap_or("");
-                    self.tool_blocks_open.insert(index);
+                    let slot = self.next_tool_slot;
+                    self.next_tool_slot += 1;
+                    self.tool_blocks_open.insert(index, slot);
                     self.pending_events
                         .push_back(AssistantMessageEvent::ToolCallStart {
-                            index,
+                            index: slot,
                             id: id.to_string(),
                             name: name.to_string(),
                         });
@@ -244,10 +255,14 @@ impl<S: ByteSource> AnthropicStream<S> {
                             .get("partial_json")
                             .and_then(|x| x.as_str())
                             .unwrap_or("");
-                        if !fragment.is_empty() {
+                        // Routed by wire index to the open call's slot; a
+                        // fragment for no open tool_use block is dropped.
+                        if let (false, Some(&slot)) =
+                            (fragment.is_empty(), self.tool_blocks_open.get(&index))
+                        {
                             self.pending_events.push_back(
                                 AssistantMessageEvent::ToolCallArgsDelta {
-                                    index,
+                                    index: slot,
                                     args_fragment: fragment.to_string(),
                                 },
                             );
@@ -267,9 +282,9 @@ impl<S: ByteSource> AnthropicStream<S> {
                             signature: (!signature.is_empty()).then_some(signature),
                         });
                 }
-                if self.tool_blocks_open.remove(&index) {
+                if let Some(slot) = self.tool_blocks_open.remove(&index) {
                     self.pending_events
-                        .push_back(AssistantMessageEvent::ToolCallEnd { index });
+                        .push_back(AssistantMessageEvent::ToolCallEnd { index: slot });
                 }
                 Ok(())
             }
@@ -734,18 +749,81 @@ mod tests {
                     text: "Reading.".into()
                 },
                 AssistantMessageEvent::ToolCallStart {
-                    index: 3,
+                    index: 0,
                     id: "toolu_01".into(),
                     name: "read".into()
                 },
                 AssistantMessageEvent::ToolCallArgsDelta {
-                    index: 3,
+                    index: 0,
                     args_fragment: "{\"path\":\"a.rs\"}".into()
                 },
-                AssistantMessageEvent::ToolCallEnd { index: 3 },
+                AssistantMessageEvent::ToolCallEnd { index: 0 },
                 AssistantMessageEvent::Done {
                     stop_reason: StopReason::Completed
                 },
+            ]
+        );
+    }
+
+    /// Calls take dense slots in arrival order whatever their wire
+    /// `content_block` index (text at 0, calls at 1 and 2 → slots 0 and 1),
+    /// and an `input_json_delta` on a block that is no open tool_use is
+    /// dropped — never a call of its own.
+    #[test]
+    fn pinned_tool_calls_take_dense_slots_after_text() {
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_a\",\"name\":\"read\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_b\",\"name\":\"list\",\"input\":{}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let calls: Vec<AssistantMessageEvent> = events(sse.as_bytes())
+            .into_iter()
+            .map(|e| e.expect("no error"))
+            .filter(|e| {
+                matches!(
+                    e,
+                    AssistantMessageEvent::ToolCallStart { .. }
+                        | AssistantMessageEvent::ToolCallArgsDelta { .. }
+                        | AssistantMessageEvent::ToolCallEnd { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                AssistantMessageEvent::ToolCallStart {
+                    index: 0,
+                    id: "toolu_a".into(),
+                    name: "read".into()
+                },
+                AssistantMessageEvent::ToolCallArgsDelta {
+                    index: 0,
+                    args_fragment: "{}".into()
+                },
+                AssistantMessageEvent::ToolCallEnd { index: 0 },
+                AssistantMessageEvent::ToolCallStart {
+                    index: 1,
+                    id: "toolu_b".into(),
+                    name: "list".into()
+                },
+                AssistantMessageEvent::ToolCallEnd { index: 1 },
             ]
         );
     }
