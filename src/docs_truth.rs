@@ -1580,9 +1580,28 @@ mod pins {
             }
         }
         let arms = pins["arms"].as_array().expect("arms");
-        assert_eq!(arms.len(), 5, "five arm slots, cost order");
+        // Five preregistered slots in cost order, then Arm 6 (an operator
+        // amendment, appended; its run order is recorded in the JSON).
+        assert_eq!(arms.len(), 6, "five preregistered arm slots plus Arm 6");
+        // The arm labels that pin each digest: a page row carrying a digest
+        // must belong to one of them (a stray row on another arm fails).
+        let mut owners: std::collections::HashMap<&str, Vec<String>> =
+            std::collections::HashMap::new();
+        for arm in arms {
+            let label = format!(
+                "| {} {} |",
+                arm["arm"].as_u64().unwrap_or_default(),
+                arm["name"].as_str().unwrap_or_default()
+            );
+            for f in arm["files"].as_array().into_iter().flatten() {
+                owners
+                    .entry(f["sha256"].as_str().unwrap_or_default())
+                    .or_default()
+                    .push(label.clone());
+            }
+        }
         for (i, arm) in arms.iter().enumerate() {
-            assert_eq!(arm["arm"].as_u64(), Some(i as u64 + 1), "cost order");
+            assert_eq!(arm["arm"].as_u64(), Some(i as u64 + 1), "slot order");
             let files = arm["files"].as_array().expect("files");
             assert!(!files.is_empty(), "arm {} pins its files", i + 1);
             let shown = if arm["runnable"] == true {
@@ -1612,12 +1631,19 @@ mod pins {
                     continue;
                 }
                 let digest = f["sha256"].as_str().unwrap_or_default();
+                // A file shared by two arms (Arm 6 loads Arm 2's base) sits
+                // on a row of each, so the row is looked up by label AND digest.
+                let label = format!("| {} {} |", i + 1, arm["name"].as_str().unwrap_or_default());
                 let row = page
                     .lines()
-                    .find(|l| l.contains(digest))
-                    .unwrap_or_else(|| panic!("the page must show arm {} {digest}", i + 1));
-                let label = format!("| {} {} |", i + 1, arm["name"].as_str().unwrap_or_default());
-                assert!(row.starts_with(&label), "{digest} sits on {label}: {row}");
+                    .find(|l| l.starts_with(&label) && l.contains(digest))
+                    .unwrap_or_else(|| panic!("the page must show {digest} on {label}"));
+                for l in page.lines().filter(|l| l.contains(digest)) {
+                    assert!(
+                        owners[digest].iter().any(|o| l.starts_with(o.as_str())),
+                        "{digest} sits only on rows of arms that pin it: {l}"
+                    );
+                }
                 assert!(row.ends_with(shown), "arm {} runnable cell: {row}", i + 1);
                 on_page += 1;
             }

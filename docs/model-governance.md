@@ -130,8 +130,8 @@ there would need a new kind and a wire change, which this stage does not make.
 
 **The law:** an arm runs only when its row says `runnable`: every file digest
 pinned, its engine's digest pinned, and S2 passed. Before each S6/S7 run,
-`scripts/rp8-arm-pin-check.sh <arm> <engine-binary> <model-dir>` (Arm 5:
-one `<source>=<dir>` per source) re-hashes
+`scripts/rp8-arm-pin-check.sh <arm> <engine-binary> <model-dir>` (Arms 5
+and 6: one `<source>=<dir>` per source) re-hashes
 the engine and every pinned file and refuses the run on any mismatch, missing
 file, unpinned engine, or non-runnable arm. A rebuilt engine changes its
 digest, so it needs a new pin (and a new S2) before any arm runs on it.
@@ -144,7 +144,7 @@ Engines:
 | llama-server (superseded) | `f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856` | b314-57f6b93 | not runnable: the llama-cpp-turboquant fork at 57f6b93 could not load Arms 1, 3 and 4; it was also dynamically linked, so its digest did not cover its libraries |
 | mlx-serve | not pinned | >= 26.11.4 | not installed on the bench host; its digest lands here before Arm 5 runs |
 
-Arms (cost order):
+Arms (slot order; Arm 6 was appended and runs right after Arm 2):
 
 | Arm | Engine | Source @ revision | File | sha256 | S2 | Runnable |
 |---|---|---|---|---|---|---|
@@ -157,15 +157,23 @@ Arms (cost order):
 | 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `v3.1/ckpt_200.safetensors` (adapter (v3.1 stop-guard, LOADED at T=3)) | `f2f8e31f596384ce7ce04aba43aac76d0215a3db48dd9e9393b0cf42fd1ec1f6` | blocked: mlx-serve not installed | no |
 | 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `model-mtp.safetensors` (MTP drafter: recorded, NOT fetched, NOT LOADED (drafter OFF)) | `e058c2481ca8b8fcad2b08b96022d6b6b50254acfcfd47efdb9ea2001fa5b77a` | blocked: mlx-serve not installed | no |
 | 5 Looped-Bonsai | mlx-serve | `prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit@aa432fd0e176` | `model.safetensors` (base model) | `b7b1cbfa351fca7039d0c9d5ac20e5ba3d69ec03c8a0d236a16e0c7f45b7cdd1` | blocked: mlx-serve not installed | no |
+| 6 qwen3.5-9b-pi-codemode-lora | llama-server | `unsloth/Qwen3.5-9B-GGUF@3885219b6810` | `Qwen3.5-9B-Q4_K_M.gguf` (base model (Arm 2's pinned file)) | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` | pass | yes |
+| 6 qwen3.5-9b-pi-codemode-lora | llama-server | converted locally from `xdannys9/Qwen3.5-9B-pi-codemode-adapted@b2c4c928e3bd` | `qwen35-9b-pi-codemode-v3-ckpt12-lora-f16.gguf` (adapter (GGUF, loaded with --lora)) | `e76d318fcd110a5979aa0d3f2f560676c9489c3fde3fb572a5f79c649394c4a4` | pass | yes |
+| 6 qwen3.5-9b-pi-codemode-lora | llama-server | `xdannys9/Qwen3.5-9B-pi-codemode-adapted@b2c4c928e3bd` | `adapter_model.safetensors` (adapter (PEFT source of the conversion)) | `a310b664330093a279ab0679319823036decfdf487a6e078f29ff1182127bbac` | pass | yes |
 
 Arm 5's other pack files (configs, tokenizer, the pack exporter, the plugin
 README) are pinned in the JSON, every file. Its run settings: T=3 on
 the v3.1 stop-guard checkpoint, context 32768, the MTP drafter OFF (recorded,
 not fetched, not loaded). Arm 4 is a recorded deviation: UD-IQ2_XXS (2-bit),
 not the preregistered ~3-bit, because the 3-bit dynamic file does not fit this
-16 GB host at 32k; it was then dropped for this host by the operator. A sixth
-candidate (a LoRA adaptation of Qwen3.5-9B) is preregistered and gets its row
-once its files are here and its S2 passes. Per-arm S2 evidence:
+16 GB host at 32k; it was then dropped for this host by the operator. Arm 6
+(an operator amendment) is a LoRA adaptation of Qwen3.5-9B: the v3
+checkpoint-12 adapter, converted to GGUF locally by the pinned engine's own
+upstream checkout, applied with `--lora` to Arm 2's pinned base. Its
+conversion inputs (the base model's config and tokenizer, the adapter config)
+and the pi gate it was trained under are pinned in the JSON as support; they
+are not loaded at run time, but the checker still requires them, so the run
+fails closed if the conversion's inputs change. Per-arm S2 evidence:
 `docs/coder/bench/RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md`; the engine:
 `docs/coder/bench/RP8_S1_ENGINE_2026-12-04.md`.
 

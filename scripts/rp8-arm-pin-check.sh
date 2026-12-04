@@ -9,7 +9,8 @@
 # ITS OWN source (an arm with one source takes one plain directory; Arm 5
 # takes `sliderforthewin/Looped-Qwen3.8-27B=<dir>` and
 # `prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit=<dir>`, because both checkouts
-# carry a LICENSE and a README.md with different digests). A file pinned with
+# carry a LICENSE and a README.md with different digests; Arm 6 takes three:
+# the adapter checkout, Arm 2's base directory, and the base config). A file pinned with
 # `"loaded": false` is skipped; the docs-truth pin allows that only for the
 # MTP drafter. There is no override for the pin file: the committed one is
 # the law, and its own sha256 is printed with the result.
