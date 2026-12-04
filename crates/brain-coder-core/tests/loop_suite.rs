@@ -815,3 +815,158 @@ fn scenario_k_anthropic_call_after_thinking_commits_one_call() {
     )
     .expect("the next request encodes");
 }
+
+/// Every `arguments` / `input` value on an object that names `tool`, at
+/// any depth of an encoded body (the five wires nest the call differently).
+fn replayed_arguments(body: &serde_json::Value, tool: &str, out: &mut Vec<serde_json::Value>) {
+    match body {
+        serde_json::Value::Object(map) => {
+            if map.get("name").and_then(|n| n.as_str()) == Some(tool) {
+                for key in ["arguments", "input"] {
+                    if let Some(v) = map.get(key) {
+                        out.push(v.clone());
+                    }
+                }
+            }
+            for v in map.values() {
+                replayed_arguments(v, tool, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for v in items {
+                replayed_arguments(v, tool, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Encode `messages` on all five wires; each call to `tool` must replay as
+/// an empty JSON object: a string "{}" on the two string wires
+/// (completions, responses), an object {} on the other three.
+fn assert_every_wire_replays_an_empty_object(messages: &[Message], tool: &str) {
+    use brain_coder_core::provider::{
+        AnthropicCompat, OllamaCompat, OpenAiCompat, encode_anthropic_messages_request,
+        encode_ollama_chat_request, encode_openai_completions_request,
+        encode_openai_responses_request, encode_pi_native_request,
+    };
+    let request = StreamRequest {
+        model: "m",
+        messages,
+        max_output_tokens: 64,
+        tools: &[],
+    };
+    let bodies = [
+        (
+            "completions",
+            encode_openai_completions_request(&request, &OpenAiCompat::default()),
+        ),
+        ("responses", encode_openai_responses_request(&request)),
+        (
+            "messages",
+            encode_anthropic_messages_request(&request, &AnthropicCompat::default()),
+        ),
+        (
+            "ollama-chat",
+            encode_ollama_chat_request(&request, &OllamaCompat::default()),
+        ),
+        ("pi-native", encode_pi_native_request(&request)),
+    ];
+    for (wire, body) in bodies {
+        assert!(body.is_ok(), "{wire} must encode the replay: {body:?}");
+        let body = body.expect("encodes");
+        let mut found = Vec::new();
+        replayed_arguments(&body, tool, &mut found);
+        assert_eq!(found.len(), 1, "{wire}: one replayed call in {body}");
+        let ok = match wire {
+            "completions" | "responses" => found[0] == serde_json::json!("{}"),
+            _ => found[0] == serde_json::json!({}),
+        };
+        assert!(ok, "{wire} replays {} for the call", found[0]);
+    }
+}
+
+/// rp8-replan S6 prep (S2 §4c): a call whose arguments fail to assemble
+/// is replayed as an empty object, never as "" (llama-server answered
+/// every later turn with HTTP 500). The tool is not run on the broken
+/// arguments; its result says why, so the model can resend.
+#[test]
+fn a_call_whose_arguments_fail_to_assemble_replays_as_an_empty_object() {
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Events(
+            call_events("bad", "steer_and_set", "{\"cancel\"")
+                .into_iter()
+                .chain(std::iter::once(done_completed()))
+                .collect(),
+        ),
+        ScriptedRun::Events(vec![text_delta("resent"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, _events, ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let replayed: Vec<&str> = ctx
+        .messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse { arguments_json, .. } => Some(arguments_json.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replayed, vec!["{}"], "the context keeps an empty object");
+    let result = ctx
+        .messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            ContentBlock::ToolResult { ok, preview, .. } => Some((*ok, preview.clone())),
+            _ => None,
+        })
+        .expect("the call has a result");
+    assert!(!result.0, "the call is refused, not run");
+    assert!(
+        result.1.contains("not valid JSON"),
+        "the refusal says why: {}",
+        result.1
+    );
+    assert!(
+        !ctx.messages().iter().any(|m| m
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("steered")))),
+        "the tool did not run on the broken arguments"
+    );
+    assert_every_wire_replays_an_empty_object(ctx.messages(), "steer_and_set");
+}
+
+/// The encoder half, pinned per wire: a context that already holds a
+/// call with empty arguments (a restored history, a call that never
+/// closed) still encodes on every wire as an empty object.
+#[test]
+fn an_empty_arguments_call_replays_as_an_empty_object_on_every_wire() {
+    let messages = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: "go".into() }],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "read".into(),
+                arguments_json: String::new(),
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "call_1".into(),
+                ok: false,
+                preview: "refused".into(),
+                truncated: false,
+            }],
+        },
+    ];
+    assert_every_wire_replays_an_empty_object(&messages, "read");
+}

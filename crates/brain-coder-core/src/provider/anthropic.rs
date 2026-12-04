@@ -567,14 +567,7 @@ fn encode_assistant(message: &Message, out: &mut Vec<Value>) -> Result<(), Strea
                 if id.is_empty() {
                     return Err(StreamError::Protocol("a tool call names no id".into()));
                 }
-                let input: Value = serde_json::from_str(arguments_json).map_err(|_| {
-                    StreamError::Protocol("tool call arguments are not JSON".into())
-                })?;
-                if !input.is_object() {
-                    return Err(StreamError::Protocol(
-                        "tool call arguments are not a JSON object".into(),
-                    ));
-                }
+                let input = super::replay_arguments(arguments_json)?;
                 rest.push(json!({ "type": "tool_use", "id": id, "name": name, "input": input }));
             }
             ContentBlock::ToolResult { .. } => {

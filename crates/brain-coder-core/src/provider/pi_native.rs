@@ -518,7 +518,7 @@ pub fn encode_request(request: &StreamRequest<'_>) -> Result<Value, StreamError>
                                     "a tool call names no id".into(),
                                 ));
                             }
-                            let arguments = arguments_object(arguments_json)?;
+                            let arguments = super::replay_arguments(arguments_json)?;
                             open_calls.push((id.clone(), name.clone()));
                             content.push(json!({
                                 "type": "toolCall",
@@ -589,21 +589,6 @@ pub fn encode_request(request: &StreamRequest<'_>) -> Result<Value, StreamError>
         "options": { "maxTokens": request.max_output_tokens },
         "stream": true,
     }))
-}
-
-fn arguments_object(arguments_json: &str) -> Result<Value, StreamError> {
-    let arguments: Value = if arguments_json.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(arguments_json)
-            .map_err(|_| StreamError::Protocol("tool call arguments are not JSON".into()))?
-    };
-    if !arguments.is_object() {
-        return Err(StreamError::Protocol(
-            "tool call arguments are not a JSON object".into(),
-        ));
-    }
-    Ok(arguments)
 }
 
 fn tool_result(call_id: &str, name: &str, text: &str, is_error: bool) -> Value {

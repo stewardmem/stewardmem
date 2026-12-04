@@ -124,6 +124,10 @@ struct PendingCall {
     id: String,
     name: String,
     arguments_json: String,
+    /// The arguments assembled as JSON at the call's end. A call that
+    /// never ended, or whose bytes are not JSON, is replayed as `{}` and
+    /// refused without running (rp8-replan S6 prep, S2 §4c).
+    args_ok: bool,
 }
 
 /// The run's outcome: the terminal reason, the aggregated usage, the
@@ -323,12 +327,14 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                                     id: String::new(),
                                     name: String::new(),
                                     arguments_json: String::new(),
+                                    args_ok: false,
                                 });
                             }
                             calls[index as usize] = PendingCall {
                                 id,
                                 name,
                                 arguments_json: String::new(),
+                                args_ok: false,
                             };
                         }
                         AssistantMessageEvent::ToolCallArgsDelta {
@@ -340,10 +346,13 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                         AssistantMessageEvent::ToolCallEnd { index } => {
                             assembler.end(index);
                             // Malformed arguments degrade the slot to an
-                            // empty object — D-7's shape, pinned below.
-                            let args = assembler.finish(index).unwrap_or_default();
+                            // empty object, D-7's shape: never "" (a wire
+                            // that parses it answers 500 on every later
+                            // turn). The call is refused, not run.
+                            let finished = assembler.finish(index);
                             if let Some(call) = calls.get_mut(index as usize) {
-                                call.arguments_json = args;
+                                call.args_ok = finished.is_ok();
+                                call.arguments_json = finished.unwrap_or_else(|_| "{}".to_string());
                             }
                         }
                         AssistantMessageEvent::Usage { usage: u } => usage.add(&u),
@@ -397,6 +406,10 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             });
         }
         let mut malformed_count = 0usize;
+        // A call that never reached its end replays as an empty object too.
+        for call in calls.iter_mut().filter(|c| !c.args_ok) {
+            call.arguments_json = "{}".to_string();
+        }
         for call in &calls {
             let known = registry.defs().iter().any(|d| d.name == call.name);
             if !known {
@@ -491,7 +504,15 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                     name: call.name.clone(),
                 });
                 let known = registry.defs().iter().any(|d| d.name == call.name);
-                let outcome = if known {
+                let outcome = if known && !call.args_ok {
+                    (
+                        false,
+                        "refused: the call's arguments were not valid JSON; resend the call \
+                         with a JSON object"
+                            .to_string(),
+                        false,
+                    )
+                } else if known {
                     match registry.dispatch(env, &call.name, &call.arguments_json) {
                         Ok(result_json) => {
                             let truncated = result_json.len() > 200;

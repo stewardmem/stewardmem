@@ -978,7 +978,7 @@ fn encode_message<'m>(
                         "type": "function_call",
                         "call_id": wire_call_id(id),
                         "name": name,
-                        "arguments": arguments_json,
+                        "arguments": super::replay_arguments_text(arguments_json)?,
                     })),
                     ContentBlock::ToolResult { .. } => {
                         return Err(StreamError::Protocol(

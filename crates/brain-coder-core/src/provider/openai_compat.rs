@@ -537,10 +537,11 @@ fn encode_assistant(message: &Message, out: &mut Vec<Value>) -> Result<(), Strea
                 if id.trim().is_empty() {
                     return Err(StreamError::Protocol("a tool call names no id".into()));
                 }
+                let arguments = super::replay_arguments_text(arguments_json)?;
                 calls.push(json!({
                     "id": id,
                     "type": "function",
-                    "function": { "name": name, "arguments": arguments_json },
+                    "function": { "name": name, "arguments": arguments },
                 }));
             }
             ContentBlock::ToolResult { .. } => {

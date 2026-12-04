@@ -52,6 +52,42 @@ pub use pi_native::{
     encode_request as encode_pi_native_request, pi_native_stream,
 };
 
+/// The one replay rule for a tool call's arguments, shared by every
+/// encoder (rp8-replan S6 prep, S2 §4c). Empty arguments replay as an
+/// empty object: llama-server answers `"arguments": ""` with HTTP 500 on
+/// every later turn. Arguments that are not a JSON object are still the
+/// typed refusal; the loop never stores them (it degrades a call that
+/// failed to assemble to `{}`).
+pub(crate) fn replay_arguments(
+    arguments_json: &str,
+) -> Result<serde_json::Value, crate::stream::StreamError> {
+    if arguments_json.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let arguments: serde_json::Value = serde_json::from_str(arguments_json).map_err(|_| {
+        crate::stream::StreamError::Protocol("tool call arguments are not JSON".into())
+    })?;
+    if !arguments.is_object() {
+        return Err(crate::stream::StreamError::Protocol(
+            "tool call arguments are not a JSON object".into(),
+        ));
+    }
+    Ok(arguments)
+}
+
+/// The string-wire form of [`replay_arguments`] (completions, responses):
+/// the ORIGINAL bytes once they pass the rule (byte-identical replay is the
+/// pin), and `"{}"` for empty arguments.
+pub(crate) fn replay_arguments_text(
+    arguments_json: &str,
+) -> Result<String, crate::stream::StreamError> {
+    replay_arguments(arguments_json)?;
+    if arguments_json.trim().is_empty() {
+        return Ok("{}".to_string());
+    }
+    Ok(arguments_json.to_string())
+}
+
 /// One parsed SSE frame: an optional `event:` name (Anthropic's vocabulary)
 /// and the joined `data:` payload. Comment lines (`:` prefix) are
 /// keep-alives and never become frames.
