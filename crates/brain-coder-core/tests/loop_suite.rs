@@ -1291,3 +1291,62 @@ fn three_unoffered_tool_calls_end_the_run() {
     }
     assert!(results[2].contains("run ended"), "{}", results[2]);
 }
+
+/// rp8-replan P3.1: once the context passes the threshold, every tool
+/// result but the last K becomes a one-line stub naming the call, in one
+/// batch; the call/result pairing is kept; the prefix then stays stable
+/// until the next batch.
+#[test]
+fn old_tool_results_are_cleared_in_one_batch_past_the_threshold() {
+    use brain_coder_core::loop_::run_loop::ClearPolicy;
+    let big = "y".repeat(4_000);
+    let tool = ToolDef::new(
+        "read",
+        "returns a big body",
+        r#"{"type":"object","properties":{"path":{"type":"string"}}}"#,
+        move |_env, _args| Ok(big.clone()),
+    );
+    let reg = ToolRegistry::from_defs(vec![tool]);
+    let args: Vec<String> = (0..8).map(|i| format!(r#"{{"path":"f{i}.rs"}}"#)).collect();
+    let mut runs: Vec<ScriptedRun> = args
+        .iter()
+        .map(|a| {
+            ScriptedRun::Events(
+                call_events(&format!("c{a}"), "read", a)
+                    .into_iter()
+                    .chain(std::iter::once(done_completed()))
+                    .collect(),
+            )
+        })
+        .collect();
+    runs.push(ScriptedRun::Events(vec![
+        text_delta("done"),
+        done_completed(),
+    ]));
+    let provider = ScriptedProvider::new(runs);
+    let config = LoopConfig {
+        // ~1,000 tokens per result: past 5,000 tokens the batch fires.
+        clear_tool_results: Some(ClearPolicy {
+            threshold_tokens: 5_000,
+            keep_last: 2,
+        }),
+        ..LoopConfig::coding(20)
+    };
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &config);
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let results = tool_results(&ctx);
+    assert_eq!(results.len(), 8, "every call keeps its result block");
+    let cleared: Vec<&String> = results.iter().filter(|r| r.contains("cleared")).collect();
+    assert!(!cleared.is_empty(), "a batch fired");
+    assert!(
+        results[0].starts_with("[result of read f0.rs cleared"),
+        "{}",
+        results[0]
+    );
+    // The last two are always whole.
+    assert_eq!(results[7].len(), 4_000);
+    assert_eq!(results[6].len(), 4_000);
+    // The context stays under the threshold plus one turn's growth.
+    let tokens = ctx.assemble_bytes().len() / 4;
+    assert!(tokens < 5_000 + 1_500, "{tokens}");
+}

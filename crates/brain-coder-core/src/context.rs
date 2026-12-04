@@ -104,6 +104,44 @@ impl AppendOnlyContext {
 }
 
 impl AppendOnlyContext {
+    /// Tool-result clearing (rp8-replan P3.1, the kernel loop's
+    /// pre-overflow policy): every tool result except the last
+    /// `keep_last` has its body replaced by `stub(call_id)`, in ONE batch.
+    /// Like a compaction it is a new conversation prefix (the engine's
+    /// cache misses once per batch); the call/result pairing is kept, only
+    /// the result text changes. Results already stubbed are left alone.
+    /// Returns how many results were cleared.
+    pub fn clear_tool_results(&mut self, keep_last: usize, stub: &dyn Fn(&str) -> String) -> usize {
+        let total = self
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter(|b| matches!(b, crate::protocol::ContentBlock::ToolResult { .. }))
+            .count();
+        let clear_upto = total.saturating_sub(keep_last);
+        let mut seen = 0usize;
+        let mut cleared = 0usize;
+        for m in &mut self.messages {
+            for b in &mut m.content {
+                if let crate::protocol::ContentBlock::ToolResult {
+                    call_id,
+                    preview,
+                    truncated,
+                    ..
+                } = b
+                {
+                    if seen < clear_upto && !preview.starts_with(CLEARED_PREFIX) {
+                        *preview = stub(call_id);
+                        *truncated = false;
+                        cleared += 1;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        cleared
+    }
+
     /// How many leading messages are system messages.
     pub fn system_lead(&self) -> usize {
         self.messages
@@ -112,6 +150,9 @@ impl AppendOnlyContext {
             .count()
     }
 }
+
+/// Every cleared tool result's stub starts with this.
+pub const CLEARED_PREFIX: &str = "[result of ";
 
 /// The cache key: FNV-1a over the message's serialized form.
 fn content_hash(message: &Message) -> String {

@@ -65,7 +65,26 @@ pub struct LoopConfig {
     /// (rp8-replan P4.3, D4); each is refused with the offered list.
     /// `None` keeps only the malformed breaker.
     pub unoffered_strikes: Option<usize>,
+    /// Proactive tool-result clearing (rp8-replan P3.1): past the
+    /// threshold, old results become one-line stubs in one batch.
+    pub clear_tool_results: Option<ClearPolicy>,
 }
+
+/// When and how much to clear (P3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearPolicy {
+    /// The context estimate (bytes/4) past which a batch fires.
+    pub threshold_tokens: usize,
+    /// The most recent results always kept whole.
+    pub keep_last: usize,
+}
+
+/// The coding preset's clearing policy: 20k tokens (on a 32k window),
+/// the last 4 results kept.
+pub const DEFAULT_CLEAR_POLICY: ClearPolicy = ClearPolicy {
+    threshold_tokens: 20_000,
+    keep_last: 4,
+};
 
 impl LoopConfig {
     /// The coding preset the bench and `brain coder print` share
@@ -79,6 +98,7 @@ impl LoopConfig {
             stall_detector: true,
             no_edit_nudge_at: Some(NO_EDIT_NUDGE_TURN),
             unoffered_strikes: Some(UNOFFERED_STRIKES),
+            clear_tool_results: Some(DEFAULT_CLEAR_POLICY),
             ..Self::default()
         }
     }
@@ -126,6 +146,7 @@ impl Default for LoopConfig {
             stall_detector: false,
             no_edit_nudge_at: None,
             unoffered_strikes: None,
+            clear_tool_results: None,
         }
     }
 }
@@ -289,6 +310,21 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         }
         turns += 1;
         emit(&AgentEvent::TurnStart);
+
+        // Proactive clearing (rp8-replan P3.1), before the request is
+        // built: one batch when the estimate passes the threshold.
+        if let Some(policy) = config.clear_tool_results
+            && crate::loop_::compact::tokens_estimate(context.assemble_bytes().len())
+                > policy.threshold_tokens as u64
+        {
+            let calls = call_index(context.messages());
+            let stub = |id: &str| cleared_stub(calls.get(id));
+            if context.clear_tool_results(policy.keep_last, &stub) > 0 {
+                // A cleared result may be asked for again: that is not a
+                // repeat.
+                repeats.clear();
+            }
+        }
 
         // ── the inner turn: one staged provider invocation ──────────
         let tool_specs: Vec<ToolSpec> = registry.defs().iter().map(ToolSpec::from_def).collect();
@@ -785,6 +821,57 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         turns,
         end,
     }
+}
+
+/// Each tool call's (name, arguments) by call id.
+fn call_index(messages: &[Message]) -> std::collections::HashMap<String, (String, String)> {
+    let mut out = std::collections::HashMap::new();
+    for m in messages {
+        for b in &m.content {
+            if let ContentBlock::ToolUse {
+                id,
+                name,
+                arguments_json,
+            } = b
+            {
+                out.insert(id.clone(), (name.clone(), arguments_json.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The one-line stub for a cleared result: the tool and what it was
+/// asked for (a path with its window, a pattern, or the arguments cut).
+fn cleared_stub(call: Option<&(String, String)>) -> String {
+    let Some((name, args)) = call else {
+        return format!(
+            "{}a tool call cleared to save context]",
+            crate::context::CLEARED_PREFIX
+        );
+    };
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let n = |k: &str| v.get(k).and_then(|x| x.as_u64());
+    let what = if let Some(path) = s("path") {
+        let window = match (n("offset"), n("limit")) {
+            (Some(o), Some(l)) => format!("{path}:{o}-{}", o + l.saturating_sub(1)),
+            (Some(o), None) => format!("{path}:{o}-"),
+            _ => path,
+        };
+        let pattern = s("pattern")
+            .map(|p| format!(" for {p:?}"))
+            .unwrap_or_default();
+        window + &pattern
+    } else if let Some(p) = s("pattern").or_else(|| s("name")) {
+        format!("{p:?}")
+    } else {
+        args.chars().take(80).collect()
+    };
+    format!(
+        "{}{name} {what} cleared to save context; call it again if you need it]",
+        crate::context::CLEARED_PREFIX
+    )
 }
 
 /// The repeat detector's thresholds (rp8-replan P4.1).
