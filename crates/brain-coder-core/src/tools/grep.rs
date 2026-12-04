@@ -15,9 +15,10 @@ pub fn grep_files(env: &ExecutionEnv, pattern: &str) -> Result<String, ToolError
     if pattern.is_empty() {
         return Err(ToolError::Refused("grep needs a pattern".into()));
     }
-    let (files, _truncated) = walker::walk(env);
+    // The walker's cap cut the file list: the search is partial, and the
+    // envelope says so (rp8-replan P0.4).
+    let (files, truncated) = walker::walk(env);
     let mut rows: Vec<String> = Vec::new();
-    let truncated = false;
     for path in files {
         // Directories have no readable content; the seam's refusal for
         // them is skipped, not an error (the walker names dirs too).
@@ -33,10 +34,10 @@ pub fn grep_files(env: &ExecutionEnv, pattern: &str) -> Result<String, ToolError
             }
         }
     }
-    let _ = truncated;
     if rows.is_empty() {
         return Ok(
-            serde_json::json!({ "rows": [], "truncated": false, "note": "no matches" }).to_string(),
+            serde_json::json!({ "rows": [], "truncated": truncated, "note": "no matches" })
+                .to_string(),
         );
     }
     let envelope = serde_json::json!({ "rows": rows, "truncated": truncated });

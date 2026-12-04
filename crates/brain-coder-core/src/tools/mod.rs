@@ -451,6 +451,27 @@ mod tests {
         assert!(out.contains("no matches"), "a miss says so: {out}");
     }
 
+    /// rp8-replan P0.4: when the walker's row cap cut the file list, a
+    /// grep searched only part of the tree; it says `truncated: true`.
+    #[test]
+    fn pinned_grep_reports_the_walker_truncation() {
+        let tree = TempTree::new("grep-walk-cap");
+        for i in 0..(MAX_ROWS + 40) {
+            tree.write(&format!("many/f{i:04}.txt"), "needle\n");
+        }
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let reg = ToolRegistry::tier0();
+        let out = reg
+            .dispatch(&env, "grep", r#"{"pattern":"absent-from-every-file"}"#)
+            .expect("grep");
+        let envelope: serde_json::Value = serde_json::from_str(&out).expect("envelope");
+        assert_eq!(
+            envelope["truncated"], true,
+            "a partial search says so: {out}"
+        );
+    }
+
     /// Find matches NAMES.
     #[test]
     fn pinned_find_matches_names() {
