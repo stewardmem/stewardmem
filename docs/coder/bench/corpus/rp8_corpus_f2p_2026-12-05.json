@@ -1,0 +1,2048 @@
+[
+  {
+    "id": "rust-147fc0fa",
+    "commit": "147fc0fa61db68b241648ecf5e8102314cdf13a5",
+    "files": [
+      "src/bin/brain.rs"
+    ],
+    "brief": "`brain policy-anchor gate` misreports a broken BRAIN_POLICY_PACK_REQUIRED_ANCHORS. When the variable is set but is not valid JSON, the gate refuses (exit 2) and says the knob is unset, because config's reader only warns through tracing and the CLI has no tracing subscriber. Expected: in `cmd_policy_anchor_gate`, read the variable yourself and parse it with config's existing pure parser `brain_server::config::parse_required_anchors` (no second grammar). If it is set and does not parse, print ONE line on stderr that contains `BRAIN_POLICY_PACK_REQUIRED_ANCHORS is set but not parsable`, the parse error's own text, and `IGNORED in full`, then refuse as before (exit 2). Unset stays a refusal with nothing on stderr; a valid value activates (exit 0) with nothing on stderr.\n\nFiles to change: src/bin/brain.rs",
+    "lang": "rust",
+    "date": "2026-11-23",
+    "check": {
+      "parent": "6aebc5cdb4e2bf710aaf121c5522f4e941e15d0e",
+      "hidden": [
+        {
+          "path": "tests/policy_anchor_pins.rs",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--test",
+              "policy_anchor_pins"
+            ],
+            "filters": []
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "a_broken_knob_is_refused_and_says_so_on_stderr"
+      ],
+      "pass_to_pass": [
+        "a_seed_is_idempotent_and_never_edits_history_in_place",
+        "a_superseded_anchor_is_never_in_force_as_of_a_quarter_boundary",
+        "an_anchor_whose_text_hash_drifts_refuses_to_seed_by_name",
+        "the_cli_is_wiring_only",
+        "the_fixture_manifests_shape_is_the_registrys_contract",
+        "the_knob_parser_refuses_contradictions_and_keeps_the_closed_shape",
+        "the_pack_gate_refuses_and_names_every_blocker",
+        "the_supersede_is_one_transaction_or_nothing",
+        "the_unpacked_deployment_is_unchanged"
+      ]
+    }
+  },
+  {
+    "id": "rust-73840a42",
+    "commit": "73840a42e200e264d9310305d2e2423395f059c0",
+    "files": [
+      "src/handlers/chat.rs"
+    ],
+    "brief": "Chat grounding serves junk hits whose title is a media stub, such as `[media attached: media://inbound/pasted-text-...]` or `[media attached: 2 files]`. Add a read-time filter in the chat handler: a constant `MEDIA_ATTACHED_TITLE_PREFIX` (`[media attached:`), a predicate `is_media_attached_title(title: &Option<String>) -> bool` that ignores leading whitespace, and `filter_media_stubs(pool: Vec<(crate::SearchResult, String)>) -> (Vec<(crate::SearchResult, String)>, usize)` that returns the kept pairs in their original order and how many were dropped. Apply it at each recall intake of the chat grounding path (the primary pool, the carry-forward intake, the read-more intake) before the hits are used; nothing is written back to the store. An all-stub pool becomes empty.\n\nFiles to change: src/handlers/chat.rs",
+    "lang": "rust",
+    "date": "2026-11-15",
+    "check": {
+      "parent": "84b9cc2c715eab7b306606b3db87fc5db18798f4",
+      "hidden": [
+        {
+          "path": "src/handlers/chat.rs",
+          "kind": "test_module"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "handlers::chat::tests::"
+            ]
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "handlers::chat::tests::the_media_stub_filter_drops_the_witnessed_shape_at_intake"
+      ],
+      "pass_to_pass": [
+        "handlers::chat::tests::abstention_capture_carries_question_topic_and_query_within_bounds",
+        "handlers::chat::tests::carried_hits_never_outrank_fresh_and_keep_tier_and_provenance",
+        "handlers::chat::tests::carry_forward_fires_only_on_calibrated_abstention_with_prior_hits",
+        "handlers::chat::tests::empty_hits_abstains_without_calling_the_bridge",
+        "handlers::chat::tests::gdl_propose_never_touches_the_answer_cache",
+        "handlers::chat::tests::golden_fixtures_match_the_prompt_version",
+        "handlers::chat::tests::grounding_events_carry_the_prompt_version",
+        "handlers::chat::tests::grounding_resolves_before_the_bridge_is_asked",
+        "handlers::chat::tests::prewarm_runs_before_the_grounding_recall",
+        "handlers::chat::tests::prior_grounding_has_hits_reads_the_persisted_hits",
+        "handlers::chat::tests::session_labels_take_a_domain_labels_shape",
+        "handlers::chat::tests::the_abstain_battery_mirrors_the_compiled_instructions",
+        "handlers::chat::tests::the_abstain_branch_sits_before_the_bridge_turn_and_persists_flagged",
+        "handlers::chat::tests::the_cache_key_consumes_the_composed_wire_prompt_the_bridge_receives",
+        "handlers::chat::tests::the_cache_key_differs_when_the_grounding_differs_for_an_identical_message",
+        "handlers::chat::tests::the_cache_lookup_sits_before_the_bridge_turn_and_the_store_at_the_final",
+        "handlers::chat::tests::the_capture_proposal_has_exactly_one_call_site",
+        "handlers::chat::tests::the_final_arm_persists_the_pair_and_the_failed_arm_persists_nothing",
+        "handlers::chat::tests::the_first_turns_query_is_the_current_message_exactly",
+        "handlers::chat::tests::the_followup_query_contains_the_prior_turns_terms",
+        "handlers::chat::tests::the_instructions_state_the_fence_contract",
+        "handlers::chat::tests::the_locale_gate_matches_primary_tags_only_within_the_measured_roster",
+        "handlers::chat::tests::the_prior_topic_is_capped_at_200_bytes",
+        "handlers::chat::tests::the_turn_request_has_no_sampling_vocabulary"
+      ]
+    }
+  },
+  {
+    "id": "rust-84b9cc2c",
+    "commit": "84b9cc2c715eab7b306606b3db87fc5db18798f4",
+    "files": [
+      "src/handlers/chat.rs"
+    ],
+    "brief": "The cascade writer's answer is cut off mid-sentence: the writer call uses the chat request's `max_response_tokens` (default 512), which the model's thinking also spends. Give the writer its own budget equal to the child's clamp ceiling: add `const WRITER_RESPONSE_TOKENS: i64 = MAX_RESPONSE_TOKENS;` in the chat handler, with a comment that names the truncation witness that demanded it, and pass `max_response_tokens: Some(WRITER_RESPONSE_TOKENS),` at the cascade writer call site only. The request path's own budget must still reach the AFM tier as `Some(max_response_tokens)`; there must be exactly one `Some(WRITER_RESPONSE_TOKENS)` call site.\n\nFiles to change: src/handlers/chat.rs",
+    "lang": "rust",
+    "date": "2026-11-15",
+    "check": {
+      "parent": "8f75ddfb9355661c6d4675773f82420b72a2d658",
+      "hidden": [
+        {
+          "path": "tests/cascade_source_pins.rs",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--test",
+              "cascade_source_pins"
+            ],
+            "filters": []
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "s2_the_writer_budget_is_the_ceiling_not_the_request_default"
+      ],
+      "pass_to_pass": [
+        "s2_the_reader_rides_the_substrate_caps_not_new_ones",
+        "tc1_module_exists_and_registers_in_the_agentloop",
+        "tc1_no_memory_write_in_the_coordinator",
+        "tc2_route_schema_rides_the_documented_wire",
+        "tc3_the_reader_is_model_absent_by_construction",
+        "tc5_audit_precedes_network_and_output_is_proposal",
+        "tc5_no_allowlist_no_session_scope",
+        "tc5_the_provider_rides_the_screened_door",
+        "tc6_coordinator_never_sends_a_model_field",
+        "tc7_audit_kind_is_one_variant_plus_one_arm"
+      ]
+    }
+  },
+  {
+    "id": "rust-b637a0f1",
+    "commit": "b637a0f12432a717cc52caba73bce0a688bbfb22",
+    "files": [
+      "src/gate.rs",
+      "src/handlers/recall.rs"
+    ],
+    "brief": "The recall response sanitizes a search result's fields inline in `results_to_hits`, so no other consumer can reuse it. Extract it into `src/gate.rs` as `pub fn sanitize_search_result(r: &mut crate::SearchResult, principal: &Option<crate::auth::Principal>)`: run every text field the row emits through the existing read sanitizer arms (the PII mask gated on the row's `pii` flag and the principal; the invisible-Unicode strip; the hostile-element strip; the markdown-ref neutralization): `title`, `content`, `snippet`, `evidence.text`, `evidence.heading_path`, `assertion_kind`, `ingest_kind`, `memory_kind`, `lawful_basis`, `region`, `origin`. Applying it twice must give the same bytes as applying it once, for every principal (none, a non-admin JWT, admin). `results_to_hits` in the recall handler delegates to it; its behavior stays byte-identical.\n\nFiles to change: src/gate.rs, src/handlers/recall.rs",
+    "lang": "rust",
+    "date": "2026-11-14",
+    "check": {
+      "parent": "acdd88760745c96aa8cdca65f573fec4ce1eef31",
+      "hidden": [
+        {
+          "path": "src/gate.rs",
+          "kind": "test_module"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "gate::tests::"
+            ]
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "gate::tests::sanitize_search_result_is_idempotent_over_the_hostile_corpus"
+      ],
+      "pass_to_pass": [
+        "gate::tests::a_short_single_digit_group_never_panics_the_card_scanner",
+        "gate::tests::confidence_factors_are_stored_rules",
+        "gate::tests::cow_borrow_path_cannot_leak_hostile_elements",
+        "gate::tests::decay_is_nullable_and_instant_based",
+        "gate::tests::effective_expiry_kind_default_from_creation",
+        "gate::tests::effective_expiry_own_expires_at_wins",
+        "gate::tests::has_pii_read_admin_or_loopback",
+        "gate::tests::hostile_element_strip_does_not_heal_nested_tag",
+        "gate::tests::hostile_elements_cover_math_style_details",
+        "gate::tests::hostile_elements_fixture_pins_server_set",
+        "gate::tests::hostile_elements_stripped_table",
+        "gate::tests::hostile_opaque_and_children_modes",
+        "gate::tests::luhn_checksum_accepts_valid_rejects_invalid",
+        "gate::tests::markdown_refs_still_stripped",
+        "gate::tests::novelty_without_vec_index_is_safe_none",
+        "gate::tests::origin_for_source_maps_kinds",
+        "gate::tests::pii_and_read_seam_bypasses_are_closed",
+        "gate::tests::pii_scan_covers_a_value_that_is_the_whole_field",
+        "gate::tests::pii_scan_finds_email_phone_and_card",
+        "gate::tests::pii_scan_is_conservative_on_plain_text",
+        "gate::tests::prose_angle_brackets_survive",
+        "gate::tests::recall_hits_carry_no_event_handlers_or_dangerous_schemes",
+        "gate::tests::redact_content_survives_multibyte_chars_and_still_masks",
+        "gate::tests::redaction_masks_luhn_valid_16_digit_cards",
+        "gate::tests::redaction_masks_pii_for_non_admin_and_passes_admin",
+        "gate::tests::relevance_tiers_follow_bands",
+        "gate::tests::retention_reason_distinguishes_per_chunk_and_kind_policy",
+        "gate::tests::salience_bands_are_length_and_entity_aware",
+        "gate::tests::sanitize_read_applies_markdown_strip_end_to_end",
+        "gate::tests::sanitize_read_attr_tier_idempotent",
+        "gate::tests::sanitize_read_attr_tier_sweeps_style_and_ping",
+        "gate::tests::sanitize_read_kills_control_split_tags",
+        "gate::tests::sanitize_read_strips_ansi_escapes",
+        "gate::tests::sanitize_read_strips_fence_sentinels",
+        "gate::tests::source_prompt_is_pii_screened_and_rendered",
+        "gate::tests::spaced_benign_attributes_pass_through_verbatim",
+        "gate::tests::spaced_equals_cannot_smuggle_a_hostile_attribute",
+        "gate::tests::strip_markdown_leaves_bare_urls_and_plain_text",
+        "gate::tests::strip_markdown_neutralizes_image_and_link",
+        "gate::tests::svg_with_onload_stripped",
+        "handlers::gate::tests::content_owner_stamp_always_attributes",
+        "handlers::gate::tests::export_has_no_pii_map_envelope",
+        "handlers::gate::tests::export_json_body_redacts_non_owned_rows_via_shared_rule",
+        "handlers::gate::tests::principal_to_owner_maps_sub_and_none",
+        "handlers::gate::tests::render_ump_attaches_name_based_graph_per_chunk",
+        "handlers::gate::tests::render_ump_md_round_trips_through_record_from_markdown",
+        "handlers::gate::tests::render_ump_redacts_records_not_owned_by_the_principal",
+        "handlers::gate::tests::review_digest_is_stable_and_strips_smuggling_without_pii",
+        "handlers::gate::tests::review_digest_matches_gates_stale_approval",
+        "handlers::gate::tests::sha256_hex_is_deterministic_hex_of_content",
+        "service::gate::tests::approve_carries_quarantine_flag_when_screen_flags",
+        "service::gate::tests::approve_leaves_flagged_zero_for_clean_content",
+        "service::gate::tests::export_contains_source_origin_and_provenance_summary",
+        "service::gate::tests::export_mapping_survives_real_timestamp_rows",
+        "service::gate::tests::export_refuses_past_cap",
+        "service::gate::tests::export_under_cap_streams_fine",
+        "service::gate::tests::kcs_draft_carries_screen_verdict",
+        "service::gate::tests::migration_backfills_origin_by_source",
+        "service::gate::tests::pii_map_table_stays_dropped",
+        "service::gate::tests::promoted_chunk_carries_its_proposal_domain",
+        "workflow::create::replay_gate::tests::a_clean_replay_permits_promotion",
+        "workflow::create::replay_gate::tests::an_empty_window_is_insufficient_evidence_never_clean",
+        "workflow::create::replay_gate::tests::an_ordinal_violation_refuses_even_with_matching_digests",
+        "workflow::create::replay_gate::tests::the_gate_never_writes_and_never_repairs",
+        "workflow::create::replay_gate::tests::the_three_verdicts_are_exhaustive_and_distinct"
+      ]
+    }
+  },
+  {
+    "id": "rust-e22e1d16",
+    "commit": "e22e1d161a367ba4f9f53ea4a14aa56c65f05f56",
+    "files": [
+      "src/workflow/kappa.rs"
+    ],
+    "brief": "The kappa module has Cohen's kappa (`cohen_kappa_units`) but not Gwet's AC1, the second agreement metric. Add `pub(crate) fn gwet_ac1_units(rater_a: &[String], rater_b: &[String]) -> Result<i32, String>`, declared with exactly the same parameter list and return type as `cohen_kappa_units`, returning AC1 in units of 1/10000 rounded like kappa (perfect agreement 10000, chance 0, balanced perfect disagreement -10000). Chance agreement is Pe = sum over the q observed categories of pi_k(1 - pi_k), divided by (q - 1), where pi_k is the mean of the two raters' proportions. On the published paradox table (82 both yes, 8 yes/no, 8 no/yes, 2 both no) kappa is 1111 and AC1 is 8049. Refusals use the prefix `ac1: `: `ac1: no ratings supplied`, `ac1: rating length mismatch (A vs B)`, and for a single category `ac1: degenerate — a single category; AC1 is undefined`.\n\nFiles to change: src/workflow/kappa.rs",
+    "lang": "rust",
+    "date": "2026-11-07",
+    "check": {
+      "parent": "f713074cda60ac8a6a0ebb357747d4666b000c2c",
+      "hidden": [
+        {
+          "path": "src/workflow/kappa.rs",
+          "kind": "test_module"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "workflow::kappa::tests::"
+            ]
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "workflow::kappa::tests::gwet_ac1_goldens_track_the_kappa_goldens",
+        "workflow::kappa::tests::gwet_ac1_matches_the_published_paradox_example",
+        "workflow::kappa::tests::gwet_ac1_refusals_match_cohen_kappa_named",
+        "workflow::kappa::tests::gwet_ac1_signature_matches_cohen_kappa_units_shape"
+      ],
+      "pass_to_pass": [
+        "workflow::kappa::tests::fuzz_corpus_replays_kappa_label_parser",
+        "workflow::kappa::tests::kappa_assignment_is_deterministic_and_blind",
+        "workflow::kappa::tests::kappa_assignment_slots_are_disjoint_and_complete",
+        "workflow::kappa::tests::kappa_degenerate_pair_names_itself",
+        "workflow::kappa::tests::kappa_label_digest_only_never_raw_text",
+        "workflow::kappa::tests::kappa_label_refuses_unassigned_tuple",
+        "workflow::kappa::tests::kappa_label_row_is_exactly_once_and_append_only",
+        "workflow::kappa::tests::kappa_report_on_empty_corpus_emits_zero_cells_never_a_number",
+        "workflow::kappa::tests::kappa_report_reads_latest_supersession_only",
+        "workflow::kappa::tests::kappa_report_separates_the_frozen_partition",
+        "workflow::kappa::tests::kappa_units_goldens_survive_the_promotion"
+      ]
+    }
+  },
+  {
+    "id": "rust-3c9718e5",
+    "commit": "3c9718e55d9908cce9d060d64b908a42bd66720f",
+    "files": [
+      "src/workflow/gdl.rs",
+      "src/workflow/gdl_checkpoint.rs",
+      "src/workflow/gdl_eval.rs",
+      "src/workflow/ranking.rs"
+    ],
+    "brief": "The GDL loop has the re-hypothesis proposal (`RehypothesisArtifact` on a failed Verify) but no bounded back edge: a failed Verify always ends the case. Add the edge, bounded and append-only, with these names in src/workflow/gdl.rs: `pub(crate) const MAX_REHYPOTHESES: u32 = 0;` (the production bound, so production behavior is unchanged); `pub(crate) const fn expected_phases(rehypothesis_count: u32) -> u32` = 7 + 4 per admitted re-entry; `pub(crate) fn rehypothesis_admits(red_flag_open: bool, rehypothesis_count: u32, max: u32, proposal_present: bool, attempt: u32) -> bool`, false when a red flag is open, when count >= max, when no proposal is present, or when attempt >= MAX_PHASE_ATTEMPTS; `pub(crate) fn exchange_key(episode: &str, phase: GdlPhase, attempt: u32, reentry: u32) -> String`, the existing `gdl:{episode}:phase:{phase}:attempt:{attempt}` key with `:r{reentry}` appended only when reentry > 0. `GdlCase` gains `rehypothesis: Option<RehypothesisArtifact>` (serde default, skipped when None, so linear cases serialize as before) and `rehypothesis_count: u32` (serde default; old states parse to 0). The driver, on a failed Verify that `rehypothesis_admits`, increments the count and sends the case back to Hypothesize; otherwise it ends `VerifyFailed` exactly as today. The plan strip shows `Hypothesize · re-entry {count}/{MAX_REHYPOTHESES}` only when the count is above 0. In src/workflow/gdl_checkpoint.rs, `Transition` gains `pub next_phase: Option<GdlPhase>` and `pub rehypothesis_count: u32`; the persisted gate rows carry both (serde default); revisions accept a count that stays or rises by exactly one, the phase count is consistent with `expected_phases`, a Resolved terminal is valid at `expected_phases(count)`, and the receipt check uses `exchange_key` with the count before the step. The ranker (src/workflow/ranking.rs) demotes a hypothesis whose prediction or statement equals (trimmed, case-insensitive) a prediction in `case.rehypothesis`'s falsified list. The eval trace (src/workflow/gdl_eval.rs) records `rehypothesis_count: Option<u32>` from the final case (serde default None).\n\nFiles to change: src/workflow/gdl.rs, src/workflow/gdl_checkpoint.rs, src/workflow/gdl_eval.rs, src/workflow/ranking.rs",
+    "lang": "rust",
+    "date": "2026-11-06",
+    "check": {
+      "parent": "dbc605d1ff2676702876e86750c5204265e130d4",
+      "hidden": [
+        {
+          "path": "src/workflow/gdl.rs",
+          "kind": "test_module"
+        },
+        {
+          "path": "src/workflow/ranking.rs",
+          "kind": "test_module"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "workflow::gdl::tests::",
+              "workflow::ranking::tests::"
+            ]
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "workflow::gdl::tests::cg04_e2_red_flag_never_loops",
+        "workflow::gdl::tests::cg04_e3_bound_is_exact",
+        "workflow::gdl::tests::cg04_e4_verify_attempt_budget_arm",
+        "workflow::gdl::tests::cg04_expected_phases_bounds",
+        "workflow::gdl::tests::cg04_n1_no_proposal_terminal_is_byte_identical",
+        "workflow::gdl::tests::cg04_no_or_empty_proposal_refuses",
+        "workflow::gdl::tests::cg04_o1_o2_looped_chain_ordinals_and_hash_continuity",
+        "workflow::gdl::tests::cg04_strip_reentry_line_only_when_counted",
+        "workflow::gdl::tests::cg04_w1_legacy_state_parses_and_bytes_tell_the_story",
+        "workflow::ranking::tests::d1_falsified_list_demotes_rank"
+      ],
+      "pass_to_pass": [
+        "workflow::gdl::tests::a_budget_only_the_combined_spend_exceeds_still_caps",
+        "workflow::gdl::tests::a_case_over_its_cumulative_budget_caps",
+        "workflow::gdl::tests::a_hypothesis_stating_low_confidence_still_reaches_the_next_phase",
+        "workflow::gdl::tests::accept_without_a_server_search_hit_fails",
+        "workflow::gdl::tests::act_complete_rejects_pending_or_unevidenced_rows",
+        "workflow::gdl::tests::act_gate_enforces_one_variable_playbook_citation_and_dtfvc",
+        "workflow::gdl::tests::act_requires_completed_nonempty_execution",
+        "workflow::gdl::tests::act_rows_must_reference_plan_steps",
+        "workflow::gdl::tests::acuity_sla_table_and_advertised_target_is_never_looser",
+        "workflow::gdl::tests::adversarial_contradiction_is_a_named_gate_failure",
+        "workflow::gdl::tests::adversarial_recheck_off_never_delegates",
+        "workflow::gdl::tests::adversarial_recheck_spend_lands_in_the_case_budget",
+        "workflow::gdl::tests::adversarial_task_bound_is_pinned_by_value",
+        "workflow::gdl::tests::adversarial_task_truncation_never_splits_a_character",
+        "workflow::gdl::tests::adversarial_unavailable_degrades_honestly_nonblocking",
+        "workflow::gdl::tests::an_escalation_satellite_never_outlives_the_phase_pass_it_announced",
+        "workflow::gdl::tests::artifact_bounds_are_pinned_by_value",
+        "workflow::gdl::tests::back_referral_lookup_matches_the_key_literally",
+        "workflow::gdl::tests::back_referral_return_window_is_bounded_and_cannot_overflow_the_epoch",
+        "workflow::gdl::tests::budget_capped_cases_are_receipt_backed_never_silent",
+        "workflow::gdl::tests::bundle_reports_incomplete_when_a_prior_phase_lacks_its_artifact",
+        "workflow::gdl::tests::canceled_case_settles_clean",
+        "workflow::gdl::tests::capture_refusal_rolls_back_closure",
+        "workflow::gdl::tests::catalog_match_without_rule_out_is_named_failure",
+        "workflow::gdl::tests::catalog_parse_failure_fails_closed",
+        "workflow::gdl::tests::cg03_o1_ordering_law_and_legacy_pass",
+        "workflow::gdl::tests::cg03_o2_needle_order_binding",
+        "workflow::gdl::tests::cg03_r5_rank_is_position",
+        "workflow::gdl::tests::cg03_s1_strip_renders_rank_number",
+        "workflow::gdl::tests::cg03_w1_model_rank_canonicalized_and_recomputed",
+        "workflow::gdl::tests::cg04_e1_fabricated_falsification_refuses_and_real_locator_passes",
+        "workflow::gdl::tests::cg04_proposal_on_a_pass_refuses_by_name",
+        "workflow::gdl::tests::cg04_proposal_shape_errors_refuse_by_name",
+        "workflow::gdl::tests::citation_locator_floor_rejects_substring_fragments",
+        "workflow::gdl::tests::citations_resolve_against_held_evidence_or_fail_by_name",
+        "workflow::gdl::tests::clean_resolve_writes_no_disagreement_row",
+        "workflow::gdl::tests::closed_or_foreign_run_refuses_before_provider_work",
+        "workflow::gdl::tests::closure_requires_warning_signs_and_recipient",
+        "workflow::gdl::tests::contract_rows_are_atomic_with_handoff",
+        "workflow::gdl::tests::corroboration_ablated_law_moves_only_the_threshold",
+        "workflow::gdl::tests::corrupt_state_refuses_instead_of_restarting_fresh",
+        "workflow::gdl::tests::declared_seam_plan_passes_and_no_seam_plan_passes",
+        "workflow::gdl::tests::disagreement_row_written_for_c2_c3_human_override",
+        "workflow::gdl::tests::drill_run_capture_stays_proposal_only_under_dsar_posture",
+        "workflow::gdl::tests::drill_sustained_writes_keep_the_chain_green",
+        "workflow::gdl::tests::ed_disposition_requires_open_red_flag_fails_closed",
+        "workflow::gdl::tests::escalated_case_lands_exactly_one_prefilled_offer_draft",
+        "workflow::gdl::tests::escalated_or_routed_never_enqueue",
+        "workflow::gdl::tests::escalation_bundle_completeness_is_measured_not_assumed",
+        "workflow::gdl::tests::escalation_records_the_soft_handoff_evaluation",
+        "workflow::gdl::tests::escape_armed_before_the_run_routes_at_the_first_boundary",
+        "workflow::gdl::tests::escape_is_honored_at_every_phase_boundary_seven_of_seven",
+        "workflow::gdl::tests::escape_mid_act_routes_at_the_next_boundary_with_no_further_exchanges",
+        "workflow::gdl::tests::every_loop_bound_is_pinned_by_value",
+        "workflow::gdl::tests::failed_verify_hands_back_with_bundle_not_silent_retry",
+        "workflow::gdl::tests::fuzz_corpus_replays_the_diagnostic_artifacts_and_gates",
+        "workflow::gdl::tests::gdl_advance_refuses_a_revoked_claim_and_leaves_no_satellite",
+        "workflow::gdl::tests::gdl_artifact_vecs_are_bounded",
+        "workflow::gdl::tests::gdl_case_runs_all_seven_phases_end_to_end",
+        "workflow::gdl::tests::gdl_confirmation_provider_failure_uses_confirm_receipt",
+        "workflow::gdl::tests::gdl_provider_failure_finishes_invocation_and_exchange",
+        "workflow::gdl::tests::gdl_provider_failure_is_terminal_and_not_retryable",
+        "workflow::gdl::tests::gdl_provider_failure_releases_outer_claim",
+        "workflow::gdl::tests::handoff_generated_requires_human_edit_to_move",
+        "workflow::gdl::tests::handoff_generation_request_is_a_typed_boundary",
+        "workflow::gdl::tests::handoff_packet_context_rides_the_walked_branch_path_only",
+        "workflow::gdl::tests::handoff_reinjection_starts_new_session",
+        "workflow::gdl::tests::handoff_with_referral_attaches_back_referral_contract",
+        "workflow::gdl::tests::hypothesize_contract_states_confidence_is_subjective_non_blocking",
+        "workflow::gdl::tests::incomplete_plan_execution_is_a_named_gate_failure",
+        "workflow::gdl::tests::intake_gate_names_every_law_it_enforces",
+        "workflow::gdl::tests::intake_missing_is_not_routes_not_resolves",
+        "workflow::gdl::tests::intake_requires_each_is_not_cell",
+        "workflow::gdl::tests::intake_telemetry_must_be_scheme_locators",
+        "workflow::gdl::tests::ipass_facts_prefill_maps_case_state_and_never_writes_synthesis",
+        "workflow::gdl::tests::justified_revisit_is_lawful_never_a_violation",
+        "workflow::gdl::tests::l1_cannot_launder_higher_gated_steps_through_act",
+        "workflow::gdl::tests::l1_escalates_at_hypothesize_with_the_bundle",
+        "workflow::gdl::tests::late_return_escalates_to_hitl_and_never_auto_closes",
+        "workflow::gdl::tests::legacy_triage_and_closureless_handoff_artifacts_still_parse",
+        "workflow::gdl::tests::machine_never_auto_closes_resolved_requires_law_clean_verify_and_capture",
+        "workflow::gdl::tests::malformed_artifact_is_a_named_gate_failure",
+        "workflow::gdl::tests::malformed_deadline_fails_closed_in_both_readers",
+        "workflow::gdl::tests::malformed_source_is_a_named_hypothesize_failure",
+        "workflow::gdl::tests::method_prompt_is_bounded_and_strip_is_bounded",
+        "workflow::gdl::tests::missing_required_diagnostic_seam_routes_not_resolves",
+        "workflow::gdl::tests::model_supplied_confirmed_matches_is_rejected",
+        "workflow::gdl::tests::no_warrant_outcome_audited",
+        "workflow::gdl::tests::offer_boundary_resume_continues_at_the_recorded_phase_with_zero_reexecution",
+        "workflow::gdl::tests::one_line_is_hypothesis_two_distinct_sources_confirm",
+        "workflow::gdl::tests::open_contradictions_block_resolved",
+        "workflow::gdl::tests::open_red_flag_never_allows_self_care_disposition",
+        "workflow::gdl::tests::oversized_or_malformed_seam_declaration_is_named_intake_failure",
+        "workflow::gdl::tests::phase_order_is_law",
+        "workflow::gdl::tests::plan_fail_action_is_validated_or_absent",
+        "workflow::gdl::tests::plan_gate_enforces_order_contract_and_ladder",
+        "workflow::gdl::tests::r1_all_terminal_branches_replay_exactly_after_reload",
+        "workflow::gdl::tests::r1_checked_seal_audit_failure_rolls_back_checkpoint",
+        "workflow::gdl::tests::r1_checkpoint_receipt_and_gate_corruption_refuses",
+        "workflow::gdl::tests::r1_checkpoint_trigger_failure_rolls_back_and_retains_claim",
+        "workflow::gdl::tests::r1_denial_audit_failure_preserves_original_error",
+        "workflow::gdl::tests::r1_empty_state_with_history_refuses",
+        "workflow::gdl::tests::r1_failed_attempts_survive_reload_and_terminal_retry",
+        "workflow::gdl::tests::r1_malformed_checkpoint_refuses_without_fallback",
+        "workflow::gdl::tests::r1_nonexpiring_claim_excludes_independent_driver",
+        "workflow::gdl::tests::r1_pause_refuses_external_edits_and_intervening_work",
+        "workflow::gdl::tests::r1_reload_every_phase_never_duplicates_act",
+        "workflow::gdl::tests::r1_terminal_binding_refuses_human_changes",
+        "workflow::gdl::tests::r1_terminal_retry_is_exact_without_provider_work",
+        "workflow::gdl::tests::r1_terminal_retry_refuses_changed_loop_policy",
+        "workflow::gdl::tests::r1_unsettled_exchange_cannot_create_clean_pause",
+        "workflow::gdl::tests::red_flag_free_text_rule_out_keeps_the_escalate_lock_fired",
+        "workflow::gdl::tests::red_flag_handoff_never_blocks_on_back_referral",
+        "workflow::gdl::tests::red_flag_partial_rule_out_keeps_flag_open",
+        "workflow::gdl::tests::referral_handoff_requires_back_referral_contract",
+        "workflow::gdl::tests::reflection_never_affects_case_resolution",
+        "workflow::gdl::tests::reflection_only_after_final_closure",
+        "workflow::gdl::tests::resolved_case_enqueues_rca_exactly_once",
+        "workflow::gdl::tests::resolved_case_rejects_unjustified_evidence_writes",
+        "workflow::gdl::tests::resolved_requires_a_second_agreeing_verification_exchange",
+        "workflow::gdl::tests::resolved_without_closure_is_named_gate_failure",
+        "workflow::gdl::tests::return_contract_release_requires_report_fields",
+        "workflow::gdl::tests::revisit_branches_the_session_tree_at_the_pre_verify_leaf",
+        "workflow::gdl::tests::shared_decision_false_requires_note",
+        "workflow::gdl::tests::skipped_verify_is_agent_cause_not_system_ceiling",
+        "workflow::gdl::tests::sla_clock_arms_at_triage_on_a_typed_row",
+        "workflow::gdl::tests::sla_clock_table_pins_the_p_class_literals",
+        "workflow::gdl::tests::soft_handoff_justification_is_reachable",
+        "workflow::gdl::tests::soft_handoff_latch_is_one_decision_with_a_production_caller",
+        "workflow::gdl::tests::stale_prepared_phase_does_not_overwrite_or_leave_rows",
+        "workflow::gdl::tests::t13_requires_a_verify_class_basis_not_merely_a_non_blank_one",
+        "workflow::gdl::tests::telehealth_closure_requires_warning_signs_and_follow_up",
+        "workflow::gdl::tests::telehealth_without_modality_adequacy_is_a_named_gate_error",
+        "workflow::gdl::tests::the_sla_clock_arms_inside_the_phase_pass_it_makes_actionable",
+        "workflow::gdl::tests::triage_gate_admits_acuity_and_esi_combinations",
+        "workflow::gdl::tests::triage_instruction_renders_the_retrieved_candidates",
+        "workflow::gdl::tests::triage_pass_stamps_the_server_confirmed_set",
+        "workflow::gdl::tests::triage_without_search_hits_cannot_accept_and_defer_escalates",
+        "workflow::gdl::tests::two_sources_of_the_same_kind_do_not_confirm",
+        "workflow::gdl::tests::typed_evidence_never_emits_contradiction",
+        "workflow::gdl::tests::unjustified_revisit_lands_denied_audit_and_gap_proposal",
+        "workflow::gdl::tests::unknown_cited_knowledge_id_fails",
+        "workflow::gdl::tests::unsupported_evidence_pass_without_actual_and_evidence_ref",
+        "workflow::gdl::tests::verify_gate_requires_the_planned_failing_scenario",
+        "workflow::gdl::tests::verify_pass_condition_is_enforced_or_refused",
+        "workflow::gdl::tests::verify_phase_exchange_cost_is_strategy_dependent_and_measured",
+        "workflow::ranking::tests::empty_and_single_rank_trivially",
+        "workflow::ranking::tests::generic_only_overlap_neither_boosts_nor_demotes",
+        "workflow::ranking::tests::r1_same_case_ranks_equal_twice",
+        "workflow::ranking::tests::r2_falsified_row_demotes_rank",
+        "workflow::ranking::tests::r2_more_kinds_lift_rank",
+        "workflow::ranking::tests::r2_more_sources_lift_rank",
+        "workflow::ranking::tests::r2_testable_prediction_lifts_rank",
+        "workflow::ranking::tests::r2_worst_case_adjacency_lifts_only_while_open",
+        "workflow::ranking::tests::r3_dominance_boundaries_hold",
+        "workflow::ranking::tests::r4_tie_break_is_a_total_order",
+        "workflow::ranking::tests::r6_needles_honor_floor_and_direction"
+      ]
+    }
+  },
+  {
+    "id": "rust-dbc605d1",
+    "commit": "dbc605d1ff2676702876e86750c5204265e130d4",
+    "files": [
+      "src/workflow/gdl.rs"
+    ],
+    "brief": "A failed GDL Verify cannot say what it falsified or where to pivot. Add the re-hypothesis proposal to src/workflow/gdl.rs: `pub(crate) struct FalsifiedPrediction { pub prediction: String, pub evidence_ref: String }` and `pub(crate) struct RehypothesisArtifact { pub falsified: Vec<FalsifiedPrediction>, pub pivot: String, pub retained: Vec<String> }` (Debug, Clone, Default, PartialEq, Serialize, Deserialize; every field serde default), and `VerifyArtifact` gains `pub rehypothesis: Option<RehypothesisArtifact>` (serde default, skipped when None). The verify gate (`verify_gate`) refuses by name: a proposal on `pass: true` is an `A3` error containing `rehypothesis on a passing verify`; an empty falsified list is `A3` with `falsified empty`; an empty or blank pivot is `A3` with `pivot empty`; an empty prediction is `A3` with `falsified[{i}].prediction empty`; an empty retained entry is `A3` with `retained[{i}] empty`; a falsified `evidence_ref` must be a kind-prefixed locator (the same check the hypothesize gate uses) and must resolve to case-held evidence (the case's citation universe, which on a failed verify includes the executed Fail rows), else an `L7` error, the unresolved one containing `cites unknown evidence`. A valid proposal on a failed verify adds no errors; no proposal on a failed verify is not an error. Tell the model about the optional field in the Verify phase's instructions.\n\nFiles to change: src/workflow/gdl.rs",
+    "lang": "rust",
+    "date": "2026-11-06",
+    "check": {
+      "parent": "e533ec9c09eead1e12b5c289fbf70c91bf1078f1",
+      "hidden": [
+        {
+          "path": "src/workflow/gdl.rs",
+          "kind": "test_module"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "workflow::gdl::tests::"
+            ]
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "workflow::gdl::tests::cg04_e1_fabricated_falsification_refuses_and_real_locator_passes",
+        "workflow::gdl::tests::cg04_proposal_on_a_pass_refuses_by_name",
+        "workflow::gdl::tests::cg04_proposal_shape_errors_refuse_by_name"
+      ],
+      "pass_to_pass": [
+        "workflow::gdl::tests::a_budget_only_the_combined_spend_exceeds_still_caps",
+        "workflow::gdl::tests::a_case_over_its_cumulative_budget_caps",
+        "workflow::gdl::tests::a_hypothesis_stating_low_confidence_still_reaches_the_next_phase",
+        "workflow::gdl::tests::accept_without_a_server_search_hit_fails",
+        "workflow::gdl::tests::act_complete_rejects_pending_or_unevidenced_rows",
+        "workflow::gdl::tests::act_gate_enforces_one_variable_playbook_citation_and_dtfvc",
+        "workflow::gdl::tests::act_requires_completed_nonempty_execution",
+        "workflow::gdl::tests::act_rows_must_reference_plan_steps",
+        "workflow::gdl::tests::acuity_sla_table_and_advertised_target_is_never_looser",
+        "workflow::gdl::tests::adversarial_contradiction_is_a_named_gate_failure",
+        "workflow::gdl::tests::adversarial_recheck_off_never_delegates",
+        "workflow::gdl::tests::adversarial_recheck_spend_lands_in_the_case_budget",
+        "workflow::gdl::tests::adversarial_task_bound_is_pinned_by_value",
+        "workflow::gdl::tests::adversarial_task_truncation_never_splits_a_character",
+        "workflow::gdl::tests::adversarial_unavailable_degrades_honestly_nonblocking",
+        "workflow::gdl::tests::an_escalation_satellite_never_outlives_the_phase_pass_it_announced",
+        "workflow::gdl::tests::artifact_bounds_are_pinned_by_value",
+        "workflow::gdl::tests::back_referral_lookup_matches_the_key_literally",
+        "workflow::gdl::tests::back_referral_return_window_is_bounded_and_cannot_overflow_the_epoch",
+        "workflow::gdl::tests::budget_capped_cases_are_receipt_backed_never_silent",
+        "workflow::gdl::tests::bundle_reports_incomplete_when_a_prior_phase_lacks_its_artifact",
+        "workflow::gdl::tests::canceled_case_settles_clean",
+        "workflow::gdl::tests::capture_refusal_rolls_back_closure",
+        "workflow::gdl::tests::catalog_match_without_rule_out_is_named_failure",
+        "workflow::gdl::tests::catalog_parse_failure_fails_closed",
+        "workflow::gdl::tests::cg03_o1_ordering_law_and_legacy_pass",
+        "workflow::gdl::tests::cg03_o2_needle_order_binding",
+        "workflow::gdl::tests::cg03_r5_rank_is_position",
+        "workflow::gdl::tests::cg03_s1_strip_renders_rank_number",
+        "workflow::gdl::tests::cg03_w1_model_rank_canonicalized_and_recomputed",
+        "workflow::gdl::tests::citation_locator_floor_rejects_substring_fragments",
+        "workflow::gdl::tests::citations_resolve_against_held_evidence_or_fail_by_name",
+        "workflow::gdl::tests::clean_resolve_writes_no_disagreement_row",
+        "workflow::gdl::tests::closed_or_foreign_run_refuses_before_provider_work",
+        "workflow::gdl::tests::closure_requires_warning_signs_and_recipient",
+        "workflow::gdl::tests::contract_rows_are_atomic_with_handoff",
+        "workflow::gdl::tests::corroboration_ablated_law_moves_only_the_threshold",
+        "workflow::gdl::tests::corrupt_state_refuses_instead_of_restarting_fresh",
+        "workflow::gdl::tests::declared_seam_plan_passes_and_no_seam_plan_passes",
+        "workflow::gdl::tests::disagreement_row_written_for_c2_c3_human_override",
+        "workflow::gdl::tests::drill_run_capture_stays_proposal_only_under_dsar_posture",
+        "workflow::gdl::tests::drill_sustained_writes_keep_the_chain_green",
+        "workflow::gdl::tests::ed_disposition_requires_open_red_flag_fails_closed",
+        "workflow::gdl::tests::escalated_case_lands_exactly_one_prefilled_offer_draft",
+        "workflow::gdl::tests::escalated_or_routed_never_enqueue",
+        "workflow::gdl::tests::escalation_bundle_completeness_is_measured_not_assumed",
+        "workflow::gdl::tests::escalation_records_the_soft_handoff_evaluation",
+        "workflow::gdl::tests::escape_armed_before_the_run_routes_at_the_first_boundary",
+        "workflow::gdl::tests::escape_is_honored_at_every_phase_boundary_seven_of_seven",
+        "workflow::gdl::tests::escape_mid_act_routes_at_the_next_boundary_with_no_further_exchanges",
+        "workflow::gdl::tests::every_loop_bound_is_pinned_by_value",
+        "workflow::gdl::tests::failed_verify_hands_back_with_bundle_not_silent_retry",
+        "workflow::gdl::tests::fuzz_corpus_replays_the_diagnostic_artifacts_and_gates",
+        "workflow::gdl::tests::gdl_advance_refuses_a_revoked_claim_and_leaves_no_satellite",
+        "workflow::gdl::tests::gdl_artifact_vecs_are_bounded",
+        "workflow::gdl::tests::gdl_case_runs_all_seven_phases_end_to_end",
+        "workflow::gdl::tests::gdl_confirmation_provider_failure_uses_confirm_receipt",
+        "workflow::gdl::tests::gdl_provider_failure_finishes_invocation_and_exchange",
+        "workflow::gdl::tests::gdl_provider_failure_is_terminal_and_not_retryable",
+        "workflow::gdl::tests::gdl_provider_failure_releases_outer_claim",
+        "workflow::gdl::tests::handoff_generated_requires_human_edit_to_move",
+        "workflow::gdl::tests::handoff_generation_request_is_a_typed_boundary",
+        "workflow::gdl::tests::handoff_packet_context_rides_the_walked_branch_path_only",
+        "workflow::gdl::tests::handoff_reinjection_starts_new_session",
+        "workflow::gdl::tests::handoff_with_referral_attaches_back_referral_contract",
+        "workflow::gdl::tests::hypothesize_contract_states_confidence_is_subjective_non_blocking",
+        "workflow::gdl::tests::incomplete_plan_execution_is_a_named_gate_failure",
+        "workflow::gdl::tests::intake_gate_names_every_law_it_enforces",
+        "workflow::gdl::tests::intake_missing_is_not_routes_not_resolves",
+        "workflow::gdl::tests::intake_requires_each_is_not_cell",
+        "workflow::gdl::tests::intake_telemetry_must_be_scheme_locators",
+        "workflow::gdl::tests::ipass_facts_prefill_maps_case_state_and_never_writes_synthesis",
+        "workflow::gdl::tests::justified_revisit_is_lawful_never_a_violation",
+        "workflow::gdl::tests::l1_cannot_launder_higher_gated_steps_through_act",
+        "workflow::gdl::tests::l1_escalates_at_hypothesize_with_the_bundle",
+        "workflow::gdl::tests::late_return_escalates_to_hitl_and_never_auto_closes",
+        "workflow::gdl::tests::legacy_triage_and_closureless_handoff_artifacts_still_parse",
+        "workflow::gdl::tests::machine_never_auto_closes_resolved_requires_law_clean_verify_and_capture",
+        "workflow::gdl::tests::malformed_artifact_is_a_named_gate_failure",
+        "workflow::gdl::tests::malformed_deadline_fails_closed_in_both_readers",
+        "workflow::gdl::tests::malformed_source_is_a_named_hypothesize_failure",
+        "workflow::gdl::tests::method_prompt_is_bounded_and_strip_is_bounded",
+        "workflow::gdl::tests::missing_required_diagnostic_seam_routes_not_resolves",
+        "workflow::gdl::tests::model_supplied_confirmed_matches_is_rejected",
+        "workflow::gdl::tests::no_warrant_outcome_audited",
+        "workflow::gdl::tests::offer_boundary_resume_continues_at_the_recorded_phase_with_zero_reexecution",
+        "workflow::gdl::tests::one_line_is_hypothesis_two_distinct_sources_confirm",
+        "workflow::gdl::tests::open_contradictions_block_resolved",
+        "workflow::gdl::tests::open_red_flag_never_allows_self_care_disposition",
+        "workflow::gdl::tests::oversized_or_malformed_seam_declaration_is_named_intake_failure",
+        "workflow::gdl::tests::phase_order_is_law",
+        "workflow::gdl::tests::plan_fail_action_is_validated_or_absent",
+        "workflow::gdl::tests::plan_gate_enforces_order_contract_and_ladder",
+        "workflow::gdl::tests::r1_all_terminal_branches_replay_exactly_after_reload",
+        "workflow::gdl::tests::r1_checked_seal_audit_failure_rolls_back_checkpoint",
+        "workflow::gdl::tests::r1_checkpoint_receipt_and_gate_corruption_refuses",
+        "workflow::gdl::tests::r1_checkpoint_trigger_failure_rolls_back_and_retains_claim",
+        "workflow::gdl::tests::r1_denial_audit_failure_preserves_original_error",
+        "workflow::gdl::tests::r1_empty_state_with_history_refuses",
+        "workflow::gdl::tests::r1_failed_attempts_survive_reload_and_terminal_retry",
+        "workflow::gdl::tests::r1_malformed_checkpoint_refuses_without_fallback",
+        "workflow::gdl::tests::r1_nonexpiring_claim_excludes_independent_driver",
+        "workflow::gdl::tests::r1_pause_refuses_external_edits_and_intervening_work",
+        "workflow::gdl::tests::r1_reload_every_phase_never_duplicates_act",
+        "workflow::gdl::tests::r1_terminal_binding_refuses_human_changes",
+        "workflow::gdl::tests::r1_terminal_retry_is_exact_without_provider_work",
+        "workflow::gdl::tests::r1_terminal_retry_refuses_changed_loop_policy",
+        "workflow::gdl::tests::r1_unsettled_exchange_cannot_create_clean_pause",
+        "workflow::gdl::tests::red_flag_free_text_rule_out_keeps_the_escalate_lock_fired",
+        "workflow::gdl::tests::red_flag_handoff_never_blocks_on_back_referral",
+        "workflow::gdl::tests::red_flag_partial_rule_out_keeps_flag_open",
+        "workflow::gdl::tests::referral_handoff_requires_back_referral_contract",
+        "workflow::gdl::tests::reflection_never_affects_case_resolution",
+        "workflow::gdl::tests::reflection_only_after_final_closure",
+        "workflow::gdl::tests::resolved_case_enqueues_rca_exactly_once",
+        "workflow::gdl::tests::resolved_case_rejects_unjustified_evidence_writes",
+        "workflow::gdl::tests::resolved_requires_a_second_agreeing_verification_exchange",
+        "workflow::gdl::tests::resolved_without_closure_is_named_gate_failure",
+        "workflow::gdl::tests::return_contract_release_requires_report_fields",
+        "workflow::gdl::tests::revisit_branches_the_session_tree_at_the_pre_verify_leaf",
+        "workflow::gdl::tests::shared_decision_false_requires_note",
+        "workflow::gdl::tests::skipped_verify_is_agent_cause_not_system_ceiling",
+        "workflow::gdl::tests::sla_clock_arms_at_triage_on_a_typed_row",
+        "workflow::gdl::tests::sla_clock_table_pins_the_p_class_literals",
+        "workflow::gdl::tests::soft_handoff_justification_is_reachable",
+        "workflow::gdl::tests::soft_handoff_latch_is_one_decision_with_a_production_caller",
+        "workflow::gdl::tests::stale_prepared_phase_does_not_overwrite_or_leave_rows",
+        "workflow::gdl::tests::t13_requires_a_verify_class_basis_not_merely_a_non_blank_one",
+        "workflow::gdl::tests::telehealth_closure_requires_warning_signs_and_follow_up",
+        "workflow::gdl::tests::telehealth_without_modality_adequacy_is_a_named_gate_error",
+        "workflow::gdl::tests::the_sla_clock_arms_inside_the_phase_pass_it_makes_actionable",
+        "workflow::gdl::tests::triage_gate_admits_acuity_and_esi_combinations",
+        "workflow::gdl::tests::triage_instruction_renders_the_retrieved_candidates",
+        "workflow::gdl::tests::triage_pass_stamps_the_server_confirmed_set",
+        "workflow::gdl::tests::triage_without_search_hits_cannot_accept_and_defer_escalates",
+        "workflow::gdl::tests::two_sources_of_the_same_kind_do_not_confirm",
+        "workflow::gdl::tests::typed_evidence_never_emits_contradiction",
+        "workflow::gdl::tests::unjustified_revisit_lands_denied_audit_and_gap_proposal",
+        "workflow::gdl::tests::unknown_cited_knowledge_id_fails",
+        "workflow::gdl::tests::unsupported_evidence_pass_without_actual_and_evidence_ref",
+        "workflow::gdl::tests::verify_gate_requires_the_planned_failing_scenario",
+        "workflow::gdl::tests::verify_pass_condition_is_enforced_or_refused",
+        "workflow::gdl::tests::verify_phase_exchange_cost_is_strategy_dependent_and_measured"
+      ]
+    }
+  },
+  {
+    "id": "rust-cefb0da0",
+    "commit": "cefb0da092d55e629563efc75b487ccff1c42824",
+    "files": [
+      "src/workflow/gdl.rs",
+      "src/workflow/mod.rs",
+      "src/workflow/ranking.rs"
+    ],
+    "brief": "GDL hypotheses are ordered by the ranker but carry no rank, and the Plan phase does not have to follow the order. Add `pub rank: Option<u16>` to `Hypothesis` (serde default, skipped when None; a legacy state without it parses to None and is never backfilled). The rank is server-computed: `ranking::ranked` sets each hypothesis's rank to its position + 1 (1..=n), `apply()` stores the ranked list on Hypothesize, and the Hypothesize gate canonicalizes any model-sent rank to None so the normalized artifact carries no `rank` key. Add `fn plan_rank_errors(a: &PlanArtifact, case: &GdlCase) -> Vec<String>` and run it in the Plan gate: when every hypothesis has a rank, a rank that is not its position + 1 is a `§10` error naming `rank`; then each plan step is matched to the first hypothesis sharing a specific needle (`ranking::specific_step_needles(&case.ticket, step)` against `ranking::specific_hypothesis_needles(&case.ticket, h)`; steps with no needles are skipped), and the first matched step must test rank 1 and the matched ranks must never go down, else `§10` errors. Legacy (unranked) cases pass. The plan strip shows `H{rank}:` before each ranked hypothesis (plain `H:` when unranked). Any `Hypothesis` literal elsewhere sets `rank: None`.\n\nFiles to change: src/workflow/gdl.rs, src/workflow/mod.rs, src/workflow/ranking.rs",
+    "lang": "rust",
+    "date": "2026-11-06",
+    "check": {
+      "parent": "e5ebe4b697b420bdaabc4cc380dd018e0d8619eb",
+      "hidden": [
+        {
+          "path": "src/workflow/gdl.rs",
+          "kind": "test_module"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "workflow::gdl::tests::"
+            ]
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "workflow::gdl::tests::cg03_o1_ordering_law_and_legacy_pass",
+        "workflow::gdl::tests::cg03_o2_needle_order_binding",
+        "workflow::gdl::tests::cg03_r5_rank_is_position",
+        "workflow::gdl::tests::cg03_s1_strip_renders_rank_number",
+        "workflow::gdl::tests::cg03_w1_model_rank_canonicalized_and_recomputed"
+      ],
+      "pass_to_pass": [
+        "workflow::gdl::tests::a_budget_only_the_combined_spend_exceeds_still_caps",
+        "workflow::gdl::tests::a_case_over_its_cumulative_budget_caps",
+        "workflow::gdl::tests::a_hypothesis_stating_low_confidence_still_reaches_the_next_phase",
+        "workflow::gdl::tests::accept_without_a_server_search_hit_fails",
+        "workflow::gdl::tests::act_complete_rejects_pending_or_unevidenced_rows",
+        "workflow::gdl::tests::act_gate_enforces_one_variable_playbook_citation_and_dtfvc",
+        "workflow::gdl::tests::act_requires_completed_nonempty_execution",
+        "workflow::gdl::tests::act_rows_must_reference_plan_steps",
+        "workflow::gdl::tests::acuity_sla_table_and_advertised_target_is_never_looser",
+        "workflow::gdl::tests::adversarial_contradiction_is_a_named_gate_failure",
+        "workflow::gdl::tests::adversarial_recheck_off_never_delegates",
+        "workflow::gdl::tests::adversarial_recheck_spend_lands_in_the_case_budget",
+        "workflow::gdl::tests::adversarial_task_bound_is_pinned_by_value",
+        "workflow::gdl::tests::adversarial_task_truncation_never_splits_a_character",
+        "workflow::gdl::tests::adversarial_unavailable_degrades_honestly_nonblocking",
+        "workflow::gdl::tests::an_escalation_satellite_never_outlives_the_phase_pass_it_announced",
+        "workflow::gdl::tests::artifact_bounds_are_pinned_by_value",
+        "workflow::gdl::tests::back_referral_lookup_matches_the_key_literally",
+        "workflow::gdl::tests::back_referral_return_window_is_bounded_and_cannot_overflow_the_epoch",
+        "workflow::gdl::tests::budget_capped_cases_are_receipt_backed_never_silent",
+        "workflow::gdl::tests::bundle_reports_incomplete_when_a_prior_phase_lacks_its_artifact",
+        "workflow::gdl::tests::canceled_case_settles_clean",
+        "workflow::gdl::tests::capture_refusal_rolls_back_closure",
+        "workflow::gdl::tests::catalog_match_without_rule_out_is_named_failure",
+        "workflow::gdl::tests::catalog_parse_failure_fails_closed",
+        "workflow::gdl::tests::citation_locator_floor_rejects_substring_fragments",
+        "workflow::gdl::tests::citations_resolve_against_held_evidence_or_fail_by_name",
+        "workflow::gdl::tests::clean_resolve_writes_no_disagreement_row",
+        "workflow::gdl::tests::closed_or_foreign_run_refuses_before_provider_work",
+        "workflow::gdl::tests::closure_requires_warning_signs_and_recipient",
+        "workflow::gdl::tests::contract_rows_are_atomic_with_handoff",
+        "workflow::gdl::tests::corroboration_ablated_law_moves_only_the_threshold",
+        "workflow::gdl::tests::corrupt_state_refuses_instead_of_restarting_fresh",
+        "workflow::gdl::tests::declared_seam_plan_passes_and_no_seam_plan_passes",
+        "workflow::gdl::tests::disagreement_row_written_for_c2_c3_human_override",
+        "workflow::gdl::tests::drill_run_capture_stays_proposal_only_under_dsar_posture",
+        "workflow::gdl::tests::drill_sustained_writes_keep_the_chain_green",
+        "workflow::gdl::tests::ed_disposition_requires_open_red_flag_fails_closed",
+        "workflow::gdl::tests::escalated_case_lands_exactly_one_prefilled_offer_draft",
+        "workflow::gdl::tests::escalated_or_routed_never_enqueue",
+        "workflow::gdl::tests::escalation_bundle_completeness_is_measured_not_assumed",
+        "workflow::gdl::tests::escalation_records_the_soft_handoff_evaluation",
+        "workflow::gdl::tests::escape_armed_before_the_run_routes_at_the_first_boundary",
+        "workflow::gdl::tests::escape_is_honored_at_every_phase_boundary_seven_of_seven",
+        "workflow::gdl::tests::escape_mid_act_routes_at_the_next_boundary_with_no_further_exchanges",
+        "workflow::gdl::tests::every_loop_bound_is_pinned_by_value",
+        "workflow::gdl::tests::failed_verify_hands_back_with_bundle_not_silent_retry",
+        "workflow::gdl::tests::fuzz_corpus_replays_the_diagnostic_artifacts_and_gates",
+        "workflow::gdl::tests::gdl_advance_refuses_a_revoked_claim_and_leaves_no_satellite",
+        "workflow::gdl::tests::gdl_artifact_vecs_are_bounded",
+        "workflow::gdl::tests::gdl_case_runs_all_seven_phases_end_to_end",
+        "workflow::gdl::tests::gdl_confirmation_provider_failure_uses_confirm_receipt",
+        "workflow::gdl::tests::gdl_provider_failure_finishes_invocation_and_exchange",
+        "workflow::gdl::tests::gdl_provider_failure_is_terminal_and_not_retryable",
+        "workflow::gdl::tests::gdl_provider_failure_releases_outer_claim",
+        "workflow::gdl::tests::handoff_generated_requires_human_edit_to_move",
+        "workflow::gdl::tests::handoff_generation_request_is_a_typed_boundary",
+        "workflow::gdl::tests::handoff_packet_context_rides_the_walked_branch_path_only",
+        "workflow::gdl::tests::handoff_reinjection_starts_new_session",
+        "workflow::gdl::tests::handoff_with_referral_attaches_back_referral_contract",
+        "workflow::gdl::tests::hypothesize_contract_states_confidence_is_subjective_non_blocking",
+        "workflow::gdl::tests::incomplete_plan_execution_is_a_named_gate_failure",
+        "workflow::gdl::tests::intake_gate_names_every_law_it_enforces",
+        "workflow::gdl::tests::intake_missing_is_not_routes_not_resolves",
+        "workflow::gdl::tests::intake_requires_each_is_not_cell",
+        "workflow::gdl::tests::intake_telemetry_must_be_scheme_locators",
+        "workflow::gdl::tests::ipass_facts_prefill_maps_case_state_and_never_writes_synthesis",
+        "workflow::gdl::tests::justified_revisit_is_lawful_never_a_violation",
+        "workflow::gdl::tests::l1_cannot_launder_higher_gated_steps_through_act",
+        "workflow::gdl::tests::l1_escalates_at_hypothesize_with_the_bundle",
+        "workflow::gdl::tests::late_return_escalates_to_hitl_and_never_auto_closes",
+        "workflow::gdl::tests::legacy_triage_and_closureless_handoff_artifacts_still_parse",
+        "workflow::gdl::tests::machine_never_auto_closes_resolved_requires_law_clean_verify_and_capture",
+        "workflow::gdl::tests::malformed_artifact_is_a_named_gate_failure",
+        "workflow::gdl::tests::malformed_deadline_fails_closed_in_both_readers",
+        "workflow::gdl::tests::malformed_source_is_a_named_hypothesize_failure",
+        "workflow::gdl::tests::method_prompt_is_bounded_and_strip_is_bounded",
+        "workflow::gdl::tests::missing_required_diagnostic_seam_routes_not_resolves",
+        "workflow::gdl::tests::model_supplied_confirmed_matches_is_rejected",
+        "workflow::gdl::tests::no_warrant_outcome_audited",
+        "workflow::gdl::tests::offer_boundary_resume_continues_at_the_recorded_phase_with_zero_reexecution",
+        "workflow::gdl::tests::one_line_is_hypothesis_two_distinct_sources_confirm",
+        "workflow::gdl::tests::open_contradictions_block_resolved",
+        "workflow::gdl::tests::open_red_flag_never_allows_self_care_disposition",
+        "workflow::gdl::tests::oversized_or_malformed_seam_declaration_is_named_intake_failure",
+        "workflow::gdl::tests::phase_order_is_law",
+        "workflow::gdl::tests::plan_fail_action_is_validated_or_absent",
+        "workflow::gdl::tests::plan_gate_enforces_order_contract_and_ladder",
+        "workflow::gdl::tests::r1_all_terminal_branches_replay_exactly_after_reload",
+        "workflow::gdl::tests::r1_checked_seal_audit_failure_rolls_back_checkpoint",
+        "workflow::gdl::tests::r1_checkpoint_receipt_and_gate_corruption_refuses",
+        "workflow::gdl::tests::r1_checkpoint_trigger_failure_rolls_back_and_retains_claim",
+        "workflow::gdl::tests::r1_denial_audit_failure_preserves_original_error",
+        "workflow::gdl::tests::r1_empty_state_with_history_refuses",
+        "workflow::gdl::tests::r1_failed_attempts_survive_reload_and_terminal_retry",
+        "workflow::gdl::tests::r1_malformed_checkpoint_refuses_without_fallback",
+        "workflow::gdl::tests::r1_nonexpiring_claim_excludes_independent_driver",
+        "workflow::gdl::tests::r1_pause_refuses_external_edits_and_intervening_work",
+        "workflow::gdl::tests::r1_reload_every_phase_never_duplicates_act",
+        "workflow::gdl::tests::r1_terminal_binding_refuses_human_changes",
+        "workflow::gdl::tests::r1_terminal_retry_is_exact_without_provider_work",
+        "workflow::gdl::tests::r1_terminal_retry_refuses_changed_loop_policy",
+        "workflow::gdl::tests::r1_unsettled_exchange_cannot_create_clean_pause",
+        "workflow::gdl::tests::red_flag_free_text_rule_out_keeps_the_escalate_lock_fired",
+        "workflow::gdl::tests::red_flag_handoff_never_blocks_on_back_referral",
+        "workflow::gdl::tests::red_flag_partial_rule_out_keeps_flag_open",
+        "workflow::gdl::tests::referral_handoff_requires_back_referral_contract",
+        "workflow::gdl::tests::reflection_never_affects_case_resolution",
+        "workflow::gdl::tests::reflection_only_after_final_closure",
+        "workflow::gdl::tests::resolved_case_enqueues_rca_exactly_once",
+        "workflow::gdl::tests::resolved_case_rejects_unjustified_evidence_writes",
+        "workflow::gdl::tests::resolved_requires_a_second_agreeing_verification_exchange",
+        "workflow::gdl::tests::resolved_without_closure_is_named_gate_failure",
+        "workflow::gdl::tests::return_contract_release_requires_report_fields",
+        "workflow::gdl::tests::revisit_branches_the_session_tree_at_the_pre_verify_leaf",
+        "workflow::gdl::tests::shared_decision_false_requires_note",
+        "workflow::gdl::tests::skipped_verify_is_agent_cause_not_system_ceiling",
+        "workflow::gdl::tests::sla_clock_arms_at_triage_on_a_typed_row",
+        "workflow::gdl::tests::sla_clock_table_pins_the_p_class_literals",
+        "workflow::gdl::tests::soft_handoff_justification_is_reachable",
+        "workflow::gdl::tests::soft_handoff_latch_is_one_decision_with_a_production_caller",
+        "workflow::gdl::tests::stale_prepared_phase_does_not_overwrite_or_leave_rows",
+        "workflow::gdl::tests::t13_requires_a_verify_class_basis_not_merely_a_non_blank_one",
+        "workflow::gdl::tests::telehealth_closure_requires_warning_signs_and_follow_up",
+        "workflow::gdl::tests::telehealth_without_modality_adequacy_is_a_named_gate_error",
+        "workflow::gdl::tests::the_sla_clock_arms_inside_the_phase_pass_it_makes_actionable",
+        "workflow::gdl::tests::triage_gate_admits_acuity_and_esi_combinations",
+        "workflow::gdl::tests::triage_instruction_renders_the_retrieved_candidates",
+        "workflow::gdl::tests::triage_pass_stamps_the_server_confirmed_set",
+        "workflow::gdl::tests::triage_without_search_hits_cannot_accept_and_defer_escalates",
+        "workflow::gdl::tests::two_sources_of_the_same_kind_do_not_confirm",
+        "workflow::gdl::tests::typed_evidence_never_emits_contradiction",
+        "workflow::gdl::tests::unjustified_revisit_lands_denied_audit_and_gap_proposal",
+        "workflow::gdl::tests::unknown_cited_knowledge_id_fails",
+        "workflow::gdl::tests::unsupported_evidence_pass_without_actual_and_evidence_ref",
+        "workflow::gdl::tests::verify_gate_requires_the_planned_failing_scenario",
+        "workflow::gdl::tests::verify_pass_condition_is_enforced_or_refused",
+        "workflow::gdl::tests::verify_phase_exchange_cost_is_strategy_dependent_and_measured"
+      ]
+    }
+  },
+  {
+    "id": "rust-754f2fe4",
+    "commit": "754f2fe44f7d91b522a47471166383eadfa0ebca",
+    "files": [
+      "src/workflow/certainty.rs",
+      "src/workflow/gdl.rs"
+    ],
+    "brief": "A GDL case does not carry its certainty grade: `certainty::for_case` exists but nothing stores its result. Store it on the case. `GdlCase` gains `pub certainty: Option<super::certainty::CertaintyGrade>,` with `#[serde(default)]`, so a state saved before this change (for example `{\"phase\":\"Intake\",\"ticket\":\"...\"}`) parses with `certainty` None; `GdlCase::fresh` sets `certainty: None,`. The grade is computed in exactly one place: at the end of `apply()`, for every phase, as `let grade = super::certainty::for_case(case);` then `case.certainty = Some(grade);`. A case that was never applied keeps None; one apply grades it; the grade survives a serde round trip (the field name `certainty` appears in the serialized bytes) and equals a fresh `for_case` over the parsed case. Production code outside src/workflow/certainty.rs must contain `certainty::for_case` exactly once (in gdl.rs), and gdl.rs production code may mention `certainty` only on those four lines (the field, the fresh() init, the compute, the store); no gate or other workflow module may read the grade.\n\nFiles to change: src/workflow/gdl.rs, src/workflow/certainty.rs",
+    "lang": "rust",
+    "date": "2026-11-04",
+    "check": {
+      "parent": "fca73d72205a1f9858395b2d75e2d49f00135eb4",
+      "hidden": [
+        {
+          "path": "src/workflow/gdl.rs",
+          "kind": "test_module"
+        },
+        {
+          "path": "tests/certainty_pins.rs",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "workflow::gdl::eval_run1::"
+            ]
+          },
+          {
+            "package": "brain-server",
+            "target": [
+              "--test",
+              "certainty_pins"
+            ],
+            "filters": []
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "p5_for_case_has_exactly_one_call_site_outside_its_module",
+        "p9_no_gate_reads_the_grade",
+        "workflow::gdl::eval_run1::cg01_only_apply_grades_the_case",
+        "workflow::gdl::eval_run1::cg01_pre_grade_state_parses_with_certainty_none",
+        "workflow::gdl::eval_run1::cg01_wire_round_trip_preserves_the_grade"
+      ],
+      "pass_to_pass": [
+        "p7_certainty_module_is_pure",
+        "p8_persist_path_is_grade_blind",
+        "workflow::gdl::eval_run1::eval_diag_closure_mandatory_gated_vs_ablated",
+        "workflow::gdl::eval_run1::eval_diag_forcing_function_gated_vs_ablated",
+        "workflow::gdl::eval_run1::eval_diag_return_contract_gated_vs_ablated",
+        "workflow::gdl::eval_run1::eval_run1_gated_vs_ablated_structural",
+        "workflow::gdl::eval_run1::registered_arm_c_is_b_except_one_source_confirmation_labels"
+      ]
+    }
+  },
+  {
+    "id": "rust-5e5d8a37",
+    "commit": "5e5d8a37a0e07eb55abede4523c679858a36464e",
+    "files": [
+      "src/embed.rs",
+      "src/handlers/ingest.rs",
+      "src/handlers/mod.rs",
+      "src/handlers/procedure.rs",
+      "src/server/router/memory.rs"
+    ],
+    "brief": "A write that arrives while the retrieval model is still loading in the background fails with the unnamed `Embedding generation failed` (or stores a row with no vector). Writes must wait a bounded time for the model and, if it is still not ready, refuse by naming its state. In src/embed.rs: add a trait method `fn wait_until_ready(&self, timeout: std::time::Duration) -> ModelState` to `Embedder` whose default returns `self.model_state()` at once; `LazyEmbedder` overrides it to poll every 50 ms while the state is `Loading`, returning the first non-Loading state, or `Loading` when the timeout passes (a `Failed` state returns at once, without waiting). Add `pub const WRITE_READY_WAIT: std::time::Duration` of 5 seconds, `pub(crate) fn encode_one_for_write_within(model: &dyn Embedder, text: &str, bound: std::time::Duration) -> Result<Vec<f32>, ModelState>` (encode once; a non-empty vector is Ok; otherwise wait up to `bound`; a state other than `Ready` is `Err(state)`; Ready encodes again and returns Ok), and `pub fn encode_one_for_write(model: &dyn Embedder, text: &str) -> Result<Vec<f32>, ModelState>` which uses `WRITE_READY_WAIT`. Use it on the write paths. The legacy `POST /add` (`add_chunk` in src/server/router/memory.rs) refuses with the legacy error envelope and the message `retrieval model not ready ({state}) — retry when /health/db reports ready` (state from `ModelState::as_str`, for example `failed`), storing nothing. The structured ingest path in src/handlers/ingest.rs refuses with a new `HandlerError::model_not_ready(message)` in src/handlers/mod.rs (HTTP 503, code `model_not_ready`) carrying the same message; its batch fan-out uses `encode_one_for_write(..).unwrap_or_default()` and stores `None`, not `Some(vec![])`, for an empty vector so the record goes through the single-record path. Procedures (src/handlers/procedure.rs) keep skipping a missing vector but first wait once, for the whole batch, with `model.wait_until_ready(crate::embed::WRITE_READY_WAIT)`.\n\nFiles to change: src/embed.rs, src/handlers/ingest.rs, src/handlers/mod.rs, src/handlers/procedure.rs, src/server/router/memory.rs",
+    "lang": "rust",
+    "date": "2026-10-31",
+    "check": {
+      "parent": "87e2d5e4a5bc419bc39f2864b3df96d3a67a4129",
+      "hidden": [
+        {
+          "path": "src/embed.rs",
+          "kind": "test_module"
+        },
+        {
+          "path": "tests/main_suite.rs",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "cargo",
+        "runs": [
+          {
+            "package": "brain-server",
+            "target": [
+              "--lib"
+            ],
+            "filters": [
+              "embed::tests::"
+            ]
+          },
+          {
+            "package": "brain-server",
+            "target": [
+              "--test",
+              "main_suite"
+            ],
+            "filters": []
+          }
+        ]
+      },
+      "fail_to_pass": [
+        "embed::tests::a_write_refuses_by_name_when_the_model_failed",
+        "embed::tests::a_write_refuses_loading_at_the_bound",
+        "embed::tests::a_write_waits_through_the_load_window_and_lands",
+        "tests::add_refuses_by_name_when_the_model_cannot_load"
+      ],
+      "pass_to_pass": [
+        "embed::tests::background_load_fills_the_slot",
+        "embed::tests::dim_table_matches_the_loaded_factory",
+        "embed::tests::embed_input_is_budgeted",
+        "embed::tests::embedder_ceiling_serializes_contention_and_reports_peak",
+        "embed::tests::embedder_trait_is_object_safe",
+        "embed::tests::encode_one_preserves_the_idiom",
+        "embed::tests::lazy_embedder_names_a_failed_load",
+        "embed::tests::lazy_embedder_serves_skip_shape_then_picks_up_the_model",
+        "embed::tests::sat_gauge_tracks_peak_and_returns_to_rest",
+        "embed::tests::static_embedder_default_store_dim_is_512",
+        "r38_delivery::delivery_budget_kind_check_admits_exactly_the_five_documented_values",
+        "r38_delivery::delivery_budget_stores_but_never_references_blast_radius_as_a_ceiling",
+        "r38_delivery::delivery_has_no_direct_status_write_route",
+        "r38_delivery::delivery_law_version_never_enters_state_json",
+        "r38_delivery::delivery_law_version_stamp_stays_empty",
+        "r38_delivery::delivery_migration_creates_both_tables_with_pinned_shape",
+        "r38_delivery::delivery_migration_is_idempotent_and_rerunnable",
+        "r38_delivery::delivery_reuses_the_existing_run_engine_without_a_schema_widening",
+        "r38_delivery::delivery_route_census_is_current",
+        "r38_delivery::delivery_schema_stamp_is_the_r40_stamp",
+        "r40_attestations::attestation_executor_has_no_write_path_to_a_signed_column",
+        "r40_attestations::attestation_operator_signing_key_is_absent_from_the_signing_path",
+        "r40_attestations::attestation_r40_adds_no_dependency",
+        "r40_attestations::attestation_read_surface_rides_the_read_seam",
+        "r40_attestations::attestation_schema_stamp_is_the_attestation_stamp",
+        "r40_attestations::attestation_table_carries_no_disposition_column",
+        "r40_attestations::attestations_module_denies_unsafe_code",
+        "r40_attestations::delivery_attestations_table_has_the_pinned_twelve_columns",
+        "r40_attestations::delivery_trace_seq_backfills_existing_rows_before_the_unique_index",
+        "r40_attestations::delivery_traces_carries_the_seq_column_and_its_unique_index",
+        "r41_replay::delivery_attestation_verify_parameter_is_declared_and_unconditional",
+        "r41_replay::delivery_r41_adds_no_dependency",
+        "r41_replay::delivery_r41_adds_no_table_and_no_stamp",
+        "r41_replay::delivery_read_path_is_kind_filtered_and_the_appendix_is_ddl_only",
+        "r41_replay::delivery_read_surfaces_share_the_house_gate_order",
+        "r41_replay::delivery_reads_are_covered_by_the_authz_matrix",
+        "r41_replay::delivery_replay_route_discloses_the_decision_run_adjacency",
+        "r41_replay::delivery_replay_wire_schema_is_closed_and_complete",
+        "r41_replay::delivery_server_stamps_the_mapped_trace_mode",
+        "r41_replay::delivery_stage_vocabulary_is_the_stored_check",
+        "r41_replay::delivery_tier_mode_mapping_is_pinned",
+        "r42_authority_bindings::delivery_adapter_egress_is_pinned_host_exact",
+        "r42_authority_bindings::delivery_adapters_have_production_callers",
+        "r42_authority_bindings::delivery_authority_digest_never_covers_secret_material",
+        "r42_authority_bindings::delivery_authority_mismatch_becomes_a_contradiction",
+        "r42_authority_bindings::delivery_bindings_are_boot_provisioned_never_request_written",
+        "r42_authority_bindings::delivery_bindings_capabilities_are_typed_and_deny_unknown",
+        "r42_authority_bindings::delivery_bindings_reject_an_unknown_target_kind",
+        "r42_authority_bindings::delivery_bindings_table_carries_its_own_authority_semantics",
+        "r42_authority_bindings::delivery_client_enqueues_of_a_delivery_topic_are_refused",
+        "r42_authority_bindings::delivery_connectors_use_the_provider_boundary_no_new_client",
+        "r42_authority_bindings::delivery_drain_never_selects_a_delivery_intent",
+        "r42_authority_bindings::delivery_forged_delivery_key_degrades_to_the_generic_kind",
+        "r42_authority_bindings::delivery_intents_are_kernel_minted_and_forgery_degrades",
+        "r42_authority_bindings::delivery_intents_leave_pending_only_through_a_digest_bound_promote",
+        "r42_authority_bindings::delivery_r42_adds_no_dependency",
+        "r42_authority_bindings::delivery_r42_gate_note_is_dated_and_pinned",
+        "r42_authority_bindings::delivery_r42_migration_delta_is_the_table_and_the_stamp",
+        "r42_authority_bindings::delivery_r42_registers_both_paths_in_one_commit",
+        "r42_authority_bindings::delivery_reserved_topics_declare_the_delivery_root",
+        "r42_authority_bindings::delivery_schema_stamp_is_the_binding_stamp",
+        "r42_authority_bindings::delivery_secrets_ride_the_root_confined_reader_only",
+        "r42_authority_bindings::delivery_webhook_verifies_with_the_shipped_github_verifier",
+        "r42sh_artifact_integrity::lipstyk_gate_scan_paths_match_the_ci_watchdog",
+        "r42sh_artifact_integrity::python_bytecode_caches_are_ignored",
+        "r42sh_artifact_integrity::release_gates_run_in_ci",
+        "r42sh_artifact_integrity::soft_handoff_threshold_is_not_decorative",
+        "r43_releases::delivery_approval_binds_content_authority_and_revision",
+        "r43_releases::delivery_approval_expiry_is_evaluated_inside_the_promote_transaction",
+        "r43_releases::delivery_blast_radius_is_never_enforced",
+        "r43_releases::delivery_budget_exhaustion_fails_closed_at_the_hostcall_seam",
+        "r43_releases::delivery_census_carries_the_releases_table",
+        "r43_releases::delivery_due_crank_is_bounded_and_drains_with_the_valet_law",
+        "r43_releases::delivery_due_reverifies_before_network_contact_and_marks_delivered_only_on_success",
+        "r43_releases::delivery_pending_question_is_set_on_prompt_and_consumed_by_answer",
+        "r43_releases::delivery_promotion_evidence_retention_is_kind_blind_and_disclosed",
+        "r43_releases::delivery_promotion_writes_refuse_the_agent_class",
+        "r43_releases::delivery_r43_adds_no_dependency",
+        "r43_releases::delivery_release_dsar_posture_is_decided",
+        "r43_releases::delivery_release_gate_reads_the_crate_and_reports_the_push_order_first_reason",
+        "r43_releases::delivery_release_routes_are_registered_and_dual_listed",
+        "r43_releases::delivery_release_surfaces_share_the_house_gate_order",
+        "r43_releases::delivery_releases_table_ships_the_lifecycle_shape",
+        "r43_releases::delivery_run_read_census_is_domain_scoped_probe_blind_and_bounded",
+        "r43_releases::delivery_schema_stamp_is_the_release_stamp",
+        "r43_releases::delivery_verified_at_is_the_reconcile_paths_alone",
+        "r43_releases::every_release_gate_has_a_production_caller",
+        "r44_outcomes::delivery_outcomes_change_fail_rate_controls_throughput_readings",
+        "r44_outcomes::delivery_outcomes_degrades_to_insufficient_not_a_partial_metric",
+        "r44_outcomes::delivery_outcomes_distinguishes_absent_from_zero",
+        "r44_outcomes::delivery_outcomes_does_not_expand_the_connector_surface",
+        "r44_outcomes::delivery_outcomes_is_a_read_model_and_writes_nothing",
+        "r44_outcomes::delivery_outcomes_is_optional_and_empty_windows_are_insufficient",
+        "r44_outcomes::delivery_outcomes_labels_native_measures_distinctly",
+        "r44_outcomes::delivery_outcomes_never_presents_approval_elapsed_as_dora_lead_time",
+        "r44_outcomes::delivery_outcomes_never_writes_a_findings_row",
+        "r44_outcomes::delivery_outcomes_persists_no_scalar_at_write_time",
+        "r44_outcomes::delivery_outcomes_reports_throughput_and_instability_coupled",
+        "r44_outcomes::delivery_outcomes_reproduces_no_dora_thresholds_or_bands",
+        "r44_outcomes::delivery_outcomes_surface_shares_the_house_gate_order",
+        "r44_outcomes::delivery_outcomes_window_is_bounded",
+        "r44_outcomes::delivery_r44_adds_no_table_no_stamp_no_dependency",
+        "r70_seams::r70_a_refused_domain_delete_commits_nothing",
+        "r70_seams::r70_domain_delete_checks_its_deadline_inside_the_closure",
+        "r70_seams::r70_every_webhook_route_is_named_and_verifies",
+        "r70_seams::r70_handler_logs_ride_the_sanitised_newtype",
+        "r70_seams::r70_log_scanner_catches_a_planted_offender",
+        "r70_seams::r70_log_value_newtype_has_no_unsafe_constructor",
+        "r70_seams::r70_webhook_guard_rejects_an_unverified_route",
+        "scrim::authorized_caller_still_opens_the_stream",
+        "scrim::capture_rejects_unknown_origin_context",
+        "scrim::channel_capture_lands_channel_origin",
+        "scrim::events_denial_returns_403_status",
+        "scrim::evidence_recorded_field_present",
+        "scrim::installer_writes_review_for_new_installs",
+        "scrim::proposal_hostile_title_quarantines_badge",
+        "scrim::proposal_preview_shows_origin_badge",
+        "scrim::r72_selfcheck_does_not_overclaim_the_test_count",
+        "scrim::r72_verify_count_compares_the_badge_against_the_build",
+        "scrim::r73_register_rows_carry_a_disposition",
+        "scrim::read_principal_gets_suggestions_without_recording",
+        "scrim::release_witness_scopes_its_queries_to_the_tag",
+        "scrim::release_witness_watches_the_tag_commit_not_the_tag_object",
+        "scrim::selfcheck_requires_committed_sbom",
+        "scrim::write_role_records_as_before",
+        "tests::account_listing_dpo_gated",
+        "tests::accounts_role_gated_agent_denied",
+        "tests::accounts_surface_round_trips",
+        "tests::admin_evidence_surfaces_pass_the_seam",
+        "tests::answer_clears_pending_and_appends_answers_atomic",
+        "tests::answer_wrong_question_digest_409",
+        "tests::approve_reauths_row_domain_before_the_cas",
+        "tests::at_window_composes_on_the_current_belief",
+        "tests::audit_denied_auth_recorded",
+        "tests::audit_emitted_on_ingest",
+        "tests::audit_verify_covers_all_domains",
+        "tests::authorize_role_gates_can_allowlist",
+        "tests::authz_gates_cover_every_non_public_route",
+        "tests::back_referral_return_requires_decision_ref_and_full_report",
+        "tests::bitemporal_edge_filter_in_traverse_query",
+        "tests::blocklist_flag_one_shot_at_construction_and_consumed",
+        "tests::breach_chain_verified",
+        "tests::capability_accepted_only_on_ump_surface_with_operator_key",
+        "tests::case_body_routes_to_proposal_under_review_posture",
+        "tests::centroid_count_matches_vec_not_embeddings_and_excludes_superseded",
+        "tests::cli_workflow_crank_reports_stopped_at",
+        "tests::comments_never_reference_versions_plans_audit_ids",
+        "tests::console_seam_digest_law_and_actor_role_checks",
+        "tests::context_route_derives_checkpoint_delta_and_budget",
+        "tests::corpus_export_deidentifies_subjects",
+        "tests::corpus_export_has_frozen_holdout_split",
+        "tests::corpus_export_is_bounded",
+        "tests::corpus_export_is_dpo_gated_and_audited",
+        "tests::corpus_split_stable_across_exports",
+        "tests::crew_roster_strings_pass_the_seam",
+        "tests::csp_strict_for_api_routes_relaxed_for_client_routes",
+        "tests::decide_path_unchanged",
+        "tests::deflection_and_hot_topic_roll_up_to_scoreboard",
+        "tests::detailed_health_requires_admin",
+        "tests::domain_create_and_import_each_write_an_audit_row",
+        "tests::dsar_roots_cover_operator_ingests_or_documented",
+        "tests::edge_history_surfaces_all_versions_with_four_timestamps",
+        "tests::engine_routes_require_workflow_role",
+        "tests::eval_recall_harness",
+        "tests::events_branch_query_walks_ancestors",
+        "tests::events_route_is_idempotent_by_key",
+        "tests::every_registered_route_appears_in_both_guard_tables",
+        "tests::feedback_rows_store_no_raw_ip",
+        "tests::forget_discloses_and_scrubs_retained_proposal_copy",
+        "tests::forget_erasure_is_audited_bounded_and_counted",
+        "tests::get_by_id_cannot_cross_domain",
+        "tests::get_returns_flagged_marker_for_quarantined_row",
+        "tests::get_sanitizes_source_label_behaviorally",
+        "tests::graph_entity_respects_limit_and_clamps",
+        "tests::graph_names_reject_nonconforming_charset",
+        "tests::graph_read_surfaces_hide_superseded_edges",
+        "tests::graph_reads_scope_filtered",
+        "tests::graph_relations_respects_limit_from_and_to",
+        "tests::graph_route_text_passes_sanitize_read",
+        "tests::graph_skips_flagged_edges",
+        "tests::groundwork_indexes_present_and_superfluous_dropped",
+        "tests::gui_publish_node_previews_sanitized_public_page",
+        "tests::handler_body_ignores_comments_naming_the_symbol",
+        "tests::handoff_decision_requires_decision_ref",
+        "tests::handoff_delivered_and_cancelled_land_lifecycle_and_audit",
+        "tests::handoff_route_assembles_five_pass_sections",
+        "tests::health_body_never_leaks_content_or_pii",
+        "tests::health_surfaces_dpo_contact",
+        "tests::human_approval_moves_draft_state_and_sets_freshness",
+        "tests::ingest_insert_sites_write_owner_column",
+        "tests::ingest_memory_rejects_invalid_utf8",
+        "tests::ingest_memory_rejects_oversized_entry",
+        "tests::ingest_quarantines_flagged_instead_of_rejecting",
+        "tests::ingest_row_audit_precedes_commit",
+        "tests::ingest_screens_injection_like_its_siblings",
+        "tests::ingest_write_sites_route_through_screen",
+        "tests::jwt_middleware_requires_jws_in_jwt_mode",
+        "tests::jwt_middleware_verifies_valid_token_and_builds_principal",
+        "tests::kappa_queue_blind_to_other_raters",
+        "tests::kappa_report_dpo_dual_gated",
+        "tests::kappa_submit_requires_calibrate_and_audits",
+        "tests::kb_feedback_webhook_requires_hmac_and_rejects_replay",
+        "tests::kind_filter_restricts_traverse_to_matching_edge_type",
+        "tests::late_return_flags_late_on_the_surface",
+        "tests::layer_semantics::import_route_accepts_large_body",
+        "tests::layer_semantics::other_routes_still_capped_at_1mib",
+        "tests::layer_semantics::rate_limit_layer_is_outside_auth_layers",
+        "tests::legacy_double_open_converges_to_newest_live_edition",
+        "tests::legal_hold_freezes_erasure_and_dsar_defers",
+        "tests::logout_wired_behind_bearer_and_denies_without_principal",
+        "tests::loopback_superuser_unchanged",
+        "tests::migration_drops_pii_map_and_empty_table",
+        "tests::multi_db_chain_broken_reported",
+        "tests::multi_get_carries_seam_shaped_source",
+        "tests::multi_get_filters_cross_domain_ids",
+        "tests::multi_get_flags_each_row_individually",
+        "tests::near_duplicates_cover_vec0_ingested_chunks_not_legacy_json_only",
+        "tests::open_run_creates_row_and_audits",
+        "tests::overdue_contract_escalates_on_scoreboard_read",
+        "tests::pending_requires_read_role",
+        "tests::plugin_mount_evidence_is_audited_and_input_gated",
+        "tests::poisoned_lock_denies_every_gate",
+        "tests::post_event_cannot_forge_a_delivery_intent",
+        "tests::post_event_cannot_forge_channel_out",
+        "tests::post_event_cannot_forge_channel_ping",
+        "tests::post_event_cannot_forge_steering_topic",
+        "tests::post_event_parents_and_returns_event_id",
+        "tests::prf_absent_terms_degrade_gracefully",
+        "tests::prf_df_matches_legacy_corpus_scan",
+        "tests::prf_vocab_schema_is_occurrence_shaped",
+        "tests::probe_blind_404_on_absent_account",
+        "tests::probe_blind_404_on_unassigned_tuple",
+        "tests::procedure_screens_injection_like_its_siblings",
+        "tests::procedure_writes_carry_in_tx_audit",
+        "tests::profiles_end_to_end_wizard_and_ingest",
+        "tests::public_health_is_minimal",
+        "tests::public_path_lists_are_identical",
+        "tests::publish_conflicting_slug_maps_unique_violation_to_409",
+        "tests::publish_requires_publish_capability_and_audits",
+        "tests::put_state_accepts_every_observed_status",
+        "tests::put_state_cas_conflict_returns_409_with_actual_rev",
+        "tests::put_state_refuses_unscreened_valet_what",
+        "tests::put_state_rejects_oversized_or_invalid_json",
+        "tests::put_state_rejects_unknown_status",
+        "tests::quarantine_delete_refuses_held_id",
+        "tests::recall_excludes_flagged_by_default_quarantine",
+        "tests::recall_federation_drops_unauthorized_domains",
+        "tests::recompute_centroid_reads_vec_not_legacy_embeddings",
+        "tests::record_read_gate_by_id_narrows_by_bundle_agent_sees_the_shared_pool",
+        "tests::refresh_token_pair_is_no_store",
+        "tests::report_must_be_an_object",
+        "tests::reserved_refusal_writes_audit_row",
+        "tests::reserved_topics_are_declared_in_one_place",
+        "tests::retention_filter_equality_unixepoch_vs_strftime",
+        "tests::retract_returns_to_approved_and_next_build_drops_page",
+        "tests::reverse_guard_finds_missing_table_row",
+        "tests::review_flags_clamped_for_non_operators",
+        "tests::review_posture_routes_writes_to_proposals",
+        "tests::revocation_lookup_error_denies",
+        "tests::revoke_malformed_principal_refused_loud",
+        "tests::revoke_refuses_the_opaque_operator_loudly",
+        "tests::revoke_reports_failure",
+        "tests::revoke_unknown_principal_revokes_with_warning",
+        "tests::revoked_jti_is_detected_after_logout",
+        "tests::rewind_creates_branch_not_deletion",
+        "tests::rewind_requires_checkpoint_target_and_approve_role",
+        "tests::role_gate_error_degrades_to_empty_not_open",
+        "tests::role_lookup_empty_degrades_to_no_access",
+        "tests::role_resolved_from_jwt_claim",
+        "tests::role_retrieval_gate_resolves_seeded_bundles",
+        "tests::run_open_with_injection_what_is_refused",
+        "tests::scoreboard_carries_kcs_fields_and_calibration_signs_them",
+        "tests::security_headers_present_on_401_and_429",
+        "tests::security_txt_is_in_both_tables",
+        "tests::serve_wires_connect_info_with_socket_addr",
+        "tests::shared_path_scans_every_method",
+        "tests::steering_screened_and_role_gated",
+        "tests::stored_text_fields_pass_the_read_seam",
+        "tests::suggest_exclude_filter_uses_the_same_knowledge_visibility_as_recall",
+        "tests::suggest_feedback_last_wins_per_chunk_session",
+        "tests::suggest_feedback_ledger_is_queryable_and_tenant_scoped",
+        "tests::superseded_article_linkage_follows_survivor",
+        "tests::supersession_makes_chunk_invisible_to_default_recall_but_visible_historically",
+        "tests::test_as_of_hides_superseded_revision",
+        "tests::test_capacity_exceeded_returns_507",
+        "tests::test_dsar_deadline_is_created_at_plus_window",
+        "tests::test_dsar_ledger_list_returns_rows_with_deadline_fields",
+        "tests::test_frontmatter_tags_and_aliases_become_edges",
+        "tests::test_fts5_and_vec0_coexist",
+        "tests::test_fts5_delete_sync",
+        "tests::test_fts5_insert_and_search",
+        "tests::test_fts5_table_exists",
+        "tests::test_fts5_update_sync",
+        "tests::test_gate_approve_promotes_proposal_in_one_tx",
+        "tests::test_gate_filters_apply_at_sql_level",
+        "tests::test_gate_purge_removes_across_tables_with_tombstone",
+        "tests::test_ingest_owner_flows_to_dsar_locate",
+        "tests::test_legacy_backfill_migration",
+        "tests::test_memory_source_linkage_composition",
+        "tests::test_migrate_down_0_9_0_drops_vec_and_fts",
+        "tests::test_migration_rebuilds_vec0_with_cosine",
+        "tests::test_migration_schema_contract",
+        "tests::test_observe_art19_webhook_posts_on_purge",
+        "tests::test_observe_audit_retention_prunes_and_reanchors",
+        "tests::test_observe_deletion_certificate_chain_anchors_and_verifies",
+        "tests::test_observe_dsar_locate_and_purge_semantics",
+        "tests::test_observe_read_event_recorded_and_trace_replayable",
+        "tests::test_observe_read_events_default_on_for_jwt_off_for_loopback",
+        "tests::test_openapi_covers_routes",
+        "tests::test_parse_annotations_ignores_malformed",
+        "tests::test_parse_annotations_still_works",
+        "tests::test_prf_extract_terms_fts_weights_corpus",
+        "tests::test_proposal_deadline_is_derived_and_bands_mirror_alert_watcher",
+        "tests::test_proposal_expires_after_ttl_and_audits",
+        "tests::test_purge_cascades_recall_traces_by_hit_id",
+        "tests::test_read_routes_never_blocked_by_capacity",
+        "tests::test_retention_prune_sweeps_orphaned_traces",
+        "tests::test_source_path_column_exists",
+        "tests::test_special_characters_survive_ingest_pipeline",
+        "tests::test_tombstone_backfill_makes_legacy_rows_visible",
+        "tests::test_vault_changed_content_supersedes_revision",
+        "tests::test_vault_changed_file_replaces_chunks",
+        "tests::test_vault_ingest_links_source_and_revision",
+        "tests::test_vault_ingest_stores_source_path",
+        "tests::test_vault_reingest_backfills_source_linkage",
+        "tests::test_vault_reingest_unchanged_is_noop",
+        "tests::test_vec0_binary_quantize",
+        "tests::test_vec0_cosine_metric_yields_varying_similarity",
+        "tests::test_vec0_insert_and_knn",
+        "tests::test_vec0_knn_filters_by_source",
+        "tests::test_vec0_metadata_filter",
+        "tests::test_vec0_nn_overlap_with_legacy_cosine",
+        "tests::test_vec0_quantize_round_trip",
+        "tests::test_vec0_search_returns_inserted_content",
+        "tests::test_vec0_table_exists",
+        "tests::test_vec_version_available",
+        "tests::test_wikilinks_become_traversable_references",
+        "tests::the_edge_history_cap_bounds_and_discloses",
+        "tests::the_edge_history_surface_is_bounded_and_discloses",
+        "tests::the_gate_law_register_names_the_known_guards",
+        "tests::the_ingest_audit_row_precedes_its_commit",
+        "tests::the_ingest_lands_its_evidence_row_on_the_chain",
+        "tests::the_router_sql_census_is_pinned",
+        "tests::traversal_keeps_oldest_edge_when_no_later_same_typed",
+        "tests::traversal_skips_superseded_edge",
+        "tests::ump_batch_ingest_round_trip",
+        "tests::ump_get_memory_cannot_cross_domain",
+        "tests::unknown_transition_refused_400",
+        "tests::unroled_actor_pending_refused",
+        "tests::v1_domain_isolation_writes_to_a_do_not_leak_to_b",
+        "tests::v1_export_import_roundtrip_preserves_data",
+        "tests::v1_fallback_fans_out_when_no_centroid_is_confident",
+        "tests::v1_structured_ingest_auto_creates_relation_only_entities",
+        "tests::v1_structured_ingest_inserts_entities_and_relations",
+        "tests::valet_backlog_drains_over_repeated_cranks",
+        "tests::valet_brief_what_passes_read_seam",
+        "tests::valet_crank_fires_capped_batch_and_reports_remainder",
+        "tests::verify_cannot_cross_domain",
+        "tests::wizard_pack_route_serves_validated_data",
+        "tests::workflow_suggestions_exclude_flagged_and_sanitize",
+        "the_gate_law_register_rows_parse_and_carry_their_last_column"
+      ]
+    }
+  },
+  {
+    "id": "ts-e3f55bf2",
+    "commit": "e3f55bf27c39f66357229b9657d0de870f33749d",
+    "files": [
+      "shell/src/lib/components/settings/import-section.svelte",
+      "shell/src/lib/components/settings/locale-section.svelte",
+      "shell/src/lib/components/settings/token-section.svelte",
+      "shell/src/lib/extensions/core-settings.ts",
+      "shell/src/lib/i18n/de.json",
+      "shell/src/lib/i18n/en.json",
+      "shell/src/lib/i18n/es.json",
+      "shell/src/lib/i18n/fr.json",
+      "shell/src/lib/i18n/nl.json",
+      "shell/src/routes/settings/+page.svelte"
+    ],
+    "brief": "The settings dialog has five categories (general, model, updates, advanced, about); fold them into three: `general`, `about`, `advanced`. In shell/src/lib/extensions/core-settings.ts the `model` and `rerank` sections move to category `advanced` and the `update` section moves to `about` (the registry's order is unchanged; run mode stays in `general`). No section may carry `model` or `updates` any more. In shell/src/routes/settings/+page.svelte the category list becomes exactly general, advanced, about, and the About pane replaces its two-row version list (with its `—` placeholder) by one line, `data-testid=\"settings-about\"`, rendering a new key `settings.about.line` with params `app` and `kernel`; an unanswered version renders a new key `settings.about.unknown` instead of a dash. The About pane then renders its category's sections below that line (the update surface's new home, so the updater is reached through the About button). Catalogs, all five: remove the dead keys `settings.cats.model`, `settings.cats.updates` and `settings.about.kernel`; add `settings.about.line` as `StewardMem {app}. Kernel {kernel}.` in every locale (brand and loanword, identical text) and `settings.about.unknown` (English `not reported`, translated in de, es, fr, nl). Small polish: the token input shows the placeholder `••••••••` when a token is configured (the value itself never shows), and the locale and import selects get `max-w-xs`.\n\nFiles to change: shell/src/lib/extensions/core-settings.ts, shell/src/routes/settings/+page.svelte, shell/src/lib/components/settings/token-section.svelte, shell/src/lib/components/settings/locale-section.svelte, shell/src/lib/components/settings/import-section.svelte, shell/src/lib/i18n/en.json, shell/src/lib/i18n/de.json, shell/src/lib/i18n/es.json, shell/src/lib/i18n/fr.json, shell/src/lib/i18n/nl.json",
+    "lang": "ts",
+    "date": "2026-11-20",
+    "check": {
+      "parent": "439b93f0402fad9c0f2b08cc494ca580e59cacfe",
+      "hidden": [
+        {
+          "path": "shell/tests/extensions-registry.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/locale-capability.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/mas-surface.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/rerank-section.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/theme-retune.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/extensions-registry.test.ts",
+          "tests/locale-capability.test.ts",
+          "tests/mas-surface.test.ts",
+          "tests/rerank-section.test.ts",
+          "tests/theme-retune.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "extensions-registry.test.ts > the_settings_dialog_renders_the_registry_s_sections_in_contribution_order",
+        "locale-capability.test.ts > the de locale decision the_de_catalog_is_really_German_and_not_the_english_strings_relabelled",
+        "locale-capability.test.ts > the de locale decision the_fr_es_nl_catalogs_are_really_translated_and_not_the_english_strings_relabelled",
+        "mas-surface.test.ts > the App Store fork surface the_direct_edition_still_renders_the_updater",
+        "rerank-section.test.ts > rerank section (CG-12) the registry carries the section in the advanced category, after the model section",
+        "theme-retune.test.ts > the_chrome_text_audit_holds_in_all_five_catalogs_and_the_table_is_exhaustive"
+      ],
+      "pass_to_pass": [
+        "extensions-registry.test.ts > every_labelkey_the_registry_renders_exists_in_all_five_catalogs",
+        "extensions-registry.test.ts > every_naventry_route_is_in_the_census",
+        "extensions-registry.test.ts > the_adopted_pack_manifests_labelkeys_exist_in_all_five_catalogs",
+        "extensions-registry.test.ts > the_registry_contributes_exactly_the_three_acting_chips",
+        "extensions-registry.test.ts > the_registry_is_declarative_no_dynamic_import_or_eval_or_remote_manifest",
+        "extensions-registry.test.ts > the_registry_refuses_a_duplicate_naventries_claim_at_module_init",
+        "extensions-registry.test.ts > the_status_context_chain_is_facts_in_string_or_null_out_first_non_null_wins",
+        "locale-capability.test.ts > the de locale decision de_is_a_STATED_retrieval_only_value_and_not_a_default",
+        "locale-capability.test.ts > the de locale decision no_locale_falls_through_to_another_locale_or_to_a_default",
+        "locale-capability.test.ts > the de locale decision the_table_is_total_over_the_catalogs_that_actually_ship",
+        "mas-surface.test.ts > the App Store fork surface the_mas_edition_renders_no_updater_surface",
+        "mas-surface.test.ts > the App Store fork surface the_mas_edition_renders_the_import_inert_and_never_names_its_commands",
+        "mas-surface.test.ts > the App Store fork surface the_signal_absent_posture_reads_honest_and_never_as_an_error",
+        "mas-surface.test.ts > the App Store fork surface the_signal_surface_describes_and_detects_nothing_more",
+        "rerank-section.test.ts > rerank section (CG-12) P-10: an older core without the echo renders not-reported — never a guessed state",
+        "rerank-section.test.ts > rerank section (CG-12) P-4 (renderer half): the mas channel renders NO write affordance",
+        "rerank-section.test.ts > rerank section (CG-12) P-9 (structural): the section carries ONE write command, reads beside it",
+        "rerank-section.test.ts > rerank section (CG-12) P-9: an external kernel renders the ownership line and NOTHING writes",
+        "rerank-section.test.ts > rerank section (CG-12) the four states render their own verdict lines",
+        "rerank-section.test.ts > rerank section (CG-12) the owned, direct-channel posture offers the flip, and its click writes once",
+        "theme-retune.test.ts > every_colour_token_is_declared_in_both_schemes",
+        "theme-retune.test.ts > every_text_and_ui_pair_holds_aa_in_both_schemes",
+        "theme-retune.test.ts > the_active_sidebar_row_computes_the_emphasis_weight_and_the_rest_do_not",
+        "theme-retune.test.ts > the_composer_and_every_text_control_compute_at_least_16px_whatever_surrounds_them",
+        "theme-retune.test.ts > the_two_scroll_columns_draw_their_bar_only_while_the_pointer_is_inside_and_linger_two_seconds"
+      ]
+    }
+  },
+  {
+    "id": "ts-439b93f0",
+    "commit": "439b93f0402fad9c0f2b08cc494ca580e59cacfe",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte",
+      "shell/src/lib/components/ui/command/index.ts",
+      "shell/src/lib/i18n/de.json",
+      "shell/src/lib/i18n/en.json",
+      "shell/src/lib/i18n/es.json",
+      "shell/src/lib/i18n/fr.json",
+      "shell/src/lib/i18n/nl.json"
+    ],
+    "brief": "The command palette (Cmd-K) cannot find a past chat. Add a Chats group to the palette in shell/src/lib/components/AppShell.svelte, between the Navigate group and the last group: one item per row of the session list the frame already holds (no new read), with the row's display name as the label, the session key as the value and a message-square icon. Typing filters it with the palette's own case-insensitive substring match on the label; selecting an item (Enter) activates that session through the session store's `activate(session_key)` and navigates to `/`. With zero sessions the group, and its header, is not rendered. The heading is a new message key `palette.chats` (English `Chats`) in all five catalogs: de and nl keep the loanword `Chats`, fr and es translate it. Re-export the palette's `PaletteGroup` and `PaletteItem` types from shell/src/lib/components/ui/command/index.ts so the groups array can be typed.\n\nFiles to change: shell/src/lib/components/AppShell.svelte, shell/src/lib/components/ui/command/index.ts, shell/src/lib/i18n/en.json, shell/src/lib/i18n/de.json, shell/src/lib/i18n/es.json, shell/src/lib/i18n/fr.json, shell/src/lib/i18n/nl.json",
+    "lang": "ts",
+    "date": "2026-11-20",
+    "check": {
+      "parent": "ddd8e255747d91e075de4d91a786cd91bebc335d",
+      "hidden": [
+        {
+          "path": "shell/tests/command-palette.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/locale-capability.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/theme-retune.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/command-palette.test.ts",
+          "tests/locale-capability.test.ts",
+          "tests/theme-retune.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "command-palette.test.ts > the_palette_chats_group_filters_by_label_and_enter_activates",
+        "theme-retune.test.ts > the_chrome_text_audit_holds_in_all_five_catalogs_and_the_table_is_exhaustive"
+      ],
+      "pass_to_pass": [
+        "command-palette.test.ts > command_palette_opens_and_navigates",
+        "locale-capability.test.ts > the de locale decision de_is_a_STATED_retrieval_only_value_and_not_a_default",
+        "locale-capability.test.ts > the de locale decision no_locale_falls_through_to_another_locale_or_to_a_default",
+        "locale-capability.test.ts > the de locale decision the_de_catalog_is_really_German_and_not_the_english_strings_relabelled",
+        "locale-capability.test.ts > the de locale decision the_fr_es_nl_catalogs_are_really_translated_and_not_the_english_strings_relabelled",
+        "locale-capability.test.ts > the de locale decision the_table_is_total_over_the_catalogs_that_actually_ship",
+        "theme-retune.test.ts > every_colour_token_is_declared_in_both_schemes",
+        "theme-retune.test.ts > every_text_and_ui_pair_holds_aa_in_both_schemes",
+        "theme-retune.test.ts > the_active_sidebar_row_computes_the_emphasis_weight_and_the_rest_do_not",
+        "theme-retune.test.ts > the_composer_and_every_text_control_compute_at_least_16px_whatever_surrounds_them",
+        "theme-retune.test.ts > the_two_scroll_columns_draw_their_bar_only_while_the_pointer_is_inside_and_linger_two_seconds"
+      ]
+    }
+  },
+  {
+    "id": "ts-480ac89d",
+    "commit": "480ac89d3ea6e199870d90e60bba325b4270d7be",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte",
+      "shell/src/lib/i18n/de.json",
+      "shell/src/lib/i18n/en.json",
+      "shell/src/lib/i18n/es.json",
+      "shell/src/lib/i18n/fr.json",
+      "shell/src/lib/i18n/nl.json"
+    ],
+    "brief": "The session list in the sidebar shows a repeated relative-time column (`yesterday`, `yesterday`, `2 days ago`) and no date grouping. In shell/src/lib/components/AppShell.svelte, group the rows by `last_turn_at` against the local calendar day into `today` (since local midnight), `yesterday` (the day before), `week` (the 7 days before today's midnight) and `older`. Keep the wire's newest-first order (no re-sort, no new read) and render one header per contiguous run: each run is a wrapper with `data-testid=\"session-group\"` and `data-group` set to the group id, holding its header text and its rows. Zero rows render no group at all. Headers use new message keys `chat.sessions.group.today` / `.yesterday` / `.week` / `.older` (English `Today`, `Yesterday`, `Previous 7 days`, `Older`), translated in de, es, fr and nl. The visible row shows only the name: the relative time element (still `data-testid=\"session-relative-time\"`) becomes `sr-only`, and the row button (`data-testid=\"session-row\"`) carries the same relative time as its `title`. Rename and delete keep working as now.\n\nFiles to change: shell/src/lib/components/AppShell.svelte, shell/src/lib/i18n/en.json, shell/src/lib/i18n/de.json, shell/src/lib/i18n/es.json, shell/src/lib/i18n/fr.json, shell/src/lib/i18n/nl.json",
+    "lang": "ts",
+    "date": "2026-11-20",
+    "check": {
+      "parent": "45f9754dcd9aa0edb9039f30879cffe24f192449",
+      "hidden": [
+        {
+          "path": "shell/tests/appshell-chrome.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/theme-retune.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/appshell-chrome.test.ts",
+          "tests/theme-retune.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "appshell-chrome.test.ts > session_rows_carry_a_relative_time_in_the_rendered_locale",
+        "appshell-chrome.test.ts > session_rows_group_by_date_under_locale_aware_headers",
+        "theme-retune.test.ts > the_chrome_text_audit_holds_in_all_five_catalogs_and_the_table_is_exhaustive"
+      ],
+      "pass_to_pass": [
+        "appshell-chrome.test.ts > new_chat_bumps_the_conversation_epoch_and_navigates_home",
+        "appshell-chrome.test.ts > new_chat_mints_a_fresh_key_and_the_store_performs_no_write",
+        "appshell-chrome.test.ts > session_delete_confirms_then_refreshes_the_list",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_entry_named",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_session_name_accessible",
+        "appshell-chrome.test.ts > the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_the_healthy_rail_dot",
+        "appshell-chrome.test.ts > the_glance_triggers_refresh_and_no_interval_exists_in_the_region",
+        "appshell-chrome.test.ts > the_review_count_rides_the_entry_only_while_the_queue_is_nonempty",
+        "appshell-chrome.test.ts > the_session_region_is_absent_at_zero_sessions_and_never_guesses_a_state",
+        "appshell-chrome.test.ts > the_shell_tree_holds_no_wizard_import_and_no_dropped_route_directory",
+        "appshell-chrome.test.ts > the_sidebar_facts_are_read_from_the_kernel_and_never_guessed",
+        "theme-retune.test.ts > every_colour_token_is_declared_in_both_schemes",
+        "theme-retune.test.ts > every_text_and_ui_pair_holds_aa_in_both_schemes",
+        "theme-retune.test.ts > the_active_sidebar_row_computes_the_emphasis_weight_and_the_rest_do_not",
+        "theme-retune.test.ts > the_composer_and_every_text_control_compute_at_least_16px_whatever_surrounds_them",
+        "theme-retune.test.ts > the_two_scroll_columns_draw_their_bar_only_while_the_pointer_is_inside_and_linger_two_seconds"
+      ]
+    }
+  },
+  {
+    "id": "ts-1f542a89",
+    "commit": "1f542a899cc1dec5694ee4e4e3585ad88e5167ae",
+    "files": [
+      "shell/src/lib/i18n/de.json",
+      "shell/src/lib/i18n/en.json",
+      "shell/src/lib/i18n/es.json",
+      "shell/src/lib/i18n/fr.json",
+      "shell/src/lib/i18n/nl.json",
+      "shell/src/routes/+page.svelte"
+    ],
+    "brief": "Between sending a chat message and the first arrival from the kernel (grounding or a delta), the chat page shows the verify flow's busy word `Recalling…` with no status role. Replace it, for the pending turn only, with one calm searching line: a `<p>` with `role=\"status\"`, `aria-busy=\"true\"`, muted styling (`text-muted-foreground`) and `data-testid=\"chat-searching\"`, whose text is a new message key `chat.searching` (English: `Searching your memory…`). No counts, candidate numbers or model names. When the turn's content arrives, the line is replaced (it is never left beside the answer). Add `chat.searching` to all five catalogs with a real translation in de, es, fr and nl (not the English text); keep `chat.working` as it is, since the verify flow still uses it.\n\nFiles to change: shell/src/routes/+page.svelte, shell/src/lib/i18n/en.json, shell/src/lib/i18n/de.json, shell/src/lib/i18n/es.json, shell/src/lib/i18n/fr.json, shell/src/lib/i18n/nl.json",
+    "lang": "ts",
+    "date": "2026-11-20",
+    "check": {
+      "parent": "9b82b98bca1bc117ad86c9409bedb4282f56422e",
+      "hidden": [
+        {
+          "path": "shell/tests/chat-surface.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/chat-surface.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "chat-surface.test.ts > UI2 S9 · one calm searching line the_pending_window_announces_the_search_and_the_turn_replaces_it"
+      ],
+      "pass_to_pass": [
+        "chat-surface.test.ts > CG-02 W-4 — the chip renders the tier word a_published_citation_renders_its_tier_in_the_dom",
+        "chat-surface.test.ts > CG-02 W-4 — the chip renders the tier word an_untrusted_citation_renders_no_tier_line",
+        "chat-surface.test.ts > II-3 the composer the_composer_is_focused_with_zero_navigation_before_typing",
+        "chat-surface.test.ts > II-3 the composer the_turn_is_fully_keyboard_operable",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly abstention_renders_as_an_answer_not_an_error",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly an_answered_turn_renders_its_provenance_with_a_historical_marker",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly an_unreachable_kernel_renders_as_degraded_not_empty",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly refusal_and_absence_are_different_renderings",
+        "chat-surface.test.ts > II-7 accessibility axe_AA_clean_on_the_chat_route",
+        "chat-surface.test.ts > II-7 accessibility the_four_renderings_carry_their_own_copy_not_colour_alone",
+        "chat-surface.test.ts > II-7 accessibility the_route_uses_no_html_escape_hatch_and_the_ban_still_exists",
+        "chat-surface.test.ts > II-7 accessibility the_template_branches_on_the_rendering_kind_never_on_passages",
+        "chat-surface.test.ts > UI1 S2 · the ONE meta row a_streaming_turn_carries_the_row_with_its_min_height_reserved",
+        "chat-surface.test.ts > UI1 S2 · the ONE meta row the_turn_meta_is_one_row",
+        "chat-surface.test.ts > UI2 S2 · the composer badge states posture, not identity the_badge_carries_no_model_id_even_when_stats_answered_one"
+      ]
+    }
+  },
+  {
+    "id": "ts-a89c4182",
+    "commit": "a89c4182adaed6238db264afbe9c8502397e121e",
+    "files": [
+      "shell/src/lib/api/kernel-facts.ts",
+      "shell/src/lib/components/AppShell.svelte",
+      "shell/src/lib/i18n/de.json",
+      "shell/src/lib/i18n/en.json",
+      "shell/src/lib/i18n/es.json",
+      "shell/src/lib/i18n/fr.json",
+      "shell/src/lib/i18n/nl.json",
+      "shell/src/lib/shell/frame.svelte.ts",
+      "shell/src/routes/+page.svelte"
+    ],
+    "brief": "The composer's on-device badge on the chat page prints `/stats`'s `model` id beside the word On-device, but that field names the retrieval embedder, not the model that writes answers, so the pairing is wrong. Make the badge state only the posture: remove the `shell-status-model` span from shell/src/routes/+page.svelte (the page no longer needs the kernel facts there); the badge keeps its `chat.badge.ondevice` word and its `chat.badge.ondevice.tip` title. Remove the `model` field from `KernelFacts` in shell/src/lib/api/kernel-facts.ts and stop reading `stats.data['model']` (version and count stay). Delete the now-unused `shell.status.model` key from all five catalogs, and update comments in AppShell.svelte and frame.svelte.ts that still describe a model fact.\n\nFiles to change: shell/src/lib/api/kernel-facts.ts, shell/src/routes/+page.svelte, shell/src/lib/components/AppShell.svelte, shell/src/lib/shell/frame.svelte.ts, shell/src/lib/i18n/en.json, shell/src/lib/i18n/de.json, shell/src/lib/i18n/es.json, shell/src/lib/i18n/fr.json, shell/src/lib/i18n/nl.json",
+    "lang": "ts",
+    "date": "2026-11-20",
+    "check": {
+      "parent": "cce6c3582dcda0e82cea29dd542d06829088f020",
+      "hidden": [
+        {
+          "path": "shell/tests/appshell-chrome.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/chat-surface.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/command-palette.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/extensions-registry.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/locale-capability.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/mas-surface.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/theme-retune.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/token-keychain.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/appshell-chrome.test.ts",
+          "tests/chat-surface.test.ts",
+          "tests/command-palette.test.ts",
+          "tests/extensions-registry.test.ts",
+          "tests/locale-capability.test.ts",
+          "tests/mas-surface.test.ts",
+          "tests/theme-retune.test.ts",
+          "tests/token-keychain.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "chat-surface.test.ts > UI2 S2 · the composer badge states posture, not identity the_badge_carries_no_model_id_even_when_stats_answered_one",
+        "locale-capability.test.ts > the de locale decision the_fr_es_nl_catalogs_are_really_translated_and_not_the_english_strings_relabelled",
+        "theme-retune.test.ts > the_chrome_text_audit_holds_in_all_five_catalogs_and_the_table_is_exhaustive"
+      ],
+      "pass_to_pass": [
+        "appshell-chrome.test.ts > new_chat_bumps_the_conversation_epoch_and_navigates_home",
+        "appshell-chrome.test.ts > new_chat_mints_a_fresh_key_and_the_store_performs_no_write",
+        "appshell-chrome.test.ts > session_delete_confirms_then_refreshes_the_list",
+        "appshell-chrome.test.ts > session_rows_carry_a_relative_time_in_the_rendered_locale",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_entry_named",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_session_name_accessible",
+        "appshell-chrome.test.ts > the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_the_healthy_rail_dot",
+        "appshell-chrome.test.ts > the_glance_triggers_refresh_and_no_interval_exists_in_the_region",
+        "appshell-chrome.test.ts > the_review_count_rides_the_entry_only_while_the_queue_is_nonempty",
+        "appshell-chrome.test.ts > the_session_region_is_absent_at_zero_sessions_and_never_guesses_a_state",
+        "appshell-chrome.test.ts > the_shell_tree_holds_no_wizard_import_and_no_dropped_route_directory",
+        "appshell-chrome.test.ts > the_sidebar_facts_are_read_from_the_kernel_and_never_guessed",
+        "chat-surface.test.ts > CG-02 W-4 — the chip renders the tier word a_published_citation_renders_its_tier_in_the_dom",
+        "chat-surface.test.ts > CG-02 W-4 — the chip renders the tier word an_untrusted_citation_renders_no_tier_line",
+        "chat-surface.test.ts > II-3 the composer the_composer_is_focused_with_zero_navigation_before_typing",
+        "chat-surface.test.ts > II-3 the composer the_turn_is_fully_keyboard_operable",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly abstention_renders_as_an_answer_not_an_error",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly an_answered_turn_renders_its_provenance_with_a_historical_marker",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly an_unreachable_kernel_renders_as_degraded_not_empty",
+        "chat-surface.test.ts > II-4 / II-5 the surface renders every state distinctly refusal_and_absence_are_different_renderings",
+        "chat-surface.test.ts > II-7 accessibility axe_AA_clean_on_the_chat_route",
+        "chat-surface.test.ts > II-7 accessibility the_four_renderings_carry_their_own_copy_not_colour_alone",
+        "chat-surface.test.ts > II-7 accessibility the_route_uses_no_html_escape_hatch_and_the_ban_still_exists",
+        "chat-surface.test.ts > II-7 accessibility the_template_branches_on_the_rendering_kind_never_on_passages",
+        "chat-surface.test.ts > UI1 S2 · the ONE meta row a_streaming_turn_carries_the_row_with_its_min_height_reserved",
+        "chat-surface.test.ts > UI1 S2 · the ONE meta row the_turn_meta_is_one_row",
+        "command-palette.test.ts > command_palette_opens_and_navigates",
+        "extensions-registry.test.ts > every_labelkey_the_registry_renders_exists_in_all_five_catalogs",
+        "extensions-registry.test.ts > every_naventry_route_is_in_the_census",
+        "extensions-registry.test.ts > the_adopted_pack_manifests_labelkeys_exist_in_all_five_catalogs",
+        "extensions-registry.test.ts > the_registry_contributes_exactly_the_three_acting_chips",
+        "extensions-registry.test.ts > the_registry_is_declarative_no_dynamic_import_or_eval_or_remote_manifest",
+        "extensions-registry.test.ts > the_registry_refuses_a_duplicate_naventries_claim_at_module_init",
+        "extensions-registry.test.ts > the_settings_dialog_renders_the_registry_s_sections_in_contribution_order",
+        "extensions-registry.test.ts > the_status_context_chain_is_facts_in_string_or_null_out_first_non_null_wins",
+        "locale-capability.test.ts > the de locale decision de_is_a_STATED_retrieval_only_value_and_not_a_default",
+        "locale-capability.test.ts > the de locale decision no_locale_falls_through_to_another_locale_or_to_a_default",
+        "locale-capability.test.ts > the de locale decision the_de_catalog_is_really_German_and_not_the_english_strings_relabelled",
+        "locale-capability.test.ts > the de locale decision the_table_is_total_over_the_catalogs_that_actually_ship",
+        "mas-surface.test.ts > the App Store fork surface the_direct_edition_still_renders_the_updater",
+        "mas-surface.test.ts > the App Store fork surface the_mas_edition_renders_no_updater_surface",
+        "mas-surface.test.ts > the App Store fork surface the_mas_edition_renders_the_import_inert_and_never_names_its_commands",
+        "mas-surface.test.ts > the App Store fork surface the_signal_absent_posture_reads_honest_and_never_as_an_error",
+        "mas-surface.test.ts > the App Store fork surface the_signal_surface_describes_and_detects_nothing_more",
+        "theme-retune.test.ts > every_colour_token_is_declared_in_both_schemes",
+        "theme-retune.test.ts > every_text_and_ui_pair_holds_aa_in_both_schemes",
+        "theme-retune.test.ts > the_active_sidebar_row_computes_the_emphasis_weight_and_the_rest_do_not",
+        "theme-retune.test.ts > the_composer_and_every_text_control_compute_at_least_16px_whatever_surrounds_them",
+        "theme-retune.test.ts > the_two_scroll_columns_draw_their_bar_only_while_the_pointer_is_inside_and_linger_two_seconds",
+        "token-keychain.test.ts > a_rotation_that_failed_is_not_reported_as_saved",
+        "token-keychain.test.ts > the_bootstrap_reads_the_keychain_command_and_never_stores_it",
+        "token-keychain.test.ts > the_settings_reports_that_the_running_kernel_took_the_token",
+        "token-keychain.test.ts > the_settings_saves_to_the_keychain_and_clears_it",
+        "token-keychain.test.ts > the_settings_surface_is_axe_clean",
+        "token-keychain.test.ts > the_token_entry_is_hidden_outside_tauri",
+        "token-keychain.test.ts > the_token_never_reaches_storage_logs_or_markup"
+      ]
+    }
+  },
+  {
+    "id": "ts-d4c5e442",
+    "commit": "d4c5e442162518562414a7a78c9f431c3d7a74eb",
+    "files": [
+      "shell/src/lib/chat/spine.ts"
+    ],
+    "brief": "The chat spine drops the support verdict's new counts: a kernel `support` SSE frame can now carry `quoted` and `paraphrase` (how many cited claims the evidence carries verbatim or paraphrased), and the shell's parser ignores them. In shell/src/lib/chat/spine.ts, add `quoted: number | null` and `paraphrase: number | null` to `SpineSupport`, to the `support` variant of `SpineEvent`, and to `SpineSupportEvent`, and have the dispatch in `turnSpine` pass both to `onSupport` unchanged. Parsing is additive and per key: an absent key is `null` (the older kernel's frame still parses); a present key must be a non-negative safe integer, otherwise the whole frame is malformed (counted in the parser's `malformed`, nothing dispatched), never a silent null. Everything else about the support frame stays as it is, including the closed five-label `decision` set.\n\nFiles to change: shell/src/lib/chat/spine.ts",
+    "lang": "ts",
+    "date": "2026-11-17",
+    "check": {
+      "parent": "2513666282a2e3d0693e7fc12e6c7afa1bc52317",
+      "hidden": [
+        {
+          "path": "shell/tests/chat-spine.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/chat-spine.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "chat-spine.test.ts > the SSE parser an_abstaining_final_parses_with_the_typed_keys_and_no_claims",
+        "chat-spine.test.ts > the SSE parser the_additive_verdict_counts_parse_or_refuse_lawfully",
+        "chat-spine.test.ts > the SSE parser the_support_verdict_dispatches_after_the_final_and_is_not_overflow"
+      ],
+      "pass_to_pass": [
+        "chat-spine.test.ts > postureOfRefusal — the D1 fallback table the_two_named_postures_and_nothing_else",
+        "chat-spine.test.ts > the SSE parser a_drifted_claim_shape_makes_the_final_malformed",
+        "chat-spine.test.ts > the SSE parser a_drifted_support_vocabulary_is_malformed_not_a_sixth_decision",
+        "chat-spine.test.ts > the SSE parser a_frame_split_across_two_reads_still_parses",
+        "chat-spine.test.ts > the SSE parser a_second_frame_after_the_support_is_still_overflow",
+        "chat-spine.test.ts > the SSE parser a_second_terminal_is_ignored_and_counted",
+        "chat-spine.test.ts > the SSE parser a_support_before_any_terminal_is_malformed",
+        "chat-spine.test.ts > the SSE parser crlf_framing_parses",
+        "chat-spine.test.ts > the SSE parser field_values_parse_with_and_without_the_space_after_the_colon",
+        "chat-spine.test.ts > the SSE parser keepalive_comment_frames_and_blank_dispatch_lines_are_tolerated",
+        "chat-spine.test.ts > the SSE parser malformed_frames_are_skipped_and_counted_not_fatal",
+        "chat-spine.test.ts > the SSE parser replace_deltas_arrive_with_their_flag",
+        "chat-spine.test.ts > the SSE parser the_grounding_payload_is_validated_not_trusted",
+        "chat-spine.test.ts > the SSE parser the_typed_final_parses_abstain_and_claims_verbatim",
+        "chat-spine.test.ts > the delta flush buffer a_200_delta_burst_flushes_at_most_once_per_frame_never_per_delta",
+        "chat-spine.test.ts > the delta flush buffer discard_stops_the_scheduled_flush_and_the_accumulation",
+        "chat-spine.test.ts > the delta flush buffer flushNow_coalesces_without_waiting_for_a_frame",
+        "chat-spine.test.ts > the delta flush buffer replace_resets_the_accumulated_text_committed_and_buffered",
+        "chat-spine.test.ts > the envelope law the_built_js_stays_within_half_a_kib_gzipped_of_the_r0_baseline",
+        "chat-spine.test.ts > the envelope law the_spine_adds_no_dependency_and_reaches_for_no_eventsource",
+        "chat-spine.test.ts > the spine consumer a_503_bridge_refusal_classifies_as_the_bridge_posture",
+        "chat-spine.test.ts > the spine consumer a_mid_stream_transport_failure_reaches_the_fault_path",
+        "chat-spine.test.ts > the spine consumer a_stream_ending_without_a_terminal_is_a_contract_violation",
+        "chat-spine.test.ts > the spine consumer a_stream_without_support_still_completes_cleanly",
+        "chat-spine.test.ts > the spine consumer an_error_event_on_the_stream_is_not_a_transport_fault",
+        "chat-spine.test.ts > the spine consumer an_unnamed_refusal_carries_no_posture_and_is_never_the_banner",
+        "chat-spine.test.ts > the spine consumer locale_not_supported_classifies_as_the_locale_posture",
+        "chat-spine.test.ts > the spine consumer more_than_ten_malformed_frames_abort_as_contract_violation",
+        "chat-spine.test.ts > the spine consumer stop_aborts_and_no_further_handler_calls_land",
+        "chat-spine.test.ts > the spine consumer the_happy_stream_grounds_deltas_and_finals_in_order",
+        "chat-spine.test.ts > the spine consumer the_request_rides_the_kernel_origin_the_bearer_and_the_named_fields",
+        "chat-spine.test.ts > the spine consumer the_shortfall_rides_the_conversation_does_not_fit_error",
+        "chat-spine.test.ts > the spine consumer the_verdict_fires_after_the_final_and_before_done",
+        "chat-spine.test.ts > webRecallCore — the browser posture of the D1 fallback the_bounds_mirror_the_rust_gate_and_the_doc_is_what_the_wire_gets",
+        "chat-spine.test.ts > webRecallCore — the browser posture of the D1 fallback the_mapping_mirrors_the_rust_classifier_arm_for_arm"
+      ]
+    }
+  },
+  {
+    "id": "ts-bc15ea35",
+    "commit": "bc15ea35ad6efb97a0a29b5e8205cb6b0a32b1ba",
+    "files": [
+      "shell/src/lib/components/settings/import-section.svelte"
+    ],
+    "brief": "The settings import card renders `undefined` in the act button's label and an empty report line. It reads the import tool's report with camelCase field names, but the tool prints its report in snake_case. In shell/src/lib/components/settings/import-section.svelte, change the `ImportReport` type and every read of it to the tool's own snake_case names: `plan.batch_id`; `plan.knowledge.to_land`, `source_total`, `dedupe_live`, `dedupe_target_tombstone`, `source_tombstoned`, `without_content_hash`, `quarantined_to_land`; `plan.relationships.to_land`, `skipped_chunk_not_landed`; `plan.entities.referenced_by_landed_edges`; `outcome.knowledge_landed`, `entities_landed`, `relationships_landed`, `knowledge_unique_conflicts`. The act button then shows the report's own count and path, and the revert after a commit uses the report's `batch_id`. The Tauri command arguments keep their camelCase keys (`sourcePath`, `batchId`).\n\nFiles to change: shell/src/lib/components/settings/import-section.svelte",
+    "lang": "ts",
+    "date": "2026-11-02",
+    "check": {
+      "parent": "238cd314f8d3681a4e55e2f910598840eecb4016",
+      "hidden": [
+        {
+          "path": "shell/tests/import-section.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/import-section.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "import-section.test.ts > the import surface the_act_button_carries_the_reports_own_count_and_path",
+        "import-section.test.ts > the import surface the_reversal_is_reachable_from_the_outcome_one_click"
+      ],
+      "pass_to_pass": [
+        "import-section.test.ts > the import surface do_nothing_is_always_available_and_the_commit_needs_a_report_first",
+        "import-section.test.ts > the import surface no_second_sql_path_the_component_invokes_only_the_four_commands"
+      ]
+    }
+  },
+  {
+    "id": "ts-47ea8c79",
+    "commit": "47ea8c794293d6a820f73a46a627e895c847545e",
+    "files": [
+      "shell/src/lib/components/KernelGate.svelte",
+      "shell/src/lib/components/settings/detection-cards.svelte",
+      "shell/src/lib/components/settings/run-mode-section.svelte",
+      "shell/src/lib/detection.ts",
+      "shell/src/lib/i18n/de.json",
+      "shell/src/lib/i18n/en.json",
+      "shell/src/lib/i18n/es.json",
+      "shell/src/lib/i18n/fr.json",
+      "shell/src/lib/i18n/nl.json"
+    ],
+    "brief": "The first-run posture screen and the run-mode settings section ask for the one run-mode choice without showing what the machine already has. The Tauri core now answers a command `detect_cards` with a local detection report; render it as cards beside the choice. Add shell/src/lib/detection.ts with the wire types (camelCase, as the core sends them): `DetectDto { existing: ExistingInstallDto | null; openclaw: OpenClawDto | null; workspace: WorkspaceDto | null; kernelOnPort: KernelOnPortDto; updates: UpdateDto[] }`, `ExistingInstallDto { binaryPath: string; version: string | null; running: boolean; evidence: string }`, `OpenClawDto { pluginEnabled: boolean; evidence: string }`, `WorkspaceDto { databases: WorkspaceDbDto[]; totalBytes: number; evidence: string }` with `WorkspaceDbDto { name: string; sizeBytes: number; modifiedEpoch: number }`, `KernelOnPortDto { running: boolean; version: string | null; holder: string | null; evidence: string }`, `UpdateDto { binary: string; installedVersion: string | null; offeredVersion: string | null; evidence: string }`; plus `export const LOOPBACK_KERNEL_URL = 'http://127.0.0.1:8765'` and `export function formatBytes(total: number): string` (`N B` under 1024, whole `N KB` under 1 MiB, else `N.N MB`). Add shell/src/lib/components/settings/detection-cards.svelte taking a `report: DetectDto | null` prop. Null renders nothing. Otherwise a wrapper `data-testid=\"detection-cards\"` holds one card per finding, each with its evidence line (`posture.card.evidence`, param `path`): existing (`detection-card-existing` / `detection-evidence-existing`, the version and binary path), openclaw (`detection-card-openclaw` / `detection-evidence-openclaw`), workspace (`detection-card-workspace` / `detection-evidence-workspace`, the database count, the formatted total size, and the import-later line), kernel on port when `running` (`detection-card-kernel` / `detection-evidence-kernel`, its version), and one `detection-card-update` / `detection-evidence-update` per update naming the binary and both versions. When nothing at all was found it shows `data-testid=\"detection-nothing-found\"` instead. Missing versions render `?`. In shell/src/lib/components/KernelGate.svelte, when the posture screen is offered (first run, no stored choice), invoke `detect_cards`; if `kernelOnPort.running`, preselect the external (attach) posture and prefill its URL with `LOOPBACK_KERNEL_URL`, otherwise the app posture stays selected; render the cards on the posture screen. A failed or missing `detect_cards` (an older core) means no cards and the screen stands unchanged. In shell/src/lib/components/settings/run-mode-section.svelte, load the report once, when the Change `<details>` panel is opened (never on mount, never twice, only inside Tauri), and render the cards in that panel. New keys in all five catalogs, translated in de, es, fr, nl; English: `posture.card.existing` `An existing service manages brain-server {version} at {path}`, `posture.card.openclaw` `OpenClaw is connected — its config carries the integration.`, `posture.card.workspace` `{count} workspace databases ({size}) — the contents are never opened here.`, `posture.card.workspace.later` `You can import them later from Settings.`, `posture.card.kernel` `A kernel is already running on 127.0.0.1:8765 (v{version}).`, `posture.card.update` `{binary}: installed {installed} → this release offers {offered}.`, `posture.card.nothingFound` `Nothing else was found on this machine — nothing was touched.`, `posture.card.evidence` `Found via: {path}`.\n\nFiles to change: shell/src/lib/detection.ts, shell/src/lib/components/settings/detection-cards.svelte, shell/src/lib/components/KernelGate.svelte, shell/src/lib/components/settings/run-mode-section.svelte, shell/src/lib/i18n/en.json, shell/src/lib/i18n/de.json, shell/src/lib/i18n/es.json, shell/src/lib/i18n/fr.json, shell/src/lib/i18n/nl.json",
+    "lang": "ts",
+    "date": "2026-10-31",
+    "check": {
+      "parent": "6babee85649f8fa3b147a5ff997d65f518514659",
+      "hidden": [
+        {
+          "path": "shell/tests/chat-spine.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/kernel-gate.test.ts",
+          "kind": "whole"
+        },
+        {
+          "path": "shell/tests/run-mode-wizard.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/chat-spine.test.ts",
+          "tests/kernel-gate.test.ts",
+          "tests/run-mode-wizard.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "kernel-gate.test.ts > a_running_kernel_preselects_attach_and_the_card_names_it",
+        "kernel-gate.test.ts > an_empty_machine_leaves_app_preselected_and_names_the_nothing_found_law",
+        "kernel-gate.test.ts > the_existing_service_card_names_the_version_the_path_and_the_evidence",
+        "kernel-gate.test.ts > the_openclaw_card_names_its_config",
+        "kernel-gate.test.ts > the_update_card_names_both_versions",
+        "kernel-gate.test.ts > the_workspace_card_counts_and_defers_the_import",
+        "run-mode-wizard.test.ts > change_unrolls_the_detection_report_beside_the_choice"
+      ],
+      "pass_to_pass": [
+        "chat-spine.test.ts > postureOfRefusal — the D1 fallback table the_two_named_postures_and_nothing_else",
+        "chat-spine.test.ts > the SSE parser a_drifted_claim_shape_makes_the_final_malformed",
+        "chat-spine.test.ts > the SSE parser a_drifted_support_vocabulary_is_malformed_not_a_sixth_decision",
+        "chat-spine.test.ts > the SSE parser a_frame_split_across_two_reads_still_parses",
+        "chat-spine.test.ts > the SSE parser a_second_frame_after_the_support_is_still_overflow",
+        "chat-spine.test.ts > the SSE parser a_second_terminal_is_ignored_and_counted",
+        "chat-spine.test.ts > the SSE parser a_support_before_any_terminal_is_malformed",
+        "chat-spine.test.ts > the SSE parser an_abstaining_final_parses_with_the_typed_keys_and_no_claims",
+        "chat-spine.test.ts > the SSE parser crlf_framing_parses",
+        "chat-spine.test.ts > the SSE parser field_values_parse_with_and_without_the_space_after_the_colon",
+        "chat-spine.test.ts > the SSE parser keepalive_comment_frames_and_blank_dispatch_lines_are_tolerated",
+        "chat-spine.test.ts > the SSE parser malformed_frames_are_skipped_and_counted_not_fatal",
+        "chat-spine.test.ts > the SSE parser replace_deltas_arrive_with_their_flag",
+        "chat-spine.test.ts > the SSE parser the_grounding_payload_is_validated_not_trusted",
+        "chat-spine.test.ts > the SSE parser the_support_verdict_dispatches_after_the_final_and_is_not_overflow",
+        "chat-spine.test.ts > the SSE parser the_typed_final_parses_abstain_and_claims_verbatim",
+        "chat-spine.test.ts > the delta flush buffer a_200_delta_burst_flushes_at_most_once_per_frame_never_per_delta",
+        "chat-spine.test.ts > the delta flush buffer discard_stops_the_scheduled_flush_and_the_accumulation",
+        "chat-spine.test.ts > the delta flush buffer flushNow_coalesces_without_waiting_for_a_frame",
+        "chat-spine.test.ts > the delta flush buffer replace_resets_the_accumulated_text_committed_and_buffered",
+        "chat-spine.test.ts > the envelope law the_built_js_stays_within_half_a_kib_gzipped_of_the_r0_baseline",
+        "chat-spine.test.ts > the envelope law the_spine_adds_no_dependency_and_reaches_for_no_eventsource",
+        "chat-spine.test.ts > the spine consumer a_503_bridge_refusal_classifies_as_the_bridge_posture",
+        "chat-spine.test.ts > the spine consumer a_mid_stream_transport_failure_reaches_the_fault_path",
+        "chat-spine.test.ts > the spine consumer a_stream_ending_without_a_terminal_is_a_contract_violation",
+        "chat-spine.test.ts > the spine consumer a_stream_without_support_still_completes_cleanly",
+        "chat-spine.test.ts > the spine consumer an_error_event_on_the_stream_is_not_a_transport_fault",
+        "chat-spine.test.ts > the spine consumer an_unnamed_refusal_carries_no_posture_and_is_never_the_banner",
+        "chat-spine.test.ts > the spine consumer locale_not_supported_classifies_as_the_locale_posture",
+        "chat-spine.test.ts > the spine consumer more_than_ten_malformed_frames_abort_as_contract_violation",
+        "chat-spine.test.ts > the spine consumer stop_aborts_and_no_further_handler_calls_land",
+        "chat-spine.test.ts > the spine consumer the_happy_stream_grounds_deltas_and_finals_in_order",
+        "chat-spine.test.ts > the spine consumer the_request_rides_the_kernel_origin_the_bearer_and_the_named_fields",
+        "chat-spine.test.ts > the spine consumer the_shortfall_rides_the_conversation_does_not_fit_error",
+        "chat-spine.test.ts > the spine consumer the_verdict_fires_after_the_final_and_before_done",
+        "chat-spine.test.ts > webRecallCore — the browser posture of the D1 fallback the_bounds_mirror_the_rust_gate_and_the_doc_is_what_the_wire_gets",
+        "chat-spine.test.ts > webRecallCore — the browser posture of the D1 fallback the_mapping_mirrors_the_rust_classifier_arm_for_arm",
+        "kernel-gate.test.ts > a_held_port_refuses_posture_b_naming_the_holder",
+        "kernel-gate.test.ts > a_non_loopback_url_is_refused_and_stores_nothing",
+        "kernel-gate.test.ts > a_recorded_consent_starts_without_the_dialog",
+        "kernel-gate.test.ts > a_started_kernel_without_a_readable_token_refuses",
+        "kernel-gate.test.ts > an_older_core_without_the_detector_leaves_a_standing_gate",
+        "kernel-gate.test.ts > choosing_app_stores_the_marker_and_starts_once",
+        "kernel-gate.test.ts > consent_cancel_does_not_start",
+        "kernel-gate.test.ts > consent_continue_starts_then_ready_renders",
+        "kernel-gate.test.ts > mismatch_refuses_without_children",
+        "kernel-gate.test.ts > the_first_run_offers_the_posture_once_with_app_preselected",
+        "kernel-gate.test.ts > the_mas_channel_never_shows_the_posture_screen",
+        "kernel-gate.test.ts > the_pwa_bypasses_the_gate_and_invokes_nothing",
+        "kernel-gate.test.ts > the_signal_sentence_renders_in_the_b_confirmation",
+        "kernel-gate.test.ts > the_wizard_surfaces_hold_no_wire_transport",
+        "run-mode-wizard.test.ts > a_ghost_uninstall_is_named_not_installed_without_an_error",
+        "run-mode-wizard.test.ts > applying_the_service_with_a_held_port_names_the_holder",
+        "run-mode-wizard.test.ts > the_current_posture_renders_and_change_discloses_three_choices",
+        "run-mode-wizard.test.ts > the_mas_channel_renders_nothing",
+        "run-mode-wizard.test.ts > uninstall_names_what_it_removed_and_offers_the_data_never_silent"
+      ]
+    }
+  },
+  {
+    "id": "ts-385b5c62",
+    "commit": "385b5c62d392ec9d25e0df15d623352432357f59",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte"
+    ],
+    "brief": "The app shell's header still shows a command-palette button (the ⌘K glyph), which reads as text in the minimal rail. Remove the button (`data-testid=\"shell-palette\"`) and its icon import from shell/src/lib/components/AppShell.svelte. The keyboard shortcut must keep working: Cmd-K still opens the palette through the existing keydown handler. Nothing else in the frame changes.\n\nFiles to change: shell/src/lib/components/AppShell.svelte",
+    "lang": "ts",
+    "date": "2026-10-30",
+    "check": {
+      "parent": "cfc0a71d07cd29b28b3bec5e00fe4445cde3ff9e",
+      "hidden": [
+        {
+          "path": "shell/tests/appshell-chrome.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/appshell-chrome.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "appshell-chrome.test.ts > the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_a_healthy_status_bar"
+      ],
+      "pass_to_pass": [
+        "appshell-chrome.test.ts > new_chat_bumps_the_conversation_epoch_and_navigates_home",
+        "appshell-chrome.test.ts > new_chat_mints_a_fresh_key_and_the_store_performs_no_write",
+        "appshell-chrome.test.ts > session_delete_confirms_then_refreshes_the_list",
+        "appshell-chrome.test.ts > session_rows_carry_a_relative_time_in_the_rendered_locale",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_entry_named",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_session_name_accessible",
+        "appshell-chrome.test.ts > the_glance_triggers_refresh_and_no_interval_exists_in_the_region",
+        "appshell-chrome.test.ts > the_review_count_rides_the_entry_only_while_the_queue_is_nonempty",
+        "appshell-chrome.test.ts > the_session_region_is_absent_at_zero_sessions_and_never_guesses_a_state",
+        "appshell-chrome.test.ts > the_shell_tree_holds_no_wizard_import_and_no_dropped_route_directory",
+        "appshell-chrome.test.ts > the_sidebar_facts_are_read_from_the_kernel_and_never_guessed"
+      ]
+    }
+  },
+  {
+    "id": "ts-cfc0a71d",
+    "commit": "cfc0a71d07cd29b28b3bec5e00fe4445cde3ff9e",
+    "files": [
+      "shell/src/lib/components/AppShell.svelte"
+    ],
+    "brief": "Reshape the app shell's sidebar in shell/src/lib/components/AppShell.svelte into two zones: a permanent narrow icon rail and a separate threads column. The rail (about 60px, always shown, no visible text) holds the brand mark, whose visible text is just `S` (`data-testid=\"shell-brand\"`; the brand's accessible name moves to the aside), an icon-only new-chat button (the `New chat` text button goes), the nav entries as icons, the integrity dot, the settings control and the palette control. Every control keeps its accessible name; the nav entries keep their names in the accessible tree (for example `nav-chat` still has the `nav.chat` text, visually hidden). The threads column holds the session list (session names, relative time, rename and delete unchanged, same testids) with the fact line (kernel version, rows, integrity) at its foot, and has no search. The existing toggle (`data-testid=\"shell-sidebar-toggle\"`, `aria-expanded`) now shows and hides the threads column; the shell root (`data-slot=\"app-shell\"`) carries `data-threads=\"shown\"` or `\"hidden\"` instead of `data-sidebar`. Hidden means unmounted: no session rows are in the document while hidden, and they return fully named when shown. When hidden, the grid drops both the column's track and its divider track.\n\nFiles to change: shell/src/lib/components/AppShell.svelte",
+    "lang": "ts",
+    "date": "2026-10-30",
+    "check": {
+      "parent": "9139ce44e809bf9ad1729a8f3a6d626aeb590672",
+      "hidden": [
+        {
+          "path": "shell/tests/appshell-chrome.test.ts",
+          "kind": "whole"
+        }
+      ],
+      "checker": {
+        "kind": "vitest",
+        "files": [
+          "tests/appshell-chrome.test.ts"
+        ]
+      },
+      "fail_to_pass": [
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_entry_named",
+        "appshell-chrome.test.ts > the_collapsed_rail_keeps_every_session_name_accessible",
+        "appshell-chrome.test.ts > the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_a_healthy_status_bar"
+      ],
+      "pass_to_pass": [
+        "appshell-chrome.test.ts > new_chat_bumps_the_conversation_epoch_and_navigates_home",
+        "appshell-chrome.test.ts > new_chat_mints_a_fresh_key_and_the_store_performs_no_write",
+        "appshell-chrome.test.ts > session_delete_confirms_then_refreshes_the_list",
+        "appshell-chrome.test.ts > session_rows_carry_a_relative_time_in_the_rendered_locale",
+        "appshell-chrome.test.ts > the_glance_triggers_refresh_and_no_interval_exists_in_the_region",
+        "appshell-chrome.test.ts > the_review_count_rides_the_entry_only_while_the_queue_is_nonempty",
+        "appshell-chrome.test.ts > the_session_region_is_absent_at_zero_sessions_and_never_guesses_a_state",
+        "appshell-chrome.test.ts > the_shell_tree_holds_no_wizard_import_and_no_dropped_route_directory",
+        "appshell-chrome.test.ts > the_sidebar_facts_are_read_from_the_kernel_and_never_guessed"
+      ]
+    }
+  }
+]

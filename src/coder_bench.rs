@@ -929,6 +929,30 @@ pub fn run_gjc(
 mod tests {
     use super::*;
 
+    /// The committed fail-to-pass corpus loads through the runner's own
+    /// loader: 10 Rust and 10 TS full-checkout tasks, each with at least
+    /// one FAIL_TO_PASS test, PASS_TO_PASS fixed by the control rows, and
+    /// a brief that ends with the touched-file list.
+    #[test]
+    fn the_fail_to_pass_corpus_loads_with_ten_tasks_per_language() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/coder/bench/corpus/rp8_corpus_f2p_2026-12-05.json");
+        let corpus = load_corpus(&path).expect("corpus");
+        for lang in ["rust", "ts"] {
+            assert_eq!(
+                corpus.iter().filter(|t| t.lang == lang).count(),
+                10,
+                "{lang}"
+            );
+        }
+        for task in &corpus {
+            let check = task.check.as_ref().expect("a check spec");
+            assert!(!check.fail_to_pass.is_empty(), "{}", task.id);
+            assert!(!check.pass_to_pass.is_empty(), "{}", task.id);
+            assert!(task.brief.contains("\n\nFiles to change: "), "{}", task.id);
+        }
+    }
+
     /// resolve@1 is byte equality per touched file; a short file and an
     /// absent one are each named.
     #[test]
