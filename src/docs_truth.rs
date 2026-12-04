@@ -1556,6 +1556,22 @@ mod pins {
             if !e["sha256"].is_null() {
                 assert!(is_sha(&e["sha256"]), "engine {} digest", e["id"]);
                 let digest = e["sha256"].as_str().unwrap_or_default();
+                // The CURRENT digest sits on the engine's own pinned row, so
+                // swapping it with a superseded one on the page fails here.
+                let row = format!("| {} | `{digest}` |", e["id"].as_str().unwrap_or_default());
+                assert!(
+                    page.lines()
+                        .any(|l| l.starts_with(&row) && l.contains("| pinned")),
+                    "the page's pinned row for {} must carry {digest}",
+                    e["id"]
+                );
+                for old in e["superseded"].as_array().into_iter().flatten() {
+                    assert!(is_sha(&old["sha256"]), "a superseded digest is well-formed");
+                    assert_ne!(
+                        old["sha256"], e["sha256"],
+                        "superseded differs from current"
+                    );
+                }
                 assert!(
                     page.contains(digest),
                     "the page must show engine {} {digest}",

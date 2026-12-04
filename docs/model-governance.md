@@ -140,17 +140,18 @@ Engines:
 
 | Engine | sha256 | Version | State |
 |---|---|---|---|
-| llama-server | `f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856` | 314 (57f6b93) | pinned |
+| llama-server | `f598abb72bf70fda9c93c071c54df4f8518ebd7845de9dc9d055d7b104c4f2df` | 1.1.0-dev (commit 59b7165) | pinned (static build; run flags in the JSON) |
+| llama-server (superseded) | `f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856` | b314-57f6b93 | not runnable: the llama-cpp-turboquant fork at 57f6b93 could not load Arms 1, 3 and 4; it was also dynamically linked, so its digest did not cover its libraries |
 | mlx-serve | not pinned | >= 26.11.4 | not installed on the bench host; its digest lands here before Arm 5 runs |
 
 Arms (cost order):
 
 | Arm | Engine | Source @ revision | File | sha256 | S2 | Runnable |
 |---|---|---|---|---|---|---|
-| 1 Spark-X2.6-4B | llama-server | `XHToken/Spark-X2.6-4B-GGUF@8e2c9cdc73d2` | `Spark-X2.6-4B-Q4_K_M.gguf` | `91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9` | not loadable on S1's engine (unknown architecture spark2_5) | no |
+| 1 Spark-X2.6-4B | llama-server | `XHToken/Spark-X2.6-4B-GGUF@8e2c9cdc73d2` | `Spark-X2.6-4B-Q4_K_M.gguf` | `91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9` | pass | yes |
 | 2 qwen3.5-9b | llama-server | `unsloth/Qwen3.5-9B-GGUF@3885219b6810` | `Qwen3.5-9B-Q4_K_M.gguf` | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` | pass | yes |
-| 3 SenseNova-Loop-9B | llama-server | `sensenova/SenseNova-Loop-9B-GGUF@921744aac9f0` | `SenseNova-Loop-9B-Q4_K_M.gguf` | `e3b64397ee6f0280004e7c7842df6a49135bdd1497c8bf13b1cf8aaa35fd7e80` | not loadable on S1's engine (unknown architecture sensenova_loop) | no |
-| 4 Inkling-2-Mini | llama-server | `unsloth/Inkling-2-Mini-GGUF@8078d149286e` | `Inkling-2-Mini-UD-IQ2_XXS.gguf` | `2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544` | not loadable on S1's engine (GGUF tensor offset mismatch; inkling2_loop absent) | no |
+| 3 SenseNova-Loop-9B | llama-server | `sensenova/SenseNova-Loop-9B-GGUF@921744aac9f0` | `SenseNova-Loop-9B-Q4_K_M.gguf` | `e3b64397ee6f0280004e7c7842df6a49135bdd1497c8bf13b1cf8aaa35fd7e80` | not loadable on S1's engine (sensenova_loop is not in upstream llama.cpp; support is unmerged) | no |
+| 4 Inkling-2-Mini | llama-server | `unsloth/Inkling-2-Mini-GGUF@8078d149286e` | `Inkling-2-Mini-UD-IQ2_XXS.gguf` | `2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544` | dropped by the operator 2026-12-04: valid tool calls, but the model does not fit this 16 GB host at 32k (thrash, ~1 token/s) | no |
 | 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `ckpt_final.safetensors` (adapter (v3, preregistered pin)) | `0983e9d8c0c44d8d8daa5f0f8213724a33ca6498c5bcc9dd5ee962511b918596` | blocked: mlx-serve not installed | no |
 | 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `liblooped_qwen38.dylib` (mlx-serve plugin) | `065dbec05cc527528db85afef2f18eda631ae7a3accb59114a5d13273f0f5f4d` | blocked: mlx-serve not installed | no |
 | 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `v3.1/ckpt_200.safetensors` (adapter (v3.1 stop-guard, LOADED at T=3)) | `f2f8e31f596384ce7ce04aba43aac76d0215a3db48dd9e9393b0cf42fd1ec1f6` | blocked: mlx-serve not installed | no |
@@ -162,7 +163,11 @@ README) are pinned in the JSON, every file. Its run settings: T=3 on
 the v3.1 stop-guard checkpoint, context 32768, the MTP drafter OFF (recorded,
 not fetched, not loaded). Arm 4 is a recorded deviation: UD-IQ2_XXS (2-bit),
 not the preregistered ~3-bit, because the 3-bit dynamic file does not fit this
-16 GB host at 32k. Per-arm S2 evidence: `docs/coder/bench/RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md`.
+16 GB host at 32k; it was then dropped for this host by the operator. A sixth
+candidate (a LoRA adaptation of Qwen3.5-9B) is preregistered and gets its row
+once its files are here and its S2 passes. Per-arm S2 evidence:
+`docs/coder/bench/RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md`; the engine:
+`docs/coder/bench/RP8_S1_ENGINE_2026-12-04.md`.
 
 ## What this page does NOT claim
 

@@ -1,15 +1,23 @@
 {
   "round": "rp8-replan",
   "stage": "S3",
-  "written": "2026-12-04",
+  "written": "2026-12-04 (re-pinned the same day on the rebuilt engine)",
   "law": "an arm runs only when runnable is true: every file digest pinned, its engine digest pinned, and S2 passed; a digest mismatch at run time refuses the run",
   "engines": [
     {
       "id": "llama-server",
-      "sha256": "f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856",
-      "version": "314 (57f6b93)",
-      "build_info": "b314-57f6b93",
-      "source": "llama-cpp-turboquant fork, master at 57f6b936, cmake -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF"
+      "sha256": "f598abb72bf70fda9c93c071c54df4f8518ebd7845de9dc9d055d7b104c4f2df",
+      "version": "1.1.0-dev (commit 59b7165)",
+      "build_info": "b1-59b7165",
+      "source": "upstream ggml-org/llama.cpp at 59b716523f1ba73be12a9f0f51eb4c072b7fa523, cmake -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF (static: one digest covers the whole engine)",
+      "run_flags": "--host 127.0.0.1 --port 8080 -c 32768 --jinja --load-mode mmap+mlock --reasoning on --reasoning-format deepseek --reasoning-budget 4096",
+      "superseded": [
+        {
+          "sha256": "f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856",
+          "build_info": "b314-57f6b93",
+          "why": "the llama-cpp-turboquant fork at 57f6b93 could not load Arms 1, 3 and 4; it was also dynamically linked, so its digest did not cover its libraries"
+        }
+      ]
     },
     {
       "id": "mlx-serve",
@@ -33,8 +41,8 @@
           "role": "model"
         }
       ],
-      "s2": "not loadable on S1's engine (unknown architecture spark2_5)",
-      "runnable": false
+      "s2": "pass",
+      "runnable": true
     },
     {
       "arm": 2,
@@ -67,7 +75,7 @@
           "role": "model"
         }
       ],
-      "s2": "not loadable on S1's engine (unknown architecture sensenova_loop)",
+      "s2": "not loadable on S1's engine (sensenova_loop is not in upstream llama.cpp; support is unmerged)",
       "runnable": false
     },
     {
@@ -84,7 +92,7 @@
           "role": "model"
         }
       ],
-      "s2": "not loadable on S1's engine (GGUF tensor offset mismatch; inkling2_loop absent)",
+      "s2": "dropped by the operator 2026-12-04: valid tool calls, but the model does not fit this 16 GB host at 32k (thrash, ~1 token/s)",
       "runnable": false,
       "deviation": "UD-IQ2_XXS (2-bit), not the preregistered ~3-bit: the 3-bit dynamic file is 13.6 GB and does not fit the 16 GB host at 32k"
     },
