@@ -517,7 +517,13 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                         Ok(result_json) => {
                             let truncated = result_json.len() > 200;
                             let preview = if truncated {
-                                result_json[..200].to_string()
+                                // The cut lands on a char boundary: a byte
+                                // cut inside `→` panicked (rp8-replan S6).
+                                let mut end = 200;
+                                while !result_json.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                result_json[..end].to_string()
                             } else {
                                 result_json
                             };

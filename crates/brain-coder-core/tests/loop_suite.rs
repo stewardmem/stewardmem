@@ -970,3 +970,54 @@ fn an_empty_arguments_call_replays_as_an_empty_object_on_every_wire() {
     ];
     assert_every_wire_replays_an_empty_object(&messages, "read");
 }
+
+/// rp8-replan S6 (found by the seed run on Arm 1): a tool result longer
+/// than the preview cap whose cut falls inside a multi-byte character
+/// (the read tool's `→` line marker) panicked the loop. The cut lands on
+/// the char boundary at or below the cap, and the result says truncated.
+#[test]
+fn a_long_tool_result_is_cut_on_a_char_boundary() {
+    // 199 ASCII bytes, then `→` at bytes 199..202: a byte cut at 200 is
+    // inside the character.
+    let long = format!("{}{}tail", "a".repeat(199), '\u{2192}');
+    let tool = ToolDef::new(
+        "long_result",
+        "returns a result whose preview cut falls inside a char",
+        r#"{"type":"object","properties":{}}"#,
+        move |_env, _args| Ok(long.clone()),
+    );
+    let reg = ToolRegistry::from_defs(vec![tool]);
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Events(
+            call_events("c1", "long_result", "{}")
+                .into_iter()
+                .chain(std::iter::once(done_completed()))
+                .collect(),
+        ),
+        ScriptedRun::Events(vec![text_delta("done"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let (out, _events, ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let (ok, preview, truncated) = ctx
+        .messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            ContentBlock::ToolResult {
+                ok,
+                preview,
+                truncated,
+                ..
+            } => Some((*ok, preview.clone(), *truncated)),
+            _ => None,
+        })
+        .expect("the call has a result");
+    assert!(ok);
+    assert!(truncated, "a result over the cap says so");
+    assert_eq!(
+        preview,
+        "a".repeat(199),
+        "cut at the boundary below the cap"
+    );
+}
