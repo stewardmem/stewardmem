@@ -1,11 +1,14 @@
 # S2: fixture alignment per arm, and the reasoning-budget addendum (2026-12-04, rp8-replan)
 
-**Status:** Arm 2 passes S2. Arms 1, 3 and 4 do not load on S1's engine.
-They are NOT dropped, and this is not a verdict on the models: their
-state is "not loadable on S1's engine", pending the operator's choice
-(rebuild S1 from a tree that knows their architectures, or drop them).
-Arm 5 is blocked on the operator's mlx-serve install. **Written before
-any S6/S7 run.** §5 is the preregistration addendum of record.
+**Status (superseded by §7, same day):** S2 was re-run on S1's rebuilt
+engine (`RP8_S1_ENGINE_2026-12-04.md`). Current result: **Arms 1 and 2
+pass.** Arm 3 does not load (its architecture is not in upstream
+llama.cpp). Arm 4 produces valid tool calls but is **DROPPED by the
+operator**: it does not fit this 16 GB host. Arm 5 is blocked on the
+mlx-serve install. A sixth candidate is preregistered and waits for its
+files. §1 to §6 below are the first run, on the first engine, and stay
+as written. **Written before any S6/S7 run.** §5, amended by §7.3, is
+the preregistration addendum of record.
 
 ## §1 The S2 rule (written before the first arm-2 run)
 
@@ -193,3 +196,96 @@ checkpoint, the MTP drafter OFF, context 32768.
   `corpus/RP8_CORPUS_DERIVATION_2026-12-03.md`.
 - A-RP3.
 - The cost order.
+
+## §7 The re-run on S1's rebuilt engine (2026-12-04)
+
+The operator decided to rebuild S1 from current upstream llama.cpp and
+redo S2 on it, with one engine for every llama.cpp arm. The engine:
+upstream commit `59b71652`, a static build, llama-server sha256
+`f598abb72bf70fda9c93c071c54df4f8518ebd7845de9dc9d055d7b104c4f2df`
+(`RP8_S1_ENGINE_2026-12-04.md`). The rule of §1 is unchanged, with one
+flag spelled anew: `--mlock` is now `--load-mode mmap+mlock`.
+
+### §7.1 Results
+
+| Arm | Load | Fixture probe | Live probe | S2 result |
+|---|---|---|---|---|
+| 1 Spark-X2.6-4B | health 200 at the 4 s poll, mmap+mlock | 3/3 valid | 6 calls, all valid; ok:true on read, grep, edit | **PASS** |
+| 2 qwen3.5-9b | health 200 at the 12 s poll, mmap+mlock | 3/3 valid | edit ok:true, completed | **PASS** |
+| 3 SenseNova-Loop-9B | `unknown model architecture: 'sensenova_loop'` | not run | not run | not loadable: support is unmerged upstream |
+| 4 Inkling-2-Mini | mmap+mlock: SIGKILL during load; mmap: health 200 at the 12 s poll | 3/3 valid | 4 calls, all valid, before the stop | **DROPPED** by the operator (§7.2) |
+| 5 Looped-Bonsai | not run | not run | not run | blocked on the mlx-serve install |
+
+Every capture and every live response was parsed with the parser of
+§4a. L-1 as in §2: `BRAIN_GDL_PROVIDER_*` count 0, loopback only, each
+server stopped after its arm. This engine also sends the first argument
+byte (`{`) on the tool call's start frame, so §4a's fix is load-bearing
+here too.
+
+**Arm 1.** Generation about 38 tokens/s. Fixture usage 511 in / 33 out,
+thinking present (21 `reasoning_content` chunks). The live run ended
+`paused` at the 6-turn cap with the file wrong (`1→beta line one`): the
+model copied the read tool's `1→` line-number prefix into its edit
+strings. That is a capability observation, recorded, not scored at S2;
+every call it made was well-formed. Side finding: the edit refusal's
+closest-match text said "near line 2" for a line-1 match.
+
+**Arm 2.** Generation about 22 tokens/s. Same request as §3, same
+result: `read` 3/3, live `edit` ok:true, completed. (The file result
+again shows §4b.)
+
+**Arm 4.** With `--load-mode mmap+mlock` the server was killed with
+SIGKILL during load (the shell reported `Killed: 9`; the server log just
+stops). Its last log lines warn that tensor overrides to the CPU are in
+use; the likely cause is memory pressure, since the model and its 32k
+context do not fit Metal's working set. Swap read after the kill: 3.7 GB
+used (it was 1.9 GB before the arm). With `--load-mode mmap` it loaded
+and answered at about 1 token/s generation (0.93 to 1.11 in the log) and
+1.3 to 19 tokens/s prompt reading. During that run `sysctl` and
+`vm_stat` showed swap at 3.8 GB and about 4,200 free 16 KB pages (about
+65 MB); those two readings were taken by hand and not saved to a file.
+That is the thrash signature the plan's stop on host thrash names. The
+run was stopped by the operator's decision (§7.2) with 7 live requests
+sent and 4 answered. Its 7 answered streams (3 captures, 4 live turns)
+all carried valid calls.
+
+### §7.2 Arm 4 dropped (the operator's decision)
+
+Decided 2026-12-04, in-session, before any bench run: "Inkling is not
+suitable for the M1 macbook pro." Arm 4 is DROPPED for this host. This
+is an ENVIRONMENT limit, like the naked-Bonsai cut, not a verdict on
+the model: its tool calls align. The drop is a row in the gate record.
+
+### §7.3 The reasoning-budget pin, restated for this engine
+
+Unchanged from §5, with the new flag spelling: `--reasoning on
+--reasoning-format deepseek --reasoning-budget 4096`, effort the
+template's own (`--reasoning-effort` left at `default`), the encoder's
+`max_tokens` 8192. This build does not log budget activation at its
+default verbosity; on Arms 1 and 2 thinking ran and ended in a tool call
+every time.
+
+### §7.4 A sixth candidate (operator amendment, before any run)
+
+Added by the operator 2026-12-04, before any S6/S7 run, the way Arm 5
+entered: **Arm 6**, the operator's LoRA adaptation of Qwen3.5-9B for the pi
+code mode. Its cost is close to Arm 2's, but it is numbered 6 because it
+was appended after the five preregistered slots; the run order puts it
+right after Arm 2, and the pin file's numbering is settled when its row
+lands. Its files are still being fetched.
+
+What is known (2026-12-04): the source is
+`xdannys9/Qwen3.5-9B-pi-codemode-adapted@b2c4c928` (92 files, large
+files checked against the hub's sha256). The adapters are PEFT LoRA
+over `Qwen/Qwen3.5-9B`; the base is not included. Preregistered: the
+repo-root default adapter (v3 repo-strict, checkpoint 12) only; the v1
+and v2 checkpoints do not run. llama-server needs a GGUF LoRA, so the
+adapter is converted to GGUF and applied with `--lora` to Arm 2's
+pinned base GGUF; both digests (and the converted file's) are pinned at
+S3. Two recorded caveats: the adapter goes onto a Q4_K_M base, not the
+full-precision base it was trained on; and it was trained under pi's
+"strict codemode" gate (the repo's `extensions/`), while `--arm live`
+drives this kernel's native loop and its six tools, so the arm is
+measured outside its training setup. It runs only after its own S2 on this engine and its S3 pins
+(the adapter's digest, and the base model's if it is applied to a base
+at load). Until then it has no row in the pin file and does not run.
