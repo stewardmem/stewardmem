@@ -54,6 +54,52 @@ pub struct LoopConfig {
     /// P2.2): a short note rides the tool results, after the stable
     /// prefix. On by default; the coding system prompt promises it.
     pub budget_nudges: bool,
+    /// The repeat detector (rp8-replan P4.1): the same call (tool and
+    /// arguments) since the last successful edit is warned the 3rd time
+    /// and ends the run `stalled` the 4th time, without running.
+    pub stall_detector: bool,
+}
+
+impl LoopConfig {
+    /// The coding preset the bench and `brain coder print` share
+    /// (rp8-replan P2-P4): the budget nudges, the repeat detector, and
+    /// compaction armed.
+    pub fn coding(max_turns: usize) -> Self {
+        Self {
+            max_turns,
+            compaction: Some(CompactionArms::default()),
+            budget_nudges: true,
+            stall_detector: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Why a run ended, finer than [`StopReason`] (which stays the closed,
+/// ported vocabulary): the bench records it as its own categorical field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndDetail {
+    /// The model replied with no tool call.
+    Completed,
+    /// The turn budget ran out.
+    TurnBudget,
+    /// Retryable provider faults outlasted the retry budget.
+    RetriesExhausted,
+    /// A second invalid-prompt refusal.
+    InvalidPrompt,
+    /// An overflow compaction could not rescue.
+    Overflow,
+    /// The wire itself ended the turn paused or in maintenance.
+    WireStopped,
+    /// A stream ended without its terminal event.
+    NoTerminalEvent,
+    /// Five consecutive all-malformed turns.
+    MalformedTerminal,
+    /// The repeat detector ended the run.
+    Stalled,
+    /// Cancelled.
+    Cancelled,
 }
 
 impl Default for LoopConfig {
@@ -65,7 +111,8 @@ impl Default for LoopConfig {
             max_output_tokens: 8192,
             max_retries: 2,
             compaction: None,
-            budget_nudges: true,
+            budget_nudges: false,
+            stall_detector: false,
         }
     }
 }
@@ -143,6 +190,8 @@ pub struct RunOutput {
     pub stop_reason: StopReason,
     pub usage: UsageTotal,
     pub turns: usize,
+    /// The categorical end reason (rp8-replan P4.1, D5).
+    pub end: EndDetail,
 }
 
 /// The most of one tool result the model sees, in bytes (rp8-replan
@@ -199,18 +248,26 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     // Set on every exit path — the initial value is never read.
     #[allow(unused_assignments)]
     let mut stop_reason = StopReason::Completed;
+    #[allow(unused_assignments)]
+    let mut end = EndDetail::Completed;
+    // The repeat detector's counts, keyed by (tool, canonical arguments),
+    // since the last successful edit or write.
+    let mut repeats: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
 
     'outer: loop {
         // The boundary cancel check (A4 rehearsal): the real seam drops
         // the receiver; the rehearsal uses the token.
         if cancel() {
             stop_reason = StopReason::Cancelled;
+            end = EndDetail::Cancelled;
             break 'outer;
         }
         if turns >= config.max_turns {
             // Budget exhaustion (max_turns): the owner resumes — Paused.
             // The counter stays at the turns actually SERVED.
             stop_reason = StopReason::Paused;
+            end = EndDetail::TurnBudget;
             break 'outer;
         }
         turns += 1;
@@ -253,8 +310,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                         turns -= 1;
                         continue 'outer;
                     }
-                    FailureStep::Stop(reason) => {
+                    FailureStep::Stop(reason, detail) => {
                         stop_reason = reason;
+                        end = detail;
                         break 'outer;
                     }
                 }
@@ -283,8 +341,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                                     turns -= 1;
                                     continue 'outer;
                                 }
-                                FailureStep::Stop(reason) => {
+                                FailureStep::Stop(reason, detail) => {
                                     stop_reason = reason;
+                                    end = detail;
                                     break 'outer;
                                 }
                             }
@@ -429,10 +488,12 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         match wire_stop {
             Some(StopReason::Paused) | Some(StopReason::Maintenance) => {
                 stop_reason = wire_stop.unwrap_or(StopReason::Paused);
+                end = EndDetail::WireStopped;
                 break 'outer;
             }
             Some(StopReason::Cancelled) => {
                 stop_reason = StopReason::Cancelled;
+                end = EndDetail::Cancelled;
                 break 'outer;
             }
             Some(StopReason::Completed) => {}
@@ -440,6 +501,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 // A stream that ended without Done is a protocol fault —
                 // the run pauses rather than inventing completion.
                 stop_reason = StopReason::Paused;
+                end = EndDetail::NoTerminalEvent;
                 break 'outer;
             }
         }
@@ -461,6 +523,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 continue 'outer;
             }
             stop_reason = StopReason::Completed;
+            end = EndDetail::Completed;
             break 'outer;
         }
 
@@ -474,6 +537,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         let mut slots: Vec<Option<(bool, String, bool)>> = vec![None; calls.len()];
         let all_malformed = malformed_count == calls.len();
         let mut skipped_from: Option<usize> = None;
+        let mut stalled = false;
         for phase in [Concurrency::Shared, Concurrency::Exclusive] {
             for (k, call) in calls.iter().enumerate() {
                 if slots[k].is_some() {
@@ -501,7 +565,27 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                     name: call.name.clone(),
                 });
                 let known = registry.defs().iter().any(|d| d.name == call.name);
-                let outcome = if known && !call.args_ok {
+                // The repeat detector (rp8-replan P4.1).
+                let seen = if config.stall_detector && known && call.args_ok {
+                    let n = repeats
+                        .entry((call.name.clone(), canonical_args(&call.arguments_json)))
+                        .or_insert(0);
+                    *n += 1;
+                    *n
+                } else {
+                    0
+                };
+                let outcome = if seen >= STALL_END_AT {
+                    stalled = true;
+                    (
+                        false,
+                        format!(
+                            "[harness] run ended: this exact call was made {seen} times; \
+                             the result would not change"
+                        ),
+                        false,
+                    )
+                } else if known && !call.args_ok {
                     (
                         false,
                         "refused: the call's arguments were not valid JSON; resend the call \
@@ -530,6 +614,17 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 } else {
                     (false, format!("unknown tool {}", call.name), false)
                 };
+                let mut outcome = outcome;
+                if seen == STALL_WARN_AT {
+                    outcome.1.push_str(&format!(
+                        "\n[harness] you have made this exact call {STALL_WARN_AT} times; the \
+                         result will not change. A {STALL_END_AT}th identical call ends the run."
+                    ));
+                }
+                if outcome.0 && MUTATING_TOOLS.contains(&call.name.as_str()) {
+                    // The workspace changed: repeated reads may now differ.
+                    repeats.clear();
+                }
                 emit(&AgentEvent::ToolExecutionUpdate {
                     call_id: call.id.clone(),
                     // A tool's result is cut for display; a refusal never was.
@@ -594,6 +689,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                         content: result_blocks,
                     });
                     stop_reason = StopReason::Paused;
+                    end = EndDetail::MalformedTerminal;
                     break 'outer;
                 }
                 MalformedDecision::Counted => {}
@@ -614,6 +710,12 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             content: result_blocks,
         });
 
+        if stalled {
+            stop_reason = StopReason::Paused;
+            end = EndDetail::Stalled;
+            break 'outer;
+        }
+
         // The steer boundary after the batch: any pending steering lands
         // as the next user message before the model's next turn.
         for m in queues.drain_steering() {
@@ -628,7 +730,22 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         stop_reason,
         usage,
         turns,
+        end,
     }
+}
+
+/// The repeat detector's thresholds (rp8-replan P4.1).
+pub const STALL_WARN_AT: usize = 3;
+pub const STALL_END_AT: usize = 4;
+/// The tools whose success changes the workspace.
+const MUTATING_TOOLS: [&str; 2] = ["edit", "write"];
+
+/// A call's arguments in one canonical spelling (keys sorted), so
+/// `{"a":1,"b":2}` and `{"b":2,"a":1}` are the same call.
+fn canonical_args(json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(json)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|_| json.to_string())
 }
 
 /// The note for `left` turns remaining, at the two points the coding
@@ -724,8 +841,8 @@ fn classify_failure(e: &StreamError) -> FailureKind {
 enum FailureStep {
     /// Re-invoke: the turn is not counted.
     Retry,
-    /// End the run with this reason.
-    Stop(StopReason),
+    /// End the run with this reason and detail.
+    Stop(StopReason, EndDetail),
 }
 
 /// One place for both failure paths (the stream refused, or failed
@@ -748,14 +865,14 @@ fn on_failure(
             if compact_and_continue(stream_fn, config, context, usage, compaction_state) {
                 FailureStep::Retry
             } else {
-                FailureStep::Stop(StopReason::Maintenance)
+                FailureStep::Stop(StopReason::Maintenance, EndDetail::Overflow)
             }
         }
         FailureKind::InvalidPrompt => {
             if invalid_prompt.allow_repaired_resend() {
                 FailureStep::Retry
             } else {
-                FailureStep::Stop(StopReason::Paused)
+                FailureStep::Stop(StopReason::Paused, EndDetail::InvalidPrompt)
             }
         }
         FailureKind::Retryable => {
@@ -763,7 +880,7 @@ fn on_failure(
                 *retries_left -= 1;
                 FailureStep::Retry
             } else {
-                FailureStep::Stop(StopReason::Paused)
+                FailureStep::Stop(StopReason::Paused, EndDetail::RetriesExhausted)
             }
         }
     }

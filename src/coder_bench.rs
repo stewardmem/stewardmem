@@ -354,9 +354,11 @@ fn run_print_arm(
             writes: writes.clone(),
             invocations: std::sync::atomic::AtomicUsize::new(0),
         };
+        // The coding preset print runs (rp8-replan P2-P4); compaction stays
+        // off here until P3.2 arms it.
         let mut config = brain_coder_core::loop_::run_loop::LoopConfig {
-            max_turns: BENCH_MAX_TURNS as usize,
-            ..Default::default()
+            compaction: None,
+            ..brain_coder_core::loop_::run_loop::LoopConfig::coding(BENCH_MAX_TURNS as usize)
         };
         let provider: &dyn StreamFn = match &arm {
             PrintArm::Scripted => &replay,

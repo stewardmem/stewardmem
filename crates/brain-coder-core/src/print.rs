@@ -31,6 +31,8 @@ pub struct PrintOutput {
     pub stop_reason: StopReason,
     pub usage: crate::loop_::accounting::UsageTotal,
     pub json_lines: Vec<String>,
+    /// The categorical end reason (rp8-replan P4.1).
+    pub end: crate::loop_::run_loop::EndDetail,
 }
 
 /// Run the loop once over the given context (the caller seeds it — the
@@ -92,6 +94,7 @@ pub fn print_run(
         stop_reason,
         usage: output.usage,
         json_lines,
+        end: output.end,
     }
 }
 

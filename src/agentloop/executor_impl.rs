@@ -230,6 +230,7 @@ impl Executor for CoderExecutor {
                 // the bench's and print's, rp8-replan P2.1), so it makes
                 // no budget promise to keep.
                 budget_nudges: false,
+                stall_detector: false,
             };
 
             // Tier 1 (RP7): the read-only set plus the write path

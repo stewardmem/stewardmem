@@ -241,11 +241,9 @@ pub fn print_coder(
     // The coding system prompt leads (rp8-replan P2.1), the budget filled
     // in, then the objective.
     let mut context = brain_coder_core::prompt::seed_context(objective, max_turns as usize);
-    let mut config = brain_coder_core::loop_::run_loop::LoopConfig {
-        max_turns: max_turns as usize,
-        compaction: Some(brain_coder_core::loop_::compact::CompactionArms::default()),
-        ..Default::default()
-    };
+    // The coding preset (rp8-replan P2-P4): compaction armed, the budget
+    // nudges, the repeat detector.
+    let mut config = brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns as usize);
     // The live run's model id rides the port (StreamRequest.model) — the
     // crate's encoder writes it; nothing kernel-side spells a body.
     if let Some(wire) = &live {

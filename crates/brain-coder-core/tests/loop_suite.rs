@@ -1150,6 +1150,7 @@ fn the_loop_tells_the_model_when_five_and_one_turns_remain() {
     let reg = ToolRegistry::from_defs(vec![quiet]);
     let config = LoopConfig {
         max_turns: 7,
+        budget_nudges: true,
         ..Default::default()
     };
     let (out, _events, ctx) = run(&provider, &reg, &fx, &config);
@@ -1170,4 +1171,66 @@ fn the_loop_tells_the_model_when_five_and_one_turns_remain() {
             .iter()
             .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("5 turns left")))
     );
+}
+
+fn quiet_registry() -> ToolRegistry<'static> {
+    let quiet = ToolDef::new(
+        "probe",
+        "a no-op tool",
+        r#"{"type":"object","properties":{"n":{"type":"integer"}}}"#,
+        |_env, _args| Ok("same answer".to_string()),
+    );
+    ToolRegistry::from_defs(vec![quiet])
+}
+
+fn calling(args: &[&str]) -> ScriptedProvider {
+    ScriptedProvider::new(
+        args.iter()
+            .map(|a| {
+                ScriptedRun::Events(
+                    call_events("t", "probe", a)
+                        .into_iter()
+                        .chain(std::iter::once(done_completed()))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn tool_results(ctx: &AppendOnlyContext) -> Vec<String> {
+    ctx.messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult { preview, .. } => Some(preview.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// rp8-replan P4.1: the same call (tool and arguments) a third time is
+/// warned; a fourth ends the run, end reason `stalled`, without running.
+#[test]
+fn a_repeated_identical_call_is_warned_then_ends_the_run_stalled() {
+    use brain_coder_core::loop_::run_loop::EndDetail;
+    let provider = calling(&[r#"{"n":1}"#; 6]);
+    let fx = fixture();
+    let reg = quiet_registry();
+    let config = LoopConfig::coding(30);
+    let (out, _events, ctx) = run(&provider, &reg, &fx, &config);
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(out.end, EndDetail::Stalled);
+    assert_eq!(out.turns, 4);
+    let results = tool_results(&ctx);
+    assert_eq!(results.len(), 4);
+    assert!(!results[1].contains("[harness]"));
+    assert!(results[2].contains("3 times"), "{}", results[2]);
+    assert!(results[3].contains("ended"), "{}", results[3]);
+    assert!(!results[3].contains("same answer"), "the 4th never ran");
+
+    // Different arguments are different calls.
+    let provider = calling(&[r#"{"n":1}"#, r#"{"n":2}"#, r#"{"n":1}"#, r#"{"n":2}"#]);
+    let (out, _e, _c) = run(&provider, &reg, &fixture(), &LoopConfig::coding(4));
+    assert_eq!(out.end, EndDetail::TurnBudget);
 }
