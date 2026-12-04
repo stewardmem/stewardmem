@@ -99,3 +99,6 @@ bench inherits them preregistered.
 
 - S2 (2026-12-04): per-arm fixture alignment and the reasoning budget
   pinned per arm: `RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md`.
+- P7.3 (2026-12-05): the corpus re-derived under a fail-to-pass rule,
+  20 tasks with green control rows and frozen briefs:
+  `corpus/RP8_CORPUS_F2P_2026-12-05.md`.
