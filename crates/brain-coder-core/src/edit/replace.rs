@@ -323,11 +323,11 @@ pub fn apply_replace_located(
                                 );
                             Err(ReplaceError::NotFound {
                                 closest_text: closest.best.as_ref().map(|b| {
+                                    // The native's start_line is already
+                                    // 1-based (edit_fuzzy: `start + 1`).
                                     format!(
                                         "{} (near line {}; {} candidate(s) above the floor)",
-                                        b.actual_text,
-                                        b.start_line + 1,
-                                        closest.above_threshold_count
+                                        b.actual_text, b.start_line, closest.above_threshold_count
                                     )
                                 }),
                             })

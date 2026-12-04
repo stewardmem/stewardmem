@@ -203,6 +203,34 @@ mod tests {
         assert_eq!((line, span), (1, 2));
     }
 
+    /// The not-found refusal names the closest match's own line. The native
+    /// fuzzy reports a 1-based start line; adding 1 again said "near line
+    /// 2" for a line-1 match (rp8-replan S2 §7.1, Arm 1's live run, where
+    /// the model copied the read tool's `1→` prefix into old_string).
+    #[test]
+    fn pinned_the_closest_match_names_its_own_line() {
+        let content = "alpha line one\nsecond line\n";
+        let err = replace::apply_replace(content, "1→alpha line one", "beta", false)
+            .expect_err("not found");
+        let ToolPatchError::NotFound {
+            closest_text: Some(text),
+        } = ToolPatchError::from(err)
+        else {
+            unreachable!("a closest match is expected")
+        };
+        assert!(text.contains("(near line 1;"), "got {text}");
+        let content = "zero\nalpha line one\nsecond line\n";
+        let err = replace::apply_replace(content, "1→alpha line one", "beta", false)
+            .expect_err("not found");
+        let ToolPatchError::NotFound {
+            closest_text: Some(text),
+        } = ToolPatchError::from(err)
+        else {
+            unreachable!("a closest match is expected")
+        };
+        assert!(text.contains("(near line 2;"), "got {text}");
+    }
+
     /// The resolution head: the V4A grammar picks ApplyPatch, everything
     /// else starts at Patch.
     #[test]
