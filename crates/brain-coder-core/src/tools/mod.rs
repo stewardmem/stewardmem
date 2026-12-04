@@ -24,6 +24,9 @@ use brain_engine_sdk::env::{EnvError, ExecutionEnv, ToolDef};
 pub const TOOL_OUTPUT_CAP: usize = 16 * 1024;
 /// The bounded walker's row cap (pinned by test).
 pub const MAX_ROWS: usize = 500;
+/// The most entries one walk visits (rp8-replan P1.2): a full worktree
+/// holds thousands of files, so the walk cap is not the row cap.
+pub const MAX_WALK: usize = 20_000;
 /// The probe path a dispatch reads through the seam before any tool runs:
 /// `NotFound` means the seam allows reads here (the sentinel is simply
 /// absent); `Denied` refuses every tool, fail-closed.
@@ -498,9 +501,9 @@ mod tests {
         assert_eq!(envelope["truncated"], true);
     }
 
-    /// Grep reads CONTENTS through the seam: fixed-string rows in
-    /// path:line:text shape, the row cap honored, and the seam's denial
-    /// already covered by the probe pin.
+    /// Grep reads CONTENTS through the seam (rp8-replan P1.2): plain
+    /// text grouped per file, `line: text` rows under each path, a miss
+    /// says so.
     #[test]
     fn pinned_grep_searches_through_the_seam() {
         let tree = TempTree::new("grep");
@@ -512,33 +515,75 @@ mod tests {
         let out = reg
             .dispatch(&env, "grep", r#"{"pattern":"alpha"}"#)
             .expect("grep");
-        assert!(out.contains("a.rs:1:"), "path:line shape: {out}");
-        assert!(out.contains("b.rs:1:"));
+        assert!(out.contains("a.rs\n1: fn alpha() {}\n"), "grouped: {out}");
+        assert!(out.contains("b.rs\n1: let alpha = 1;\n"), "grouped: {out}");
+        assert!(out.ends_with("[2 matches in 2 files]\n"), "{out}");
         let out = reg
             .dispatch(&env, "grep", r#"{"pattern":"nomatch-anywhere"}"#)
             .expect("grep miss");
         assert!(out.contains("no matches"), "a miss says so: {out}");
     }
 
-    /// rp8-replan P0.4: when the walker's row cap cut the file list, a
-    /// grep searched only part of the tree; it says `truncated: true`.
+    /// rp8-replan P1.2: `path` scopes the search to a directory or one
+    /// file; a scope outside the root is refused.
     #[test]
-    fn pinned_grep_reports_the_walker_truncation() {
-        let tree = TempTree::new("grep-walk-cap");
-        for i in 0..(MAX_ROWS + 40) {
-            tree.write(&format!("many/f{i:04}.txt"), "needle\n");
-        }
+    fn pinned_grep_takes_a_path_scope() {
+        let tree = TempTree::new("grep-scope");
+        tree.write("src/a.rs", "needle one\n");
+        tree.write("src/deep/b.rs", "needle two\n");
+        tree.write("docs/c.md", "needle three\n");
         let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
         let env = env_for(&tree, &seam);
         let reg = ToolRegistry::tier0();
         let out = reg
-            .dispatch(&env, "grep", r#"{"pattern":"absent-from-every-file"}"#)
+            .dispatch(&env, "grep", r#"{"pattern":"needle","path":"src"}"#)
             .expect("grep");
-        let envelope: serde_json::Value = serde_json::from_str(&out).expect("envelope");
-        assert_eq!(
-            envelope["truncated"], true,
+        assert!(out.contains("src/a.rs\n"), "{out}");
+        assert!(out.contains("src/deep/b.rs\n"), "{out}");
+        assert!(!out.contains("docs/c.md"), "{out}");
+        let out = reg
+            .dispatch(&env, "grep", r#"{"pattern":"needle","path":"docs/c.md"}"#)
+            .expect("grep one file");
+        assert!(out.starts_with("docs/c.md\n1: needle three\n"), "{out}");
+        let err = reg
+            .dispatch(&env, "grep", r#"{"pattern":"needle","path":"../x"}"#)
+            .expect_err("escape refused");
+        assert!(matches!(err, ToolError::Refused(_)), "{err:?}");
+    }
+
+    /// rp8-replan P0.4: when the walk cap cut the file list, a grep
+    /// searched only part of the tree, and it says so.
+    #[test]
+    fn pinned_grep_reports_the_walker_truncation() {
+        let tree = TempTree::new("grep-walk-cap");
+        for i in 0..40 {
+            tree.write(&format!("many/f{i:04}.txt"), "needle\n");
+        }
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let out = grep::grep_capped(&env, "absent-from-every-file", None, 10).expect("grep");
+        assert!(
+            out.contains("the search covered only the first 10 files"),
             "a partial search says so: {out}"
         );
+    }
+
+    /// The walk cap is not the output cap: a tree larger than MAX_ROWS is
+    /// still searched whole (a full worktree has thousands of files).
+    #[test]
+    fn pinned_grep_searches_past_max_rows_files() {
+        let tree = TempTree::new("grep-big-tree");
+        for i in 0..(MAX_ROWS + 40) {
+            tree.write(&format!("many/f{i:04}.txt"), "hay\n");
+        }
+        tree.write("many/z_last.txt", "needle\n");
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let out = ToolRegistry::tier0()
+            .dispatch(&env, "grep", r#"{"pattern":"needle"}"#)
+            .expect("grep");
+        assert!(out.contains("many/z_last.txt\n1: needle\n"), "{out}");
+        assert!(!out.contains("covered only"), "{out}");
     }
 
     /// Find matches NAMES.

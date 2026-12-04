@@ -7,13 +7,29 @@
 
 use brain_engine_sdk::env::ExecutionEnv;
 
-use super::{MAX_ROWS, ToolError};
+use super::{MAX_WALK, ToolError};
 
-/// Walk the env's root, bounded. Returns `(rows, truncated)` — rows are
-/// root-relative paths; `truncated` says the cap cut the walk.
+/// Walk the env's root, bounded by [`MAX_WALK`]. Returns `(rows,
+/// truncated)` — rows are root-relative paths; `truncated` says the cap
+/// cut the walk.
 pub(crate) fn walk(env: &ExecutionEnv) -> (Vec<String>, bool) {
+    walk_from(env, None, MAX_WALK)
+}
+
+/// Walk from `scope` (a root-relative directory or file, already
+/// guarded) or the root, visiting at most `cap` entries. Rows stay
+/// root-relative.
+pub(crate) fn walk_from(
+    env: &ExecutionEnv,
+    scope: Option<&str>,
+    cap: usize,
+) -> (Vec<String>, bool) {
     let root = env.root.trim_end_matches('/').to_string();
-    let mut builder = ignore::WalkBuilder::new(&root);
+    let start = match scope {
+        Some(s) if !s.is_empty() && s != "." => format!("{root}/{}", s.trim_matches('/')),
+        _ => root.clone(),
+    };
+    let mut builder = ignore::WalkBuilder::new(&start);
     builder.require_git(false).hidden(true);
     let mut rows = Vec::new();
     let mut truncated = false;
@@ -25,7 +41,7 @@ pub(crate) fn walk(env: &ExecutionEnv) -> (Vec<String>, bool) {
         if path.as_os_str().is_empty() {
             continue; // the root itself
         }
-        if rows.len() >= MAX_ROWS {
+        if rows.len() >= cap {
             truncated = true;
             break;
         }

@@ -15,7 +15,8 @@ const FOOTER_RESERVE: usize = 128;
 /// The default window, in lines (rp8-replan P1.1).
 pub const READ_DEFAULT_LIMIT: usize = 200;
 
-/// Read the whole default window from line 1.
+/// Read the default window from line 1 (the pins' shorthand).
+#[cfg(test)]
 pub fn read_file(env: &ExecutionEnv, path: &str) -> Result<String, ToolError> {
     read_window(env, path, 1, READ_DEFAULT_LIMIT)
 }
