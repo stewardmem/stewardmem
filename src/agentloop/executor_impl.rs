@@ -226,6 +226,10 @@ impl Executor for CoderExecutor {
                 // compacts and CONTINUES; only a refusal ends
                 // `Maintenance`.
                 compaction: Some(brain_coder_core::loop_::compact::CompactionArms::default()),
+                // The executor body sends no coding system prompt (that is
+                // the bench's and print's, rp8-replan P2.1), so it makes
+                // no budget promise to keep.
+                budget_nudges: false,
             };
 
             // Tier 1 (RP7): the read-only set plus the write path

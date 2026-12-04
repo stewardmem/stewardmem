@@ -50,6 +50,10 @@ pub struct LoopConfig {
     /// an overflow the loop consults the SDK's admission, and a refusal
     /// from admission is the only thing that still ends `Maintenance`.
     pub compaction: Option<CompactionArms>,
+    /// Tell the model its remaining turns when 5 and 1 remain (rp8-replan
+    /// P2.2): a short note rides the tool results, after the stable
+    /// prefix. On by default; the coding system prompt promises it.
+    pub budget_nudges: bool,
 }
 
 impl Default for LoopConfig {
@@ -61,6 +65,7 @@ impl Default for LoopConfig {
             max_output_tokens: 8192,
             max_retries: 2,
             compaction: None,
+            budget_nudges: true,
         }
     }
 }
@@ -597,6 +602,13 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             malformed.on_clean_turn();
         }
 
+        // The budget nudge (rp8-replan P2.2): the turns left after this
+        // one, told when 5 and when 1 remain.
+        if config.budget_nudges
+            && let Some(note) = budget_note(config.max_turns.saturating_sub(turns))
+        {
+            result_blocks.push(ContentBlock::Text { text: note });
+        }
         context.append(Message {
             role: Role::User,
             content: result_blocks,
@@ -616,6 +628,22 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         stop_reason,
         usage,
         turns,
+    }
+}
+
+/// The note for `left` turns remaining, at the two points the coding
+/// system prompt promises (5 and 1).
+fn budget_note(left: usize) -> Option<String> {
+    match left {
+        5 => Some(
+            "[harness] 5 turns left. If you have not made your edit yet, make it now.".to_string(),
+        ),
+        1 => Some(
+            "[harness] 1 turn left: this is your last reply. Make your final edit now, or reply \
+             with a one-line summary and no tool call if the change is complete."
+                .to_string(),
+        ),
+        _ => None,
     }
 }
 

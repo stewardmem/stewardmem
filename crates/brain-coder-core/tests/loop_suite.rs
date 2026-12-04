@@ -1110,3 +1110,64 @@ fn an_invalid_prompt_refusal_gets_exactly_one_resend() {
     assert_eq!(out.stop_reason, StopReason::Paused);
     assert_eq!(provider.invocations(), 2, "one resend, then the stop");
 }
+
+/// The notes the loop added to the context, in order.
+fn harness_notes(ctx: &AppendOnlyContext) -> Vec<String> {
+    ctx.messages()
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } if text.starts_with("[harness]") => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// rp8-replan P2.2: the model is told its remaining turns when 5 remain
+/// and when 1 remains, once each, riding the tool results (after the
+/// stable prefix).
+#[test]
+fn the_loop_tells_the_model_when_five_and_one_turns_remain() {
+    let runs: Vec<ScriptedRun> = (0..7)
+        .map(|_| {
+            ScriptedRun::Events(
+                call_events("t", "steer_and_set_quiet", "{}")
+                    .into_iter()
+                    .chain(std::iter::once(done_completed()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let provider = ScriptedProvider::new(runs);
+    let fx = fixture();
+    let quiet = ToolDef::new(
+        "steer_and_set_quiet",
+        "a no-op tool",
+        r#"{"type":"object","properties":{}}"#,
+        |_env, _args| Ok("ok".to_string()),
+    );
+    let reg = ToolRegistry::from_defs(vec![quiet]);
+    let config = LoopConfig {
+        max_turns: 7,
+        ..Default::default()
+    };
+    let (out, _events, ctx) = run(&provider, &reg, &fx, &config);
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    let notes = harness_notes(&ctx);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("5 turns left"), "{}", notes[0]);
+    assert!(notes[1].contains("1 turn left"), "{}", notes[1]);
+    // The 5-left note follows turn 2's results (7 - 2 = 5).
+    let user_msgs: Vec<&Message> = ctx
+        .messages()
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .collect();
+    assert!(
+        user_msgs[2]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("5 turns left")))
+    );
+}
