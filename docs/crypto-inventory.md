@@ -66,7 +66,7 @@ Landing ML-DSA is therefore:
 2. **Whitelist:** add the algorithm to `ALLOWED_ALGS` in `auth/jwt.rs` —
    the ONE gate every token passes. The OWASP posture is unchanged: only
    the documented IdP's algorithm joins; `HS*`/`none` stay forbidden.
-3. **Verifier:** when `jsonwebtoken` (the repo pins v11) gains the algorithm, this is a
+3. **Verifier:** when `jsonwebtoken` (the repo pins v12) gains the algorithm, this is a
    one-line `Algorithm` variant. If it does not, the two-phase design already
    gives the seam: `decode_header`'s alg field routes ML-DSA tokens to a
    dedicated verify fn (the same whitelist-then-key order, ML-DSA

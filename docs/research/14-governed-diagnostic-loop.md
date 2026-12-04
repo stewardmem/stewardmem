@@ -1,8 +1,10 @@
 # The Governed Diagnostic Loop: law-cited phases, clinical process shape, local calibrated judgment
 
-**File:** `src/workflow/gdl.rs` (case machine, 11,127 lines) ·
-`src/workflow/gdl_checkpoint.rs` (journal contract, 825) ·
-`src/workflow/gdl_eval.rs` (A/B/C runner, 1,191) ·
+**File:** `src/workflow/gdl.rs` (the case machine: the 7-phase loop
+`Intake → Triage → Hypothesize → Plan → Act → Verify → Handoff`, its gates
+and law citations) ·
+`src/workflow/gdl_checkpoint.rs` (journal contract) ·
+`src/workflow/gdl_eval.rs` (A/B/C runner, test-only) ·
 `src/workflow/decide/{lang,router,sequence,calibration,presets}.rs` (System-1 pure port) ·
 `src/workflow/reflection.rs` (retrospective corpus) ·
 `src/workflow/redflags_domains.json` (must-miss catalog)
@@ -101,7 +103,10 @@ de-identified under a dual gate with frozen train/holdout partitions.
   deployment that wants acuity to bind resourcing must say so explicitly
   (no such knob exists today).
 - **Local judgment is ungated potential until 1.32.8 stamps.** Phase 0 is
-  pure math with 134 tests and no callers; base checkpoints are weak
+  pure math with 134 tests and no production caller: the one consumer in the
+  tree is `src/workflow/harness/models/decide_adapter.rs`, which maps the
+  shipped `TypedQuestion`/`route()` vocabulary onto the SDK's decision seam and
+  may only propose. Base checkpoints are weak
   zero-shot, measured at **0.362** on typed decisions against a **0.318**
   random baseline, so near-chance rather than usable. A separate figure that
   circulates as "73%" is a *video-reported* result for a different model on

@@ -54,8 +54,11 @@ What it checks: every relative markdown link under `docs/` resolved against
 the filesystem. Only `](…​.md)` targets are checked; anchors are stripped and
 bare URLs skipped.
 
-When it runs: manual, from the repo root, and as cited evidence in round /
-audit notes. No CI step invokes it (checked `ci.yml`).
+When it runs: CI (`ci.yml` "docs-truth + env-truth gates" step runs
+`python3 scripts/check-doc-links.py` unconditionally, beside
+`scripts/docs-truth.sh`, `scripts/check-openapi-version.py`, and
+`scripts/env-truth.sh --selfcheck`) and on demand by hand. It is not part of
+`scripts/verification-sweep.sh`.
 
 Exact invocation:
 
@@ -74,8 +77,9 @@ target file exists, not that a `#anchor` inside it does.
 
 ## `scripts/lipstyk-gate.sh`
 
-What it checks: the lipstyk diff-watchdog locally — changed Rust/TypeScript
-lines under `src client plugin crates` vs a base that cannot move. Fails
+What it checks: the lipstyk diff-watchdog locally — changed lines under the
+scan paths `src plugin crates shell/src-tauri shell/src` (the `SCAN_PATHS`
+list in the script, pinned against CI's watchdog) vs a base that cannot move. Fails
 closed on the two modes that make a naive local run lie: a moving base
 (post-push `origin/main == HEAD` ⇒ empty diff ⇒ vacuous pass) and invisible
 new files (untracked files appear in no `git diff`, closed via
@@ -103,7 +107,7 @@ where nothing-to-lint passes with a note (a docs-only push is an honest pass,
 not a lie). A missing lipstyk binary passes with a note in `--hook` mode (CI
 is the canonical backstop) and fails hard otherwise.
 
-Honest limits: `fuzz/` and the three `tools/*` workspace nodes are unscanned
+Honest limits: `fuzz/` and the `tools/*` workspace nodes are unscanned
 by this script's scope, stated in its header — not silently covered. After a
 multi-commit push, `HEAD~1` recovery diffs only one commit: pass the old
 remote tip or the last release tag. In `--hook` mode a tool-less machine can
@@ -185,8 +189,9 @@ injection-classifier compliance-pack multivec`); `cargo test` for
 `tools/*` lesson); lock **freshness** via full-form
 `cargo metadata --locked` over every **tracked** lockfile (the `--no-deps`
 form passes vacuously on exactly the stale locks this lane exists to catch);
-then `docs-truth`, `env-truth --selfcheck`, `badges --selfcheck`, and
-`lipstyk-gate.sh` bare. Sequential on purpose (parallel cargo serialises on
+then `docs-truth`, `env-truth --selfcheck`, `secrets-truth --selfcheck`
+(the openclaw gateway's token truth lane; skips loudly on a checkout without
+the gateway setup), `badges --selfcheck`, and `lipstyk-gate.sh` bare. Sequential on purpose (parallel cargo serialises on
 one target-dir lock anyway).
 
 When it runs: manual (round §0 sweep; transcript consumer:

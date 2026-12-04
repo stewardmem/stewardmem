@@ -1,4 +1,4 @@
-# UI Contract Parity: one fixture, five consumers, and a byte-equality wire gate
+# UI Contract Parity: one fixture, four consumers, and a byte-equality wire gate
 
 **File:** `plugin/fixtures/invisible-classes.json` (the canonical set) ·
 `src/strip_invisible.rs` (server) · `shell/src/lib/sanitize.ts` (SvelteKit +
@@ -8,9 +8,10 @@ Tauri shell) · `shell/tests/sanitize.test.ts` (parity test) ·
 
 ## The problem
 
-A governed memory server grows frontends. Ours is a Dioxus client, a SvelteKit
-plus Tauri shell, an OpenClaw plugin, and an MCP surface, all reading the same
-kernel. That sounds like a solved problem and it is not, because two
+A governed memory server grows frontends. Ours is a SvelteKit plus Tauri
+shell, an OpenClaw plugin, an MCP surface, and the server's own read seam, all
+reading the same kernel. (A Dioxus client was the fifth tree until it left the
+repository on 2026-11-13; the counts below are as of v1.29.51.) That sounds like a solved problem and it is not, because two
 independent failure modes appear the moment a second consumer exists.
 
 The first is **contract drift on the wire**. A frontend that hand-writes its
@@ -19,7 +20,7 @@ compile happily while disagreeing with the server about a field name, an enum
 member, or a required parameter. The failure surfaces at runtime, in
 production, as a 400 nobody can reproduce locally.
 
-The second is **semantic drift on a sanitizer**. When five independent
+The second is **semantic drift on a sanitizer**. When independent
 implementations each decide which Unicode scalars are invisible, they diverge.
 Slowly, and then all at once. Someone adds bidi isolates to the server set
 because a smuggling class needed it. The plugin still strips the old set. The
@@ -61,7 +62,7 @@ proves the types match the server.
   N hand-written expectation lists. Cross-platform engine test suites and the
   Unicode normalization conformance data work this way. The design choice that
   matters: the fixture is data, so adding a class is an edit to one file rather
-  than a coordinated commit across five trees.
+  than a coordinated commit across several trees.
 
 ## The deterministic way brain-server implements it
 
@@ -76,7 +77,7 @@ regeneration and byte-compares, so the check does not depend on anyone running
 the generator locally first. Exactly one command rewrites the file, and it is
 deliberate.
 
-**The sanitizer side: one fixture, five consumers.** The canonical set is
+**The sanitizer side: one fixture, four consumers.** The canonical set is
 `plugin/fixtures/invisible-classes.json`, expressed as named classes of
 inclusive hex ranges. It is consumed by:
 
@@ -87,8 +88,13 @@ inclusive hex ranges. It is consumed by:
    membership set;
 3. `shell/tests/sanitize.test.ts`, which reads the JSON from the kernel root
    and fails if the shell's predicate drifts;
-4. the OpenClaw plugin's vitest suite;
-5. the client crate's Rust test.
+4. the OpenClaw plugin's vitest suite (`plugin/src/format.test.ts` asserts the
+   parity set; `plugin/test/lane-pins.test.ts` pins that every listed consumer
+   still reads the fixture).
+
+The client crate's Rust test was the fifth consumer until the Dioxus client was
+removed; the lane pin keeps the list honest rather than letting it shrink
+silently.
 
 The server test is exhaustive rather than sampled, which is the property worth
 noticing. It does not check a list of interesting code points. It walks the
@@ -115,13 +121,13 @@ would land.
   invisible*. It does not pin what any consumer does beyond removal. A consumer
   that strips the set and then re-inserts a bidi override through some other
   path passes every test here.
-- **Five consumers is a maintenance ceiling, not a design target.** Each one is
-  a place the next person must remember to check. The fixture keeps them
-  honest; it does not make adding a sixth cheap.
-- **The wire gate covers the shell's client only.** The plugin's MCP and the
-  Dioxus client do not consume the generated `schema.d.ts`. Their wire typing is
-  hand-written and their drift is caught by route and contract tests rather than
-  by byte equality against the kernel document.
+- **Four consumers is a maintenance ceiling, not a design target.** Each one is a
+  place the next person must remember to check. The fixture keeps them
+  honest; it does not make adding a fifth cheap.
+- **The wire gate covers the shell's client only.** The plugin's MCP surface does
+  not consume the generated `schema.d.ts`. Its wire typing is hand-written and
+  its drift is caught by route and contract tests rather than by byte equality
+  against the kernel document.
 - **Byte equality is strict on purpose.** It will fail on a generator version
   bump even when the resulting types are semantically identical. That is the
   intended behavior for a security boundary: a surprising red build is cheaper

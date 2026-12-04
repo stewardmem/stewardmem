@@ -9,7 +9,8 @@ backing it up.
 ## Service install (macOS)
 
 `scripts/install-service.sh` builds the release binaries, installs them to
-`~/.local/bin`, relocates the auth token from the launchd plist into a 0600 secret
+`~/.local/bin`, builds the desktop app and installs it to `/Applications` (see
+the Desktop app note below), relocates the auth token from the launchd plist into a 0600 secret
 file, restarts the service, and waits for `/health`. It is idempotent.
 
 The health wait matches the version `/health` **serves** against the installed
@@ -45,17 +46,22 @@ This installs:
 > that Gatekeeper uses to SIGKILL on first exec (exit 137). The install script
 > strips it. A manual `cp` does not.
 
-> **Desktop app:** when the Tauri bundler has produced a StewardMem `.app`
-> (from `shell/src-tauri/target/universal-apple-darwin/release/bundle/macos`;
-> build it with `cd shell && pnpm tauri build`), the script installs it to
-> `/Applications` — override with `APP_INSTALL_DIR`. Best-effort like the
-> optional bins: no bundle → a log line, never fatal, so CLI-only and
-> headless installs are unaffected. The install refuses to replace a running
-> app (quit it first), copies by guarded remove-then-`ditto` (preserving
-> signatures and modes; never a merge over a stale bundle), strips
-> provenance/quarantine xattrs, verifies the installed copy's codesign seal,
-> and echoes the kernel version from the app's sealed provenance. Only a real
-> `.app` directory installs — the hyphenated `.tar.gz` beside it is the
+> **Desktop app:** the script builds the StewardMem `.app` itself
+> (`node shell/scripts/sidecar.mjs stage`, then
+> `cd shell && pnpm tauri build --bundles app --target aarch64-apple-darwin`;
+> the bundle is read from `shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app`
+> — ARM64-only) and installs it to `/Applications` — override with
+> `APP_INSTALL_DIR`. Consequences an operator should know before running it
+> on a server checkout: the sidecar stage refuses a dirty tree (its
+> provenance names a commit), the build refuses without the pinned `gjc`
+> sidecar (the script builds it first via `scripts/gjc-sidecar.sh`), and the
+> install step dies when the staged app's sealed provenance names a different
+> kernel version than the binary being installed. The install refuses to
+> replace a running app (quit it first), copies by guarded remove-then-`ditto`
+> (preserving signatures and modes; never a merge over a stale bundle),
+> strips provenance/quarantine xattrs, verifies the installed copy's codesign
+> seal, and echoes the kernel version from the app's sealed provenance. Only a
+> real `.app` directory installs — the hyphenated `.tar.gz` beside it is the
 > signing lane's publication artefact, not an app.
 
 ---
@@ -210,7 +216,7 @@ umask 077 && head -c 32 /dev/urandom | base64 > ~/.config/brain-server/auth-toke
 brain key generate
 # …wait ≥ max token lifetime (24h refresh)…
 brain key prune
-scripts/install-service.sh   # reload the key set
+scripts/install-service.sh   # restart the server — the JWT key dir is read at boot (no file-watcher), so this is the reload
 ```
 
 `brain token rotate` refuses to replace a group/world-readable token file and
@@ -757,7 +763,7 @@ rerank arming (`rerank.state`: `off` / `loading` / `ready` / `failed`, with
 the model id actually loaded and the working `top_n` — admin shape, added
 CG-12), and classifier state — verify there before piloting.
 
-Why each change (see `MEMORY_STACK_REPORT_2026-09-09.md` §1):
+Why each change (measured in the 2026-09-09 pilot; that report is no longer in the tree, this table is the record that remains):
 
 | Setting | Personal default | Pilot value | Why |
 |---|---|---|---|

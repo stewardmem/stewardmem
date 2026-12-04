@@ -10,7 +10,7 @@ memory substrate for AI agents**. This page maps the product's **shipped**
 capabilities to the **concrete people and teams** who use them, so you can tell
 at a glance whether it fits your job — and exactly what you'd get.
 
-Every claim below is **reverse-checked against the current source** (v1.29.2): a
+Every claim below is **reverse-checked against the current source** (v1.29.51): a
 "Shipped" row names a real route, role preset, or test that exists in this
 repository today. "Planned" means a documented roadmap ceiling. Nothing here is a
 promise dressed as a feature — the honest ceiling is stated plainly at the end,
@@ -54,7 +54,7 @@ roadmap the product is building toward, not its current single-node form.
 In plain terms:
 
 - **What it is:** your own private memory server for an AI agent — no cloud, no
-  embedding API fees, no telemetry. One Rust binary (v1.29.2) + one SQLite file.
+  embedding API fees, no telemetry. One Rust binary (v1.29.51) + one SQLite file.
 - **What it costs to run:** local static embeddings (model2vec), so recall costs
   **zero embedding tokens and zero decision tokens**; fits a Jetson/Raspberry Pi.
 - **What it gives an agent:** deterministic hybrid recall (vector + full-text +
@@ -75,19 +75,19 @@ In plain terms:
 |---|---|
 | Self-contained deployment | **1 binary** + **1 SQLite file** (WAL), single process |
 | Memory cost per recall | **0 embedding tokens, 0 decision tokens** (local static `model2vec`) |
-| Retrieval quality gate | **r@5 = r@10 = 0.919, MRR 0.905, nDCG@10 0.909** on the frozen 37-query / 10-doc smoke set; CI pins floors r5/r10/mrr **≥ 0.85** |
+| Retrieval quality gate | **r@5 0.976 / MRR 0.956** on the frozen 106-query / 25-doc set (v1.28.6 onward); CI pins the set at ≥ 100 judged queries and the floors at r5/r10/mrr **≥ 0.85** (`brain eval --floor`). The older 37-query / 10-doc smoke set reads 0.919 and is saturated |
 | Audit integrity | **SHA-256 hash chain**, verifiable end-to-end via `/audit/verify` |
-| Agent protocol | **UMP 1.0 conformance: L3** (13/13 checks), **MCP 2026-07-28 stateless**, OpenAPI |
+| Agent protocol | **UMP 1.0 conformance: L3** (13/13 checks), **MCP 2026-07-28 stateless plus the 2025-11-25 handshake** (the client's own request picks the era), OpenAPI |
 | Human write-gate | Proposals: novelty/conflict/salience scored, **approved or rejected by a human** |
 | Erasure | **DSAR** locate → export → purge → chain-verifiable certificate |
 | Domain isolation | Per-domain graphs + auto-routing; registration capped at **256 domain DBs** |
 
 > **Honest calibration on the numbers.** The retrieval figures above are a
-> **directional signal on a small frozen smoke set**, not a large benchmark —
+> **regression gate on a small frozen set**, not a large benchmark —
 > the repo itself says so. They prove the recall pipeline is deterministic and
-> gated; they do **not** claim a production-quality corpus score. Expand to
-> ≥100 judged queries before treating any recall number as a floor for your
-> workload.
+> gated; they do **not** claim a production-quality corpus score. Run
+> `brain eval --floor` on your own judged corpus before treating any recall
+> number as a floor for your workload.
 
 ---
 
@@ -133,14 +133,14 @@ memory.
 
 | Who you are | What you need | What StewardMem gives you | Status |
 |---|---|---|---|
-| **OpenClaw users** | Deterministic memory in the memory slot, zero token cost | Native `kind: "memory"` plugin (autoRecall / autoCapture / Proposal), plugin 0.6.11 | **Shipped** |
+| **OpenClaw users** | Deterministic memory in the memory slot, zero token cost | Native `kind: "memory"` plugin (autoRecall / autoCapture / Proposal), plugin 0.6.14 | **Shipped** |
 | **Agent / LLM developers** | A self-hosted memory store with standard contracts | Open HTTP API, **MCP** binary, OpenAPI, **UMP 1.0 L3** | **Shipped** |
-| **MCP-adopting teams (2026)** | A memory backend that speaks the **current stateless MCP** | The `mcp` binary implements **MCP 2026-07-28**: stateless, `server/discover`, per-request `_meta`, `ttlMs`/`cacheScope` — no `initialize` handshake | **Shipped** |
+| **MCP-adopting teams (2026)** | A memory backend that speaks the **current stateless MCP** | The `mcp` binary implements **MCP 2026-07-28**: stateless, `server/discover`, per-request `_meta`, `ttlMs`/`cacheScope` — and serves a legacy client that sends `initialize` under 2025-11-25 semantics | **Shipped** |
 | **Edge / privacy-first agent builders** | Memory on-device, no embedding API | Local static `model2vec`, offline, bounded RSS (default 512 MiB) | **Shipped** |
 | **Agent platforms & ISVs** | A memory backend to embed without lock-in | Standard-based (UMP, MCP, open HTTP), self-hostable | **Shipped** |
 
 **Try it:** `brain query "…"` from the CLI, or point any MCP-capable host at the
-`mcp` binary (it implements the 2026-07-28 stateless spec out of the box). See
+`mcp` binary (it implements the 2026-07-28 stateless spec out of the box, and the 2025-11-25 handshake for older SDK clients). See
 [`docs/mcp.md`](./mcp.md) for the exact install + a working request.
 
 ## 4. Edge, field & hardware deployments
@@ -192,7 +192,8 @@ solutions don't — in terms a buyer can hand to a decision-maker:
   produces deletion certificates. "Show me" replaces "trust me."
 - **Speaks the 2026 standard.** The MCP server implements the **stateless
   MCP 2026-07-28** spec — `server/discover` instead of `initialize`, per-request
-  `_meta`, `ttlMs`/`cacheScope` caching. It's ready for the current generation of
+  `_meta`, `ttlMs`/`cacheScope` caching (and the 2025-11-25 handshake for SDKs
+  that still initialize first). It's ready for the current generation of
   MCP hosts out of the box.
 
 ---
@@ -207,7 +208,7 @@ Being direct saves everyone a wasted proof-of-concept:
 - **You want a hosted, managed memory API** with no ops. This is self-hosted; you
   run the binary and the SQLite file.
 - **You need semantic quality on a huge corpus today.** The shipped recall
-  figures are validated on a **small smoke set** — a production-sized judged
+  figures are validated on a **small frozen set** — a production-sized judged
   corpus is a roadmap item, not a current guarantee.
 - **You want the model to judge relevance or summarize.** The default profile is
   deliberately deterministic — no model inference in the retrieval or redaction
@@ -223,7 +224,7 @@ Being direct saves everyone a wasted proof-of-concept:
 ## Frequently asked questions
 
 **Is StewardMem free / self-hosted?**
-Open source, MIT-licensed, self-hosted. One Rust binary + one SQLite file; no
+Open source, Apache-2.0-licensed (tags before 2026-10-27 were MIT), self-hosted. One Rust binary + one SQLite file; no
 cloud dependency and no telemetry.
 
 **Does using it cost tokens?**
@@ -243,7 +244,8 @@ certificate. A `dry_run` shows the footprint without erasing anything.
 **What MCP standard does it speak?**
 The `mcp` binary implements the **current MCP 2026-07-28 stateless** spec:
 `server/discover`, per-request `_meta`, `ttlMs`/`cacheScope`, no `initialize`
-handshake. It also speaks **UMP 1.0 (L3 conformance, 13/13 checks)** and plain
+handshake. A client that still sends `initialize` is served under the
+2025-11-25 dialect instead. It also speaks **UMP 1.0 (L3 conformance, 13/13 checks)** and plain
 OpenAPI over HTTP.
 
 **Is it multi-tenant?**
@@ -280,7 +282,7 @@ Not yet. Per-domain isolation is shipped; **multi-team tenancy is the v2.0
   incl. **§7 the erasure procedure** (the documented, audited path a BPO/QA/Admin
   follows to delete memory).
 - **[MCP](./mcp.md)** — the current stateless MCP server + install.
-- **[OpenClaw integration](./openclaw-integration.md)** — the plugin (0.6.11) and
+- **[OpenClaw integration](./openclaw-integration.md)** — the plugin (0.6.14) and
   its token-resolution ladder.
 - **[Roadmap](./roadmap.md)** — the v2.0 "Cortex" trajectory this map points at.
 - **[BENCHMARKS](./BENCHMARKS.md)** — the recall numbers behind the "in numbers"

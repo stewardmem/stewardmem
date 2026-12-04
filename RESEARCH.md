@@ -19,7 +19,7 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ### Reciprocal Rank Fusion (RRF)
 
-- **Implementation**: `src/search/mod.rs:594-600` — concurrent dense + lexical readers, fused at `RRF_K=60`
+- **Implementation**: `src/search/mod.rs` (`rrf_fuse`, `fuse_pass_lists`, constant `RRF_K = 60`) — concurrent dense + lexical readers, fused at `RRF_K=60`
 - **Research**: [Cormack, Clarke & Büttcher (SIGIR 2009)](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) — Reciprocal Rank Fusion outperforms Condorcet and individual rank-learning methods.
 - **SOTA status**: RRF remains the standard model-free fusion algorithm for first-stage hybrid retrieval as of July 2026. It solves score-incompatibility (unbounded BM25 vs. bounded cosine) without training, and is universally combined with a second-stage cross-encoder reranker in production.
 
@@ -31,7 +31,7 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ### Pseudo-Relevance Feedback (PRF)
 
-- **Implementation**: `src/search/mod.rs:727-977` — `prf_should_expand` gate fires only when the top pass-1 result appears in both dense AND lexical lists within a bounded rank. Anti-injection guardrail skips quarantined rows.
+- **Implementation**: `src/search/mod.rs` (`prf_should_expand`, `fuse_prf_passes`) — `prf_should_expand` gate fires only when the top pass-1 result appears in both dense AND lexical lists within a bounded rank. Anti-injection guardrail skips quarantined rows.
 - **Research**: Standard PRF technique adapted for hybrid retrieval. Our deterministic gate avoids the common problem of PRF expanding on low-confidence results.
 - **SOTA status**: PRF with cross-retriever agreement gating is a production-hardened innovation. No learned feedback weights — our gate is deterministic and zero-cost.
 
@@ -53,7 +53,7 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ### Bi-temporal Knowledge Graph (Graphiti model)
 
-- **Implementation**: `src/temporal.rs` + `src/migration.rs:630-637` — `valid_at`/`invalid_at` columns on `relationships`. Temporal-marker extraction from free text ("from 2011 to 2017", "currently", "since 2020"). Point-in-time filter: `valid_at <= ? AND (invalid_at IS NULL OR invalid_at > ?)`.
+- **Implementation**: `src/temporal.rs` + `src/migration.rs` (the `relationships` table DDL) — `valid_at`/`invalid_at` columns on `relationships`. Temporal-marker extraction from free text ("from 2011 to 2017", "currently", "since 2020"). Point-in-time filter: `valid_at <= ? AND (invalid_at IS NULL OR invalid_at > ?)`.
 - **Research**: [Graphiti / Zep](https://github.com/getzep/graphiti) — bi-temporal KG model. Distinguishes valid-time (when the fact holds in the world) from transaction-time (when brain learned it). SOTA for temporal knowledge representation: 82.2 on Deep Memory Retrieval benchmark, 94.8% accuracy on DMR, outperforming Mem0 (83.22) and MemGPT/Letta (83.31).
 - **SOTA status**: Confirmed as the leading approach for temporal agent memory graphs as of July 2026. All four timestamps implemented: `valid_at`/`invalid_at` (valid time) and `created_at`/`expired_at` (system time — transaction+origin).
 - **Our contribution**: Deterministic temporal extraction from free text — no LLM, no external API. 11 unit-tested patterns. This is novel vs. Graphiti itself (which uses an LLM extractor).
@@ -92,7 +92,7 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ### Quantization
 
-- **Implementation**: `src/migration.rs:286-329` — `vec0` virtual table with `int8` + `bit` quantization columns. sqlite-vec's hardware-optimized SIMD/NEON acceleration.
+- **Implementation**: `src/migration.rs` (the `vec_knowledge` virtual-table DDL, v0.9) — `vec0` virtual table with `int8` + `bit` quantization columns. sqlite-vec's hardware-optimized SIMD/NEON acceleration.
 - **SOTA status**: Standard approach for memory-constrained vector search. The `int8` + binary quantization reduces per-vector storage from 2048 bytes (f32, 512-dim) to 512 + 64 bits, making 100k-vector indexes fit in ~60 MB.
 
 ---
@@ -107,13 +107,13 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ### Constant-Time Token Comparison
 
-- **Implementation**: `src/main.rs:3217` — `subtle::ConstantTimeEq::ct_eq` from [RustCrypto/subtle](https://docs.rs/subtle) (transitive dep via sha2/hmac/aes-gcm).
+- **Implementation**: `src/server/bootstrap.rs` (`ct_eq`, re-exported from `subtle`'s `ConstantTimeEq`) from [RustCrypto/subtle](https://docs.rs/subtle) (transitive dep via sha2/hmac/aes-gcm).
 - **Research**: [OWASP Timing Attack Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Timing_Attack_Cheat_Sheet.html) — constant-time comparison prevents side-channel timing analysis of bearer tokens.
 - **SOTA status**: Correct implementation using the asm/black_box-backed `ct_eq` primitive. Notably, LLVM can fold a hand-rolled XOR-based constant-time comparison back into a non-constant-time lookup table — `subtle` prevents this with explicit compiler barriers.
 
 ### Auditing
 
-- **Implementation**: `src/audit.rs` — append-only SHA-256 hash chain. Every event's hash includes `prev_hash` of the previous row, forming a tamper-evident chain. `savepoint`-protected for safe nesting inside caller transactions.
+- **Implementation**: `src/audit/mod.rs` — append-only hash chain. Every event's hash includes `prev_hash` of the previous row, forming a tamper-evident chain. Keyed (HMAC-SHA256 over the full row) whenever a chain key is installed, which boot does by default on a fresh store; pre-keying chains verify as `legacy`/`sha7` until the offline `--re-audit` re-anchor. `savepoint`-protected for safe nesting inside caller transactions.
 - **SOTA status**: Standard hash-chain audit log (cf. certificate transparency, blockchain ledgers). Our implementation avoids the common migration bug where NULL prev_hash rows (from additive ALTER TABLE) cause false-positive verification failures — fixed in v1.1.1.
 
 ---
@@ -128,8 +128,8 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ### Fuzz Testing
 
-- **Implementation**: `fuzz/` crate — 4 cargo-fuzz targets: `fuzz_chunker`, `fuzz_lex_compile`, `fuzz_query_doc`, `fuzz_validator`.
-- **SOTA status**: cargo-fuzz is the standard Rust fuzzing framework (LLVM libFuzzer integration). Ponytail: `fuzz_chunker`/`fuzz_lex` are stubs pending migration of chunks/query modules to the lib crate.
+- **Implementation**: two trees. `crates/brain-fuzz` — corpus-replay targets (`fuzz_evidence`, `fuzz_meta`, `fuzz_hostcall`, `fuzz_scorer`, dispatched in `src/lib.rs`) over the engine SDK's pure surfaces, with a committed `corpus/` that replays through the same targets in the normal test suite; the libFuzzer entry points sit behind the crate's `libfuzzer` feature. Separately, the standalone `fuzz/` cargo-fuzz crate still exists with nine targets (`fuzz_chunker`, `fuzz_lex_compile`, `fuzz_query_doc`, `fuzz_validator`, `fuzz_budget_predicate`, `fuzz_hypothesis_status`, `fuzz_qa_score`, `fuzz_evidence_reduce`, `fuzz_parse_and_gate`) — several are stubs pending migration of the server-binary modules into the lib crate (each file's header says which).
+- **SOTA status**: libFuzzer via `libfuzzer-sys` is the standard Rust fuzzing path. This repo's harness is corpus-replay-first: a crash found by the fuzzer becomes a regression test by dropping its bytes in `corpus/`.
 
 ### Property-Based Testing
 
@@ -138,16 +138,23 @@ location, and the specific findings or benchmarks that validate the approach.
 
 ---
 
-## 7. Planned (v1.5+) Research in the Roadmap
+## 7. Research Once Planned for the Roadmap (v1.5+)
+
+The v1.5–v1.7 releases shipped on 2026-08-01 under the names in the first
+column (their record is `CHANGELOG.md` §[1.5.0]–[1.7.0]; the shipped
+abstention, span-verification, and consolidation mechanisms are written up in
+`docs/research/06-abstention-verify.md` and `12-consolidation.md`). The table
+records what each version was planned to draw on; it is not a claim that every
+listed paper's method is in the tree. The v2.0 and v4.0 rows are still open.
 
 | Version | Technique | Paper |
 |---------|-----------|-------|
-| v1.5 Epistemic | Confidence calibration + "I don't know" | [arXiv:2607.00862](https://arxiv.org/abs/2607.00862) — CAT: Confidence-Adaptive Thinking (ACL 2026 Industry) |
-| v1.5 Epistemic | Dual-confidence calibration for RAG | [arXiv:2607.00570](https://arxiv.org/abs/2607.00570) — Dual-Confidence Contrastive Decoding for RAG |
-| v1.5 Epistemic | Span-level hallucination detection | [arXiv:2607.00895](https://arxiv.org/abs/2607.00895) — Beyond Document Grounding |
-| v1.6 Reconcile | Knowledge localization & editing | [arXiv:2607.01000](https://arxiv.org/abs/2607.01000) — KnowledgeDebugger |
-| v1.7 Reason | Looping discrete + continuous embeddings | [arXiv:2607.00341](https://arxiv.org/abs/2607.00341) — DiscoLoop |
-| v2.0 Cortex | Agentic memory (A-MEM / Cognee / Honcho) | [NeurIPS 2025 — A-MEM](https://arxiv.org/abs/zzzz) — Zettelkasten-inspired |
+| v1.5 Epistemic (shipped) | Confidence calibration + "I don't know" | [arXiv:2607.00862](https://arxiv.org/abs/2607.00862) — CAT: Confidence-Adaptive Thinking (ACL 2026 Industry) |
+| v1.5 Epistemic (shipped) | Dual-confidence calibration for RAG | [arXiv:2607.00570](https://arxiv.org/abs/2607.00570) — Dual-Confidence Contrastive Decoding for RAG |
+| v1.5 Epistemic (shipped) | Span-level hallucination detection | [arXiv:2607.00895](https://arxiv.org/abs/2607.00895) — Beyond Document Grounding |
+| v1.6 Reconcile (shipped) | Knowledge localization & editing | [arXiv:2607.01000](https://arxiv.org/abs/2607.01000) — KnowledgeDebugger |
+| v1.7 Explain (shipped) | Looping discrete + continuous embeddings | [arXiv:2607.00341](https://arxiv.org/abs/2607.00341) — DiscoLoop |
+| v2.0 Cortex (open) | Agentic memory (A-MEM / Cognee / Honcho) | [A-MEM: Agentic Memory for LLM Agents](https://arxiv.org/abs/2502.12110) — Zettelkasten-inspired |
 | v4.0 Sovereign | Causal inference / intervention | [DoWhy](https://github.com/py-why/dowhy) + federated A2A |
 
 ---

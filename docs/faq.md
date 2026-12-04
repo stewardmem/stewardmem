@@ -8,7 +8,7 @@ Frequently asked questions about **StewardMem** — the local-first governed dec
 A local-first governed decision and memory substrate for AI agents. It gives an agent a second brain that lives on the operator's own device — private, offline-capable, deterministic, and free to run.
 
 **Is it really free?**
-Yes — **zero per-query cost**. Recall uses a *static, local embedding model* and a deterministic pipeline. There is no LLM or embedding API charged on every read and write. Token accounting: **0 decision tokens, 0 embedding tokens.** Memory operations never call an LLM; the one model-shaped thing the server can do is the OPTIONAL operator-launched GDL provider lane (`BRAIN_GDL_PROVIDER_*`) for GDL workflow runs — operator-launched, output human-gated, and local-endpoint-capable so nothing need egress.
+Yes — **zero per-query cost**. Recall uses a *static, local embedding model* and a deterministic pipeline. There is no LLM or embedding API charged on every read and write. Token accounting: **0 decision tokens, 0 embedding tokens.** Memory operations never call an LLM. Model-shaped lanes are all opt-in and off unless configured: the operator-launched GDL provider lane (`BRAIN_GDL_PROVIDER_*`) for workflow runs, the document corrector (`BRAIN_DOC_CORRECTOR_*`), and the chat writer behind `POST /chat/turns` (which fails closed with `chat_bridge_unavailable` when no bridge binary is installed). The GDL lane is operator-launched, output human-gated, and local-endpoint-capable so nothing need egress.
 
 **Where does my data live?**
 On your device. There is no cloud and no telemetry to third parties. Outbound HTTP is opt-in and off unless configured (an Art 19 DSAR webhook and an optional system-alert webhook, plus opt-in connectors and the GDL provider lane — see [architecture.md](./architecture.md)'s egress list).
@@ -36,7 +36,7 @@ Yes — StewardMem is the memory backend for OpenClaw via a `kind: "memory"` plu
 ## Capability
 
 **Does it use an LLM?**
-Not in the retrieval hot path. Retrieval, graph building, classification, and span verification are all **deterministic** — static embeddings via `model2vec`, zero retrieval tokens. Honest scope: the governed workflow (GDL) has an opt-in model-driven provider lane (`BRAIN_GDL_PROVIDER_*`) whose every call is token-metered on `/metrics`; a deployment that never configures it runs the deterministic posture only.
+Not in the retrieval hot path. Retrieval, graph building, classification, and span verification are all **deterministic** — static embeddings via `model2vec`, zero retrieval tokens. Honest scope: the governed workflow (GDL) has an opt-in model-driven provider lane (`BRAIN_GDL_PROVIDER_*`) whose every call is token-metered on `/metrics`; the chat spine (`POST /chat/turns`) adds an optional model writer over grounded recall, and its cite-or-abstain verdict is computed by the kernel, not the model; a deployment that configures none of them runs the deterministic posture only.
 
 **Can it say "I don't know"?**
 Yes. **Calibrated abstention**: when retrieval quality is too low, `/recall` returns `{decision: "low_confidence", hits: []}` instead of top-1 garbage.
@@ -50,7 +50,7 @@ Yes. Every result carries provenance, and passing `"trace": true` in the `POST /
 ## Security & compliance
 
 **How is it secured?**
-Loopback-safe by default; two auth modes (opaque bearer or JWT/JWS); a deny-by-default AuthZ layer; an append-only SHA-256 audit chain. See **[Security](./security.md)**.
+Loopback-safe by default; two auth modes (opaque bearer or JWT/JWS); a deny-by-default AuthZ layer; an append-only audit hash chain, HMAC-SHA256 under a per-database key on a fresh store (older unkeyed chains keep verifying until the offline `--re-audit` re-anchor). See **[Security](./security.md)**.
 
 **Is it compliant?**
 It maps to ISO/IEC 42001, NIST AI RMF, SOC 2, GDPR, CCPA/CPRA, and the Philippines DPA — as a **documented engineering posture**, not a certification. See **[Governance & Compliance](./compliance.md)**.

@@ -159,8 +159,8 @@ digest-pinned model registry), delivery persistence, and the engine executor
 the loop can actually call — with the bindings, governed-release (replay-gate
 promoted), and operate/delivery-read-model rounds continuing unreleased on
 top. The server core (retrieval, graph, governance) is stable and heavily tested
-(4,342 tests across the workspace, machine-derived by `scripts/test-census.py`;
-the README badge's 4,255 counts the passed-after-skips run the build performs —
+(4,477 tests across the workspace, machine-derived by `scripts/test-census.py`;
+the README badge's 4,401 counts the passed-after-skips run the build performs —
 [test-census.md](./test-census.md) explains the difference).
 
 ---
@@ -193,7 +193,7 @@ the README badge's 4,255 counts the passed-after-skips run the build performs �
 | **v1.28.86–1.28.90** | Seventh-pass closures + service | Attrbane (.86, read-seam attribute tier), Ownerstamp (.87, owner stamps + crew seam), Clocktruth (.88), Bounded (.89), Refresh (.90, dependency service bump) |
 | **v1.28.91–1.28.92** | Evidence + the loop record | Notary (.91: off-host `brain anchor` / `--verify`, physical `brain shred`), Ledger (.92: the governed diagnostic loop through 1.32.7, disagreement corpus + account record layers, LAYA System-1 Phase 0, exec OS boundary) |
 | **v1.29.0–1.29.2** | The governed delivery line opens | 1.29.0: the GDL boundary, governed decisions, and model identity (digest-pinned model registry); 1.29.1 "Delivery persistence": the loop's storage plane; 1.29.2 "Engines": the executor the delivery loop can actually call |
-| **Planned research lane** | Red-team harness | End-to-end red-team harness (PipePoison-class write→retrieve→utilize chains), multimodal carrier screening (EXIF/OCR/QR per MMPIBench vectors), MCP OAuth Protected Resource Metadata on HTTP mode (2026-07-28 spec) |
+| **Research lane (partly landed)** | Red-team fixtures, the rest planned | The red-team **fixture suite** landed in 1.29.44 (improve13 S5, MF-4: fixtures per class, refuse-or-flag, driven through the production proposals path). Still planned, no code yet: the end-to-end red-team **harness** (PipePoison-class write→retrieve→utilize chains), multimodal carrier screening (EXIF/OCR/QR per MMPIBench vectors), MCP OAuth Protected Resource Metadata on HTTP mode (2026-07-28 spec) |
 | **v2.0 "Cortex"** | Multi-team tenancy + authorization-state integrity | Tenancy plus EAL-class permission records bound to source events |
 
 ---

@@ -84,24 +84,28 @@ All ranking metrics are implemented in `tests/metrics.rs` (`recall_at_k`,
 
 Four StewardMem profiles plus the two QMD reference profiles:
 
-> **Note (v0.9.5, `3fcac72`):** **BS-4 is suspended.** The rerank tier was
-> deleted entirely (Cargo feature flag + `src/search/rerank.rs`), so
-> `cargo build --features rerank` errors and BS-4 cannot be built without
-> reverting `3fcac72` on a CUDA-GPU host. The BS-4 rows below stay as the
-> historical record of what the profile measured when rerank shipped; treat
-> them as `N/A` until rerank is restored. BS-1/BS-2/BS-3 are unaffected.
+> **Note (the rerank tier's history):** BS-4 was **suspended in v0.9.5**
+> (`3fcac72`) when the rerank tier was deleted for the 8 s recall timeout on
+> edge hardware. It has since been **re-added, opt-in**: the `rerank-tier`
+> Cargo feature compiles `src/search/rerank.rs`, a cross-encoder that sits
+> after `rrf_fuse` and is active only on the `desktop`/`enterprise` profiles
+> (mxbai-rerank-large-v1 by default, bge-reranker-v2-m3 as fallback; a model
+> fault leaves the RRF order untouched). The default build has no reranker.
+> The BS-4 rows below are the v0.9-era record; re-run them on a
+> `--features rerank-tier` build before citing them for a current version.
 
 | Config ID | System | Profile | Notes |
 |---|---|---|---|
 | BS-1 | StewardMem | dense-only | vector retrieval only (no FTS/PRF/rerank) |
 | BS-2 | StewardMem | hybrid | dense + FTS, RRF fusion |
 | BS-3 | StewardMem | hybrid + PRF | BS-2 plus pseudo-relevance feedback |
-| BS-4 | StewardMem | hybrid + PRF + rerank | **Suspended in v0.9.5** — requires reverting `3fcac72` to build |
+| BS-4 | StewardMem | hybrid + PRF + rerank | **Suspended in v0.9.5, re-added opt-in** — build with `--features rerank-tier`; rows below are the v0.9-era record |
 | QMD-1 | QMD | default | QMD default profile (expansion + rerank) |
 | QMD-2 | QMD | fast / no-rerank | QMD fast profile (rerank disabled) |
 
-> BS-1/BS-2/BS-3 build with the default feature set. BS-4 previously built with
-> `cargo build --release --features rerank`; that flag was removed in `3fcac72`.
+> BS-1/BS-2/BS-3 build with the default feature set. BS-4 builds with
+> `cargo build --release --features rerank-tier` and needs model files (see
+> `src/search/rerank.rs`); the old `--features rerank` flag no longer exists.
 > PRF/RRF constants must come from the committed config, **not** tuned per run.
 
 ## Reproducible command protocol
@@ -127,14 +131,13 @@ cargo test --test metrics
 ### 1. Build the server (default)
 
 ```bash
-# Default features (dense / hybrid / PRF; no reranker — rerank tier deleted in 3fcac72)
+# Default features (dense / hybrid / PRF; no reranker — the default build has none)
 RUSTFLAGS="-C target-cpu=native -C opt-level=3 -C codegen-units=1" \
   cargo build --release
 
-# Rerank profile (BS-4) is SUSPENDED in v0.9.5. To re-enable on a CUDA-GPU
-# host, revert commit 3fcac72, then:
+# Rerank profile (BS-4), opt-in since the tier was re-added:
 #   RUSTFLAGS="-C target-cpu=native -C opt-level=3 -C codegen-units=1" \
-#     cargo build --release --features rerank
+#     cargo build --release --features rerank-tier
 ```
 
 ### 2. Start the server + record cold-start
@@ -311,7 +314,7 @@ run; Jetson hardware unmeasured (no ARM runner — the standing CI gap); run
 order not randomized.
 
 > - **Latency & RSS**: `cargo run --release --features bench --bin bench` against a running server (`brain`). Run on target hardware and paste the output here.
-> - **Recall quality**: `cargo test --release -- --ignored --nocapture eval_recall_harness` (loads the model2vec weights; directional signal on the 10-doc smoke set). Expand to ≥100 judged queries before drawing release-blocking conclusions.
+> - **Recall quality**: `brain eval --floor r5=0.85,r10=0.85,mrr=0.85` over the frozen judged set (`tests/eval.rs` pins it at ≥ 100 queries; it stood at 106 when last expanded, v1.28.6). `cargo test --release -- --ignored --nocapture eval_recall_harness` loads the model2vec weights against the 10-doc smoke set only: a directional signal that the harness works, never a release-blocking number.
 
 ### v0.9.9 "Qualify" — measured capacity envelope (production target, 2026-07-25)
 

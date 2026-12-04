@@ -11,8 +11,10 @@ spine repo).
 submission (the webhook-seam POST), kernel-side telemetry ingest, the pack
 designer, cockpit surfaces (M3), keychain token storage + offline approval
 queue (M2), installers/signing/auto-update/kernel sidecar (M4), the Dioxus
-the `client/` removal (DONE — the decommission landed 2026-11-13), SvelteKit 3 (not
-stable at this round's pin).
+migration, and SvelteKit 3 (not stable at this round's pin). Since that list
+was written some items landed (kernel sidecar, auto-update); see the dated
+sections below. Also retired from the list:
+the `client/` removal (DONE — the decommission landed 2026-11-13).
 
 ## Run it
 

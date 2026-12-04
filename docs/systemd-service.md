@@ -234,7 +234,7 @@ Three checks, in script order:
 |---|---|---|
 | 1a | `PRAGMA integrity_check` via `sqlite3` (expects `ok`) | store structurally damaged — stop and investigate; restore from the off-site copy, do not VACUUM in place |
 | 1b | `PRAGMA journal_mode` (expects `wal` or `memory`) | volume cannot do WAL — move the data to a local block filesystem (ext4/xfs); cites `sqlite.org/lockingv3.html` §6.0. `memory` is the deliberate in-memory test store |
-| 2 | `brain anchor --db $DB` through the server's own verifier | anchor failed — the off-host anchor no longer matches; possible behind-the-chain tampering |
+| 2 | `brain anchor --db $DB` through the server's own verifier — the check only requires the command to succeed and prints the anchor line (`pass "anchor recorded (record it OFF-HOST …)"`) | `anchor` failed. The script does **not** diff the line against an off-host copy: a line that differs from the copy you recorded is a **manual** comparison (`brain anchor --verify "<line>"`), so a `PASS` here means "anchor computed", not "anchor matches" |
 | 3 | stamp file exists | no clean-shutdown stamp — previous process was **killed**, not stopped; WAL replays automatically but expect a slower first query and a larger `-wal` until it drains; investigate what killed it (power, OOM, `kill -9`, operator) |
 
 Skips are honest, not silent: without `sqlite3` installed the script prints

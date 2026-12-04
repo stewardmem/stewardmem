@@ -64,8 +64,8 @@ roadmap).
    dampening, calibrated abstention). No LLM decides, no token is spent.
 2. **A write gate, not a write path** — memory is *proposed* and promoted only
    on human approval; an injection screen quarantines adversarial input.
-3. **A chain, not a log** — every decision lands in a tamper-evident SHA-256
-   chain; DSARs produce chain-verifiable deletion certificates; an OWASP 2026
+3. **A chain, not a log** — every decision lands in a tamper-evident hash chain
+   (HMAC-SHA256 under a per-database key on a fresh store); DSARs produce chain-verifiable deletion certificates; an OWASP 2026
    control matrix states every control as shipped or owned ceiling.
 
 ## Brain vs. the field (sizing, with honest ceilings)
@@ -91,7 +91,8 @@ corpus-bound; abstention is heuristic, not learned.
 - **UMP 1.0** — 13/13 reference-suite checks (`@universalmemoryprotocol/core`, CI re-run): L3 signed on a keyed instance, L2 hash-only without a key.
 - **`$0`** per query — no LLM/embedding API in recall or writes.
 - **Small-device capable** — runs on a 4 GB ARM device (Jetson Nano / RPi 5); no power-draw figure is claimed (none measured).
-- **`{"ok":true}`** in one command — `/audit/verify` proves the chain intact.
+- **`{"ok":true}`** in one command — `GET /audit/verify` (admin-gated) verifies
+  every registered domain's chain and names any failing one.
 - **OWASP 2026** matrix — 100% control coverage (shipped or owned ceiling).
 
 ## Press contact / ask
@@ -106,7 +107,7 @@ memory store that tells you its limits.
 
 Name has no built-in icon yet (operator step). The wordmark is "StewardMem";
 the CLI/product family is `brain` / `brain-server` / `mcp`. Repository:
-`markfietje/brain-server`.
+`stewardmem/stewardmem`.
 
 ## Author / contact
 

@@ -1,6 +1,8 @@
 # The secrets ladder — how key material resolves, and why it refuses
 
-> Pinned to crate **v1.29.2**. Read with [Configuration](./configuration.md)
+> Pinned to crate **v1.29.2**; line citations re-checked at v1.29.51 (the ones
+that had moved are updated; the rest are as-of v1.29.2). Read with
+[Configuration](./configuration.md)
 > (every `BRAIN_*` knob and its source) and [Security](./security.md) (the
 > transport, authz and erasure posture). This page owns one narrow thing: the
 > **resolution order and the refusals** — what happens when a secret is
@@ -55,7 +57,7 @@ deliberate:
 * `src/workflow/case_status.rs:97` — `resolve("case_status")`, the HMAC salt
   behind public case-status refs. Without any salt configured, ref minting
   refuses rather than minting from a default.
-* `src/workflow/hostcalls.rs:355` — a `resolve(target).is_ok()` **configuredness
+* `src/workflow/hostcalls.rs:374` — a `resolve(target).is_ok()` **configuredness
   probe**: it reports whether a named secret is available. It does not read,
   return, or log the material.
 
@@ -83,10 +85,10 @@ is accepted as file framing and is **not** part of the returned value.
 Consumers: the delivery connector reads a per-binding bearer
 (`src/connector/delivery/mod.rs:420`, surfacing `Secret(ProviderSecretError)`)
 and the GDL provider path reads it off a blocking thread
-(`src/handlers/case_run.rs:294`).
+(`src/handlers/case_run.rs:310`).
 
 The env pair is `BRAIN_GDL_PROVIDER_SECRET_FILE` + `BRAIN_GDL_PROVIDER_SECRET_ROOT`
-(`src/config.rs:339-340`). This is the GDL provider profile that the
+(`src/config.rs:372-373`). This is the GDL provider profile that the
 **1.29.0 breaking change** (`POST /workflow/cases/{id}/gdl` now accepts the
 bounded `{ticket}` body only) moved off inline request fields — the secret is
 server-owned configuration, not per-request caller input. Readiness reports
@@ -101,8 +103,10 @@ plaintext value from being *read back* out of a unit or plist.
 ```bash
 # macOS (scripts/install-service.sh) — relocates a plaintext token verbatim
 # into a 0600 file and removes it from the plist; directory 0700.
-# Linux (deploy/install.sh) — provisions the unit from deploy/systemd/,
-# which reads its token from the same 0600 file convention.
+# Linux (deploy/install.sh) — provisions the unit from deploy/systemd/.
+#   NOTE: the shipped unit sets no token variable at all (loopback,
+#   unauthenticated unless you add one); put AUTH_TOKEN_FILE=<0600 file>
+#   in a drop-in, never AUTH_TOKEN in the unit text.
 ```
 
 * **Prefer the file rung.** `*_KEY_FILE` / `*_SECRET_FILE` over the inline

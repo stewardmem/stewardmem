@@ -1,6 +1,8 @@
 # Security
 
-> Coverage current through 1.29.49 (2026-11-27, the dependency refresh —
+> Coverage current through 1.29.51 (2026-12-04, a docs-truth pass — no control
+> moved; the `jsonwebtoken` pin restated at v12 and the client-HTML guard
+> restated as the shell's `{@html}` ESLint ban; previously 1.29.49, 2026-11-27, the dependency refresh —
 > the SQLite stack move with the read-both-ways drill, `cargo audit`
 > silenced at the mechanism) — the arc since the R82 stamp (2026-10-07): the R68–R76 remediation programme, the
 > 1.29.x governed model-identity line (the digest-pinned model registry
@@ -60,7 +62,7 @@ brain key prune       # drop expired keys from JWKS
 ```
 
 - **Algorithms**: RS256/RS384/RS512, ES256/ES384, EdDSA only (the `ALLOWED_ALGS`
-  whitelist, `src/auth/jwt.rs`; jsonwebtoken v11 exposes no ES512). HS\*, PS\*,
+  whitelist, `src/auth/jwt.rs`; jsonwebtoken v12 exposes no ES512). HS\*, PS\*,
   and `none` are rejected unconditionally (algorithm-confusion defense).
 - **Claims**: `iss`, `aud`, `exp`, `nbf`, `sub`, `jti` all validated.
 - **Revocation**: `(jti, iss)` denylist; refresh-chain reuse detection burns the
@@ -94,7 +96,11 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
   `/auth/revoke` cover refresh rotation, logout denylisting, and operator jti
   revocation (`src/main.rs`).
 - **Prompt-injection quarantine** — suspicious input is stored but excluded from
-  retrieval until reviewed (deterministic structural control, not a classifier).
+  retrieval until reviewed. Two layers: the always-on deterministic structural
+  screen (blocklist + normalization), plus an optional local ONNX classifier
+  that is **auto-on** since v1.28.71 when its default artifact resolves under
+  `~/.config/brain-server/models/injection-classifier/` (only
+  `BRAIN_INJECTION_CLASSIFIER=off` disables it; see deployment.md).
 - **PII** — deterministic read-time output redaction masks email/phone/card for
   principals without `pii:read`; plaintext is never stored in a placeholder
   vault (there is no `pii_map`, removed v1.20.19).
@@ -148,8 +154,10 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
 
 - No credentials stored in plaintext (connector configs are 0600, atomic-write).
 - No cookies (bearer headers make CSRF structurally impossible).
-- No untrusted content ever rendered as trusted HTML (the client bans
-  `dangerous_inner_html`; grep-guarded in CI).
+- No untrusted content ever rendered as trusted HTML: the SvelteKit/Tauri shell
+  bans the `{@html}` directive by an ESLint rule (`shell/eslint.config.js`),
+  enforced by `pnpm lint` in `shell.yml`. (The retired Dioxus client's
+  `dangerous_inner_html` guard left the tree with it on 2026-11-13.)
 - No autonomous write-back: captured fragments are scored, not stored, and become memory
   only through the human gate. See [**Human in the loop**](./human-in-the-loop.md).
 - No **agent-callable erasure**: an agent can read memory and propose writes, but cannot

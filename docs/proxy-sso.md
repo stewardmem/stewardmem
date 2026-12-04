@@ -70,8 +70,9 @@ To make brain-server validate the IdP's tokens itself:
 1. Set `BRAIN_JWT_ISSUER` to the IdP issuer (e.g. the Entra v2.0 issuer).
 2. Export the IdP's public signing key(s) as PEM into `./data/keys` (the
    `BRAIN_JWT_KEY_DIR` volume — JWT verification reads it). Key rotation at
-   the IdP means adding the new PEM; the server picks up key-dir changes on
-   reload. (`BRAIN_UMP_KEY_DIR` is a different seam — the UMP operator
+   the IdP means adding the new PEM and **restarting the server** — the JWT
+   key dir is read at boot and has no file-watcher (`Jwks::reload` has no
+   server-side caller; only the opaque token file hot-reloads). (`BRAIN_UMP_KEY_DIR` is a different seam — the UMP operator
    Ed25519 key — which compose happens to point at the same `/data/keys`.)
 
 This gives per-request AuthZ + audit without the proxy doing token surgery.

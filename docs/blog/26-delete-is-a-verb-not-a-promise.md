@@ -12,7 +12,7 @@ no longer holds the bytes. The backup you shipped last week no longer holds them
 And the disk platter itself no longer holds them, which on the hardware most of
 us actually run, is not something software can promise at all.
 
-We shipped a purge years ago. It deletes rows, in a transaction, with an audit
+We shipped a purge earlier in 2026 (v1.13–v1.14). It deletes rows, in a transaction, with an audit
 row, and it is correct. It was also, on its own, a claim about bytes that the
 code had no standing to make.
 

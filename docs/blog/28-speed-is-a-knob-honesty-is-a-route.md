@@ -182,6 +182,12 @@ the newest candidate weights await an admission battery and a provenance read;
 nothing here amended any roster or moved any default. Every lever landed
 env-gated off, and the defaults are December's decision.
 
+*As-of note, 2026-12-04: the decision did not wait for December. v1.29.45
+(2026-11-17) made the thinking-off writer tier the measured default and
+calibrated the route classifier's confidence by instruction; the routing in
+this post is the argument for that release, and its numbers are the bench, not
+the served path.*
+
 Full instrument and evidence: the round record
 (`docs/IMPROVE19_EVIDENCE_2026-11-14.md`), the science review volumes for the
 budget and decoding claims, and the plan that preregistered the gates the

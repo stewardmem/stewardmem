@@ -125,19 +125,19 @@ before trusting them after a router edit.)
 
 | Route | Router registration | Handler |
 |---|---|---|
-| `/.well-known/openid-configuration` | `src/server/router/auth.rs:678` | `src/handlers/well_known.rs:24` |
-| `/.well-known/jwks.json` | `auth.rs:681` | `well_known.rs:30` |
-| `/.well-known/security.txt` | `auth.rs:683` | `well_known.rs:50` |
-| `/.well-known/ai-notice` | `auth.rs:687` | `well_known.rs:79` |
-| `/.well-known/ai-literacy` | `auth.rs:691` | `well_known.rs:97` |
-| `/.well-known/cop-notice` | `auth.rs:695` | `well_known.rs:113` |
+| `/.well-known/openid-configuration` | `src/server/router/auth.rs:856` | `src/handlers/well_known.rs:24` |
+| `/.well-known/jwks.json` | `auth.rs:859` | `well_known.rs:30` |
+| `/.well-known/security.txt` | `auth.rs:861` | `well_known.rs:50` |
+| `/.well-known/ai-notice` | `auth.rs:865` | `well_known.rs:79` |
+| `/.well-known/ai-literacy` | `auth.rs:869` | `well_known.rs:97` |
+| `/.well-known/cop-notice` | `auth.rs:873` | `well_known.rs:117` |
 | `/.well-known/ump.json` | `src/server/router/ump.rs:27` | `src/handlers/ump_ops.rs:1` (`capabilities`) |
 
 All 7 are also public-path listed (`route_guards.rs:19-40` `PUBLIC_PATHS`)
 and present in `openapi.yaml` (ump.json + the six — grep the path to locate
-them; the file is re-measured per release, not assumed: at 1.29.2 it is
-10,928 lines, `x-api-version: "1.29.2"` — the 1.29.x delivery line moved the
-stamp).
+them; the file is re-measured per release, not assumed: at 1.29.51 it is
+12,337 lines, `x-api-version: "1.29.51"` — the stamp moves with the wire
+shape).
 Standing rule: a new well-known route MUST land in all three places
 (router + `PUBLIC_PATHS` + openapi) or fail review.
 
@@ -158,7 +158,7 @@ surface: add it to `ingest_write_sites_route_through_screen`.
 
 | Script | Purpose | Documented |
 |---|---|---|
-| `install-service.sh` | Build + install binaries, launchd plist, strips macOS provenance xattr; installs the StewardMem `.app` to `/Applications` best-effort (`APP_INSTALL_DIR`); health check matches the served version and allows ~3 min for first-boot migrations. | deployment.md / AGENTS.md |
+| `install-service.sh` | Build + install binaries; build the StewardMem `.app` and install it to `/Applications` (`APP_INSTALL_DIR`; the build step itself is not best-effort — see deployment.md); strips macOS provenance/quarantine xattrs and re-adhoc-signs; health check matches the served version and allows ~3 min for first-boot migrations. | deployment.md / AGENTS.md |
 | `release.sh` | Tag + publish; watches the public runs for the tagged SHA (the fail-closed green gate is `release.yml`'s). | this page / AGENTS.md |
 | `release-sign.sh` | Sign release artifacts (also signs `brain kb build` tarballs). | cli-reference.md (kb) |
 | `badges.sh` | Regenerate README badges from the real build; `--verify-count` is the test-count drift guard, `--selfcheck` the cheap derivations + completeness. | this page |

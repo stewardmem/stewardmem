@@ -1,6 +1,6 @@
 # Every binding gets the seam: a gate for what the model reads, a budget for what it thinks
 
-*2026. Two gates go up before the volume does. The first extends our
+*2026-11-14. Two gates go up before the volume does. The first extends our
 oldest security law to the one path that forgot it — the chat grounding
 path, where retrieved memory becomes model context. The second is newer
 science: the reasoning-efficiency literature converged on external thinking
@@ -114,3 +114,9 @@ and every "not yet a switch" recorded as a finding rather than discovered
 as a surprise. The next two rounds are written down, falsifiers first: the
 seam's receipt, then the budget tables, then the acceptance-rate verdict on
 speculative decoding — each a measurement, none a hope.
+
+*As-of note, 2026-12-04: the seam's receipt landed (v1.29.44, improve rounds);
+the budget tables did not ship as tables. The measured answer to the silence
+class was the other knob: v1.29.45 (2026-11-17) made the writer tier run with
+hidden reasoning disabled, so the clamp is answer tokens. The same round
+calibrated the route classifier's confidence.*

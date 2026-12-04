@@ -50,9 +50,11 @@ remember. The gate pattern, propose, human-approve, promote in one transaction, 
 
 A human gate means memory updates are not instant. That's the point: it makes
 memory **reviewable**, which is what turns a store into something you can
-defend in a review. The operator console (`/ops`) shows the pending queue as a
+defend in a review. The operator console shows the pending queue as a
 clock, what's waiting, its SLA countdown, and the injection screen's verdict on
-each item, so the gate is a workflow, not a black hole.
+each item, so the gate is a workflow, not a black hole. (Written when the
+console was the Dioxus client served at `/app`; since its retirement on
+2026-11-13 the same queue is the SvelteKit + Tauri shell's Review view.)
 
 **The takeaway:** if your agent's memory can be written by the agent, then your
 agent's memory is already untrusted. Gate the write, keep the human, and you

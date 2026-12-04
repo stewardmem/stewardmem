@@ -33,8 +33,8 @@ verified from source:
 | `brain_db_busy_total` | counter | `SQLITE_BUSY` events surfaced at the audit-tx settle seam (`busy_timeout` burn-through — not busy-handler sleeps on the whole write path). |
 | `brain_capacity_status` | gauge | `0`=unknown (capacity could not be measured), `1`=ok, `2`=warning, `3`=exceeded (mirrors the capacity envelope). |
 | `brain_audit_chain_ok` | gauge | `1` = audit chain verifies, `0` = tamper detected. |
-| `brain_delivery_intents_pending` | gauge | Delivery-intent rows not yet delivered, per domain — non-zero reads as "awaiting its `/due` crank". |
-| `brain_delivery_untrusted_rows_pending` | gauge | Delivered rows still carrying the untrusted-content marker, per domain. |
+| `brain_delivery_intents_pending` | gauge | Delivery-intent rows sitting `pending`, per domain — non-zero reads as "awaiting its `/due` crank" (`POST /workflow/delivery/due`). |
+| `brain_delivery_untrusted_rows_pending` | gauge | Delivery-family outbox rows still `pending` whose idempotency key is NOT a kernel `ddl-intent-` mint, per domain — a non-zero value is NOT expected (see `docs/metrics.md`). |
 | `brain_jwt_azp_rejected_total` | counter | JWTs rejected by the `BRAIN_JWT_AZP` per-application binding. |
 | `brain_model_calls_total{class}` | counter | Model calls by class (`open_generate` / `classify` / `encode`; all three classes emit, zeros included). |
 | `brain_model_tokens_total{class}` | counter | Tokens processed by class. |
@@ -63,12 +63,18 @@ reduced `{status, version, db_ok}` probe; the full posture body above needs an
 
 An append-only, hash-chained audit ledger records ingest, approvals, denials,
 auth failures, read events (opt-in), purges, and DSARs. Content is never stored
-in the chain — only hashes (SHA-256 since v1.20.25).
+in the chain — only hashes. Three evidence epochs exist, frozen per DB in
+`schema_meta.audit_chain_epoch`: `legacy` (5-field un-keyed SHA-256 link),
+`sha7` (7-field un-keyed link), and `hmac256` (8-field **HMAC-SHA256** keyed
+link — the scheme a keyed production boot reaches first); an existing chain
+is never silently converted, only re-anchored by the offline
+`brain-server --re-audit` (`src/audit/mod.rs`).
 
 - **`GET /audit`** — recent audit rows (Admin). URL-addressable filters:
-  `?kind=` (audit kind), `?tenant=`, `?limit=`, `?offset=` (bounded paging;
-  there is no `?since=` or `?principal=` parameter — those would be silently
-  ignored).
+  `?kind=` (audit kind), `?tenant=`, `?principal=` (exact `actor` match),
+  `?since=` (inclusive RFC 3339 lower bound; an unparseable value is refused
+  with `invalid since`), `?limit=`, `?offset=` (bounded paging).
+  `AuditQuery` in `src/server/router/core.rs` is the typed source of truth.
 - **`GET /audit/verify`** — fresh, authoritative full-chain integrity check
   (Admin). Returns `{ ok: bool, domains: { <name>: bool } }` — the per-domain
   breakdown is deliberate, so a failing domain is named rather than a single

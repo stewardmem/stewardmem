@@ -44,8 +44,10 @@ StewardMem is the tamper-evident, human-gated memory store that defuses it.**
 
 ## What it is not
 
-- Not an LLM — it stores, recalls, and supports structured decisions; it does
-  not generate free-form prose.
+- Not an LLM — it stores, recalls, and supports structured decisions; retrieval
+  itself never generates. (The shell's chat view and `POST /chat/turns` do add an
+  optional on-device writer over grounded recall; without that writer installed
+  the route refuses `chat_bridge_unavailable` and nothing else changes.)
 - Not a SaaS lock-in — one self-hosted binary, zero telemetry, no vendor.
 - Not a black box — every mechanism has a documented, deterministic
   implementation and an honest ceiling.

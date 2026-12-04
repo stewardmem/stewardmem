@@ -1,10 +1,20 @@
 # Roadmap & Release History
 
-StewardMem ships on a strict linear release chain. This page is the roadmap summary and the release history. The authoritative version of both lives in `ROADMAP.md` and `CHANGELOG.md` in the repository.
+StewardMem ships on a strict linear release chain. This page is the roadmap summary and the release history. The authoritative version of both lives in [roadmap.md](./roadmap.md) and `CHANGELOG.md` in the repository (the former root `ROADMAP.md` plan file was never git-tracked and moved to the private plans archive on 2026-10-04).
 
 ## Current status
 
-- **Latest server version:** 1.29.49 (2026-11-27) — the dependency refresh:
+- **Latest server version:** 1.29.51 (2026-12-02) — the measurement chain
+  finds its first consumer: the code index's first reader lands as the GDL
+  Triage-side provider (additive-optional over `BRAIN_CODE_INDEX_ROOT`; the
+  preregistered gate passes at Δ +0.000), beside the GJC→Rust port RP0–RP8
+  (the gate missed structurally and is recorded), the dependency close
+  (`cargo audit` silent), the scaffold registry's decision core and routes
+  (the registry ends empty), the code index's cross-file edges, and the
+  vector arm's preregistered gate (a miss by 0.004; the line continues
+  lexical + graph only). Before it, 1.29.50 (2026-11-28) landed the scaffold
+  registry's foundation empty and re-derived the documentation surface from
+  source. Before that, 1.29.49 (2026-11-27) — the dependency refresh:
   the SQLite stack moves to the newest band the pool allows (bundled SQLite
   3.54.1, the served engine unchanged, the read-both-ways drill proving old
   and new binaries read each other's stores byte-identically) and
@@ -16,8 +26,8 @@ StewardMem ships on a strict linear release chain. This page is the roadmap summ
   and the writer-posture round the measured default. The standing-state
   repairs named in 1.29.44 (2026-11-14) — every CI red closed at its
   mechanism (the no-SQL
-  handler pin, the `cargo deny` license allowlist, the `cargo machete` vendor
-  + 0502 closed through the vendored `[patch]` override, both CodeQL
+  handler pin, the `cargo deny` license allowlist, the RUSTSEC-2026-0459/0502
+  graphs closed through the vendored `[patch]` override, both CodeQL
   `non-https-url` alerts fixed at the transport sink, an OCR capability probe
   that names a machine unable to recognize, and the dependency tree re-derived
   to the latest in-range versions with all audits clean. It rides over
@@ -193,10 +203,10 @@ StewardMem ships on a strict linear release chain. This page is the roadmap summ
 
 ## How releases are governed
 
-Since v1.5, feature releases are scoped to an **evidence-gated roadmap** (`IMPLEMENTATION_ROADMAP_v1.5_to_v4.0_EVIDENCE_GATED.md`). The rule: ship only what is evidenced and low-risk; forbid autonomous consolidation, unsolicited push, hidden personalization, and synthetic content. Light cuts are preferred over ambitious-but-unverifiable features.
+Since v1.5, feature releases are scoped to an **evidence-gated roadmap** (the v1.5–v4.0 implementation roadmap, since retired to the private plans archive; the in-repo tracker is [roadmap.md](./roadmap.md)). The rule: ship only what is evidenced and low-risk; forbid autonomous consolidation, unsolicited push, hidden personalization, and synthetic content. Light cuts are preferred over ambitious-but-unverifiable features.
 
 ## Next steps
 
 - **[Features](./features.md)** — everything current releases can do.
 - **[Governance & Compliance](./compliance.md)** — the standards work ahead.
-- The full history: `CHANGELOG.md` and `ROADMAP.md` in the repository.
+- The full history: `CHANGELOG.md` and [roadmap.md](./roadmap.md) in the repository.

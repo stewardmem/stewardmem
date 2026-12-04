@@ -42,7 +42,7 @@ It prints `PASS` or `FAIL` and answers four things:
 |---|---|
 | `PRAGMA integrity_check` | the store is structurally damaged — **stop and investigate** |
 | `PRAGMA journal_mode` | the volume silently cannot do WAL (see below) |
-| the audit-chain anchor (`brain anchor --db` recompute + diff) | the off-host anchor no longer matches the on-host state — possible behind-the-chain tampering |
+| the audit-chain anchor (`brain anchor --db` prints a fresh anchor line; the check only requires the command to succeed) | `anchor` itself failed. A line that differs from the copy you recorded off-host is a **manual** comparison — the check does not diff against anything; compare the printed line against your off-host copy (or `brain anchor --verify "<line>"`) before serving |
 | the clean-shutdown stamp | the last process was **killed**, not stopped |
 
 It exits non-zero on any failure, so it can gate a start script or a health

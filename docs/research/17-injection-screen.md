@@ -1,8 +1,8 @@
 # The Two-Layer Injection Screen: mechanical tiers, a local classifier, and honest degradation
 
-**File:** `src/screen.rs` (two-layer screen, 1,819 lines) ·
+**File:** `src/screen.rs` (two-layer screen) ·
 `src/strip_invisible.rs` + `plugin/fixtures/invisible-classes.json` (the
-canonical invisible set) · `src/handlers/gate.rs` (`sanitize_read`, the read seam)
+canonical invisible set) · `src/gate.rs` (`sanitize_read`, the read seam)
 
 ## The problem
 

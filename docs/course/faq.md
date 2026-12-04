@@ -10,7 +10,7 @@ A server that stores knowledge for an AI agent and hands the right facts
 back at the right moment, deterministically. StewardMem is one: a
 single self-hosted Rust binary over one SQLite file. The agent asks, the
 server recalls, nothing in between non-deterministically decides
-anything. See [the course](index.html) or
+anything. See [the course](README.md) or
 [the audiences page](../audiences.md).
 
 ## Is this RAG?
@@ -80,8 +80,10 @@ the content itself that trips on any change. [L3 lesson 2](l3-verification/02-th
 
 ## Does it speak MCP?
 
-Yes, stateless, with a read/full scope switch, a compile-time-pinned tool
-catalog, and scope enforcement at dispatch. It also implements UMP 1.0 at
+Yes. A modern request is stateless (2026-07-28: no handshake, per-request
+`_meta`); a client that still sends `initialize` is served under the
+2025-11-25 dialect for that process. There is a read/full scope switch, a
+compile-time-pinned tool catalog, and scope enforcement at dispatch. It also implements UMP 1.0 at
 conformance L3 with capability tokens. [Builder lesson 3](lb-builder/03-ump-tokens-parcels.md).
 
 ## Can I move memory between servers?

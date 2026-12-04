@@ -67,7 +67,7 @@ what the screen plus optional local classifier implements.
 | **LLM07 Misinformation** | Calibrated abstention (`/recall` `decision: low_confidence` on `ClarifyQuery`, v1.5) + `POST /verify` span check; evidence spans + `answer_in_context` (v1.4); `/consolidate` proposal review | **Shipped v1.4 + v1.5** |
 | **LLM08 Hidden Context Exposure** | No route returns a system prompt / hidden context; principal pillar on every response; audit redacts content (hash-only invariant, test-pinned) | **Shipped v1.2 + v1.15** |
 | **LLM09 Vector & Embedding Weaknesses** | vec0 cleaned on purge/DSAR; superseded chunks excluded at retrieval (`valid_to IS NULL`); quarantined excluded from KNN; near-dup scan over the live vec0 index (not legacy JSON) | **Shipped v1.14 + v1.8** |
-| **LLM10 Improper Output Handling** | Strict typed JSON + `test_openapi_covers_routes` contract test; `/verify` span check; client never executes response bodies (`xss_escape_hatch_is_unused` grep gate); recall banner marks untrusted content | **Shipped v0.9.5–v1.16.x** |
+| **LLM10 Improper Output Handling** | Strict typed JSON + `test_openapi_covers_routes` contract test; `/verify` span check; client never executes response bodies (today enforced by the SvelteKit/Tauri shell's `{@html}` ESLint ban, `shell/eslint.config.js` via `pnpm lint`; the retired Dioxus client's `xss_escape_hatch_is_unused` gate left the tree on 2026-11-13); recall banner marks untrusted content | **Shipped v0.9.5–v1.16.x** |
 
 ## Part 2 — OWASP Top 10 for Agentic Applications:2026 (ASI01–ASI10)
 

@@ -58,7 +58,7 @@ curl -s -X POST "http://localhost:8765/proposals/1/approve?digest=$D"
 ## 5. Verify the audit chain
 
 ```sh
-curl -s http://localhost:8765/audit/verify          # {"ok":true} — chain intact
+curl -s http://localhost:8765/audit/verify          # {"ok":true,"domains":{...}} — chain intact (admin-gated)
 curl -s http://localhost:8765/health | jq .         # service + corpus + capacity
 ```
 
@@ -67,7 +67,8 @@ curl -s http://localhost:8765/health | jq .         # service + corpus + capacit
 A write hit the **injection screen** (blocklist + optional local classifier),
 a candidate was **proposed** with deterministic novelty/conflict/salience
 scores, a human **approved** it inside one transaction, and every step was
-recorded in the **SHA-256 audit hash chain**. That's the whole posture: recall
+recorded in the **keyed audit hash chain** (HMAC-SHA256 on a fresh store; the
+key is generated beside the database on first boot). That's the whole posture: recall
 that never thinks, writes a human can audit, and a chain a reviewer can verify.
 
 ## Next

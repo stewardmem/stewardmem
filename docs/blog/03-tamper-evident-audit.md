@@ -26,6 +26,12 @@ with, at any point, ever?** And it holds across database migrations, a subtle
 bug where migrated rows had a NULL backref was caught and fixed, with a test
 that would fail on the buggy version.
 
+One precision the formula glosses: keying is per database. A store created on a
+current build boots with a generated chain key and writes HMAC-SHA256 links
+from its first row; a chain that predates keying keeps its older unkeyed
+format (and still verifies) until the operator runs the offline `--re-audit`
+re-anchor. `src/audit/mod.rs` states the three epochs.
+
 The chain records **decisions**, not just actions: write-gate approvals and
 rejects, DSAR purges, quarantine verdicts, and (opt-in) even reads, so a
 reviewer can replay *what the agent knew, when, and who approved it*. That is

@@ -29,8 +29,10 @@ memory through a proprietary channel at all.
   protocol, and your data, travel with you.
 - **An open HTTP contract**, `GET /openapi.yaml` documents every route, served
   by the binary itself. Any client, any language, no SDK required.
-- **MCP**, a stateless core implementing the Model Context Protocol, so it
-  slots into the agent tools ecosystem without being bound to one runtime.
+- **MCP**, a small binary implementing the Model Context Protocol's stateless
+  2026-07-28 surface (and the 2025-11-25 handshake for SDK clients that still
+  initialize first), so it slots into the agent tools ecosystem without being
+  bound to one runtime.
 - **Local-first storage**, a single SQLite-family file on *your* device. There
   is no cloud side, no egress, no "your memory in our cluster." The ultimate
   anti-lock-in is that there's nothing to be locked into.
