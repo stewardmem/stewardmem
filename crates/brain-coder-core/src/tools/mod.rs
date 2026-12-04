@@ -300,32 +300,39 @@ mod tests {
         }
     }
 
-    /// Read: line-numbered, capped at the named constant, truncated flag
-    /// honest. The cap truncates on a CHAR boundary, never mid-codepoint.
+    /// Read (rp8-replan P0.3): PLAIN line-numbered text, never a JSON
+    /// envelope (the envelope's escaping pushed a 16 KiB text past the
+    /// loop's 16 KiB model cap, so the model saw broken JSON). A cut is
+    /// on a line boundary and named in a plain footer; the whole output,
+    /// footer included, fits the cap, so the loop never cuts it again.
     #[test]
-    fn pinned_read_is_line_numbered_and_capped() {
+    fn pinned_read_is_plain_line_numbered_text_with_a_footer() {
         let tree = TempTree::new("read-cap");
-        let small = tree.write("small.txt", "alpha\nbeta\n");
+        let small = tree.write("small.txt", "alpha\nbeta \"q\"\n");
         let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
         let env = env_for(&tree, &seam);
         let out = read::read_file(&env, &small.to_string_lossy()).expect("read");
-        assert!(out.contains("1\u{2192}alpha"), "line-numbered: {out}");
-        assert!(out.contains("2\u{2192}beta"));
+        assert_eq!(out, "1\u{2192}alpha\n2\u{2192}beta \"q\"\n");
 
-        // Over the cap: multibyte content, truncated on a char boundary.
-        let big_line = "héllo wörld ".repeat(2000); // ~24 KB, multibyte
-        tree.write("big.txt", &big_line);
+        // Over the cap: multibyte content with quotes, cut on a line.
+        let body: String = (0..2000)
+            .map(|i| format!("let s{i} = \"héllo wörld\";\n"))
+            .collect();
+        tree.write("big.txt", &body);
         let out =
             read::read_file(&env, &tree.root.join("big.txt").to_string_lossy()).expect("read");
-        let envelope: serde_json::Value = serde_json::from_str(&out).expect("envelope");
-        assert_eq!(envelope["truncated"], true, "the big file is truncated");
-        let text = envelope["text"].as_str().expect("text");
         assert!(
-            text.len() <= TOOL_OUTPUT_CAP + 64,
-            "capped near the constant"
+            out.len() <= TOOL_OUTPUT_CAP,
+            "the output with its footer fits the cap: {}",
+            out.len()
         );
-        assert!(text.chars().last().is_some(), "no partial codepoint");
-        assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+        assert!(!out.starts_with('{'), "plain text, not JSON");
+        assert!(!out.contains("\\\""), "nothing is escaped");
+        let (text, footer) = out.rsplit_once("\n[").expect("a footer");
+        assert!(footer.starts_with("lines 1-"), "footer: {footer}");
+        assert!(footer.contains("of 2000"), "footer: {footer}");
+        let last = text.lines().last().expect("a line");
+        assert!(last.ends_with("\";"), "cut on a line boundary: {last}");
     }
 
     /// The path-escape guard: `..` segments and absolute paths outside the
