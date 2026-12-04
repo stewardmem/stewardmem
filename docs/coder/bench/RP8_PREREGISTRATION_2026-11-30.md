@@ -94,3 +94,8 @@ policy-compliance spot-check (arXiv:2610.06193's insight), and the
 prefix-reuse ratio (arXiv:2610.34763 — the prefix-cache law's own
 number). None can run without A2; they are listed so the re-planned
 bench inherits them preregistered.
+
+## Addenda (rp8-replan, each written before any S6/S7 run)
+
+- S2 (2026-12-04): per-arm fixture alignment and the reasoning budget
+  pinned per arm: `RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md`.

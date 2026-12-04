@@ -1,4 +1,4 @@
-# SSE fixtures — HAND-AUTHORED, not recorded traffic
+# SSE fixtures: HAND-AUTHORED, not recorded traffic (one recorded exception)
 
 Every fixture here was written by hand against the providers' DOCUMENTED
 wire shapes (OpenAI chat-completions `stream_options.include_usage`;
@@ -6,9 +6,16 @@ Anthropic messages raw stream events; OpenAI Responses typed event
 stream) and gjc's provider sources (`openai-completions.ts`
 :775-785/:1208/:1407-1444, `anthropic.ts` :1041-1085/:1191-1212,
 `openai-responses-shared.ts` :509-1113 — gjc v0.22.3, the wire-port round).
-No test in this crate hits a network; nothing here
-claims to be recorded provider traffic. A fixture that WAS recorded from a
+No test in this crate hits a network; outside `openai/recorded/`, nothing
+here claims to be recorded provider traffic. A fixture that WAS recorded from a
 live provider must say so in its own header and name the recording date.
+
+The ONE exception is `openai/recorded/` (rp8-replan S2, 2026-12-04):
+streams RECORDED from a live llama-server on loopback, each with a
+`: RECORDED` comment header naming the date, the server build and digest,
+the model file and digest, the flags, and the request. They pin what a
+real server sends where the hand-authored shapes guessed (llama-server
+b314 puts the first argument byte on the tool call's start frame).
 
 Wire shapes the fixtures pin:
 

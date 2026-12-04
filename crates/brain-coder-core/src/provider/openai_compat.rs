@@ -235,15 +235,21 @@ impl<S: ByteSource> OpenAiStream<S> {
                     }
                     _ => None,
                 };
-                if let Some((id, name)) = identity {
-                    self.tool_slots_open.insert(index);
+                // One start per slot per message: a server that repeats the
+                // id and name on every chunk opens the call once, and its
+                // argument bytes still append below.
+                if let Some((id, name)) = identity
+                    && self.tool_slots_open.insert(index)
+                {
                     self.pending_events
                         .push_back(AssistantMessageEvent::ToolCallStart {
                             index,
                             id: id.to_string(),
                             name: name.to_string(),
                         });
-                    continue;
+                    // No `continue`: the start frame may carry the first
+                    // argument bytes too (llama-server b314 sends `{` there;
+                    // rp8-replan S2's recorded streams pin it).
                 }
                 if let Some(args) = call
                     .get("function")
@@ -740,6 +746,115 @@ mod tests {
             dones(&ev),
             vec![StopReason::Completed],
             "no finish_reason: the terminator supplies the one Done"
+        );
+    }
+
+    /// Every tool call a stream yields, assembled: (name, arguments or the
+    /// assembler's refusal), plus the stream's Done reasons.
+    #[allow(clippy::type_complexity)]
+    fn assembled_calls(bytes: &[u8]) -> (Vec<(String, Result<String, String>)>, Vec<StopReason>) {
+        use crate::stream::ToolArgsAssembler;
+        let ev = events(bytes);
+        assert!(ev.iter().all(Result::is_ok), "{ev:?}");
+        let mut assembler = ToolArgsAssembler::default();
+        let mut started = Vec::new();
+        for e in ev.iter().flatten() {
+            match e {
+                AssistantMessageEvent::ToolCallStart { index, id, name } => {
+                    assembler.start(*index, id, name);
+                    started.push((*index, name.clone()));
+                }
+                AssistantMessageEvent::ToolCallArgsDelta {
+                    index,
+                    args_fragment,
+                } => assembler.push(*index, args_fragment),
+                _ => {}
+            }
+        }
+        let calls = started
+            .into_iter()
+            .map(|(index, name)| {
+                let args = assembler.finish(index).map_err(|e| format!("{e:?}"));
+                (name, args)
+            })
+            .collect();
+        (calls, dones(&ev))
+    }
+
+    /// rp8-replan S2, RECORDED traffic (the fixtures' own headers name the
+    /// date, the server build and the model digest): llama-server b314
+    /// sends the first argument byte (`{`) on the SAME frame as the call's
+    /// id and name. The parser used to stop reading that frame after the
+    /// start event, so every call reached the loop without its opening
+    /// brace and was refused as invalid JSON. Both recorded streams now
+    /// assemble to the model's exact arguments.
+    #[test]
+    fn pinned_recorded_llama_server_calls_keep_the_start_frame_arguments() {
+        let (calls, stops) = assembled_calls(include_bytes!(
+            "../../tests/fixtures/openai/recorded/rp8_s2_qwen35_9b_read.sse"
+        ));
+        assert_eq!(
+            calls,
+            vec![(
+                "read".to_string(),
+                Ok(r#"{"path":"README.md"}"#.to_string())
+            )]
+        );
+        assert_eq!(stops, vec![StopReason::Completed]);
+
+        let (calls, stops) = assembled_calls(include_bytes!(
+            "../../tests/fixtures/openai/recorded/rp8_s2_qwen35_9b_edit.sse"
+        ));
+        assert_eq!(
+            calls,
+            vec![(
+                "edit".to_string(),
+                Ok(r#"{"new_string":"beta","old_string":"alpha","path":"notes.txt"}"#.to_string())
+            )]
+        );
+        assert_eq!(stops, vec![StopReason::Completed]);
+    }
+
+    /// The same law on a hand-made frame: arguments riding the start frame
+    /// are kept, and later fragments append to them.
+    #[test]
+    fn pinned_start_frame_arguments_are_not_dropped() {
+        let (calls, _) = assembled_calls(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"pa\"}}]}}]}\n\n\
+              data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\":\\\"a\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+              data: [DONE]\n\n",
+        );
+        assert_eq!(
+            calls,
+            vec![("read".to_string(), Ok(r#"{"path":"a"}"#.to_string()))]
+        );
+    }
+
+    /// A server that repeats the call's id and name on EVERY chunk opens
+    /// the call once: one start event, and every fragment appends.
+    #[test]
+    fn pinned_a_repeated_identity_opens_the_call_once() {
+        let frame = |args: &str| {
+            format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"c1\",\"function\":{{\"name\":\"read\",\"arguments\":{}}}}}]}}}}]}}\n\n",
+                serde_json::to_string(args).expect("a string serializes")
+            )
+        };
+        let body = format!(
+            "{}{}{}data: [DONE]\n\n",
+            frame("{\"pa"),
+            frame("th\":"),
+            frame("\"a\"}")
+        );
+        let starts = events(body.as_bytes())
+            .iter()
+            .filter(|e| matches!(e, Ok(AssistantMessageEvent::ToolCallStart { .. })))
+            .count();
+        assert_eq!(starts, 1);
+        let (calls, _) = assembled_calls(body.as_bytes());
+        assert_eq!(
+            calls,
+            vec![("read".to_string(), Ok(r#"{"path":"a"}"#.to_string()))]
         );
     }
 
