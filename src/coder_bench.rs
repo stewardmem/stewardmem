@@ -38,6 +38,76 @@ pub struct BenchTask {
     pub files: Vec<String>,
     /// The brief (the commit message's own description).
     pub brief: String,
+    /// "rust" or "ts" (rp8-replan P7.1); empty on the legacy corpus.
+    #[serde(default)]
+    pub lang: String,
+    /// The full-checkout spec (rp8-replan P6): with it, the task runs in a
+    /// worktree at its parent and is scored by the checker; without it,
+    /// the legacy touched-files workspace and byte equality.
+    #[serde(default)]
+    pub check: Option<crate::coder_bench_check::TaskCheck>,
+}
+
+/// Where full-checkout tasks run (rp8-replan P6.1): the repo, a base dir
+/// for the per-language worktrees, the shell's installed node_modules,
+/// and the checker's caches and cap. The CLI fills it.
+#[derive(Debug, Clone)]
+pub struct FullCheckout {
+    pub repo: std::path::PathBuf,
+    pub worktrees: std::path::PathBuf,
+    pub node_modules: std::path::PathBuf,
+    pub checker: crate::coder_bench_check::CheckerEnv,
+}
+
+impl FullCheckout {
+    /// The worktree path and node_modules link for a task's language: one
+    /// fixed path per language keeps cargo's fingerprints across tasks.
+    fn place(&self, task: &BenchTask) -> Result<(std::path::PathBuf, Option<&Path>), String> {
+        let lang = if task.lang.is_empty() {
+            "rust"
+        } else {
+            &task.lang
+        };
+        let nm = (lang == "ts").then_some(self.node_modules.as_path());
+        // A TS task without the installed modules would score a broken
+        // checker run as the model's failure: refuse it instead.
+        if let Some(nm) = nm
+            && !nm.is_dir()
+        {
+            return Err(format!(
+                "task {}: no node_modules at {} (pass --node-modules DIR)",
+                task.id,
+                nm.display()
+            ));
+        }
+        Ok((self.worktrees.join(lang), nm))
+    }
+}
+
+/// The control rows (rp8-replan P6.5) for every full-checkout task: the
+/// untouched start must fail, the reference must pass twice. Tasks
+/// without a check spec are skipped.
+pub fn run_control(
+    corpus: &[BenchTask],
+    fc: &FullCheckout,
+) -> Result<Vec<crate::coder_bench_check::ControlRow>, String> {
+    let mut rows = Vec::new();
+    for task in corpus {
+        let Some(check) = &task.check else { continue };
+        let (wt, nm) = fc.place(task)?;
+        let row = crate::coder_bench_check::control_task(
+            &fc.repo,
+            &task.id,
+            &task.commit,
+            check,
+            &wt,
+            nm,
+            &fc.checker,
+        )?;
+        tracing::info!(task = %task.id, excluded = ?row.excluded, "coder bench: control row");
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// Per-task outcome, per the preregistration's §1 semantics.
@@ -663,6 +733,57 @@ mod tests {
         assert_eq!(ratio, Some(700.0 / 1440.0));
     }
 
+    /// rp8-replan P6.5/P7.1: a corpus row carries its full-checkout spec;
+    /// a legacy row (no `lang`, no `check`) still loads; the control arm
+    /// skips a task without a spec.
+    #[test]
+    fn a_corpus_row_carries_its_check_spec() {
+        let rows = r#"[
+          {"id":"r1","commit":"c","files":["src/a.rs"],"brief":"b","lang":"rust",
+           "check":{"parent":"p","hidden":[{"path":"src/a.rs","kind":"test_module"}],
+             "checker":{"kind":"cargo","runs":[{"package":"brain-server","target":["--lib"],
+               "filters":["a::tests::"]}]},
+             "fail_to_pass":["a::tests::new"]}},
+          {"id":"legacy","commit":"c","files":[],"brief":"b"}
+        ]"#;
+        let tasks: Vec<BenchTask> = serde_json::from_str(rows).expect("corpus");
+        let check = tasks[0].check.as_ref().expect("spec");
+        assert_eq!(
+            check.hidden[0].kind,
+            crate::coder_bench_check::HiddenKind::TestModule
+        );
+        assert!(
+            check.pass_to_pass.is_empty(),
+            "fixed later by the control rows"
+        );
+        assert!(tasks[1].check.is_none() && tasks[1].lang.is_empty());
+        let fc = FullCheckout {
+            repo: std::env::temp_dir(),
+            worktrees: std::env::temp_dir(),
+            node_modules: std::env::temp_dir(),
+            checker: crate::coder_bench_check::CheckerEnv {
+                cargo_target_dir: std::env::temp_dir(),
+                cap: std::time::Duration::from_secs(1),
+                scratch: std::env::temp_dir(),
+            },
+        };
+        assert!(
+            run_control(&tasks[1..], &fc)
+                .expect("no spec, no row")
+                .is_empty()
+        );
+        let ts = BenchTask {
+            lang: "ts".into(),
+            ..tasks[1].clone()
+        };
+        let no_modules = FullCheckout {
+            node_modules: std::env::temp_dir().join("no-such-node-modules"),
+            ..fc
+        };
+        let refused = no_modules.place(&ts).expect_err("refused");
+        assert!(refused.contains("--node-modules"), "{refused}");
+    }
+
     /// rp8-replan P2.1: a bench task's context leads with the coding
     /// system prompt (the budget filled in), then the brief.
     #[test]
@@ -672,6 +793,8 @@ mod tests {
             commit: "c".into(),
             files: vec![],
             brief: "do the thing".into(),
+            lang: String::new(),
+            check: None,
         };
         let ctx = bench_context(&task, 30);
         let m = ctx.messages();

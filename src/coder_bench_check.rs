@@ -398,6 +398,31 @@ fn suite_features(worktree: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// The TS compile step, in order (each run with `npx` in `shell/`):
+/// SvelteKit's generated types, paraglide's messages (what the vite
+/// plugin would build), then svelte-check. All must pass.
+fn ts_compile_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["svelte-kit", "sync"],
+        vec![
+            "paraglide-js",
+            "compile",
+            "--project",
+            "./project.inlang",
+            "--outdir",
+            "./src/paraglide",
+        ],
+        vec![
+            "svelte-check",
+            "--tsgo",
+            "--tsconfig",
+            "./tsconfig.json",
+            "--output",
+            "machine",
+        ],
+    ]
+}
+
 /// Run the task's checker in the worktree (P6.2): the compile step, then
 /// the tests. A Rust compile failure leaves no test results.
 pub fn run_checker(
@@ -435,19 +460,15 @@ pub fn run_checker(
         }
         Checker::Vitest { files } => {
             let shell = worktree.join("shell");
-            let mut sync = Command::new("npx");
-            sync.current_dir(&shell).args(["svelte-kit", "sync"]);
-            let (_, sync_out) = run_capped(sync, env.cap, &log)?;
-            let mut check = Command::new("npx");
-            check.current_dir(&shell).args([
-                "svelte-check",
-                "--tsgo",
-                "--tsconfig",
-                "./tsconfig.json",
-                "--output",
-                "machine",
-            ]);
-            let (compiled, check_out) = run_capped(check, env.cap, &log)?;
+            let mut compiled = true;
+            let mut compile_out = String::new();
+            for step in ts_compile_steps() {
+                let mut cmd = Command::new("npx");
+                cmd.current_dir(&shell).args(step);
+                let (ok, out) = run_capped(cmd, env.cap, &log)?;
+                compiled &= ok;
+                compile_out.push_str(&out);
+            }
             let report = env.scratch.join("vitest.json");
             if report.exists() {
                 std::fs::remove_file(&report).map_err(|e| format!("vitest report: {e}"))?;
@@ -467,7 +488,7 @@ pub fn run_checker(
             Ok(CheckResult {
                 compiled,
                 results,
-                log_tail: tail(&format!("{sync_out}{check_out}{test_out}"), 4000),
+                log_tail: tail(&format!("{compile_out}{test_out}"), 4000),
             })
         }
     }
@@ -604,6 +625,135 @@ pub fn write_trajectory(
     text.push('\n');
     std::fs::write(&path, text).map_err(|e| format!("trajectory: {e}"))?;
     Ok(path)
+}
+
+/// A full-checkout task's check spec (P6, P7.1): the corpus row's
+/// `check` object.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TaskCheck {
+    /// The start state (the commit's first parent).
+    pub parent: String,
+    pub hidden: Vec<HiddenFile>,
+    pub checker: Checker,
+    pub fail_to_pass: Vec<String>,
+    /// Fixed by the control rows (P6.5); empty until then.
+    #[serde(default)]
+    pub pass_to_pass: Vec<String>,
+}
+
+/// One task's control row (P6.5).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ControlRow {
+    pub id: String,
+    /// The untouched start, hidden tests applied, passes no FAIL_TO_PASS.
+    pub start_fails: bool,
+    /// Each reference run compiled and passed every FAIL_TO_PASS.
+    pub reference_passes: [bool; 2],
+    /// Passed in both reference runs, FAIL_TO_PASS excluded.
+    pub pass_to_pass: Vec<String>,
+    /// The rule a task failed; `None` keeps it.
+    pub excluded: Option<String>,
+    /// The start check's and the reference checks' log tails.
+    pub logs: [String; 3],
+}
+
+/// Judge one task's control runs (P6.5).
+pub fn judge_control(
+    id: &str,
+    f2p: &[String],
+    start: &CheckResult,
+    reference: &CheckResult,
+    again: &CheckResult,
+) -> ControlRow {
+    let passed = |c: &CheckResult, n: &String| c.results.get(n) == Some(&TestStatus::Passed);
+    let start_passes: Vec<&String> = f2p.iter().filter(|n| passed(start, n)).collect();
+    let run_ok = |c: &CheckResult| c.compiled && f2p.iter().all(|n| passed(c, n));
+    let reference_passes = [run_ok(reference), run_ok(again)];
+    let pass_to_pass: Vec<String> = reference
+        .results
+        .iter()
+        .filter(|(n, s)| **s == TestStatus::Passed && passed(again, n) && !f2p.contains(n))
+        .map(|(n, _)| n.clone())
+        .collect();
+    let missed = |c: &CheckResult| -> String {
+        let m: Vec<&str> = f2p
+            .iter()
+            .filter(|n| !passed(c, n))
+            .map(String::as_str)
+            .collect();
+        if !c.compiled {
+            "did not compile".into()
+        } else {
+            format!("missed: {}", m.join(", "))
+        }
+    };
+    let excluded = if f2p.is_empty() {
+        Some("no FAIL_TO_PASS test".to_string())
+    } else if !start_passes.is_empty() {
+        Some(format!(
+            "the untouched start passes a FAIL_TO_PASS test: {}",
+            start_passes
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    } else if !reference_passes[0] {
+        Some(format!(
+            "the reference did not pass twice (run 1 {})",
+            missed(reference)
+        ))
+    } else if !reference_passes[1] {
+        Some(format!(
+            "the reference did not pass twice (run 2 {})",
+            missed(again)
+        ))
+    } else {
+        None
+    };
+    ControlRow {
+        id: id.to_string(),
+        start_fails: start_passes.is_empty(),
+        reference_passes,
+        pass_to_pass,
+        excluded,
+        logs: [
+            start.log_tail.clone(),
+            reference.log_tail.clone(),
+            again.log_tail.clone(),
+        ],
+    }
+}
+
+/// Run one task's control rows (P6.5): the start state with the hidden
+/// tests applied, then the reference commit twice. Each in its own
+/// worktree at `wt_path`, removed after.
+pub fn control_task(
+    repo: &Path,
+    id: &str,
+    commit: &str,
+    check: &TaskCheck,
+    wt_path: &Path,
+    node_modules: Option<&Path>,
+    env: &CheckerEnv,
+) -> Result<ControlRow, String> {
+    let run_at = |rev: &str| -> Result<CheckResult, String> {
+        let wt = TaskWorktree::add(repo, rev, wt_path, node_modules)?;
+        let result = apply_hidden(repo, commit, wt.path(), &check.hidden)
+            .and_then(|()| run_checker(wt.path(), &check.checker, env));
+        wt.remove()?;
+        result
+    };
+    let start = run_at(&check.parent)?;
+    let reference = run_at(commit)?;
+    let again = run_at(commit)?;
+    Ok(judge_control(
+        id,
+        &check.fail_to_pass,
+        &start,
+        &reference,
+        &again,
+    ))
 }
 
 #[cfg(test)]
@@ -862,6 +1012,62 @@ pub(crate) mod tests {
         assert_eq!(rows[1]["type"], "outcome");
         assert_eq!(rows[1]["outcome"]["id"], "t1");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6.5: a task is kept only when the untouched start fails every
+    /// FAIL_TO_PASS test and the reference passes them all twice on a
+    /// compiled tree; PASS_TO_PASS is what passed in both reference runs,
+    /// FAIL_TO_PASS excluded. Each exclusion names its rule.
+    #[test]
+    fn the_control_rows_keep_or_exclude_by_rule() {
+        use TestStatus::*;
+        let f2p = vec!["new".to_string()];
+        let start = check(false, &[]);
+        let r1 = check(true, &[("new", Passed), ("old", Passed), ("flaky", Passed)]);
+        let r2 = check(true, &[("new", Passed), ("old", Passed), ("flaky", Failed)]);
+        let row = judge_control("t", &f2p, &start, &r1, &r2);
+        assert_eq!(row.excluded, None);
+        assert_eq!(row.pass_to_pass, vec!["old".to_string()]);
+        assert!(row.start_fails && row.reference_passes == [true, true]);
+
+        let passing_start = check(true, &[("new", Passed)]);
+        let row = judge_control("t", &f2p, &passing_start, &r1, &r2);
+        assert_eq!(
+            row.excluded.as_deref(),
+            Some("the untouched start passes a FAIL_TO_PASS test: new")
+        );
+
+        let once = check(true, &[("new", Failed)]);
+        let row = judge_control("t", &f2p, &start, &r1, &once);
+        assert_eq!(
+            row.excluded.as_deref(),
+            Some("the reference did not pass twice (run 2 missed: new)")
+        );
+
+        let row = judge_control("t", &[], &start, &r1, &r2);
+        assert_eq!(row.excluded.as_deref(), Some("no FAIL_TO_PASS test"));
+    }
+
+    /// P6.2: the TS compile step generates paraglide's messages before
+    /// svelte-check reads them (a fresh worktree has none; the vite plugin
+    /// only builds them when vitest starts), and every step must pass.
+    #[test]
+    fn the_ts_compile_steps_build_paraglide_before_svelte_check() {
+        let steps = ts_compile_steps();
+        let at = |tool: &str| steps.iter().position(|s| s[0] == tool).expect(tool);
+        assert!(at("svelte-kit") < at("svelte-check"));
+        assert!(at("paraglide-js") < at("svelte-check"));
+        let paraglide = &steps[at("paraglide-js")];
+        assert!(
+            paraglide
+                .windows(2)
+                .any(|w| w == ["--outdir", "./src/paraglide"])
+        );
+        assert!(
+            paraglide
+                .windows(2)
+                .any(|w| w == ["--project", "./project.inlang"])
+        );
     }
 
     /// P6.1: the task runs in a full checkout at the parent commit (the

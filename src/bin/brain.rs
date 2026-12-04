@@ -976,6 +976,13 @@ const VALUE_FLAGS: &[&str] = &[
     "wire",
     "model",
     "api-key-file",
+    // `brain coder bench` full-checkout tasks (rp8-replan P6): the base dir
+    // for the per-language worktrees, the shared cargo target dir, and the
+    // checker's wall cap.
+    "worktrees",
+    "target-dir",
+    "check-cap-secs",
+    "node-modules",
 ];
 
 /// Exit-code discipline: parse/flag misuse is a usage error (2), distinct from
@@ -2663,14 +2670,55 @@ fn cmd_entity_collisions(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The full-checkout runner's places (rp8-replan P6.1): the repo is the
+/// one the CLI runs in; worktrees and the shared cargo target dir default
+/// under the temp dir; the checker's cap defaults to 30 minutes.
+fn bench_full_checkout(
+    flag: &dyn Fn(&str) -> Option<String>,
+) -> Result<brain_server::coder_bench::FullCheckout, String> {
+    let top = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("git rev-parse: {e}"))?;
+    if !top.status.success() {
+        return Err("coder bench runs inside the repo (git rev-parse refused)".into());
+    }
+    let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let tmp = std::env::temp_dir();
+    let cap = match flag("check-cap-secs") {
+        Some(v) => v
+            .parse::<u64>()
+            .map_err(|_| format!("--check-cap-secs {v}: not a number of seconds"))?,
+        None => 1800,
+    };
+    Ok(brain_server::coder_bench::FullCheckout {
+        node_modules: flag("node-modules")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo.join("shell").join("node_modules")),
+        worktrees: flag("worktrees")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| tmp.join("coder-bench-wt")),
+        checker: brain_server::coder_bench_check::CheckerEnv {
+            cargo_target_dir: flag("target-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| tmp.join("coder-bench-target")),
+            cap: std::time::Duration::from_secs(cap),
+            scratch: tmp.join(format!("coder-bench-check-{}", std::process::id())),
+        },
+        repo,
+    })
+}
+
 fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let flag = |name: &str| -> Option<String> {
         flags.get(name).cloned().flatten().filter(|v| !v.is_empty())
     };
     let _ = positionals;
-    const USAGE: &str = "usage: brain coder bench --corpus PATH --db PATH [--arm scripted|live|gjc] \
-         [--wire NAME --base-url URL --model ID [--api-key-file PATH]]";
+    const USAGE: &str = "usage: brain coder bench --corpus PATH --db PATH \
+         [--arm scripted|live|gjc|control] \
+         [--wire NAME --base-url URL --model ID [--api-key-file PATH]] \
+         [--worktrees DIR --target-dir DIR --check-cap-secs N --node-modules DIR]";
     let Some(corpus) = flag("corpus") else {
         return usage_err(USAGE.into());
     };
@@ -2682,22 +2730,42 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
     // Each arm takes only its own flags: a stray one is a usage error,
     // never silently ignored.
     let stray = |allowed: &[&str]| -> Option<String> {
-        ["wire", "base-url", "model", "api-key-file"]
-            .iter()
-            .find(|name| flags.contains_key(**name) && !allowed.contains(name))
-            .map(|name| format!("--{name}"))
+        [
+            "wire",
+            "base-url",
+            "model",
+            "api-key-file",
+            "worktrees",
+            "target-dir",
+            "check-cap-secs",
+            "node-modules",
+        ]
+        .iter()
+        .find(|name| flags.contains_key(**name) && !allowed.contains(name))
+        .map(|name| format!("--{name}"))
     };
     if flags.contains_key("arm") && flag("arm").is_none() {
-        return usage_err("--arm needs a value (scripted | live | gjc)".into());
+        return usage_err("--arm needs a value (scripted | live | gjc | control)".into());
     }
     let arm = flag("arm").unwrap_or_else(|| "scripted".into());
+    const CHECKOUT: [&str; 4] = ["worktrees", "target-dir", "check-cap-secs", "node-modules"];
     let allowed: &[&str] = match arm.as_str() {
         "scripted" => &[],
-        "live" => &["wire", "base-url", "model", "api-key-file"],
-        "gjc" => &["model"],
+        "live" => &[
+            "wire",
+            "base-url",
+            "model",
+            "api-key-file",
+            "worktrees",
+            "target-dir",
+            "check-cap-secs",
+            "node-modules",
+        ],
+        "gjc" => &["model", "worktrees", "target-dir", "check-cap-secs"],
+        "control" => &CHECKOUT,
         other => {
             return Err(format!(
-                "unknown arm {other} (scripted | live | gjc); the T1 arm stays preregistered \
+                "unknown arm {other} (scripted | live | gjc | control); the T1 arm stays preregistered \
                  UNAVAILABLE (docs/coder/bench/RP8_PREREGISTRATION_2026-11-30.md section 2)"
             ));
         }
@@ -2713,6 +2781,15 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
         return usage_err(format!("--{name} needs a value"));
     }
     let tasks = brain_server::coder_bench::load_corpus(Path::new(&corpus))?;
+    let full_checkout = bench_full_checkout(&flag)?;
+    if arm == "control" {
+        let rows = brain_server::coder_bench::run_control(&tasks, &full_checkout)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rows).map_err(|e| format!("control rows: {e}"))?
+        );
+        return Ok(());
+    }
     let record = match arm.as_str() {
         "live" => {
             let (Some(wire), Some(base_url), Some(model)) =
