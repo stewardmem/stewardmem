@@ -11,7 +11,7 @@ are noted in release milestones.
 > and are **not** the live surface — the current schema and route inventory are
 > far larger and live in `docs/api.md` (routes) + `docs/API_CONTRACT.md`
 > (wire shapes), with the versioned schema guarded by the
-> `test_migration_schema_contract` test in `src/main.rs`. Treat §4/§5 as the
+> `test_migration_schema_contract` test in `tests/main_suite.rs`. Treat §4/§5 as the
 > historical baseline, not the contract.
 
 ---

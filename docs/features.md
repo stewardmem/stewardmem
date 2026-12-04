@@ -1,6 +1,6 @@
 # Features
 
-StewardMem packs a lot of capability into a single Rust binary. This page is the complete feature tour — grouped by what the feature does for you. It is a **living inventory of what is shipped**. The inventory was verified against the codebase at v1.29.2 (the governed model-identity/delivery line) and re-derived on 2026-11-28 against 1.29.49: the chat surface (below), the version-tagged bullets re-checked at their mechanisms, and the GUI claims rewritten to the shipped shell. If a capability is described here, it exists in the current source.
+StewardMem packs a lot of capability into a single Rust binary. This page is the complete feature tour — grouped by what the feature does for you. It is a **living inventory of what is shipped**. The inventory was verified against the codebase at v1.29.2 (the governed model-identity/delivery line), re-derived on 2026-11-28 against 1.29.49 (the chat surface below, the version-tagged bullets re-checked at their mechanisms, the GUI claims rewritten to the shipped shell), and re-verified on 2026-12-04 against 1.29.51 (the RP8 coder bench, gjc arm, and code-index surfaces — see `docs/cli-reference.md` and `BENCHMARKS.md`). If a capability is described here, it exists in the current source.
 
 ## Chat — the answer surface
 
