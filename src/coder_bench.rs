@@ -60,7 +60,7 @@ pub struct FullCheckout {
 }
 
 impl FullCheckout {
-    /// The worktree path and node_modules link for a task's language: one
+    /// The worktree path and node_modules source for a task's language: one
     /// fixed path per language keeps cargo's fingerprints across tasks.
     fn place(&self, task: &BenchTask) -> Result<(std::path::PathBuf, Option<&Path>), String> {
         let lang = if task.lang.is_empty() {

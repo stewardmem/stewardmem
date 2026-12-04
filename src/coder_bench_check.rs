@@ -32,7 +32,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// A task's full checkout (P6.1): a detached `git worktree` of `repo` at
-/// `rev`. A TS task's `shell/node_modules` links to the operator's
+/// `rev`. A TS task's `shell/node_modules` is a copy of the operator's
 /// installed one. `remove` takes the worktree away (the runner calls it
 /// after scoring); a worktree left behind is pruned on the next `add` at
 /// the same path, so a crash never wedges the next task.
@@ -83,9 +83,28 @@ impl TaskWorktree {
         if let Some(nm) = node_modules {
             let shell = path.join("shell");
             std::fs::create_dir_all(&shell).map_err(|e| format!("shell dir: {e}"))?;
-            let link = shell.join("node_modules");
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(nm, &link).map_err(|e| format!("node_modules link: {e}"))?;
+            // A copy, not a symlink: through a linked node_modules,
+            // svelte-check resolves a type exported from a `.svelte` file
+            // to the ambient `*.svelte` module and reports it missing, so a
+            // correct tree would fail to compile. On macOS `-c` clones the
+            // files (copy-on-write), which keeps the copy cheap.
+            let copy = shell.join("node_modules");
+            let mut cmd = Command::new("cp");
+            if cfg!(target_os = "macos") {
+                cmd.arg("-c");
+            }
+            let out = cmd
+                .arg("-R")
+                .arg(nm)
+                .arg(&copy)
+                .output()
+                .map_err(|e| format!("node_modules copy: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "node_modules copy: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
         }
         Ok(wt)
     }
@@ -584,7 +603,7 @@ pub fn end_state_digests(
 }
 
 /// The agent's whole diff against the start state (every path, new files
-/// included; the linked node_modules excluded) and its SHA-256 (P6.4).
+/// included; the copied node_modules excluded) and its SHA-256 (P6.4).
 /// Read before the hidden tests are applied.
 pub fn agent_diff(worktree: &Path) -> Result<(String, String), String> {
     // Add everything, then unstage the link: an exclude pathspec naming a
@@ -970,7 +989,7 @@ pub(crate) mod tests {
 
     /// P6.4: each touched file's end state is a SHA-256 (or "absent"),
     /// the agent's whole diff against the start is kept with its SHA-256,
-    /// and the linked node_modules never enters the diff.
+    /// and the copied node_modules never enters the diff.
     #[test]
     fn the_end_state_and_the_diff_are_digested() {
         let (repo, parent, _commit) = scratch_repo("digest");
@@ -1110,10 +1129,25 @@ pub(crate) mod tests {
         let list = git(&repo, &["worktree", "list"]).expect("list");
         assert!(!list.contains(&*path.to_string_lossy()), "{list}");
 
+        std::fs::create_dir_all(nm.join("pkg")).expect("nm pkg");
+        std::fs::write(nm.join("pkg/index.js"), "export {};\n").expect("nm file");
         let wt = TaskWorktree::add(&repo, &parent, &path, Some(&nm)).expect("add ts");
-        let link = wt.path().join("shell/node_modules");
-        assert_eq!(std::fs::read_link(&link).expect("link"), nm);
+        let copy = wt.path().join("shell/node_modules");
+        // A copy, not a symlink: svelte-check resolves `.svelte` type
+        // exports wrongly through a linked node_modules.
+        assert!(
+            !std::fs::symlink_metadata(&copy)
+                .expect("node_modules")
+                .file_type()
+                .is_symlink(),
+            "node_modules must be a real directory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(copy.join("pkg/index.js")).expect("copied file"),
+            "export {};\n"
+        );
         wt.remove().expect("remove");
+        assert!(nm.join("pkg/index.js").exists(), "the source is untouched");
         std::fs::remove_dir_all(&repo).ok();
     }
 }
