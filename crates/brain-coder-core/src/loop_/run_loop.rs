@@ -229,53 +229,30 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         let mut calls: Vec<PendingCall> = Vec::new();
         let mut assembler = ToolArgsAssembler::default();
         let mut wire_stop: Option<StopReason> = None;
-        let mut overflow = false;
 
         let stream_result = stream_fn.stream(&request);
         match stream_result {
             Err(e) => {
                 attempt.discard();
-                if let Some(reason) = classify_failure(&e, &mut invalid_prompt, &mut overflow) {
-                    if reason == StopReason::Maintenance {
-                        // The overflow arm (maintainContext's shape): an
-                        // armed compaction consults admission — admitted,
-                        // compact and RETRY the invocation on the rebuilt
-                        // context; refused, the run ends `Maintenance`
-                        // (the owner resumes; the RP5 posture).
-                        if overflow
-                            && compact_and_continue(
-                                stream_fn,
-                                config,
-                                context,
-                                &mut usage,
-                                &mut compaction_state,
-                            )
-                        {
-                            turns -= 1;
-                            continue 'outer;
-                        }
-                        stop_reason = StopReason::Maintenance;
-                        break 'outer;
-                    }
-                    // The invalid-prompt budget: ONE repaired resend.
-                    if reason == StopReason::Paused && invalid_prompt.allow_repaired_resend() {
-                        // The caller repairs the history; the resend is
-                        // the next outer iteration.
+                match on_failure(
+                    &e,
+                    stream_fn,
+                    config,
+                    context,
+                    &mut usage,
+                    &mut compaction_state,
+                    &mut invalid_prompt,
+                    &mut retries_left,
+                ) {
+                    FailureStep::Retry => {
                         turns -= 1;
                         continue 'outer;
                     }
-                    stop_reason = StopReason::Paused;
-                    break 'outer;
+                    FailureStep::Stop(reason) => {
+                        stop_reason = reason;
+                        break 'outer;
+                    }
                 }
-                // A retryable upstream fault: the caller's policy bounds
-                // the retries.
-                if retries_left > 0 {
-                    retries_left -= 1;
-                    turns -= 1;
-                    continue 'outer;
-                }
-                stop_reason = StopReason::Paused;
-                break 'outer;
             }
             Ok(events) => {
                 for event in events {
@@ -287,31 +264,25 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                             // retryable_discarded shape — the caller's
                             // policy retries the RUN).
                             attempt.discard();
-                            if classify_failure(&e, &mut invalid_prompt, &mut overflow)
-                                == Some(StopReason::Maintenance)
-                            {
-                                if overflow
-                                    && compact_and_continue(
-                                        stream_fn,
-                                        config,
-                                        context,
-                                        &mut usage,
-                                        &mut compaction_state,
-                                    )
-                                {
+                            match on_failure(
+                                &e,
+                                stream_fn,
+                                config,
+                                context,
+                                &mut usage,
+                                &mut compaction_state,
+                                &mut invalid_prompt,
+                                &mut retries_left,
+                            ) {
+                                FailureStep::Retry => {
                                     turns -= 1;
                                     continue 'outer;
                                 }
-                                stop_reason = StopReason::Maintenance;
-                                break 'outer;
+                                FailureStep::Stop(reason) => {
+                                    stop_reason = reason;
+                                    break 'outer;
+                                }
                             }
-                            if retries_left > 0 {
-                                retries_left -= 1;
-                                turns -= 1;
-                                continue 'outer;
-                            }
-                            stop_reason = StopReason::Paused;
-                            break 'outer;
                         }
                     };
                     match event {
@@ -695,27 +666,79 @@ fn compact_and_continue(
     }
 }
 
-/// The provider failure classifier (managedContextOverflow's shape): an
-/// upstream fault whose detail names the context window is MAINTENANCE
-/// (the owner resumes); the invalid-prompt marker drives the one-shot
-/// repaired resend; everything else is a retryable pause for the
-/// caller's policy.
-fn classify_failure(
-    e: &StreamError,
-    invalid_prompt: &mut InvalidPromptBreaker,
-    overflow: &mut bool,
-) -> Option<StopReason> {
+/// What a provider failure is (managedContextOverflow's shape): an
+/// upstream fault whose detail names the context window is an OVERFLOW;
+/// the invalid-prompt marker is a content fault; everything else is a
+/// retryable fault for the caller's policy. Pure: it spends no budget
+/// (rp8-replan P0.1 — the classifier used to spend the single repaired
+/// resend, and the caller then found it gone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Overflow,
+    InvalidPrompt,
+    Retryable,
+}
+
+fn classify_failure(e: &StreamError) -> FailureKind {
     let (StreamError::Upstream(detail) | StreamError::Protocol(detail)) = e else {
-        return None;
+        return FailureKind::Retryable;
     };
     if detail.contains("context_overflow") {
-        *overflow = true;
-        return Some(StopReason::Maintenance);
+        return FailureKind::Overflow;
     }
-    if detail.contains("invalid_prompt") && invalid_prompt.allow_repaired_resend() {
-        return Some(StopReason::Paused);
+    if detail.contains("invalid_prompt") {
+        return FailureKind::InvalidPrompt;
     }
-    None
+    FailureKind::Retryable
+}
+
+/// The loop's next step after a failed invocation.
+enum FailureStep {
+    /// Re-invoke: the turn is not counted.
+    Retry,
+    /// End the run with this reason.
+    Stop(StopReason),
+}
+
+/// One place for both failure paths (the stream refused, or failed
+/// mid-stream): an overflow compacts when armed and admitted, else ends
+/// `Maintenance`; an invalid prompt gets ONE resend per run, else ends
+/// `Paused`; anything else spends the retry budget, else ends `Paused`.
+#[allow(clippy::too_many_arguments)]
+fn on_failure(
+    e: &StreamError,
+    stream_fn: &dyn StreamFn,
+    config: &LoopConfig,
+    context: &mut AppendOnlyContext,
+    usage: &mut UsageTotal,
+    compaction_state: &mut CompactionState,
+    invalid_prompt: &mut InvalidPromptBreaker,
+    retries_left: &mut usize,
+) -> FailureStep {
+    match classify_failure(e) {
+        FailureKind::Overflow => {
+            if compact_and_continue(stream_fn, config, context, usage, compaction_state) {
+                FailureStep::Retry
+            } else {
+                FailureStep::Stop(StopReason::Maintenance)
+            }
+        }
+        FailureKind::InvalidPrompt => {
+            if invalid_prompt.allow_repaired_resend() {
+                FailureStep::Retry
+            } else {
+                FailureStep::Stop(StopReason::Paused)
+            }
+        }
+        FailureKind::Retryable => {
+            if *retries_left > 0 {
+                *retries_left -= 1;
+                FailureStep::Retry
+            } else {
+                FailureStep::Stop(StopReason::Paused)
+            }
+        }
+    }
 }
 
 /// The harmony-leak consult. The detector itself is the caller's (the

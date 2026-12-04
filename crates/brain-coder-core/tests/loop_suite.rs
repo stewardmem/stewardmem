@@ -36,6 +36,8 @@ struct ScriptedProvider {
 enum ScriptedRun {
     Events(Vec<AssistantMessageEvent>),
     Fails(StreamError),
+    /// The invocation itself is refused (the stream never opens).
+    Refuses(StreamError),
 }
 
 impl ScriptedProvider {
@@ -79,6 +81,11 @@ impl StreamFn for ScriptedProvider {
                 let e = e.clone();
                 runs.remove(0);
                 Ok(Box::new(std::iter::once(Err(e))))
+            }
+            ScriptedRun::Refuses(e) => {
+                let e = e.clone();
+                runs.remove(0);
+                Err(e)
             }
         }
     }
@@ -1068,4 +1075,38 @@ fn a_result_over_16_kib_is_cut_on_a_char_boundary_with_a_marker() {
         ),
         "the marker names what was cut"
     );
+}
+
+/// rp8-replan P0.1: an `invalid_prompt` refusal gets exactly ONE
+/// repaired resend. The classifier used to spend the single allowance and
+/// the caller asked again, so the resend never fired.
+#[test]
+fn an_invalid_prompt_refusal_gets_exactly_one_resend() {
+    for refused in [
+        ScriptedRun::Refuses(StreamError::Upstream("invalid_prompt".into())),
+        ScriptedRun::Fails(StreamError::Upstream("invalid_prompt".into())),
+    ] {
+        let provider = ScriptedProvider::new(vec![
+            refused,
+            ScriptedRun::Events(vec![text_delta("resent"), done_completed()]),
+        ]);
+        let fx = fixture();
+        let reg = tool_registry(&fx);
+        let (out, _events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+        assert_eq!(out.stop_reason, StopReason::Completed, "the resend fired");
+        assert_eq!(provider.invocations(), 2);
+    }
+
+    // A second invalid_prompt is not resent: the run pauses, and the
+    // retry budget is not spent on it.
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Refuses(StreamError::Upstream("invalid_prompt".into())),
+        ScriptedRun::Refuses(StreamError::Upstream("invalid_prompt".into())),
+        ScriptedRun::Events(vec![text_delta("never"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, _events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(provider.invocations(), 2, "one resend, then the stop");
 }
