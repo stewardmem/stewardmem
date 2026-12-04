@@ -306,7 +306,7 @@ impl WireTransport {
         &self,
         headers: HeaderMap,
         body: Vec<u8>,
-    ) -> mpsc::Receiver<Result<Vec<u8>, ProviderError>> {
+    ) -> mpsc::Receiver<Result<Vec<u8>, WireFailure>> {
         let (tx, rx) = mpsc::channel(WIRE_CHANNEL_CAP);
         let request = self.client.post(&self.url).headers(headers).body(body);
         self.handle
@@ -349,7 +349,7 @@ fn transport_failure(error: &reqwest::Error) -> ProviderError {
 /// chunk under both bounds. Every await that can block races `tx.closed()`.
 async fn pump(
     request: reqwest::RequestBuilder,
-    tx: mpsc::Sender<Result<Vec<u8>, ProviderError>>,
+    tx: mpsc::Sender<Result<Vec<u8>, WireFailure>>,
     max_bytes: usize,
 ) {
     let response = tokio::select! {
@@ -360,11 +360,31 @@ async fn pump(
     let response = match response {
         Ok(response) => response,
         Err(error) => {
-            let _ = tx.send(Err(transport_failure(&error))).await;
+            let _ = tx
+                .send(Err(WireFailure::Provider(transport_failure(&error))))
+                .await;
             return;
         }
     };
-    if let Err(failure) = status_failure(response.status()) {
+    let status = response.status();
+    if let Err(failure) = status_failure(status) {
+        // A 4xx that names the context window is the overflow the loop
+        // can compact on (rp8-replan P0.2). Only a bounded prefix of the
+        // body is read, and only the label crosses.
+        let failure = if status.is_client_error() {
+            let head = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                head = error_body_head(response) => head,
+            };
+            if names_context_overflow(&head) {
+                WireFailure::ContextOverflow
+            } else {
+                WireFailure::Provider(failure)
+            }
+        } else {
+            WireFailure::Provider(failure)
+        };
         let _ = tx.send(Err(failure)).await;
         return;
     }
@@ -385,13 +405,17 @@ async fn pump(
         let chunk = match item {
             Ok(chunk) => chunk,
             Err(error) => {
-                let _ = tx.send(Err(transport_failure(&error))).await;
+                let _ = tx
+                    .send(Err(WireFailure::Provider(transport_failure(&error))))
+                    .await;
                 return;
             }
         };
         total = total.saturating_add(chunk.len());
         if total > max_bytes {
-            let _ = tx.send(Err(ProviderError::Malformed)).await;
+            let _ = tx
+                .send(Err(WireFailure::Provider(ProviderError::Malformed)))
+                .await;
             return;
         }
         for &byte in chunk.iter() {
@@ -400,7 +424,9 @@ async fn pump(
             } else {
                 unbroken += 1;
                 if unbroken > MAX_SSE_LINE_BYTES {
-                    let _ = tx.send(Err(ProviderError::Malformed)).await;
+                    let _ = tx
+                        .send(Err(WireFailure::Provider(ProviderError::Malformed)))
+                        .await;
                     return;
                 }
             }
@@ -411,9 +437,60 @@ async fn pump(
     }
 }
 
+/// What the pump can report: a kernel provider failure, or a 4xx whose
+/// body names the context window (rp8-replan P0.2). Local to the coder
+/// wire: [`ProviderError`] stays closed for every other caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WireFailure {
+    Provider(ProviderError),
+    ContextOverflow,
+}
+
+/// The most of a refusal's body the pump reads to classify it.
+const ERROR_BODY_HEAD_BYTES: usize = 8 * 1024;
+
+/// Read at most [`ERROR_BODY_HEAD_BYTES`] of a refusal's body; a read
+/// error ends the read with what arrived.
+async fn error_body_head(response: reqwest::Response) -> String {
+    let mut body = response.bytes_stream();
+    let mut head: Vec<u8> = Vec::new();
+    while head.len() < ERROR_BODY_HEAD_BYTES {
+        match body.next().await {
+            Some(Ok(chunk)) => head.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    head.truncate(ERROR_BODY_HEAD_BYTES);
+    String::from_utf8_lossy(&head).to_ascii_lowercase()
+}
+
+/// The context-length refusals of llama-server ("exceeds the available
+/// context size", `n_ctx`), OpenAI (`context_length_exceeded`, "maximum
+/// context length") and Anthropic ("prompt is too long"). `lower` is
+/// already lowercased.
+fn names_context_overflow(lower: &str) -> bool {
+    [
+        "exceeds the available context size",
+        "exceed_context_size",
+        "context_length_exceeded",
+        "maximum context length",
+        "context length",
+        "prompt is too long",
+        "\"n_ctx\"",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 /// The kernel failure → the crate's stream failure. Labels only (the
 /// failure code), never provider prose.
-fn stream_error(failure: ProviderError) -> StreamError {
+fn stream_error(failure: WireFailure) -> StreamError {
+    let failure = match failure {
+        WireFailure::ContextOverflow => {
+            return StreamError::Upstream("context_overflow".to_string());
+        }
+        WireFailure::Provider(failure) => failure,
+    };
     let code = failure.code().to_string();
     match failure {
         ProviderError::Refused => StreamError::Upstream(code),
@@ -429,7 +506,7 @@ fn stream_error(failure: ProviderError) -> StreamError {
 /// dropping the source drops the receiver — the pump's cancel.
 pub(crate) struct ChannelByteSource {
     handle: tokio::runtime::Handle,
-    rx: mpsc::Receiver<Result<Vec<u8>, ProviderError>>,
+    rx: mpsc::Receiver<Result<Vec<u8>, WireFailure>>,
     finished: bool,
 }
 
@@ -1086,6 +1163,47 @@ mod tests {
         let transport = transport(&rt, &url, addr, fast_limits());
         let err = first_error(transport.open_source(HeaderMap::new(), b"{}".to_vec()));
         assert!(matches!(err, Some(StreamError::Transport(_))), "{err:?}");
+    }
+
+    /// rp8-replan P0.2: a 4xx whose body names the context window reaches
+    /// the crate as `context_overflow`, so the loop's compaction can fire.
+    /// The bodies are the shapes llama-server, OpenAI and Anthropic send;
+    /// only the label crosses, never the provider's prose. Any other 4xx
+    /// stays `provider_refused`.
+    #[test]
+    fn a_context_length_refusal_maps_to_context_overflow() {
+        let overflow_bodies = [
+            r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":33012,"n_ctx":32768}}"#,
+            r#"{"error":{"message":"This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208000 tokens > 200000 maximum"}}"#,
+        ];
+        let rt = runtime();
+        for body in overflow_bodies {
+            let reply = format!(
+                "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let (addr, _log) = spawn_witness(&rt, vec![Reply::Whole(reply.into_bytes())]);
+            let url = format!("http://127.0.0.1:{}/v1/chat/completions", addr.port());
+            let transport = transport(&rt, &url, addr, fast_limits());
+            let err = first_error(transport.open_source(HeaderMap::new(), b"{}".to_vec()));
+            assert_eq!(
+                err,
+                Some(StreamError::Upstream("context_overflow".into())),
+                "{body}"
+            );
+        }
+        let other = r#"{"error":{"message":"invalid api key","type":"auth"}}"#;
+        let reply = format!(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{other}",
+            other.len()
+        );
+        let (addr, _log) = spawn_witness(&rt, vec![Reply::Whole(reply.into_bytes())]);
+        let url = format!("http://127.0.0.1:{}/v1/chat/completions", addr.port());
+        let transport = transport(&rt, &url, addr, fast_limits());
+        let err = first_error(transport.open_source(HeaderMap::new(), b"{}".to_vec()));
+        assert_eq!(err, Some(StreamError::Upstream("provider_refused".into())));
     }
 
     /// The cancel law: dropping the byte source mid-body releases the
