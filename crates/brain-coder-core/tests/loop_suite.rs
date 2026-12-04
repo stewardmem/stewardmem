@@ -31,6 +31,8 @@ use brain_engine_sdk::env::ToolDef;
 struct ScriptedProvider {
     runs: Mutex<Vec<ScriptedRun>>,
     invocations: AtomicUsize,
+    /// Each request's messages, one Debug line per message.
+    requests: Mutex<Vec<Vec<String>>>,
 }
 
 enum ScriptedRun {
@@ -45,6 +47,7 @@ impl ScriptedProvider {
         Self {
             runs: Mutex::new(runs),
             invocations: AtomicUsize::new(0),
+            requests: Mutex::new(Vec::new()),
         }
     }
 
@@ -56,12 +59,16 @@ impl ScriptedProvider {
 impl StreamFn for ScriptedProvider {
     fn stream(
         &self,
-        _request: &StreamRequest<'_>,
+        request: &StreamRequest<'_>,
     ) -> Result<
         Box<dyn Iterator<Item = Result<AssistantMessageEvent, StreamError>> + '_>,
         StreamError,
     > {
         self.invocations.fetch_add(1, Ordering::SeqCst);
+        self.requests
+            .lock()
+            .expect("requests")
+            .push(request.messages.iter().map(|m| format!("{m:?}")).collect());
         let mut runs = self.runs.lock().expect("script");
         let Some(run) = runs.first_mut() else {
             return Err(StreamError::Protocol(
@@ -1329,6 +1336,7 @@ fn old_tool_results_are_cleared_in_one_batch_past_the_threshold() {
         clear_tool_results: Some(ClearPolicy {
             threshold_tokens: 5_000,
             keep_last: 2,
+            rearm_growth_tokens: 0,
         }),
         ..LoopConfig::coding(20)
     };
@@ -1349,4 +1357,105 @@ fn old_tool_results_are_cleared_in_one_batch_past_the_threshold() {
     // The context stays under the threshold plus one turn's growth.
     let tokens = ctx.assemble_bytes().len() / 4;
     assert!(tokens < 5_000 + 1_500, "{tokens}");
+}
+
+/// A read tool for the clearing pins: `big*` paths return ~4,000 tokens,
+/// any other path a two-byte body.
+fn sized_read_registry() -> ToolRegistry<'static> {
+    let tool = ToolDef::new(
+        "read",
+        "returns a body sized by its path",
+        r#"{"type":"object","properties":{"path":{"type":"string"}}}"#,
+        |_env, args| {
+            Ok(if args.contains("\"big") {
+                "y".repeat(16_000)
+            } else {
+                "ok".to_string()
+            })
+        },
+    );
+    ToolRegistry::from_defs(vec![tool])
+}
+
+fn read_runs(paths: &[&str]) -> Vec<ScriptedRun> {
+    let mut runs: Vec<ScriptedRun> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            ScriptedRun::Events(
+                call_events(&format!("c{i}"), "read", &format!(r#"{{"path":"{p}"}}"#))
+                    .into_iter()
+                    .chain(std::iter::once(done_completed()))
+                    .collect(),
+            )
+        })
+        .collect();
+    runs.push(ScriptedRun::Events(vec![
+        text_delta("done"),
+        done_completed(),
+    ]));
+    runs
+}
+
+fn stubs_in(request: &[String]) -> usize {
+    request
+        .iter()
+        .map(|m| m.matches("[result of read").count())
+        .sum()
+}
+
+fn clearing_config() -> LoopConfig {
+    use brain_coder_core::loop_::run_loop::ClearPolicy;
+    LoopConfig {
+        clear_tool_results: Some(ClearPolicy {
+            threshold_tokens: 5_000,
+            keep_last: 2,
+            rearm_growth_tokens: 4_000,
+        }),
+        ..LoopConfig::coding(30)
+    }
+}
+
+/// rp8-replan pre-S7': once a batch has fired, a turn that adds little
+/// does not clear again, even while the kept results alone stay above
+/// the threshold: every later request extends the one before it, so the
+/// engine's prefix cache holds. (The S6' pilot's evidence: with
+/// re-clearing every turn, the last 8 requests of one task each reused
+/// only ~2.7k cached tokens.)
+#[test]
+fn clearing_fires_once_and_not_again_without_growth() {
+    let provider =
+        ScriptedProvider::new(read_runs(&["big0", "big1", "big2", "s0", "s1", "s2", "s3"]));
+    let reg = sized_read_registry();
+    let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &clearing_config());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let requests = provider.requests.lock().expect("requests").clone();
+    let first = requests
+        .iter()
+        .position(|r| stubs_in(r) > 0)
+        .expect("a batch fired");
+    for (i, pair) in requests[first..].windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert!(
+            b.len() >= a.len() && b[..a.len()] == a[..],
+            "request {} rewrote the prefix of request {}",
+            first + i + 1,
+            first + i
+        );
+    }
+    assert_eq!(stubs_in(requests.last().expect("last")), 1, "one batch");
+}
+
+/// The other face: after the context has grown past the last batch's
+/// size by the re-arm margin, the next batch fires.
+#[test]
+fn clearing_fires_again_after_real_growth() {
+    let provider = ScriptedProvider::new(read_runs(&["big0", "big1", "big2", "big3", "big4"]));
+    let reg = sized_read_registry();
+    let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &clearing_config());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let requests = provider.requests.lock().expect("requests").clone();
+    let counts: Vec<usize> = requests.iter().map(|r| stubs_in(r)).collect();
+    let rises = counts.windows(2).filter(|w| w[1] > w[0]).count();
+    assert!(rises >= 2, "a second batch fired after growth: {counts:?}");
 }

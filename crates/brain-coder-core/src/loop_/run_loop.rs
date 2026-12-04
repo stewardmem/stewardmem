@@ -77,6 +77,10 @@ pub struct ClearPolicy {
     pub threshold_tokens: usize,
     /// The most recent results always kept whole.
     pub keep_last: usize,
+    /// After a batch, the next one waits until the estimate has grown
+    /// this much past the size the batch left; until then the prompt
+    /// stays stable, even above the threshold.
+    pub rearm_growth_tokens: usize,
 }
 
 /// The coding preset's clearing policy: 20k tokens (on a 32k window),
@@ -84,6 +88,7 @@ pub struct ClearPolicy {
 pub const DEFAULT_CLEAR_POLICY: ClearPolicy = ClearPolicy {
     threshold_tokens: 20_000,
     keep_last: 4,
+    rearm_growth_tokens: 4_000,
 };
 
 impl LoopConfig {
@@ -274,6 +279,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     } = deps;
     let mut usage = UsageTotal::default();
     let mut turns = 0usize;
+    // The context estimate the last clearing batch left (None: none yet).
+    let mut clear_floor: Option<u64> = None;
     let mut malformed = MalformedBreaker::default();
     let mut invalid_prompt = InvalidPromptBreaker::default();
     let mut retries_left = config.max_retries;
@@ -311,18 +318,33 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         turns += 1;
         emit(&AgentEvent::TurnStart);
 
-        // Proactive clearing (rp8-replan P3.1), before the request is
-        // built: one batch when the estimate passes the threshold.
-        if let Some(policy) = config.clear_tool_results
-            && crate::loop_::compact::tokens_estimate(context.assemble_bytes().len())
-                > policy.threshold_tokens as u64
-        {
-            let calls = call_index(context.messages());
-            let stub = |id: &str| cleared_stub(calls.get(id));
-            if context.clear_tool_results(policy.keep_last, &stub) > 0 {
-                // A cleared result may be asked for again: that is not a
-                // repeat.
-                repeats.clear();
+        // Proactive clearing, before the request is built: one batch when
+        // the estimate passes the threshold. After a batch, the next waits
+        // until the context has grown by the re-arm margin past what the
+        // batch left; when the kept results alone stay above the
+        // threshold, the prompt stays stable instead of sliding the stub
+        // forward every turn (which defeats the engine's prefix cache).
+        if let Some(policy) = config.clear_tool_results {
+            let estimate = crate::loop_::compact::tokens_estimate(context.assemble_bytes().len());
+            // A context that shrank (a compaction) lowers the floor.
+            if let Some(floor) = clear_floor
+                && estimate < floor
+            {
+                clear_floor = Some(estimate);
+            }
+            let armed = clear_floor
+                .is_none_or(|floor| estimate > floor + policy.rearm_growth_tokens as u64);
+            if armed && estimate > policy.threshold_tokens as u64 {
+                let calls = call_index(context.messages());
+                let stub = |id: &str| cleared_stub(calls.get(id));
+                if context.clear_tool_results(policy.keep_last, &stub) > 0 {
+                    // A cleared result may be asked for again: that is
+                    // not a repeat.
+                    repeats.clear();
+                    clear_floor = Some(crate::loop_::compact::tokens_estimate(
+                        context.assemble_bytes().len(),
+                    ));
+                }
             }
         }
 
