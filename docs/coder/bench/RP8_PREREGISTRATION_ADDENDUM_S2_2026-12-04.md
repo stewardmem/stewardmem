@@ -5,8 +5,8 @@ engine (`RP8_S1_ENGINE_2026-12-04.md`). Current result: **Arms 1 and 2
 pass.** Arm 3 does not load (its architecture is not in upstream
 llama.cpp). Arm 4 produces valid tool calls but is **DROPPED by the
 operator**: it does not fit this 16 GB host. Arm 5 is blocked on the
-mlx-serve install. A sixth candidate is preregistered and waits for its
-files. §1 to §6 below are the first run, on the first engine, and stay
+mlx-serve install. **Arm 6** (an operator amendment, §7.4) **passes**.
+§1 to §6 below are the first run, on the first engine, and stay
 as written. **Written before any S6/S7 run.** §5, amended by §7.3, is
 the preregistration addendum of record.
 
@@ -215,6 +215,7 @@ flag spelled anew: `--mlock` is now `--load-mode mmap+mlock`.
 | 3 SenseNova-Loop-9B | `unknown model architecture: 'sensenova_loop'` | not run | not run | not loadable: support is unmerged upstream |
 | 4 Inkling-2-Mini | mmap+mlock: SIGKILL during load; mmap: health 200 at the 12 s poll | 3/3 valid | 4 calls, all valid, before the stop | **DROPPED** by the operator (§7.2) |
 | 5 Looped-Bonsai | not run | not run | not run | blocked on the mlx-serve install |
+| 6 qwen3.5-9b-pi-codemode-lora | Arm 2's base plus `--lora`, adapter loaded at scale 1.0; server listening at 4.2 s, mmap+mlock | 3/3 valid | edit ok:true, completed | **PASS** (§7.4) |
 
 Every capture and every live response was parsed with the parser of
 §4a. L-1 as in §2: `BRAIN_GDL_PROVIDER_*` count 0, loopback only, each
@@ -271,11 +272,11 @@ Added by the operator 2026-12-04, before any S6/S7 run, the way Arm 5
 entered: **Arm 6**, the operator's LoRA adaptation of Qwen3.5-9B for the pi
 code mode. Its cost is close to Arm 2's, but it is numbered 6 because it
 was appended after the five preregistered slots; the run order puts it
-right after Arm 2, and the pin file's numbering is settled when its row
-lands. Its files are still being fetched.
+right after Arm 2. The pin file keeps the number 6 (slot order), and
+records the run order on the arm's row.
 
 What is known (2026-12-04): the source is
-`xdannys9/Qwen3.5-9B-pi-codemode-adapted@b2c4c928` (92 files, large
+`xdannys9/Qwen3.5-9B-pi-codemode-adapted@b2c4c928e3bdf040068d85f7edcd94613ad635ed` (92 files, large
 files checked against the hub's sha256). The adapters are PEFT LoRA
 over `Qwen/Qwen3.5-9B`; the base is not included. Preregistered: the
 repo-root default adapter (v3 repo-strict, checkpoint 12) only; the v1
@@ -289,3 +290,43 @@ drives this kernel's native loop and its six tools, so the arm is
 measured outside its training setup. It runs only after its own S2 on this engine and its S3 pins
 (the adapter's digest, and the base model's if it is applied to a base
 at load). Until then it has no row in the pin file and does not run.
+
+**The conversion (2026-12-04, on the bench host).** The adapter files
+were copied from the operator's checkout and checked against the
+repo's own manifest. `adapter_model.safetensors` sha256
+`a310b664330093a279ab0679319823036decfdf487a6e078f29ff1182127bbac`.
+The converter needs the base model's config and tokenizer, not its
+weights: `config.json`, `tokenizer.json` and `tokenizer_config.json`
+were fetched from `Qwen/Qwen3.5-9B@c202236235762e1c871ad0ccb60c8ee5ba337b9a`.
+The converter is `convert_lora_to_gguf.py` from the same upstream
+checkout as S1's engine (`59b71652`), run in a virtual environment
+with Python 3.13.18, torch 2.11.0, numpy 2.2.6, transformers 4.57.6
+and that checkout's `gguf-py` (the conversion's console output was not
+saved; these versions were read back from the environment after the
+run). Result: `qwen35-9b-pi-codemode-v3-ckpt12-lora-f16.gguf`,
+256 tensors, all F16 (read from the file's header: `general.type`
+adapter, `adapter.type` lora, `adapter.lora.alpha` 64, architecture
+`qwen35`), 116,410,176 bytes, sha256
+`e76d318fcd110a5979aa0d3f2f560676c9489c3fde3fb572a5f79c649394c4a4`.
+The server's `/lora-adapters` endpoint lists it loaded at scale 1.0.
+
+**The S2 run.** Arm 2's pinned base GGUF plus `--lora <the file
+above>`, otherwise the flags of §7.3 with `--load-mode mmap+mlock`.
+
+- Fixture probe: 3/3 captures valid, each a `read` call with JSON
+  object arguments, ending Completed. Usage 729 in / 56 out, thinking
+  present (28 `reasoning_content` chunks in the first capture).
+  Generation about 20.3 tokens/s, prompt reading about 205 tokens/s.
+- Live probe: one `edit` call with
+  `{"path":"notes.txt","old_string":"alpha","new_string":"beta"}`,
+  ok:true, then a text answer, `stop_reason: completed`. The file ended
+  correct (`beta`, `second line`). The model edited without reading
+  first.
+- Swap after the run: 1.86 GB used (one reading; Arm 4's thrash run
+  read 3.8 GB). L-1 as in §2.
+
+**Arm 6 PASSES S2** and is pinned at S3 as runnable. The two caveats
+above stand and are recorded with its row: a Q4_K_M base, and a run
+outside its training setup. The adapter adds about 116 MB to Arm 2's
+footprint. Generation was about 20.3 tokens/s against Arm 2's about
+22.0 on this engine, about 8% slower; one run each, not a measurement.
