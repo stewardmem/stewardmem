@@ -11,9 +11,13 @@
 //!   `write_files`, `bash` only with `exec`); `max_turns` (counted at each
 //!   `turn_start`, so turn N+1 is killed as it opens) and `max_wall` are
 //!   enforced HERE from the event stream, not trusted to the child. gjc's
-//!   own `--tools` is the gate; a tool event outside the granted list (at
-//!   its start or its end) is a detected gate bypass: the run is killed and
-//!   the bypass is named (`run_end:bypass:<tool>`).
+//!   own `--tools` is the gate. A call to a tool outside the granted list
+//!   that gjc refuses ("Tool X not found") never ran: it is counted
+//!   (`unoffered:<tool>:<n>`) and the third ends the run
+//!   (`run_end:unoffered_tools`). A tool outside the list that RAN (its
+//!   end without that refusal) is a detected gate bypass: the run is
+//!   killed and the bypass is named (`run_end:bypass:<tool>`)
+//!   (rp8-replan P6.6, D4).
 //! - **The audit law.** One WorkflowHost audit row for the run's start, one
 //!   per tool effect (`tool_execution_end`), one for the end (a spawn that
 //!   fails still closes its start row). The `audit:tool:<id>` phase is sent
@@ -221,6 +225,9 @@ pub(crate) struct Mapped {
     /// A tool effect ended: (call id, tool name, ok). Checked against the
     /// envelope and audited by the caller.
     pub tool_end: Option<(String, String, bool)>,
+    /// The ended call was gjc's own refusal of an unknown tool (an error
+    /// end reading "Tool <name> not found"): it never ran (rp8-replan P6.6).
+    pub tool_refused: bool,
     /// A tool call started: its name, checked against the envelope.
     pub tool_start: Option<String>,
     /// A turn opened (the turn budget counts these).
@@ -294,6 +301,7 @@ pub(crate) fn map_event(value: &serde_json::Value, workdir: &[String]) -> Mapped
                 preview,
                 truncated,
             });
+            mapped.tool_refused = !ok && text.contains(&format!("Tool {name} not found"));
             mapped.tool_end = Some((call_id, name, ok));
         }
         "turn_start" => mapped.turn_start = true,
@@ -374,6 +382,10 @@ impl GjcExecutor {
     }
 }
 
+/// The refused calls to un-granted tools that end a run (rp8-replan
+/// P6.6, D4; the native loop's `unoffered_strikes` in the coding preset).
+const UNOFFERED_STRIKES: usize = 3;
+
 /// How a run ended, from the seam's seat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum End {
@@ -382,6 +394,8 @@ enum End {
     Deadline,
     MaxTurns,
     Bypass(String),
+    /// Too many refused calls to un-granted tools (rp8-replan P6.6, D4).
+    UnofferedTools,
     Protocol(&'static str),
     AuditFailed,
     NoTerminal,
@@ -395,6 +409,7 @@ impl End {
             End::Deadline => "deadline".into(),
             End::MaxTurns => "max_turns".into(),
             End::Bypass(tool) => format!("bypass:{tool}"),
+            End::UnofferedTools => "unoffered_tools".into(),
             End::Protocol(why) => format!("protocol:{why}"),
             End::AuditFailed => "audit_failed".into(),
             End::NoTerminal => "no_terminal".into(),
@@ -561,6 +576,7 @@ impl Executor for GjcExecutor {
             let mut end: Option<End> = None;
             let mut turns = 0u32; // turns OPENED
             let mut effects = 0u64;
+            let mut unoffered = 0usize; // refused calls to un-granted tools
             // Any audit write that failed, whatever else named the end.
             let mut audit_failed = false;
             let mut read_total = 0usize;
@@ -591,16 +607,26 @@ impl Executor for GjcExecutor {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) else {
                     continue;
                 };
-                let mapped = map_event(&value, &workdir_text);
-                if let Some(name) = &mapped.tool_start
-                    && !tools.contains(&name.as_str())
-                {
-                    end.get_or_insert(End::Bypass(name.clone()));
-                }
+                let mut mapped = map_event(&value, &workdir_text);
+                // rp8-replan P6.6 (D4): a call to an un-granted tool is not
+                // a bypass at its start; gjc's own `--tools` gate refuses
+                // it. Only an un-granted tool that RAN (its end without
+                // gjc's refusal) is a bypass; a refused one is counted, and
+                // the UNOFFERED_STRIKES-th ends the run.
                 let mut audited: Option<String> = None;
                 if let Some((call_id, name, ok)) = &mapped.tool_end {
                     if !tools.contains(&name.as_str()) {
-                        end.get_or_insert(End::Bypass(name.clone()));
+                        if mapped.tool_refused {
+                            unoffered += 1;
+                            mapped.events.push(ExecutorEvent::Phase {
+                                name: format!("unoffered:{name}:{unoffered}"),
+                            });
+                            if unoffered >= UNOFFERED_STRIKES {
+                                end.get_or_insert(End::UnofferedTools);
+                            }
+                        } else {
+                            end.get_or_insert(End::Bypass(name.clone()));
+                        }
                     }
                     effects += 1;
                     let status = if *ok {
@@ -1073,8 +1099,9 @@ echo '{"type":"agent_end","stopReason":"completed"}'"#,
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A tool outside the envelope is a gate bypass: the run is killed and
-    /// named, and its tool never counts as granted.
+    /// A tool outside the envelope that RAN is a gate bypass (rp8-replan
+    /// P6.6, D4: the evidence is its end without gjc's refusal): the run is
+    /// killed and named, and its tool never counts as granted.
     #[test]
     fn a_tool_outside_the_envelope_is_a_named_bypass() {
         let dir = scratch("bypass");
@@ -1083,6 +1110,7 @@ echo '{"type":"agent_end","stopReason":"completed"}'"#,
         let gjc = stub(
             &dir,
             r#"echo '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"id"}}'
+echo '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"uid=501"}]}}'
 sleep 30
 echo '{"type":"agent_end","stopReason":"completed"}'"#,
         );
@@ -1100,6 +1128,67 @@ echo '{"type":"agent_end","stopReason":"completed"}'"#,
             started.elapsed() < Duration::from_secs(10),
             "the child was killed, not awaited"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// rp8-replan P6.6 (D4): a call to an un-granted tool that gjc refused
+    /// ("Tool X not found", an error end) never ran: it is counted, not a
+    /// bypass, and the run goes on to its own end.
+    #[test]
+    fn a_refused_ungranted_call_is_counted_not_a_bypass() {
+        let dir = scratch("refused");
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let gjc = stub(
+            &dir,
+            r#"echo '{"type":"turn_start"}'
+echo '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"id"}}'
+echo '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"Tool bash not found"}]}}'
+echo '{"type":"turn_end"}'
+echo '{"type":"agent_end","stopReason":"completed"}'"#,
+        );
+        let exec = GjcExecutor::new(gjc, None, host(&dir));
+        let events = drain(
+            exec.run(
+                task(&ws, envelope(true, true, false)),
+                CancellationToken::new(),
+            )
+            .expect("the run starts"),
+        );
+        assert_eq!(run_end(&events), "completed", "{events:?}");
+        assert!(events.contains(&Ok(ExecutorEvent::Phase {
+            name: "unoffered:bash:1".into()
+        })));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// rp8-replan P6.6 (D4): the third refused un-granted call ends the run
+    /// `unoffered_tools`; the child is killed, not awaited.
+    #[test]
+    fn three_refused_ungranted_calls_end_the_run() {
+        let dir = scratch("strikes");
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let gjc = stub(
+            &dir,
+            r#"for i in 1 2 3; do
+echo '{"type":"tool_execution_start","toolCallId":"c'$i'","toolName":"bash","args":{}}'
+echo '{"type":"tool_execution_end","toolCallId":"c'$i'","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"Tool bash not found"}]}}'
+done
+sleep 30
+echo '{"type":"agent_end","stopReason":"completed"}'"#,
+        );
+        let exec = GjcExecutor::new(gjc, None, host(&dir));
+        let started = Instant::now();
+        let events = drain(
+            exec.run(
+                task(&ws, envelope(true, true, false)),
+                CancellationToken::new(),
+            )
+            .expect("the run starts"),
+        );
+        assert_eq!(run_end(&events), "unoffered_tools", "{events:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
         std::fs::remove_dir_all(&dir).ok();
     }
 
