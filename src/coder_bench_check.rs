@@ -541,6 +541,71 @@ pub fn touched_changed(
     Ok(false)
 }
 
+/// SHA-256 as lowercase hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// Each touched file's end state as SHA-256 hex, or "absent" (P6.4).
+pub fn end_state_digests(
+    worktree: &Path,
+    files: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    files
+        .iter()
+        .map(|f| match std::fs::read(worktree.join(f)) {
+            Ok(b) => Ok((f.clone(), sha256_hex(&b))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((f.clone(), "absent".into())),
+            Err(e) => Err(format!("{f}: {e}")),
+        })
+        .collect()
+}
+
+/// The agent's whole diff against the start state (every path, new files
+/// included; the linked node_modules excluded) and its SHA-256 (P6.4).
+/// Read before the hidden tests are applied.
+pub fn agent_diff(worktree: &Path) -> Result<(String, String), String> {
+    git(
+        worktree,
+        &["add", "-A", "--", ".", ":(exclude)shell/node_modules"],
+    )?;
+    let diff = git(
+        worktree,
+        &[
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-ext-diff",
+            "--no-color",
+            "HEAD",
+        ],
+    )?;
+    let digest = sha256_hex(diff.as_bytes());
+    Ok((diff, digest))
+}
+
+/// Keep a task's trajectory under `dir` as JSON lines: the run's own
+/// lines, then `{"type":"outcome","outcome":...}` (P6.4).
+pub fn write_trajectory(
+    dir: &Path,
+    task_id: &str,
+    lines: &[String],
+    outcome: &serde_json::Value,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("trajectory dir: {e}"))?;
+    let path = dir.join(format!("{task_id}.jsonl"));
+    let mut text = String::new();
+    for l in lines {
+        text.push_str(l);
+        text.push('\n');
+    }
+    text.push_str(&serde_json::json!({"type": "outcome", "outcome": outcome}).to_string());
+    text.push('\n');
+    std::fs::write(&path, text).map_err(|e| format!("trajectory: {e}"))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -741,6 +806,62 @@ pub(crate) mod tests {
         assert!(touched_changed(&repo, &parent, wt.path(), &files).expect("deleted"));
         wt.remove().expect("remove");
         std::fs::remove_dir_all(&repo).ok();
+    }
+
+    /// P6.4: each touched file's end state is a SHA-256 (or "absent"),
+    /// the agent's whole diff against the start is kept with its SHA-256,
+    /// and the linked node_modules never enters the diff.
+    #[test]
+    fn the_end_state_and_the_diff_are_digested() {
+        let (repo, parent, _commit) = scratch_repo("digest");
+        let nm = repo.join("nm-source");
+        std::fs::create_dir_all(&nm).expect("nm");
+        let path = repo.with_extension("wt");
+        let wt = TaskWorktree::add(&repo, &parent, &path, Some(&nm)).expect("add");
+        std::fs::write(wt.path().join("a.txt"), "three\n").expect("a");
+        std::fs::write(wt.path().join("b.txt"), "new\n").expect("b");
+        let files = vec!["a.txt".to_string(), "gone.txt".to_string()];
+        let digests = end_state_digests(wt.path(), &files).expect("digests");
+        assert_eq!(
+            digests,
+            vec![
+                // sha256 of "three\n"
+                (
+                    "a.txt".to_string(),
+                    "f6936912184481f5edd4c304ce27c5a1a827804fc7f329f43d273b8621870776".to_string()
+                ),
+                ("gone.txt".to_string(), "absent".to_string()),
+            ]
+        );
+        let (diff, digest) = agent_diff(wt.path()).expect("diff");
+        assert!(diff.contains("+three"), "{diff}");
+        assert!(diff.contains("b.txt"), "{diff}");
+        assert!(!diff.contains("node_modules"), "{diff}");
+        assert_eq!(digest, sha256_hex(diff.as_bytes()));
+        let (again, _) = agent_diff(wt.path()).expect("again");
+        assert_eq!(again, diff, "digesting twice reads the same diff");
+        wt.remove().expect("remove");
+        std::fs::remove_dir_all(&repo).ok();
+    }
+
+    /// P6.4: the trajectory is kept as JSON lines under the store: the
+    /// run's own lines, then one outcome line.
+    #[test]
+    fn the_trajectory_is_json_lines_under_the_store() {
+        let dir = std::env::temp_dir().join(format!("coder-bench-traj-{}", std::process::id()));
+        let lines = vec![r#"{"type":"turn_start"}"#.to_string()];
+        let outcome = serde_json::json!({"id": "t1", "resolve": false});
+        let path = write_trajectory(&dir, "t1", &lines, &outcome).expect("write");
+        assert_eq!(path, dir.join("t1.jsonl"));
+        let text = std::fs::read_to_string(&path).expect("read");
+        let rows: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("a JSON line"))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["type"], "outcome");
+        assert_eq!(rows[1]["outcome"]["id"], "t1");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// P6.1: the task runs in a full checkout at the parent commit (the
