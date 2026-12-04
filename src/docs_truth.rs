@@ -1638,6 +1638,20 @@ mod pins {
                     .push(label.clone());
             }
         }
+        // Arm 5's amendment (2026-12-04, before S6): the pinned launch
+        // carries --no-pld and --prefill-chunk 512, which the pin check
+        // compares argument by argument.
+        let argv: Vec<&str> = arms[4]["launch_argv"]
+            .as_array()
+            .expect("Arm 5 pins launch_argv")
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect();
+        assert!(argv.contains(&"--no-pld"), "Arm 5 launches with PLD off");
+        assert!(
+            argv.windows(2).any(|w| w == ["--prefill-chunk", "512"]),
+            "Arm 5 pins the prefill chunk to 512"
+        );
         for (i, arm) in arms.iter().enumerate() {
             assert_eq!(arm["arm"].as_u64(), Some(i as u64 + 1), "slot order");
             let files = arm["files"].as_array().expect("files");

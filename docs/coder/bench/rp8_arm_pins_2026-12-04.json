@@ -63,10 +63,10 @@
         }
       ],
       "libraries_note": "the binary links libllama, libmlx, libmlxc and libwebp from libexec/ by absolute path (libjaccl and libsharpyuv through them, by @loader_path) and loads mlx.metallib from there; the binary's digest alone does not cover that code, so every libexec file is pinned, the prefix is pinned, and the checker refuses an unpinned file in libexec/ or a binary outside the prefix",
-      "run_flags": "LOOPED_QWEN38_NUM_PASSES=3 --host 127.0.0.1 --port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1 --reasoning-budget 4096; sysctl iogpu.wired_limit_mb=13800 (set by the operator, resets at reboot)",
+      "run_flags": "LOOPED_QWEN38_NUM_PASSES=3 --host 127.0.0.1 --port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1 --reasoning-budget 4096 --no-pld --prefill-chunk 512; sysctl iogpu.wired_limit_mb=13800 (set by the operator, resets at reboot)",
       "linkage": "dynamic",
       "install_prefix": "/opt/homebrew/Cellar/mlx-serve/26.11.4",
-      "auto_sized": "at load, from free memory: prefill chunk 512 tokens (sized down from 8192; --prefill-chunk overrides) and a 0 MB hot-cache budget. PLD (prompt-lookup speculative decoding) is ON by default (draft_len 5, key_len 3, spec_exact false). S2 ran with all three as stated; whether S6/S7 pin --prefill-chunk 512 and pass --no-pld is an operator decision before S6"
+      "auto_sized": "at load, from free memory: prefill chunk (sized down from 8192 to 512 at S2) and a 0 MB hot-cache budget. PLD (prompt-lookup speculative decoding) is ON by default (draft_len 5, key_len 3, spec_exact false) and was on for S2. AMENDMENT (the operator, 2026-12-04, before any S6/S7 run): --no-pld (no speculative path, matching MTP off) and --prefill-chunk 512 (the chunk no longer moves with free memory). The hot-cache budget is not pinned"
     }
   ],
   "arms": [
@@ -533,7 +533,31 @@
       "fixed_dirs": {
         "local install (the mlx-serve home directory)": "~/.mlx-serve"
       },
-      "launch": "/usr/bin/env -i HOME=\"$HOME\" LOOPED_QWEN38_NUM_PASSES=3 /opt/homebrew/Cellar/mlx-serve/26.11.4/bin/mlx-serve --model <the arm5 pack directory> --host 127.0.0.1 --port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1 --reasoning-budget 4096"
+      "launch": "/usr/bin/env -i HOME=\"$HOME\" LOOPED_QWEN38_NUM_PASSES=3 /opt/homebrew/Cellar/mlx-serve/26.11.4/bin/mlx-serve --model <the arm5 pack directory> --host 127.0.0.1 --port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1 --reasoning-budget 4096 --no-pld --prefill-chunk 512",
+      "launch_argv": [
+        "/usr/bin/env",
+        "-i",
+        "HOME=<home>",
+        "LOOPED_QWEN38_NUM_PASSES=3",
+        "/opt/homebrew/Cellar/mlx-serve/26.11.4/bin/mlx-serve",
+        "--model",
+        "<pack>",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8080",
+        "--ctx-size",
+        "32768",
+        "--no-vision",
+        "--os-reserve-gib",
+        "1",
+        "--reasoning-budget",
+        "4096",
+        "--no-pld",
+        "--prefill-chunk",
+        "512"
+      ],
+      "launch_note": "the pin check takes the launch after `--` and refuses any argv that is not launch_argv exactly (<home> is $HOME, <pack> is the pack directory given to the check); a launch without --no-pld or --prefill-chunk 512 refuses"
     },
     {
       "arm": 6,

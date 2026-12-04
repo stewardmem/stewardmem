@@ -4,6 +4,7 @@
 #
 #   scripts/rp8-arm-pin-check.sh <arm-number> <engine-binary> <model-dir>
 #   scripts/rp8-arm-pin-check.sh <arm-number> <engine-binary> <source>=<dir> [<source>=<dir>...]
+#   ... [-- <launch argv>]   (required when the arm pins launch_argv)
 #
 # Each pinned file is looked up by its relative path under the directory of
 # ITS OWN source (an arm with one source takes one plain directory; Arm 5
@@ -23,8 +24,10 @@
 # and every file in its library dirs must be pinned. An arm may name fixed
 # dirs (the directory given must be the one the engine reads), closed dirs
 # (only pinned files allowed) and a pack (each symlink must resolve to its
-# pinned target). The launch environment is not checked here: an arm that
-# needs it pins its launch line in the JSON.
+# pinned target). An arm that pins launch_argv (Arm 5: the env -i line with
+# --no-pld and --prefill-chunk 512) must be given its launch after `--`, and
+# any argv that differs from the pin refuses; <home> stands for $HOME and
+# <pack> for the pack directory given to the check.
 # Reads only; hashes with Python's hashlib (sha256); makes no network call.
 set -euo pipefail
 
@@ -54,6 +57,10 @@ def sha256(path):
     return h.hexdigest()
 
 pins_path, arm_no, engine_bin, dir_args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+launch = None
+if "--" in dir_args:
+    i = dir_args.index("--")
+    dir_args, launch = dir_args[:i], dir_args[i + 1:]
 try:
     pins = json.load(open(pins_path))
 except (OSError, ValueError) as e:
@@ -200,6 +207,23 @@ for f in arm["files"]:
         bad += 1
     else:
         print(f"ok  {f['path']} {got}")
+# A pinned launch is compared argument by argument: a launch that drops or
+# changes a flag (PLD back on, a moving prefill chunk) does not start.
+want_argv = arm.get("launch_argv")
+if want_argv is not None:
+    if not launch:
+        refuse(f"arm {arm_no} pins its launch: pass it after `--`")
+    subst = {"<home>": os.environ.get("HOME", ""), "<pack>": dirs.get((pack or {}).get("source"), "")}
+    want = list(want_argv)
+    for k, v in subst.items():
+        want = [a.replace(k, v) for a in want]
+    if launch != want:
+        print(f"MISMATCH launch: pinned {want}, got {launch}", file=sys.stderr)
+        bad += 1
+    else:
+        print("ok  launch matches launch_argv")
+elif launch:
+    refuse(f"arm {arm_no} pins no launch_argv; nothing to check the launch against")
 if bad:
     refuse(f"arm {arm_no} has {bad} unpinned or mismatched item(s); the run does not start", 1)
 print(f"PINNED: arm {arm_no} ({arm['name']}) matches every pin")
