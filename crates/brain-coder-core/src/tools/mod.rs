@@ -335,6 +335,75 @@ mod tests {
         assert!(last.ends_with("\";"), "cut on a line boundary: {last}");
     }
 
+    /// rp8-replan P1.1: read pages. `offset` (1-based line) and `limit`
+    /// (lines, default 200) pick the window; a window that stops before
+    /// the end says how to continue; a past-the-end offset says how long
+    /// the file is.
+    #[test]
+    fn pinned_read_pages_with_offset_and_limit() {
+        let tree = TempTree::new("read-page");
+        let body: String = (1..=450).map(|i| format!("row {i}\n")).collect();
+        tree.write("long.txt", &body);
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let reg = ToolRegistry::tier0();
+
+        let first = reg
+            .dispatch(&env, "read", r#"{"path":"long.txt"}"#)
+            .expect("read");
+        assert!(first.starts_with("1\u{2192}row 1\n"));
+        assert!(first.contains("200\u{2192}row 200\n"));
+        assert!(
+            !first.contains("201\u{2192}"),
+            "default window is 200 lines"
+        );
+        assert!(
+            first.ends_with("[lines 1-200 of 450; continue with offset=201]\n"),
+            "{}",
+            &first[first.len() - 80..]
+        );
+
+        let mid = reg
+            .dispatch(
+                &env,
+                "read",
+                r#"{"path":"long.txt","offset":201,"limit":50}"#,
+            )
+            .expect("read");
+        assert!(mid.starts_with("201\u{2192}row 201\n"));
+        assert!(mid.ends_with("[lines 201-250 of 450; continue with offset=251]\n"));
+
+        let tail = reg
+            .dispatch(&env, "read", r#"{"path":"long.txt","offset":401}"#)
+            .expect("read");
+        assert!(tail.starts_with("401\u{2192}row 401\n"));
+        assert!(
+            tail.ends_with("450\u{2192}row 450\n"),
+            "the end needs no footer"
+        );
+
+        let past = reg
+            .dispatch(&env, "read", r#"{"path":"long.txt","offset":900}"#)
+            .expect("read");
+        assert_eq!(
+            past,
+            "[offset 900 is past the end: the file has 450 lines]\n"
+        );
+
+        // The byte cap still binds inside a window.
+        let wide: String = (1..=300)
+            .map(|i| format!("{i} {}\n", "w".repeat(200)))
+            .collect();
+        tree.write("wide.txt", &wide);
+        let out = reg
+            .dispatch(&env, "read", r#"{"path":"wide.txt","limit":300}"#)
+            .expect("read");
+        assert!(out.len() <= TOOL_OUTPUT_CAP);
+        let footer = out.lines().last().expect("footer");
+        assert!(footer.starts_with("[lines 1-"), "{footer}");
+        assert!(footer.contains("of 300; continue with offset="), "{footer}");
+    }
+
     /// The path-escape guard: `..` segments and absolute paths outside the
     /// root are refused, before the seam is asked.
     #[test]
