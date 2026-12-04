@@ -122,7 +122,7 @@ pub struct TaskOutcome {
     pub tests_inherited: bool,
     /// The mismatches, named (path, expected bytes, got bytes).
     pub mismatches: Vec<String>,
-    /// The categorical end reason (`stall`, `max_turns`, ...).
+    /// The categorical end reason (`completed`, `turn_budget`, `stalled`, ...).
     pub end: String,
     /// The task's wall time, run only (rp8-replan P5: sizes the cap).
     pub wall_ms: u64,
