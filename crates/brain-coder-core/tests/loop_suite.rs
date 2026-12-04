@@ -1260,3 +1260,34 @@ fn no_edit_by_turn_fifteen_gets_one_nudge() {
     assert_eq!(nudged, vec![15], "after turn 15's results (user msg 15)");
     assert_eq!(results.len(), 18);
 }
+
+/// rp8-replan P4.3 (D4): a call to a tool that is not offered is refused
+/// with the offered list and counted; the third ends the run, end reason
+/// `unoffered_tools`. Nothing ran.
+#[test]
+fn three_unoffered_tool_calls_end_the_run() {
+    use brain_coder_core::loop_::run_loop::EndDetail;
+    let runs: Vec<ScriptedRun> = (0..5)
+        .map(|_| {
+            ScriptedRun::Events(
+                call_events("b", "bash", r#"{"cmd":"ls"}"#)
+                    .into_iter()
+                    .chain(std::iter::once(done_completed()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let provider = ScriptedProvider::new(runs);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(out.end, EndDetail::UnofferedTools);
+    assert_eq!(out.turns, 3);
+    let results = tool_results(&ctx);
+    assert_eq!(results.len(), 3);
+    for r in &results {
+        assert!(r.contains("bash is not offered"), "{r}");
+        assert!(r.contains("the tools are: probe"), "{r}");
+    }
+    assert!(results[2].contains("run ended"), "{}", results[2]);
+}

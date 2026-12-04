@@ -61,6 +61,10 @@ pub struct LoopConfig {
     /// One nudge after this turn's results when no edit or write has
     /// succeeded yet (rp8-replan P4.2); `None` is off.
     pub no_edit_nudge_at: Option<usize>,
+    /// Calls to tools that are not offered end the run at this many
+    /// (rp8-replan P4.3, D4); each is refused with the offered list.
+    /// `None` keeps only the malformed breaker.
+    pub unoffered_strikes: Option<usize>,
 }
 
 impl LoopConfig {
@@ -74,6 +78,7 @@ impl LoopConfig {
             budget_nudges: true,
             stall_detector: true,
             no_edit_nudge_at: Some(NO_EDIT_NUDGE_TURN),
+            unoffered_strikes: Some(UNOFFERED_STRIKES),
             ..Self::default()
         }
     }
@@ -102,6 +107,8 @@ pub enum EndDetail {
     MalformedTerminal,
     /// The repeat detector ended the run.
     Stalled,
+    /// Too many calls to tools that are not offered (D4).
+    UnofferedTools,
     /// Cancelled.
     Cancelled,
 }
@@ -118,6 +125,7 @@ impl Default for LoopConfig {
             budget_nudges: false,
             stall_detector: false,
             no_edit_nudge_at: None,
+            unoffered_strikes: None,
         }
     }
 }
@@ -261,6 +269,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         std::collections::HashMap::new();
     // Whether any edit or write has succeeded this run (P4.2).
     let mut edited = false;
+    // Calls to tools that are not offered, this run (P4.3).
+    let mut unoffered = 0usize;
 
     'outer: loop {
         // The boundary cancel check (A4 rehearsal): the real seam drops
@@ -618,6 +628,21 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                         }
                         Err(e) => (false, format!("refused: {}", e.refusal_text()), false),
                     }
+                } else if let Some(limit) = config.unoffered_strikes {
+                    unoffered += 1;
+                    let offered: Vec<&str> =
+                        registry.defs().iter().map(|d| d.name.as_str()).collect();
+                    let mut text = format!(
+                        "refused: {} is not offered; the tools are: {}",
+                        call.name,
+                        offered.join(", ")
+                    );
+                    if unoffered >= limit {
+                        text.push_str(&format!(
+                            " [harness] run ended: {unoffered} calls to tools that are not offered"
+                        ));
+                    }
+                    (false, text, false)
                 } else {
                     (false, format!("unknown tool {}", call.name), false)
                 };
@@ -678,6 +703,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         // The malformed circuit: ALL calls malformed counts the TURN.
         if all_malformed {
             match malformed.on_malformed_turn() {
+                // With the strike counter on, the refusal already names the
+                // offered tools; the generic synthetic text would hide it.
+                MalformedDecision::SyntheticRecovery if config.unoffered_strikes.is_some() => {}
                 MalformedDecision::SyntheticRecovery => {
                     // The synthetic tool_result error rides the batch's
                     // results; the model's next turn sees the refusal.
@@ -732,6 +760,14 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             end = EndDetail::Stalled;
             break 'outer;
         }
+        if config
+            .unoffered_strikes
+            .is_some_and(|limit| unoffered >= limit)
+        {
+            stop_reason = StopReason::Paused;
+            end = EndDetail::UnofferedTools;
+            break 'outer;
+        }
 
         // The steer boundary after the batch: any pending steering lands
         // as the next user message before the model's next turn.
@@ -754,6 +790,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
 /// The repeat detector's thresholds (rp8-replan P4.1).
 pub const STALL_WARN_AT: usize = 3;
 pub const STALL_END_AT: usize = 4;
+/// Un-offered tool calls that end a run (D4).
+pub const UNOFFERED_STRIKES: usize = 3;
 /// The turn after which a run with no edit is nudged once (P4.2).
 pub const NO_EDIT_NUDGE_TURN: usize = 15;
 /// The tools whose success changes the workspace.

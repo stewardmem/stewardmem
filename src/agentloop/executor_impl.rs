@@ -232,6 +232,7 @@ impl Executor for CoderExecutor {
                 budget_nudges: false,
                 stall_detector: false,
                 no_edit_nudge_at: None,
+                unoffered_strikes: None,
             };
 
             // Tier 1 (RP7): the read-only set plus the write path
