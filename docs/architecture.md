@@ -8,10 +8,13 @@ embeddings are computed in-process — the static `model2vec` model by default
 (the edge contract), with optional neural tiers behind feature flags (see
 [Retrieval engine](#retrieval-engine)).
 
-The server package builds **eight binaries**: `brain-server` (the runtime this
-page describes, `src/main.rs`) plus seven tools declared as `[[bin]]` in
-`Cargo.toml` — `brain`, `mcp`, `bench`, `brain-migrate-rehearse`,
-`brain-connector-stub`, `brain-connector-gh`, `brain-connector-crm`. The pure
+The server package builds **ten binaries**: `brain-server` (the runtime this
+page describes, `src/main.rs`) plus nine tools declared as `[[bin]]` in
+`Cargo.toml` — `brain`, `mcp`, `bench` (`bench` feature), `cascade_bench`
+(`cascade-bench` feature), `brain-migrate-rehearse` (`migrate` feature),
+`brain-connector-stub`, `brain-connector-gh` (`connector-github` feature),
+`brain-connector-crm` (`connector-crm` feature), and the test-only
+`classify-probe`. The pure
 engine cores live in a **second workspace** (`crates/` — the delivery, evolve,
 engine-SDK, interview/care/consensus/executor/aftersales/evidence/troubleshoot
 cores, the gold-sets corpus, the fuzz harness and the legal-rule resolver);
@@ -836,16 +839,20 @@ disables them:
    tiers propose and never promote; the release approve and promote routes refuse agent
    principals outright.
 
-**The capability vocabulary is closed, and it is eleven entries** (`CAN_ACTIONS`, `src/role.rs`):
+**The capability vocabulary is closed, and it is twelve entries** (`CAN_ACTIONS`, `src/role.rs`):
 
 ```
-read · write · approve · reject · calibrate · release_quarantine · dsar_export · purge · admin · workflow · shared_pool
+read · write · approve · publish · reject · calibrate · release_quarantine · dsar_export · purge · admin · workflow · scaffold_sign · shared_pool
 ```
 
-The agent preset holds `["read", "write", "shared_pool"]`. Ten gate a real route or a real
-gate composition — `calibrate` (agreement), `release_quarantine` (disposition),
-`dsar_export`, `purge`, `admin`, `workflow`, and `shared_pool` (the record gate's owner
-half, read by `effective_filter`). `shared_pool` is the one that is NOT a route gate: it is
+The agent preset holds `["read", "write", "shared_pool"]`. The route- and gate-facing
+capabilities are `calibrate` (agreement), `release_quarantine` (disposition),
+`dsar_export`, `purge`, `admin`, `workflow`, `scaffold_sign` (the scaffold registry's one
+promotion act, held by the `scaffold-signer` preset), and `shared_pool` (the record gate's
+owner half, read by `effective_filter`). `publish` is its OWN capability, deliberately not
+implied by `approve`: it is granted to the four roles that already carry `approve`, and a
+role that accepts a draft into memory is not thereby granted the right to publish it as an
+external-facing article. `shared_pool` is the one that is NOT a route gate: it is
 the explicit grant behind "this role may read across owners", carried by five presets and
 enumerated in `SHARED_POOL_ROLES` — because `owner_filter` used to widen silently, and a
 read-only compliance preset inheriting that string inherited an Admin-scale read with
@@ -853,14 +860,12 @@ nothing to fail. A role carrying any item outside this list is **rejected at wri
 (`Role::validate`), and the only production writer of the roles table is the handler that
 calls it.
 
-**⚠️ A KNOWN DEFECT, disclosed rather than absorbed: `publish` is unsatisfiable.**
-KCS article publication is gated on the `publish` capability, but `publish` is **not** in
-`CAN_ACTIONS`. No production path can therefore store a role holding it, so
-`authorize_role(.., "publish")` denies **every principal that has roles — including the
-`admin` preset** — and passes principals that have none. **KCS article publication is
-impossible for every role-bearing principal today.** The fix is minting `publish` into
-`CAN_ACTIONS`; it is not fixed here because the vocabulary is frozen for this round. The
-finding is carried in `src/authz/gates.rs` with its own pins.
+**A retired defect, kept visible: `publish` was unsatisfiable.** KCS article publication
+was gated on the `publish` capability while `publish` was not in `CAN_ACTIONS`, which made
+publication impossible for every role-bearing principal (including `admin`). It is fixed:
+`publish` is minted into `CAN_ACTIONS` and granted deliberately to the four roles that
+already carry `approve`; the deny-only-by-construction class in `src/authz/gates.rs` is
+now EMPTY, and `tests/rbac_evaluation_pins.rs` is what catches a regression.
 
 **⚠️ An undisclosed default worth knowing: `BRAIN_RBAC_ROLELESS_POSTURE` defaults to
 `pass`.** A principal holding no role bypasses every `authorize_role` gate. Role gates bind by

@@ -60,14 +60,20 @@ list, or when a crate the server actually calls is still called a scaffold.
 - `brain-aftersales-core` (dispositions/evidence/gates), `brain-interview-core`,
   `brain-care-core`, `brain-fuzz` (corpus replay).
 
-**Filled, with a disclosed gap** — carries a decision core but has **no**
-tests: `brain-troubleshoot-core` (advisor/evidence/gates/kernel/subagents).
-Listed as Filled because it is called, not because it is covered.
+**Filled, with a disclosed gap** — carries a decision core but has **no** tests of its
+own: `brain-troubleshoot-core` (advisor/evidence/gates/kernel/subagents). It is **called**
+in production by the steward harness's engine (`tools/steward-harness/src/engine.rs`)
+and, test-side, by `brain-aftersales-core`'s gate tests; the crate itself carries zero
+`#[test]` functions, so the gap note is about coverage, not about use.
 
-**Scaffolds** (lib-only by design, no callers): `legal-rules-db`. It is the
-largest remaining scaffold by line count, so the earlier grouping of it
-alongside the two engine cores above was the clearest symptom of this
-classification rotting.
+**Consumed scaffolds-to-be, one already consumed**: `legal-rules-db` is the largest
+remaining crate by line count and was long the clearest symptom of this classification
+rotting. Its pure-kernel body is still exercised only through the server's legal-rules
+door — `src/handlers/workflow.rs` opens its read-only DB (`open_readonly`,
+`current_version_for`, `pin_head`), so the strict "no callers" phrasing no longer holds;
+what remains scaffold-shaped is that nothing in the default workflow drives it yet.
+(The `docs_truth` pin watches the Scaffold bullet so consumed engines cannot be
+silently re-classified as scaffolds.)
 
 The harness reference implementation lives in `tools/steward-harness`
 (see [API reference — workflow](api.md)).
