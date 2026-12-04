@@ -105,3 +105,5 @@ bench inherits them preregistered.
 - P9.1 (2026-12-05): the harness addendum (D1 to D7, the system prompt
   verbatim, the loop settings, the engine flags, the corpus rule, the
   gjc prompt, the pilot): `RP8_PREREGISTRATION_ADDENDUM_HARNESS_2026-12-05.md`.
+- P9.2 (2026-12-05): the S6' pilot record (not scored; the wall cap
+  fixed at 3,600 s per task): `RP8_S6P_PILOT_2026-12-05.md`.
