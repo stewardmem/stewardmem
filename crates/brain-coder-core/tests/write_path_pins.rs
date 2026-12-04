@@ -660,3 +660,102 @@ fn unarmed_overflow_still_ends_maintenance_immediately() {
     assert_eq!(out.stop_reason, StopReason::Maintenance);
     let _ = &provider; // the unused fixture keeps the type imported
 }
+
+// ── rp8-replan P1.3: exact, then normalized; no guessing ────────────────
+
+/// A miss on exact text that matches after normalizing curly quotes,
+/// dash variants, NBSP and trailing whitespace lands, and touches only
+/// the matched span.
+#[test]
+fn edit_lands_after_normalizing_quotes_dashes_and_trailing_space() {
+    let registry = ToolRegistry::tier1();
+    let (mut env, dir) = writable_env();
+    env.read_only = false;
+    seed(
+        &dir,
+        "n.rs",
+        "// keep “this” – as is\nlet s = \"a\u{a0}b\";   \nlet t = 1;\n",
+    );
+    registry
+        .dispatch(
+            &env,
+            "edit",
+            r#"{"path":"n.rs","old_string":"let s = \"a b\";\nlet t = 1;","new_string":"let s = \"ab\";\nlet t = 2;"}"#,
+        )
+        .expect("a normalized match lands");
+    let landed = std::fs::read_to_string(dir.join("n.rs")).expect("file");
+    assert_eq!(
+        landed, "// keep “this” – as is\nlet s = \"ab\";\nlet t = 2;\n",
+        "only the matched span changed"
+    );
+}
+
+/// No partial-line guessing: an old_string that is only similar is
+/// refused, the file is untouched, and the refusal names the closest
+/// line by number.
+#[test]
+fn edit_refuses_a_near_miss_and_names_the_closest_line() {
+    let registry = ToolRegistry::tier1();
+    let (mut env, dir) = writable_env();
+    env.read_only = false;
+    let body = "fn one() {}\nfn alpha_beta(x: u32) -> u32 { x }\nfn three() {}\n";
+    seed(&dir, "f.rs", body);
+    let err = registry
+        .dispatch(
+            &env,
+            "edit",
+            r#"{"path":"f.rs","old_string":"fn alpha_bet(x: u32) -> u32 { x }","new_string":"fn gamma() {}"}"#,
+        )
+        .expect_err("a near miss refuses");
+    let message = err.refusal_text();
+    assert!(message.contains("line 2"), "names the line: {message}");
+    assert!(message.contains("alpha_beta"), "quotes it: {message}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("f.rs")).expect("file"),
+        body,
+        "untouched"
+    );
+}
+
+/// The read tool's `N→` gutter pasted into old_string is stripped.
+#[test]
+fn edit_strips_a_pasted_line_number_gutter() {
+    let registry = ToolRegistry::tier1();
+    let (mut env, dir) = writable_env();
+    env.read_only = false;
+    seed(&dir, "g.rs", "fn a() {}\nfn b() {}\nfn c() {}\n");
+    registry
+        .dispatch(
+            &env,
+            "edit",
+            r#"{"path":"g.rs","old_string":"2→fn b() {}\n3→fn c() {}","new_string":"fn b2() {}\nfn c() {}"}"#,
+        )
+        .expect("the gutter is stripped");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("g.rs")).expect("file"),
+        "fn a() {}\nfn b2() {}\nfn c() {}\n"
+    );
+}
+
+/// Success says what changed: a snippet around the change with line
+/// numbers, and the file's new line count.
+#[test]
+fn edit_success_returns_a_snippet_and_the_line_count() {
+    let registry = ToolRegistry::tier1();
+    let (mut env, dir) = writable_env();
+    env.read_only = false;
+    let body: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    seed(&dir, "s.txt", &body);
+    let out = registry
+        .dispatch(
+            &env,
+            "edit",
+            r#"{"path":"s.txt","old_string":"line 10\n","new_string":"line 10\nline 10b\n"}"#,
+        )
+        .expect("edit");
+    assert!(out.contains("21 lines"), "the new count: {out}");
+    assert!(out.contains("7\u{2192}line 7\n"), "3 lines before: {out}");
+    assert!(out.contains("11\u{2192}line 10b\n"), "the change: {out}");
+    assert!(out.contains("14\u{2192}line 13\n"), "3 lines after: {out}");
+    assert!(!out.contains("6\u{2192}line 6\n"), "no more: {out}");
+}

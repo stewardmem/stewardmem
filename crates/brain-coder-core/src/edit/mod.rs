@@ -6,6 +6,7 @@
 
 pub mod apply_patch;
 pub mod diff;
+pub mod exact;
 pub mod hashline;
 pub mod lock;
 pub(crate) mod native;
