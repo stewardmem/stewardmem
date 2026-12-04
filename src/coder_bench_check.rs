@@ -473,6 +473,74 @@ pub fn run_checker(
     }
 }
 
+/// One task's scores (P6.3, D5). The end reason is recorded beside
+/// these, never folded into them: the final worktree is scored whatever
+/// the run's end.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Score {
+    /// A touched file differs from the start state.
+    pub changed: bool,
+    /// compile@1: the checker compiled AND a touched file changed.
+    pub compile: bool,
+    /// test@1: compiled, every test the checker ran is green (at least
+    /// one passed), AND a touched file changed.
+    pub tests: bool,
+    /// resolve@1: compiled, every FAIL_TO_PASS and PASS_TO_PASS test
+    /// reported passed.
+    pub resolve: bool,
+    /// The listed tests that did not pass (failed or never reported).
+    pub f2p_missed: Vec<String>,
+    pub p2p_missed: Vec<String>,
+}
+
+/// Score one checker result against the task's lists.
+pub fn score(check: &CheckResult, f2p: &[String], p2p: &[String], changed: bool) -> Score {
+    let missed = |names: &[String]| -> Vec<String> {
+        names
+            .iter()
+            .filter(|n| check.results.get(*n) != Some(&TestStatus::Passed))
+            .cloned()
+            .collect()
+    };
+    let f2p_missed = missed(f2p);
+    let p2p_missed = missed(p2p);
+    let all_green = check.results.values().all(|s| *s != TestStatus::Failed)
+        && check.results.values().any(|s| *s == TestStatus::Passed);
+    Score {
+        changed,
+        compile: check.compiled && changed,
+        tests: check.compiled && all_green && changed,
+        resolve: check.compiled
+            && !f2p.is_empty()
+            && f2p_missed.is_empty()
+            && p2p_missed.is_empty(),
+        f2p_missed,
+        p2p_missed,
+    }
+}
+
+/// Whether any touched file in the worktree differs from `start`
+/// (created, deleted, or different bytes).
+pub fn touched_changed(
+    repo: &Path,
+    start: &str,
+    worktree: &Path,
+    files: &[String],
+) -> Result<bool, String> {
+    for f in files {
+        let before = file_at(repo, start, f)?;
+        let after = match std::fs::read(worktree.join(f)) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{f}: {e}")),
+        };
+        if before != after {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -612,6 +680,67 @@ pub(crate) mod tests {
         assert_eq!(results["a.test.ts > two"], TestStatus::Failed);
         assert_eq!(results["a.test.ts > three"], TestStatus::Ignored);
         assert!(parse_vitest("not json").is_none());
+    }
+
+    fn check(compiled: bool, rows: &[(&str, TestStatus)]) -> CheckResult {
+        CheckResult {
+            compiled,
+            results: rows.iter().map(|(n, s)| (n.to_string(), *s)).collect(),
+            log_tail: String::new(),
+        }
+    }
+
+    /// P6.3 (D5): compile@1 and test@1 need a changed touched file, so a
+    /// no-op fails them; resolve@1 is FAIL_TO_PASS and PASS_TO_PASS green
+    /// on a compiled tree; a listed test the checker never reported is
+    /// a miss, named.
+    #[test]
+    fn scoring_follows_d5() {
+        use TestStatus::*;
+        let f2p = vec!["new".to_string()];
+        let p2p = vec!["old".to_string()];
+        let green = check(
+            true,
+            &[("new", Passed), ("old", Passed), ("other", Ignored)],
+        );
+        let s = score(&green, &f2p, &p2p, true);
+        assert!(s.compile && s.tests && s.resolve, "{s:?}");
+
+        let s = score(&green, &f2p, &p2p, false);
+        assert!(!s.compile && !s.tests, "a no-op fails compile@1 and test@1");
+
+        let red = check(true, &[("new", Failed), ("old", Passed)]);
+        let s = score(&red, &f2p, &p2p, true);
+        assert!(s.compile && !s.tests && !s.resolve);
+        assert_eq!(s.f2p_missed, vec!["new".to_string()]);
+
+        let missing = check(true, &[("old", Passed)]);
+        let s = score(&missing, &f2p, &p2p, true);
+        assert!(!s.resolve);
+        assert_eq!(s.f2p_missed, vec!["new".to_string()]);
+
+        let broken = check(false, &[]);
+        let s = score(&broken, &f2p, &p2p, true);
+        assert!(!s.compile && !s.tests && !s.resolve);
+        assert_eq!(s.p2p_missed, vec!["old".to_string()]);
+    }
+
+    /// P6.3: "changed" compares each touched file's bytes in the worktree
+    /// with the start state; a file created or deleted is a change.
+    #[test]
+    fn a_touched_file_changed_is_read_against_the_start_state() {
+        let (repo, parent, _commit) = scratch_repo("changed");
+        let path = repo.with_extension("wt");
+        let wt = TaskWorktree::add(&repo, &parent, &path, None).expect("add");
+        let files = vec!["a.txt".to_string(), "new.txt".to_string()];
+        assert!(!touched_changed(&repo, &parent, wt.path(), &files).expect("same"));
+        std::fs::write(wt.path().join("new.txt"), "x").expect("new");
+        assert!(touched_changed(&repo, &parent, wt.path(), &files).expect("new"));
+        std::fs::remove_file(wt.path().join("new.txt")).expect("rm");
+        std::fs::remove_file(wt.path().join("a.txt")).expect("rm a");
+        assert!(touched_changed(&repo, &parent, wt.path(), &files).expect("deleted"));
+        wt.remove().expect("remove");
+        std::fs::remove_dir_all(&repo).ok();
     }
 
     /// P6.1: the task runs in a full checkout at the parent commit (the
