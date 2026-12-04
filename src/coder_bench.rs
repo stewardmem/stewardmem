@@ -130,6 +130,14 @@ pub struct TaskOutcome {
     pub requests: Vec<RequestUsage>,
     /// cache_n over (prompt_n + cache_n) for the run; none without usage.
     pub cache_hit_ratio: Option<f64>,
+    /// The checker's scores for a full-checkout task (rp8-replan P6.3).
+    pub scores: Option<crate::coder_bench_check::Score>,
+    /// Each touched file's end state, SHA-256 or "absent" (P6.4).
+    pub end_state: Vec<(String, String)>,
+    /// The SHA-256 of the agent's whole diff against the start (P6.4).
+    pub diff_sha256: Option<String>,
+    /// Where the task's JSON-lines trajectory is kept (P6.4).
+    pub trajectory: Option<String>,
 }
 
 /// One request's prompt split as the engine reported it: llama-server's
@@ -375,11 +383,17 @@ fn bench_loop_config(max_turns: usize) -> brain_coder_core::loop_::run_loop::Loo
     brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns)
 }
 
-/// The preregistered turn budget every arm runs under.
-const BENCH_MAX_TURNS: u32 = 6;
+/// The turn budget every arm runs under (rp8-replan D3: 30, told to the
+/// model in the system prompt; it was 6 at RP8).
+const BENCH_MAX_TURNS: u32 = 30;
+
+/// The per-task wall ceiling the gjc body enforces (rp8-replan D3: the
+/// final cap is sized from the S6 prime pilot; this ceiling only stops a
+/// runaway during the pilot).
+const BENCH_WALL_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The preregistered envelope every arm runs under: reads and writes, no
-/// exec, no network, 6 turns. An arm that granted more would be a bypass.
+/// exec, no network, 30 turns. An arm that granted more would be a bypass.
 pub(crate) fn bench_envelope() -> brain_engine_sdk::executor::CapabilityEnvelope {
     brain_engine_sdk::executor::CapabilityEnvelope {
         read_files: true,
@@ -389,7 +403,7 @@ pub(crate) fn bench_envelope() -> brain_engine_sdk::executor::CapabilityEnvelope
         max_turns: BENCH_MAX_TURNS,
         max_input_tokens: 0,
         max_output_tokens: 8192,
-        max_wall: std::time::Duration::from_secs(600),
+        max_wall: BENCH_WALL_CEILING,
     }
 }
 
@@ -405,24 +419,194 @@ enum PrintArm<'a> {
     },
 }
 
+/// A task's workspace: the legacy touched-files scratch dir, or (a task
+/// with a check spec, rp8-replan P6.1) a full worktree at its parent.
+enum Workspace {
+    Scratch(std::path::PathBuf),
+    Checkout(crate::coder_bench_check::TaskWorktree),
+}
+
+impl Workspace {
+    fn path(&self) -> &Path {
+        match self {
+            Workspace::Scratch(p) => p,
+            Workspace::Checkout(wt) => wt.path(),
+        }
+    }
+}
+
+/// Open a task's workspace and read its reference bytes per touched file.
+fn open_workspace(
+    task: &BenchTask,
+    fc: Option<&FullCheckout>,
+) -> Result<(Workspace, References), String> {
+    match (&task.check, fc) {
+        (Some(check), Some(fc)) => {
+            let (path, nm) = fc.place(task)?;
+            let mut refs: References = Vec::new();
+            for f in &task.files {
+                // A file the commit deletes has no reference bytes; the
+                // replay writes nothing for it (the checker scores it).
+                if let Some(bytes) = repo_file_at(&task.commit, f)? {
+                    refs.push((f.clone(), bytes));
+                }
+            }
+            let wt =
+                crate::coder_bench_check::TaskWorktree::add(&fc.repo, &check.parent, &path, nm)?;
+            Ok((Workspace::Checkout(wt), refs))
+        }
+        (Some(_), None) => Err(format!(
+            "task {}: a check spec needs the full-checkout places",
+            task.id
+        )),
+        (None, _) => {
+            let (ws, refs) = prepare_task(task)?;
+            Ok((Workspace::Scratch(ws), refs))
+        }
+    }
+}
+
+/// What a full-checkout task's scoring found (rp8-replan P6.2-P6.4).
+struct Checked {
+    score: crate::coder_bench_check::Score,
+    end_state: Vec<(String, String)>,
+    diff_sha256: String,
+    diff: String,
+    log_tail: String,
+}
+
+/// Score a full-checkout task's final worktree whatever the run's end
+/// (D5): the agent's diff and end-state digests first, then the hidden
+/// tests, then the checker.
+fn check_checkout(
+    task: &BenchTask,
+    check: &crate::coder_bench_check::TaskCheck,
+    worktree: &Path,
+    fc: &FullCheckout,
+) -> Result<Checked, String> {
+    use crate::coder_bench_check as c;
+    let (diff, diff_sha256) = c::agent_diff(worktree)?;
+    let changed = c::touched_changed(&fc.repo, &check.parent, worktree, &task.files)?;
+    let end_state = c::end_state_digests(worktree, &task.files)?;
+    c::apply_hidden(&fc.repo, &task.commit, worktree, &check.hidden)?;
+    let result = c::run_checker(worktree, &check.checker, &fc.checker)?;
+    let score = c::score(&result, &check.fail_to_pass, &check.pass_to_pass, changed);
+    Ok(Checked {
+        score,
+        end_state,
+        diff_sha256,
+        diff,
+        log_tail: result.log_tail,
+    })
+}
+
+/// Close a task's workspace: score it (a checkout) and take it away.
+fn close_workspace(
+    task: &BenchTask,
+    ws: Workspace,
+    refs: &References,
+    fc: Option<&FullCheckout>,
+) -> Result<(bool, Vec<String>, Option<Checked>), String> {
+    match ws {
+        Workspace::Scratch(path) => {
+            let (files_match, mismatches) = score_task(&path, refs);
+            remove_workspace(&path);
+            Ok((files_match, mismatches, None))
+        }
+        Workspace::Checkout(wt) => {
+            let (Some(check), Some(fc)) = (&task.check, fc) else {
+                return Err(format!("task {}: a checkout without its spec", task.id));
+            };
+            let checked = check_checkout(task, check, wt.path(), fc);
+            wt.remove()?;
+            let checked = checked?;
+            let mut mismatches: Vec<String> = checked
+                .score
+                .f2p_missed
+                .iter()
+                .map(|t| format!("FAIL_TO_PASS not passed: {t}"))
+                .chain(
+                    checked
+                        .score
+                        .p2p_missed
+                        .iter()
+                        .map(|t| format!("PASS_TO_PASS not passed: {t}")),
+                )
+                .collect();
+            if !checked.score.changed {
+                mismatches.push("no touched file changed".into());
+            }
+            Ok((checked.score.resolve, mismatches, Some(checked)))
+        }
+    }
+}
+
+/// Where a bench run keeps its trajectories: beside the store, one dir
+/// per arm and start time.
+fn trajectory_dir(db: &Path, arm: &str) -> std::path::PathBuf {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    db.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("coder-bench")
+        .join(format!("{arm}-{secs}"))
+}
+
+/// Keep one task's trajectory and point the outcome at it.
+fn keep_trajectory(
+    dir: &Path,
+    outcome: &mut TaskOutcome,
+    lines: &[String],
+    checked: Option<&Checked>,
+) -> Result<(), String> {
+    let mut value = serde_json::to_value(&*outcome).map_err(|e| format!("outcome: {e}"))?;
+    if let Some(c) = checked {
+        value["diff"] = serde_json::Value::String(c.diff.clone());
+        value["check_log_tail"] = serde_json::Value::String(c.log_tail.clone());
+    }
+    let path = crate::coder_bench_check::write_trajectory(dir, &outcome.id, lines, &value)?;
+    outcome.trajectory = Some(path.to_string_lossy().into_owned());
+    Ok(())
+}
+
+/// Fold the per-task outcomes into the record's counts: a full-checkout
+/// task counts its measured scores; a legacy task counts what it inherits.
+fn counts(outcomes: &[TaskOutcome]) -> (usize, usize, usize) {
+    let resolve = outcomes.iter().filter(|o| o.resolve).count();
+    let compile = outcomes
+        .iter()
+        .filter(|o| o.scores.as_ref().map_or(o.compile_inherited, |s| s.compile))
+        .count();
+    let test = outcomes
+        .iter()
+        .filter(|o| o.scores.as_ref().map_or(o.tests_inherited, |s| s.tests))
+        .count();
+    (resolve, compile, test)
+}
+
 /// Run the validation arm over the corpus: per task, build the start
-/// state in a scratch dir, replay the reference through the tier1
-/// registry (the envelope grants writes, preregistered), score resolve@1
-/// by byte equality, and recount the counters from the event stream.
-pub fn run_validation(corpus: &[BenchTask], db: &Path) -> Result<BenchRecord, String> {
-    run_print_arm(corpus, db, PrintArm::Scripted)
+/// state, replay the reference through the tier1 registry (the envelope
+/// grants writes, preregistered), score it, and recount the counters
+/// from the event stream.
+pub fn run_validation(
+    corpus: &[BenchTask],
+    db: &Path,
+    fc: Option<&FullCheckout>,
+) -> Result<BenchRecord, String> {
+    run_print_arm(corpus, db, PrintArm::Scripted, fc)
 }
 
 /// The live arm (rp8-replan W7 `--arm live`): the native loop, the same
 /// envelope and registry as the scripted arm, over the operator's named
-/// wire. resolve@1 is byte equality on the touched files; compile@1 and
-/// test@1 are NOT measured here (the workspace holds the touched files
-/// only; a full-checkout runner is the corpus stage's), so they are
-/// recorded false.
+/// wire. A full-checkout task is scored by its checker (P6); a legacy one
+/// by byte equality, with compile@1 and test@1 not measured.
 pub fn run_live(
     corpus: &[BenchTask],
     db: &Path,
     wire: &crate::coder_cli::LiveWire,
+    fc: Option<&FullCheckout>,
 ) -> Result<BenchRecord, String> {
     // The CLI has no runtime of its own: the transport's pump tasks run on
     // these workers while this plain thread pulls (the print path's shape).
@@ -439,6 +623,7 @@ pub fn run_live(
             provider: &provider,
             model: wire.model.clone(),
         },
+        fc,
     )
 }
 
@@ -446,23 +631,26 @@ fn run_print_arm(
     corpus: &[BenchTask],
     db: &Path,
     arm: PrintArm<'_>,
+    fc: Option<&FullCheckout>,
 ) -> Result<BenchRecord, String> {
     let host = Arc::new(SqliteWorkflowHost::new(open_pool(db)?));
     let mut outcomes = Vec::new();
     let mut uncited_claims = 0usize;
     let gate_bypasses = 0usize;
     let scripted = matches!(arm, PrintArm::Scripted);
+    let traj = trajectory_dir(db, if scripted { "scripted" } else { "live" });
 
     for task in corpus {
-        let (ws, writes) = prepare_task(task)?;
+        let (ws, writes) = open_workspace(task, fc)?;
+        let root = ws.path().to_path_buf();
 
         // The preregistered envelope: reads + writes, no exec, no
-        // network, 6 turns; a run that granted more would be a bypass.
+        // network; a run that granted more would be a bypass.
         let env = brain_engine_sdk::env::ExecutionEnv {
-            fs: Arc::new(crate::agentloop::executor_impl::WorkspaceSeam::new(&ws)),
+            fs: Arc::new(crate::agentloop::executor_impl::WorkspaceSeam::new(&root)),
             read_only: false,
             allow_process: false,
-            root: ws.to_string_lossy().into_owned(),
+            root: root.to_string_lossy().into_owned(),
             allowed_commands: Vec::new(),
         };
         let registry = brain_coder_core::tools::ToolRegistry::tier1();
@@ -512,33 +700,44 @@ fn run_print_arm(
         };
         let wall_ms = started.elapsed().as_millis() as u64;
         let completed = out.exit_code == 0;
-        // resolve@1 needs the files AND a completed run: right bytes from
-        // a run that failed are not a resolve.
-        let (files_match, mut mismatches) = score_task(&ws, &writes);
-        remove_workspace(&ws);
+        let full = task.check.is_some();
+        let (files_match, mut mismatches, checked) = close_workspace(task, ws, &writes, fc)?;
         audit_task(&host, task, completed, &detail)?;
         if !completed {
             mismatches.push(format!("run ended: {:?}", out.stop_reason));
         }
-        let resolve = files_match && completed;
+        // A legacy task needs the files AND a completed run; a full-checkout
+        // task is scored on its final tree whatever the end (D5).
+        let resolve = if full {
+            files_match
+        } else {
+            files_match && completed
+        };
         uncited_claims += uncited;
         let (requests, cache_hit_ratio) = request_trace(&out.usage);
-        outcomes.push(TaskOutcome {
+        let mut outcome = TaskOutcome {
             id: task.id.clone(),
             resolve,
-            compile_inherited: scripted,
-            tests_inherited: scripted,
+            compile_inherited: scripted && !full,
+            tests_inherited: scripted && !full,
             mismatches,
             end: end_name(out.end),
             wall_ms,
             requests,
             cache_hit_ratio,
-        });
+            scores: checked.as_ref().map(|c| c.score.clone()),
+            end_state: checked
+                .as_ref()
+                .map(|c| c.end_state.clone())
+                .unwrap_or_default(),
+            diff_sha256: checked.as_ref().map(|c| c.diff_sha256.clone()),
+            trajectory: None,
+        };
+        keep_trajectory(&traj, &mut outcome, &out.json_lines, checked.as_ref())?;
+        outcomes.push(outcome);
     }
 
-    let resolve_at_1 = outcomes.iter().filter(|o| o.resolve).count();
-    let compile_at_1 = outcomes.iter().filter(|o| o.compile_inherited).count();
-    let test_at_1 = outcomes.iter().filter(|o| o.tests_inherited).count();
+    let (resolve_at_1, compile_at_1, test_at_1) = counts(&outcomes);
     Ok(BenchRecord {
         arm: if scripted {
             "scripted-validation"
@@ -558,43 +757,50 @@ fn run_print_arm(
 }
 
 /// The gjc arm (rp8-replan W7): each task runs through the executor seam's
-/// second body, `GjcExecutor`, under the preregistered envelope. resolve@1
-/// is byte equality on the touched files; compile@1 and test@1 are NOT
-/// measured here (the workspace holds the touched files only), so they
-/// are recorded false. Gate bypasses are counted from the body's own
-/// `run_end:bypass:*` terminal. Uncited claims are 0 by construction: the
-/// seam's event vocabulary has no claim field, so gjc cannot assert one.
+/// second body, `GjcExecutor`, under the preregistered envelope. A
+/// full-checkout task is scored by its checker (P6) whatever the end; a
+/// legacy one by byte equality on the touched files with compile@1 and
+/// test@1 not measured. Gate bypasses are counted from the body's own
+/// `run_end:bypass:*` terminal (a tool outside the envelope that ran,
+/// P6.6). Uncited claims are 0 by construction: the seam's event
+/// vocabulary has no claim field, so gjc cannot assert one.
 pub fn run_gjc(
     corpus: &[BenchTask],
     db: &Path,
     gjc: std::path::PathBuf,
     model: Option<String>,
+    fc: Option<&FullCheckout>,
 ) -> Result<BenchRecord, String> {
     use crate::agentloop::executor::Executor as _;
     let host = Arc::new(SqliteWorkflowHost::new(open_pool(db)?));
     let executor = crate::agentloop::executor_gjc::GjcExecutor::new(gjc, model, Arc::clone(&host));
     let mut outcomes = Vec::new();
     let mut gate_bypasses = 0usize;
+    let traj = trajectory_dir(db, "gjc");
     for task in corpus {
-        let (ws, writes) = prepare_task(task)?;
+        let (ws, writes) = open_workspace(task, fc)?;
+        let root = ws.path().to_string_lossy().into_owned();
         let bench_task = brain_engine_sdk::executor::ExecutorTask {
             run_id: 0,
             session_id: format!("bench:{}", task.id),
             objective: task.brief.clone(),
             context_bundle: task.brief.clone(),
             envelope: bench_envelope(),
-            evidence_root: ws.to_string_lossy().into_owned(),
-            workdir: ws.to_string_lossy().into_owned(),
+            evidence_root: root.clone(),
+            workdir: root,
         };
         let mut end = String::new();
         let mut errors = Vec::new();
+        let mut lines = Vec::new();
+        let started = std::time::Instant::now();
         // A body that cannot run at all stops the bench; a task the body
         // refused or could not start is that task's failure, recorded.
-        let started = std::time::Instant::now();
         let mut rx = match executor.run(bench_task, tokio_util::sync::CancellationToken::new()) {
             Ok(rx) => rx,
             Err(e @ crate::agentloop::executor::ExecutorError::NotConfigured(_)) => {
-                remove_workspace(&ws);
+                if let Err(close) = close_workspace(task, ws, &writes, None) {
+                    tracing::warn!(error = %close, "coder bench: workspace not closed");
+                }
                 return Err(format!("task {}: {e:?}", task.id));
             }
             Err(e) => {
@@ -606,12 +812,14 @@ pub fn run_gjc(
         };
         while let Some(event) = rx.blocking_recv() {
             match event {
-                Ok(brain_engine_sdk::executor::ExecutorEvent::Phase { name }) => {
-                    if let Some(stop) = name.strip_prefix("run_end:") {
+                Ok(event) => {
+                    if let brain_engine_sdk::executor::ExecutorEvent::Phase { name } = &event
+                        && let Some(stop) = name.strip_prefix("run_end:")
+                    {
                         end = stop.to_string();
                     }
+                    lines.push(serde_json::to_string(&event).map_err(|e| format!("event: {e}"))?);
                 }
-                Ok(_) => {}
                 Err(e) => errors.push(format!("{e:?}")),
             }
         }
@@ -620,9 +828,13 @@ pub fn run_gjc(
             gate_bypasses += 1;
         }
         let completed = end == "completed" && errors.is_empty();
-        let (files_match, mut mismatches) = score_task(&ws, &writes);
-        let resolve = files_match && completed;
-        remove_workspace(&ws);
+        let full = task.check.is_some();
+        let (files_match, mut mismatches, checked) = close_workspace(task, ws, &writes, fc)?;
+        let resolve = if full {
+            files_match
+        } else {
+            files_match && completed
+        };
         if end != "completed" {
             mismatches.push(format!(
                 "run ended: {}",
@@ -640,7 +852,7 @@ pub fn run_gjc(
                 if end.is_empty() { "no terminal" } else { &end }
             ),
         )?;
-        outcomes.push(TaskOutcome {
+        let mut outcome = TaskOutcome {
             id: task.id.clone(),
             resolve,
             compile_inherited: false,
@@ -656,15 +868,24 @@ pub fn run_gjc(
             // the engine's own log for the pilot.
             requests: Vec::new(),
             cache_hit_ratio: None,
-        });
+            scores: checked.as_ref().map(|c| c.score.clone()),
+            end_state: checked
+                .as_ref()
+                .map(|c| c.end_state.clone())
+                .unwrap_or_default(),
+            diff_sha256: checked.as_ref().map(|c| c.diff_sha256.clone()),
+            trajectory: None,
+        };
+        keep_trajectory(&traj, &mut outcome, &lines, checked.as_ref())?;
+        outcomes.push(outcome);
     }
-    let resolve_at_1 = outcomes.iter().filter(|o| o.resolve).count();
+    let (resolve_at_1, compile_at_1, test_at_1) = counts(&outcomes);
     Ok(BenchRecord {
         arm: "gjc".into(),
         outcomes,
         resolve_at_1,
-        compile_at_1: 0,
-        test_at_1: 0,
+        compile_at_1,
+        test_at_1,
         uncited_claims: 0,
         gate_bypasses,
         live_arm_available: false,
@@ -784,6 +1005,40 @@ mod tests {
         assert!(refused.contains("--node-modules"), "{refused}");
     }
 
+    /// rp8-replan P6.3: a full-checkout task counts its measured scores
+    /// (D5); a legacy task counts what it inherits.
+    #[test]
+    fn the_record_counts_measured_scores_for_full_checkout_tasks() {
+        let outcome = |resolve, inherited, scores: Option<(bool, bool)>| TaskOutcome {
+            id: "t".into(),
+            resolve,
+            compile_inherited: inherited,
+            tests_inherited: inherited,
+            mismatches: vec![],
+            end: "completed".into(),
+            wall_ms: 0,
+            requests: vec![],
+            cache_hit_ratio: None,
+            scores: scores.map(|(compile, tests)| crate::coder_bench_check::Score {
+                changed: true,
+                compile,
+                tests,
+                resolve,
+                f2p_missed: vec![],
+                p2p_missed: vec![],
+            }),
+            end_state: vec![],
+            diff_sha256: None,
+            trajectory: None,
+        };
+        let outcomes = vec![
+            outcome(false, true, Some((true, false))),
+            outcome(true, false, Some((true, true))),
+            outcome(false, true, None),
+        ];
+        assert_eq!(counts(&outcomes), (1, 3, 2));
+    }
+
     /// rp8-replan P2.1: a bench task's context leads with the coding
     /// system prompt (the budget filled in), then the brief.
     #[test]
@@ -820,7 +1075,7 @@ mod tests {
         let env = bench_envelope();
         assert!(env.read_files && env.write_files);
         assert!(!env.exec && !env.network);
-        assert_eq!(env.max_turns, 6);
+        assert_eq!(env.max_turns, 30, "D3: the 30-turn budget");
         assert_eq!(
             crate::agentloop::executor_gjc::envelope_tools(&env),
             vec!["read", "search", "find", "edit", "write"],

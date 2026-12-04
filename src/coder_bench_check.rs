@@ -587,9 +587,19 @@ pub fn end_state_digests(
 /// included; the linked node_modules excluded) and its SHA-256 (P6.4).
 /// Read before the hidden tests are applied.
 pub fn agent_diff(worktree: &Path) -> Result<(String, String), String> {
+    // Add everything, then unstage the link: an exclude pathspec naming a
+    // path the repo's .gitignore already ignores is refused by git.
+    git(worktree, &["add", "-A"])?;
     git(
         worktree,
-        &["add", "-A", "--", ".", ":(exclude)shell/node_modules"],
+        &[
+            "rm",
+            "--cached",
+            "-q",
+            "--ignore-unmatch",
+            "--",
+            "shell/node_modules",
+        ],
     )?;
     let diff = git(
         worktree,
@@ -970,6 +980,9 @@ pub(crate) mod tests {
         let wt = TaskWorktree::add(&repo, &parent, &path, Some(&nm)).expect("add");
         std::fs::write(wt.path().join("a.txt"), "three\n").expect("a");
         std::fs::write(wt.path().join("b.txt"), "new\n").expect("b");
+        // The repo ignores node_modules (as brain-server's .gitignore does):
+        // the diff step must not trip over the ignored link.
+        std::fs::write(wt.path().join(".gitignore"), "node_modules\n").expect("ignore");
         let files = vec!["a.txt".to_string(), "gone.txt".to_string()];
         let digests = end_state_digests(wt.path(), &files).expect("digests");
         assert_eq!(
@@ -986,7 +999,7 @@ pub(crate) mod tests {
         let (diff, digest) = agent_diff(wt.path()).expect("diff");
         assert!(diff.contains("+three"), "{diff}");
         assert!(diff.contains("b.txt"), "{diff}");
-        assert!(!diff.contains("node_modules"), "{diff}");
+        assert!(!diff.contains("shell/node_modules"), "{diff}");
         assert_eq!(digest, sha256_hex(diff.as_bytes()));
         let (again, _) = agent_diff(wt.path()).expect("again");
         assert_eq!(again, diff, "digesting twice reads the same diff");

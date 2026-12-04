@@ -2750,7 +2750,7 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
     let arm = flag("arm").unwrap_or_else(|| "scripted".into());
     const CHECKOUT: [&str; 4] = ["worktrees", "target-dir", "check-cap-secs", "node-modules"];
     let allowed: &[&str] = match arm.as_str() {
-        "scripted" => &[],
+        "scripted" => &CHECKOUT,
         "live" => &[
             "wire",
             "base-url",
@@ -2807,7 +2807,12 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
                 model,
                 api_key_file: flag("api-key-file").map(PathBuf::from),
             };
-            brain_server::coder_bench::run_live(&tasks, Path::new(&db), &wire)?
+            brain_server::coder_bench::run_live(
+                &tasks,
+                Path::new(&db),
+                &wire,
+                Some(&full_checkout),
+            )?
         }
         "gjc" => {
             let gjc = brain_server::config::gjc_path().ok_or_else(|| {
@@ -2820,9 +2825,17 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
                     gjc.display()
                 ));
             }
-            brain_server::coder_bench::run_gjc(&tasks, Path::new(&db), gjc, flag("model"))?
+            brain_server::coder_bench::run_gjc(
+                &tasks,
+                Path::new(&db),
+                gjc,
+                flag("model"),
+                Some(&full_checkout),
+            )?
         }
-        _ => brain_server::coder_bench::run_validation(&tasks, Path::new(&db))?,
+        _ => {
+            brain_server::coder_bench::run_validation(&tasks, Path::new(&db), Some(&full_checkout))?
+        }
     };
     println!(
         "{}",
