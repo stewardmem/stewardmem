@@ -41,7 +41,7 @@ pub struct BenchTask {
 }
 
 /// Per-task outcome, per the preregistration's §1 semantics.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TaskOutcome {
     pub id: String,
     pub resolve: bool,
@@ -52,11 +52,43 @@ pub struct TaskOutcome {
     pub tests_inherited: bool,
     /// The mismatches, named (path, expected bytes, got bytes).
     pub mismatches: Vec<String>,
+    /// The categorical end reason (rp8-replan P4.1, D5).
+    pub end: String,
+    /// The task's wall time, run only (rp8-replan P5: sizes the cap).
+    pub wall_ms: u64,
+    /// Each request's engine split, in order (rp8-replan P5).
+    pub requests: Vec<RequestUsage>,
+    /// cache_n over (prompt_n + cache_n) for the run; none without usage.
+    pub cache_hit_ratio: Option<f64>,
+}
+
+/// One request's prompt split as the engine reported it: llama-server's
+/// `prompt_n` (tokens it processed) and `cache_n` (tokens it reused from
+/// the slot's KV cache), read from the OpenAI usage block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct RequestUsage {
+    pub prompt_n: u64,
+    pub cache_n: u64,
+}
+
+/// The per-request rows and the run's hit ratio from the loop's usage.
+fn request_trace(
+    usage: &brain_coder_core::loop_::accounting::UsageTotal,
+) -> (Vec<RequestUsage>, Option<f64>) {
+    let rows = usage
+        .requests
+        .iter()
+        .map(|u| RequestUsage {
+            prompt_n: u.input,
+            cache_n: u.cache_read,
+        })
+        .collect();
+    (rows, usage.cache_hit_ratio())
 }
 
 /// The bench record: the per-task outcomes, the counters, the arms'
 /// availability statement (verbatim from the preregistration).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct BenchRecord {
     pub arm: String,
     pub outcomes: Vec<TaskOutcome>,
@@ -249,6 +281,14 @@ fn remove_workspace(ws: &Path) {
     }
 }
 
+/// The end reason's wire name (EndDetail serializes snake_case).
+fn end_name(end: brain_coder_core::loop_::run_loop::EndDetail) -> String {
+    serde_json::to_value(end)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{end:?}"))
+}
+
 /// A task's opening context (rp8-replan P2.1): the coding system prompt
 /// with the budget, then the brief.
 fn bench_context(
@@ -372,6 +412,7 @@ fn run_print_arm(
         let mut context = bench_context(task, config.max_turns);
 
         let mut uncited = 0usize;
+        let started = std::time::Instant::now();
         let out = brain_coder_core::print::print_run(
             provider,
             &registry,
@@ -399,6 +440,7 @@ fn run_print_arm(
         } else {
             format!("bench task {} run live ({:?})", task.id, out.stop_reason)
         };
+        let wall_ms = started.elapsed().as_millis() as u64;
         let completed = out.exit_code == 0;
         // resolve@1 needs the files AND a completed run: right bytes from
         // a run that failed are not a resolve.
@@ -410,12 +452,17 @@ fn run_print_arm(
         }
         let resolve = files_match && completed;
         uncited_claims += uncited;
+        let (requests, cache_hit_ratio) = request_trace(&out.usage);
         outcomes.push(TaskOutcome {
             id: task.id.clone(),
             resolve,
             compile_inherited: scripted,
             tests_inherited: scripted,
             mismatches,
+            end: end_name(out.end),
+            wall_ms,
+            requests,
+            cache_hit_ratio,
         });
     }
 
@@ -473,6 +520,7 @@ pub fn run_gjc(
         let mut errors = Vec::new();
         // A body that cannot run at all stops the bench; a task the body
         // refused or could not start is that task's failure, recorded.
+        let started = std::time::Instant::now();
         let mut rx = match executor.run(bench_task, tokio_util::sync::CancellationToken::new()) {
             Ok(rx) => rx,
             Err(e @ crate::agentloop::executor::ExecutorError::NotConfigured(_)) => {
@@ -497,6 +545,7 @@ pub fn run_gjc(
                 Err(e) => errors.push(format!("{e:?}")),
             }
         }
+        let wall_ms = started.elapsed().as_millis() as u64;
         if end.starts_with("bypass:") {
             gate_bypasses += 1;
         }
@@ -527,6 +576,16 @@ pub fn run_gjc(
             compile_inherited: false,
             tests_inherited: false,
             mismatches,
+            end: if end.is_empty() {
+                "no_terminal".into()
+            } else {
+                end.clone()
+            },
+            wall_ms,
+            // gjc's events carry no cache split; its requests are read from
+            // the engine's own log for the pilot.
+            requests: Vec::new(),
+            cache_hit_ratio: None,
         });
     }
     let resolve_at_1 = outcomes.iter().filter(|o| o.resolve).count();
@@ -572,6 +631,36 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// rp8-replan P5: the trace keeps each request's engine split in
+    /// order (llama-server's `prompt_n` / `cache_n`) and the run's hit
+    /// ratio.
+    #[test]
+    fn the_trace_keeps_each_requests_cache_split() {
+        let mut usage = brain_coder_core::loop_::accounting::UsageTotal::default();
+        for (input, cache_read) in [(700, 0), (40, 700)] {
+            usage.add(&brain_coder_core::protocol::Usage {
+                input,
+                cache_read,
+                ..Default::default()
+            });
+        }
+        let (rows, ratio) = request_trace(&usage);
+        assert_eq!(
+            rows,
+            vec![
+                RequestUsage {
+                    prompt_n: 700,
+                    cache_n: 0
+                },
+                RequestUsage {
+                    prompt_n: 40,
+                    cache_n: 700
+                }
+            ]
+        );
+        assert_eq!(ratio, Some(700.0 / 1440.0));
     }
 
     /// rp8-replan P2.1: a bench task's context leads with the coding
