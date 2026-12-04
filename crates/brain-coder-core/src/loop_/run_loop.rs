@@ -140,6 +140,27 @@ pub struct RunOutput {
     pub turns: usize,
 }
 
+/// The most of one tool result the model sees, in bytes (rp8-replan
+/// pre-S7, operator: "Raise to 16 KiB"; it was 200 since RP5). A longer
+/// result is cut on a char boundary and ends in a marker the model sees.
+pub const MODEL_RESULT_CAP: usize = 16 * 1024;
+
+/// The display preview the update event carries, in bytes (unchanged).
+pub const DISPLAY_PREVIEW_CAP: usize = 200;
+
+/// The longest prefix of `text` within `max` bytes that ends on a char
+/// boundary: a byte cut inside `→` panicked the loop (rp8-replan S6).
+fn cut_on_char(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The two-level loop. Emits [`AgentEvent`]s through `emit` in the order
 /// the plan pins (turn_start / deltas / tool_execution_* / turn_end /
 /// agent_end), folds usage, and honors the breaker budgets.
@@ -515,19 +536,18 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 } else if known {
                     match registry.dispatch(env, &call.name, &call.arguments_json) {
                         Ok(result_json) => {
-                            let truncated = result_json.len() > 200;
-                            let preview = if truncated {
-                                // The cut lands on a char boundary: a byte
-                                // cut inside `→` panicked (rp8-replan S6).
-                                let mut end = 200;
-                                while !result_json.is_char_boundary(end) {
-                                    end -= 1;
-                                }
-                                result_json[..end].to_string()
+                            let truncated = result_json.len() > MODEL_RESULT_CAP;
+                            let content = if truncated {
+                                let kept = cut_on_char(&result_json, MODEL_RESULT_CAP);
+                                format!(
+                                    "{kept}\n[truncated by the harness: {} of {} bytes shown]",
+                                    kept.len(),
+                                    result_json.len()
+                                )
                             } else {
                                 result_json
                             };
-                            (true, preview, truncated)
+                            (true, content, truncated)
                         }
                         Err(e) => (false, format!("refused: {}", e.refusal_text()), false),
                     }
@@ -536,7 +556,12 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 };
                 emit(&AgentEvent::ToolExecutionUpdate {
                     call_id: call.id.clone(),
-                    preview: outcome.1.clone(),
+                    // A tool's result is cut for display; a refusal never was.
+                    preview: if outcome.0 {
+                        cut_on_char(&outcome.1, DISPLAY_PREVIEW_CAP).to_string()
+                    } else {
+                        outcome.1.clone()
+                    },
                 });
                 emit(&AgentEvent::ToolExecutionEnd {
                     call_id: call.id.clone(),

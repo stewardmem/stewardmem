@@ -971,20 +971,15 @@ fn an_empty_arguments_call_replays_as_an_empty_object_on_every_wire() {
     assert_every_wire_replays_an_empty_object(&messages, "read");
 }
 
-/// rp8-replan S6 (found by the seed run on Arm 1): a tool result longer
-/// than the preview cap whose cut falls inside a multi-byte character
-/// (the read tool's `→` line marker) panicked the loop. The cut lands on
-/// the char boundary at or below the cap, and the result says truncated.
-#[test]
-fn a_long_tool_result_is_cut_on_a_char_boundary() {
-    // 199 ASCII bytes, then `→` at bytes 199..202: a byte cut at 200 is
-    // inside the character.
-    let long = format!("{}{}tail", "a".repeat(199), '\u{2192}');
+/// Run one call of a tool that returns `body`; give back the result the
+/// model sees (ok, content, truncated) and the display preview the
+/// update event carried.
+fn one_result(body: String) -> (bool, String, bool, String) {
     let tool = ToolDef::new(
         "long_result",
-        "returns a result whose preview cut falls inside a char",
+        "returns a fixed body",
         r#"{"type":"object","properties":{}}"#,
-        move |_env, _args| Ok(long.clone()),
+        move |_env, _args| Ok(body.clone()),
     );
     let reg = ToolRegistry::from_defs(vec![tool]);
     let provider = ScriptedProvider::new(vec![
@@ -997,9 +992,9 @@ fn a_long_tool_result_is_cut_on_a_char_boundary() {
         ScriptedRun::Events(vec![text_delta("done"), done_completed()]),
     ]);
     let fx = fixture();
-    let (out, _events, ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    let (out, events, ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
     assert_eq!(out.stop_reason, StopReason::Completed);
-    let (ok, preview, truncated) = ctx
+    let (ok, content, truncated) = ctx
         .messages()
         .iter()
         .flat_map(|m| m.content.iter())
@@ -1013,11 +1008,64 @@ fn a_long_tool_result_is_cut_on_a_char_boundary() {
             _ => None,
         })
         .expect("the call has a result");
+    let display = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolExecutionUpdate { preview, .. } => Some(preview.clone()),
+            _ => None,
+        })
+        .expect("the call has an update event");
+    (ok, content, truncated, display)
+}
+
+/// rp8-replan S6 (found by the seed run on Arm 1): the 200-byte display
+/// cut fell inside the read tool's `→` marker and panicked the loop. The
+/// display preview is cut on the char boundary at or below 200 bytes.
+#[test]
+fn a_long_tool_result_is_cut_on_a_char_boundary() {
+    // 199 ASCII bytes, then `→` at bytes 199..202.
+    let body = format!("{}{}tail", "a".repeat(199), '\u{2192}');
+    let (ok, content, truncated, display) = one_result(body.clone());
     assert!(ok);
-    assert!(truncated, "a result over the cap says so");
+    assert_eq!(display, "a".repeat(199), "display cut at the boundary");
+    assert_eq!(content, body, "the model sees the whole result");
+    assert!(!truncated);
+}
+
+/// rp8-replan pre-S7 (operator: "Raise to 16 KiB"): a result over the
+/// 200-byte display preview reaches the model whole, up to 16 KiB.
+#[test]
+fn a_result_over_200_bytes_reaches_the_model_whole_up_to_16_kib() {
+    let body = "b".repeat(16 * 1024);
+    let (ok, content, truncated, display) = one_result(body.clone());
+    assert!(ok);
+    assert_eq!(content, body, "16 KiB reaches the model whole");
+    assert!(!truncated);
+    assert_eq!(display.len(), 200, "the display preview stays 200 bytes");
+}
+
+/// Over 16 KiB, the model's copy is cut on a char boundary and ends in a
+/// marker the model can see.
+#[test]
+fn a_result_over_16_kib_is_cut_on_a_char_boundary_with_a_marker() {
+    let body = format!("{}{}tail", "c".repeat(16 * 1024 - 1), '\u{2192}');
+    let (ok, content, truncated, _display) = one_result(body.clone());
+    assert!(ok);
+    assert!(truncated, "the result says truncated");
+    let kept = "c".repeat(16 * 1024 - 1);
+    assert!(content.starts_with(&kept), "the head is kept");
+    let marker = &content[kept.len()..];
+    assert!(
+        !marker.contains('\u{2192}'),
+        "cut before the char: {marker}"
+    );
     assert_eq!(
-        preview,
-        "a".repeat(199),
-        "cut at the boundary below the cap"
+        marker,
+        format!(
+            "\n[truncated by the harness: {} of {} bytes shown]",
+            kept.len(),
+            body.len()
+        ),
+        "the marker names what was cut"
     );
 }
