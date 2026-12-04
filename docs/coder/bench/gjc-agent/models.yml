@@ -1,0 +1,21 @@
+# rp8-replan bench: gjc's model provider (GJC_CODING_AGENT_DIR); loopback llama-server only.
+providers:
+  rp8-local:
+    baseUrl: http://127.0.0.1:8080/v1
+    apiKey: RP8_LOCAL_NO_KEY
+    api: openai-completions
+    authHeader: false
+    models:
+      - id: Spark-X2.6-4B-Q4_K_M.gguf
+        name: rp8 arm1 Spark-X2.6-4B
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
+        contextWindow: 32768
+        maxTokens: 8192
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsReasoningEffort: false
+          maxTokensField: max_tokens

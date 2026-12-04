@@ -1,0 +1,8 @@
+# rp8-replan bench: gjc's settings for a 32k-window local model (pre-S7,
+# operator: "Configure for 32k"). gjc's automatic compaction threshold is
+# min(contextWindow - max(15% of contextWindow, reserveTokens), 300000).
+# With the default reserveTokens 16384 it compacts at 16384 tokens on a
+# 32768 window. 8192 is the bench's output budget (max_tokens 8192), so it
+# compacts at 24576: the most a prompt can hold and still leave a full reply.
+compaction:
+  reserveTokens: 8192
