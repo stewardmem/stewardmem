@@ -8,6 +8,7 @@
 //! model's envelope stays read + write with no exec (D6); every process
 //! here is spawned by the runner after the model's run has ended.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -112,6 +113,366 @@ impl TaskWorktree {
     }
 }
 
+/// How a hidden test file is applied after the run (P6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiddenKind {
+    /// The commit's whole file replaces the worktree's (a test file).
+    Whole,
+    /// The worktree's code part is kept; the commit's test module (the
+    /// tail from the last top-level `#[cfg(test)] mod tests`) replaces
+    /// the worktree's.
+    TestModule,
+}
+
+/// One hidden test file of a task.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HiddenFile {
+    pub path: String,
+    pub kind: HiddenKind,
+}
+
+/// One `cargo test` invocation of a Rust task's checker.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CargoRun {
+    pub package: String,
+    /// The target selector: `["--lib"]`, `["--test", "name"]`, ...
+    pub target: Vec<String>,
+    /// Test-name filters (substring, cargo's own); empty runs the target.
+    #[serde(default)]
+    pub filters: Vec<String>,
+}
+
+/// A task's checker: what the runner runs after applying the hidden tests.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Checker {
+    /// Compile and test with cargo; compile state is read from the output.
+    Cargo { runs: Vec<CargoRun> },
+    /// `svelte-check` is the compile step; vitest runs the files (paths
+    /// relative to `shell/`).
+    Vitest { files: Vec<String> },
+}
+
+/// One test's status as the checker reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestStatus {
+    Passed,
+    Failed,
+    Ignored,
+}
+
+/// The checker's result: did it compile, and each test's status by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CheckResult {
+    pub compiled: bool,
+    pub results: BTreeMap<String, TestStatus>,
+    /// The end of the checker's output, for the record.
+    pub log_tail: String,
+}
+
+/// Split a Rust file into its code part and its test module: the tail
+/// from the LAST top-level `#[cfg(test)]` line that is followed (after
+/// any attribute lines) by a `mod tests` line. No such module: all code.
+pub fn split_test_module(text: &str) -> (&str, &str) {
+    let mut starts = Vec::new();
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        starts.push((offset, line));
+        offset += line.len();
+    }
+    let mut found = None;
+    for (i, (at, line)) in starts.iter().enumerate() {
+        if line.trim_end() != "#[cfg(test)]" {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < starts.len() && starts[j].1.starts_with("#[") {
+            j += 1;
+        }
+        if let Some((_, next)) = starts.get(j) {
+            let rest = next.strip_prefix("mod tests").unwrap_or("x");
+            let ident = rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if next.starts_with("mod tests") && !ident {
+                found = Some(*at);
+            }
+        }
+    }
+    match found {
+        Some(at) => text.split_at(at),
+        None => (text, ""),
+    }
+}
+
+/// A file's bytes at `rev` in `repo`; `None` when the file is absent there.
+fn file_at(repo: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "blob", &format!("{rev}:{path}")])
+        .output()
+        .map_err(|e| format!("git cat-file: {e}"))?;
+    if out.status.success() {
+        return Ok(Some(out.stdout));
+    }
+    // Absent at the revision is an answer; anything else is a refusal.
+    git(
+        repo,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    )?;
+    Ok(None)
+}
+
+/// Apply the task's hidden tests over the worktree (P6.2), after the run.
+pub fn apply_hidden(
+    repo: &Path,
+    commit: &str,
+    worktree: &Path,
+    hidden: &[HiddenFile],
+) -> Result<(), String> {
+    for h in hidden {
+        let target = worktree.join(&h.path);
+        let reference = file_at(repo, commit, &h.path)?;
+        let bytes = match (h.kind, reference) {
+            (HiddenKind::Whole, Some(r)) => r,
+            (HiddenKind::Whole, None) => {
+                if target.exists() {
+                    std::fs::remove_file(&target).map_err(|e| format!("{}: {e}", h.path))?;
+                }
+                continue;
+            }
+            (HiddenKind::TestModule, Some(r)) => {
+                let theirs = String::from_utf8(r).map_err(|_| format!("{}: not UTF-8", h.path))?;
+                let ours = std::fs::read_to_string(&target).unwrap_or_default();
+                let (code, _) = split_test_module(&ours);
+                let (_, test) = split_test_module(&theirs);
+                if test.is_empty() {
+                    return Err(format!("{}: the commit has no test module", h.path));
+                }
+                let mut joined = code.to_string();
+                if !joined.is_empty() && !joined.ends_with('\n') {
+                    joined.push('\n');
+                }
+                joined.push_str(test);
+                joined.into_bytes()
+            }
+            (HiddenKind::TestModule, None) => {
+                return Err(format!("{}: absent at the commit", h.path));
+            }
+        };
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", h.path))?;
+        }
+        std::fs::write(&target, bytes).map_err(|e| format!("{}: {e}", h.path))?;
+    }
+    Ok(())
+}
+
+/// cargo test's output as (compiled, per-test statuses).
+pub fn parse_cargo(out: &str) -> (bool, BTreeMap<String, TestStatus>) {
+    let compiled = !out.contains("error[E") && !out.contains("could not compile");
+    let mut results = BTreeMap::new();
+    for line in out.lines() {
+        let Some(rest) = line.strip_prefix("test ") else {
+            continue;
+        };
+        let Some((name, status)) = rest.rsplit_once(" ... ") else {
+            continue;
+        };
+        let status = match status.trim() {
+            "ok" => TestStatus::Passed,
+            "FAILED" => TestStatus::Failed,
+            s if s.starts_with("ignored") => TestStatus::Ignored,
+            _ => continue,
+        };
+        results.insert(name.trim().to_string(), status);
+    }
+    (compiled, results)
+}
+
+/// vitest's JSON report as `file > full name` statuses; `None` when the
+/// report is not one (vitest crashed before writing it).
+pub fn parse_vitest(report: &str) -> Option<BTreeMap<String, TestStatus>> {
+    let v: serde_json::Value = serde_json::from_str(report).ok()?;
+    let mut results = BTreeMap::new();
+    for file in v.get("testResults")?.as_array()? {
+        let name = file
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or_default();
+        let base = name.rsplit('/').next().unwrap_or(name);
+        for a in file
+            .get("assertionResults")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let full = a
+                .get("fullName")
+                .and_then(|n| n.as_str())
+                .unwrap_or_default();
+            let status = match a.get("status").and_then(|s| s.as_str()) {
+                Some("passed") => TestStatus::Passed,
+                Some("failed") => TestStatus::Failed,
+                _ => TestStatus::Ignored,
+            };
+            results.insert(format!("{base} > {full}"), status);
+        }
+    }
+    Some(results)
+}
+
+/// Run a command with its output in a scratch file and a wall cap; the
+/// process is killed at the cap. Returns (exit success, output).
+fn run_capped(
+    mut cmd: Command,
+    cap: std::time::Duration,
+    log: &Path,
+) -> Result<(bool, String), String> {
+    let file = std::fs::File::create(log).map_err(|e| format!("checker log: {e}"))?;
+    let err = file.try_clone().map_err(|e| format!("checker log: {e}"))?;
+    let mut child = cmd
+        .stdout(file)
+        .stderr(err)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("checker spawn: {e}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("checker wait: {e}"))? {
+            break Some(status);
+        }
+        if started.elapsed() > cap {
+            child.kill().map_err(|e| format!("checker kill: {e}"))?;
+            child.wait().map_err(|e| format!("checker wait: {e}"))?;
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let mut out = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
+    if status.is_none() {
+        out.push_str(&format!(
+            "\n[the checker passed its {}s cap and was killed]\n",
+            cap.as_secs()
+        ));
+    }
+    Ok((status.is_some_and(|s| s.success()), out))
+}
+
+/// The tail of a log, at most `max` bytes, on a char boundary.
+fn tail(text: &str, max: usize) -> String {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
+
+/// Where the checker runs and with what (P6.1's shared caches).
+#[derive(Debug, Clone)]
+pub struct CheckerEnv {
+    /// Rust tasks share one cargo target dir.
+    pub cargo_target_dir: PathBuf,
+    /// The wall cap for each checker command.
+    pub cap: std::time::Duration,
+    /// Scratch dir for logs and reports (outside the worktree).
+    pub scratch: PathBuf,
+}
+
+/// The cargo features the worktree's root manifest offers among the ones
+/// the suite runs with (`bench`, `migrate`).
+fn suite_features(worktree: &Path) -> Vec<&'static str> {
+    let toml = std::fs::read_to_string(worktree.join("Cargo.toml")).unwrap_or_default();
+    ["bench", "migrate"]
+        .into_iter()
+        .filter(|f| {
+            toml.lines().any(|l| {
+                l.trim_start().starts_with(&format!("{f} ="))
+                    || l.trim_start().starts_with(&format!("{f}="))
+            })
+        })
+        .collect()
+}
+
+/// Run the task's checker in the worktree (P6.2): the compile step, then
+/// the tests. A Rust compile failure leaves no test results.
+pub fn run_checker(
+    worktree: &Path,
+    checker: &Checker,
+    env: &CheckerEnv,
+) -> Result<CheckResult, String> {
+    std::fs::create_dir_all(&env.scratch).map_err(|e| format!("scratch: {e}"))?;
+    let log = env.scratch.join("checker.log");
+    match checker {
+        Checker::Cargo { runs } => {
+            let mut result = CheckResult {
+                compiled: true,
+                ..Default::default()
+            };
+            let mut logs = String::new();
+            let features = suite_features(worktree);
+            for run in runs {
+                let mut cmd = Command::new("cargo");
+                cmd.current_dir(worktree)
+                    .env("CARGO_TARGET_DIR", &env.cargo_target_dir)
+                    .args(["test", "-p", &run.package]);
+                if run.package == "brain-server" && !features.is_empty() {
+                    cmd.args(["--features", &features.join(",")]);
+                }
+                cmd.args(&run.target).arg("--").args(&run.filters);
+                let (_, out) = run_capped(cmd, env.cap, &log)?;
+                let (compiled, results) = parse_cargo(&out);
+                result.compiled &= compiled && !out.contains("[the checker passed its");
+                result.results.extend(results);
+                logs.push_str(&out);
+            }
+            result.log_tail = tail(&logs, 4000);
+            Ok(result)
+        }
+        Checker::Vitest { files } => {
+            let shell = worktree.join("shell");
+            let mut sync = Command::new("npx");
+            sync.current_dir(&shell).args(["svelte-kit", "sync"]);
+            let (_, sync_out) = run_capped(sync, env.cap, &log)?;
+            let mut check = Command::new("npx");
+            check.current_dir(&shell).args([
+                "svelte-check",
+                "--tsgo",
+                "--tsconfig",
+                "./tsconfig.json",
+                "--output",
+                "machine",
+            ]);
+            let (compiled, check_out) = run_capped(check, env.cap, &log)?;
+            let report = env.scratch.join("vitest.json");
+            if report.exists() {
+                std::fs::remove_file(&report).map_err(|e| format!("vitest report: {e}"))?;
+            }
+            let mut vitest = Command::new("npx");
+            vitest
+                .current_dir(&shell)
+                .args(["vitest", "run"])
+                .args(files)
+                .arg("--reporter=json")
+                .arg(format!("--outputFile={}", report.display()));
+            let (_, test_out) = run_capped(vitest, env.cap, &log)?;
+            let results = std::fs::read_to_string(&report)
+                .ok()
+                .and_then(|r| parse_vitest(&r))
+                .unwrap_or_default();
+            Ok(CheckResult {
+                compiled,
+                results,
+                log_tail: tail(&format!("{sync_out}{check_out}{test_out}"), 4000),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -152,6 +513,105 @@ pub(crate) mod tests {
             .trim()
             .to_string();
         (repo, parent, commit)
+    }
+
+    /// P6.2: the test module is the file's tail from its LAST top-level
+    /// `#[cfg(test)]` (attributes allowed between) `mod tests`; a file
+    /// without one is all code. The P7.0 count used the same rule.
+    #[test]
+    fn the_test_module_is_the_tail_from_the_last_cfg_test_mod_tests() {
+        let text = "fn a() {}\n#[cfg(test)]\nmod tests_util {}\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n";
+        let (code, test) = split_test_module(text);
+        assert_eq!(code, "fn a() {}\n#[cfg(test)]\nmod tests_util {}\n");
+        assert!(test.starts_with("#[cfg(test)]\n#[allow(dead_code)]\nmod tests {"));
+        assert_eq!(format!("{code}{test}"), text);
+        assert_eq!(split_test_module("fn a() {}\n"), ("fn a() {}\n", ""));
+        // An indented one is not top level.
+        assert_eq!(
+            split_test_module("    #[cfg(test)]\n    mod tests {}\n").1,
+            ""
+        );
+    }
+
+    /// P6.2: after the run the runner applies the hidden tests: a `whole`
+    /// file becomes the commit's file; a `test_module` file keeps the
+    /// agent's code and takes the commit's test module.
+    #[test]
+    fn the_hidden_tests_are_applied_over_the_agents_files() {
+        let (repo, parent, _commit) = scratch_repo("hidden");
+        std::fs::write(
+            repo.join("lib.rs"),
+            "fn reference() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn new_test() {}\n}\n",
+        )
+        .expect("lib");
+        git(&repo, &["add", "-A"]).expect("add");
+        git(&repo, &["commit", "-qm", "lib"]).expect("commit");
+        let commit2 = git(&repo, &["rev-parse", "HEAD"])
+            .expect("rev")
+            .trim()
+            .to_string();
+        let path = repo.with_extension("wt");
+        let wt = TaskWorktree::add(&repo, &parent, &path, None).expect("add");
+        std::fs::write(
+            wt.path().join("lib.rs"),
+            "fn agent() {}\n#[cfg(test)]\nmod tests {\n    fn agents_own() {}\n}\n",
+        )
+        .expect("agent");
+        std::fs::create_dir_all(wt.path().join("tests")).expect("dir");
+        std::fs::write(wt.path().join("tests/t.rs"), "agent edit\n").expect("agent t");
+        let hidden = vec![
+            HiddenFile {
+                path: "tests/t.rs".into(),
+                kind: HiddenKind::Whole,
+            },
+            HiddenFile {
+                path: "lib.rs".into(),
+                kind: HiddenKind::TestModule,
+            },
+        ];
+        apply_hidden(&repo, &commit2, wt.path(), &hidden).expect("apply");
+        assert_eq!(
+            std::fs::read_to_string(wt.path().join("tests/t.rs")).expect("t"),
+            "#[test] fn t() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.path().join("lib.rs")).expect("lib"),
+            "fn agent() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn new_test() {}\n}\n"
+        );
+        wt.remove().expect("remove");
+        std::fs::remove_dir_all(&repo).ok();
+    }
+
+    /// P6.2: cargo's output reads as per-test statuses; a compile error
+    /// marks the check not compiled.
+    #[test]
+    fn cargo_output_reads_as_statuses_and_compile_state() {
+        let out =
+            "running 3 tests\ntest a::tests::x ... ok\ntest b ... FAILED\ntest c ... ignored\n";
+        let (compiled, results) = parse_cargo(out);
+        assert!(compiled);
+        assert_eq!(results["a::tests::x"], TestStatus::Passed);
+        assert_eq!(results["b"], TestStatus::Failed);
+        assert_eq!(results["c"], TestStatus::Ignored);
+        let (compiled, results) =
+            parse_cargo("error[E0425]: cannot find function\nerror: could not compile `x`\n");
+        assert!(!compiled);
+        assert!(results.is_empty());
+    }
+
+    /// P6.2: vitest's JSON report reads as `file > full name` statuses,
+    /// the shape the corpus names its TS tests in.
+    #[test]
+    fn the_vitest_report_reads_as_file_and_full_name() {
+        let report = r#"{"testResults":[{"name":"/w/shell/tests/a.test.ts","assertionResults":[
+            {"fullName":"group one_test","status":"passed"},
+            {"fullName":"two","status":"failed"},
+            {"fullName":"three","status":"skipped"}]}]}"#;
+        let results = parse_vitest(report).expect("report");
+        assert_eq!(results["a.test.ts > group one_test"], TestStatus::Passed);
+        assert_eq!(results["a.test.ts > two"], TestStatus::Failed);
+        assert_eq!(results["a.test.ts > three"], TestStatus::Ignored);
+        assert!(parse_vitest("not json").is_none());
     }
 
     /// P6.1: the task runs in a full checkout at the parent commit (the
