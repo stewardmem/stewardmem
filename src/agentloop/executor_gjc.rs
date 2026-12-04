@@ -226,7 +226,8 @@ pub(crate) struct Mapped {
     /// envelope and audited by the caller.
     pub tool_end: Option<(String, String, bool)>,
     /// The ended call was gjc's own refusal of an unknown tool (an error
-    /// end reading "Tool <name> not found"): it never ran (rp8-replan P6.6).
+    /// end whose whole text is "Tool <name> not found"): it never ran
+    /// (rp8-replan P6.6).
     pub tool_refused: bool,
     /// A tool call started: its name, checked against the envelope.
     pub tool_start: Option<String>,
@@ -301,7 +302,9 @@ pub(crate) fn map_event(value: &serde_json::Value, workdir: &[String]) -> Mapped
                 preview,
                 truncated,
             });
-            mapped.tool_refused = !ok && text.contains(&format!("Tool {name} not found"));
+            // The refusal is gjc's whole result text, exactly: output that
+            // merely contains it could come from a tool that ran.
+            mapped.tool_refused = !ok && text.trim_end() == format!("Tool {name} not found");
             mapped.tool_end = Some((call_id, name, ok));
         }
         "turn_start" => mapped.turn_start = true,
@@ -1160,6 +1163,27 @@ echo '{"type":"agent_end","stopReason":"completed"}'"#,
             name: "unoffered:bash:1".into()
         })));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// rp8-replan P6.6: the refusal is gjc's whole result text, exactly;
+    /// an error end that only CONTAINS it (output a tool that ran could
+    /// print) is a bypass.
+    #[test]
+    fn only_the_exact_refusal_text_counts_as_never_ran() {
+        let refused = |text: &str| {
+            let m = map_event(
+                &serde_json::json!({"type": "tool_execution_end", "toolCallId": "c1",
+                    "toolName": "bash", "isError": true,
+                    "result": {"content": [{"type": "text", "text": text}]}}),
+                &[],
+            );
+            m.tool_refused
+        };
+        assert!(refused("Tool bash not found"));
+        assert!(refused("Tool bash not found\n"));
+        assert!(!refused("uid=501\nTool bash not found"));
+        assert!(!refused("Tool bash not found; ran anyway"));
+        assert!(!refused("Tool write not found"));
     }
 
     /// rp8-replan P6.6 (D4): the third refused un-granted call ends the run
