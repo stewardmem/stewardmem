@@ -1638,6 +1638,29 @@ mod pins {
                     .push(label.clone());
             }
         }
+        // rp8-replan P5: llama-server (Arms 1, 2, 6 in S7') runs one slot,
+        // so every request reuses the one KV cache; the KV stays f16 (no
+        // quantized cache types) and the host-RAM prompt cache stays off.
+        let llama = engines
+            .iter()
+            .find(|e| e["id"] == "llama-server")
+            .expect("llama-server is pinned");
+        let flags: Vec<&str> = llama["run_flags"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        assert!(
+            flags.windows(2).any(|w| w == ["-np", "1"]),
+            "one slot: -np 1"
+        );
+        assert!(
+            flags.windows(2).any(|w| w == ["--cache-ram", "0"]),
+            "the host-RAM prompt cache stays off"
+        );
+        for kv in ["-ctk", "-ctv", "--cache-type-k", "--cache-type-v"] {
+            assert!(!flags.contains(&kv), "the KV cache stays f16: no {kv}");
+        }
         // Arm 5's amendment (2026-12-04, before S6): the pinned launch
         // carries --no-pld and --prefill-chunk 512, which the pin check
         // compares argument by argument.

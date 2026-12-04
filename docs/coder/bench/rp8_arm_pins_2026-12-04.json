@@ -10,8 +10,8 @@
       "version": "1.1.0-dev (commit 59b7165)",
       "build_info": "b1-59b7165",
       "source": "upstream ggml-org/llama.cpp at 59b716523f1ba73be12a9f0f51eb4c072b7fa523, cmake -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF (static: one digest covers the whole engine)",
-      "run_flags": "--host 127.0.0.1 --port 8080 -c 32768 --jinja --load-mode mmap+mlock --reasoning on --reasoning-format deepseek --reasoning-budget 4096 --cache-ram 0",
-      "run_flags_amended": "2026-12-04, during S7, before any scored S7 run (operator decision): --cache-ram 0 added. The first S7 Arm 1 live run thrashed (swap 1.3 to 10.8 GB) because llama-server keeps old prompts in a host-RAM cache up to its default 8192 MiB, on top of the mlocked weights and KV; that run is void under hard stop 8.5. The flag changes only that host-side cache; in-slot KV reuse and the outputs at temperature 0 are unchanged.",
+      "run_flags": "--host 127.0.0.1 --port 8080 -c 32768 --jinja --load-mode mmap+mlock --reasoning on --reasoning-format deepseek --reasoning-budget 4096 --cache-ram 0 -np 1",
+      "run_flags_amended": "2026-12-04, during S7, before any scored S7 run (operator decision): --cache-ram 0 added. The first S7 Arm 1 live run thrashed (swap 1.3 to 10.8 GB) because llama-server keeps old prompts in a host-RAM cache up to its default 8192 MiB, on top of the mlocked weights and KV; that run is void under hard stop 8.5. The flag changes only that host-side cache; in-slot KV reuse and the outputs at temperature 0 are unchanged. SECOND AMENDMENT 2026-12-04 (rp8-replan P5, before any S7 prime run): -np 1 added, so the server runs one slot and every request of a run lands on the same KV cache (the prefix reuse the append-only context is built for); the KV cache stays f16 (no -ctk/-ctv) and --cache-ram 0 stays. It covers every llama-server arm; of those only Arms 1, 2 and 6 are runnable. The bench records cache_n and prompt_n per request in its trace.",
       "superseded": [
         {
           "sha256": "f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856",
