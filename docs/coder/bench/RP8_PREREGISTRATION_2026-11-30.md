@@ -107,3 +107,6 @@ bench inherits them preregistered.
   gjc prompt, the pilot): `RP8_PREREGISTRATION_ADDENDUM_HARNESS_2026-12-05.md`.
 - P9.2 (2026-12-05): the S6' pilot record (not scored; the wall cap
   fixed at 3,600 s per task): `RP8_S6P_PILOT_2026-12-05.md`.
+- Pre-S7' (2026-12-05): clearing re-arms only after 4,000 tokens of
+  growth; the native body ends at the same 3,600 s wall cap as gjc:
+  `RP8_PREREGISTRATION_ADDENDUM_PRE_S7P_2026-12-05.md`.
