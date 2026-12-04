@@ -1565,6 +1565,44 @@ mod pins {
                     "the page's pinned row for {} must carry {digest}",
                     e["id"]
                 );
+                // A dynamically linked engine pins the libraries it loads and
+                // its install prefix (the checker refuses a binary elsewhere);
+                // each library is a page row too.
+                // Every pinned engine says how it links: a missing key would
+                // read as static and skip the library check.
+                assert!(
+                    e["linkage"] == "static" || e["linkage"] == "dynamic",
+                    "engine {} states its linkage",
+                    e["id"]
+                );
+                if e["linkage"] == "dynamic" {
+                    assert!(
+                        e["libraries"].as_array().is_some_and(|l| !l.is_empty()),
+                        "dynamic engine {} pins its libraries",
+                        e["id"]
+                    );
+                    assert!(
+                        e["install_prefix"]
+                            .as_str()
+                            .is_some_and(|p| p.starts_with('/')),
+                        "dynamic engine {} pins its install prefix",
+                        e["id"]
+                    );
+                }
+                for lib in e["libraries"].as_array().into_iter().flatten() {
+                    assert!(is_sha(&lib["sha256"]), "engine {} library digest", e["id"]);
+                    let lib_digest = lib["sha256"].as_str().unwrap_or_default();
+                    assert!(
+                        page.lines().any(|l| l.starts_with(&format!(
+                            "| {} library `{}` | `{lib_digest}` |",
+                            e["id"].as_str().unwrap_or_default(),
+                            lib["path"].as_str().unwrap_or_default()
+                        ))),
+                        "the page must show engine {} library {}",
+                        e["id"],
+                        lib["path"]
+                    );
+                }
                 for old in e["superseded"].as_array().into_iter().flatten() {
                     assert!(is_sha(&old["sha256"]), "a superseded digest is well-formed");
                     assert_ne!(

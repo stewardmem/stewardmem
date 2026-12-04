@@ -1,7 +1,7 @@
 {
   "round": "rp8-replan",
   "stage": "S3",
-  "written": "2026-12-04 (re-pinned the same day on the rebuilt engine; Arm 6 appended the same day)",
+  "written": "2026-12-04 (re-pinned the same day on the rebuilt engine; Arm 6 appended and Arm 5 pinned on mlx-serve the same day)",
   "law": "an arm runs only when runnable is true: every file digest pinned, its engine digest pinned, and S2 passed; a digest mismatch at run time refuses the run",
   "engines": [
     {
@@ -17,13 +17,56 @@
           "build_info": "b314-57f6b93",
           "why": "the llama-cpp-turboquant fork at 57f6b93 could not load Arms 1, 3 and 4; it was also dynamically linked, so its digest did not cover its libraries"
         }
-      ]
+      ],
+      "linkage": "static"
     },
     {
       "id": "mlx-serve",
-      "sha256": null,
-      "version": ">= 26.11.4",
-      "state": "not installed on the bench host; its digest lands here before Arm 5 runs"
+      "sha256": "ecb1f64716aa6be66a2cc6471945161fafba7e28a755eb934c1235ec112c1a2d",
+      "version": "26.11.4 (MLX 0.32.5)",
+      "source": "the upstream release tarball mlx-serve-bin-macos-arm64.tar.gz (v26.11.4, sha256 2079e8649b4a25aed267bf43117ef23b026c833453f0cdd0eff2d328aa1e0832, the formula's pin), installed by Homebrew from the project's own tap ddalcu/mlx-serve at 5c4898404553c64c958f40871193dee03de6a646: the formula repoints the install names to libexec/ with install_name_tool and re-signs ad hoc, so the installed digests differ from the tarball's; installed by the operator 2026-12-04",
+      "libraries": [
+        {
+          "path": "libexec/libjaccl.dylib",
+          "size": 2500384,
+          "sha256": "022d597f1e6bf6ba41dd6f2c5bd15e714be0d2ebbaa06a1fafdeb0543530fdb6"
+        },
+        {
+          "path": "libexec/libllama.dylib",
+          "size": 12805280,
+          "sha256": "146092319b361f6f1bd25e4ed33e0d14fdec41633050a7b433e7ead5643ac3f0"
+        },
+        {
+          "path": "libexec/libmlx.dylib",
+          "size": 21834192,
+          "sha256": "9f4f84f96f6271d62d91d750da0bcd6bd7c72aae8dca1de8927a4431c8c42377"
+        },
+        {
+          "path": "libexec/libmlxc.dylib",
+          "size": 885008,
+          "sha256": "4b68f7e99d688b5f8dd7141b838783a274adccd509c8c1325b966dbd32d4c74f"
+        },
+        {
+          "path": "libexec/libsharpyuv.dylib",
+          "size": 52064,
+          "sha256": "b8977948b40c82ae1f254482f141c36cbbfb09497755ac502f504d1ad4438da8"
+        },
+        {
+          "path": "libexec/libwebp.dylib",
+          "size": 336416,
+          "sha256": "6d1ddc611fbd390a1d3f95ac8fb6476562f19015dbc5c6c4261101c9966deb05"
+        },
+        {
+          "path": "libexec/mlx.metallib",
+          "size": 223316928,
+          "sha256": "f41fd95dd0628962d8f022930dd73408ffdf50e1369dc84f319d15976455562e"
+        }
+      ],
+      "libraries_note": "the binary links libllama, libmlx, libmlxc and libwebp from libexec/ by absolute path (libjaccl and libsharpyuv through them, by @loader_path) and loads mlx.metallib from there; the binary's digest alone does not cover that code, so every libexec file is pinned, the prefix is pinned, and the checker refuses an unpinned file in libexec/ or a binary outside the prefix",
+      "run_flags": "LOOPED_QWEN38_NUM_PASSES=3 --host 127.0.0.1 --port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1 --reasoning-budget 4096; sysctl iogpu.wired_limit_mb=13800 (set by the operator, resets at reboot)",
+      "linkage": "dynamic",
+      "install_prefix": "/opt/homebrew/Cellar/mlx-serve/26.11.4",
+      "auto_sized": "at load, from free memory: prefill chunk 512 tokens (sized down from 8192; --prefill-chunk overrides) and a 0 MB hot-cache budget. PLD (prompt-lookup speculative decoding) is ON by default (draft_len 5, key_len 3, spec_exact false). S2 ran with all three as stated; whether S6/S7 pin --prefill-chunk 512 and pass --no-pld is an operator decision before S6"
     }
   ],
   "arms": [
@@ -103,7 +146,9 @@
       "source": "sliderforthewin/Looped-Qwen3.8-27B over prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
       "revision": {
         "sliderforthewin/Looped-Qwen3.8-27B": "689aa0f7a9ed2e07dae9e56843da45991111a3fa",
-        "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit": "aa432fd0e17612f6684e728d4d3c42b6656bcabb"
+        "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit": "aa432fd0e17612f6684e728d4d3c42b6656bcabb",
+        "local export (the arm5 pack directory)": "export_mlx_serve_pack.py 90004f957ce4 (pinned above), run 2026-12-04",
+        "local install (the mlx-serve home directory)": "mlx-serve plugin install, receipt sha256 065dbec0...f5f4d"
       },
       "depth": "T=3",
       "context": 32768,
@@ -333,13 +378,162 @@
           "size": 385,
           "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
           "role": "base pack"
+        },
+        {
+          "source": "local export (the arm5 pack directory)",
+          "path": "config.json",
+          "size": 58108,
+          "sha256": "5add2cc4acba74c036c4feb939cf311f169ac145103491059921dbb34c25986e",
+          "role": "pack config (derived; carries looped_qwen T=3, cd_omega 0.15, mtp_pre_norm false)",
+          "derived": "written by export_mlx_serve_pack.py over the base's config.json; the pack's other entries are symlinks to the pinned base and adapter files"
+        },
+        {
+          "source": "local export (the arm5 pack directory)",
+          "path": "generation_config.json",
+          "size": 178,
+          "sha256": "50b05379117ff67c301f3c4f975a82484550fea3c2c33a5b3d84de7d5a1f2762",
+          "role": "support",
+          "derived": "written by the export"
+        },
+        {
+          "source": "local export (the arm5 pack directory)",
+          "path": "model.safetensors.index.json",
+          "size": 221482,
+          "sha256": "56a82a37d753d63558415e4fcf22c3942a9dfd8b0a81a43b7580fc50e30c7150",
+          "role": "support",
+          "derived": "written by the export (682 adapter tensors mapped to loop_adapter.safetensors)"
+        },
+        {
+          "source": "local install (the mlx-serve home directory)",
+          "path": "plugins/looped_qwen38.dylib",
+          "size": 1840712,
+          "sha256": "065dbec05cc527528db85afef2f18eda631ae7a3accb59114a5d13273f0f5f4d",
+          "role": "mlx-serve plugin (the installed copy mlx-serve loads)"
+        },
+        {
+          "source": "local install (the mlx-serve home directory)",
+          "path": "plugins/looped_qwen38.json",
+          "size": 786,
+          "sha256": "0db46392d783ac1676b4e2b70093915b3f48a0f003aecf305f07c1f41d6e970b",
+          "role": "support",
+          "note": "the plugin manifest mlx-serve reads (model_types, option defaults)"
+        },
+        {
+          "source": "local install (the mlx-serve home directory)",
+          "path": "plugins.json",
+          "size": 22,
+          "sha256": "aa014142a0168313a765dd1211c4c605eb3f15107ab0e1a27ec472170a5fbeca",
+          "role": "support",
+          "note": "the external-plugin switch ({\"enabled\": true})"
+        },
+        {
+          "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+          "path": "MANIFEST.json",
+          "size": 3924,
+          "sha256": "902f9592db488da40aa35b557562d12663ca8419fc44a5ff1e3426ecbdf74e78",
+          "role": "support",
+          "note": "the bench host's own download manifest (written at fetch, not a hub file); the pack links it"
         }
       ],
-      "s2": "blocked: mlx-serve not installed",
-      "runnable": false,
+      "s2": "pass",
+      "runnable": true,
       "notes": [
-        "the adapter repo's own SHA256SUMS lists 34395e04... for liblooped_qwen38.dylib; the hub LFS oid, the repo README table and the fetched file agree on 065dbec0..., which is pinned here"
-      ]
+        "the adapter repo's own SHA256SUMS lists 34395e04... for liblooped_qwen38.dylib; the hub LFS oid, the repo README table and the fetched file agree on 065dbec0..., which is pinned here",
+        "export: --base-model the Bonsai base, --checkpoint v3.1/ckpt_200.safetensors, --no-mtp, --num-passes 3; the export did not refuse the base and mlx-serve's plugin claims the pack (looped_qwen38, 96 layers, 2-bit affine, hadamard_block 1024)",
+        "liblooped_qwen38.dylib carries com.apple.provenance; mlx-serve plugin check passed with it set, so no strip",
+        "load: mlx-serve's memory preflight (needs about 11.1 GB free) refused the load at its default 2 GiB OS reserve: 10.51 GB available, then 10.85 GB after the operator closed apps. With --no-vision --os-reserve-gib 1 the smoke load saw 11.98 GB and the S2 run's load 11.34 GB (a thin margin). The two flags do not change the weights, context, T or MTP; the lower reserve does let mlx-serve size its prefill chunk and hot cache from what is free (see the engine's auto_sized)",
+        "the launch is pinned (see launch): /usr/bin/env is protected by System Integrity Protection, so no DYLD_* variable passes through it, and -i drops every other variable, so LOOPED_QWEN38_NUM_PASSES=3 is the only plugin knob. This matters because the binary is ad hoc signed without hardened runtime, so DYLD_INSERT_LIBRARIES would otherwise be honored. A check inside the pin checker cannot see DYLD_* (the same protection strips it from the checker's own interpreter), so the launch line is the control. S2's run started the server from a /bin/bash script with only LOOPED_QWEN38_NUM_PASSES=3 set. The mlx-serve home is closed except its logs/ dir, so a model-settings.json appearing there refuses the run"
+      ],
+      "closed_dirs": [
+        {
+          "source": "local install (the mlx-serve home directory)",
+          "dir": "",
+          "allow": [
+            "logs"
+          ]
+        },
+        {
+          "source": "local install (the mlx-serve home directory)",
+          "dir": "plugins"
+        },
+        {
+          "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+          "dir": ""
+        },
+        {
+          "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+          "dir": "runtime"
+        }
+      ],
+      "pack": {
+        "source": "local export (the arm5 pack directory)",
+        "links": {
+          "LICENSE": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "LICENSE"
+          },
+          "MANIFEST.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "MANIFEST.json"
+          },
+          "NOTICE.txt": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "NOTICE.txt"
+          },
+          "README.md": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "README.md"
+          },
+          "chat_template.jinja": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "chat_template.jinja"
+          },
+          "files.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "files.json"
+          },
+          "hadamard.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "hadamard.json"
+          },
+          "loop_adapter.safetensors": {
+            "source": "sliderforthewin/Looped-Qwen3.8-27B",
+            "path": "v3.1/ckpt_200.safetensors"
+          },
+          "model.safetensors": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "model.safetensors"
+          },
+          "preprocessor_config.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "preprocessor_config.json"
+          },
+          "quickstart.py": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "quickstart.py"
+          },
+          "runtime": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "runtime"
+          },
+          "tokenizer.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "tokenizer.json"
+          },
+          "tokenizer_config.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "tokenizer_config.json"
+          },
+          "video_preprocessor_config.json": {
+            "source": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
+            "path": "video_preprocessor_config.json"
+          }
+        }
+      },
+      "fixed_dirs": {
+        "local install (the mlx-serve home directory)": "~/.mlx-serve"
+      },
+      "launch": "/usr/bin/env -i HOME=\"$HOME\" LOOPED_QWEN38_NUM_PASSES=3 /opt/homebrew/Cellar/mlx-serve/26.11.4/bin/mlx-serve --model <the arm5 pack directory> --host 127.0.0.1 --port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1 --reasoning-budget 4096"
     },
     {
       "arm": 6,
