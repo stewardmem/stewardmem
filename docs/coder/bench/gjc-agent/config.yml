@@ -6,3 +6,9 @@
 # compacts at 24576: the most a prompt can hold and still leave a full reply.
 compaction:
   reserveTokens: 8192
+# Pre-S7, operator decision (b): gjc's `goal` tool off, so the tools gjc
+# offers the model match the executor's --tools grant
+# (read,search,find,edit,write). With goal on, gjc offers `goal` even under
+# --tools and a call to it ends the run `bypass:goal`.
+goal:
+  enabled: false
