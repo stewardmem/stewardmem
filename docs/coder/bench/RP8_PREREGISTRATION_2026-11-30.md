@@ -102,3 +102,6 @@ bench inherits them preregistered.
 - P7.3 (2026-12-05): the corpus re-derived under a fail-to-pass rule,
   20 tasks with green control rows and frozen briefs:
   `corpus/RP8_CORPUS_F2P_2026-12-05.md`.
+- P9.1 (2026-12-05): the harness addendum (D1 to D7, the system prompt
+  verbatim, the loop settings, the engine flags, the corpus rule, the
+  gjc prompt, the pilot): `RP8_PREREGISTRATION_ADDENDUM_HARNESS_2026-12-05.md`.
