@@ -117,20 +117,23 @@ pub fn maybe_compact(
     // Split at a message boundary: walk from the end, keep the verbatim
     // tail under the settings' budget; everything older is dropped
     // prefix. At least ONE message stays verbatim.
+    // The leading system messages are neither dropped nor summarized:
+    // the context keeps them ahead of the summary (rp8-replan P2.1).
     let keep_verbatim_tokens = arms.settings.keep_verbatim_tokens;
+    let lead = context.system_lead();
     let messages = context.messages();
-    let mut split = messages.len().saturating_sub(1);
+    let mut split = messages.len().saturating_sub(1).max(lead);
     let mut acc = 0u64;
-    for (i, m) in messages.iter().enumerate().rev() {
+    for (i, m) in messages.iter().enumerate().skip(lead).rev() {
         let t = tokens_estimate(crate::context::context_bytes_of(m).len());
-        if acc + t > keep_verbatim_tokens as u64 && i > 0 {
+        if acc + t > keep_verbatim_tokens as u64 && i > lead {
             split = i + 1;
             break;
         }
         acc += t;
         split = i;
     }
-    let dropped: Vec<Message> = messages[..split].to_vec();
+    let dropped: Vec<Message> = messages[lead..split].to_vec();
     let tail: Vec<Message> = messages[split..].to_vec();
     if dropped.is_empty() {
         // Nothing to drop: compaction cannot help; the run is genuinely

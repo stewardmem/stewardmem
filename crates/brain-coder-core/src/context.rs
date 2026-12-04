@@ -89,12 +89,27 @@ impl AppendOnlyContext {
     /// mutates emitted request bytes mid-conversation; a compaction is a
     /// NEW conversation prefix (the provider's cache legitimately misses
     /// once, which is the point), never an in-place edit of a live turn.
-    /// The dropped prefix is gone; the caller summarized it FIRST.
+    /// The dropped prefix is gone; the caller summarized it FIRST. The
+    /// leading system messages stay verbatim ahead of the summary
+    /// (rp8-replan P2.1): the system prompt is the stable prefix and is
+    /// never summarized.
     pub fn compact(&mut self, summary: Message, keep_verbatim: Vec<Message>) {
-        let mut next = Vec::with_capacity(1 + keep_verbatim.len());
+        let lead = self.system_lead();
+        let mut next = Vec::with_capacity(lead + 1 + keep_verbatim.len());
+        next.extend(self.messages[..lead].iter().cloned());
         next.push(summary);
         next.extend(keep_verbatim);
         self.messages = next;
+    }
+}
+
+impl AppendOnlyContext {
+    /// How many leading messages are system messages.
+    pub fn system_lead(&self) -> usize {
+        self.messages
+            .iter()
+            .take_while(|m| m.role == crate::protocol::Role::System)
+            .count()
     }
 }
 

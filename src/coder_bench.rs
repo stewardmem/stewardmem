@@ -249,6 +249,15 @@ fn remove_workspace(ws: &Path) {
     }
 }
 
+/// A task's opening context (rp8-replan P2.1): the coding system prompt
+/// with the budget, then the brief.
+fn bench_context(
+    task: &BenchTask,
+    max_turns: usize,
+) -> brain_coder_core::context::AppendOnlyContext {
+    brain_coder_core::prompt::seed_context(&task.brief, max_turns)
+}
+
 /// The preregistered turn budget every arm runs under.
 const BENCH_MAX_TURNS: u32 = 6;
 
@@ -356,13 +365,7 @@ fn run_print_arm(
                 *provider
             }
         };
-        let mut context = brain_coder_core::context::AppendOnlyContext::new();
-        context.append(brain_coder_core::protocol::Message {
-            role: brain_coder_core::protocol::Role::User,
-            content: vec![brain_coder_core::protocol::ContentBlock::Text {
-                text: task.brief.clone(),
-            }],
-        });
+        let mut context = bench_context(task, config.max_turns);
 
         let mut uncited = 0usize;
         let out = brain_coder_core::print::print_run(
@@ -565,6 +568,23 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// rp8-replan P2.1: a bench task's context leads with the coding
+    /// system prompt (the budget filled in), then the brief.
+    #[test]
+    fn a_bench_context_leads_with_the_coding_system_prompt() {
+        let task = BenchTask {
+            id: "t".into(),
+            commit: "c".into(),
+            files: vec![],
+            brief: "do the thing".into(),
+        };
+        let ctx = bench_context(&task, 30);
+        let m = ctx.messages();
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0], brain_coder_core::prompt::coding_system_message(30));
+        assert_eq!(m[1].role, brain_coder_core::protocol::Role::User);
     }
 
     /// The preregistered envelope: reads and writes, never exec or

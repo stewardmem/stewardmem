@@ -759,3 +759,76 @@ fn edit_success_returns_a_snippet_and_the_line_count() {
     assert!(out.contains("14\u{2192}line 13\n"), "3 lines after: {out}");
     assert!(!out.contains("6\u{2192}line 6\n"), "no more: {out}");
 }
+
+// ── rp8-replan P2.1: the coding system prompt ───────────────────────────
+
+/// The prompt is one fixed text with the turn budget filled in; it names
+/// every tier1 tool, the protocol and the stop rule, and stays within
+/// 250-400 words.
+#[test]
+fn the_coding_system_prompt_is_fixed_and_carries_the_budget() {
+    use brain_coder_core::prompt::{CODING_SYSTEM_PROMPT, coding_system_prompt};
+    let p = coding_system_prompt(30);
+    assert!(p.contains("You have 30 turns"), "{p}");
+    assert!(!p.contains("{max_turns}"));
+    assert_eq!(p, CODING_SYSTEM_PROMPT.replace("{max_turns}", "30"));
+    for tool in ["read", "grep", "glob", "find", "edit", "write"] {
+        assert!(p.contains(&format!("- {tool}:")), "names {tool}");
+    }
+    assert!(p.contains("no tool call"), "the stop rule");
+    assert!(p.contains("same arguments"), "the no-repeat rule");
+    let words = p.split_whitespace().count();
+    assert!((250..=400).contains(&words), "{words} words");
+    // The message form the callers seed.
+    let m = brain_coder_core::prompt::coding_system_message(30);
+    assert_eq!(m.role, Role::System);
+}
+
+/// A compaction keeps the leading system message verbatim: it is the
+/// stable prefix, never summarized away.
+#[test]
+fn compaction_keeps_the_system_prompt() {
+    let flood = "x".repeat(80_000);
+    let mut turn1 = vec![text_delta(&flood)];
+    turn1.extend(call_events("call_1", "read", r#"{"path":"probe.txt"}"#));
+    turn1.push(done_completed());
+    let provider = Scripted::with_fails(vec![
+        ScriptedRun::Events(turn1),
+        ScriptedRun::Fails(StreamError::Upstream(
+            "context_overflow: window exceeded".into(),
+        )),
+        ScriptedRun::Events(vec![text_delta("summary"), done_completed()]),
+        ScriptedRun::Events(vec![text_delta("done"), done_completed()]),
+    ]);
+    let registry = ToolRegistry::tier0();
+    let env = access_ok_env();
+    let mut ctx = AppendOnlyContext::new();
+    ctx.append(brain_coder_core::prompt::coding_system_message(8));
+    ctx.append(user_msg("flood and recover"));
+    let config = LoopConfig {
+        max_turns: 8,
+        compaction: Some(compact_arms(1_000, 100, 4)),
+        ..Default::default()
+    };
+    let queues = LoopQueues::new();
+    let out = run_loop(
+        LoopDeps {
+            stream_fn: &provider,
+            registry: &registry,
+            env: &env,
+            queues: &queues,
+            cancel: &|| false,
+            config: &config,
+            emit: &mut |_| {},
+        },
+        &mut ctx,
+    );
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let first = &ctx.messages()[0];
+    assert_eq!(first.role, Role::System, "the prompt leads");
+    assert_eq!(first, &brain_coder_core::prompt::coding_system_message(8));
+    assert!(
+        ctx.messages()[1..].iter().all(|m| m.role != Role::System),
+        "exactly one system message"
+    );
+}

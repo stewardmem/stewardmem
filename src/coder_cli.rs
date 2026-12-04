@@ -238,13 +238,9 @@ pub fn print_coder(
         ));
     }
 
-    let mut context = brain_coder_core::context::AppendOnlyContext::new();
-    context.append(brain_coder_core::protocol::Message {
-        role: brain_coder_core::protocol::Role::User,
-        content: vec![brain_coder_core::protocol::ContentBlock::Text {
-            text: objective.to_string(),
-        }],
-    });
+    // The coding system prompt leads (rp8-replan P2.1), the budget filled
+    // in, then the objective.
+    let mut context = brain_coder_core::prompt::seed_context(objective, max_turns as usize);
     let mut config = brain_coder_core::loop_::run_loop::LoopConfig {
         max_turns: max_turns as usize,
         compaction: Some(brain_coder_core::loop_::compact::CompactionArms::default()),
