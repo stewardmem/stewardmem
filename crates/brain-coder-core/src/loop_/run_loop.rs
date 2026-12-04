@@ -58,6 +58,9 @@ pub struct LoopConfig {
     /// arguments) since the last successful edit is warned the 3rd time
     /// and ends the run `stalled` the 4th time, without running.
     pub stall_detector: bool,
+    /// One nudge after this turn's results when no edit or write has
+    /// succeeded yet (rp8-replan P4.2); `None` is off.
+    pub no_edit_nudge_at: Option<usize>,
 }
 
 impl LoopConfig {
@@ -70,6 +73,7 @@ impl LoopConfig {
             compaction: Some(CompactionArms::default()),
             budget_nudges: true,
             stall_detector: true,
+            no_edit_nudge_at: Some(NO_EDIT_NUDGE_TURN),
             ..Self::default()
         }
     }
@@ -113,6 +117,7 @@ impl Default for LoopConfig {
             compaction: None,
             budget_nudges: false,
             stall_detector: false,
+            no_edit_nudge_at: None,
         }
     }
 }
@@ -254,6 +259,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     // since the last successful edit or write.
     let mut repeats: std::collections::HashMap<(String, String), usize> =
         std::collections::HashMap::new();
+    // Whether any edit or write has succeeded this run (P4.2).
+    let mut edited = false;
 
     'outer: loop {
         // The boundary cancel check (A4 rehearsal): the real seam drops
@@ -624,6 +631,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 if outcome.0 && MUTATING_TOOLS.contains(&call.name.as_str()) {
                     // The workspace changed: repeated reads may now differ.
                     repeats.clear();
+                    edited = true;
                 }
                 emit(&AgentEvent::ToolExecutionUpdate {
                     call_id: call.id.clone(),
@@ -705,6 +713,15 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         {
             result_blocks.push(ContentBlock::Text { text: note });
         }
+        // The no-edit nudge (rp8-replan P4.2), once, at its turn.
+        if !edited && config.no_edit_nudge_at == Some(turns) {
+            result_blocks.push(ContentBlock::Text {
+                text: format!(
+                    "[harness] {turns} turns used and no file has been changed yet. Make your \
+                     edit now: a run that ends without one counts for nothing."
+                ),
+            });
+        }
         context.append(Message {
             role: Role::User,
             content: result_blocks,
@@ -737,6 +754,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
 /// The repeat detector's thresholds (rp8-replan P4.1).
 pub const STALL_WARN_AT: usize = 3;
 pub const STALL_END_AT: usize = 4;
+/// The turn after which a run with no edit is nudged once (P4.2).
+pub const NO_EDIT_NUDGE_TURN: usize = 15;
 /// The tools whose success changes the workspace.
 const MUTATING_TOOLS: [&str; 2] = ["edit", "write"];
 

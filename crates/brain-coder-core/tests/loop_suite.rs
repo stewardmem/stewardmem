@@ -1234,3 +1234,29 @@ fn a_repeated_identical_call_is_warned_then_ends_the_run_stalled() {
     let (out, _e, _c) = run(&provider, &reg, &fixture(), &LoopConfig::coding(4));
     assert_eq!(out.end, EndDetail::TurnBudget);
 }
+
+/// rp8-replan P4.2: no successful edit by turn 15 gets one nudge, riding
+/// turn 15's results; it is not repeated.
+#[test]
+fn no_edit_by_turn_fifteen_gets_one_nudge() {
+    let args: Vec<String> = (0..18).map(|i| format!(r#"{{"n":{i}}}"#)).collect();
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let provider = calling(&refs);
+    let reg = quiet_registry();
+    let (_out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(18));
+    let results = tool_results(&ctx);
+    let nudged: Vec<usize> = ctx
+        .messages()
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .enumerate()
+        .filter(|(_, m)| {
+            m.content.iter().any(
+                |b| matches!(b, ContentBlock::Text { text } if text.contains("no file has been changed")),
+            )
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(nudged, vec![15], "after turn 15's results (user msg 15)");
+    assert_eq!(results.len(), 18);
+}
