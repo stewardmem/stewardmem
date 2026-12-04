@@ -145,7 +145,7 @@ printf '%s\n' \
 | Surface | Transport | Tools |
 |---|---|---|
 | **MCP binary (`mcp`)** | JSON-RPC 2.0 / stdio **or Streamable HTTP + SSE** (`/mcp`) | `brain_search`, `brain_recall`, `brain_ingest`, `ump.*` |
-| **OpenClaw plugin** | loopback HTTP | `memory_recall`, `memory_store`, `memory_verify`, `memory_get`, `memory_graph_*`, `memory_procedure_*`, `memory_decision_evaluate` |
+| **OpenClaw plugin** | loopback HTTP | `brain_memory_recall`, `brain_memory_store`, `brain_memory_verify`, `brain_memory_get`, `brain_memory_graph_entity/traverse`, `brain_memory_proposal_list`, `brain_memory_procedure_store/get`, `brain_memory_decision_evaluate` |
 | **HTTP API** | HTTP/JSON | Everything in the [API reference](./api.md) |
 
 The **UMP tools** (`ump.*`) expose the Universal Memory Protocol's
