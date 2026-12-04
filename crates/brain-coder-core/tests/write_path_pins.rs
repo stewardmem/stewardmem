@@ -832,3 +832,58 @@ fn compaction_keeps_the_system_prompt() {
         "exactly one system message"
     );
 }
+
+/// rp8-replan P3: a compaction never keeps a tool result whose call it
+/// summarized away (an orphan result is refused by some templates).
+#[test]
+fn compaction_never_orphans_a_tool_result() {
+    let flood = "x".repeat(80_000);
+    let mut turn1 = vec![text_delta(&flood)];
+    turn1.extend(call_events("call_1", "read", r#"{"path":"probe.txt"}"#));
+    turn1.push(done_completed());
+    let provider = Scripted::with_fails(vec![
+        ScriptedRun::Events(turn1),
+        ScriptedRun::Fails(StreamError::Upstream(
+            "context_overflow: window exceeded".into(),
+        )),
+        ScriptedRun::Events(vec![text_delta("summary"), done_completed()]),
+        ScriptedRun::Events(vec![text_delta("done"), done_completed()]),
+    ]);
+    let registry = ToolRegistry::tier0();
+    let env = access_ok_env();
+    let mut ctx = AppendOnlyContext::new();
+    ctx.append(user_msg("go"));
+    let config = LoopConfig {
+        max_turns: 8,
+        compaction: Some(compact_arms(1_000, 100, 4)),
+        ..Default::default()
+    };
+    let queues = LoopQueues::new();
+    let out = run_loop(
+        LoopDeps {
+            stream_fn: &provider,
+            registry: &registry,
+            env: &env,
+            queues: &queues,
+            cancel: &|| false,
+            config: &config,
+            emit: &mut |_| {},
+        },
+        &mut ctx,
+    );
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let mut calls = std::collections::HashSet::new();
+    for m in ctx.messages() {
+        for b in &m.content {
+            match b {
+                ContentBlock::ToolUse { id, .. } => {
+                    calls.insert(id.clone());
+                }
+                ContentBlock::ToolResult { call_id, .. } => {
+                    assert!(calls.contains(call_id), "orphan result {call_id}");
+                }
+                _ => {}
+            }
+        }
+    }
+}

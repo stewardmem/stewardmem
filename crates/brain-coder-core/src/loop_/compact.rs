@@ -133,6 +133,19 @@ pub fn maybe_compact(
         acc += t;
         split = i;
     }
+    // Never keep a tool result whose call is dropped: a tail that would
+    // open on tool results moves past them (they are summarized with
+    // their calls). The tail may end up empty; the summary then stands
+    // alone as the next user turn.
+    while split < messages.len()
+        && messages[split].role == Role::User
+        && messages[split]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+    {
+        split += 1;
+    }
     let dropped: Vec<Message> = messages[lead..split].to_vec();
     let tail: Vec<Message> = messages[split..].to_vec();
     if dropped.is_empty() {
