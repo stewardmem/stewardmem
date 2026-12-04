@@ -258,6 +258,13 @@ fn bench_context(
     brain_coder_core::prompt::seed_context(&task.brief, max_turns)
 }
 
+/// The loop as the bench runs it (rp8-replan P3.2): `brain coder
+/// print`'s coding preset (compaction armed, nudges, the repeat and
+/// un-offered detectors, clearing); the bench registry offers no exec.
+fn bench_loop_config(max_turns: usize) -> brain_coder_core::loop_::run_loop::LoopConfig {
+    brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns)
+}
+
 /// The preregistered turn budget every arm runs under.
 const BENCH_MAX_TURNS: u32 = 6;
 
@@ -354,12 +361,7 @@ fn run_print_arm(
             writes: writes.clone(),
             invocations: std::sync::atomic::AtomicUsize::new(0),
         };
-        // The coding preset print runs (rp8-replan P2-P4); compaction stays
-        // off here until P3.2 arms it.
-        let mut config = brain_coder_core::loop_::run_loop::LoopConfig {
-            compaction: None,
-            ..brain_coder_core::loop_::run_loop::LoopConfig::coding(BENCH_MAX_TURNS as usize)
-        };
+        let mut config = bench_loop_config(BENCH_MAX_TURNS as usize);
         let provider: &dyn StreamFn = match &arm {
             PrintArm::Scripted => &replay,
             PrintArm::Live { provider, model } => {
@@ -587,6 +589,16 @@ mod tests {
         assert_eq!(m.len(), 2);
         assert_eq!(m[0], brain_coder_core::prompt::coding_system_message(30));
         assert_eq!(m[1].role, brain_coder_core::protocol::Role::User);
+    }
+
+    /// rp8-replan P3.2: the bench runs the loop as `brain coder print`
+    /// configures it (the coding preset, compaction armed), minus exec.
+    #[test]
+    fn the_bench_loop_config_is_the_print_config() {
+        let bench = bench_loop_config(30);
+        let print = brain_coder_core::loop_::run_loop::LoopConfig::coding(30);
+        assert_eq!(format!("{bench:?}"), format!("{print:?}"));
+        assert!(bench.compaction.is_some());
     }
 
     /// The preregistered envelope: reads and writes, never exec or
