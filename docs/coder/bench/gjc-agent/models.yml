@@ -1,3 +1,8 @@
+# S7: one entry per arm, Arm 1's settings unchanged; only id and name differ
+# (selector-only). Each id is the basename of the model id the arm's server
+# reports at /v1/models under its pinned launch; Arm 6 reports Arm 2's id
+# (same base GGUF plus --lora), so its entry carries a distinct id, and
+# llama-server serves its one model whatever the request names.
 # rp8-replan bench: gjc's model provider (GJC_CODING_AGENT_DIR); loopback llama-server only.
 providers:
   rp8-local:
@@ -8,6 +13,45 @@ providers:
     models:
       - id: Spark-X2.6-4B-Q4_K_M.gguf
         name: rp8 arm1 Spark-X2.6-4B
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
+        contextWindow: 32768
+        maxTokens: 8192
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsReasoningEffort: false
+          maxTokensField: max_tokens
+      - id: Qwen3.5-9B-Q4_K_M.gguf
+        name: rp8 arm2 qwen3.5-9b
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
+        contextWindow: 32768
+        maxTokens: 8192
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsReasoningEffort: false
+          maxTokensField: max_tokens
+      - id: Qwen3.5-9B-Q4_K_M.gguf+pi-codemode-v3-ckpt12-lora
+        name: rp8 arm6 qwen3.5-9b-pi-codemode-lora
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
+        contextWindow: 32768
+        maxTokens: 8192
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsReasoningEffort: false
+          maxTokensField: max_tokens
+      - id: AD-IQ3_S.gguf
+        name: rp8 arm7 remote (operator amendment, comparison only)
         api: openai-completions
         reasoning: true
         input: [text]
