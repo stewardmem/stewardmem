@@ -6,9 +6,36 @@
 # compacts at 24576: the most a prompt can hold and still leave a full reply.
 compaction:
   reserveTokens: 8192
+  # rp8-replan P8: the recent tail a compaction keeps verbatim, lowered from
+  # gjc's 20000 to 8192 so a compaction at 24576 has older material to
+  # summarize.
+  keepRecentTokens: 8192
 # Pre-S7, operator decision (b): gjc's `goal` tool off, so the tools gjc
 # offers the model match the executor's --tools grant
 # (read,search,find,edit,write). With goal on, gjc offers `goal` even under
 # --tools and a call to it ends the run `bypass:goal`.
 goal:
   enabled: false
+# rp8-replan P8, the fair configuration (the operator's go on plan 13 D1-D7,
+# before any scored S7 prime run). Each setting matches what the native
+# loop gives the model, so the two bodies differ in their loops, not in
+# their read budget or edit format:
+# - edit.mode replace (gjc's default is auto, which routes by model family):
+#   old-text/new-text replacement, the native edit tool's shape.
+edit:
+  mode: replace
+# - read.truncation head: a bare read keeps the FIRST lines (gjc's default
+#   is last), as the native read does; the receipt budget is 200 lines and
+#   16 KiB (the native read's 200-line window and 16 KiB result cap; gjc's
+#   defaults are 50 lines and 10 KiB); structural summaries off, so a read
+#   returns the file's text, not an outline.
+read:
+  truncation: head
+  defaultLimit: 200
+  receiptBudgetLines: 200
+  receiptBudgetBytes: 16
+  summarize:
+    enabled: false
+# - temperature 0: the native loop sends 0.0 (gjc's default -1 leaves it to
+#   the server). Checked on the wire with a stand-in server.
+temperature: 0

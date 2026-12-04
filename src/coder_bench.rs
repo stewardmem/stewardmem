@@ -387,6 +387,37 @@ fn bench_loop_config(max_turns: usize) -> brain_coder_core::loop_::run_loop::Loo
 /// model in the system prompt; it was 6 at RP8).
 const BENCH_MAX_TURNS: u32 = 30;
 
+/// The gjc arm's system prompt (rp8-replan P8): the native coding
+/// prompt, word for word, except its tool section and its "Locate" step,
+/// which name gjc's own tools (gjc offers `search` and `find`, not `grep`
+/// and `glob`, and its read and edit take other arguments). A prompt that
+/// named a tool the body does not offer would send the model to refused
+/// calls.
+fn gjc_system_prompt() -> String {
+    let native = brain_coder_core::prompt::coding_system_prompt(BENCH_MAX_TURNS as usize);
+    let (Some(tools_at), Some(how_at)) = (native.find("Tools:\n"), native.find("How to work:\n"))
+    else {
+        return native;
+    };
+    let tools = "Tools:
+- search: find text in files by regex. Give `paths` (a list) to search some directories or files.
+- find: list files matching glob patterns, for example `paths: [\"src/**/*.rs\"]`.
+- read: show a file, 200 lines at a time from the top. Add `:START-END` to the path for other lines, for example src/lib.rs:200-400.
+- edit: in one file (`path`), replace each `old_text` with its `new_text` (a list of `edits`). Copy old_text exactly from what read showed, and include enough lines to make it unique.
+- write: create a new file, or replace a whole file.
+
+";
+    let mut out = String::with_capacity(native.len());
+    out.push_str(&native[..tools_at]);
+    out.push_str(tools);
+    out.push_str(&native[how_at..]);
+    out.replace("use grep or glob to find", "use search or find to find")
+        .replace(
+            "when grep can find the place",
+            "when search can find the place",
+        )
+}
+
 /// The per-task wall ceiling the gjc body enforces (rp8-replan D3: the
 /// final cap is sized from the S6 prime pilot; this ceiling only stops a
 /// runaway during the pilot).
@@ -773,7 +804,8 @@ pub fn run_gjc(
 ) -> Result<BenchRecord, String> {
     use crate::agentloop::executor::Executor as _;
     let host = Arc::new(SqliteWorkflowHost::new(open_pool(db)?));
-    let executor = crate::agentloop::executor_gjc::GjcExecutor::new(gjc, model, Arc::clone(&host));
+    let executor = crate::agentloop::executor_gjc::GjcExecutor::new(gjc, model, Arc::clone(&host))
+        .with_system_prompt(gjc_system_prompt());
     let mut outcomes = Vec::new();
     let mut gate_bypasses = 0usize;
     let traj = trajectory_dir(db, "gjc");
@@ -1037,6 +1069,52 @@ mod tests {
             outcome(false, true, None),
         ];
         assert_eq!(counts(&outcomes), (1, 3, 2));
+    }
+
+    /// rp8-replan P8: the gjc arm gets the native arm's system prompt
+    /// with the same 30-turn budget and rules; only the tool names are
+    /// gjc's own (it offers search/find, not grep/glob), so the prompt
+    /// never sends the model to a tool its body does not offer.
+    #[test]
+    fn both_bodies_get_the_same_system_prompt() {
+        let task = BenchTask {
+            id: "t".into(),
+            commit: "c".into(),
+            files: vec![],
+            brief: "b".into(),
+            lang: String::new(),
+            check: None,
+        };
+        let native = bench_context(&task, BENCH_MAX_TURNS as usize);
+        let brain_coder_core::protocol::ContentBlock::Text { text: native } =
+            &native.messages()[0].content[0]
+        else {
+            panic!("the system prompt is text");
+        };
+        let gjc = gjc_system_prompt();
+        let tail = |p: &str| p[p.find("Budget:").expect("budget")..].to_string();
+        assert_eq!(
+            tail(&gjc),
+            tail(native),
+            "budget and rules are the same text"
+        );
+        assert!(gjc.contains("You have 30 turns."));
+        let head = |p: &str| p[..p.find("Tools:").expect("tools")].to_string();
+        assert_eq!(head(&gjc), head(native));
+        let offered = crate::agentloop::executor_gjc::envelope_tools(&bench_envelope());
+        for tool in &offered {
+            assert!(
+                gjc.contains(&format!("\n- {tool}: ")),
+                "gjc's prompt names {tool}"
+            );
+        }
+        let tools =
+            &gjc[gjc.find("Tools:").expect("tools")..gjc.find("How to work:").expect("how")];
+        let listed = tools.lines().filter(|l| l.starts_with("- ")).count();
+        assert_eq!(listed, offered.len(), "only the offered tools are listed");
+        for absent in ["grep", "- glob:", "use glob", "old_string"] {
+            assert!(!gjc.contains(absent), "gjc offers no {absent}");
+        }
     }
 
     /// rp8-replan P2.1: a bench task's context leads with the coding

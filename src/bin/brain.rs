@@ -2761,7 +2761,13 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
             "check-cap-secs",
             "node-modules",
         ],
-        "gjc" => &["model", "worktrees", "target-dir", "check-cap-secs"],
+        "gjc" => &[
+            "model",
+            "worktrees",
+            "target-dir",
+            "check-cap-secs",
+            "node-modules",
+        ],
         "control" => &CHECKOUT,
         other => {
             return Err(format!(

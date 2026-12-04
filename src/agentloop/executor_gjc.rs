@@ -99,7 +99,12 @@ pub(crate) fn envelope_tools(envelope: &CapabilityEnvelope) -> Vec<&'static str>
 }
 
 /// The child's argv (after the program name). Pure, so it is pinned.
-pub(crate) fn gjc_argv(tools: &[&str], model: Option<&str>, objective: &str) -> Vec<OsString> {
+pub(crate) fn gjc_argv(
+    tools: &[&str],
+    model: Option<&str>,
+    system_prompt: Option<&str>,
+    objective: &str,
+) -> Vec<OsString> {
     let mut argv: Vec<OsString> = [
         "--print",
         "--mode",
@@ -119,6 +124,17 @@ pub(crate) fn gjc_argv(tools: &[&str], model: Option<&str>, objective: &str) -> 
     if let Some(model) = model {
         argv.push(OsString::from("--model"));
         argv.push(OsString::from(model));
+    }
+    // rp8-replan P8: the caller's system prompt replaces gjc's lead
+    // prompt part (its tool text stays). gjc reads a value without a
+    // newline as a file path, so the value always carries one.
+    if let Some(prompt) = system_prompt {
+        let mut text = prompt.to_string();
+        if !text.contains('\n') {
+            text.push('\n');
+        }
+        argv.push(OsString::from("--system-prompt"));
+        argv.push(OsString::from(text));
     }
     // A fixed lead word: the prompt can never start with `-` (a flag), `@`
     // (gjc's file include) or `/` (gjc's slash commands).
@@ -362,6 +378,9 @@ pub struct GjcExecutor {
     descriptor: ExecutorDescriptor,
     gjc: PathBuf,
     model: Option<String>,
+    /// Replaces gjc's lead system prompt when set (rp8-replan P8: the
+    /// bench gives both bodies the same coding prompt).
+    system_prompt: Option<String>,
     host: Arc<SqliteWorkflowHost>,
 }
 
@@ -380,8 +399,15 @@ impl GjcExecutor {
             },
             gjc,
             model,
+            system_prompt: None,
             host,
         }
+    }
+
+    /// Run gjc with this system prompt in place of its own lead prompt.
+    pub fn with_system_prompt(mut self, prompt: String) -> Self {
+        self.system_prompt = Some(prompt);
+        self
     }
 }
 
@@ -462,6 +488,7 @@ impl Executor for GjcExecutor {
             .args(gjc_argv(
                 &tools,
                 self.model.as_deref(),
+                self.system_prompt.as_deref(),
                 &task.context_bundle,
             ))
             .current_dir(workdir)
@@ -782,7 +809,7 @@ mod tests {
     #[test]
     fn the_argv_is_headless_and_the_prompt_cannot_be_a_flag_include_or_command() {
         for objective in ["-rf /", "@/etc/passwd", "/init", "plain"] {
-            let argv = gjc_argv(&["read"], Some("local"), objective);
+            let argv = gjc_argv(&["read"], Some("local"), None, objective);
             let argv: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into()).collect();
             assert_eq!(
                 &argv[..11],
@@ -805,9 +832,30 @@ mod tests {
             assert!(prompt.starts_with("Task:\n"), "{prompt}");
             assert!(prompt.ends_with(objective));
         }
-        let argv = gjc_argv(&["read", "edit"], None, "x");
+        let argv = gjc_argv(&["read", "edit"], None, None, "x");
         assert!(!argv.iter().any(|a| a == "--model"));
         assert!(argv.iter().any(|a| a == "read,edit"));
+    }
+
+    /// rp8-replan P8: the bench's system prompt rides `--system-prompt`
+    /// before the task. gjc reads a value without a newline as a FILE
+    /// path, so a one-line prompt gains a newline and is always text.
+    #[test]
+    fn a_system_prompt_rides_as_inline_text() {
+        let argv = gjc_argv(&["read"], None, Some("line one\nline two"), "x");
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into()).collect();
+        let at = argv
+            .iter()
+            .position(|a| a == "--system-prompt")
+            .expect("the flag");
+        assert_eq!(argv[at + 1], "line one\nline two");
+        assert!(argv.last().expect("prompt").starts_with("Task:\n"));
+        let argv = gjc_argv(&["read"], None, Some("/etc/passwd"), "x");
+        let at = argv
+            .iter()
+            .position(|a| a == "--system-prompt")
+            .expect("the flag");
+        assert_eq!(argv[at + 1], "/etc/passwd\n", "never a file path");
     }
 
     #[test]
