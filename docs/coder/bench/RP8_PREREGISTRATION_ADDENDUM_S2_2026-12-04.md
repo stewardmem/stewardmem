@@ -4,8 +4,8 @@
 engine (`RP8_S1_ENGINE_2026-12-04.md`). Current result: **Arms 1 and 2
 pass.** Arm 3 does not load (its architecture is not in upstream
 llama.cpp). Arm 4 produces valid tool calls but is **DROPPED by the
-operator**: it does not fit this 16 GB host. Arm 5 is blocked on the
-mlx-serve install. **Arm 6** (an operator amendment, §7.4) **passes**.
+operator**: it does not fit this 16 GB host. **Arm 5 passes** on
+mlx-serve (§8). **Arm 6** (an operator amendment, §7.4) **passes**.
 §1 to §6 below are the first run, on the first engine, and stay
 as written. **Written before any S6/S7 run.** §5, amended by §7.3, is
 the preregistration addendum of record.
@@ -214,7 +214,7 @@ flag spelled anew: `--mlock` is now `--load-mode mmap+mlock`.
 | 2 qwen3.5-9b | health 200 at the 12 s poll, mmap+mlock | 3/3 valid | edit ok:true, completed | **PASS** |
 | 3 SenseNova-Loop-9B | `unknown model architecture: 'sensenova_loop'` | not run | not run | not loadable: support is unmerged upstream |
 | 4 Inkling-2-Mini | mmap+mlock: SIGKILL during load; mmap: health 200 at the 12 s poll | 3/3 valid | 4 calls, all valid, before the stop | **DROPPED** by the operator (§7.2) |
-| 5 Looped-Bonsai | not run | not run | not run | blocked on the mlx-serve install |
+| 5 Looped-Bonsai | mlx-serve 26.11.4, up at the 5 s poll (§8) | 3/3 valid | edit ok:true, completed | **PASS** (§8) |
 | 6 qwen3.5-9b-pi-codemode-lora | Arm 2's base plus `--lora`, adapter loaded at scale 1.0; server listening at 4.2 s, mmap+mlock | 3/3 valid | edit ok:true, completed | **PASS** (§7.4) |
 
 Every capture and every live response was parsed with the parser of
@@ -330,3 +330,93 @@ above stand and are recorded with its row: a Q4_K_M base, and a run
 outside its training setup. The adapter adds about 116 MB to Arm 2's
 footprint. Generation was about 20.3 tokens/s against Arm 2's about
 22.0 on this engine, about 8% slower; one run each, not a measurement.
+
+## §8 Arm 5 on mlx-serve, and the S6 fixes (2026-12-04)
+
+**The engine and its setup (the operator's, before the run).**
+mlx-serve 26.11.4 (MLX 0.32.5), installed with Homebrew from the
+project's own tap (`ddalcu/mlx-serve` at `5c489840`). The formula
+installs the upstream release tarball `mlx-serve-bin-macos-arm64.tar.gz`
+(sha256 `2079e864...0832`, the formula's pin), not a source build: it
+repoints the install names to `libexec/` and re-signs ad hoc, so the
+installed digests differ from the tarball's. Binary sha256
+`ecb1f64716aa6be66a2cc6471945161fafba7e28a755eb934c1235ec112c1a2d`. The
+binary links `libllama`, `libmlx`, `libmlxc` and `libwebp` from
+`libexec/` by absolute path (`libjaccl` and `libsharpyuv` through them)
+and loads `mlx.metallib` from there. S3 pins every `libexec/` file and
+the install prefix, and the checker refuses an unpinned file there or a
+binary outside that prefix. It also requires the mlx-serve home it
+checks to be the one mlx-serve reads, closes it (an extra plugin or a
+`model-settings.json` refuses the run). The launch line is pinned too:
+`/usr/bin/env -i HOME=... LOOPED_QWEN38_NUM_PASSES=3 <binary> ...`. The
+binary is ad hoc signed without hardened runtime, so an injected
+`DYLD_INSERT_LIBRARIES` would be honored; `/usr/bin/env` is protected by
+System Integrity Protection, which strips `DYLD_*`, and `-i` drops every
+other variable. (The checker itself cannot see `DYLD_*`: the same
+protection strips it from the checker's interpreter, so the launch line
+is the control.) The plugin `looped_qwen38` 0.3.5 is installed from the pinned
+`liblooped_qwen38.dylib` (receipt sha256 `065dbec0...f5f4d`, the pin);
+the installed copy, its manifest and the plugin switch file are pinned
+too, and the plugin directory is closed (an extra plugin refuses the
+run).
+`mlx-serve plugin check` passed with `com.apple.provenance` still set,
+so no strip was done. `sysctl iogpu.wired_limit_mb=13800` was set (it
+resets at reboot, so it is recorded per run).
+
+**The pack.** `export_mlx_serve_pack.py` (the pinned one), run with
+`--base-model` set to the Bonsai base, `--checkpoint
+v3.1/ckpt_200.safetensors`, `--no-mtp` and `--num-passes 3`, writing to
+its own directory. The export did not refuse the base: it maps 682
+adapter tensors and writes `config.json` (`looped_qwen`: T=3,
+`loop_cd_omega` 0.15, `mtp_pre_norm` false), `generation_config.json`
+and the weight index. Every other entry is a symlink to the pinned base
+and adapter files; S3 pins each link's target, so pointing
+`loop_adapter.safetensors` at another checkpoint refuses the run. mlx-serve's plugin claims the pack: `looped_qwen38
+(96 layers, 5120-dim, 2-bit affine)`, and the server log shows the
+`v3.1 recurrent adapter: T=3, core=24..40, mtp=false, cd_omega=0.150,
+hadamard_block=1024`.
+
+**The load.** mlx-serve's memory preflight (it needs about 11.1 GB
+free) refused the first loads: 10.51 GB available, then 10.85 GB after
+the operator closed apps, and still short with `--no-vision` alone. With
+`--no-vision --os-reserve-gib 1` (the OS reserve lowered from its
+default 2 GiB, one eighth of RAM) the smoke load saw 11.98 GB and the
+S2 run's load 11.34 GB: a thin margin. Neither flag changes the weights,
+the context, T or MTP. The lower reserve does change what mlx-serve
+sizes from free memory: the prefill chunk was sized down to 512 tokens
+(from 8192) and the hot-cache budget to 0 MB. PLD (prompt-lookup
+speculative decoding) is on by default (draft length 5,
+`spec_exact: false`) and was on for this run. A short smoke prompt
+("What is 2+3?") answered coherently, with separate reasoning.
+
+**Open before S6 (the operator's call).** The preregistration turned the
+MTP drafter off; PLD is a different speculative path that mlx-serve
+enables on its own. Whether S6/S7 pass `--no-pld`, and pin
+`--prefill-chunk 512` so the chunk does not move with free memory, is
+recorded here and not decided.
+
+**The S2 run.** Flags: `LOOPED_QWEN38_NUM_PASSES=3 --host 127.0.0.1
+--port 8080 --ctx-size 32768 --no-vision --os-reserve-gib 1
+--reasoning-budget 4096` (the §7.3 budget), with the same request and
+rule as §1.
+
+- Fixture probe: 3/3 captures valid, each a `read` call with JSON object
+  arguments, ending Completed. Parsed with the crate's parser.
+- Live probe: `read`, then `edit` with
+  `{"path":"notes.txt","old_string":"alpha","new_string":"beta"}`
+  (ok:true), then a `read` to check, then a text answer,
+  `stop_reason: completed`. The file ended correct (`beta line one`,
+  `second line`). This is §4b's case, and it lands correctly on this
+  branch because of the S6 fix below.
+- Decode about 6 tokens/s, prefill about 40 tokens/s, 21
+  `reasoning_content` chunks per capture. Swap after the run: 1.94 GB
+  (one reading).
+
+**Arm 5 PASSES S2** and is pinned at S3 as runnable.
+
+**The S6 fixes for §4.** Each landed with a red test first: §4b, the
+edit ladder's exact-substring rung (`55352fe4`); §4c, a call whose
+arguments fail to assemble is kept as `{}`, refused without running,
+and replayed as an empty object on all five wires (`3fa3aadf`); and the
+§7.1 side finding, the closest-match refusal naming its own line
+(`8f85a1d3`).
