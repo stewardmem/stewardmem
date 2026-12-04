@@ -118,6 +118,52 @@ always-refuse gate would be caught, both live in `releases.rs`'s test battery.
 | `exploratory_mode_not_promotable` (400) | approve gate | exploratory-run proposals never promote |
 | `replay_divergent` / `replay_insufficient_evidence` | release promote | trace no longer re-derives / nothing to compare (server-namespaced strings — `DenyReason` is a frozen crate enum) |
 
+## Local bench arms: digest pins (rp8-replan S3)
+
+The rp8-replan bench runs local models on loopback engines. Their pins live
+in `docs/coder/bench/rp8_arm_pins_2026-12-04.json` (machine-readable, every
+file of every arm) and are summarized here. They are NOT rows of the
+`/workflow/model-registry` above: that registry pins scoring models (kinds
+`deterministic-rules` / `learned` / `reranker`, outputs `choice` / `score` /
+`noul`), and a generative coding arm fits none of them. Registering the arms
+there would need a new kind and a wire change, which this stage does not make.
+
+**The law:** an arm runs only when its row says `runnable`: every file digest
+pinned, its engine's digest pinned, and S2 passed. Before each S6/S7 run,
+`scripts/rp8-arm-pin-check.sh <arm> <engine-binary> <model-dir>` (Arm 5:
+one `<source>=<dir>` per source) re-hashes
+the engine and every pinned file and refuses the run on any mismatch, missing
+file, unpinned engine, or non-runnable arm. A rebuilt engine changes its
+digest, so it needs a new pin (and a new S2) before any arm runs on it.
+
+Engines:
+
+| Engine | sha256 | Version | State |
+|---|---|---|---|
+| llama-server | `f64792043b717613df57e046e07cb32d3561d7557c864497451d50df98f11856` | 314 (57f6b93) | pinned |
+| mlx-serve | not pinned | >= 26.11.4 | not installed on the bench host; its digest lands here before Arm 5 runs |
+
+Arms (cost order):
+
+| Arm | Engine | Source @ revision | File | sha256 | S2 | Runnable |
+|---|---|---|---|---|---|---|
+| 1 Spark-X2.6-4B | llama-server | `XHToken/Spark-X2.6-4B-GGUF@8e2c9cdc73d2` | `Spark-X2.6-4B-Q4_K_M.gguf` | `91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9` | not loadable on S1's engine (unknown architecture spark2_5) | no |
+| 2 qwen3.5-9b | llama-server | `unsloth/Qwen3.5-9B-GGUF@3885219b6810` | `Qwen3.5-9B-Q4_K_M.gguf` | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` | pass | yes |
+| 3 SenseNova-Loop-9B | llama-server | `sensenova/SenseNova-Loop-9B-GGUF@921744aac9f0` | `SenseNova-Loop-9B-Q4_K_M.gguf` | `e3b64397ee6f0280004e7c7842df6a49135bdd1497c8bf13b1cf8aaa35fd7e80` | not loadable on S1's engine (unknown architecture sensenova_loop) | no |
+| 4 Inkling-2-Mini | llama-server | `unsloth/Inkling-2-Mini-GGUF@8078d149286e` | `Inkling-2-Mini-UD-IQ2_XXS.gguf` | `2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544` | not loadable on S1's engine (GGUF tensor offset mismatch; inkling2_loop absent) | no |
+| 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `ckpt_final.safetensors` (adapter (v3, preregistered pin)) | `0983e9d8c0c44d8d8daa5f0f8213724a33ca6498c5bcc9dd5ee962511b918596` | blocked: mlx-serve not installed | no |
+| 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `liblooped_qwen38.dylib` (mlx-serve plugin) | `065dbec05cc527528db85afef2f18eda631ae7a3accb59114a5d13273f0f5f4d` | blocked: mlx-serve not installed | no |
+| 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `v3.1/ckpt_200.safetensors` (adapter (v3.1 stop-guard, LOADED at T=3)) | `f2f8e31f596384ce7ce04aba43aac76d0215a3db48dd9e9393b0cf42fd1ec1f6` | blocked: mlx-serve not installed | no |
+| 5 Looped-Bonsai | mlx-serve | `sliderforthewin/Looped-Qwen3.8-27B@689aa0f7a9ed` | `model-mtp.safetensors` (MTP drafter: recorded, NOT fetched, NOT LOADED (drafter OFF)) | `e058c2481ca8b8fcad2b08b96022d6b6b50254acfcfd47efdb9ea2001fa5b77a` | blocked: mlx-serve not installed | no |
+| 5 Looped-Bonsai | mlx-serve | `prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit@aa432fd0e176` | `model.safetensors` (base model) | `b7b1cbfa351fca7039d0c9d5ac20e5ba3d69ec03c8a0d236a16e0c7f45b7cdd1` | blocked: mlx-serve not installed | no |
+
+Arm 5's other pack files (configs, tokenizer, the pack exporter, the plugin
+README) are pinned in the JSON, every file. Its run settings: T=3 on
+the v3.1 stop-guard checkpoint, context 32768, the MTP drafter OFF (recorded,
+not fetched, not loaded). Arm 4 is a recorded deviation: UD-IQ2_XXS (2-bit),
+not the preregistered ~3-bit, because the 3-bit dynamic file does not fit this
+16 GB host at 32k. Per-arm S2 evidence: `docs/coder/bench/RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md`.
+
 ## What this page does NOT claim
 
 - No out-of-sample false-promotion rate, no detection-quality figure, no owner

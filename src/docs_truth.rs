@@ -1532,4 +1532,91 @@ mod pins {
             );
         }
     }
+
+    /// rp8-replan S3: the bench arms' digest pins. The JSON is the source;
+    /// `docs/model-governance.md` must show every pinned engine digest and
+    /// every arm's model digest, and `runnable` must follow the law: every
+    /// file pinned, the engine pinned, S2 passed. A row that claims
+    /// runnable without all three is the lie this pin exists to catch.
+    #[test]
+    fn the_rp8_arm_pins_are_well_formed_and_the_governance_page_shows_them() {
+        let pins: serde_json::Value =
+            serde_json::from_str(&doc("docs/coder/bench/rp8_arm_pins_2026-12-04.json"))
+                .expect("the pin file is JSON");
+        let page = doc("docs/model-governance.md");
+        let is_sha = |v: &serde_json::Value| {
+            v.as_str().is_some_and(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        };
+        let engines = pins["engines"].as_array().expect("engines");
+        for e in engines {
+            if !e["sha256"].is_null() {
+                assert!(is_sha(&e["sha256"]), "engine {} digest", e["id"]);
+                let digest = e["sha256"].as_str().unwrap_or_default();
+                assert!(
+                    page.contains(digest),
+                    "the page must show engine {} {digest}",
+                    e["id"]
+                );
+            }
+        }
+        let arms = pins["arms"].as_array().expect("arms");
+        assert_eq!(arms.len(), 5, "five arm slots, cost order");
+        for (i, arm) in arms.iter().enumerate() {
+            assert_eq!(arm["arm"].as_u64(), Some(i as u64 + 1), "cost order");
+            let files = arm["files"].as_array().expect("files");
+            assert!(!files.is_empty(), "arm {} pins its files", i + 1);
+            let shown = if arm["runnable"] == true {
+                "| yes |"
+            } else {
+                "| no |"
+            };
+            let mut on_page = 0;
+            for f in files {
+                assert!(
+                    is_sha(&f["sha256"]),
+                    "arm {} file {} digest",
+                    i + 1,
+                    f["path"]
+                );
+                // The checker skips a `loaded: false` file; only the MTP
+                // drafter (drafter OFF, preregistered) may carry it.
+                if f["loaded"] == false {
+                    assert_eq!(f["path"], "model-mtp.safetensors", "arm {}", i + 1);
+                }
+                // Every file that is not pack support is a page row, on the
+                // arm's own row (its number and name), with the arm's
+                // runnable cell: a swapped row or a page saying "yes" for
+                // an unrunnable arm fails here.
+                let role = f["role"].as_str().unwrap_or_default();
+                if role == "support" || role == "base pack" {
+                    continue;
+                }
+                let digest = f["sha256"].as_str().unwrap_or_default();
+                let row = page
+                    .lines()
+                    .find(|l| l.contains(digest))
+                    .unwrap_or_else(|| panic!("the page must show arm {} {digest}", i + 1));
+                let label = format!("| {} {} |", i + 1, arm["name"].as_str().unwrap_or_default());
+                assert!(row.starts_with(&label), "{digest} sits on {label}: {row}");
+                assert!(row.ends_with(shown), "arm {} runnable cell: {row}", i + 1);
+                on_page += 1;
+            }
+            assert!(on_page >= 1, "arm {} shows at least its model", i + 1);
+            let engine = engines
+                .iter()
+                .find(|e| e["id"] == arm["engine"])
+                .expect("the arm's engine is listed");
+            let earned = !engine["sha256"].is_null() && arm["s2"] == "pass";
+            assert_eq!(
+                arm["runnable"].as_bool(),
+                Some(earned),
+                "arm {}: runnable must equal (engine pinned AND S2 passed)",
+                i + 1
+            );
+        }
+    }
 }
