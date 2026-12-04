@@ -122,7 +122,7 @@ pub struct TaskOutcome {
     pub tests_inherited: bool,
     /// The mismatches, named (path, expected bytes, got bytes).
     pub mismatches: Vec<String>,
-    /// The categorical end reason (rp8-replan P4.1, D5).
+    /// The categorical end reason (`stall`, `max_turns`, ...).
     pub end: String,
     /// The task's wall time, run only (rp8-replan P5: sizes the cap).
     pub wall_ms: u64,
@@ -383,8 +383,8 @@ fn bench_loop_config(max_turns: usize) -> brain_coder_core::loop_::run_loop::Loo
     brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns)
 }
 
-/// The turn budget every arm runs under (rp8-replan D3: 30, told to the
-/// model in the system prompt; it was 6 at RP8).
+/// The turn budget every arm runs under (30, told to the model in the
+/// system prompt).
 const BENCH_MAX_TURNS: u32 = 30;
 
 /// The gjc arm's system prompt (rp8-replan P8): the native coding
@@ -418,8 +418,8 @@ fn gjc_system_prompt() -> String {
         )
 }
 
-/// The per-task wall ceiling the gjc body enforces (rp8-replan D3: the
-/// final cap is sized from the S6 prime pilot; this ceiling only stops a
+/// The per-task wall ceiling the gjc body enforces (the final cap is
+/// sized from a pilot run; this ceiling only stops a
 /// runaway during the pilot).
 const BENCH_WALL_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
 
@@ -506,8 +506,8 @@ struct Checked {
     log_tail: String,
 }
 
-/// Score a full-checkout task's final worktree whatever the run's end
-/// (D5): the agent's diff and end-state digests first, then the hidden
+/// Score a full-checkout task's final worktree whatever the run's end:
+/// the agent's diff and end-state digests first, then the hidden
 /// tests, then the checker.
 fn check_checkout(
     task: &BenchTask,
@@ -738,7 +738,7 @@ fn run_print_arm(
             mismatches.push(format!("run ended: {:?}", out.stop_reason));
         }
         // A legacy task needs the files AND a completed run; a full-checkout
-        // task is scored on its final tree whatever the end (D5).
+        // task is scored on its final tree whatever the end.
         let resolve = if full {
             files_match
         } else {

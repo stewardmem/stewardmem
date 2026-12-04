@@ -16,8 +16,7 @@
 //!   (`unoffered:<tool>:<n>`) and the third ends the run
 //!   (`run_end:unoffered_tools`). A tool outside the list that RAN (its
 //!   end without that refusal) is a detected gate bypass: the run is
-//!   killed and the bypass is named (`run_end:bypass:<tool>`)
-//!   (rp8-replan P6.6, D4).
+//!   killed and the bypass is named (`run_end:bypass:<tool>`).
 //! - **The audit law.** One WorkflowHost audit row for the run's start, one
 //!   per tool effect (`tool_execution_end`), one for the end (a spawn that
 //!   fails still closes its start row). The `audit:tool:<id>` phase is sent
@@ -411,8 +410,8 @@ impl GjcExecutor {
     }
 }
 
-/// The refused calls to un-granted tools that end a run (rp8-replan
-/// P6.6, D4; the native loop's `unoffered_strikes` in the coding preset).
+/// The refused calls to un-granted tools that end a run (the native
+/// loop's `unoffered_strikes` in the coding preset).
 const UNOFFERED_STRIKES: usize = 3;
 
 /// How a run ended, from the seam's seat.
@@ -423,7 +422,7 @@ enum End {
     Deadline,
     MaxTurns,
     Bypass(String),
-    /// Too many refused calls to un-granted tools (rp8-replan P6.6, D4).
+    /// Too many refused calls to un-granted tools.
     UnofferedTools,
     Protocol(&'static str),
     AuditFailed,
@@ -638,7 +637,7 @@ impl Executor for GjcExecutor {
                     continue;
                 };
                 let mut mapped = map_event(&value, &workdir_text);
-                // rp8-replan P6.6 (D4): a call to an un-granted tool is not
+                // A call to an un-granted tool is not
                 // a bypass at its start; gjc's own `--tools` gate refuses
                 // it. Only an un-granted tool that RAN (its end without
                 // gjc's refusal) is a bypass; a refused one is counted, and

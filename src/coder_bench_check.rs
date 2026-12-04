@@ -2,10 +2,10 @@
 //! git worktree of the repo at the task's START state (the parent
 //! commit), the runner (never the model) applies the commit's hidden
 //! tests after the run and runs the checker, and the outcome is scored
-//! on the final worktree whatever the run's end reason (D5).
+//! on the final worktree whatever the run's end reason.
 //!
 //! Operator tooling only, the same class as the runner's `git show`: the
-//! model's envelope stays read + write with no exec (D6); every process
+//! model's envelope stays read + write with no exec; every process
 //! here is spawned by the runner after the model's run has ended.
 
 use std::collections::BTreeMap;
@@ -494,7 +494,7 @@ pub fn run_checker(
     }
 }
 
-/// One task's scores (P6.3, D5). The end reason is recorded beside
+/// One task's scores. The end reason is recorded beside
 /// these, never folded into them: the final worktree is scored whatever
 /// the run's end.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
