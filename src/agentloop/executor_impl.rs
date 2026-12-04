@@ -234,6 +234,8 @@ impl Executor for CoderExecutor {
                 no_edit_nudge_at: None,
                 unoffered_strikes: None,
                 clear_tool_results: None,
+                // No loop-side wall clock here; the bench sets its own.
+                max_wall: None,
             };
 
             // Tier 1 (RP7): the read-only set plus the write path

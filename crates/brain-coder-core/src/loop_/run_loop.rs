@@ -68,6 +68,11 @@ pub struct LoopConfig {
     /// Proactive tool-result clearing (rp8-replan P3.1): past the
     /// threshold, old results become one-line stubs in one batch.
     pub clear_tool_results: Option<ClearPolicy>,
+    /// The per-run wall cap, checked at each turn start: past it the run
+    /// ends `wall_cap` (paused) before the next request. A turn already
+    /// in flight finishes, so a run can overrun by at most one turn.
+    /// `None` is no cap.
+    pub max_wall: Option<std::time::Duration>,
 }
 
 /// When and how much to clear (P3.1).
@@ -134,6 +139,8 @@ pub enum EndDetail {
     Stalled,
     /// Too many calls to tools that are not offered (D4).
     UnofferedTools,
+    /// The per-run wall cap passed (checked at a turn start).
+    WallCap,
     /// Cancelled.
     Cancelled,
 }
@@ -152,6 +159,7 @@ impl Default for LoopConfig {
             no_edit_nudge_at: None,
             unoffered_strikes: None,
             clear_tool_results: None,
+            max_wall: None,
         }
     }
 }
@@ -279,6 +287,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     } = deps;
     let mut usage = UsageTotal::default();
     let mut turns = 0usize;
+    let started = std::time::Instant::now();
     // The context estimate the last clearing batch left (None: none yet).
     let mut clear_floor: Option<u64> = None;
     let mut malformed = MalformedBreaker::default();
@@ -306,6 +315,15 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         if cancel() {
             stop_reason = StopReason::Cancelled;
             end = EndDetail::Cancelled;
+            break 'outer;
+        }
+        if let Some(cap) = config.max_wall
+            && started.elapsed() >= cap
+        {
+            // The wall cap: the owner resumes — Paused, the workspace as
+            // the last turn left it.
+            stop_reason = StopReason::Paused;
+            end = EndDetail::WallCap;
             break 'outer;
         }
         if turns >= config.max_turns {

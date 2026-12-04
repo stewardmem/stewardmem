@@ -1459,3 +1459,35 @@ fn clearing_fires_again_after_real_growth() {
     let rises = counts.windows(2).filter(|w| w[1] > w[0]).count();
     assert!(rises >= 2, "a second batch fired after growth: {counts:?}");
 }
+
+/// rp8-replan pre-S7': the native loop's per-task wall cap. Checked at
+/// each turn start: once the run's wall time has passed the cap, the run
+/// ends `wall_cap` (paused, so the workspace stands as left) before the
+/// next request is sent.
+#[test]
+fn the_wall_cap_ends_the_run_at_the_next_turn_start() {
+    use brain_coder_core::loop_::run_loop::EndDetail;
+    let tool = ToolDef::new(
+        "read",
+        "takes a little time",
+        r#"{"type":"object","properties":{"path":{"type":"string"}}}"#,
+        |_env, _args| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            Ok("ok".to_string())
+        },
+    );
+    let reg = ToolRegistry::from_defs(vec![tool]);
+    let provider = ScriptedProvider::new(read_runs(&["a", "b", "c"]));
+    let config = LoopConfig {
+        max_wall: Some(std::time::Duration::from_millis(10)),
+        ..LoopConfig::coding(30)
+    };
+    let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &config);
+    assert_eq!(out.end, EndDetail::WallCap);
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(
+        out.turns, 1,
+        "the first turn ran; the cap stopped the second"
+    );
+    assert_eq!(provider.invocations(), 1);
+}

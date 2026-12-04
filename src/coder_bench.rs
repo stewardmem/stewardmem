@@ -378,9 +378,13 @@ fn bench_context(
 
 /// The loop as the bench runs it (rp8-replan P3.2): `brain coder
 /// print`'s coding preset (compaction armed, nudges, the repeat and
-/// un-offered detectors, clearing); the bench registry offers no exec.
+/// un-offered detectors, clearing), plus the per-task wall cap both
+/// bodies share; the bench registry offers no exec.
 fn bench_loop_config(max_turns: usize) -> brain_coder_core::loop_::run_loop::LoopConfig {
-    brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns)
+    brain_coder_core::loop_::run_loop::LoopConfig {
+        max_wall: Some(BENCH_WALL_CEILING),
+        ..brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns)
+    }
 }
 
 /// The turn budget every arm runs under (30, told to the model in the
@@ -418,9 +422,9 @@ fn gjc_system_prompt() -> String {
         )
 }
 
-/// The per-task wall ceiling the gjc body enforces (the final cap is
-/// sized from a pilot run; this ceiling only stops a
-/// runaway during the pilot).
+/// The per-task wall cap, both bodies (sized from the S6' pilot: the
+/// longest task took 2250 s). gjc enforces it through the envelope; the
+/// native loop checks it at each turn start and ends `wall_cap`.
 const BENCH_WALL_CEILING: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The preregistered envelope every arm runs under: reads and writes, no
@@ -953,6 +957,22 @@ mod tests {
         }
     }
 
+    /// Both bodies run under the same per-task wall cap (3600 s, sized
+    /// from the S6' pilot): gjc through the envelope's `max_wall`, the
+    /// native loop through its config; a capped native run ends
+    /// `wall_cap` and is scored like any other end (D5).
+    #[test]
+    fn the_native_loop_carries_the_bench_wall_cap() {
+        let config = bench_loop_config(BENCH_MAX_TURNS as usize);
+        assert_eq!(config.max_wall, Some(BENCH_WALL_CEILING));
+        assert_eq!(bench_envelope().max_wall, BENCH_WALL_CEILING);
+        assert_eq!(BENCH_WALL_CEILING.as_secs(), 3600);
+        assert_eq!(
+            end_name(brain_coder_core::loop_::run_loop::EndDetail::WallCap),
+            "wall_cap"
+        );
+    }
+
     /// resolve@1 is byte equality per touched file; a short file and an
     /// absent one are each named.
     #[test]
@@ -1161,17 +1181,21 @@ mod tests {
     }
 
     /// rp8-replan P3.2: the bench runs the loop as `brain coder print`
-    /// configures it (the coding preset, compaction armed), minus exec.
+    /// configures it (the coding preset, compaction armed), minus exec,
+    /// plus the per-task wall cap.
     #[test]
     fn the_bench_loop_config_is_the_print_config() {
         let bench = bench_loop_config(30);
-        let print = brain_coder_core::loop_::run_loop::LoopConfig::coding(30);
+        let print = brain_coder_core::loop_::run_loop::LoopConfig {
+            max_wall: Some(BENCH_WALL_CEILING),
+            ..brain_coder_core::loop_::run_loop::LoopConfig::coding(30)
+        };
         assert_eq!(format!("{bench:?}"), format!("{print:?}"));
         assert!(bench.compaction.is_some());
     }
 
     /// The preregistered envelope: reads and writes, never exec or
-    /// network, six turns. Every arm runs under exactly this.
+    /// network, 30 turns. Every arm runs under exactly this.
     #[test]
     fn the_bench_envelope_is_the_preregistered_one() {
         let env = bench_envelope();
