@@ -164,6 +164,45 @@ mod tests {
         assert_eq!(err, ToolPatchError::NoOp);
     }
 
+    /// The exact-substring rung (gjc's first step): a sub-line old_string
+    /// replaces only that substring, never the whole line. rp8-replan S2
+    /// §4b: "alpha" on "alpha line one" used to hit the prefix pass and
+    /// leave the file as "beta".
+    #[test]
+    fn pinned_a_sub_line_old_string_replaces_only_the_substring() {
+        let content = "alpha line one\nsecond line\n";
+        let out = replace::apply_replace(content, "alpha", "beta", false).expect("unique");
+        assert_eq!(out, "beta line one\nsecond line\n");
+        // Mid-line and multi-line substrings, CRLF kept.
+        let out = replace::apply_replace("let x = 1;\nlet y = 2;\n", "x = 1", "x = 3", false)
+            .expect("unique");
+        assert_eq!(out, "let x = 3;\nlet y = 2;\n");
+        let out =
+            replace::apply_replace("a1\r\nb2\r\nc3\r\n", "1\nb", "9\nB", false).expect("unique");
+        assert_eq!(out, "a9\r\nB2\r\nc3\r\n");
+        // Two substring occurrences without replace_all: D-7's refusal,
+        // naming the first line; with replace_all both are replaced.
+        let err = replace::apply_replace("one x\ntwo\nthree x\n", "x", "y", false)
+            .expect_err("ambiguous");
+        assert!(
+            matches!(
+                ToolPatchError::from(err),
+                ToolPatchError::Ambiguous {
+                    count: 2,
+                    first_index: 0,
+                    strategy: "exact-substring"
+                }
+            ),
+            "the refusal names the substring rung"
+        );
+        let all = replace::apply_replace("one x\ntwo\nthree x\n", "x", "y", true).expect("all");
+        assert_eq!(all, "one y\ntwo\nthree y\n");
+        // The located variant reports the substring's line and span.
+        let (_, line, span) =
+            replace::apply_replace_located("a\nb c\nd\n", "c\nd", "C\nD", false, 0).expect("ok");
+        assert_eq!((line, span), (1, 2));
+    }
+
     /// The resolution head: the V4A grammar picks ApplyPatch, everything
     /// else starts at Patch.
     #[test]

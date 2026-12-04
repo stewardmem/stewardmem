@@ -1,5 +1,8 @@
 //! The replace mode (RP4) — the port of gjc's `modes/replace.ts`
-//! strategy ladder: exact (1.0) → trim-trailing (0.99) → trim (0.98) →
+//! strategy ladder. Rung 0 is gjc's first step, the exact substring
+//! (rp8-replan S6 prep): old_string found verbatim replaces only its own
+//! bytes; two or more occurrences are D-7's refusal unless replace_all.
+//! Then the line passes: exact (1.0) → trim-trailing (0.99) → trim (0.98) →
 //! comment-prefix (0.975) → unicode (0.97, DECLARED CEILING: without a
 //! normalization crate the unicode pass compares codepoints directly, so
 //! NFC-identical-but-differently-encoded text matches, differently
@@ -261,7 +264,34 @@ pub fn apply_replace_located(
     let new_norm = crate::edit::normalize::normalize_to_lf(new);
     let replacement: Vec<&str> = new_norm.trim_end_matches('\n').split('\n').collect();
 
-    // The exact ladder first, with the ambiguity rule D-7 pins.
+    // Rung 0, the exact substring (gjc's first step, before any line
+    // pass): a sub-line old_string replaces only its own bytes, never the
+    // whole line. Trailing newlines are trimmed from both sides, as the
+    // line ladder below trims them, so the two rungs agree on a line's end.
+    let needle = old_norm.trim_end_matches('\n');
+    let substitute = new_norm.trim_end_matches('\n');
+    if !needle.is_empty() {
+        let positions: Vec<usize> = normalized.match_indices(needle).map(|(i, _)| i).collect();
+        if let Some(&first) = positions.first() {
+            let line_of = |pos: usize| normalized[..pos].matches('\n').count();
+            if positions.len() > 1 && !replace_all {
+                return Err(ReplaceError::Ambiguous {
+                    first_index: line_of(first),
+                    count: positions.len(),
+                    strategy: "exact-substring",
+                });
+            }
+            let text = if replace_all {
+                normalized.replace(needle, substitute)
+            } else {
+                normalized.replacen(needle, substitute, 1)
+            };
+            let out: Vec<String> = text.split('\n').map(str::to_string).collect();
+            return Ok((reassemble(bom, &out, ending), line_of(first), pattern.len()));
+        }
+    }
+
+    // The exact ladder next, with the ambiguity rule D-7 pins.
     let seek = seek_exact_only(&lines, &pattern, hint_line);
     match seek {
         SeekState::NotFound => {
