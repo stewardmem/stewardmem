@@ -113,3 +113,6 @@ bench inherits them preregistered.
 - Clearing (2026-12-05): clearing fires past 24,000 estimated tokens and
   re-arms after 8,000 tokens of growth:
   `RP8_PREREGISTRATION_ADDENDUM_CLEAR_2026-12-05.md`.
+- Output cap (2026-12-05): a turn cut off at the output cap runs no tool
+  and is retried after a note; the third in a row ends the run
+  (`output_cap`): `RP8_PREREGISTRATION_ADDENDUM_OUTPUT_CAP_2026-12-05.md`.
