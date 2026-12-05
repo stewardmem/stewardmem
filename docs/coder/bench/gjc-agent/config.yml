@@ -1,14 +1,14 @@
-# rp8-replan bench: gjc's settings for a 32k-window local model (pre-S7,
-# operator: "Configure for 32k"). gjc's automatic compaction threshold is
-# min(contextWindow - max(15% of contextWindow, reserveTokens), 300000).
-# With the default reserveTokens 16384 it compacts at 16384 tokens on a
-# 32768 window. 8192 is the bench's output budget (max_tokens 8192), so it
-# compacts at 24576: the most a prompt can hold and still leave a full reply.
+# rp8-replan bench: gjc's settings for the local models. gjc's automatic
+# compaction threshold is min(contextWindow - max(15% of contextWindow,
+# reserveTokens), 300000). Pre-S7 (operator: "Configure for 32k") the window
+# was 32768 and reserveTokens 8192 (the bench's output budget) put it at
+# 24576. On the 64k window (operator decision, 2026-12-05) 15% of 65536
+# (9830) is the larger term, so gjc compacts at 55706; the native loop
+# clears past 52000 on the same window.
 compaction:
   reserveTokens: 8192
   # rp8-replan P8: the recent tail a compaction keeps verbatim, lowered from
-  # gjc's 20000 to 8192 so a compaction at 24576 has older material to
-  # summarize.
+  # gjc's 20000 to 8192 so a compaction has older material to summarize.
   keepRecentTokens: 8192
 # Pre-S7, operator decision (b): gjc's `goal` tool off, so the tools gjc
 # offers the model match the executor's --tools grant

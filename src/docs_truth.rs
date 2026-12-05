@@ -1658,6 +1658,28 @@ mod pins {
             flags.windows(2).any(|w| w == ["--cache-ram", "0"]),
             "the host-RAM prompt cache stays off"
         );
+        // The 64k window (operator decision, 2026-12-05, before any scored
+        // S7' run): the llama-server arms run -c 65536, and gjc is told the
+        // same window for each of them.
+        assert!(
+            flags.windows(2).any(|w| w == ["-c", "65536"]),
+            "the llama-server arms run a 64k window"
+        );
+        let models = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("docs/coder/bench/gjc-agent/models.yml"),
+        )
+        .expect("gjc models.yml");
+        let windows: Vec<&str> = models
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("contextWindow:"))
+            .map(str::trim)
+            .collect();
+        assert!(!windows.is_empty(), "gjc models carry a window");
+        assert!(
+            windows.iter().all(|w| *w == "65536"),
+            "gjc is told the same 64k window: {windows:?}"
+        );
         for kv in ["-ctk", "-ctv", "--cache-type-k", "--cache-type-v"] {
             assert!(!flags.contains(&kv), "the KV cache stays f16: no {kv}");
         }

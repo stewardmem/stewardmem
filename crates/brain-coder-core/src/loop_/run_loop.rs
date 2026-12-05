@@ -94,14 +94,14 @@ pub struct ClearPolicy {
     pub rearm_growth_tokens: usize,
 }
 
-/// The coding preset's clearing policy: 24k tokens (on a 32k window,
-/// leaving room for one turn's reasoning and one capped tool result),
-/// the last 4 results kept, the next batch only after 8k of growth.
+/// The coding preset's clearing policy: 52k tokens (on a 64k window,
+/// leaving room for one full reply and one capped tool result), the
+/// last 4 results kept, the next batch only after 8k of growth.
 /// Engines serving hybrid models (linear attention or a sliding window)
 /// re-read from an earlier prompt end after any batch, so batches are
 /// kept rare.
 pub const DEFAULT_CLEAR_POLICY: ClearPolicy = ClearPolicy {
-    threshold_tokens: 24_000,
+    threshold_tokens: 52_000,
     keep_last: 4,
     rearm_growth_tokens: 8_000,
 };

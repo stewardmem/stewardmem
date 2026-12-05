@@ -1492,9 +1492,9 @@ fn the_wall_cap_ends_the_run_at_the_next_turn_start() {
     assert_eq!(provider.invocations(), 1);
 }
 
-/// The coding preset's clearing values: a batch past 24k estimated
-/// tokens (on a 32k window, leaving room for one turn's reasoning and
-/// one capped tool result), the last 4 results kept, and the next batch
+/// The coding preset's clearing values: a batch past 52k estimated
+/// tokens (on a 64k window, leaving room for one full reply and one
+/// capped tool result), the last 4 results kept, and the next batch
 /// only after 8k of growth. Each batch costs these engines a re-read
 /// from an earlier prompt end, so batches are kept rare.
 #[test]
@@ -1503,7 +1503,7 @@ fn the_coding_preset_clears_rarely() {
     assert_eq!(
         DEFAULT_CLEAR_POLICY,
         ClearPolicy {
-            threshold_tokens: 24_000,
+            threshold_tokens: 52_000,
             keep_last: 4,
             rearm_growth_tokens: 8_000,
         }
@@ -1514,11 +1514,13 @@ fn the_coding_preset_clears_rarely() {
     );
 }
 
-/// Five 4k-token results (about 20.6k estimated) stay whole under the
+/// Twelve 4k-token results (about 48.6k estimated) stay whole under the
 /// coding preset: no request carries a stub.
 #[test]
-fn the_coding_preset_does_not_clear_below_24k() {
-    let provider = ScriptedProvider::new(read_runs(&["big0", "big1", "big2", "big3", "big4"]));
+fn the_coding_preset_does_not_clear_below_52k() {
+    let paths: Vec<String> = (0..12).map(|i| format!("big{i}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let provider = ScriptedProvider::new(read_runs(&paths));
     let reg = sized_read_registry();
     let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
     assert_eq!(out.stop_reason, StopReason::Completed);
@@ -1526,22 +1528,22 @@ fn the_coding_preset_does_not_clear_below_24k() {
     let counts: Vec<usize> = requests.iter().map(|r| stubs_in(r)).collect();
     assert!(
         counts.iter().all(|&c| c == 0),
-        "no clearing below 24k: {counts:?}"
+        "no clearing below 52k: {counts:?}"
     );
 }
 
-/// Seven such results pass 24k: the coding preset still clears.
+/// Fourteen such results pass 52k: the coding preset still clears.
 #[test]
-fn the_coding_preset_clears_past_24k() {
-    let provider = ScriptedProvider::new(read_runs(&[
-        "big0", "big1", "big2", "big3", "big4", "big5", "big6",
-    ]));
+fn the_coding_preset_clears_past_52k() {
+    let paths: Vec<String> = (0..14).map(|i| format!("big{i}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let provider = ScriptedProvider::new(read_runs(&paths));
     let reg = sized_read_registry();
     let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
     assert_eq!(out.stop_reason, StopReason::Completed);
     let requests = provider.requests.lock().expect("requests").clone();
     let last = requests.last().expect("a request");
-    assert!(stubs_in(last) >= 1, "a batch fired past 24k");
+    assert!(stubs_in(last) >= 1, "a batch fired past 52k");
 }
 
 use brain_coder_core::loop_::run_loop::EndDetail as CapEnd;
