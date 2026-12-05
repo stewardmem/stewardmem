@@ -306,6 +306,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     let mut clear_floor: Option<u64> = None;
     // Turns in a row the wire cut off at the output cap.
     let mut capped_in_row = 0usize;
+    // The engine's own prompt count at the last request, and the message
+    // count it covered: the clearing estimate's calibration.
+    let mut engine_base: Option<(u64, usize)> = None;
     let mut malformed = MalformedBreaker::default();
     let mut invalid_prompt = InvalidPromptBreaker::default();
     let mut retries_left = config.max_retries;
@@ -359,7 +362,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         // threshold, the prompt stays stable instead of sliding the stub
         // forward every turn (which defeats the engine's prefix cache).
         if let Some(policy) = config.clear_tool_results {
-            let estimate = crate::loop_::compact::tokens_estimate(context.assemble_bytes().len());
+            let estimate = context_estimate(context, engine_base);
             // A context that shrank (a compaction) lowers the floor.
             if let Some(floor) = clear_floor
                 && estimate < floor
@@ -371,13 +374,21 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             if armed && estimate > policy.threshold_tokens as u64 {
                 let calls = call_index(context.messages());
                 let stub = |id: &str| cleared_stub(calls.get(id));
+                let prefix_before = engine_base
+                    .map(|(_, at)| context.sent_bytes_from(0) - context.sent_bytes_from(at));
                 if context.clear_tool_results(policy.keep_last, &stub) > 0 {
+                    // What the batch removed before the calibration point
+                    // comes off the engine's count too.
+                    if let (Some((tokens, at)), Some(before)) = (engine_base, prefix_before) {
+                        let after = context.sent_bytes_from(0) - context.sent_bytes_from(at);
+                        let removed =
+                            crate::loop_::compact::tokens_estimate(before.saturating_sub(after));
+                        engine_base = Some((tokens.saturating_sub(removed), at));
+                    }
                     // A cleared result may be asked for again: that is
                     // not a repeat.
                     repeats.clear();
-                    clear_floor = Some(crate::loop_::compact::tokens_estimate(
-                        context.assemble_bytes().len(),
-                    ));
+                    clear_floor = Some(context_estimate(context, engine_base));
                 }
             }
         }
@@ -400,6 +411,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         let mut calls: Vec<PendingCall> = Vec::new();
         let mut assembler = ToolArgsAssembler::default();
         let mut wire_stop: Option<StopReason> = None;
+        // The engine's prompt count for this request (its usage report).
+        let sent_at = context.messages().len();
+        let mut engine_prompt = 0u64;
 
         let stream_result = stream_fn.stream(&request);
         match stream_result {
@@ -416,6 +430,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                     &mut retries_left,
                 ) {
                     FailureStep::Retry => {
+                        // A retry may follow a compaction: the old
+                        // calibration point no longer holds.
+                        engine_base = None;
                         turns -= 1;
                         continue 'outer;
                     }
@@ -447,6 +464,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                                 &mut retries_left,
                             ) {
                                 FailureStep::Retry => {
+                                    engine_base = None;
                                     turns -= 1;
                                     continue 'outer;
                                 }
@@ -520,14 +538,21 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                                 call.arguments_json = finished.unwrap_or_else(|_| "{}".to_string());
                             }
                         }
-                        AssistantMessageEvent::Usage { usage: u } => usage.add(&u),
+                        AssistantMessageEvent::Usage { usage: u } => {
+                            engine_prompt += u.input + u.cache_read + u.cache_write;
+                            usage.add(&u);
+                        }
                         AssistantMessageEvent::Done { stop_reason: r } => wire_stop = Some(r),
                     }
                 }
             }
         }
 
-        // The attempt survived: flush the staged events in order.
+        // The attempt survived: its usage is the new calibration point.
+        if engine_prompt > 0 {
+            engine_base = Some((engine_prompt, sent_at));
+        }
+        // Flush the staged events in order.
         if let Some(staged) = attempt.flush() {
             for e in staged.iter() {
                 emit(e);
@@ -927,6 +952,23 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         usage,
         turns,
         end,
+    }
+}
+
+/// The clearing estimate, in tokens: bytes/4 of the context as the
+/// engine reads it (stored reasoning left out), or the engine's own
+/// prompt count at the last request plus bytes/4 of what came after,
+/// whichever is larger. The engine's count makes the threshold mean
+/// what it says; the byte estimate covers an engine that reports only
+/// the tokens it had to evaluate.
+fn context_estimate(context: &AppendOnlyContext, engine_base: Option<(u64, usize)>) -> u64 {
+    use crate::loop_::compact::tokens_estimate;
+    let bytes = tokens_estimate(context.sent_bytes_from(0));
+    match engine_base {
+        Some((tokens, at)) if at <= context.messages().len() => {
+            bytes.max(tokens + tokens_estimate(context.sent_bytes_from(at)))
+        }
+        _ => bytes,
     }
 }
 

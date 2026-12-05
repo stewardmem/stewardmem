@@ -142,6 +142,33 @@ impl AppendOnlyContext {
         cleared
     }
 
+    /// The bytes of the messages from index `from` on as the engine reads
+    /// them: reasoning blocks are left out (the completions wire never
+    /// sends them back), so stored reasoning does not inflate an estimate.
+    pub fn sent_bytes_from(&self, from: usize) -> usize {
+        self.messages[from.min(self.messages.len())..]
+            .iter()
+            .map(|m| {
+                let sent = Message {
+                    role: m.role,
+                    content: m
+                        .content
+                        .iter()
+                        .filter(|b| {
+                            !matches!(
+                                b,
+                                crate::protocol::ContentBlock::Thinking { .. }
+                                    | crate::protocol::ContentBlock::RedactedThinking { .. }
+                            )
+                        })
+                        .cloned()
+                        .collect(),
+                };
+                context_bytes_of(&sent).len() + 1
+            })
+            .sum()
+    }
+
     /// How many leading messages are system messages.
     pub fn system_lead(&self) -> usize {
         self.messages

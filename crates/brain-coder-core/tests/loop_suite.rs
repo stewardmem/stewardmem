@@ -1680,3 +1680,59 @@ fn a_capped_text_reply_is_kept_and_continued() {
         "the model is asked to continue: {notes:?}"
     );
 }
+
+/// A turn with a long stored reasoning and one small read.
+fn thinking_read_run(i: usize, thinking_bytes: usize) -> ScriptedRun {
+    ScriptedRun::Events(
+        std::iter::once(thinking_delta(&"t".repeat(thinking_bytes)))
+            .chain(call_events(
+                &format!("c{i}"),
+                "read",
+                &format!(r#"{{"path":"s{i}"}}"#),
+            ))
+            .chain(std::iter::once(done_completed()))
+            .collect(),
+    )
+}
+
+/// The clearing estimate counts what the engine reads. Stored reasoning
+/// (the completions wire never sends it back) does not push the context
+/// over the threshold: four turns of 30,000 bytes of reasoning and four
+/// tiny results clear nothing.
+#[test]
+fn stored_reasoning_does_not_trigger_clearing() {
+    let mut runs: Vec<ScriptedRun> = (0..4).map(|i| thinking_read_run(i, 30_000)).collect();
+    runs.push(final_text_run());
+    let provider = ScriptedProvider::new(runs);
+    let reg = sized_read_registry();
+    let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &clearing_config());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let requests = provider.requests.lock().expect("requests").clone();
+    let counts: Vec<usize> = requests.iter().map(|r| stubs_in(r)).collect();
+    assert!(counts.iter().all(|&c| c == 0), "no clearing: {counts:?}");
+}
+
+/// The engine's own prompt count calibrates the estimate: tiny results
+/// whose prompt the engine reports at 9,000 tokens pass a 5,000-token
+/// threshold, and a batch fires.
+#[test]
+fn the_engines_prompt_count_drives_clearing() {
+    let mut runs: Vec<ScriptedRun> = (0..4)
+        .map(|i| {
+            ScriptedRun::Events(
+                call_events(&format!("c{i}"), "read", &format!(r#"{{"path":"s{i}"}}"#))
+                    .into_iter()
+                    .chain([usage_event(9_000, 10), done_completed()])
+                    .collect(),
+            )
+        })
+        .collect();
+    runs.push(final_text_run());
+    let provider = ScriptedProvider::new(runs);
+    let reg = sized_read_registry();
+    let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &clearing_config());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    let requests = provider.requests.lock().expect("requests").clone();
+    let last = requests.last().expect("a request");
+    assert!(stubs_in(last) >= 1, "the engine's count fired a batch");
+}
