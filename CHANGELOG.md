@@ -295,6 +295,78 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-12-05 — the chat's truth guarantee: four labels that were not earned, each closed, and the chat model chosen by its guarantee
+
+The round began as an audit of the memory chat's answer length and
+became a truth-contract round, because every measurement kept finding an
+answer carrying a label nothing had earned. The law it leaves behind:
+**the chat model is chosen by its truth guarantee, and every label the
+kernel puts on an answer is backed by something the kernel checked.**
+
+- **The default chat tier had no claim schema.** It sends
+  `abstain:false, claims:[]`, and the support verdict over an empty claim
+  list fell through to `supported`: every answer on the default path read
+  "Grounded: every claim cites the memory it came from" with nothing
+  checked behind it. A route pin with a stub bridge, one sentence carried
+  by the memory and one invented, came back `supported`. The default is
+  now the on-device tier (`afm3-core`), whose typed answer carries the
+  abstain flag and sentence-level claims; `BRAIN_CHAT_MODEL` still selects
+  any tier, and the cascade writer stays the 4B tier, where the kernel
+  derives the claims.
+- **A tier that sends no claims is judged anyway.** When a final carries
+  no claims and does not abstain, the kernel derives the claims from the
+  answer's own sentences by the span law the cascade judge already uses,
+  and judges those — on the live turn and on the answer cache's hit alike.
+  `final.claimsDerived` says whose the claims are. The same route pin now
+  comes back `partial`: one cited, one uncited.
+- **Zero hits is the kernel's own answer, whatever the recall decided.**
+  The gate had passed an `ok` decision with zero hits to the model, so it
+  could say "nothing matched" in its own words. Asked with an empty fence
+  the on-device tier answers from its own knowledge instead and reports
+  `abstain: false`; against the old gate the real kernel returned
+  `{"abstain":false,"text":"Sophocles","tier":"on_device"}` on an empty
+  store. A decision with hits still goes to the model.
+- **The fence names the index the claims ask for.** Each hit was labelled
+  with its database row id while the typed answer's `cites` are 0-based
+  positions and the instructions teach "hit 0": on a real store, where ids
+  are large, a faithful answer read `unsupported`. Each hit now leads with
+  `hit <index>`. Seen on the real model: the green-tea golden session went
+  from `unsupported` (four claims citing a hit that did not exist) to
+  `supported` (three cited, three quoted).
+- **The model's abstain flag wins.** `abstain:true` together with claims
+  read `supported` — "Grounded" on an answer the model flagged as a
+  decline. A fabricated citation still outranks the flag.
+- **The typed answer's guides carry the answer** (the prompt version
+  `chat-27v3`). Without a guide the output goes to the claim list and the
+  prose is a summary; with `answer` described as the complete answer and
+  the claims capped at six, a plain question's prose grew from 19 to 103
+  words with the claim list intact and "in three sentences" still short.
+  The battery on the shipped build: 16 of 20 correct (answerable 10 of 10,
+  unanswerable 6 of 10), the cold control 10 of 10.
+- **The reply cap is not what limits an answer.** One request gave the
+  same 409-token answer at cap 512, cap 1,024 and no cap; the real budget
+  is the 4,096-token window, and the planner's 1,024 reserve is the cap's
+  other face. The cap stays and the record says why.
+- **The two golden sessions are now executed.** They were a reviewed
+  record no test read; a replay lane runs both through the real kernel and
+  compares each turn's grounding with the golden. Executing them is what
+  found the fence's index.
+- **Prose the claims do not cover was measured and left alone.** On 18
+  real turns, 8 of 67 prose sentences were not among the claims, and every
+  one was the model stating what the memory does not hold; none was an
+  invented fact. The lane stays, pinning that a Supported answer has every
+  claim it sends carried by the memory.
+- **A CLI hint named a command that does not exist** ("verify with:
+  `brain verify`"); it names `POST /verify`, and a pin checks every
+  `brain <word>` the CLI's strings hold against its one subcommand table.
+
+Recorded, not fixed here: the macOS lane's history-pressure test is
+non-deterministic on Apple's guardrail (counted across both builds: 2
+passes in 5 with the guides, 3 in 4 without); the span matcher's six-word
+floor misses a short sentence a long memory carries; an empty-store turn
+now files a capture proposal, as every abstaining turn does. Evidence:
+`docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md`.
+
 ## [Unreleased] — 2026-12-01 — M2: the code index gets its first consumer, and the "nothing consumes it" law retires
 
 The round the substrate line has been building toward since C0: the
