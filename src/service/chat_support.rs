@@ -17,7 +17,8 @@
 //! - every `cites[i]` must index a hit the kernel ACTUALLY sent (the packed
 //!   set — `evidence.len()` IS the universe); any out-of-range index flags
 //!   that claim `unknown_refs`;
-//! - `Abstained`  = `abstain ∧ claims empty` — the honest "I don't know";
+//! - `Abstained`  = the model's `abstain` flag, claims or not — the honest
+//!   "I don't know" (a fabricated citation still outranks it: see below);
 //! - `Unsupported` = `unknown_refs > 0 ∨ (cited = 0 ∧ claims non-empty)` —
 //!   the fabricated-citation label;
 //! - `Partial`    = `uncited > 0 ∨ (quoted = 0 ∧ claims non-empty)` — some
@@ -25,9 +26,11 @@
 //! - `Degraded`   = grounding was degraded (the recall error arm — the wire
 //!   already said so; this carries it onto the turn of record).
 //!
-//! Precedence when several facts hold: Abstained, Unsupported, Partial,
-//! Degraded, Supported. A fabrication label outranks a degraded-evidence
-//! label — the stronger fact is the one a reader must not glide past; and
+//! Precedence when several facts hold: Unsupported by fabricated citation,
+//! Abstained, Unsupported by no support, Partial, Degraded, Supported. A
+//! fabrication label outranks everything — the stronger fact is the one a
+//! reader must not glide past — and the model's own decline outranks the
+//! labels that would call its claims grounded; and
 //! a fully-cited answer on degraded grounding is still `Degraded`, because
 //! the turn's evidence never became sound.
 //!
@@ -125,9 +128,20 @@ pub fn normalize_claim_span(text: &str) -> String {
 pub fn split_sentences(prose: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    for c in prose.chars() {
+    let mut chars = prose.chars().peekable();
+    while let Some(c) = chars.next() {
         cur.push(c);
         if c == '.' || c == '!' || c == '?' {
+            // A point between digits is a decimal, not an end: "4.2" is one
+            // token. The measured artefact: "The array is 4." was cut from
+            // "The array is 4.2 kilowatts" and read as an uncovered sentence.
+            if c == '.' {
+                // The character before the point (cur ends with the point).
+                let digit_before = cur.chars().rev().nth(1).is_some_and(|d| d.is_ascii_digit());
+                if digit_before && chars.peek().is_some_and(|n| n.is_ascii_digit()) {
+                    continue;
+                }
+            }
             if cur.trim().len() >= 3 {
                 out.push(cur.trim().to_string());
             }
@@ -292,9 +306,18 @@ pub fn support_verdict(
             uncited += 1;
         }
     }
-    let decision = if abstain && claims.is_empty() {
+    let decision = if unknown_refs > 0 {
+        // A fabricated citation is the stronger fact, a decline or not: the
+        // reader must not glide past it.
+        SupportDecision::Unsupported
+    } else if abstain {
+        // The model declined to answer from memory. Its flag wins over
+        // whatever claims it also sent: measured on the on-device tier, a
+        // request for more than the memory holds comes back `abstain: true`
+        // with the claims the memory does support, and that turn is a
+        // decline, not a grounded answer.
         SupportDecision::Abstained
-    } else if unknown_refs > 0 || (cited == 0 && !claims.is_empty()) {
+    } else if cited == 0 && !claims.is_empty() {
         SupportDecision::Unsupported
     } else if uncited > 0 || (quoted == 0 && !claims.is_empty()) {
         SupportDecision::Partial
@@ -542,6 +565,29 @@ mod tests {
         assert_eq!(support.cited, 0);
     }
 
+    /// THE MODEL'S ABSTAIN FLAG WINS, CLAIMS OR NOT (measured 2026-12-05).
+    /// Asked for a 600-word guide from a memory too small for one, the
+    /// on-device tier set `abstain: true` and still listed the claims the
+    /// memory does support. The rule required an EMPTY claim list to call
+    /// that Abstained, so the turn fell through to Supported: the kernel
+    /// said "Grounded" on an answer the model itself flagged as a decline.
+    /// The instructions teach "abstain true and no claims"; a model that
+    /// breaks that shape must not be rewarded for it.
+    #[test]
+    fn an_abstaining_final_is_abstained_even_when_it_carries_claims() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        let with_claims = vec![claim(
+            "Green tea is made from steamed Camellia sinensis leaves.",
+            &[0],
+        )];
+        let support = support_verdict(true, &with_claims, &evidence, false);
+        assert_eq!(
+            support.decision,
+            SupportDecision::Abstained,
+            "the model's abstain flag outranks the claims it also sent: {support:?}"
+        );
+    }
+
     /// THE ZERO-CLAIM CASE, REVERSED. A final with no claims
     /// and no abstain is a tier that sent nothing to judge — on its own it
     /// must not read as Supported. The verdict itself is unchanged (it
@@ -677,6 +723,16 @@ mod tests {
         assert!(
             abstaining.is_empty(),
             "an abstaining final stays abstaining"
+        );
+    }
+
+    /// A decimal is not a sentence end (measured artefact: "4.2" was split).
+    #[test]
+    fn the_sentence_split_keeps_decimals_whole() {
+        let sentences = split_sentences("The array is 4.2 kilowatts. It cost 6100.");
+        assert_eq!(
+            sentences,
+            vec!["The array is 4.2 kilowatts.", "It cost 6100."]
         );
     }
 
