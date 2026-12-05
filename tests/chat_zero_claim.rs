@@ -391,3 +391,50 @@ async fn an_empty_store_is_answered_by_the_kernel_and_the_bridge_is_never_asked(
         "no prose is streamed for an abstain"
     );
 }
+
+/// THE REPLY CAP IS REFUSED BY NAME, BEFORE THE MODEL IS ASKED. The typed
+/// answer is a structure; a reply cut off inside it does not decode, and
+/// the bridge answers `generation_failed` instead of a short answer
+/// (measured: caps from 16 to 96 fail on a one-question turn; 112 is the
+/// smallest that produced a final). The kernel used to clamp a too-small
+/// request up to 16 and send it. It now refuses with
+/// `chat_reply_cap_invalid`, and no turn reaches the bridge.
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+#[tokio::test]
+async fn a_reply_cap_too_small_for_a_typed_answer_is_refused_before_the_model_is_asked() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: a_reply_cap_too_small_for_a_typed_answer_is_refused_before_the_model_is_asked (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+
+    let turn = axum::http::Request::builder()
+        .method("POST")
+        .uri("/chat/turns")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::from(
+            r#"{"session":"cap-64","message":"How is green tea made?","max_response_tokens":64}"#,
+        ))
+        .expect("chat request");
+    let resp = app(state).oneshot(turn).await.expect("oneshot");
+    assert_eq!(
+        resp.status(),
+        axum::http::StatusCode::BAD_REQUEST,
+        "refused, not streamed"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body")
+        .to_vec();
+    let body: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("the error envelope is JSON");
+    assert_eq!(
+        body["error"]["code"].as_str(),
+        Some("chat_reply_cap_invalid"),
+        "the refusal is named: {body}"
+    );
+}

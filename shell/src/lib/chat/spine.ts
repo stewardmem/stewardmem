@@ -558,7 +558,10 @@ export interface SpineRequest {
 	/** Primary BCP-47 tag; the kernel fences generation against the model's
 	 * MEASURED roster and refuses by name (`locale_not_supported`). */
 	readonly locale?: string;
-	/** 16..=1024 on the wire (`max_response_tokens`); the kernel clamps again. */
+	/** 128..=1024 on the wire (`max_response_tokens`), default 512; outside
+	 * that the kernel refuses by name (`chat_reply_cap_invalid`) before the
+	 * model is asked. A typed answer is a structure, and a reply cut off
+	 * inside it does not decode. */
 	readonly maxResponseTokens?: number;
 }
 

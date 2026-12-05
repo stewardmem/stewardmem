@@ -905,7 +905,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing usable (a low-confidence or degraded decision with zero hits), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
+        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
         post: operations["chatTurn"];
         delete?: never;
         options?: never;
@@ -8085,7 +8085,7 @@ export interface operations {
                     session?: string;
                     /** @description Generation locale (primary BCP-47 tag). Fail-closed against the model's MEASURED supported languages. */
                     locale?: string;
-                    /** @description Bounded 16..=1024; default 512. */
+                    /** @description 128..=1024; default 512. Below 128 or above 1024 is refused with chat_reply_cap_invalid (400), before the model is asked: the typed answer is a structure, and a reply cut off inside it does not decode. 1024 is the reply reserve the planner subtracts from the window. */
                     max_response_tokens?: number;
                 };
             };
@@ -8100,7 +8100,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
-            /** @description chat_message_empty · chat_message_too_long · chat_session_invalid · chat_request_invalid · locale_not_supported */
+            /** @description chat_message_empty · chat_message_too_long · chat_session_invalid · chat_request_invalid · chat_reply_cap_invalid · locale_not_supported */
             400: {
                 headers: {
                     [name: string]: unknown;

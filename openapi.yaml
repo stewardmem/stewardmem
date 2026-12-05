@@ -2055,7 +2055,12 @@ paths:
                     against the model's MEASURED supported languages.
                 max_response_tokens:
                   type: integer
-                  description: "Bounded 16..=1024; default 512."
+                  description: >-
+                    128..=1024; default 512. Below 128 or above 1024 is
+                    refused with chat_reply_cap_invalid (400), before the
+                    model is asked: the typed answer is a structure, and a
+                    reply cut off inside it does not decode. 1024 is the
+                    reply reserve the planner subtracts from the window.
       responses:
         "200":
           description: >
@@ -2066,7 +2071,7 @@ paths:
               schema:
                 type: string
         "400":
-          description: chat_message_empty · chat_message_too_long · chat_session_invalid · chat_request_invalid · locale_not_supported
+          description: chat_message_empty · chat_message_too_long · chat_session_invalid · chat_request_invalid · chat_reply_cap_invalid · locale_not_supported
         "503":
           description: chat_bridge_unavailable — no brain-afm binary beside the kernel (every other surface unaffected)
   /chat/sessions:

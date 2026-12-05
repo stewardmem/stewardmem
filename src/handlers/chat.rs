@@ -167,6 +167,33 @@ fn filter_media_stubs(
 const MAX_MESSAGE_BYTES: usize = 2_000;
 const MAX_SESSION_BYTES: usize = 64;
 const MAX_RESPONSE_TOKENS: i64 = 1_024;
+/// The smallest reply cap the kernel will send. The typed answer is a
+/// structure (the abstain flag, the prose, then each claim with its
+/// cites), and a generation cut off inside it does not decode: the bridge
+/// answers `generation_failed` ("GeneratedContent does not contain a
+/// property 'cites'"), not a short answer. Measured on macOS 27.2.1 with
+/// the typed answer's guides: a one-question turn over one memory needs
+/// 117 output tokens; every cap from 16 to 96 failed and 112 was the
+/// smallest that produced a final. Below the floor the kernel refuses by
+/// name, before the model is asked, instead of sending a turn that cannot
+/// finish. The default stays 512 and the ceiling stays the reserve.
+pub const MIN_RESPONSE_TOKENS: i64 = 128;
+/// The reply cap a request asks for, checked: absent is the default (512);
+/// below the floor or above the ceiling is refused with the reason. Pure.
+pub fn reply_cap(requested: Option<i64>) -> Result<i64, String> {
+    let cap = requested.unwrap_or(512);
+    if cap < MIN_RESPONSE_TOKENS {
+        Err(format!(
+            "max_response_tokens {cap} is below {MIN_RESPONSE_TOKENS}: the typed answer is a structure, and a reply cut off inside it does not decode"
+        ))
+    } else if cap > MAX_RESPONSE_TOKENS {
+        Err(format!(
+            "max_response_tokens {cap} is above {MAX_RESPONSE_TOKENS}, the reply reserve"
+        ))
+    } else {
+        Ok(cap)
+    }
+}
 /// THE WRITER'S BUDGET (round 21, the truncation witness): the cascade's
 /// writer turn gets the CEILING, never the chat request's own 512 default —
 /// the visible answer competes with the MLX think block for the same token
@@ -495,10 +522,12 @@ pub async fn chat_turn(
             return HandlerError::bad_request("chat_session_invalid", message).into_response();
         }
     };
-    let max_response_tokens = req
-        .max_response_tokens
-        .unwrap_or(512)
-        .clamp(16, MAX_RESPONSE_TOKENS);
+    let max_response_tokens = match reply_cap(req.max_response_tokens) {
+        Ok(cap) => cap,
+        Err(message) => {
+            return HandlerError::bad_request("chat_reply_cap_invalid", message).into_response();
+        }
+    };
     if let Err(e) =
         crate::handlers::authorize(&principal.0, crate::auth::Action::Read, "", "global")
     {
@@ -1800,6 +1829,34 @@ fn bounded_session_label(raw: Option<&str>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE REPLY CAP IS CHECKED, NOT CLAMPED. The typed answer is a
+    /// structure; a cap below what it needs to decode is a turn that cannot
+    /// finish (measured: 16 to 96 fail, 112 is the smallest that produced a
+    /// final on a one-question turn). The kernel used to clamp a too-small
+    /// request up to 16 and send it, and the bridge answered
+    /// `generation_failed`. It now refuses by name before the model is
+    /// asked. Above the ceiling is refused too: the ceiling is the reply
+    /// reserve the planner subtracts from the window.
+    #[test]
+    fn a_reply_cap_below_the_typed_answers_floor_or_above_the_reserve_is_refused() {
+        assert_eq!(reply_cap(None), Ok(512), "absent is the default");
+        assert_eq!(
+            reply_cap(Some(MIN_RESPONSE_TOKENS)),
+            Ok(MIN_RESPONSE_TOKENS)
+        );
+        assert_eq!(
+            reply_cap(Some(MAX_RESPONSE_TOKENS)),
+            Ok(MAX_RESPONSE_TOKENS)
+        );
+        for too_small in [1, 16, 64, 96, MIN_RESPONSE_TOKENS - 1] {
+            let err = reply_cap(Some(too_small)).expect_err("below the floor is refused");
+            assert!(err.contains("below"), "{too_small}: {err}");
+        }
+        let err =
+            reply_cap(Some(MAX_RESPONSE_TOKENS + 1)).expect_err("above the reserve is refused");
+        assert!(err.contains("above"), "{err}");
+    }
 
     /// THE FENCE NAMES THE INDEX THE SCHEMA ASKS FOR. A claim's `cites`
     /// are 0-based positions in the turn's grounding list, and the

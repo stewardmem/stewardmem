@@ -964,7 +964,12 @@ mod tests {
                 session: "seed-too-big".into(),
                 prompt: "Green tea is rich in EGCG. What is green tea?".into(),
                 instructions: Some("You are a memory-grounded assistant.".into()),
-                max_response_tokens: Some(64),
+                // A typed answer is a structure (abstain, prose, then each
+                // claim with its cites) and needs about 117 output tokens on
+                // this prompt; a cap of 64 cut it off inside the first claim
+                // and the bridge answered `generation_failed`, which this pin
+                // read as a poisoned session. 512 is the chat's default.
+                max_response_tokens: Some(512),
                 history: None,
                 model: None,
                 schema: None,
