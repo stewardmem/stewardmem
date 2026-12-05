@@ -588,6 +588,22 @@ mod tests {
         );
     }
 
+    /// The precedence edge: a DECLINE that also cites a hit the kernel
+    /// never sent is still Unsupported. The fabricated citation is the
+    /// stronger fact; the decline does not launder it.
+    #[test]
+    fn a_decline_with_a_fabricated_citation_is_still_unsupported() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        let claims = vec![claim("anything", &[7])];
+        let support = support_verdict(true, &claims, &evidence, false);
+        assert_eq!(
+            support.decision,
+            SupportDecision::Unsupported,
+            "{support:?}"
+        );
+        assert_eq!(support.unknown_refs, 1);
+    }
+
     /// THE ZERO-CLAIM CASE, REVERSED. A final with no claims
     /// and no abstain is a tier that sent nothing to judge — on its own it
     /// must not read as Supported. The verdict itself is unchanged (it
