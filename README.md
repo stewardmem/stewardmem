@@ -57,7 +57,7 @@ Anyone who must prove what their AI did. Schools and universities. Offices that 
 ## Proof, not promises
 
 - The test count in the badge above is real, counted by the build.
-- Every write lands in a keyed hash chain (HMAC-SHA256), a trail that cannot be quietly rewritten. `brain verify` checks the whole chain.
+- Every write lands in a keyed hash chain (HMAC-SHA256), a trail that cannot be quietly rewritten. `GET /ump/audit/verify` (also the `ump.audit.verify` MCP tool) checks the whole chain, and `brain anchor --verify` re-checks a recorded state fingerprint off-host.
 - The SBOM and the OpenAPI spec in the badges are version-matched to the release by CI.
 - UMP 1.0 L3 conformance is checked by a CI gate (ci.yml), not self-attested.
 
