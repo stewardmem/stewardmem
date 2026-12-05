@@ -1022,7 +1022,9 @@ function stage() {
 			);
 			process.exit(1);
 		}
-		let gjcRecord = null;
+		// No initialiser: every path assigns before the read, and the catch's
+		// null is the fail-closed value gjcRecordFailures refuses by name.
+		let gjcRecord;
 		try {
 			gjcRecord = JSON.parse(readFileSync(recordPath, 'utf8'));
 		} catch {
