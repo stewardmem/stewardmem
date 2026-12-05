@@ -177,14 +177,19 @@ const GROUNDING_TOKEN_BUDGET: usize = 2_048;
 const DETERMINISTIC_ABSTAIN_NOTICE: &str =
     "Nothing in your memory answers this question, so I am not guessing an answer.";
 
-/// The abstain gate (LL-04 §1.3): grounding found NOTHING usable — a
-/// calibrated low-confidence abstention or a degraded recall, both with an
-/// empty hit set — so the kernel answers deterministically and never asks
-/// the bridge for prose. A decision with hits, or `ok` with none (the store
-/// genuinely held nothing and the model may say so), still goes to the
-/// bridge. Pure, pinned; the `bridge.turn` call sits behind it.
+/// The abstain gate: grounding found NOTHING — an empty hit set, whatever
+/// the decision was — so the kernel answers deterministically and never
+/// asks the bridge for prose. The gate once passed `ok` with zero hits to
+/// the model, to say "nothing matched" in its own words; measured on the
+/// on-device tier it does not (it answers from its own knowledge and
+/// reports `abstain: false`), and a model asked to answer from no evidence
+/// can only draw on something other than the memory. A decision WITH hits
+/// still goes to the bridge: there is evidence. The decision is kept as a
+/// parameter so the gate reads as the rule it is, not a bare count.
+/// Pure, pinned; the `bridge.turn` call sits behind it.
 fn abstains_without_bridge(decision: &str, hit_count: usize) -> bool {
-    hit_count == 0 && (decision == "low_confidence" || decision == "degraded")
+    let _ = decision;
+    hit_count == 0
 }
 
 /// The prior-turn topic budget: the previous user message rides the recall
@@ -764,12 +769,13 @@ pub async fn chat_turn(
         format!("{fenced_context}\n\n{message}")
     };
 
-    // LL-04 §1.3 — THE ABSTAIN PATH WITHOUT THE BRIDGE. Grounding found
-    // nothing usable (a calibrated low-confidence abstention or a degraded
-    // recall, both with zero hits): the kernel answers deterministically
-    // and the bridge is never asked for prose — a model answering from zero
-    // evidence can only fabricate, so "say plainly when it is not" becomes
-    // a wire fact HERE, before any generation. The notice IS the answer of
+    // THE ABSTAIN PATH WITHOUT THE BRIDGE. Grounding found nothing: zero
+    // hits, whatever the decision was (a calibrated low-confidence
+    // abstention, a degraded recall, or an `ok` over an empty store): the
+    // kernel answers deterministically and the bridge is never asked for
+    // prose — a model answering from zero evidence can only draw on
+    // something other than the memory, so "say plainly when it is not"
+    // becomes a wire fact HERE, before any generation. The notice IS the answer of
     // record; the pair persists like any final, flagged `abstained`; and
     // the spine's own fallback table for the pre-stream refusal postures
     // the shell's pure classification) is composed with, never bypassed:
@@ -2113,17 +2119,22 @@ mod tests {
         );
     }
 
-    /// THE ABSTAIN GATE (LL-04 §1.3): zero hits from a calibrated
-    /// low-confidence abstention or a degraded recall → the kernel answers
-    /// deterministically and the bridge is never asked for prose. Any other
-    /// shape — a decision WITH hits, or `ok` with none — still goes to the
-    /// bridge (the model may say "nothing matched" in its own words).
+    /// THE ABSTAIN GATE: zero hits, WHATEVER the decision → the kernel
+    /// answers deterministically and the bridge is never asked for prose.
+    /// The gate used to pass `ok` with zero hits to the model, so it could
+    /// say "nothing matched" in its own words. Measured on the on-device
+    /// tier, it does not: asked with an empty fence it answers from its own
+    /// knowledge and reports `abstain: false` (its own battery abstains on
+    /// 6 of 10 unanswerable questions). A model asked to answer from no
+    /// evidence can only draw on something other than the memory, so the
+    /// kernel's own notice is the answer whatever the decision was. Any
+    /// decision WITH hits still goes to the bridge: there is evidence.
     #[test]
     fn empty_hits_abstains_without_calling_the_bridge() {
         assert!(abstains_without_bridge("low_confidence", 0));
         assert!(abstains_without_bridge("degraded", 0));
-        // `ok` with zero hits is an honest empty store, not an abstention.
-        assert!(!abstains_without_bridge("ok", 0));
+        // `ok` with zero hits: an empty store is still no evidence.
+        assert!(abstains_without_bridge("ok", 0));
         // Hits present: the model has evidence and answers grounded.
         assert!(!abstains_without_bridge("low_confidence", 3));
         assert!(!abstains_without_bridge("ok", 5));

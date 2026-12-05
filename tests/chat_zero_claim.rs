@@ -85,6 +85,15 @@ def reply(line):
         print(json.dumps({"id": rid, "ok": True}), flush=True)
         return
     if op == "turn":
+        if req.get("session", "").startswith("empty-"):
+            # The kernel must never ask on an empty store. Answer as the
+            # on-device model does (no abstain), so the pin fails on the
+            # answer's shape if it ever does.
+            print(json.dumps({"id": rid, "event": "final", "text": "Sophocles",
+                              "abstain": False, "claims": [],
+                              "inputTokens": 9, "outputTokens": 2,
+                              "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
+            return
         print(json.dumps({"id": rid, "event": "delta", "text": ANSWER, "replace": False}), flush=True)
         print(json.dumps({"id": rid, "event": "final", "text": ANSWER,
                           "abstain": False, "claims": [],
@@ -133,7 +142,7 @@ impl Drop for StubBridgeEnv {
     }
 }
 
-async fn app_with_memory() -> std::sync::Arc<brain_server::AppState> {
+async fn app_with_memory(memory: &str) -> std::sync::Arc<brain_server::AppState> {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let db_path = dir.path().join("brain.db");
     brain_server::register_sqlite_vec::register_sqlite_vec();
@@ -190,7 +199,7 @@ async fn app_with_memory() -> std::sync::Arc<brain_server::AppState> {
         .uri("/ingest/memory")
         .header("content-type", "text/plain")
         .header("authorization", format!("Bearer {OP_TOKEN}"))
-        .body(Body::from(MEMORY.to_string()))
+        .body(Body::from(memory.to_string()))
         .expect("ingest request");
     let resp = app(state.clone()).oneshot(ingest).await.expect("oneshot");
     assert_eq!(
@@ -263,7 +272,7 @@ async fn a_zero_claim_answer_is_judged_by_its_sentences_not_labelled_supported()
         return;
     };
     let (_lock, _env) = StubBridgeEnv::set(stub);
-    let state = app_with_memory().await;
+    let state = app_with_memory(MEMORY).await;
     let events = post_turn(state, "zero-claim-1", "How is green tea made?").await;
 
     let support = event(&events, "support").expect("a support event");
@@ -310,7 +319,7 @@ async fn a_repeated_question_from_the_answer_cache_is_judged_the_same_way() {
         return;
     };
     let (_lock, _env) = StubBridgeEnv::set(stub);
-    let state = app_with_memory().await;
+    let state = app_with_memory(MEMORY).await;
     // The same (model, prompt) twice: the second is a cache hit and never
     // reaches the stub.
     let first = post_turn(state.clone(), "zero-claim-3", "How is green tea made?").await;
@@ -334,5 +343,51 @@ async fn a_repeated_question_from_the_answer_cache_is_judged_the_same_way() {
         cached_final["claims"].as_array().map(Vec::len),
         Some(2),
         "the cached final carries the derived claims: {cached_final}"
+    );
+}
+
+/// THE EMPTY-STORE PIN. A question the store holds nothing for is the
+/// kernel's own answer, and the bridge is never asked. The gate once
+/// passed an `ok` decision with zero hits to the model, which then
+/// answered from its own knowledge and reported `abstain: false`. On an
+/// `empty-*` session the stub answers as that model does ("Sophocles",
+/// no abstain), so if the kernel ever asks, this pin fails on the answer's
+/// own shape. Seen red against the old gate: the kernel returned exactly
+/// that frame.
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+#[tokio::test]
+async fn an_empty_store_is_answered_by_the_kernel_and_the_bridge_is_never_asked() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: an_empty_store_is_answered_by_the_kernel_and_the_bridge_is_never_asked (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory("").await;
+    let events = post_turn(state, "empty-store-1", "Who wrote Antigone?").await;
+
+    let final_event = event(&events, "final").expect("a final event");
+    assert_eq!(
+        final_event["abstain"].as_bool(),
+        Some(true),
+        "the kernel abstains: {final_event}"
+    );
+    assert_eq!(
+        final_event["tier"].as_str(),
+        Some("deterministic"),
+        "the notice is the kernel's, not a tier's: {final_event}"
+    );
+    assert!(
+        event(&events, "error").is_none(),
+        "the bridge was not asked: {:?}",
+        event(&events, "error")
+    );
+    let support = event(&events, "support").expect("a support event");
+    assert_eq!(support["decision"].as_str(), Some("abstained"), "{support}");
+    assert_eq!(
+        event(&events, "delta"),
+        None,
+        "no prose is streamed for an abstain"
     );
 }

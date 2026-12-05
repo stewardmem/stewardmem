@@ -231,12 +231,12 @@ async fn the_vitamin_d_sequence_answers_on_the_mlx_tier() {
 /// bound (2,000 chars) fails grounding closed with zero hits. The kernel
 /// then answers WITHOUT the bridge: the MLX tier must not bypass the
 /// abstain law — the model that cannot cite does not get the turn at all.
-/// (A turn whose decision is `ok` with zero hits DELIBERATELY still
-/// reaches the model — the store may genuinely hold nothing and the model
-/// may say so; on the MLX tier that case is the tier's named boundary: no
-/// guided abstention schema exists there yet, so an
-/// unanswerable-from-evidence question records the tier's honest answer in
-/// the evidence file rather than a pin.)
+/// The empty-store turn (`ok` with zero hits) is the kernel's own answer
+/// too, as of the gate's closing: no tier is asked to answer from zero
+/// hits, whatever the recall decision. That case used to reach the model
+/// and was this tier's named boundary — no guided abstention schema here,
+/// so an unanswerable question got the tier's ungrounded answer. It is a
+/// pin now, and the boundary is closed on every tier.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the tier lock spans the body by law (see arm 1)
 async fn the_zero_evidence_control_abstains_deterministically_without_the_bridge() {
@@ -249,8 +249,8 @@ async fn the_zero_evidence_control_abstains_deterministically_without_the_bridge
     unsafe { std::env::set_var("BRAIN_AFM_BRIDGE", bridge_binary) };
     let (_tier_lock, _tier_env) = common::chat_tier::set_chat_model(Some(MLX_TIER));
 
-    // An EMPTY corpus. Turn 1 answers through the bridge (honest ok) and
-    // persists the prior turn; turn 2 is an ELLIPTICAL follow-up (it opens
+    // An EMPTY corpus. Turn 1 is the kernel's notice, persisted like any
+    // final; turn 2 is an ELLIPTICAL follow-up (it opens
     // with "and", so needs_prior_grounding carries the prior topic) whose
     // prior-plus-current query exceeds the recall query bound (2,000 chars)
     // → degraded + zero hits.
@@ -264,9 +264,10 @@ async fn the_zero_evidence_control_abstains_deterministically_without_the_bridge
     let final1 = final_of(&turn1);
     assert_eq!(
         final1["tier"].as_str(),
-        Some("mlx_native"),
-        "turn 1 answers through the bridge (empty store, honest ok): {final1}"
+        Some("deterministic"),
+        "turn 1 is the kernel's notice (empty store: no tier is asked): {final1}"
     );
+    assert_eq!(final1["abstain"].as_bool(), Some(true), "{final1}");
 
     let long_followup = format!("and {}", "a".repeat(1980));
     let turn2 = post_turn(state, "mlx-control", &long_followup).await;

@@ -304,10 +304,15 @@ async fn the_followup_grounds_to_the_prior_turns_topic_not_the_corpus_generic() 
 }
 
 /// The abstention→capture pin (follow-up grounding, third act): a turn
-/// that still abstains files EXACTLY ONE capture proposal on the human
-/// review queue — ignorance becomes governed work — and writes NO
-/// knowledge row (only a human approval promotes). A grounded turn files
-/// nothing. Same composed-app harness; the abstain path never calls the
+/// that abstains files EXACTLY ONE capture proposal on the human review
+/// queue — ignorance becomes governed work — and writes NO knowledge row
+/// (only a human approval promotes). A grounded turn files nothing.
+///
+/// The empty-store turn abstains too, as of the gate's closing: the kernel
+/// is never asked to answer from zero hits, whatever the recall decision
+/// (the on-device tier, asked with an empty fence, answered from its own
+/// knowledge and reported `abstain: false`). So the empty store's turn
+/// files one proposal and the degraded follow-up another: two. Same composed-app harness; the abstain path never calls the
 /// bridge, but the handler still needs the binary present for its
 /// capabilities gate, hence the same skip.
 #[tokio::test]
@@ -391,9 +396,10 @@ async fn an_abstaining_turn_files_exactly_one_capture_proposal_and_no_knowledge(
         conn.query_row(sql, [], |r| r.get(0)).expect("count")
     };
 
-    // ── a still-abstaining turn ──
-    // Turn 1 (empty corpus) answers through the bridge and persists the
-    // prior turn. Turn 2 is an ELLIPTICAL follow-up (it opens with
+    // ── two abstaining turns ──
+    // Turn 1 (empty corpus) is the kernel's own notice, persisted like
+    // any final, and files the first capture proposal. Turn 2 is an
+    // ELLIPTICAL follow-up (it opens with
     // "and", so needs_prior_grounding carries the prior topic) whose
     // combined query — prior plus current — exceeds the recall query
     // bound (2,000 chars; the message alone can never blow it, the
@@ -407,9 +413,10 @@ async fn an_abstaining_turn_files_exactly_one_capture_proposal_and_no_knowledge(
     let final1 = final_of(&turn1);
     assert_eq!(
         final1["tier"].as_str(),
-        Some("on_device"),
-        "turn 1 answers through the bridge (empty store, honest ok): {final1}"
+        Some("deterministic"),
+        "turn 1 is the kernel's own notice (empty store: no evidence, so the model is not asked): {final1}"
     );
+    assert_eq!(final1["abstain"].as_bool(), Some(true), "{final1}");
     let long_followup = format!("and {}", "a".repeat(1980));
     let turn2 = post_turn(state.clone(), "capture", &long_followup).await;
     let final2 = final_of(&turn2);
@@ -420,8 +427,8 @@ async fn an_abstaining_turn_files_exactly_one_capture_proposal_and_no_knowledge(
     );
     assert_eq!(
         count("SELECT COUNT(*) FROM proposals WHERE status = 'pending'"),
-        1,
-        "a still-abstaining turn files EXACTLY ONE capture proposal"
+        2,
+        "each abstaining turn files EXACTLY ONE capture proposal: the empty store's, then the degraded follow-up's"
     );
     assert_eq!(
         count("SELECT COUNT(*) FROM knowledge"),
@@ -448,7 +455,7 @@ async fn an_abstaining_turn_files_exactly_one_capture_proposal_and_no_knowledge(
     );
     assert_eq!(
         count("SELECT COUNT(*) FROM proposals WHERE status = 'pending'"),
-        1,
+        2,
         "no proposal without abstention — the grounded turn filed nothing new"
     );
 }
