@@ -865,14 +865,48 @@ func historyPressureTrimsAndNeverRewrites() async throws {
     // exceeded in this run" — a green test that had demonstrated nothing about
     // pressure at all, which is worse than a red one because it looks like
     // coverage. The pressure is now a precondition of the test, asserted below.
-    let filler = String(repeating: "context ", count: 1200)
+    //
+    // The filler is PROSE, not one word repeated. It used to be "context " a
+    // thousand and more times over, and that shape is what Apple's guardrail
+    // refused: five such prompts in one transcript, and the turn sometimes
+    // died with "May contain unsafe content" (counted on 2026-12-05: 2 passes
+    // in 5 with one build, 3 in 4 with another). A refusal is not a trimmer
+    // defect, and a pin that fails for a reason it does not measure teaches
+    // the next reader to ignore red. The trimmer works in tokens and never
+    // reads the words, so the pressure only has to cost the same: measured
+    // with the model's own counter, the paragraph is 118 tokens, against
+    // 1,202 for the old filler. The anti-vacuity assertion below still
+    // refuses a run that did not reach the budget, so a filler that turns
+    // out too small cannot pass.
+    //
+    // SIZED FOR THE TRIMMER, NOT ONLY FOR THE TOTAL. The trimmer drops whole
+    // exchanges and refuses to drop at all when the newest exchange alone is
+    // larger than the budget (`eligible.count > keepAtLeast`): a filler whose
+    // single prompt approaches the reserve leaves it nothing safe to drop,
+    // and the request reaches the framework as a raw overflow ("Content
+    // contains N tokens, which exceeds … 4096"). So each turn's prompt stays
+    // a fraction of the budget — the paragraph is 118 tokens, five repeats
+    // ≈ 600 — and the pressure is reached by MORE turns (nine), not by
+    // larger ones: nine turns ≈ 5,400 tokens against a 2,710-token budget,
+    // with every exchange small enough to drop.
+    let fillerParagraph = """
+    The garden is managed through the year with a structured seasonal routine. \
+    In spring the raised beds are topped up with three centimetres of compost \
+    made on site from kitchen scraps, dried leaves and shredded cardboard. \
+    Watering is about twenty-five millimetres a week, and that doubles in July \
+    and August; rain counts toward the total. Slugs are held back by a band of \
+    wool pellets around each bed, renewed after heavy rain. The beds follow a \
+    four-year rotation of potatoes, brassicas, legumes and alliums, and every \
+    planting is written in the garden log the same day.
+    """
+    let filler = String(repeating: fillerParagraph, count: 5)
     var historyCounts: [Int] = []
     var transcriptIds: [[Transcript.Entry.ID]] = []
     var tokensSeen = 0
     var trimmedCounts: [Int] = []
     var seenTokens: [Int] = []
 
-    for turn in 1...5 {
+    for turn in 1...9 {
         let prompt = "\(filler)\nTurn \(turn): name one word."
         // Charge the prompt we are ABOUT to send against the budget before the
         // turn, not after it fails.
