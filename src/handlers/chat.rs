@@ -89,7 +89,20 @@ answer with abstain true and no claims.";
 /// `PROMPT_VERSION` here and in the fixtures together.
 /// S4 (CG-09): v1 → v2 adds the two few-shot abstention examples (Apple's
 /// 2–15 rule); the before/after battery numbers live in the evidence T-5 row.
-const PROMPT_VERSION: &str = "chat-27v2";
+/// v2 → v3 (2026-12-05): the typed answer's own guides change, not the
+/// instructions: `answer` is described as the complete answer and the
+/// claim list is capped at six, so the prose carries the answer instead
+/// of a summary of it. The schema is part of what the model is shown, so
+/// the version moves with it and the fixtures were re-recorded.
+const PROMPT_VERSION: &str = "chat-27v3";
+
+/// The prompt version the chat grounds under, for readers outside this
+/// module: the golden replays compare each fixture's recorded version with
+/// the compiled one, so a fixture that was not re-recorded with a bump is
+/// caught by a test and not by a reader's memory. Read-only.
+pub fn prompt_version() -> &'static str {
+    PROMPT_VERSION
+}
 
 /// The grounding event for a turn: the recall decision, the packed hits
 /// (carried hits labeled by their source turn), the prompt version that

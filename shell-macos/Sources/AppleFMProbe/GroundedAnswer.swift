@@ -45,8 +45,21 @@ public struct GroundedAnswer {
     /// true = "I don't know from the memory I was given"; claims stay empty.
     public var abstain: Bool
     /// The prose the user reads; may carry [n] markers.
+    ///
+    /// The guide is the length control (measured 2026-12-05, macOS 27.2.1):
+    /// with it a plain question's prose grew from 19 to 103 words and the
+    /// claim list stayed at its cap, while "in three sentences" stayed
+    /// short, so the question's own length request is still honoured.
+    /// Without it the typed answer spends its output on the claims and the
+    /// prose is a summary. The cap on the reply (the planner's reserve) is
+    /// not what limits length: the same request gave the same 409-token
+    /// answer at cap 512, cap 1,024 and no cap.
+    @Guide(description: "The complete answer to the question, as long as the question asks for. Write everything here.")
     public var answer: String
-    /// Each sentence-level claim the model asserts.
+    /// Each sentence-level claim the model asserts. Capped so the output
+    /// has room for the prose: seven claims and a summary, or six claims
+    /// and the answer. The verdict judges every claim that is sent.
+    @Guide(description: "The distinct facts drawn from memory", .maximumCount(6))
     public var claims: [GroundedClaim]
     public init(abstain: Bool, answer: String, claims: [GroundedClaim]) {
         self.abstain = abstain
