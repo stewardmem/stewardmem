@@ -985,6 +985,16 @@ mod tests {
         assert_eq!(end_name(EndDetail::OutputCap), "output_cap");
     }
 
+    /// The native body carries the completion gate (pre-S7'): a final
+    /// reply gets one harness note before the run ends.
+    #[test]
+    fn the_native_loop_carries_the_completion_gate() {
+        use brain_coder_core::loop_::run_loop::LoopConfig;
+        let config = bench_loop_config(BENCH_MAX_TURNS as usize);
+        assert!(config.completion_gate);
+        assert!(!LoopConfig::default().completion_gate, "off by default");
+    }
+
     /// resolve@1 is byte equality per touched file; a short file and an
     /// absent one are each named.
     #[test]

@@ -1330,6 +1330,8 @@ fn old_tool_results_are_cleared_in_one_batch_past_the_threshold() {
         text_delta("done"),
         done_completed(),
     ]));
+    // The completion gate's turn (the preset is on).
+    runs.push(final_text_run());
     let provider = ScriptedProvider::new(runs);
     let config = LoopConfig {
         // ~1,000 tokens per result: past 5,000 tokens the batch fires.
@@ -1390,6 +1392,12 @@ fn read_runs(paths: &[&str]) -> Vec<ScriptedRun> {
             )
         })
         .collect();
+    // Two final replies: the completion gate (on in the coding preset)
+    // answers the first with a note.
+    runs.push(ScriptedRun::Events(vec![
+        text_delta("done"),
+        done_completed(),
+    ]));
     runs.push(ScriptedRun::Events(vec![
         text_delta("done"),
         done_completed(),
@@ -1600,7 +1608,13 @@ fn tool_uses(ctx: &AppendOnlyContext) -> Vec<String> {
 /// note, and its next turn proceeds.
 #[test]
 fn a_capped_tool_call_runs_nothing_and_the_model_retries() {
-    let provider = ScriptedProvider::new(vec![capped_call_run(), probe_run(1), final_text_run()]);
+    // (The last reply is the completion gate's turn: the preset is on.)
+    let provider = ScriptedProvider::new(vec![
+        capped_call_run(),
+        probe_run(1),
+        final_text_run(),
+        final_text_run(),
+    ]);
     let reg = quiet_registry();
     let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
     assert_eq!(out.stop_reason, StopReason::Completed);
@@ -1629,6 +1643,7 @@ fn three_capped_turns_in_a_row_end_the_run_output_cap() {
         capped_call_run(),
         capped_call_run(),
         final_text_run(),
+        final_text_run(), // the completion gate's turn
     ]);
     let reg = quiet_registry();
     let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
@@ -1650,6 +1665,7 @@ fn a_clean_turn_resets_the_output_cap_count() {
         capped_call_run(),
         capped_call_run(),
         final_text_run(),
+        final_text_run(), // the completion gate's turn
     ]);
     let reg = quiet_registry();
     let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
@@ -1663,6 +1679,7 @@ fn a_capped_text_reply_is_kept_and_continued() {
     let provider = ScriptedProvider::new(vec![
         ScriptedRun::Events(vec![text_delta("the first half"), done_paused()]),
         final_text_run(),
+        final_text_run(), // the completion gate's turn
     ]);
     let reg = quiet_registry();
     let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
@@ -1704,6 +1721,8 @@ fn thinking_read_run(i: usize, thinking_bytes: usize) -> ScriptedRun {
 #[test]
 fn stored_reasoning_does_not_trigger_clearing() {
     let mut runs: Vec<ScriptedRun> = (0..4).map(|i| thinking_read_run(i, 30_000)).collect();
+    // The gate's turn (the preset is on).
+    runs.push(final_text_run());
     runs.push(final_text_run());
     let provider = ScriptedProvider::new(runs);
     let reg = sized_read_registry();
@@ -1729,6 +1748,8 @@ fn the_engines_prompt_count_drives_clearing() {
             )
         })
         .collect();
+    // The gate's turn (the preset is on).
+    runs.push(final_text_run());
     runs.push(final_text_run());
     let provider = ScriptedProvider::new(runs);
     let reg = sized_read_registry();
@@ -1737,4 +1758,135 @@ fn the_engines_prompt_count_drives_clearing() {
     let requests = provider.requests.lock().expect("requests").clone();
     let last = requests.last().expect("a request");
     assert!(stubs_in(last) >= 1, "the engine's count fired a batch");
+}
+
+/// A registry with a mutating tool, so the loop counts an edit.
+fn editing_registry() -> ToolRegistry<'static> {
+    let edit = ToolDef::new(
+        "edit",
+        "a no-op edit",
+        r#"{"type":"object","properties":{"path":{"type":"string"}}}"#,
+        |_env, _args| Ok("edited".to_string()),
+    );
+    ToolRegistry::from_defs(vec![edit])
+}
+
+fn edit_run(i: usize) -> ScriptedRun {
+    ScriptedRun::Events(
+        call_events(
+            &format!("e{i}"),
+            "edit",
+            &format!(r#"{{"path":"s{i}.rs"}}"#),
+        )
+        .into_iter()
+        .chain(std::iter::once(done_completed()))
+        .collect(),
+    )
+}
+
+/// rp8-replan pre-S7' (the completion gate): a reply with no tool call
+/// does not end the run. One harness note is appended, the model's next
+/// turn proceeds, and its next final reply ends the run. After an edit
+/// the note asks for a re-read of the changed files against the brief.
+#[test]
+fn a_final_reply_gets_one_gate_note_and_the_model_continues() {
+    let provider = ScriptedProvider::new(vec![edit_run(1), final_text_run(), final_text_run()]);
+    let reg = editing_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(out.end, CapEnd::Completed);
+    assert_eq!(provider.invocations(), 3, "the gate adds one turn");
+    assert_eq!(out.turns, 3, "the gate turn counts against the budget");
+    let notes = harness_notes(&ctx);
+    assert_eq!(notes.len(), 1, "exactly one gate note: {notes:?}");
+    assert!(
+        notes[0].contains("Before you finish")
+            && notes[0].contains("re-read")
+            && notes[0].contains("the brief"),
+        "the note asks for the re-read: {notes:?}"
+    );
+    // The gate's turn sent a prompt that only grew (the note appended at
+    // the end), so the engine's cache resumes where the previous prompt
+    // ended.
+    let requests = provider.requests.lock().expect("requests").clone();
+    let (before, gated) = (&requests[1], &requests[2]);
+    assert!(
+        gated.len() == before.len() + 2 && gated[..before.len()] == before[..],
+        "the gate turn extends the previous prompt by the final reply and the note, \
+         nothing earlier rewritten: {} then {} messages",
+        before.len(),
+        gated.len()
+    );
+}
+
+/// The gate fires once per run: the model may answer it with more work
+/// (an edit), and its next final reply ends the run with the one note.
+#[test]
+fn the_gate_note_is_not_repeated() {
+    let provider = ScriptedProvider::new(vec![
+        edit_run(1),
+        final_text_run(),
+        edit_run(2),
+        final_text_run(),
+    ]);
+    let reg = editing_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.end, CapEnd::Completed);
+    assert_eq!(
+        provider.invocations(),
+        4,
+        "the second final reply ends the run"
+    );
+    assert_eq!(tool_results(&ctx).len(), 2, "the edit after the gate ran");
+    assert_eq!(harness_notes(&ctx).len(), 1, "one gate note");
+}
+
+/// With no file changed there is nothing to re-read: the gate's note
+/// says so and asks for the edit.
+#[test]
+fn the_gate_note_without_an_edit_asks_for_the_edit() {
+    let provider = ScriptedProvider::new(vec![probe_run(1), final_text_run(), final_text_run()]);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.end, CapEnd::Completed);
+    let notes = harness_notes(&ctx);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("no file has been changed"),
+        "the note names the missing edit: {notes:?}"
+    );
+    assert!(
+        !notes[0].contains("re-read"),
+        "nothing to re-read: {notes:?}"
+    );
+}
+
+/// Off (the default and the agent executor): a reply with no tool call
+/// ends the run as before.
+#[test]
+fn the_gate_is_off_by_default() {
+    let provider = ScriptedProvider::new(vec![final_text_run()]);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::default());
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(out.end, CapEnd::Completed);
+    assert_eq!(provider.invocations(), 1);
+    assert!(harness_notes(&ctx).is_empty());
+}
+
+/// The gate turn needs a turn to spend: on the last turn of the budget
+/// the note is appended and the run ends `turn_budget`, not completed.
+#[test]
+fn the_gate_turn_on_the_last_budget_turn_ends_turn_budget() {
+    let provider = ScriptedProvider::new(vec![final_text_run()]);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(1));
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(out.end, CapEnd::TurnBudget);
+    assert_eq!(
+        provider.invocations(),
+        1,
+        "no turn is spent past the budget"
+    );
+    assert_eq!(harness_notes(&ctx).len(), 1, "the note is on the context");
 }

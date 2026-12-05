@@ -71,6 +71,13 @@ pub struct LoopConfig {
     /// the run (`output_cap`). `None` ends the run on the first, as the
     /// wire stop it is.
     pub output_cap_strikes: Option<usize>,
+    /// The completion gate: a reply with no tool call does not end the
+    /// run. One harness note is appended at the end of the context (what
+    /// was changed is re-read against the brief; with no edit, the edit
+    /// is asked for), the model's next turn proceeds, and its next final
+    /// reply ends the run. The gate fires once and its turn counts
+    /// against the budget and the wall cap.
+    pub completion_gate: bool,
     /// Proactive tool-result clearing (rp8-replan P3.1): past the
     /// threshold, old results become one-line stubs in one batch.
     pub clear_tool_results: Option<ClearPolicy>,
@@ -119,6 +126,7 @@ impl LoopConfig {
             no_edit_nudge_at: Some(NO_EDIT_NUDGE_TURN),
             unoffered_strikes: Some(UNOFFERED_STRIKES),
             output_cap_strikes: Some(OUTPUT_CAP_STRIKES),
+            completion_gate: true,
             clear_tool_results: Some(DEFAULT_CLEAR_POLICY),
             ..Self::default()
         }
@@ -172,6 +180,7 @@ impl Default for LoopConfig {
             no_edit_nudge_at: None,
             unoffered_strikes: None,
             output_cap_strikes: None,
+            completion_gate: false,
             clear_tool_results: None,
             max_wall: None,
         }
@@ -327,6 +336,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     let mut edited = false;
     // Calls to tools that are not offered, this run (P4.3).
     let mut unoffered = 0usize;
+    // Whether the completion gate has fired (once per run).
+    let mut gated = false;
 
     'outer: loop {
         // The boundary cancel check (A4 rehearsal): the real seam drops
@@ -707,6 +718,22 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 context.append(m);
                 continue 'outer;
             }
+            // The completion gate: once per run, a final reply gets one
+            // harness note at the end of the context before the run may
+            // end. The prompt only grows, so the engine's cache resumes
+            // where the previous prompt ended. The next turn goes through
+            // the budget and wall-cap checks like any other; with no turn
+            // left the run ends `turn_budget` instead of `completed`.
+            if config.completion_gate && !gated {
+                gated = true;
+                context.append(Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: completion_gate_note(edited),
+                    }],
+                });
+                continue 'outer;
+            }
             stop_reason = StopReason::Completed;
             end = EndDetail::Completed;
             break 'outer;
@@ -1030,6 +1057,25 @@ pub const STALL_END_AT: usize = 4;
 pub const UNOFFERED_STRIKES: usize = 3;
 /// Cut-off turns in a row that end the run under output-cap recovery.
 pub const OUTPUT_CAP_STRIKES: usize = 3;
+/// The completion gate's note. Small models stop after one or two edits
+/// and call the task done without checking (`RP8_S6P_PILOT_2026-12-05.md`,
+/// the 64k-window runs); the bench offers no shell, so reading is the
+/// only check they have.
+fn completion_gate_note(edited: bool) -> String {
+    if edited {
+        "[harness] Before you finish: re-read each file you changed and check it against \
+         the brief. Look for missing types and imports, and for the test you were asked \
+         to add. You cannot run anything here, so reading is your check. Fix what is \
+         wrong, then finish."
+            .to_string()
+    } else {
+        "[harness] You are finishing and no file has been changed. A run that ends \
+         without one counts for nothing. Make your edit now, then check it against \
+         the brief."
+            .to_string()
+    }
+}
+
 /// The turn after which a run with no edit is nudged once (P4.2).
 pub const NO_EDIT_NUDGE_TURN: usize = 15;
 /// The tools whose success changes the workspace.
