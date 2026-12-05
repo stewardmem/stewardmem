@@ -973,6 +973,18 @@ mod tests {
         );
     }
 
+    /// The native body recovers from a turn cut off at the output cap
+    /// (the coding preset's three strikes); the third in a row ends the
+    /// run `output_cap`, scored like any other end (D5).
+    #[test]
+    fn the_native_loop_recovers_from_the_output_cap() {
+        use brain_coder_core::loop_::run_loop::{EndDetail, OUTPUT_CAP_STRIKES};
+        let config = bench_loop_config(BENCH_MAX_TURNS as usize);
+        assert_eq!(config.output_cap_strikes, Some(OUTPUT_CAP_STRIKES));
+        assert_eq!(OUTPUT_CAP_STRIKES, 3);
+        assert_eq!(end_name(EndDetail::OutputCap), "output_cap");
+    }
+
     /// resolve@1 is byte equality per touched file; a short file and an
     /// absent one are each named.
     #[test]

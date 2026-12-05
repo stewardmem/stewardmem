@@ -1543,3 +1543,140 @@ fn the_coding_preset_clears_past_24k() {
     let last = requests.last().expect("a request");
     assert!(stubs_in(last) >= 1, "a batch fired past 24k");
 }
+
+use brain_coder_core::loop_::run_loop::EndDetail as CapEnd;
+
+fn done_paused() -> AssistantMessageEvent {
+    AssistantMessageEvent::Done {
+        stop_reason: StopReason::Paused,
+    }
+}
+
+/// A turn whose tool call the output cap cut off (the wire stops it
+/// paused, the arguments half-written).
+fn capped_call_run() -> ScriptedRun {
+    ScriptedRun::Events(vec![
+        AssistantMessageEvent::ToolCallStart {
+            index: 0,
+            id: "cut".into(),
+            name: "probe".into(),
+        },
+        AssistantMessageEvent::ToolCallArgsDelta {
+            index: 0,
+            args_fragment: r#"{"n": 12"#.into(),
+        },
+        done_paused(),
+    ])
+}
+
+fn probe_run(n: u32) -> ScriptedRun {
+    ScriptedRun::Events(
+        call_events(&format!("p{n}"), "probe", &format!(r#"{{"n":{n}}}"#))
+            .into_iter()
+            .chain(std::iter::once(done_completed()))
+            .collect(),
+    )
+}
+
+fn final_text_run() -> ScriptedRun {
+    ScriptedRun::Events(vec![text_delta("done"), done_completed()])
+}
+
+fn tool_uses(ctx: &AppendOnlyContext) -> Vec<String> {
+    ctx.messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Output-cap recovery: a tool call cut off at the output cap never
+/// runs and never enters the context; the model is told, in one harness
+/// note, and its next turn proceeds.
+#[test]
+fn a_capped_tool_call_runs_nothing_and_the_model_retries() {
+    let provider = ScriptedProvider::new(vec![capped_call_run(), probe_run(1), final_text_run()]);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(out.end, CapEnd::Completed);
+    assert_eq!(
+        tool_uses(&ctx),
+        vec!["p1".to_string()],
+        "the cut call is gone"
+    );
+    assert_eq!(tool_results(&ctx).len(), 1, "only the retried call ran");
+    let notes = harness_notes(&ctx);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("output limit") && n.contains("no tool ran")),
+        "the model is told: {notes:?}"
+    );
+}
+
+/// Three cut-off turns in a row end the run, end reason `output_cap`;
+/// nothing ran.
+#[test]
+fn three_capped_turns_in_a_row_end_the_run_output_cap() {
+    let provider = ScriptedProvider::new(vec![
+        capped_call_run(),
+        capped_call_run(),
+        capped_call_run(),
+        final_text_run(),
+    ]);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.stop_reason, StopReason::Paused);
+    assert_eq!(out.end, CapEnd::OutputCap);
+    assert_eq!(provider.invocations(), 3);
+    assert!(tool_results(&ctx).is_empty(), "nothing ran");
+    assert!(tool_uses(&ctx).is_empty(), "no cut call kept");
+}
+
+/// The count is of cut-off turns IN A ROW: a clean turn between them
+/// resets it.
+#[test]
+fn a_clean_turn_resets_the_output_cap_count() {
+    let provider = ScriptedProvider::new(vec![
+        capped_call_run(),
+        capped_call_run(),
+        probe_run(1),
+        capped_call_run(),
+        capped_call_run(),
+        final_text_run(),
+    ]);
+    let reg = quiet_registry();
+    let (out, _e, _ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.end, CapEnd::Completed);
+}
+
+/// A cut-off text reply is kept whole and the model is asked to go on
+/// from where it stopped.
+#[test]
+fn a_capped_text_reply_is_kept_and_continued() {
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Events(vec![text_delta("the first half"), done_paused()]),
+        final_text_run(),
+    ]);
+    let reg = quiet_registry();
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.end, CapEnd::Completed);
+    let kept = ctx.messages().iter().any(|m| {
+        m.role == Role::Assistant
+            && m.content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if text == "the first half"))
+    });
+    assert!(kept, "the cut text stays in the context");
+    let notes = harness_notes(&ctx);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("output limit") && n.contains("Continue")),
+        "the model is asked to continue: {notes:?}"
+    );
+}

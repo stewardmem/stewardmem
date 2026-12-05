@@ -65,6 +65,12 @@ pub struct LoopConfig {
     /// (rp8-replan P4.3, D4); each is refused with the offered list.
     /// `None` keeps only the malformed breaker.
     pub unoffered_strikes: Option<usize>,
+    /// Output-cap recovery: a turn the wire cut off at the output cap
+    /// runs no tool; the model is told and tries again. A cut-off text
+    /// reply is kept and continued. This many cut-off turns in a row end
+    /// the run (`output_cap`). `None` ends the run on the first, as the
+    /// wire stop it is.
+    pub output_cap_strikes: Option<usize>,
     /// Proactive tool-result clearing (rp8-replan P3.1): past the
     /// threshold, old results become one-line stubs in one batch.
     pub clear_tool_results: Option<ClearPolicy>,
@@ -112,6 +118,7 @@ impl LoopConfig {
             stall_detector: true,
             no_edit_nudge_at: Some(NO_EDIT_NUDGE_TURN),
             unoffered_strikes: Some(UNOFFERED_STRIKES),
+            output_cap_strikes: Some(OUTPUT_CAP_STRIKES),
             clear_tool_results: Some(DEFAULT_CLEAR_POLICY),
             ..Self::default()
         }
@@ -145,6 +152,8 @@ pub enum EndDetail {
     UnofferedTools,
     /// The per-run wall cap passed (checked at a turn start).
     WallCap,
+    /// Too many turns in a row cut off at the output cap.
+    OutputCap,
     /// Cancelled.
     Cancelled,
 }
@@ -162,6 +171,7 @@ impl Default for LoopConfig {
             stall_detector: false,
             no_edit_nudge_at: None,
             unoffered_strikes: None,
+            output_cap_strikes: None,
             clear_tool_results: None,
             max_wall: None,
         }
@@ -294,6 +304,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     let started = std::time::Instant::now();
     // The context estimate the last clearing batch left (None: none yet).
     let mut clear_floor: Option<u64> = None;
+    // Turns in a row the wire cut off at the output cap.
+    let mut capped_in_row = 0usize;
     let mut malformed = MalformedBreaker::default();
     let mut invalid_prompt = InvalidPromptBreaker::default();
     let mut retries_left = config.max_retries;
@@ -544,6 +556,57 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 crate::loop_::breakers::HarmonyDecision::Escalate
                 | crate::loop_::breakers::HarmonyDecision::Disarmed => {}
             }
+        }
+
+        // Output-cap recovery: every provider maps its length stop to
+        // Paused. Such a turn runs no tool and keeps no half-written call;
+        // a cut-off text reply is kept. The model is told in one note at
+        // the end of the context, so the prompt only grows and the
+        // engine's cache resumes where the last prompt ended.
+        if let Some(limit) = config.output_cap_strikes {
+            if wire_stop == Some(StopReason::Paused) {
+                capped_in_row += 1;
+                let text_only = calls.is_empty() && !text.is_empty();
+                if text_only {
+                    let mut blocks = vec![ContentBlock::Text { text: text.clone() }];
+                    blocks.extend(reasoning.iter().cloned());
+                    if !thinking.is_empty() {
+                        blocks.push(ContentBlock::Thinking {
+                            text: thinking.clone(),
+                            signature: None,
+                        });
+                    }
+                    context.append(Message {
+                        role: Role::Assistant,
+                        content: blocks,
+                    });
+                }
+                emit(&AgentEvent::TurnEnd);
+                if capped_in_row >= limit {
+                    stop_reason = StopReason::Paused;
+                    end = EndDetail::OutputCap;
+                    break 'outer;
+                }
+                let cap = config.max_output_tokens;
+                let note = if text_only {
+                    format!(
+                        "[harness] Your last reply reached the output limit ({cap} tokens). \
+                         Continue from where it stopped."
+                    )
+                } else {
+                    format!(
+                        "[harness] Your last reply reached the output limit ({cap} tokens) \
+                         before it finished, so no tool ran. Do the next step in a smaller \
+                         piece: one short edit or write per call."
+                    )
+                };
+                context.append(Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text { text: note }],
+                });
+                continue 'outer;
+            }
+            capped_in_row = 0;
         }
 
         // Commit the assistant reply to the context.
@@ -923,6 +986,8 @@ pub const STALL_WARN_AT: usize = 3;
 pub const STALL_END_AT: usize = 4;
 /// Un-offered tool calls that end a run (D4).
 pub const UNOFFERED_STRIKES: usize = 3;
+/// Cut-off turns in a row that end the run under output-cap recovery.
+pub const OUTPUT_CAP_STRIKES: usize = 3;
 /// The turn after which a run with no edit is nudged once (P4.2).
 pub const NO_EDIT_NUDGE_TURN: usize = 15;
 /// The tools whose success changes the workspace.

@@ -233,6 +233,7 @@ impl Executor for CoderExecutor {
                 stall_detector: false,
                 no_edit_nudge_at: None,
                 unoffered_strikes: None,
+                output_cap_strikes: None,
                 clear_tool_results: None,
                 // No loop-side wall clock here; the bench sets its own.
                 max_wall: None,
