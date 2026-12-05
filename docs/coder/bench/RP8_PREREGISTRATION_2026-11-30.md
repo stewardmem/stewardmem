@@ -116,3 +116,7 @@ bench inherits them preregistered.
 - Output cap (2026-12-05): a turn cut off at the output cap runs no tool
   and is retried after a note; the third in a row ends the run
   (`output_cap`): `RP8_PREREGISTRATION_ADDENDUM_OUTPUT_CAP_2026-12-05.md`.
+- 64k window (2026-12-05): the llama-server arms run `-c 65536`, gjc is
+  told the same window, clearing fires past 52,000 tokens by an estimate
+  calibrated on the engine's own count:
+  `RP8_PREREGISTRATION_ADDENDUM_WINDOW_64K_2026-12-05.md`.
