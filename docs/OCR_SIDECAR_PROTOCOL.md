@@ -12,7 +12,9 @@ into is `docs/DOCUMENT_INGESTION_CONTRACT.md`.
 (a single JSON line) followed by the raw PDF bytes, reads ONE typed reply
 line, and reaps the child. There is no session, no second request, no
 long-lived process — OCR is stateless, so a hung or crashed child poisons no
-later document, and the kernel's bounded wait (30 s, the extract-document
+later document, and the kernel's bounded wait (120 s since 2026-12-05 —
+the extract-document bound it used before refused a cold Vision load that
+measured 34 s under load; the converter's 300 s precedent).
 bound) applies cleanly to exactly one document. The JSONL *framing*
 mirrors brain-afm's: one writer for stdout, sorted-key JSON, typed replies,
 named error codes — never prose a caller parses.

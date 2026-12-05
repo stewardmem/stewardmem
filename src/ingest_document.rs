@@ -107,7 +107,19 @@ pub const OCR_CONFIDENCE_FLOOR: f64 = 0.5;
 pub const OCR_RASTER_DPI: u32 = 300;
 /// The one-shot sidecar's wall-clock bound (the extract-document bound —
 /// a hostile or hung document cannot pin a child forever).
-pub const OCR_SIDECAR_TIMEOUT_SECS: u64 = 30;
+///
+/// 120 s, not the extract-document 30 s it used to be (measured
+/// 2026-12-05, macOS 27.2.1): a cold Vision OCR of the 1-page scan ran
+/// 27.7 s solo and 34 s under the test suite's compile load — under the
+/// old bound the run died `ocr_sidecar_failed` three times, each green on
+/// the solo rerun. The same shape the Tier-2 converter hit at 29.5 s
+/// against its own 30 s wall (IMPROVE06), for the same reason: a cold
+/// framework load is the honest work, and the bound was sized for a warm
+/// child. Still a bound: a hung child dies at two minutes and the route
+/// answers `ocr_sidecar_failed`; the HTTP layer above it
+/// (`DOCUMENT_INGEST_TIMEOUT_SECS`, 330 s) leaves the named refusal room
+/// to travel.
+pub const OCR_SIDECAR_TIMEOUT_SECS: u64 = 120;
 /// The Tier-2 converter's wall-clock bound (IMPROVE06). Its own named
 /// constant — the tool cold-loads GB-scale model artifacts, so the 30 s
 /// extract-document/sidecar bound would refuse honest work. The kernel
