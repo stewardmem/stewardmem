@@ -110,3 +110,6 @@ bench inherits them preregistered.
 - Pre-S7' (2026-12-05): clearing re-arms only after 4,000 tokens of
   growth; the native body ends at the same 3,600 s wall cap as gjc:
   `RP8_PREREGISTRATION_ADDENDUM_PRE_S7P_2026-12-05.md`.
+- Clearing (2026-12-05): clearing fires past 24,000 estimated tokens and
+  re-arms after 8,000 tokens of growth:
+  `RP8_PREREGISTRATION_ADDENDUM_CLEAR_2026-12-05.md`.
