@@ -356,14 +356,16 @@ async fn killing_the_bridge_mid_chat_loses_no_in_context_answer_on_the_mlx_tier(
 }
 
 /// ARM — the tier-selection DEFAULTS are the round's own law: an unset
-/// `BRAIN_CHAT_MODEL` selects the standard Qwen3.5 4B 4-bit MLX writer
-/// (thinking disabled at the template, so the visible answer owns the
-/// budget), an explicit EMPTY value omits the field (Foundation Models —
-/// the AFM escape the on_device pins ride), and an explicit id passes
-/// through verbatim; the cascade writer default follows the same 4B tier.
+/// `BRAIN_CHAT_MODEL` selects the on-device tier (`afm3-core`), the tier
+/// whose answer carries the abstain flag and sentence-level claims (plan
+/// 14 D1: the chat model follows the truth guarantee; the MLX tiers send
+/// no claims yet). An explicit EMPTY value omits the field (Foundation
+/// Models), and an explicit id passes through verbatim. The cascade
+/// writer default stays the standard Qwen3.5 4B 4-bit MLX tier: its
+/// claims are kernel-derived, so it carries its own guarantee.
 /// Pure config derivation under the shared lock (no bridge, no server).
 #[test]
-fn tier_selection_defaults_name_the_4b_writer_and_the_empty_afm_escape() {
+fn tier_selection_defaults_name_the_on_device_chat_and_the_4b_writer() {
     // Three SEPARATE critical sections, not one: set_chat_model's guard is
     // a non-reentrant mutex, so a second acquire inside the same scope
     // self-deadlocks (the shape the run's first hang measured). Each block
@@ -373,13 +375,13 @@ fn tier_selection_defaults_name_the_4b_writer_and_the_empty_afm_escape() {
         let (_tier_lock, _tier_env) = common::chat_tier::set_chat_model(None);
         assert_eq!(
             brain_server::config::chat_model_id().as_deref(),
-            Some("qwen3.5-4b-4bit"),
-            "an unset BRAIN_CHAT_MODEL selects the default MLX writer tier"
+            Some("afm3-core"),
+            "an unset BRAIN_CHAT_MODEL selects the on-device tier, the one whose answers carry claims"
         );
         assert_eq!(
             brain_server::config::cascade_writer_model().as_deref(),
             Some("qwen3.5-4b-4bit"),
-            "the cascade writer default is the same 4B tier"
+            "the cascade writer default stays the 4B tier (its claims are kernel-derived)"
         );
     }
     {
