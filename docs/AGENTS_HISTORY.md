@@ -16159,3 +16159,62 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > wrap's delta is docs, version stamps, SBOM, README, history, and
 > two behavior-identical expression rewrites whose own pins passed).
 > The tag was cut from that state on the operator's explicit go.
+
+> **THE CHAT'S TRUTH GUARANTEE — FOUR WAYS AN ANSWER COULD CARRY A LABEL IT
+> HAD NOT EARNED, EACH MEASURED AND CLOSED, AND THE CHAT MODEL CHOSEN BY ITS
+> GUARANTEE (the chat-truth-contract round, 2026-12-05; two passes, both on
+> `main`; base `ee9ed41e`).** The round began as an audit of the memory
+> chat's answer length and ended as a truth-contract round, because the
+> measurements kept finding labels that were not earned. (1) The DEFAULT
+> chat tier was the one WITHOUT the claim schema — it sends
+> `abstain:false, claims:[]` — and the verdict over an empty claim list falls
+> through to `supported`, so every answer on the default path read "Grounded:
+> every claim cites the memory it came from" with nothing checked behind it;
+> a route pin with a stub bridge, one sentence carried and one invented, came
+> back `supported`. (2) Zero hits with an `ok` recall decision reached the
+> model, so it could "say nothing matched in its own words"; asked with an
+> empty fence the on-device tier answers from its own knowledge and reports
+> `abstain: false` ("Sophocles"), and the live follow-up pin's own words were
+> "turn 1 answers through the bridge (empty store, honest ok)". (3) The
+> fence labelled each hit with its database ROW ID while the typed answer
+> asks for 0-based `cites` and the instructions teach "hit 0": the model was
+> shown one number and asked for another, and on a real store, where ids are
+> large, a faithful answer read `unsupported`. (4) `abstain:true` together
+> with claims read `supported` — "Grounded" on an answer the model itself
+> flagged as a decline. Each closed red-first: the default is the on-device
+> tier (`afm3-core`; measured on macOS 27.2.1: `contextSize 4096`, 24
+> languages including Dutch, all five shell locales supported); a zero-claim
+> answer is judged by claims the kernel derives from its own sentences by the
+> cascade judge's span law, on the live arm and the answer cache alike, with
+> `claimsDerived` saying whose they are; zero hits is the kernel's own
+> notice whatever the decision; the fence leads each hit with `hit <index>`;
+> the abstain flag wins, a fabricated citation still outranking it. THE
+> MEASUREMENTS THAT REDIRECTED THE ROUND: the reply cap is not what limits an
+> answer (409 output tokens at cap 512, cap 1,024 and no cap — the typed
+> answer spends its output on the claim list, and the real budget is the
+> window), so the first ask, "raise the ceiling", was WITHDRAWN on evidence
+> and the record corrected instead; the typed answer's own guides are the
+> length control (a plain question's prose 19 → 103 words with the claim list
+> intact, "in three sentences" still short), so they SHIPPED with the prompt
+> version at `chat-27v3` and the battery re-measured at 16 of 20 (answerable
+> 10 of 10, unanswerable 6 of 10, cold control 10 of 10). THE TWO GOLDEN
+> SESSIONS WERE A REVIEWED RECORD NOTHING EXECUTED; they are now replayed
+> through the real kernel (`tests/chat_golden_replay.rs`), and executing them
+> is what found (3). Prose the claims do not cover was measured on 18 real
+> turns and LEFT AS IT IS: 8 of 67 sentences uncovered, every one the model
+> stating what the memory does not hold, none an invented fact — dimming them
+> would grey out the most honest line in the answer. A correction to the
+> plan's own first text is recorded: the coding body has NO approval gate;
+> every refusal in it is structural, and the gate a coding path in the chat
+> needs is mechanism to build, not a rule that exists. RECORDED, NOT FIXED
+> HERE: the macOS lane's history-pressure test is non-deterministic on
+> Apple's guardrail ("May contain unsafe content": 2 passes in 5 with the
+> guides, 3 in 4 without — the control failing at all shows the guides did
+> not cause it); the span matcher's six-word floor misses a short sentence a
+> long memory carries; an empty-store turn now files a capture proposal, as
+> every abstaining turn does. Gates: the combined tree with the rp8-replan
+> line green on fmt, clippy (default and bench), the crates' clippy, census,
+> deny and the full suite, the badge derived by `scripts/badges.sh
+> --verify-count`; the macOS lane's 44 AFM tests and 9 vision-sidecar tests
+> green. Evidence: `docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md`; the law's row in
+> `docs/gate-law-register.md`. Round: chat-truth-contract · Base: ee9ed41e.

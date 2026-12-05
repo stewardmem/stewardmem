@@ -5329,7 +5329,9 @@ fn cmd_evaluate(args: &[String]) -> Result<(), String> {
         println!("  matched   : {m}");
     }
     if let Some(c) = citation {
-        println!("  citation  : chunk {c} (verify with: brain verify {c} ...)");
+        println!(
+            "  citation  : chunk {c} (verify with: POST /verify {{\"chunk_id\": {c}, \"claim\": \"...\"}})"
+        );
     }
     Ok(())
 }
@@ -8246,6 +8248,67 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// A HINT NEVER NAMES A COMMAND THAT DOES NOT EXIST. `SUBCOMMANDS` is
+    /// the one table the dispatcher and the help printer share; a printed
+    /// hint that says "brain <word>" is help too, and it used to sit outside
+    /// that law: a citation hint read "verify with: brain verify {c}" and no
+    /// `verify` command exists (the README carried the same name). Every
+    /// `brain <word>` in a string literal of this file must be a real
+    /// subcommand, a documented alias pair (`x y` where `x` is one), or the
+    /// start of a flag. The dispatcher's table is the only source of truth.
+    #[test]
+    fn a_printed_hint_never_names_a_command_that_does_not_exist() {
+        // Two-token commands live in the table with a space in the name
+        // ("principal grant"); the dispatcher tries "verb verb" first and
+        // falls back to the single token. A hint's first word must be a
+        // command name's first word, a top-level command or a group.
+        let names: Vec<&str> = SUBCOMMANDS
+            .iter()
+            .map(|s| s.name.split(' ').next().unwrap_or(s.name))
+            .collect();
+        let src = include_str!("brain.rs");
+        let mut named: Vec<(String, &str)> = Vec::new();
+        for line in src.lines() {
+            let trimmed = line.trim_start();
+            // Only code that prints or holds a string: a doc comment or a
+            // line comment is not a hint (this pin's own comment names the
+            // ghost it closed), and a device path is not a command.
+            if trimmed.starts_with("//") || line.contains("/dev/mapper/brain ") {
+                continue;
+            }
+            if !line.contains('"') {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find("brain ") {
+                let after = &rest[at + "brain ".len()..];
+                let word: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                if !word.is_empty() {
+                    named.push((word.clone(), line.trim()));
+                }
+                rest = &rest[at + "brain ".len()..];
+            }
+        }
+        let ghost = |w: &str| {
+            !names.contains(&w)
+                && w != "brain"
+                && !w.chars().next().is_some_and(|c| c.is_ascii_digit())
+        };
+        let missing: Vec<String> = named
+            .iter()
+            .filter(|(w, _)| ghost(w))
+            .map(|(w, line)| format!("brain {w}  <-  {line}"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "hints name commands that are not in SUBCOMMANDS:\n{}",
+            missing.join("\n")
+        );
+    }
+
     /// The coder print postures (`--live`, `--write`, `--exec`) are
     /// boolean flags: `parse_flags` stores them with NO value, and presence
     /// alone turns each on. (The old reader asked for a value and so never

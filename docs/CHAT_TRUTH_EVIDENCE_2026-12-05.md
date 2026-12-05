@@ -1,0 +1,101 @@
+# The chat's truth guarantee — the evidence file (2026-12-05)
+
+**The round:** `chat-truth-contract`, base `ee9ed41e`. Two passes on
+2026-12-05, both landed on `main`. **The law in one sentence:** the chat
+model is chosen by its truth guarantee, and every label the kernel puts on
+an answer is backed by something the kernel checked.
+
+Nothing here is a claim about answer quality on a real store. Every
+measurement is of fixed prompts on written memories, through the real
+kernel, the real recall core and the real bridge, on macOS 27.2.1.
+
+## 1 · What was wrong, measured
+
+Four ways an answer could carry a label it had not earned:
+
+| # | The shape | What the user saw | How it was shown |
+|---|---|---|---|
+| 1 | The default chat tier sends `abstain:false, claims:[]` (no claim schema) | "Grounded: every claim cites the memory it came from" — with nothing checked | The verdict over an empty list falls through to `supported`; a route pin with a stub bridge, half the answer invented, came back `supported` |
+| 2 | Zero hits with an `ok` recall decision | The model's own knowledge as a memory answer | Asked with an empty fence the on-device tier answered "Sophocles" with `abstain:false`; the live follow-up pin's own words: "turn 1 answers through the bridge (empty store, honest ok)" |
+| 3 | The fence labels a hit with its row id; the claims ask for a 0-based index | A faithful answer labelled `unsupported` | The green-tea golden replayed: one hit, row id 1, every claim `[1]`, cited 0, unknown 4 |
+| 4 | `abstain:true` together with claims | "Grounded" on an answer the model flagged as a decline | A 600-word guide asked of five sentences: `abstain:true`, five claims, `supported` |
+
+## 2 · What was built, and what was red first
+
+| Commit (first pass, rebased) | The act | The red |
+|---|---|---|
+| `d52794ad` | The default chat model is the on-device tier (`afm3-core`), the tier whose answers carry abstain and claims | The tier-selection pin named the 4B MLX writer as the chat default |
+| `30510e30` | A zero-claim answer is judged by claims the kernel derives from its own sentences (the cascade judge's span law), on both the live arm and the answer cache | A stub-bridge route pin: one sentence carried, one invented → `supported` |
+| `4d0c515f` | Zero hits, whatever the decision: the kernel's own notice; the model is never asked | The gate's unit pin asserted `ok` with zero hits reaches the model; the empty-store route pin came back `{"abstain":false,"text":"Sophocles"}` |
+
+| Commit (closing pass) | The act | The red |
+|---|---|---|
+| `7509cdec` | The fence leads each hit with `hit <index>` | A unit pin: each hit carries its index in list order |
+| `a3d8b341` | The model's abstain flag wins, claims or not; a fabricated citation still outranks it. A decimal is not a sentence end | `left: Supported, right: Abstained`; "The array is 4." split from "4.2" |
+| `4f00e1a4` | The typed answer's guides (`answer` described as the complete answer, claims capped at six); the prompt version `chat-27v3`; the two golden sessions replayed through the kernel | The replays were a reviewed record nothing executed |
+| `f256e724` | The prose-coverage measurement, and the law it pins | — (a record; its pin: a Supported answer has every claim carried) |
+
+One accessor (`handlers::chat::prompt_version`) and the three selectors
+in `chat_support` were added with their tests in the same edit and never
+ran red; each is a short pure function over pieces that were red first.
+
+## 3 · The measurements
+
+**The reply cap is not what limits an answer.** One request, three runs:
+409 output tokens at cap 512, cap 1,024 and no cap. The real budget is the
+4,096-token window; the planner holds 1,024 as the reply reserve.
+
+**The typed answer's guides move the prose, not the question's own length
+request.** Words of prose / claims sent, before → after:
+
+| Prompt | Before | After |
+|---|---|---|
+| Plain question | 19 / 5 | 103 / 6 |
+| "In three sentences…" | 36 / 3 | 39 / 3 |
+| "About 900 words" | 43 / 7 | 94 / 6 |
+| "Prose first…" | 163 / 6 | 181 / 6 |
+
+**The abstention battery, on the shipped build.** 16 of 20 correct:
+answerable 10 of 10 answered, unanswerable 6 of 10 abstained (was 14 of
+20: 8 of 10, 6 of 10). Cold control 10 of 10. Reported, not gated.
+
+**The goldens, executed.** Both sessions replay green: each turn's recall
+decision is the golden's, the top hit is a stored row, the answer speaks
+in its memory's terms. The green-tea session: `unsupported` →
+`supported` (3 cited, 3 quoted) with the fence's index.
+
+**Prose the claims do not cover.** 18 turns over six memories and three
+question shapes: 67 prose sentences, 48 among the tier's own claims, 58
+carried by the memory, 8 uncovered. All eight are the model stating what
+the memory does not hold ("the provided memory contains only emergency
+first aid instructions for minor burns"). One ("Do not burst blisters.")
+is in the memory and was missed by the span matcher's six-word floor. No
+invented fact appeared in prose. The prose is left as it is.
+
+**The on-device model on this machine.** `contextSize 4096`; 24 supported
+languages including Dutch; `supportsLocale` true for all five shell
+locales. The language list is OS-version dependent.
+
+## 4 · What was verified
+
+- The combined tree (this round with the rp8-replan line): fmt, clippy
+  (default and bench), the crates' clippy, census, deny and the full
+  suite green. The badge derived by `scripts/badges.sh --verify-count`.
+- The macOS lane: `swift test` in `shell-macos`, 44 AFM tests in 4
+  suites and 9 vision-sidecar tests.
+- Live pins on both tiers: the empty-store turn is the kernel's notice on
+  the on-device tier and on the real MLX tier.
+
+## 5 · Recorded, not fixed here
+
+- **A live-model test is non-deterministic on a guardrail.** The macOS
+  lane's history-pressure test makes many live generations and is
+  intermittently refused with "May contain unsafe content": counted
+  across both builds that day, 2 passes in 5 with the guides, 3 in 4
+  without. The control failing at all shows the guides did not cause it.
+- **The span matcher's floor.** A sentence under six words shared with a
+  long memory is not matched ("Do not burst blisters."). It predates this
+  round.
+- **An empty-store turn now files a capture proposal**, as every
+  abstaining turn does. Visible in the review queue, and intended: a
+  question memory cannot answer is governed work.
