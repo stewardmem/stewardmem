@@ -117,6 +117,72 @@ pub fn normalize_claim_span(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// THE ONE SENTENCE SPLIT: terminal punctuation (. ! ?) followed by
+/// whitespace or end; fragments trim to non-empty. Same prose in, same
+/// sentences out. It lives here, beside the matcher, so the two laws that
+/// turn prose into claims are in one place; `agentloop::cascade`
+/// delegates to it (the 22A one-law-two-callers shape).
+pub fn split_sentences(prose: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in prose.chars() {
+        cur.push(c);
+        if c == '.' || c == '!' || c == '?' {
+            if cur.trim().len() >= 3 {
+                out.push(cur.trim().to_string());
+            }
+            cur.clear();
+        }
+    }
+    if cur.trim().len() >= 3 {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+/// Derive the claims of an answer from its own sentences: a
+/// tier without the claim schema sends `abstain:false, claims:[]`, and a
+/// verdict over an empty list is Supported by vacuity. EVERY sentence
+/// becomes a claim. A sentence the evidence carries cites each hit whose
+/// text carries it; one it does not carry cites nothing, so the verdict
+/// sees it as uncited. The matcher is the shared span law, called verbatim:
+/// a derived claim is quoted exactly when cited. Pure; no model.
+pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
+    let evidence_norm: Vec<String> = evidence.iter().map(|e| normalize_claim_span(e)).collect();
+    split_sentences(prose)
+        .into_iter()
+        .map(|sentence| {
+            let sn = normalize_claim_span(&sentence);
+            let cites = evidence_norm
+                .iter()
+                .enumerate()
+                .filter(|(_, cn)| spans_verified(&sn, cn))
+                .map(|(i, _)| i as i64)
+                .collect::<Vec<i64>>();
+            BridgeClaim {
+                text: sentence,
+                cites,
+            }
+        })
+        .collect()
+}
+
+/// The claims a verdict judges for one final: the tier's own when it sent
+/// any; when it sent none and did not abstain, the ones derived from the
+/// answer's sentences. Pure; no model.
+pub fn claims_to_judge(
+    abstain: bool,
+    claims: &[BridgeClaim],
+    text: &str,
+    evidence: &[&str],
+) -> Vec<BridgeClaim> {
+    if !claims.is_empty() || abstain {
+        claims.to_vec()
+    } else {
+        derive_claims(text, evidence)
+    }
+}
+
 /// Remove `[123]`-style cite markers (one or more ASCII digits inside
 /// square brackets). A `[` not followed by digits-then-`]` stays — the
 /// scan only skips a well-formed marker, so ordinary prose is untouched.
@@ -476,17 +542,155 @@ mod tests {
         assert_eq!(support.cited, 0);
     }
 
-    /// S0d (22A) — THE REGRESSION LAW: the zero-claim case (no claims, no
-    /// abstain, sound grounding) stays Supported. The Partial disjunct
-    /// requires claims non-empty — an answer with nothing to judge is not
-    /// "cited, not verbatim"; it is the shape the grounding posture
-    /// labels.
+    /// THE ZERO-CLAIM CASE, REVERSED. A final with no claims
+    /// and no abstain is a tier that sent nothing to judge — on its own it
+    /// must not read as Supported. The verdict itself is unchanged (it
+    /// judges the claims it is given); what changed is that the caller
+    /// derives the claims from the answer's own sentences first, below.
     #[test]
-    fn the_zero_claim_case_stays_supported() {
-        let support = support_verdict(false, &[], &["evidence that exists"], false);
-        assert_eq!(support.decision, SupportDecision::Supported);
-        assert_eq!(support.quoted, 0);
-        assert_eq!(support.paraphrase, 0);
+    fn an_answer_with_nothing_to_judge_is_not_supported_once_derived() {
+        let bare = support_verdict(false, &[], &["evidence that exists"], false);
+        assert_eq!(
+            bare.decision,
+            SupportDecision::Supported,
+            "the verdict alone still passes an empty list"
+        );
+        let derived = derive_claims("The sky is green today.", &["evidence that exists"]);
+        assert_eq!(derived.len(), 1, "every sentence becomes a claim");
+        assert!(
+            derived[0].cites.is_empty(),
+            "a sentence the evidence does not carry cites nothing"
+        );
+        let judged = support_verdict(false, &derived, &["evidence that exists"], false);
+        assert_eq!(
+            judged.decision,
+            SupportDecision::Unsupported,
+            "an answer no sentence of which the evidence carries is not grounded"
+        );
+    }
+
+    /// Every sentence becomes a claim; a sentence the evidence carries
+    /// cites the hits that carry it, and one it does not carry cites
+    /// nothing. The matcher is the shared span law (22A), so a derived
+    /// claim is quoted exactly when cited.
+    #[test]
+    fn derive_claims_splits_sentences_and_cites_what_carries_them() {
+        let evidence = [
+            "Green tea is made from steamed Camellia sinensis leaves.",
+            "Water the raised beds with about 25 mm a week.",
+        ];
+        let derived = derive_claims(
+            "Green tea is made from steamed Camellia sinensis leaves. The moon is made of cheese. Water the raised beds with about 25 mm a week.",
+            &evidence,
+        );
+        assert_eq!(
+            derived.len(),
+            3,
+            "three sentences, three claims: {derived:?}"
+        );
+        assert_eq!(
+            derived[0].cites,
+            vec![0],
+            "the first sentence is carried by hit 0"
+        );
+        assert!(
+            derived[1].cites.is_empty(),
+            "the second is carried by nothing"
+        );
+        assert_eq!(derived[2].cites, vec![1], "the third is carried by hit 1");
+        let support = support_verdict(false, &derived, &evidence, false);
+        assert_eq!(
+            support.decision,
+            SupportDecision::Partial,
+            "two carried, one not"
+        );
+        assert_eq!(support.cited, 2);
+        assert_eq!(support.uncited, 1);
+    }
+
+    /// The verdicts the derived claims earn: all carried is Supported, none
+    /// carried is Unsupported, some is Partial.
+    #[test]
+    fn derived_claims_earn_supported_partial_and_unsupported() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        let all = support_verdict(
+            false,
+            &derive_claims(
+                "Green tea is made from steamed Camellia sinensis leaves.",
+                &evidence,
+            ),
+            &evidence,
+            false,
+        );
+        assert_eq!(all.decision, SupportDecision::Supported);
+        assert_eq!(
+            all.quoted, 1,
+            "a derived claim is quoted exactly when cited"
+        );
+        let none = support_verdict(
+            false,
+            &derive_claims("The moon is made of cheese.", &evidence),
+            &evidence,
+            false,
+        );
+        assert_eq!(none.decision, SupportDecision::Unsupported);
+        let some = support_verdict(
+            false,
+            &derive_claims(
+                "Green tea is made from steamed Camellia sinensis leaves. The moon is made of cheese.",
+                &evidence,
+            ),
+            &evidence,
+            false,
+        );
+        assert_eq!(some.decision, SupportDecision::Partial);
+    }
+
+    /// WHICH claims a verdict judges: the tier's own when it sent any (the
+    /// on-device tier's typed answer), the derived ones when it sent none
+    /// without abstaining (a tier without the claim schema). An abstaining
+    /// final keeps its empty list: Abstained is the verdict, and there is
+    /// no prose to derive from.
+    #[test]
+    fn claims_to_judge_prefers_the_tiers_own_and_derives_only_when_absent() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        let own = vec![claim("a tier's own sentence", &[0])];
+        let kept = claims_to_judge(
+            false,
+            &own,
+            "Green tea is made from steamed Camellia sinensis leaves.",
+            &evidence,
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept[0].text, "a tier's own sentence",
+            "the tier's claims are judged as sent"
+        );
+        let derived = claims_to_judge(false, &[], "The moon is made of cheese.", &evidence);
+        assert_eq!(
+            derived.len(),
+            1,
+            "a final with no claims is judged by its sentences"
+        );
+        assert!(derived[0].cites.is_empty());
+        let abstaining = claims_to_judge(true, &[], "Some prose.", &evidence);
+        assert!(
+            abstaining.is_empty(),
+            "an abstaining final stays abstaining"
+        );
+    }
+
+    /// Deriving is deterministic and empty-safe: empty prose gives no claims,
+    /// and the same prose gives the same claims.
+    #[test]
+    fn derive_claims_is_deterministic_and_empty_safe() {
+        assert!(derive_claims("", &["evidence"]).is_empty());
+        assert!(derive_claims("   ", &["evidence"]).is_empty());
+        let a = derive_claims("Water the beds. Water the beds.", &["Water the beds"]);
+        let b = derive_claims("Water the beds. Water the beds.", &["Water the beds"]);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].text, b[0].text);
+        assert_eq!(a[0].cites, b[0].cites);
     }
 
     /// S2's NO-OP THEOREM (22A): judge_answer derives cites BY the shared
@@ -547,5 +751,45 @@ mod tests {
             SupportDecision::Supported,
             "the cascade arm's verdict is unchanged by the cite-truth law"
         );
+    }
+}
+
+#[cfg(test)]
+mod zero_claim_edges {
+    use super::*;
+
+    /// The short-answer corner, pinned as it is. An answer that ends on
+    /// terminal punctuation is one sentence however short ("No." is three
+    /// characters and derives one uncited claim: Unsupported, honestly).
+    /// Only a fragment UNDER three trimmed characters derives nothing, and
+    /// such an answer then reads Supported by the same vacuity this module
+    /// closed for real answers. The handler already turns an empty final
+    /// into an abstain; a one- or two-character non-empty final is the
+    /// residue, recorded here so it is a known corner and not a surprise.
+    #[test]
+    fn short_answers_are_one_sentence_down_to_three_characters() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        let unsupported = SupportDecision::Unsupported;
+        for (text, expected) in [
+            ("No.", unsupported),
+            ("OK.", unsupported),
+            ("42.", unsupported),
+        ] {
+            let derived = derive_claims(text, &evidence);
+            assert_eq!(derived.len(), 1, "{text:?} derived {derived:?}");
+            let support = support_verdict(false, &derived, &evidence, false);
+            assert_eq!(support.decision, expected, "{text:?}: {support:?}");
+        }
+    }
+
+    #[test]
+    fn a_fragment_under_three_characters_derives_nothing() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        for text in ["No", "OK", "42", "", "   "] {
+            assert!(derive_claims(text, &evidence).is_empty(), "{text:?}");
+        }
+        // And so the verdict over it is the vacuous Supported — the residue.
+        let support = support_verdict(false, &[], &evidence, false);
+        assert_eq!(support.decision, SupportDecision::Supported);
     }
 }

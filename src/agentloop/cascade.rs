@@ -453,23 +453,11 @@ pub(crate) struct JudgedAnswer {
 
 /// The deterministic sentence split: terminal punctuation (. ! ?) followed
 /// by whitespace or end; fragments trim to non-empty. Same prose in, same
-/// sentences out (pinned).
+/// sentences out (pinned). Delegates to `service::chat_support` — one
+/// sentence law, the judge and the plain chat's claim derivation both
+/// (the 22A one-law-two-callers shape, the sentence half of it).
 pub(crate) fn split_sentences(prose: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for c in prose.chars() {
-        cur.push(c);
-        if c == '.' || c == '!' || c == '?' {
-            if cur.trim().len() >= 3 {
-                out.push(cur.trim().to_string());
-            }
-            cur.clear();
-        }
-    }
-    if cur.trim().len() >= 3 {
-        out.push(cur.trim().to_string());
-    }
-    out
+    crate::service::chat_support::split_sentences(prose)
 }
 
 /// THE KERNEL GATE (TC-4): sentence-split the writer's prose, span-match

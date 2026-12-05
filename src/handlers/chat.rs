@@ -1354,9 +1354,20 @@ pub async fn chat_turn(
             .iter()
             .map(|(hit, _)| hit.content.as_str())
             .collect();
-        let support = crate::service::chat_support::support_verdict(
+        // A cached answer's claims are the tier's raw ones. A tier without
+        // the claim schema cached none, so they are derived here again,
+        // against THIS turn's grounding — the same law as the verdict:
+        // recomputed per turn, never copied.
+        let claims = crate::service::chat_support::claims_to_judge(
             cached.abstain,
             &cached.claims,
+            &cached.text,
+            &evidence_texts,
+        );
+        let claims_derived = cached.claims.is_empty() && !claims.is_empty();
+        let support = crate::service::chat_support::support_verdict(
+            cached.abstain,
+            &claims,
             &evidence_texts,
             grounding_degraded,
         );
@@ -1390,11 +1401,11 @@ pub async fn chat_turn(
                         "inputTokens": 0,
                         "outputTokens": 0,
                         "abstain": cached.abstain,
-                        "claims": cached
-                            .claims
+                        "claims": claims
                             .iter()
                             .map(|claim| json!({"text": claim.text, "cites": claim.cites}))
                             .collect::<Vec<_>>(),
+                        "claimsDerived": claims_derived,
                     }))
                     .unwrap_or_default(),
             )
@@ -1564,13 +1575,27 @@ pub async fn chat_turn(
                             claims: claims.clone(),
                         },
                     );
+                    // THE CLAIMS THE VERDICT JUDGES. The tier's own when it
+                    // sent any; when it sent none and did not abstain (a
+                    // tier without the claim schema), the kernel derives
+                    // them from the answer's own sentences by the shared
+                    // span law — otherwise an empty list reads as supported
+                    // with nothing checked behind it. The derivation is per
+                    // turn, against this turn's grounding, like the verdict.
+                    let judged_claims = crate::service::chat_support::claims_to_judge(
+                        abstain,
+                        &claims,
+                        &text,
+                        &evidence_texts,
+                    );
+                    let claims_derived = claims.is_empty() && !judged_claims.is_empty();
                     // THE VERDICT, before anything leaves: pure index
                     // arithmetic over the packed set this turn actually
                     // sent — no LLM in the gate. The kernel labels the
                     // model's prose; it never edits a word of it.
                     let support = crate::service::chat_support::support_verdict(
                         abstain,
-                        &claims,
+                        &judged_claims,
                         &evidence_texts,
                         grounding_degraded,
                     );
@@ -1651,14 +1676,20 @@ pub async fn chat_turn(
                             // THE TYPED FINAL (LL-04 §1.1), additive: what
                             // the model asserted crosses VERBATIM — the
                             // kernel has not judged it yet (the support
-                            // verdict follows as its own event).
+                            // verdict follows as its own event). When the
+                            // tier sent no claims, these are the kernel's
+                            // derived ones (one per sentence), and
+                            // `claimsDerived` says so: the shell can dim
+                            // what nothing backs, and never reads them as
+                            // the model's own assertions.
                             "abstain": abstain,
-                            "claims": claims
+                            "claims": judged_claims
                                 .iter()
                                 .map(|claim| {
                                     json!({"text": claim.text, "cites": claim.cites})
                                 })
                                 .collect::<Vec<_>>(),
+                            "claimsDerived": claims_derived,
                         }))
                         .unwrap_or_default()
                 }

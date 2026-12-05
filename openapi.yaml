@@ -2010,7 +2010,10 @@ paths:
         (citations), `delta`* (incremental text; `replace` marks a wholesale
         revision), exactly one terminal `final` (additively carrying the
         typed answer: `abstain` and `claims:[{text, cites}]` — what the
-        model asserted, verbatim), then exactly one `support`
+        model asserted, verbatim; when the tier sent no claims and did not
+        abstain, `claims` are the kernel's, one per sentence, cited where
+        the memory carries the sentence, and `claimsDerived` is true),
+        then exactly one `support`
         (`{cited, uncited, unknown_refs, decision}` — the kernel's
         cite-or-abstain verdict, pure index arithmetic over the hits the
         kernel sent: supported · partial · unsupported · abstained ·

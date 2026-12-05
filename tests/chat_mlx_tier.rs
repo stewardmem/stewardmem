@@ -357,9 +357,9 @@ async fn killing_the_bridge_mid_chat_loses_no_in_context_answer_on_the_mlx_tier(
 
 /// ARM — the tier-selection DEFAULTS are the round's own law: an unset
 /// `BRAIN_CHAT_MODEL` selects the on-device tier (`afm3-core`), the tier
-/// whose answer carries the abstain flag and sentence-level claims (plan
-/// 14 D1: the chat model follows the truth guarantee; the MLX tiers send
-/// no claims yet). An explicit EMPTY value omits the field (Foundation
+/// whose answer carries the abstain flag and sentence-level claims (the
+/// chat model follows the truth guarantee; the MLX tiers send no claims
+/// yet). An explicit EMPTY value omits the field (Foundation
 /// Models), and an explicit id passes through verbatim. The cascade
 /// writer default stays the standard Qwen3.5 4B 4-bit MLX tier: its
 /// claims are kernel-derived, so it carries its own guarantee.

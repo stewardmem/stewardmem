@@ -523,7 +523,7 @@ public struct ChatRouter: Sendable {
 /// cold path is roughly three times the warm one and is the whole of what the
 /// "never escalate on turn 1" rule is protecting.
 ///
-/// ## 2. `maximumResponseTokens` is never set
+/// ## 2. `maximumResponseTokens` is never set IN THIS LIBRARY
 ///
 /// Apple says the property exists to *"protect against unexpectedly verbose
 /// responses and runaway generations"*, and separately that it should be used
@@ -532,10 +532,26 @@ public struct ChatRouter: Sendable {
 ///
 /// A `responseRunawayCap` constant previously sat here documented as that
 /// guard. It was DEAD — `maximumResponseTokens` is not set anywhere in this
-/// package, so the cap guarded nothing while reading as protection. It is
+/// library, so the cap guarded nothing while reading as protection. It is
 /// deleted rather than wired, because `responseReserve` is the mechanism that
 /// actually guarantees a reply can be generated, and a second, unused limit
 /// would be a number a future reader trusted.
+///
+/// THE BRIDGE EXECUTABLE DOES SET IT (`shell-macos/Sources/brain-afm/main.swift`,
+/// the turn handler): every turn carries `maximumResponseTokens` = the
+/// request's cap, clamped 16…1,024, where 1,024 is `responseReserve`. The two
+/// numbers are one number by construction. The planner subtracts the reserve
+/// from the window before it decides a conversation fits; a reply allowed to
+/// run past the reserve would overrun the window mid-generation — the
+/// `contextSizeExceeded` this layer exists to prevent. So the cap is the
+/// reserve's other face, not a second limit.
+///
+/// Measured 2026-12-05 on macOS 27.2.1: the same request returns the same
+/// answer (409 output tokens) at cap 512, cap 1,024 and no requested cap, and
+/// no probe reached 450 output tokens. The cap is not what limits an answer's
+/// length; the typed answer spends its output on the claim list. Length is a
+/// prompt-shape question (Apple's own advice: constrain it in the prompt),
+/// not a cap to raise.
 ///
 /// Source for this one:
 /// <https://developer.apple.com/documentation/foundationmodels/generationoptions/maximumresponsetokens>
