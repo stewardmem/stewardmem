@@ -38,4 +38,6 @@ proof map.
 - [Every binding gets the seam](./14-every-binding-gets-the-seam.md), *the public-facing account of the security round — a gate for what the model reads, a budget for what it thinks (2026-11-14)*
 - [EO 131 and the registry that refuses to guess](./30-eo-131-and-the-registry-that-refuses-to-guess.md), *the Philippines put an AI governance framework over every agency this month. The honest question is not "are we compliant" — it is whether a machine can tell, on any date, which rules it is governed by, and prove it (2026-11-23)*
 
+- [A label nobody earned](./31-a-label-nobody-earned.md), *four ways a memory answer carried a verdict nothing had checked, each measured and closed — and the cap that was not the limiter*
+
 Positions and one-liners live in the [media kit](../media-kit.md).
