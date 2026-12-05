@@ -114,6 +114,14 @@ field. With the answer field described as the complete answer and the claims
 capped at six, a plain question's prose went from 19 words to 103 with the
 claim list intact, and "in three sentences" still produced three sentences.
 
+One more came out of the gate run, not out of a measurement. With the
+answers now longer, a reply cap of 64 tokens cuts the typed answer off
+inside its first claim, and the framework reports a failure instead of a
+short answer. Every cap from 16 to 96 failed; 112 was the smallest that
+finished. Our kernel used to take a too-small request, clamp it up to 16
+and send it anyway. It now refuses by name before the model is asked.
+A knob that cannot work should say so.
+
 The last thing I measured, I left alone. The prose can hold sentences that
 are not among the claims, and those go unjudged. Over 18 real turns that was
 8 sentences out of 67, and every one of them was the model saying what the

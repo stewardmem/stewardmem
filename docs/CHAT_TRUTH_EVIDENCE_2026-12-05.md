@@ -19,6 +19,7 @@ Four ways an answer could carry a label it had not earned:
 | 2 | Zero hits with an `ok` recall decision | The model's own knowledge as a memory answer | Asked with an empty fence the on-device tier answered "Sophocles" with `abstain:false`; the live follow-up pin's own words: "turn 1 answers through the bridge (empty store, honest ok)" |
 | 3 | The fence labels a hit with its row id; the claims ask for a 0-based index | A faithful answer labelled `unsupported` | The green-tea golden replayed: one hit, row id 1, every claim `[1]`, cited 0, unknown 4 |
 | 4 | `abstain:true` together with claims | "Grounded" on an answer the model flagged as a decline | A 600-word guide asked of five sentences: `abstain:true`, five claims, `supported` |
+| 5 | A reply cap too small for the typed answer | A failed turn where a short answer was asked for | With the guides a one-question turn needs about 117 output tokens: every cap from 16 to 96 ended `generation_failed`, and the kernel used to clamp a too-small request up to 16 and send it |
 
 ## 2 · What was built, and what was red first
 
@@ -34,10 +35,19 @@ Four ways an answer could carry a label it had not earned:
 | `a3d8b341` | The model's abstain flag wins, claims or not; a fabricated citation still outranks it. A decimal is not a sentence end | `left: Supported, right: Abstained`; "The array is 4." split from "4.2" |
 | `4f00e1a4` | The typed answer's guides (`answer` described as the complete answer, claims capped at six); the prompt version `chat-27v3`; the two golden sessions replayed through the kernel | The replays were a reviewed record nothing executed |
 | `f256e724` | The prose-coverage measurement, and the law it pins | — (a record; its pin: a Supported answer has every claim carried) |
+| `e7769b4d` | A reply cap below 128 or above the reserve is refused by name, `chat_reply_cap_invalid`, before the model is asked | A route pin: a 64-token request streamed a turn (200) instead of refusing (400) |
 
 One accessor (`handlers::chat::prompt_version`) and the three selectors
 in `chat_support` were added with their tests in the same edit and never
 ran red; each is a short pure function over pieces that were red first.
+So was the reply cap's unit pin; the route pin for it was red first, and
+its red was taken after the fact by restoring the old clamp.
+
+**A pin this file first listed was not in the tree.** The commit that
+made the abstain flag win (`a3d8b341`) says a decline with a fabricated
+citation is pinned Unsupported. That pin was written, then dropped by a
+rewrite of the same file before it was committed. It is restored
+(`7ffdd178`), and its red was taken afterwards.
 
 ## 3 · The measurements
 

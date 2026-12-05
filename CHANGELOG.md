@@ -356,6 +356,14 @@ kernel puts on an answer is backed by something the kernel checked.**
   one was the model stating what the memory does not hold; none was an
   invented fact. The lane stays, pinning that a Supported answer has every
   claim it sends carried by the memory.
+- **A reply cap too small for a typed answer is refused by name.** The
+  typed answer is a structure, and a generation cut off inside it does
+  not decode: with the guides a one-question turn needs about 117 output
+  tokens, and every cap from 16 to 96 ended `generation_failed`. The
+  kernel used to clamp a too-small request up to 16 and send it. It now
+  refuses below 128, and above the 1,024 reply reserve, with
+  `chat_reply_cap_invalid` before the model is asked. The default stays
+  512.
 - **A CLI hint named a command that does not exist** ("verify with:
   `brain verify`"); it names `POST /verify`, and a pin checks every
   `brain <word>` the CLI's strings hold against its one subcommand table.
