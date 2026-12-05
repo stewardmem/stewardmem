@@ -357,9 +357,15 @@ fn should_carry_forward(decision: &str, fresh_hits: usize, carried_hits: usize) 
 fn fence_hits(tagged: &[(crate::SearchResult, String)]) -> String {
     tagged
         .iter()
-        .map(|(hit, domain)| {
+        .enumerate()
+        .map(|(index, (hit, domain))| {
+            // `hit {index}` is the number the typed answer's `cites` ask for:
+            // the 0-based position in this list, the same position the
+            // grounding event and the shell cite by. The row id is kept for
+            // the reader; it was the only label before, and a model shown
+            // "memory id 12" asked for an index cited 12.
             crate::fence::wrap_fenced(&format!(
-                "Source: memory id {} (domain {domain}, score {:.3})\n{}",
+                "hit {index} (memory id {}, domain {domain}, score {:.3})\n{}",
                 hit.id, hit.score, hit.content
             ))
         })
@@ -1781,6 +1787,35 @@ fn bounded_session_label(raw: Option<&str>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE FENCE NAMES THE INDEX THE SCHEMA ASKS FOR. A claim's `cites`
+    /// are 0-based positions in the turn's grounding list, and the
+    /// instructions teach "hit 0". The fence used to label each hit with
+    /// its database row id instead, so the model was shown one number and
+    /// asked for another: with a row id of 1 every claim cited a hit that
+    /// did not exist, and a faithful answer read `unsupported`. On a real
+    /// store, where ids are large, that was the rule and not the accident.
+    #[test]
+    fn the_fence_labels_each_hit_with_its_grounding_index() {
+        let tagged: Vec<(crate::SearchResult, String)> = (0..3)
+            .map(|i| (result(400 + i), "global".to_owned()))
+            .collect();
+        let fenced = fence_hits(&tagged);
+        for i in 0..3 {
+            let label = format!("hit {i}");
+            assert!(
+                fenced.contains(&label),
+                "hit {i} is labelled with its grounding index ({label:?}): {fenced}"
+            );
+        }
+        let first = fenced.find("hit 0").expect("hit 0");
+        let second = fenced.find("hit 1").expect("hit 1");
+        let third = fenced.find("hit 2").expect("hit 2");
+        assert!(
+            first < second && second < third,
+            "the labels follow the list's order"
+        );
+    }
 
     /// FIRST-TURN BYTE-IDENTICAL: with no prior turn — or an empty
     /// one — the grounding query IS the current message, exactly. Any
