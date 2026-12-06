@@ -27,7 +27,8 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// answers the openai-completions wire with scripted frames. The first
 /// request carries a `write` tool call; every later one is a final reply,
 /// so a run makes exactly one real effect and then ends `Completed`.
-const STUB_SCRIPT: &str = r#"import socket, sys, threading, os, json
+const STUB_SCRIPT: &str = r#"import socket, sys, threading, os, json, time
+DELAY = float(os.environ.get("CODING_STUB_DELAY", "0"))
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", 0)); s.listen(16)
 print(s.getsockname()[1], flush=True)
@@ -60,6 +61,7 @@ def handle(c):
         with lock:
             count += 1; n = count
         body = SCRIPT.get(n, DONE)
+        time.sleep(DELAY)
         c.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: "
                   + str(len(body)).encode() + b"\r\nconnection: close\r\n\r\n")
         c.sendall(body)
@@ -421,6 +423,81 @@ async fn a_second_run_on_a_busy_project_is_refused_by_name() {
     assert_eq!(code_of(&json), "coding_run_in_progress", "{json}");
     assert_eq!(run_worktree(&root), None);
     drop(held);
+}
+
+/// A DISCONNECT CANCELS THE RUN AND WAITS FOR IT: the client drops the
+/// stream at once; the run's slot frees only after the body has ended (its
+/// closing audit row is written), then the copy is removed and nothing is
+/// filed. The copy is never removed under a body that may still write.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_disconnect_cancels_the_run_and_removes_the_copy_after_it_ends() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    // A slow engine: the body is still waiting on it when the client goes.
+    unsafe { std::env::set_var("CODING_STUB_DELAY", "1.5") };
+    let stub = stub_engine().expect("the stub engine starts");
+    unsafe { std::env::remove_var("CODING_STUB_DELAY") };
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    unsafe {
+        std::env::set_var("BRAIN_CODING_PROJECTS", &projects);
+        std::env::set_var("BRAIN_CODER_WIRE", "openai-completions");
+        std::env::set_var(
+            "BRAIN_CODER_BASE_URL",
+            format!("http://127.0.0.1:{}", stub.addr.port()),
+        );
+        std::env::set_var("BRAIN_CODER_MODEL", "stub-engine");
+        std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1");
+    }
+    let state = app_state().await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/chat/coding/runs")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::from(
+            r#"{"session":"gone","project":"proj","objective":"write note.txt"}"#,
+        ))
+        .expect("request");
+    let resp = app(state.clone()).oneshot(req).await.expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::OK);
+    drop(resp);
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    let mut freed = None;
+    for _ in 0..200 {
+        if let Ok(slot) = brain_server::service::chat_coding::acquire_run_slot("proj") {
+            freed = Some(slot);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(freed.is_some(), "the slot frees once the run ends");
+    let executor_rows: i64 = state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE actor = 'coder_executor' AND kind = 'workflow'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert!(
+        executor_rows >= 2,
+        "the body's start and closing rows exist when the slot frees: {executor_rows}"
+    );
+    assert_eq!(run_worktree(&root), None, "the copy is removed");
+    let filed: i64 = state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM proposals WHERE kind = 'coding_change_set'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(filed, 0, "a cancelled run files nothing");
 }
 
 /// NO ENGINE CONFIGURED: a named 503, never a failed stream.

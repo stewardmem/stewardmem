@@ -32,8 +32,9 @@
 //! - Every tool effect audits through the workflow host inside the
 //!   executor (the standing law); the route adds one audit row for the
 //!   run itself.
-//! - A disconnect cancels the run: the receiver drops, the executor's
-//!   sender observes it and the loop's cancel flag trips.
+//! - A disconnect cancels the run: the route cancels the run's token and
+//!   waits for the body to end before it removes the copy, so nothing is
+//!   removed under a body that may still write.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -314,6 +315,7 @@ pub async fn coding_run(
     }
 
     let cancel = tokio_util::sync::CancellationToken::new();
+    let run_cancel = cancel.clone();
     let mut rx = match executor.run(task, cancel) {
         Ok(rx) => rx,
         Err(e) => {
@@ -337,6 +339,13 @@ pub async fn coding_run(
         let send = |event: Event| async { tx.send(Ok(event)).await.is_ok() };
         let clean = |s: &str| crate::gate::sanitize_read(s, false, &reader);
         let discard = || discard_worktree(&run_root, &run_worktree);
+        // A disconnect cancels the run and WAITS for the body to end (the
+        // executor closes its channel last), so the copy is never removed
+        // under a body that may still write, and the slot frees only then.
+        let abandon = |mut rx: tokio::sync::mpsc::Receiver<_>| {
+            run_cancel.cancel();
+            async move { while rx.recv().await.is_some() {} }
+        };
         if !send(
             Event::default()
                 .event("run_started")
@@ -347,6 +356,7 @@ pub async fn coding_run(
         )
         .await
         {
+            abandon(rx).await;
             discard();
             return;
         }
@@ -417,6 +427,7 @@ pub async fn coding_run(
                                 .json_data(json!({ "call_id": clean(call_id), "name": clean(tool) }))
                                 .unwrap_or_default();
                             if !send(sse).await {
+                                abandon(rx).await;
                                 discard();
                                 return;
                             }
@@ -430,7 +441,8 @@ pub async fn coding_run(
             };
             if !send(sse).await {
                 // A disconnect cancels the run, and a cancelled run files
-                // nothing: its copy is removed.
+                // nothing: its copy is removed once the body has ended.
+                abandon(rx).await;
                 discard();
                 return;
             }
