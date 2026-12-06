@@ -203,6 +203,22 @@ project (a small Rust crate). Driven over HTTP, not from the app.
   was always empty (fixed, `6f8f2964`); `tool_call` carries no arguments
   (a wire change, owed to a later round).
 
+## 4d · The chat run, the CLI and the bench: what differs
+
+Recorded on 2026-12-07 (loops-harden round). The three callers of the
+native coding loop do not offer the model the same tools:
+
+| Caller | Tools offered | exec | Wall cap |
+|---|---|---|---|
+| `POST /chat/coding/runs` | tier 1 + the mediated `exec` definition | offered, refused at the tool's first line (the envelope has no exec) | 1 hour |
+| `brain coder print` | tier 1; `exec` only with `--exec` | only with `--exec` | 1 hour (new this round; before, none) |
+| `brain coder bench` native arms | tier 1 | never offered | 1 hour |
+
+So a chat run can spend a turn calling `exec` and getting the named
+refusal, which a bench run never sees. The bench is unchanged on purpose:
+its measured arms stay comparable. A chat number is therefore not a bench
+number.
+
 ## 5 · Recorded, not fixed here
 
 - **Projects are registered by environment only.** `BRAIN_CODING_PROJECTS`

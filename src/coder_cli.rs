@@ -234,12 +234,7 @@ pub fn print_coder(
     let mut context = brain_coder_core::prompt::seed_context(objective, max_turns as usize);
     // The coding preset (rp8-replan P2-P4): compaction armed, the budget
     // nudges, the repeat detector.
-    let mut config = brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns as usize);
-    // The live run's model id rides the port (StreamRequest.model) — the
-    // crate's encoder writes it; nothing kernel-side spells a body.
-    if let Some(wire) = &live {
-        config.model = wire.model.clone();
-    }
+    let config = print_loop_config(max_turns, live.as_ref().map(|w| w.model.as_str()));
 
     let mode_crate = match mode {
         PrintMode::Text => brain_coder_core::print::PrintMode::Text,
@@ -264,6 +259,27 @@ pub fn print_coder(
         }
     }
     Ok(out.exit_code)
+}
+
+/// The wall cap `coder print` runs under: the chat route's one hour, so a
+/// headless run cannot spin forever. The loop ends `wall_cap` (paused)
+/// before the next request once it is crossed.
+pub const CODER_PRINT_MAX_WALL_SECS: u64 = crate::handlers::chat_coding::CODING_MAX_WALL_SECS;
+
+/// The print run's loop preset: the coding preset, the live model id when
+/// there is one, and the wall cap.
+fn print_loop_config(
+    max_turns: u32,
+    live_model: Option<&str>,
+) -> brain_coder_core::loop_::run_loop::LoopConfig {
+    let mut config = brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns as usize);
+    // The live run's model id rides the port (StreamRequest.model) — the
+    // crate's encoder writes it; nothing kernel-side spells a body.
+    if let Some(model) = live_model {
+        config.model = model.to_owned();
+    }
+    config.max_wall = Some(std::time::Duration::from_secs(CODER_PRINT_MAX_WALL_SECS));
+    config
 }
 
 /// The live wire fill (rp8-replan W2): the operator's named wire, the
@@ -411,6 +427,18 @@ fn audit_print_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// loops-harden item 10: `coder print` runs under a wall cap.
+    #[test]
+    fn a_print_run_has_a_wall_cap() {
+        let config = print_loop_config(30, Some("m"));
+        assert_eq!(
+            config.max_wall,
+            Some(std::time::Duration::from_secs(CODER_PRINT_MAX_WALL_SECS))
+        );
+        assert_eq!(config.model, "m");
+        assert!(print_loop_config(5, None).max_wall.is_some());
+    }
 
     /// loops-harden item 8: the live wire's refusals reach the chat route,
     /// so they name the setting, never a CLI flag.
