@@ -295,6 +295,40 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-12-07 — loop wiring audit: the coding run cannot reach git, and its audit rows deny loudly
+
+An audit of every agent loop (the native coding loop, gjc, the kernel
+loop and GDL). The fixes below need no operator decision; the findings
+that do are recorded for the operator, not landed. No wire shape moves.
+
+### Fixed
+
+- **A coding run could run a command through git.** The body could
+  rewrite its worktree's `.git` file to name a repository it built, and
+  the kernel's `git add -A` at filing and approval then read that
+  repository's config (`core.fsmonitor`). The workspace seam now refuses
+  any `.git` path, and the kernel's git on a run worktree passes
+  `--git-dir` and `--work-tree` located from the project root.
+- **A fresh write through a symlinked directory left the workspace.**
+  The seam now resolves a new path through its deepest existing
+  ancestor and refuses dangling links.
+- **Audit writes on the coding path were dropped with `let _ =`.** The
+  native body refuses a run whose start row fails and stops on a failed
+  tool-effect row; `coder print` fails the command.
+- **A coding run's audit target could choose its tenant.** A session
+  label or a model's tool-call id of `run:<n>` filed the rows under run
+  n's tenant; targets are now built by the kernel.
+- **`run_ended` reported zero tokens.** The executor now sends the
+  loop's usage.
+- **A provider-failed recheck child made the parent's replay refuse.**
+  `provider_failed` is now a typed delegation outcome on both readers.
+- **Panics:** the kernel's tool-result cap on a multibyte character, and
+  the chat router on a project name that starts with one.
+- **The overdue-contract sweep skipped an undecodable row** instead of
+  refusing, as its contract states.
+- Dead code removed (four unread `BRAIN_CODER_*` readers, an unused
+  outcome, `cited_articles`, `type_anchor`) and stale comments corrected.
+
 ## [Unreleased] — 2026-12-05 — the chat's truth guarantee: four labels that were not earned, each closed, and the chat model chosen by its guarantee
 
 The round began as an audit of the memory chat's answer length and
