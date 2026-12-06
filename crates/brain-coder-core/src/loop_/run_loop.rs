@@ -1134,15 +1134,6 @@ fn compact_and_continue(
         state,
         usage,
     );
-    if std::env::var_os("BRAIN_CODER_DEBUG").is_some() {
-        eprintln!(
-            "compact outcome: {}",
-            match &outcome {
-                Ok(o) => format!("compacted={} reason={}", o.compacted, o.reason),
-                Err(e) => format!("err={e}"),
-            }
-        );
-    }
     match outcome {
         Ok(CompactOutcome {
             compacted: true, ..

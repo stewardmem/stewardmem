@@ -887,3 +887,32 @@ fn compaction_never_orphans_a_tool_result() {
         }
     }
 }
+
+/// loops-harden item 11: the crate is pure. It reads no environment and
+/// writes nothing to stdout or stderr, so no model or file text can reach a
+/// server's stderr through it (the `BRAIN_CODER_DEBUG` print is gone).
+#[test]
+fn the_crate_reads_no_env_and_prints_nothing() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![root];
+    let mut hits = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read src") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read");
+            for needle in ["eprintln!", "println!", "env::var", "dbg!("] {
+                if text.contains(needle) {
+                    hits.push(format!("{}: {needle}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
