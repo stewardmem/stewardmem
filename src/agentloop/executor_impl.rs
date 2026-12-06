@@ -79,14 +79,50 @@ impl WorkspaceSeam {
             }
             // The target does not exist yet (a write): enforce the root on
             // the lexical form against EITHER spelling of the root (the
-            // raw one the caller used, or the canonical alias) and let
-            // the fs error name the rest.
+            // raw one the caller used, or the canonical alias), then on
+            // the canonical form of the deepest ancestor that exists. The
+            // lexical check alone passes `linked_dir/new.txt` when
+            // `linked_dir` is a symlink out of the root.
             Err(_) => {
-                if joined.starts_with(&self.root) || joined.starts_with(&self.raw_root) {
-                    Ok(joined)
-                } else {
-                    Err(EnvError::Denied(format!("outside root: {path}")))
+                if !(joined.starts_with(&self.root) || joined.starts_with(&self.raw_root)) {
+                    return Err(EnvError::Denied(format!("outside root: {path}")));
                 }
+                self.resolve_fresh(&joined, path)
+            }
+        }
+    }
+
+    /// A path that does not exist yet: canonicalize its deepest existing
+    /// ancestor and require that it sits under the canonical root. A
+    /// symlink at that ancestor (a dangling link, which canonicalize
+    /// cannot follow) refuses outright.
+    fn resolve_fresh(&self, joined: &Path, path: &str) -> Result<PathBuf, EnvError> {
+        let mut probe = joined;
+        loop {
+            match std::fs::symlink_metadata(probe) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(EnvError::Denied(format!(
+                            "path crosses a dangling symlink: {path}"
+                        )));
+                    }
+                    let canonical = probe
+                        .canonicalize()
+                        .map_err(|e| EnvError::Internal(format!("{e}")))?;
+                    if !canonical.starts_with(&self.root) {
+                        return Err(EnvError::Denied(format!("outside root: {path}")));
+                    }
+                    let rest = joined.strip_prefix(probe).map_err(|_| {
+                        EnvError::Denied(format!("path does not resolve under the root: {path}"))
+                    })?;
+                    return Ok(canonical.join(rest));
+                }
+                Err(_) => match probe.parent() {
+                    Some(parent) => probe = parent,
+                    None => {
+                        return Err(EnvError::Denied(format!("outside root: {path}")));
+                    }
+                },
             }
         }
     }

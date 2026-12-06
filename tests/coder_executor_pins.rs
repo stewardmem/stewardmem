@@ -786,3 +786,51 @@ fn without_the_posture_the_body_is_the_bare_seam() {
         "the bundle rides as the user message, the objective does not"
     );
 }
+
+/// A write to a file that does not exist yet, under a directory that is a
+/// symlink out of the root, is refused: the lexical check alone passes it
+/// (the joined path starts with the root), so the guard must canonicalize
+/// the deepest existing ancestor. Without that, a repo that ships a
+/// symlinked directory lets the body write outside its workspace.
+#[cfg(unix)]
+#[test]
+fn a2_write_through_a_symlinked_dir_is_refused() {
+    use brain_engine_sdk::env::FsSeam as _;
+    let root = temp_workdir("a2-symlink-root");
+    let outside = temp_workdir("a2-symlink-outside");
+    std::os::unix::fs::symlink(&outside, root.join("escape")).expect("symlink");
+    let seam = brain_server::agentloop::executor_impl::WorkspaceSeam::new(&root);
+
+    let refused = seam.write("escape/planted.txt", "should never land");
+    assert!(refused.is_err(), "the write through the symlink is refused");
+    assert!(
+        !outside.join("planted.txt").exists(),
+        "nothing landed outside the root"
+    );
+
+    let refused_nested = seam.write("escape/new_dir/planted.txt", "x");
+    assert!(
+        refused_nested.is_err(),
+        "a nested fresh path is refused too"
+    );
+    assert!(
+        !outside.join("new_dir").exists(),
+        "no directory was created outside the root"
+    );
+
+    // A dangling symlink whose target is outside the root is refused too:
+    // canonicalize cannot follow it, and the write would.
+    std::os::unix::fs::symlink(outside.join("dangling.txt"), root.join("dangling.txt"))
+        .expect("dangling symlink");
+    assert!(
+        seam.write("dangling.txt", "x").is_err(),
+        "the dangling link is refused"
+    );
+    assert!(!outside.join("dangling.txt").exists());
+
+    // A fresh write under a real directory inside the root still lands.
+    seam.write("inside/fresh.txt", "ok").expect("in-root write");
+    assert!(root.join("inside/fresh.txt").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+}
