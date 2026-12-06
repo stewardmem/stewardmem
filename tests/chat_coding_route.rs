@@ -17,7 +17,7 @@ use brain_server::pool::SqliteConnectionManager;
 use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 use tower::ServiceExt;
 
 const OP_TOKEN: &str = "coding-route-pins-token";
@@ -129,6 +129,10 @@ impl CodingEnv {
             unsafe { std::env::set_var(k, v) };
         };
         put("BRAIN_CODING_PROJECTS", projects.to_owned());
+        // No chat bridge in this lane: a message that reaches the memory
+        // path answers `chat_bridge_unavailable` (503), which is how the
+        // dispatch pins tell recall from coding without a model.
+        put("BRAIN_AFM_BRIDGE", "/nonexistent/brain-afm".to_owned());
         match engine {
             Some((wire, base, model)) => {
                 put("BRAIN_CODER_WIRE", wire.to_owned());
@@ -437,4 +441,241 @@ async fn a_runs_write_lands_in_a_worktree_and_never_in_the_checkout() {
     let _ = std::process::Command::new("git")
         .args(["-C", &root, "worktree", "remove", "--force", &path])
         .output();
+}
+
+/// POST /chat/turns through the real router (the memory turn's route),
+/// parsed the same way as a run.
+async fn post_turn(
+    state: std::sync::Arc<brain_server::AppState>,
+    body: serde_json::Value,
+) -> (
+    StatusCode,
+    Vec<(String, serde_json::Value)>,
+    serde_json::Value,
+) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/chat/turns")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let resp = app(state).oneshot(req).await.expect("oneshot");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("body")
+        .to_vec();
+    let text = String::from_utf8_lossy(&bytes);
+    let mut events = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("event: ") {
+            current = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("data: ")
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(rest)
+        {
+            events.push((current.clone(), v));
+        }
+    }
+    let json =
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, events, json)
+}
+
+/// The memory path, seen without a model: this lane has no bridge, so a
+/// turn that reaches recall is refused `chat_bridge_unavailable` (503).
+fn reached_recall(status: StatusCode, json: &serde_json::Value) -> bool {
+    status == StatusCode::SERVICE_UNAVAILABLE
+        && json["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("chat_bridge_unavailable")
+}
+
+/// THE DISPATCH (the kernel decides from the message itself). A coding
+/// message in a conversation gets ONE named outcome, `route`, pointing at
+/// the coding run: never a memory answer, never a run started by the
+/// memory route, and never a refusal because the chat model is missing.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn a_coding_message_gets_the_route_outcome_not_a_memory_answer() {
+    let projects = r#"[{"name":"garden log","root":"/tmp/garden-log"}]"#;
+    let (_lock, _env) = CodingEnv::set(projects, None);
+    let state = app_state().await;
+    let (status, events, json) = post_turn(
+        state,
+        serde_json::json!({"session":"s1","message":"fix the parser in the garden log"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json} {events:?}");
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, vec!["route"], "one outcome and nothing else");
+    let route = &events[0].1;
+    assert_eq!(route["path"], "coding", "{route}");
+    assert_eq!(route["project"], "garden log", "{route}");
+    assert_eq!(
+        route["objective"], "fix the parser in the garden log",
+        "{route}"
+    );
+    assert!(
+        route["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("until you approve"),
+        "the kernel says, in the transcript, that nothing changes without a yes: {route}"
+    );
+    assert!(
+        route.get("root").is_none(),
+        "the project's path never rides the wire: {route}"
+    );
+}
+
+/// RECALL STAYS THE DEFAULT with projects registered: a question that
+/// mentions a project reaches the memory path, unchanged.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn a_question_stays_on_the_memory_path_with_projects_registered() {
+    let projects = r#"[{"name":"garden log","root":"/tmp/garden-log"}]"#;
+    let (_lock, _env) = CodingEnv::set(projects, None);
+    let state = app_state().await;
+    let (status, events, json) = post_turn(
+        state,
+        serde_json::json!({"message":"what is the garden log for?"}),
+    )
+    .await;
+    assert!(reached_recall(status, &json), "{status} {json} {events:?}");
+}
+
+/// THE USER'S CHOICE WINS: `from_memory` sends a coding-shaped message to
+/// memory (the answer to the kernel's question, or the user's own pick).
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn from_memory_sends_a_coding_shaped_message_to_recall() {
+    let projects = r#"[{"name":"garden log","root":"/tmp/garden-log"}]"#;
+    let (_lock, _env) = CodingEnv::set(projects, None);
+    let state = app_state().await;
+    let (status, events, json) = post_turn(
+        state,
+        serde_json::json!({"message":"fix the parser in the garden log","from_memory":true}),
+    )
+    .await;
+    assert!(reached_recall(status, &json), "{status} {json} {events:?}");
+}
+
+/// A TIE ASKS: two registered projects named, one plain question, and the
+/// candidates by name only.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn a_tie_asks_one_plain_question() {
+    let projects = r#"[{"name":"garden log","root":"/tmp/garden-log"},{"name":"brain server","root":"/tmp/brain-server"}]"#;
+    let (_lock, _env) = CodingEnv::set(projects, None);
+    let state = app_state().await;
+    let (status, events, json) = post_turn(
+        state,
+        serde_json::json!({"message":"fix the parser in garden log and brain server"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(events.len(), 1, "{events:?}");
+    let route = &events[0].1;
+    assert_eq!(events[0].0, "route");
+    assert_eq!(route["path"], "ask", "{route}");
+    assert_eq!(
+        route["candidates"],
+        serde_json::json!(["garden log", "brain server"]),
+        "{route}"
+    );
+    assert!(
+        route["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("or answer from memory"),
+        "{route}"
+    );
+}
+
+/// AN UNREGISTERED PATH is named back, never searched for and never run.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn an_unregistered_path_is_named_back_in_the_route_outcome() {
+    let projects = r#"[{"name":"garden log","root":"/tmp/garden-log"}]"#;
+    let (_lock, _env) = CodingEnv::set(projects, None);
+    let state = app_state().await;
+    let (status, events, json) = post_turn(
+        state,
+        serde_json::json!({"message":"fix ~/Documents/thing now"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let route = &events[0].1;
+    assert_eq!(route["path"], "unregistered", "{route}");
+    assert_eq!(route["named"], "~/Documents/thing", "{route}");
+}
+
+/// A FOLLOW-UP stays on the coding path: after a coding run in a session,
+/// "and add a test" (no project named) is coding for that run's project,
+/// while the same words in another session are memory.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_follow_up_after_a_coding_run_stays_on_the_coding_path() {
+    let Some(stub) = stub_engine() else {
+        eprintln!("SKIPPING: the stub engine could not start");
+        return;
+    };
+    let addr = stub.addr;
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    let (_lock, _env) = CodingEnv::set(
+        &projects,
+        Some((
+            "openai-completions",
+            &format!("http://127.0.0.1:{}", addr.port()),
+            "stub-engine",
+        )),
+    );
+    unsafe { std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1") };
+    let state = app_state().await;
+    let (status, events, _json) = post_run(
+        state.clone(),
+        r#"{"session":"s1","project":"proj","objective":"write note.txt"}"#,
+    )
+    .await;
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    assert_eq!(status, StatusCode::OK, "{events:?}");
+
+    let (status, events, json) = post_turn(
+        state.clone(),
+        serde_json::json!({"session":"s1","message":"and add a test"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json} {events:?}");
+    assert_eq!(events[0].0, "route", "{events:?}");
+    assert_eq!(events[0].1["path"], "coding", "{events:?}");
+    assert_eq!(events[0].1["project"], "proj", "{events:?}");
+
+    let (status, events, json) = post_turn(
+        state,
+        serde_json::json!({"session":"s2","message":"and add a test"}),
+    )
+    .await;
+    assert!(reached_recall(status, &json), "{status} {json} {events:?}");
+    remove_run_worktrees(&root);
+}
+
+/// Every worktree a run left under the project, removed (test hygiene).
+fn remove_run_worktrees(root: &str) {
+    let listed = std::process::Command::new("git")
+        .args(["-C", root, "worktree", "list", "--porcelain"])
+        .output()
+        .expect("git worktree list");
+    for line in String::from_utf8_lossy(&listed.stdout).lines() {
+        if let Some(path) = line.strip_prefix("worktree ")
+            && path.contains("coding-run-")
+        {
+            let _ = std::process::Command::new("git")
+                .args(["-C", root, "worktree", "remove", "--force", path.trim()])
+                .output();
+        }
+    }
 }

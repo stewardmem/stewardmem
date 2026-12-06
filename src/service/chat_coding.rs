@@ -118,9 +118,100 @@ pub fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
         .map_err(|e| format!("git worktree remove: {e}"))
 }
 
+/// The assistant tier a coding run's persisted turn carries: how the
+/// kernel tells, on the next message, that the conversation's last turn
+/// was a coding run (the classifier's follow-up law).
+pub const CODING_TURN_TIER: &str = "coding";
+
+/// The persisted grounding JSON of a coding turn: the project the run
+/// worked on and, when the run filed one, its change-set proposal. No
+/// path rides it: the root stays in the operator's registry.
+pub fn coding_turn_grounding(project: &str, proposal_id: Option<i64>) -> String {
+    serde_json::json!({
+        "coding": { "project": project, "proposal_id": proposal_id },
+        "hits": [],
+    })
+    .to_string()
+}
+
+/// The project of the session's last turn when that turn was a coding
+/// run, read through the SAME owner fence every session read rides. A
+/// session whose last assistant turn was a memory answer, a foreign or
+/// unknown session, or a failed read all answer `None`: the follow-up law
+/// then falls back to the message alone (recall is the default).
+pub fn prior_coding_project(
+    conn: &rusqlite::Connection,
+    scope: &crate::service::chat_sessions::OwnerScope,
+    session: &str,
+) -> Option<String> {
+    let (_, total) = crate::service::chat_sessions::list_turns(conn, scope, session, 1, 0).ok()?;
+    if total == 0 {
+        return None;
+    }
+    let (turns, _) =
+        crate::service::chat_sessions::list_turns(conn, scope, session, 1, total - 1).ok()?;
+    let last = turns.last()?;
+    if last.role != "assistant" || last.tier.as_deref() != Some(CODING_TURN_TIER) {
+        return None;
+    }
+    let grounding: serde_json::Value =
+        serde_json::from_str(last.grounding_json.as_deref()?).ok()?;
+    grounding["coding"]["project"].as_str().map(str::to_owned)
+}
+
+/// The kernel's one plain sentence for a route outcome, in the transcript.
+/// `None` for recall: the memory path speaks for itself.
+pub fn route_message(route: &crate::service::chat_route::ChatRoute) -> Option<String> {
+    use crate::service::chat_route::ChatRoute;
+    match route {
+        ChatRoute::Recall => None,
+        ChatRoute::Coding { project } => Some(format!(
+            "This asks for a change to {}. I will work on a copy of it; nothing in your files changes until you approve.",
+            project.name
+        )),
+        ChatRoute::Ask { candidates } => {
+            let names: Vec<&str> = candidates.iter().map(|p| p.name.as_str()).collect();
+            Some(format!(
+                "Should I change files in {}, or answer from memory?",
+                names.join(" or ")
+            ))
+        }
+        ChatRoute::Unregistered { named } => Some(format!(
+            "{named} is not a registered project, so I will not touch it. Register it in settings, or ask me to answer from memory."
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::chat_route::ChatRoute;
+
+    #[test]
+    fn the_route_message_says_nothing_changes_without_a_yes() {
+        let coding = ChatRoute::Coding {
+            project: RegisteredProject {
+                name: "garden log".to_owned(),
+                root: "/Users/op/Sites/garden-log".to_owned(),
+            },
+        };
+        let text = route_message(&coding).expect("a coding outcome speaks");
+        assert!(text.contains("garden log") && text.contains("until you approve"));
+        assert!(
+            !text.contains("/Users/op"),
+            "the root never reaches the transcript: {text}"
+        );
+        assert_eq!(route_message(&ChatRoute::Recall), None);
+    }
+
+    #[test]
+    fn a_coding_turns_grounding_names_the_project_and_no_hits() {
+        let raw = coding_turn_grounding("garden log", Some(7));
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(v["coding"]["project"], "garden log");
+        assert_eq!(v["coding"]["proposal_id"], 7);
+        assert_eq!(v["hits"], serde_json::json!([]), "nothing to carry forward");
+    }
 
     fn projects() -> Vec<RegisteredProject> {
         vec![RegisteredProject {

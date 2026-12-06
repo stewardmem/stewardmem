@@ -905,8 +905,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
+        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. THE ROUTE: before any model runs the kernel classifies the message. Recall is the default, and the only path while no project is registered (BRAIN_CODING_PROJECTS). A message that asks for a change to a registered project answers ONE event, `route`, and the stream ends: `{path:"coding", project, objective, message}` (the client starts POST /chat/coding/runs with them), `{path:"ask", candidates, objective, message}` when two registered projects are named, or `{path:"unregistered", named, message}` for a path that is not registered (never searched for). `message` is the kernel's one plain sentence; no project root rides the wire. This route never starts a run. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
         post: operations["chatTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/coding/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** One governed coding run, streamed (the coding path in one conversation). Its own event vocabulary on the chat spine's SSE framing; it never blends with the memory turn's `final`/`support`. Sequence: `run_started` (`{session, project}`), then zero or more `delta` (`{text}`), `tool_call` (`{call_id, name}`), `tool_effect` (`{call_id, ok, preview, truncated}`) and `diff` (`{paths, diff_digest}`), then exactly one terminal `run_ended` (`{stop_reason, tool_effects, input_tokens, output_tokens}`) or `error` (`{code, message?}`). The run works in a DETACHED WORKTREE of the registered project's HEAD, never in the checkout the user sees: nothing reaches the user's files through this route. The model's envelope is read + write inside that worktree, no exec, no network, 30 turns, one hour; every tool effect audits inside its own transaction. A disconnect cancels the run. The gate is WRITE. */
+        post: operations["codingRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8087,6 +8104,8 @@ export interface operations {
                     locale?: string;
                     /** @description 128..=1024; default 512. Below 128 or above 1024 is refused with chat_reply_cap_invalid (400), before the model is asked: the typed answer is a structure, and a reply cut off inside it does not decode. 1024 is the reply reserve the planner subtracts from the window. */
                     max_response_tokens?: number;
+                    /** @description The user chose a memory answer (the reply to the kernel's question, or their own pick): the route classifier is skipped. Absent = false. */
+                    from_memory?: boolean;
                 };
             };
         };
@@ -8108,6 +8127,58 @@ export interface operations {
                 content?: never;
             };
             /** @description chat_bridge_unavailable — no brain-afm binary beside the kernel (every other surface unaffected) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    codingRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The conversation this run belongs to (the chat's session key). Absent = "default". */
+                    session?: string;
+                    /** @description A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name. */
+                    project: string;
+                    /** @description What to do, in the user's words (1..=4000 bytes). */
+                    objective: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The run as a text/event-stream. Event payloads are JSON objects on the data line. A disconnect cancels the RUN (the worktree stays for inspection; stage C3's proposal is what applies it). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description coding_request_invalid · coding_objective_invalid · coding_no_projects · coding_project_unregistered · coding_workspace_refused (the project root is not a git repository, or the worktree could not be cut) · coding_run_refused */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Write gate refused the principal (a coding run changes files). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description coding_engine_unconfigured (no BRAIN_CODER_WIRE / BRAIN_CODER_BASE_URL / BRAIN_CODER_MODEL) · coding_engine_refused (the configured wire's endpoint or model was refused) */
             503: {
                 headers: {
                     [name: string]: unknown;

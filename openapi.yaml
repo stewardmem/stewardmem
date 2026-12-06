@@ -2026,7 +2026,17 @@ paths:
         (the topic); when the expanded recall still abstains and the prior
         turn grounded on real hits, those hits are carried forward labeled
         `carried_from_turn` with their source turn — never presented as
-        fresh grounding. Errors are named
+        fresh grounding. THE ROUTE: before any model runs the kernel
+        classifies the message. Recall is the default, and the only path
+        while no project is registered (BRAIN_CODING_PROJECTS). A message
+        that asks for a change to a registered project answers ONE event,
+        `route`, and the stream ends: `{path:"coding", project, objective,
+        message}` (the client starts POST /chat/coding/runs with them),
+        `{path:"ask", candidates, objective, message}` when two registered
+        projects are named, or `{path:"unregistered", named, message}` for
+        a path that is not registered (never searched for). `message` is
+        the kernel's one plain sentence; no project root rides the wire.
+        This route never starts a run. Errors are named
         codes — chat_bridge_unavailable (503, before the stream),
         locale_not_supported (400), and the bridge's own
         conversation_does_not_fit / generation_failed on the stream.
@@ -2061,6 +2071,12 @@ paths:
                     model is asked: the typed answer is a structure, and a
                     reply cut off inside it does not decode. 1024 is the
                     reply reserve the planner subtracts from the window.
+                from_memory:
+                  type: boolean
+                  description: >
+                    The user chose a memory answer (the reply to the
+                    kernel's question, or their own pick): the route
+                    classifier is skipped. Absent = false.
       responses:
         "200":
           description: >

@@ -72,6 +72,84 @@ pub fn coding_envelope() -> brain_engine_sdk::executor::CapabilityEnvelope {
     }
 }
 
+/// THE DISPATCH on the memory route (`POST /chat/turns`): the kernel
+/// classifies the message before any model runs. Recall (the default, and
+/// every message while no project is registered) answers `None` and the
+/// memory turn proceeds untouched. Any other path answers ONE SSE event,
+/// `route`, and ends: the coding outcome names the project and the
+/// objective the shell starts the run with; a tie asks; an unregistered
+/// path is named back. The memory route never starts a run itself, so its
+/// Read gate is never the gate on a write.
+pub(crate) async fn route_outcome(
+    state: &Arc<AppState>,
+    principal: &Option<crate::auth::Principal>,
+    session: &str,
+    message: &str,
+) -> Option<Response> {
+    use crate::service::chat_route::ChatRoute;
+    let projects = crate::config::coding_projects();
+    if projects.is_empty() {
+        return None;
+    }
+    let pool = state.pool.clone();
+    let scope = {
+        let gate = crate::handlers::gate::record_read_gate(principal, &pool);
+        gate.owner_in.map_or_else(
+            crate::service::chat_sessions::OwnerScope::unrestricted,
+            crate::service::chat_sessions::OwnerScope::narrowed,
+        )
+    };
+    let prior_session = session.to_owned();
+    let prior = tokio::task::spawn_blocking(move || {
+        let conn = pool.get().ok()?;
+        crate::service::chat_coding::prior_coding_project(&conn, &scope, &prior_session)
+    })
+    .await
+    .ok()
+    .flatten();
+    let route = crate::service::chat_route::classify(message, prior.as_deref(), &projects);
+    let text = crate::service::chat_coding::route_message(&route)?;
+    let text = crate::gate::sanitize_read(&text, false, principal);
+    let clean = |s: &str| crate::gate::sanitize_read(s, false, principal);
+    let payload = match &route {
+        ChatRoute::Recall => return None,
+        ChatRoute::Coding { project } => json!({
+            "path": "coding",
+            "project": clean(&project.name),
+            "objective": clean(message),
+            "message": text,
+        }),
+        ChatRoute::Ask { candidates } => json!({
+            "path": "ask",
+            "candidates": candidates.iter().map(|p| clean(&p.name)).collect::<Vec<_>>(),
+            "objective": clean(message),
+            "message": text,
+        }),
+        ChatRoute::Unregistered { named } => json!({
+            "path": "unregistered",
+            "named": clean(named),
+            "message": text,
+        }),
+    };
+    let event = Event::default()
+        .event("route")
+        .json_data(payload)
+        .unwrap_or_default();
+    let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
+        Box::pin(tokio_stream::iter(vec![Ok(event)]));
+    Some(Sse::new(stream).into_response())
+}
+
+/// A refused run's worktree, removed. A removal that fails is named in the
+/// log and left for `git worktree prune`; it never changes the refusal.
+fn discard_worktree(root: &str, worktree: &std::path::Path) {
+    if let Err(e) =
+        crate::service::chat_coding::remove_worktree(std::path::Path::new(root), worktree)
+    {
+        tracing::warn!("a refused coding run's worktree was not removed: {e}");
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CodingRunRequest {
     /// The conversation this run belongs to (the chat's own session key).
@@ -166,10 +244,7 @@ pub async fn coding_run(
         match crate::coder_cli::live_wire_provider(&wire, tokio::runtime::Handle::current()) {
             Ok(p) => Arc::new(p),
             Err(message) => {
-                let _ = crate::service::chat_coding::remove_worktree(
-                    std::path::Path::new(&project.root),
-                    &worktree,
-                );
+                discard_worktree(&project.root, &worktree);
                 return HandlerError::coding_engine_refused(message).into_response();
             }
         };
@@ -194,38 +269,43 @@ pub async fn coding_run(
         workdir: worktree.to_string_lossy().into_owned(),
     };
 
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mut rx = match executor.run(task, cancel) {
-        Ok(rx) => rx,
-        Err(e) => {
-            let _ = crate::service::chat_coding::remove_worktree(
-                std::path::Path::new(&project.root),
-                &worktree,
-            );
-            return HandlerError::bad_request("coding_run_refused", e.to_string()).into_response();
-        }
-    };
-
-    // One audit row for the run itself; the executor audits each tool
-    // effect through the same host.
+    // One audit row for the run itself, written BEFORE the run starts; the
+    // executor audits each tool effect through the same host. A run whose
+    // own audit row cannot land does not start (error paths deny loudly).
     let audit_host = crate::workflow::host::SqliteWorkflowHost::new(state.pool.clone());
-    let audit_pool = state.pool.clone();
     let audit_project = project.name.clone();
-    tokio::task::spawn_blocking(move || {
-        let host = audit_host;
-        let _ = host.audit(
+    let audited = tokio::task::spawn_blocking(move || {
+        audit_host.audit(
             brain_engine_sdk::host::AuditKind::Workflow,
             "chat_coding_run",
             &format!("chat-coding-{audit_project}"),
             brain_engine_sdk::host::AuditStatus::Ok,
             "a coding run started in a detached worktree",
-        );
-        drop(audit_pool);
-    });
+        )
+    })
+    .await;
+    if !matches!(audited, Ok(Ok(()))) {
+        discard_worktree(&project.root, &worktree);
+        return HandlerError::internal("the coding run's audit row could not be written")
+            .into_response();
+    }
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mut rx = match executor.run(task, cancel) {
+        Ok(rx) => rx,
+        Err(e) => {
+            discard_worktree(&project.root, &worktree);
+            return HandlerError::bad_request("coding_run_refused", e.to_string()).into_response();
+        }
+    };
 
     let (tx, tx_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let stream_project = project.name.clone();
     let stream_session = session.clone();
+    let persist_pool = state.pool.clone();
+    let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
+        .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
+    let persist_objective = objective.to_owned();
     tokio::spawn(async move {
         let send = |event: Event| async { tx.send(Ok(event)).await.is_ok() };
         if !send(
@@ -316,6 +396,38 @@ pub async fn coding_run(
             if !send(sse).await {
                 return;
             }
+        }
+        // THE RUN IS A TURN OF THE CONVERSATION: the objective and the
+        // kernel's one-line summary persist as a turn pair under the
+        // session, tier `coding`, so the next message's classifier knows
+        // the conversation is on the coding path (the follow-up law) and
+        // the transcript keeps the run. The same service transaction, and
+        // its audit row, as every memory turn.
+        let summary = format!(
+            "The coding run on {stream_project} ended ({stop_reason}) after {tool_effects} file effect(s) in a copy of the project."
+        );
+        let grounding = crate::service::chat_coding::coding_turn_grounding(&stream_project, None);
+        let persist_session = stream_session.clone();
+        let persisted = tokio::task::spawn_blocking(move || -> Result<i64, String> {
+            let mut conn = persist_pool.get().map_err(|e| e.to_string())?;
+            crate::service::chat_sessions::persist_turn_pair(
+                &mut conn,
+                &persist_session,
+                &persist_owner,
+                &persist_objective,
+                &summary,
+                Some(&grounding),
+                Some(crate::service::chat_coding::CODING_TURN_TIER),
+                None,
+                chrono::Utc::now().timestamp(),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await;
+        match persisted {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!("the coding turn did not persist: {e}"),
+            Err(e) => tracing::warn!("the coding turn's persist task failed: {e}"),
         }
         let _ = send(
             Event::default()

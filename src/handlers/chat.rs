@@ -492,6 +492,11 @@ pub struct ChatTurnRequest {
     pub locale: Option<String>,
     #[serde(default)]
     pub max_response_tokens: Option<i64>,
+    /// The user chose a memory answer (the reply to the kernel's question,
+    /// or their own pick): the route classifier is skipped and the turn is
+    /// a memory turn. Absent = false: the kernel decides from the message.
+    #[serde(default)]
+    pub from_memory: bool,
 }
 
 pub async fn chat_turn(
@@ -532,6 +537,18 @@ pub async fn chat_turn(
         crate::handlers::authorize(&principal.0, crate::auth::Action::Read, "", "global")
     {
         return e.into_response();
+    }
+
+    // THE ROUTE, decided by the kernel from the message before any model
+    // runs (and before the bridge is needed: a coding message is never
+    // refused because the chat model is absent). Recall is the default
+    // and, with no project registered, the only path.
+    if !req.from_memory
+        && let Some(outcome) =
+            crate::handlers::chat_coding::route_outcome(&state, &principal.0, &session, &message)
+                .await
+    {
+        return outcome;
     }
 
     // The bridge is a POSTURE, not a dependency: absent binary answers by
