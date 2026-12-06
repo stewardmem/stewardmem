@@ -402,6 +402,27 @@ async fn an_unbounded_session_label_is_refused_by_name() {
     }
 }
 
+/// loops-harden item 6: a second run on a project with a run in progress
+/// is refused 409 `coding_run_in_progress`, before a worktree is cut.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_second_run_on_a_busy_project_is_refused_by_name() {
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    let (_lock, _env) = CodingEnv::set(
+        &projects,
+        Some(("openai-completions", "http://127.0.0.1:9/v1", "m")),
+    );
+    let held = brain_server::service::chat_coding::acquire_run_slot("proj").expect("slot");
+    let state = app_state().await;
+    let (status, _events, json) =
+        post_run(state, r#"{"project":"proj","objective":"add a test"}"#).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(code_of(&json), "coding_run_in_progress", "{json}");
+    assert_eq!(run_worktree(&root), None);
+    drop(held);
+}
+
 /// NO ENGINE CONFIGURED: a named 503, never a failed stream.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)

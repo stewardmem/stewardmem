@@ -119,6 +119,92 @@ pub fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
         .map_err(|e| format!("git worktree remove: {e}"))
 }
 
+/// How many coding runs the server drives at once, across all projects.
+/// Each run holds a worktree, an engine stream and up to an hour of wall
+/// time; a small cap keeps one host from being swamped.
+pub const MAX_CONCURRENT_CODING_RUNS: usize = 2;
+
+/// Why a coding run could not take a slot. Displayed to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotRefusal {
+    /// This project already has a run in progress (409).
+    ProjectBusy,
+    /// The server is at its concurrent-run cap (429).
+    AtCapacity,
+}
+
+impl SlotRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ProjectBusy => "coding_run_in_progress",
+            Self::AtCapacity => "coding_runs_at_capacity",
+        }
+    }
+
+    pub fn message(self) -> String {
+        match self {
+            Self::ProjectBusy => {
+                "this project already has a coding run in progress; wait for it to end".to_owned()
+            }
+            Self::AtCapacity => format!(
+                "the server is already running {MAX_CONCURRENT_CODING_RUNS} coding runs; try again when one ends"
+            ),
+        }
+    }
+}
+
+static ACTIVE_RUNS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A held coding-run slot. Dropping it frees the slot.
+#[derive(Debug)]
+pub struct RunSlot {
+    project: String,
+}
+
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_RUNS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(at) = active.iter().position(|p| *p == self.project) {
+            active.swap_remove(at);
+        }
+    }
+}
+
+/// Take the run slot for `project` (case-insensitive): one run per project,
+/// [`MAX_CONCURRENT_CODING_RUNS`] in all.
+pub fn acquire_run_slot(project: &str) -> Result<RunSlot, SlotRefusal> {
+    let key = project.to_lowercase();
+    let mut active = ACTIVE_RUNS.lock().unwrap_or_else(|p| p.into_inner());
+    if active.contains(&key) {
+        return Err(SlotRefusal::ProjectBusy);
+    }
+    if active.len() >= MAX_CONCURRENT_CODING_RUNS {
+        return Err(SlotRefusal::AtCapacity);
+    }
+    active.push(key.clone());
+    Ok(RunSlot { project: key })
+}
+
+/// A unique, increasing run key: the wall clock in milliseconds, moved
+/// past the last key handed out so two runs in one millisecond never share
+/// a worktree name or a run id.
+pub fn next_run_key() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 /// The assistant tier a coding run's persisted turn carries: how the
 /// kernel tells, on the next message, that the conversation's last turn
 /// was a coding run (the classifier's follow-up law).
@@ -249,6 +335,36 @@ mod tests {
         let err = resolve_project("velodrome", &projects()).expect_err("unregistered");
         assert_eq!(err.code(), "coding_project_unregistered");
         assert!(err.message().contains("velodrome"));
+    }
+
+    /// loops-harden item 6: one run per project and a small global cap,
+    /// each refused by name; a slot frees when its holder drops.
+    #[test]
+    fn coding_runs_take_a_slot_per_project_under_a_global_cap() {
+        let a = acquire_run_slot("cap-test-a").expect("first");
+        assert_eq!(
+            acquire_run_slot("CAP-TEST-A").err(),
+            Some(SlotRefusal::ProjectBusy)
+        );
+        let mut held = vec![a];
+        for i in 1..MAX_CONCURRENT_CODING_RUNS {
+            held.push(acquire_run_slot(&format!("cap-test-{i}")).expect("under the cap"));
+        }
+        assert_eq!(
+            acquire_run_slot("cap-test-over").err(),
+            Some(SlotRefusal::AtCapacity)
+        );
+        assert_eq!(SlotRefusal::ProjectBusy.code(), "coding_run_in_progress");
+        assert_eq!(SlotRefusal::AtCapacity.code(), "coding_runs_at_capacity");
+        drop(held);
+        acquire_run_slot("cap-test-a").expect("freed on drop");
+    }
+
+    /// Run keys are unique and increasing, even within one millisecond.
+    #[test]
+    fn run_keys_never_collide() {
+        let keys: Vec<i64> = (0..1_000).map(|_| next_run_key()).collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "strictly increasing");
     }
 
     #[test]

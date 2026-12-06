@@ -2152,6 +2152,10 @@ paths:
           description: coding_request_invalid · coding_objective_invalid · coding_session_invalid · coding_no_projects · coding_project_unregistered · coding_workspace_refused (the project root is not a git repository, or the worktree could not be cut) · coding_run_refused
         "403":
           description: The Write gate refused the principal (a coding run changes files).
+        "409":
+          description: coding_run_in_progress (this project already has a run in progress; one run per project)
+        "429":
+          description: coding_runs_at_capacity (the server is already driving its cap of concurrent coding runs, 2)
         "503":
           description: coding_engine_unconfigured (no BRAIN_CODER_WIRE / BRAIN_CODER_BASE_URL / BRAIN_CODER_MODEL) · coding_engine_refused (the configured wire's endpoint or model was refused)
   /chat/sessions:

@@ -208,6 +208,25 @@ pub async fn coding_run(
         }
     };
 
+    // One run per project, a small cap in all: a named refusal before any
+    // worktree is cut. The slot rides the run's stream task and frees when
+    // the run ends, fails or is cancelled.
+    let slot = match crate::service::chat_coding::acquire_run_slot(&project.name) {
+        Ok(slot) => slot,
+        Err(refusal) => {
+            let status = match refusal {
+                crate::service::chat_coding::SlotRefusal::ProjectBusy => {
+                    axum::http::StatusCode::CONFLICT
+                }
+                crate::service::chat_coding::SlotRefusal::AtCapacity => {
+                    axum::http::StatusCode::TOO_MANY_REQUESTS
+                }
+            };
+            return HandlerError::internal_with(refusal.code(), refusal.message(), status)
+                .into_response();
+        }
+    };
+
     // The engine, configured by the operator.
     let Some(engine) = crate::config::coding_engine() else {
         return HandlerError::coding_engine_unconfigured(
@@ -217,13 +236,8 @@ pub async fn coding_run(
     };
 
     // The worktree: the run's workspace, never the user's checkout.
-    let run_key = format!(
-        "{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    );
+    let run_id = crate::service::chat_coding::next_run_key();
+    let run_key = run_id.to_string();
     let parent = std::env::temp_dir();
     let worktree = match crate::service::chat_coding::create_worktree(
         std::path::Path::new(&project.root),
@@ -267,7 +281,7 @@ pub async fn coding_run(
         .with_coding_harness(engine.model.clone());
 
     let task = brain_engine_sdk::executor::ExecutorTask {
-        run_id: run_key.parse::<i64>().unwrap_or(0),
+        run_id,
         session_id: session.clone(),
         objective: objective.to_owned(),
         // No memory rides the coding run at this stage: the envelope is
@@ -319,6 +333,7 @@ pub async fn coding_run(
     let run_worktree = worktree.clone();
     let reader = principal.0.clone();
     tokio::spawn(async move {
+        let _slot = slot;
         let send = |event: Event| async { tx.send(Ok(event)).await.is_ok() };
         let clean = |s: &str| crate::gate::sanitize_read(s, false, &reader);
         let discard = || discard_worktree(&run_root, &run_worktree);
