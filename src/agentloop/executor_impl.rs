@@ -432,8 +432,11 @@ impl Executor for CoderExecutor {
                             brain_coder_core::events::AgentEvent::ToolExecutionStart {
                                 call_id,
                                 name,
-                            } => Some(ExecutorEvent::Phase {
-                                name: format!("tool:{name}:{call_id}"),
+                                arguments,
+                            } => Some(ExecutorEvent::ToolCall {
+                                call_id: call_id.clone(),
+                                name: name.clone(),
+                                arguments_json: arguments.clone(),
                             }),
                             brain_coder_core::events::AgentEvent::ToolExecutionUpdate {
                                 call_id,

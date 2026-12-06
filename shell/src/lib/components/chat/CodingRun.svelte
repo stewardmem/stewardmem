@@ -14,6 +14,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import {
 		codingRunSpine,
+		toolArgumentsLine,
 		type CodingProposal,
 		type SpineRoute,
 		type SpineTurn
@@ -47,7 +48,7 @@
 	let phase = $state<Phase>({ kind: 'choosing' });
 	let project = $state<string | null>(null);
 	let words = $state('');
-	let tools = $state<string[]>([]);
+	let tools = $state<{ name: string; args: string }[]>([]);
 	let run: SpineTurn | null = null;
 
 	const objective = $derived(route.path === 'unregistered' ? query : route.objective);
@@ -64,7 +65,10 @@
 							words += event.text;
 							break;
 						case 'tool_call':
-							tools = [...tools, event.name];
+							tools = [
+								...tools,
+								{ name: event.name, args: toolArgumentsLine(event.arguments, event.argumentsTruncated) }
+							];
 							break;
 						case 'proposal': {
 							const { kind: _kind, ...proposal } = event;
@@ -178,7 +182,12 @@
 		{#if tools.length > 0}
 			<ul class="text-xs text-muted-foreground">
 				{#each tools as tool, index (index)}
-					<li>{m['chat.coding.tool']({ name: tool })}</li>
+					<li>
+						{m['chat.coding.tool']({ name: tool.name })}
+						{#if tool.args.length > 0}
+							<code class="break-all" data-testid="chat-coding-tool-args">{tool.args}</code>
+						{/if}
+					</li>
 				{/each}
 			</ul>
 		{/if}

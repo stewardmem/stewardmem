@@ -776,6 +776,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 emit(&AgentEvent::ToolExecutionStart {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
+                    arguments: call.arguments_json.clone(),
                 });
                 let known = registry.defs().iter().any(|d| d.name == call.name);
                 // The repeat detector (rp8-replan P4.1).

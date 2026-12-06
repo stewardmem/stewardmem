@@ -197,6 +197,44 @@ describe('the coding run stream', () => {
 		});
 	});
 
+	test('a_tool_call_carries_its_arguments_and_an_old_server_reads_as_none', async () => {
+		const { parseCodingPayload } = await import('../src/lib/chat/spine');
+		expect(
+			parseCodingPayload(
+				'tool_call',
+				JSON.stringify({
+					call_id: 'c1',
+					name: 'write',
+					arguments: '{"path":"note.txt"}',
+					arguments_truncated: true
+				})
+			)
+		).toEqual({
+			kind: 'tool_call',
+			callId: 'c1',
+			name: 'write',
+			arguments: '{"path":"note.txt"}',
+			argumentsTruncated: true
+		});
+		expect(parseCodingPayload('tool_call', JSON.stringify({ call_id: 'c1', name: 'read' }))).toEqual({
+			kind: 'tool_call',
+			callId: 'c1',
+			name: 'read',
+			arguments: '',
+			argumentsTruncated: false
+		});
+	});
+
+	test('the_arguments_line_is_one_short_plain_line', async () => {
+		const { toolArgumentsLine, TOOL_ARGUMENTS_SHOWN } = await import('../src/lib/chat/spine');
+		expect(toolArgumentsLine('{"path":\n  "a.rs"}', false)).toBe('{"path": "a.rs"}');
+		expect(toolArgumentsLine('{"path":"a.rs"}', true)).toBe('{"path":"a.rs"}…');
+		expect(toolArgumentsLine('', true)).toBe('');
+		const long = toolArgumentsLine('x'.repeat(500), false);
+		expect(Array.from(long).length).toBe(TOOL_ARGUMENTS_SHOWN + 1);
+		expect(long.endsWith('…')).toBe(true);
+	});
+
 	test('a_stream_without_a_terminal_is_a_contract_violation', async () => {
 		const { events } = await run([frame('run_started', { session: 's1', project: 'garden log' })]);
 		expect(events.at(-1)).toMatchObject({ kind: 'error', code: 'contract_violation' });

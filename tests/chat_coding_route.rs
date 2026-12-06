@@ -548,6 +548,48 @@ async fn a_change_set_the_screen_refuses_is_never_filed() {
     assert_eq!(run_worktree(&root), None, "the copy is removed");
 }
 
+/// loops-harden item 15: `tool_call` carries the call's arguments, through
+/// `sanitize_read` and size-capped (`arguments_truncated` says when cut).
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_tool_call_carries_its_arguments_capped_and_cleaned() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, _state, events, _stub) = run_once("c2-args").await;
+    let call = events
+        .iter()
+        .find(|(n, _)| n == "tool_call")
+        .map(|(_, v)| v.clone())
+        .expect("a tool_call");
+    assert_eq!(call["name"], "write", "{call}");
+    let args = call["arguments"]
+        .as_str()
+        .expect("arguments ride the event");
+    assert!(args.contains("note.txt"), "{args}");
+    assert_eq!(call["arguments_truncated"], false, "{call}");
+    assert_eq!(
+        events.iter().filter(|(n, _)| n == "tool_call").count(),
+        1,
+        "one tool_call per call: {events:?}"
+    );
+    let long = "y".repeat(10_000);
+    let (_dir2, root2, _state2, events, _stub2) =
+        run_once_with("c2-args-long", &[("CODING_STUB_CONTENT", &long)]).await;
+    let call = events
+        .iter()
+        .find(|(n, _)| n == "tool_call")
+        .map(|(_, v)| v.clone())
+        .expect("a tool_call");
+    let args = call["arguments"].as_str().expect("arguments");
+    assert!(
+        args.chars().count() <= brain_server::handlers::chat_coding::TOOL_CALL_ARGUMENTS_CAP,
+        "capped: {}",
+        args.len()
+    );
+    assert_eq!(call["arguments_truncated"], true, "{call}");
+    remove_run_worktrees(&root);
+    remove_run_worktrees(&root2);
+}
+
 /// NO ENGINE CONFIGURED: a named 503, never a failed stream.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)

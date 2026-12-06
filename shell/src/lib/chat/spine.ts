@@ -895,7 +895,7 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 //
 //   event: run_started    data: {session, project}
 //   event: delta          data: {text}
-//   event: tool_call      data: {call_id, name}
+//   event: tool_call      data: {call_id, name, arguments, arguments_truncated}
 //   event: tool_effect    data: {call_id, ok, preview, truncated}
 //   event: proposal_ready data: {proposal_id, digest, project, files, diff, diff_truncated, diff_digest}
 //   event: run_ended      data: {stop_reason, tool_effects, proposal_id}   (terminal)
@@ -922,13 +922,35 @@ export interface CodingProposal {
 export type CodingEvent =
 	| { kind: 'started'; project: string }
 	| { kind: 'delta'; text: string }
-	| { kind: 'tool_call'; callId: string; name: string }
+	| {
+			kind: 'tool_call';
+			callId: string;
+			name: string;
+			/** The call's arguments as the server shows them: capped and
+			 * cleaned server-side; '' from a server that sends none. */
+			arguments: string;
+			argumentsTruncated: boolean;
+	  }
 	| { kind: 'tool_effect'; callId: string; ok: boolean }
 	| ({ kind: 'proposal' } & CodingProposal)
 	| { kind: 'ended'; stopReason: string; toolEffects: number; proposalId: number | null }
 	| { kind: 'error'; code: string; message: string | null };
 
 const CODING_STATUSES: readonly CodingFileStatus[] = ['added', 'modified', 'deleted'];
+
+/** The most characters of a tool call's arguments the progress list shows. */
+export const TOOL_ARGUMENTS_SHOWN = 120;
+
+/** A tool call's arguments as one short line for the progress list: the
+ * whitespace collapsed, cut at {@link TOOL_ARGUMENTS_SHOWN} characters, an
+ * ellipsis when anything was cut here or by the server. Plain text only. */
+export function toolArgumentsLine(args: string, truncated: boolean): string {
+	const flat = args.replace(/\s+/g, ' ').trim();
+	const chars = Array.from(flat);
+	const cut = chars.length > TOOL_ARGUMENTS_SHOWN;
+	const shown = cut ? chars.slice(0, TOOL_ARGUMENTS_SHOWN).join('') : flat;
+	return cut || (truncated && shown.length > 0) ? `${shown}…` : shown;
+}
 
 export function parseCodingPayload(eventName: string, json: string): CodingEvent | null {
 	let body: unknown;
@@ -946,7 +968,13 @@ export function parseCodingPayload(eventName: string, json: string): CodingEvent
 			return typeof r['text'] === 'string' ? { kind: 'delta', text: r['text'] } : null;
 		case 'tool_call':
 			return typeof r['call_id'] === 'string' && typeof r['name'] === 'string'
-				? { kind: 'tool_call', callId: r['call_id'], name: r['name'] }
+				? {
+						kind: 'tool_call',
+						callId: r['call_id'],
+						name: r['name'],
+						arguments: typeof r['arguments'] === 'string' ? r['arguments'] : '',
+						argumentsTruncated: r['arguments_truncated'] === true
+					}
 				: null;
 		case 'tool_effect':
 			return typeof r['call_id'] === 'string' && typeof r['ok'] === 'boolean'

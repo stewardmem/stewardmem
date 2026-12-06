@@ -8,7 +8,7 @@
 //! ```text
 //! event: run_started   data: {session, project}
 //! event: delta         data: {text}
-//! event: tool_call     data: {call_id, name}
+//! event: tool_call     data: {call_id, name, arguments, arguments_truncated}
 //! event: tool_effect   data: {call_id, ok, preview, truncated}
 //! event: diff          data: {paths, diff_digest}
 //! event: proposal_ready data: {proposal_id, digest, project, files, diff, diff_truncated, diff_digest}
@@ -60,6 +60,10 @@ use brain_engine_sdk::host::WorkflowHost as _;
 /// pilots). The body's loop enforces both; the wall cap ends a run
 /// `wall_cap`.
 pub const CODING_MAX_TURNS: u32 = 30;
+
+/// The most characters of a tool call's arguments the `tool_call` event
+/// shows; longer arguments are cut and `arguments_truncated` is set.
+pub const TOOL_CALL_ARGUMENTS_CAP: usize = 2_000;
 pub const CODING_MAX_WALL_SECS: u64 = 3600;
 
 /// The envelope: read + write in the worktree, no exec, no network.
@@ -388,10 +392,32 @@ pub async fn coding_run(
                     .event("delta")
                     .json_data(json!({ "text": clean(&text) }))
                     .unwrap_or_default(),
-                ExecutorEvent::ToolCall { call_id, name, .. } => Event::default()
-                    .event("tool_call")
-                    .json_data(json!({ "call_id": clean(&call_id), "name": clean(&name) }))
-                    .unwrap_or_default(),
+                ExecutorEvent::ToolCall {
+                    call_id,
+                    name,
+                    arguments_json,
+                } => {
+                    // The model wrote these arguments: cut to the cap on a
+                    // char boundary, then through `sanitize_read`.
+                    let truncated = arguments_json.chars().count() > TOOL_CALL_ARGUMENTS_CAP;
+                    let shown: String = arguments_json
+                        .chars()
+                        .take(TOOL_CALL_ARGUMENTS_CAP)
+                        .collect();
+                    let mut shown = clean(&shown);
+                    if shown.chars().count() > TOOL_CALL_ARGUMENTS_CAP {
+                        shown = shown.chars().take(TOOL_CALL_ARGUMENTS_CAP).collect();
+                    }
+                    Event::default()
+                        .event("tool_call")
+                        .json_data(json!({
+                            "call_id": clean(&call_id),
+                            "name": clean(&name),
+                            "arguments": shown,
+                            "arguments_truncated": truncated,
+                        }))
+                        .unwrap_or_default()
+                }
                 ExecutorEvent::ToolResult {
                     call_id,
                     ok,
@@ -417,22 +443,7 @@ pub async fn coding_run(
                     continue;
                 }
                 ExecutorEvent::Phase { name } => {
-                    if let Some(rest) = name.strip_prefix("tool:") {
-                        // `tool:<name>:<call_id>`: the seam's announcement
-                        // that a tool is about to run — the receipt of
-                        // what the run is doing to the worktree.
-                        if let Some((tool, call_id)) = rest.rsplit_once(':') {
-                            let sse = Event::default()
-                                .event("tool_call")
-                                .json_data(json!({ "call_id": clean(call_id), "name": clean(tool) }))
-                                .unwrap_or_default();
-                            if !send(sse).await {
-                                abandon(rx).await;
-                                discard();
-                                return;
-                            }
-                        }
-                    } else if let Some(reason) = name.strip_prefix("run_end:") {
+                    if let Some(reason) = name.strip_prefix("run_end:") {
                         stop_reason = reason.to_owned();
                     }
                     continue;

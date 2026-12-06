@@ -29,13 +29,32 @@ pub enum StopReason {
 #[non_exhaustive]
 pub enum AgentEvent {
     TurnStart,
-    TextDelta { text: String },
-    ThinkingDelta { text: String },
-    ToolExecutionStart { call_id: String, name: String },
-    ToolExecutionUpdate { call_id: String, preview: String },
-    ToolExecutionEnd { call_id: String, ok: bool },
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    /// `arguments` is the call's raw argument text as the model wrote it
+    /// (untrusted; a consumer caps and screens it before showing it).
+    ToolExecutionStart {
+        call_id: String,
+        name: String,
+        #[serde(default)]
+        arguments: String,
+    },
+    ToolExecutionUpdate {
+        call_id: String,
+        preview: String,
+    },
+    ToolExecutionEnd {
+        call_id: String,
+        ok: bool,
+    },
     TurnEnd,
-    AgentEnd { stop_reason: StopReason },
+    AgentEnd {
+        stop_reason: StopReason,
+    },
 }
 
 #[cfg(test)]
@@ -53,6 +72,7 @@ mod tests {
             AgentEvent::ToolExecutionStart {
                 call_id: "t1".into(),
                 name: "read".into(),
+                arguments: r#"{"path":"a.rs"}"#.into(),
             },
             AgentEvent::ToolExecutionUpdate {
                 call_id: "t1".into(),
