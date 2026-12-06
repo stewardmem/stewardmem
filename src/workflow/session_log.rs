@@ -344,6 +344,8 @@ struct ScopeChildResult {
     outcome: String,
     turns: Option<u32>,
     summary: Option<String>,
+    /// The provider failure's code; present only on `provider_failed`.
+    code: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -376,14 +378,18 @@ fn scope_child_result(
     }
     let receipt: ScopeEnd =
         serde_json::from_str(&end.payload_json).map_err(|_| refusal("context_child_receipt"))?;
-    let (outcome, turns) = match receipt.outcome {
-        RunOutcome::Completed { turns, .. } => ("completed", Some(turns)),
-        RunOutcome::TurnCapReached { turns, .. } => ("capped", Some(turns)),
-        RunOutcome::BudgetExceeded { turns, .. } => ("budget_exceeded", Some(turns)),
-        RunOutcome::Canceled => ("canceled", None),
-        RunOutcome::ProviderFailed { .. } => ("provider_failed", None),
+    let (outcome, turns, code) = match receipt.outcome {
+        RunOutcome::Completed { turns, .. } => ("completed", Some(turns), None),
+        RunOutcome::TurnCapReached { turns, .. } => ("capped", Some(turns), None),
+        RunOutcome::BudgetExceeded { turns, .. } => ("budget_exceeded", Some(turns), None),
+        RunOutcome::Canceled => ("canceled", None, None),
+        RunOutcome::ProviderFailed { failure } => ("provider_failed", None, Some(failure.code())),
     };
-    if receipt.version != 1 || result.outcome != outcome || result.turns != turns {
+    if receipt.version != 1
+        || result.outcome != outcome
+        || result.turns != turns
+        || result.code.as_deref() != code
+    {
         return Err(refusal("context_child_outcome"));
     }
     // Bind the display name to an actual task key, not to the payload claim.
@@ -903,6 +909,20 @@ pub(crate) fn gate_rows_for(conn: &Connection, run_id: i64) -> Vec<serde_json::V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scope reader accepts the row a provider-failed child writes
+    /// (`outcome: provider_failed` plus its `code`), so the parent's
+    /// scoped replay does not refuse `context_child_result`.
+    #[test]
+    fn the_scope_reader_reads_a_provider_failed_child() {
+        let row = serde_json::json!({
+            "name": "recheck", "exchange_id": 7, "outcome": "provider_failed",
+            "code": "provider_timeout"
+        })
+        .to_string();
+        let parsed: Result<ScopeChildResult, _> = serde_json::from_str(&row);
+        assert!(parsed.is_ok(), "{:?}", parsed.err());
+    }
     use crate::audit::verify_chain;
     use crate::migration::run_migration;
     use crate::register_sqlite_vec::register_sqlite_vec;

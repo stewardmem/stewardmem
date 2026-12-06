@@ -51,6 +51,8 @@ pub(crate) enum DelegationOutcome {
     BudgetExceeded,
     Capped,
     Canceled,
+    /// The child's provider failed; its envelope names the failure code.
+    ProviderFailed,
 }
 
 /// Closed conversation vocabulary; system instructions and tool schemas are

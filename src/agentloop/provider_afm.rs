@@ -225,6 +225,7 @@ pub(crate) fn render_conversation(messages: &[ChatMessage]) -> String {
                     super::provider::DelegationOutcome::BudgetExceeded => "budget_exceeded",
                     super::provider::DelegationOutcome::Capped => "capped",
                     super::provider::DelegationOutcome::Canceled => "canceled",
+                    super::provider::DelegationOutcome::ProviderFailed => "provider_failed",
                 });
                 out.push_str("]\n");
                 out.push_str(summary);

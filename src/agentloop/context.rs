@@ -139,6 +139,16 @@ struct DelegationEnvelope {
     outcome: DelegationOutcome,
     turns: Option<u32>,
     summary: Option<String>,
+    /// The provider failure's fixed code; present only on `ProviderFailed`.
+    code: Option<String>,
+}
+
+/// A provider failure's code as `ProviderError::code` writes it: a short
+/// fixed `provider_*` label, never free text.
+fn is_failure_code(code: &str) -> bool {
+    code.len() <= 64
+        && code.starts_with("provider_")
+        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 struct PendingResult {
@@ -437,13 +447,24 @@ impl Projection {
                 identity(&envelope.name)?;
                 let valid_shape = match envelope.outcome {
                     DelegationOutcome::Completed => {
-                        envelope.turns.is_some_and(|n| n > 0) && envelope.summary.is_some()
+                        envelope.turns.is_some_and(|n| n > 0)
+                            && envelope.summary.is_some()
+                            && envelope.code.is_none()
                     }
                     DelegationOutcome::BudgetExceeded | DelegationOutcome::Capped => {
-                        envelope.turns.is_some_and(|n| n > 0) && envelope.summary.is_none()
+                        envelope.turns.is_some_and(|n| n > 0)
+                            && envelope.summary.is_none()
+                            && envelope.code.is_none()
                     }
                     DelegationOutcome::Canceled => {
-                        envelope.turns.is_none() && envelope.summary.is_none()
+                        envelope.turns.is_none()
+                            && envelope.summary.is_none()
+                            && envelope.code.is_none()
+                    }
+                    DelegationOutcome::ProviderFailed => {
+                        envelope.turns.is_none()
+                            && envelope.summary.is_none()
+                            && envelope.code.as_deref().is_some_and(is_failure_code)
                     }
                 };
                 if !valid_shape {
@@ -1174,6 +1195,62 @@ mod tests {
         let mut mismatch = row;
         mismatch.exchange_id = Some(43);
         assert_eq!(project(&[mismatch]), Err(ContextError::Identity));
+    }
+
+    /// A child whose provider failed writes `provider_failed` with its
+    /// failure code (subagents.rs `child_result`). The parent's next
+    /// replay projects it as a typed delegation outcome instead of
+    /// refusing the whole context, which would leave the parent's next
+    /// exchange (the GDL confirm pass) unable to start.
+    #[test]
+    fn a_provider_failed_delegation_replays() {
+        let row = event(
+            1,
+            "subagent_result",
+            serde_json::json!({
+                "exchange_id": 42, "name": "recheck", "outcome": "provider_failed",
+                "code": "provider_timeout"
+            })
+            .to_string(),
+            42,
+            0,
+        );
+        let messages = project(std::slice::from_ref(&row)).expect("delegation replays");
+        assert!(matches!(
+            &messages[0],
+            ChatMessage::Delegation {
+                outcome: DelegationOutcome::ProviderFailed,
+                ..
+            }
+        ));
+        // The shape stays strict: a provider failure carries no turns or
+        // summary, and must name its code.
+        let with_summary = event(
+            1,
+            "subagent_result",
+            serde_json::json!({
+                "exchange_id": 42, "name": "recheck", "outcome": "provider_failed",
+                "code": "provider_timeout", "summary": "x"
+            })
+            .to_string(),
+            42,
+            0,
+        );
+        assert_eq!(
+            project(&[with_summary]),
+            Err(ContextError::MalformedEnvelope)
+        );
+        let no_code = event(
+            1,
+            "subagent_result",
+            serde_json::json!({
+                "exchange_id": 42, "name": "recheck", "outcome": "provider_failed"
+            })
+            .to_string(),
+            42,
+            0,
+        );
+        assert_eq!(project(&[no_code]), Err(ContextError::MalformedEnvelope));
     }
 
     #[test]
