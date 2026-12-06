@@ -248,6 +248,18 @@ impl Executor for CoderExecutor {
         let workspace = task.workdir.clone();
         let harness = self.harness.clone();
 
+        // The run row comes first, through the WorkflowHost: a run that
+        // cannot be audited never starts (the gjc body keeps the same law).
+        self.host
+            .audit(
+                brain_engine_sdk::host::AuditKind::Workflow,
+                "coder_executor",
+                &task.session_id,
+                brain_engine_sdk::host::AuditStatus::Ok,
+                "coder run started",
+            )
+            .map_err(|_| ExecutorError::Unavailable("the run's audit row failed".into()))?;
+
         std::thread::spawn(move || {
             // The body's workspace seam: rooted at the task's workdir.
             // The envelope maps capability-by-capability (RP7): the
@@ -337,15 +349,9 @@ impl Executor for CoderExecutor {
             registry.push_def(exec_def);
             let queues = brain_coder_core::loop_::run_loop::LoopQueues::new();
 
-            // The run row: one audit row for the run's start, through the
-            // WorkflowHost — executor-driven persistence via the kernel.
-            let _ = host.audit(
-                brain_engine_sdk::host::AuditKind::Workflow,
-                "coder_executor",
-                &task.session_id,
-                brain_engine_sdk::host::AuditStatus::Ok,
-                "coder run started",
-            );
+            // Any tool-effect audit write that failed: the run stops and
+            // the consumer is told, never a silent gap in the chain.
+            let mut audit_failed = false;
 
             let mut tool_effects = 0u64;
             let outcome = brain_coder_core::loop_::run_loop::run_loop(
@@ -384,7 +390,7 @@ impl Executor for CoderExecutor {
                                 // ONE audit row per tool effect (the gate's
                                 // audit law), through the WorkflowHost.
                                 tool_effects += 1;
-                                let _ = host.audit(
+                                let audited = host.audit(
                                     brain_engine_sdk::host::AuditKind::Workflow,
                                     "coder_executor",
                                     call_id,
@@ -395,6 +401,14 @@ impl Executor for CoderExecutor {
                                     },
                                     "coder tool effect",
                                 );
+                                if audited.is_err() {
+                                    // An effect that cannot be audited is
+                                    // not allowed to continue: the cancel
+                                    // flag ends the loop at its next check.
+                                    audit_failed = true;
+                                    cancelled_for_body.store(true, Ordering::SeqCst);
+                                    return;
+                                }
                                 // The receipt on the seam's own vocabulary:
                                 // the effect's id and whether it succeeded.
                                 // The audit Phase below it stays (the RP6
@@ -429,18 +443,43 @@ impl Executor for CoderExecutor {
                 &mut context,
             );
 
+            if audit_failed
+                && tx
+                    .blocking_send(Err(ExecutorError::Unavailable(
+                        "a tool effect could not be audited; the run was stopped".into(),
+                    )))
+                    .is_err()
+            {
+                tracing::warn!("coder_executor: the audit failure could not reach the consumer");
+            }
+
             // The run row's close: the terminal audit row names the stop.
-            let _ = host.audit(
+            let closed = host.audit(
                 brain_engine_sdk::host::AuditKind::Workflow,
                 "coder_executor",
                 &task.session_id,
-                brain_engine_sdk::host::AuditStatus::Ok,
+                if audit_failed {
+                    brain_engine_sdk::host::AuditStatus::Denied
+                } else {
+                    brain_engine_sdk::host::AuditStatus::Ok
+                },
                 &format!(
                     "coder run ended: {stop:?} after {turns} turn(s), {tool_effects} tool effect(s)",
                     stop = outcome.stop_reason,
                     turns = outcome.turns,
                 ),
             );
+            if closed.is_err()
+                && tx
+                    .blocking_send(Err(ExecutorError::Unavailable(
+                        "the run's closing audit row failed".into(),
+                    )))
+                    .is_err()
+            {
+                tracing::warn!(
+                    "coder_executor: the closing audit failure could not reach the consumer"
+                );
+            }
 
             // The verdict is the gate's, not the body's: the outcome maps
             // to a claim — Completed with NO citations — and the verdict

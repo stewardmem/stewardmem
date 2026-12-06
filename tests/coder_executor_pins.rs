@@ -834,3 +834,49 @@ fn a2_write_through_a_symlinked_dir_is_refused() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&outside);
 }
+
+/// A run whose start row cannot be written never starts (the audit law:
+/// no `let _ =` on a write). The pool's only connection is held, so the
+/// host's audit fails; the run is refused before the provider is called,
+/// the same law the gjc body keeps.
+#[test]
+fn a_run_that_cannot_audit_its_start_never_starts() {
+    let pool = util::temp_pool();
+    // Hold every connection the pool will hand out, so the audit's
+    // connection checkout times out.
+    let short = r2d2::Pool::builder()
+        .max_size(1)
+        .connection_timeout(std::time::Duration::from_millis(200))
+        .build(brain_server::pool::SqliteConnectionManager::file(
+            pool.get().expect("conn").path().expect("db path"),
+        ))
+        .expect("pool");
+    let _held = short.get().expect("the one connection");
+
+    let provider = Arc::new(SeamScript::new(vec![wire_run(None, Some("x"))]));
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(
+            short.clone(),
+        )),
+    );
+    let workdir = temp_workdir("audit-start");
+    let envelope = CapabilityEnvelope {
+        max_turns: 2,
+        max_wall: std::time::Duration::from_secs(5),
+        ..CapabilityEnvelope::default()
+    };
+    let started = executor.run(task(&workdir, envelope), CancellationToken::new());
+    assert!(
+        matches!(
+            started,
+            Err(brain_server::agentloop::executor::ExecutorError::Unavailable(_))
+        ),
+        "the run is refused when its start row cannot be written: {started:?}"
+    );
+    assert_eq!(
+        provider.invocations.load(Ordering::SeqCst),
+        0,
+        "the provider was never invoked"
+    );
+}
