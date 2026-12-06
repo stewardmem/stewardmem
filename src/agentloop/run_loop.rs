@@ -1961,7 +1961,10 @@ fn tool_result_json(call: &ToolCall, ok: bool, body: &str, cap: usize) -> String
     let (truncated, kept) = if body.len() > cap {
         (
             true,
-            format!("{}\n[truncated at {cap} bytes]", &body[..cap]),
+            format!(
+                "{}\n[truncated at {cap} bytes]",
+                &body[..body.floor_char_boundary(cap)]
+            ),
         )
     } else {
         (false, body.to_string())
@@ -5222,5 +5225,22 @@ mod tests {
                 "the row must carry the settlement failure too: {payload}"
             );
         });
+    }
+
+    /// The tool-result cap cuts on a character boundary: a cap that falls
+    /// inside a multibyte character keeps the whole characters before it,
+    /// never panics the loop.
+    #[test]
+    fn the_tool_result_cap_cuts_on_a_char_boundary() {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "t".into(),
+            arguments_json: "{}".into(),
+        };
+        let body = "ab→cd";
+        let json = tool_result_json(&call, true, body, 3);
+        let v: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(v["truncated"], true);
+        assert!(v["output"].as_str().expect("output").starts_with("ab\n"));
     }
 }
