@@ -23,16 +23,11 @@ use tower::ServiceExt;
 const OP_TOKEN: &str = "coding-route-pins-token";
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-static STUB: OnceLock<Option<(std::net::SocketAddr, std::process::Child)>> = OnceLock::new();
-
-/// The stub engine: three scripted frames — a text delta, a `write` tool
-/// call, a final text — so the run writes one file and ends `Completed`.
-fn stub_engine() -> Option<std::net::SocketAddr> {
-    STUB.get_or_init(|| {
-        let script = std::env::temp_dir().join(format!("coding-stub-{}.py", std::process::id()));
-        std::fs::write(
-            &script,
-            r#"import socket, sys, threading, os, json
+/// The stub engine, as the python it runs: a loopback server that
+/// answers the openai-completions wire with scripted frames. The first
+/// request carries a `write` tool call; every later one is a final reply,
+/// so a run makes exactly one real effect and then ends `Completed`.
+const STUB_SCRIPT: &str = r#"import socket, sys, threading, os, json
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", 0)); s.listen(16)
 print(s.getsockname()[1], flush=True)
@@ -76,27 +71,49 @@ def handle(c):
         c.close()
 while True:
     c, _ = s.accept(); threading.Thread(target=handle, args=(c,), daemon=True).start()
-"#,
-        )
-        .expect("write the stub");
-        let mut child = std::process::Command::new("python3")
-            .arg(&script)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn the stub");
-        let port: u16 = {
-            use std::io::BufRead;
-            let mut line = String::new();
-            std::io::BufReader::new(child.stdout.take().expect("stdout"))
-                .read_line(&mut line)
-                .expect("the stub prints its port");
-            line.trim().parse().expect("a port")
-        };
-        Some((std::net::SocketAddr::from(([127, 0, 0, 1], port)), child))
+"#;
+
+/// The stub engine's lifetime: the python server is THIS guard's child,
+/// and the guard kills and reaps it when the test's scope ends. A stub
+/// left running outlives the test binary and keeps its stdout pipe open:
+/// a pipeline reading that pipe (`scripts/badges.sh`'s sum, for one)
+/// then never sees end-of-file and hangs. Eighteen leaked stubs were
+/// counted on 2026-12-05 before this guard existed.
+struct StubEngine {
+    addr: std::net::SocketAddr,
+    child: std::process::Child,
+}
+
+impl Drop for StubEngine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The stub engine: three scripted frames — a text delta, a `write` tool
+/// call, a final text — so the run writes one file and ends `Completed`.
+fn stub_engine() -> Option<StubEngine> {
+    let script = std::env::temp_dir().join(format!("coding-stub-{}.py", std::process::id()));
+    std::fs::write(&script, STUB_SCRIPT).expect("write the stub");
+    let mut child = std::process::Command::new("python3")
+        .arg(&script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn the stub");
+    let port: u16 = {
+        use std::io::BufRead;
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("the stub prints its port");
+        line.trim().parse().expect("a port")
+    };
+    Some(StubEngine {
+        addr: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        child,
     })
-    .as_ref()
-    .map(|(addr, _)| *addr)
 }
 
 struct CodingEnv {
@@ -347,10 +364,12 @@ async fn a_malformed_body_is_refused_by_name() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn a_runs_write_lands_in_a_worktree_and_never_in_the_checkout() {
-    let Some(addr) = stub_engine() else {
+    // The guard lives as long as the test: the stub dies with it.
+    let Some(stub) = stub_engine() else {
         eprintln!("SKIPPING: the stub engine could not start");
         return;
     };
+    let addr = stub.addr;
     let (_dir, root) = project();
     let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
     let (_lock, _env) = CodingEnv::set(
