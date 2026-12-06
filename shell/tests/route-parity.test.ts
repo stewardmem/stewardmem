@@ -142,8 +142,21 @@ interface RouteAuthz {
 	/** path → the authorization the kernel demands for that path. */
 	readonly kernel: Readonly<Record<string, KernelScope>>;
 	/** The route's reach into a verb that CHANGES stored state, named, or
-	 * `null`. The act is stated because "mutating" is the claim being made. */
-	readonly mutates: null | { readonly path: string; readonly act: string };
+	 * `null`. The act is stated because "mutating" is the claim being made.
+	 * A route with more than one such reach names each (the chat surface:
+	 * the tombstone, and the coding run's approve / reject). */
+	readonly mutates: null | Mutation | readonly Mutation[];
+}
+
+interface Mutation {
+	readonly path: string;
+	readonly act: string;
+}
+
+/** Every named mutating reach of a row, one or many. */
+function mutationsOf(authz: RouteAuthz): readonly Mutation[] {
+	if (authz.mutates === null) return [];
+	return Array.isArray(authz.mutates) ? authz.mutates : [authz.mutates as Mutation];
 }
 
 /** One census row: the route, its reason, and the kernel authority its own
@@ -192,16 +205,33 @@ const ROUTE_ROWS: readonly RouteRow[] = [
 			// M3-c: the session switch's replay fetch joins via the frame's
 			// store (`fetchTurns` from `#lib/shell/sessions.svelte.js`) — the
 			// stored-turn page is a Read.
+			// The coding path in one conversation (2026-12-06): the coding
+			// block's two verbs ride `#lib/api/coding` (approveChangeSet,
+			// rejectChangeSet), passed down by THIS page so the reach is
+			// the route's own. The coding run itself streams over the spine
+			// (as /chat/turns does) and files only a pending proposal.
 			kernel: {
 				'/recall': 'Read',
 				'/chat/sessions/{session}/turns': 'Read',
 				'/verify': 'Read',
-				'/ump/forget': 'Write'
+				'/ump/forget': 'Write',
+				'/proposals/{id}/approve': 'Write',
+				'/proposals/{id}/reject': 'Write'
 			},
-			mutates: {
-				path: '/ump/forget',
-				act: 'tombstones the cited row — SOFT only: the request is `{id}` and nothing else, and the core refuses any request carrying `hard`'
-			}
+			mutates: [
+				{
+					path: '/ump/forget',
+					act: 'tombstones the cited row — SOFT only: the request is `{id}` and nothing else, and the core refuses any request carrying `hard`'
+				},
+				{
+					path: '/proposals/{id}/approve',
+					act: "applies a coding run's change set to a registered project — only the set the user was shown, bound by the digest its proposal frame carried; the kernel re-checks drift and conflicts and writes nothing on a miss"
+				},
+				{
+					path: '/proposals/{id}/reject',
+					act: "declines a coding run's change set: the proposal is decided and the run's copy removed; nothing in the user's files changes"
+				}
+			]
 		}
 	},
 	{
@@ -1009,12 +1039,13 @@ test('every_mutating_reach_is_enumerated_and_the_forget_affordance_is_soft_only_
 	).toEqual([
 		'/ingest/proposal',
 		'/proposals/{id}/approve',
+		'/proposals/{id}/reject',
 		'/ump/forget',
 		'/workflow/decision-runs/{id}/replay-diff'
 	]);
 
 	const mutatingRows = ROUTE_ROWS.filter((row) => row.authz.mutates !== null);
-	const namedPaths = new Set(mutatingRows.map((row) => row.authz.mutates!.path));
+	const namedPaths = new Set(mutatingRows.flatMap((row) => mutationsOf(row.authz).map((m) => m.path)));
 	for (const path of writePaths) {
 		expect(
 			namedPaths.has(path) ||
@@ -1030,10 +1061,12 @@ test('every_mutating_reach_is_enumerated_and_the_forget_affordance_is_soft_only_
 		);
 	}
 	for (const row of mutatingRows) {
-		expect(
-			Object.keys(row.authz.kernel),
-			`${row.route}: the named mutating reach ${row.authz.mutates!.path} is not in the row's own kernel map`
-		).toContain(row.authz.mutates!.path);
+		for (const mutation of mutationsOf(row.authz)) {
+			expect(
+				Object.keys(row.authz.kernel),
+				`${row.route}: the named mutating reach ${mutation.path} is not in the row's own kernel map`
+			).toContain(mutation.path);
+		}
 	}
 
 	// The routes that can change stored state, exactly. Six of eight reach

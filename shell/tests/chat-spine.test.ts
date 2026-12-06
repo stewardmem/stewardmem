@@ -1162,7 +1162,15 @@ describe('the envelope law', () => {
 		// in this number — it costs +72 KB on its own and is held off by the
 		// override in pnpm-workspace.yaml until it gets its own named act.
 		// Named act, midpoint moves, register carries it.
-		const R0_BASELINE = 1_814_633;
+		// AND AGAIN (2026-12-06, the chat-truth-contract round's coding
+		// path): NEW SURFACE, named: the spine's `route` frame and the
+		// coding run's own reader (`codingRunSpine`, `createCodingParser`),
+		// the change-set verbs (`lib/api/coding.ts`: approve and reject),
+		// the coding block (`CodingRun.svelte`: the route sentence, the run's
+		// progress, the receipt with the diff, approve / discard), and 22
+		// keys ×5 locales → 1_819_498 gzipped (+4,865). Named act, midpoint
+		// moves, the round's evidence file carries it.
+		const R0_BASELINE = 1_819_498;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

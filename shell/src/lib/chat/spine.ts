@@ -137,7 +137,59 @@ export type SpineEvent =
 				paraphrase: number | null;
 				decision: SpineSupportDecision;
 		  }
-	| { kind: 'error'; code: string; message: string | null; shortfallTokens: number | null };
+	| { kind: 'error'; code: string; message: string | null; shortfallTokens: number | null }
+	| ({ kind: 'route' } & SpineRoute);
+
+/**
+ * The kernel's route outcome (the coding path in one conversation): the
+ * message asked for a change to a registered project, so the memory route
+ * answered ONE `route` frame instead of a memory answer, and ended. Terminal
+ * like `final`/`error`. `coding` carries what the run starts with; `ask`
+ * the projects the message is between; `unregistered` the path named back.
+ * `message` is the kernel's sentence (English); the page renders its own
+ * localized line from the structured fields.
+ */
+export type SpineRoute =
+	| { readonly path: 'coding'; readonly project: string; readonly objective: string; readonly message: string }
+	| {
+			readonly path: 'ask';
+			readonly candidates: readonly string[];
+			readonly objective: string;
+			readonly message: string;
+	  }
+	| { readonly path: 'unregistered'; readonly named: string; readonly message: string };
+
+function parseRoute(record: Record<string, unknown>): SpineRoute | null {
+	const message = record['message'];
+	if (typeof message !== 'string') return null;
+	switch (record['path']) {
+		case 'coding': {
+			const project = record['project'];
+			const objective = record['objective'];
+			if (typeof project !== 'string' || typeof objective !== 'string') return null;
+			return { path: 'coding', project, objective, message };
+		}
+		case 'ask': {
+			const candidates = record['candidates'];
+			const objective = record['objective'];
+			if (
+				!Array.isArray(candidates) ||
+				!candidates.every((c) => typeof c === 'string') ||
+				typeof objective !== 'string'
+			) {
+				return null;
+			}
+			return { path: 'ask', candidates: candidates as string[], objective, message };
+		}
+		case 'unregistered': {
+			const named = record['named'];
+			if (typeof named !== 'string') return null;
+			return { path: 'unregistered', named, message };
+		}
+		default:
+			return null;
+	}
+}
 
 /**
  * How many unreadable frames a stream may carry before the WHOLE stream is
@@ -288,6 +340,10 @@ function parsePayload(eventName: string, data: string): SpineEvent | null {
 				shortfallTokens: typeof shortfallTokens === 'number' ? shortfallTokens : null
 			};
 		}
+		case 'route': {
+			const route = parseRoute(record);
+			return route === null ? null : { kind: 'route', ...route };
+		}
 		default:
 			return null;
 	}
@@ -368,7 +424,7 @@ export function createSpineParser(): SpineParser {
 			malformed += 1;
 			return;
 		}
-		if (event.kind === 'final' || event.kind === 'error') closed = true;
+		if (event.kind === 'final' || event.kind === 'error' || event.kind === 'route') closed = true;
 		out.push(event);
 	};
 
@@ -563,6 +619,9 @@ export interface SpineRequest {
 	 * model is asked. A typed answer is a structure, and a reply cut off
 	 * inside it does not decode. */
 	readonly maxResponseTokens?: number;
+	/** The user chose a memory answer (the reply to the kernel's question):
+	 * the kernel skips its route classifier. */
+	readonly fromMemory?: boolean;
 }
 
 export interface SpineFinal {
@@ -618,6 +677,10 @@ export interface SpineHandlers {
 	onRefusal(refusal: SpineRefusal): void;
 	/** A mid-stream transport failure — the wire died. The banner's path. */
 	onTransportFault(detail: string): void;
+	/** The kernel routed the message away from memory (coding, a question
+	 * between projects, or an unregistered path). Optional: a consumer that
+	 * does not handle it sees the outcome as a named stream error. */
+	onRoute?(route: SpineRoute): void;
 }
 
 export interface SpineTurn {
@@ -686,7 +749,8 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 						: {}),
 					...(request.maxResponseTokens !== undefined
 						? { max_response_tokens: request.maxResponseTokens }
-						: {})
+						: {}),
+					...(request.fromMemory === true ? { from_memory: true } : {})
 				}),
 				signal: controller.signal
 			});
@@ -761,6 +825,17 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 						shortfallTokens: event.shortfallTokens
 					});
 					return false;
+				case 'route': {
+					const { kind: _kind, ...route } = event;
+					if (handlers.onRoute !== undefined) handlers.onRoute(route);
+					else
+						handlers.onStreamError({
+							code: 'route_unhandled',
+							message: route.message,
+							shortfallTokens: null
+						});
+					return false;
+				}
 			}
 		};
 
@@ -802,6 +877,285 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 		}
 	})();
 
+	return {
+		abort(): void {
+			aborted = true;
+			controller.abort();
+		},
+		done
+	};
+}
+
+// ── the coding run: its OWN vocabulary on the same framing ───────────────
+//
+// `POST /chat/coding/runs` streams a governed coding run in a copy of a
+// registered project. Its events never blend with the memory turn's, so it
+// has its own small reader and its own handler; the transport discipline
+// (apiBase, the awaited bootstrap bearer, authHeaders) is the spine's.
+//
+//   event: run_started    data: {session, project}
+//   event: delta          data: {text}
+//   event: tool_call      data: {call_id, name}
+//   event: tool_effect    data: {call_id, ok, preview, truncated}
+//   event: proposal_ready data: {proposal_id, digest, project, files, diff, diff_truncated, diff_digest}
+//   event: run_ended      data: {stop_reason, tool_effects, proposal_id}   (terminal)
+//   event: error          data: {code, message?}                           (terminal)
+
+export type CodingFileStatus = 'added' | 'modified' | 'deleted';
+
+export interface CodingFile {
+	readonly path: string;
+	readonly status: CodingFileStatus;
+}
+
+/** The run's change set, filed as a pending proposal: what the user is
+ * shown, and the digest the approval binds to. */
+export interface CodingProposal {
+	readonly proposalId: number;
+	readonly digest: string;
+	readonly project: string;
+	readonly files: readonly CodingFile[];
+	readonly diff: string;
+	readonly diffTruncated: boolean;
+}
+
+export type CodingEvent =
+	| { kind: 'started'; project: string }
+	| { kind: 'delta'; text: string }
+	| { kind: 'tool_call'; callId: string; name: string }
+	| { kind: 'tool_effect'; callId: string; ok: boolean }
+	| ({ kind: 'proposal' } & CodingProposal)
+	| { kind: 'ended'; stopReason: string; toolEffects: number; proposalId: number | null }
+	| { kind: 'error'; code: string; message: string | null };
+
+const CODING_STATUSES: readonly CodingFileStatus[] = ['added', 'modified', 'deleted'];
+
+export function parseCodingPayload(eventName: string, json: string): CodingEvent | null {
+	let body: unknown;
+	try {
+		body = JSON.parse(json);
+	} catch {
+		return null;
+	}
+	if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
+	const r = body as Record<string, unknown>;
+	switch (eventName) {
+		case 'run_started':
+			return typeof r['project'] === 'string' ? { kind: 'started', project: r['project'] } : null;
+		case 'delta':
+			return typeof r['text'] === 'string' ? { kind: 'delta', text: r['text'] } : null;
+		case 'tool_call':
+			return typeof r['call_id'] === 'string' && typeof r['name'] === 'string'
+				? { kind: 'tool_call', callId: r['call_id'], name: r['name'] }
+				: null;
+		case 'tool_effect':
+			return typeof r['call_id'] === 'string' && typeof r['ok'] === 'boolean'
+				? { kind: 'tool_effect', callId: r['call_id'], ok: r['ok'] }
+				: null;
+		case 'proposal_ready': {
+			const files = r['files'];
+			if (
+				typeof r['proposal_id'] !== 'number' ||
+				typeof r['digest'] !== 'string' ||
+				typeof r['project'] !== 'string' ||
+				typeof r['diff'] !== 'string' ||
+				!Array.isArray(files)
+			) {
+				return null;
+			}
+			const parsed: CodingFile[] = [];
+			for (const f of files as unknown[]) {
+				if (typeof f !== 'object' || f === null) return null;
+				const path = (f as Record<string, unknown>)['path'];
+				const status = (f as Record<string, unknown>)['status'];
+				if (typeof path !== 'string' || !CODING_STATUSES.includes(status as CodingFileStatus)) {
+					return null;
+				}
+				parsed.push({ path, status: status as CodingFileStatus });
+			}
+			return {
+				kind: 'proposal',
+				proposalId: r['proposal_id'],
+				digest: r['digest'],
+				project: r['project'],
+				files: parsed,
+				diff: r['diff'],
+				diffTruncated: r['diff_truncated'] === true
+			};
+		}
+		case 'run_ended': {
+			const proposalId = r['proposal_id'];
+			return {
+				kind: 'ended',
+				stopReason: typeof r['stop_reason'] === 'string' ? r['stop_reason'] : 'ended',
+				toolEffects: typeof r['tool_effects'] === 'number' ? r['tool_effects'] : 0,
+				proposalId: typeof proposalId === 'number' ? proposalId : null
+			};
+		}
+		case 'error':
+			return typeof r['code'] === 'string' && r['code'].length > 0
+				? {
+						kind: 'error',
+						code: r['code'],
+						message: typeof r['message'] === 'string' ? r['message'] : null
+					}
+				: null;
+		default:
+			return null;
+	}
+}
+
+/** The coding stream's frame reader: lines over chunk strings, one event per
+ * blank-line-terminated frame. Comments are liveness; an unreadable frame is
+ * skipped and counted. */
+export function createCodingParser(): {
+	push(chunk: string): CodingEvent[];
+	end(): CodingEvent[];
+	readonly malformed: number;
+} {
+	let buffer = '';
+	let eventName: string | null = null;
+	let data: string[] = [];
+	let malformed = 0;
+	const dispatch = (out: CodingEvent[]): void => {
+		const name = eventName;
+		const lines = data;
+		eventName = null;
+		data = [];
+		if (name === null && lines.length === 0) return;
+		const event = name === null ? null : parseCodingPayload(name, lines.join('\n'));
+		if (event === null) malformed += 1;
+		else out.push(event);
+	};
+	const line = (raw: string, out: CodingEvent[]): void => {
+		const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+		if (text.length === 0) return dispatch(out);
+		if (text.startsWith(':')) return;
+		const colon = text.indexOf(':');
+		const field = colon === -1 ? text : text.slice(0, colon);
+		let value = colon === -1 ? '' : text.slice(colon + 1);
+		if (value.startsWith(' ')) value = value.slice(1);
+		if (field === 'event') eventName = value;
+		else if (field === 'data') data.push(value);
+	};
+	return {
+		push(chunk: string): CodingEvent[] {
+			const out: CodingEvent[] = [];
+			buffer += chunk;
+			let at = buffer.indexOf('\n');
+			while (at !== -1) {
+				line(buffer.slice(0, at), out);
+				buffer = buffer.slice(at + 1);
+				at = buffer.indexOf('\n');
+			}
+			return out;
+		},
+		end(): CodingEvent[] {
+			const out: CodingEvent[] = [];
+			if (buffer.length > 0) line(buffer, out);
+			buffer = '';
+			dispatch(out);
+			return out;
+		},
+		get malformed() {
+			return malformed;
+		}
+	};
+}
+
+export interface CodingRunRequest {
+	readonly session?: string;
+	readonly project: string;
+	readonly objective: string;
+}
+
+export interface CodingHandlers {
+	onEvent(event: CodingEvent): void;
+	/** A pre-stream refusal: the kernel spoke and said no (named code). */
+	onRefusal(refusal: { status: number; code: string; message: string | null }): void;
+	onTransportFault(detail: string): void;
+}
+
+/** One coding run over the spine. `abort()` cancels the run (the kernel
+ * observes the disconnect and removes the run's copy). */
+export function codingRunSpine(request: CodingRunRequest, handlers: CodingHandlers): SpineTurn {
+	const controller = new AbortController();
+	let aborted = false;
+	const done = (async (): Promise<void> => {
+		let response: Response;
+		try {
+			await bootstrapToken();
+			response = await fetch(`${apiBase()}/chat/coding/runs`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', ...authHeaders() },
+				body: JSON.stringify({
+					project: request.project,
+					objective: request.objective,
+					...(request.session !== undefined ? { session: request.session } : {})
+				}),
+				signal: controller.signal
+			});
+		} catch (error) {
+			if (aborted || isAbort(error)) return;
+			handlers.onTransportFault(detailOf(error));
+			return;
+		}
+		if (!response.ok) {
+			const body = await response.text().catch(() => '');
+			const { code, message } = parseRefusalBody(body);
+			handlers.onRefusal({ status: response.status, code, message });
+			return;
+		}
+		if (response.body === null) {
+			handlers.onTransportFault('the coding stream has no body');
+			return;
+		}
+		const parser = createCodingParser();
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let terminal = false;
+		const deliver = (events: CodingEvent[]): boolean => {
+			for (const event of events) {
+				if (aborted) return false;
+				handlers.onEvent(event);
+				if (event.kind === 'ended' || event.kind === 'error') {
+					terminal = true;
+					return false;
+				}
+			}
+			return true;
+		};
+		try {
+			while (true) {
+				const { value, done: finished } = await reader.read();
+				if (finished) break;
+				if (!deliver(parser.push(decoder.decode(value, { stream: true })))) {
+					void reader.cancel().catch(() => {});
+					return;
+				}
+				if (parser.malformed > MAX_MALFORMED_FRAMES) {
+					void reader.cancel().catch(() => {});
+					handlers.onEvent({
+						kind: 'error',
+						code: 'contract_violation',
+						message: `the stream carried more than ${MAX_MALFORMED_FRAMES} unreadable frames`
+					});
+					return;
+				}
+			}
+			deliver(parser.end());
+			if (!terminal && !aborted) {
+				handlers.onEvent({
+					kind: 'error',
+					code: 'contract_violation',
+					message: 'the stream ended without a terminal frame'
+				});
+			}
+		} catch (error) {
+			if (aborted || isAbort(error)) return;
+			handlers.onTransportFault(detailOf(error));
+		}
+	})();
 	return {
 		abort(): void {
 			aborted = true;

@@ -416,7 +416,10 @@ function parityRowBlock(source: string, route: string): string {
 	const start = source.indexOf(`route: '${route}',`);
 	expect(start, `the census table has no row for ${route}`).toBeGreaterThan(-1);
 	const open = source.lastIndexOf('{', start);
-	const close = source.indexOf('\n\t},', start);
+	// A row closes at its own `\n\t}` (with a comma, or the table's last
+	// row without one). Reading to the end of the file instead let any later
+	// text in the test file count as this row's claims.
+	const close = source.indexOf('\n\t}', start);
 	return source.slice(open, close === -1 ? undefined : close);
 }
 

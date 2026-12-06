@@ -36,8 +36,11 @@
 		turnSpine,
 		createDeltaBuffer,
 		type SpinePosture,
+		type SpineRoute,
 		type SpineTurn
 	} from '#lib/chat/spine.js';
+	import { approveChangeSet, rejectChangeSet } from '#lib/api/coding.js';
+	import CodingRun from '#lib/components/chat/CodingRun.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import type { WireFault } from '#lib/api/client.js';
 	import {
@@ -85,6 +88,9 @@
 			 * from deterministic recall because the named posture refused. `null`
 			 * on every other turn. */
 			notice: { posture: SpinePosture; locale: string } | null;
+			/** The kernel routed this message to the coding path (or asked, or
+			 * named an unregistered path): the turn renders the coding block. */
+			coding?: SpineRoute;
 		}
 
 	/**
@@ -347,7 +353,12 @@
 	 * field untouched. */
 	function updateTurn(
 		id: number,
-		patch: { rendering?: TurnRendering; provenance?: ProvenanceBlock | null; notice?: Turn['notice'] }
+		patch: {
+			rendering?: TurnRendering;
+			provenance?: ProvenanceBlock | null;
+			notice?: Turn['notice'];
+			coding?: SpineRoute;
+		}
 	): void {
 		turns = turns.map((turn) =>
 			turn.id === id
@@ -355,7 +366,8 @@
 						...turn,
 						...(patch.rendering !== undefined ? { rendering: patch.rendering } : {}),
 						...(patch.provenance !== undefined ? { provenance: patch.provenance } : {}),
-						...(patch.notice !== undefined ? { notice: patch.notice } : {})
+						...(patch.notice !== undefined ? { notice: patch.notice } : {}),
+						...(patch.coding !== undefined ? { coding: patch.coding } : {})
 				  }
 				: turn
 		);
@@ -502,10 +514,12 @@
 		}
 	}
 
-	async function send(): Promise<void> {
-		const query = composer.trim();
+	/** `memory` re-asks a message as a memory question: the user's answer to
+	 * the kernel's route question ("answer from memory instead"). */
+	async function send(memory?: string): Promise<void> {
+		const query = memory ?? composer.trim();
 		if (query.length === 0 || streamPhase !== 'idle') return;
-		composer = '';
+		if (memory === undefined) composer = '';
 		const id = nextId++;
 		// The PENDING arm is rendered rather than showing nothing, so a turn is
 		// never an empty region: Plan 02 §4's first-paint rule is that the
@@ -533,7 +547,13 @@
 			updateTurn(id, { rendering: streamingTurn(query, committed, passages) });
 		});
 
-		const stream = turnSpine({ message: query, session, locale }, {
+		const stream = turnSpine({ message: query, session, locale, fromMemory: memory !== undefined }, {
+			onRoute: (route) => {
+				// The kernel routed the message away from memory: the coding
+				// block takes the turn (it runs, shows and asks on its own).
+				buffer.discard();
+				updateTurn(id, { coding: route });
+			},
 			onGrounding: (hits) => {
 				// The grounding hits ARE the turn's evidence (the same mapping the
 				// replay path uses, so replay == live). The citations card is built
@@ -886,7 +906,16 @@
 							: m['chat.stream.bridge_unavailable']()}
 					</p>
 				{/if}
-				{#if turn.rendering.kind === 'pending'}
+				{#if turn.coding !== undefined}
+					<CodingRun
+						route={turn.coding}
+						query={turn.rendering.query}
+						session={currentActiveKey() ?? undefined}
+						approve={approveChangeSet}
+						reject={rejectChangeSet}
+						answerFromMemory={(message) => void send(message)}
+					/>
+				{:else if turn.rendering.kind === 'pending'}
 					<!-- UI2 S9 — ONE calm searching line for the window between send and
 					     the first arrival (grounding or delta): muted, role="status" so
 					     the search announces once, no counts, no candidate numbers, no
