@@ -906,7 +906,7 @@ impl LoopDriver {
                 };
 
                 crate::agentloop::context::validate_calls(&assistant.tool_calls)
-                    .map_err(persist)?;
+                    .map_err(crate::agentloop::context::ContextError::into_loop)?;
 
                 // Persist the assistant message: the harness's message_end (outbox
                 // + its queue discipline) AND the session narrative, then settle
@@ -1051,9 +1051,10 @@ impl LoopDriver {
             return Ok(Compacted::No);
         }
         let events = self.replay(run_id, exchange.id).await?;
-        let effective = crate::agentloop::compaction::reconstruct(&events).map_err(persist)?;
-        let Some(split) =
-            crate::agentloop::compaction::admit(effective, exchange.id).map_err(persist)?
+        let effective = crate::agentloop::compaction::reconstruct(&events)
+            .map_err(crate::agentloop::context::ContextError::into_loop)?;
+        let Some(split) = crate::agentloop::compaction::admit(effective, exchange.id)
+            .map_err(crate::agentloop::context::ContextError::into_loop)?
         else {
             return Ok(Compacted::No);
         };
@@ -1117,7 +1118,7 @@ impl LoopDriver {
         // re-evaluates on the next exchange (bounded by the existing caps).
         let pressure = crate::agentloop::compaction::message_tokens(
             &crate::agentloop::context::with_summary(split.summary.as_deref(), &split.head)
-                .map_err(persist)?,
+                .map_err(crate::agentloop::context::ContextError::into_loop)?,
         )
         .map_err(persist)?;
         if let Err(denied) = self
@@ -1153,14 +1154,15 @@ impl LoopDriver {
             tools: Vec::new(),
             artifact_schema_json: None,
         };
-        crate::agentloop::context::check_request(&request).map_err(persist)?;
+        crate::agentloop::context::check_request(&request)
+            .map_err(crate::agentloop::context::ContextError::into_loop)?;
         let summary = match self.stream_summary(request, cancel, budget).await? {
             Streamed::Turn(s) => s,
             Streamed::Canceled => return Ok(Compacted::Canceled),
             Streamed::BudgetExhausted => return Ok(Compacted::No),
         };
-        let payload =
-            crate::agentloop::compaction::admission_json(&summary, &split).map_err(persist)?;
+        let payload = crate::agentloop::compaction::admission_json(&summary, &split)
+            .map_err(crate::agentloop::context::ContextError::into_loop)?;
         if cancel.is_cancelled() {
             return Ok(Compacted::Canceled);
         }
@@ -1361,7 +1363,8 @@ impl LoopDriver {
             .await?;
         match streamed {
             Streamed::Turn(text) => Ok(Streamed::Turn(
-                crate::agentloop::compaction::shape_summary(&text).map_err(persist)?,
+                crate::agentloop::compaction::shape_summary(&text)
+                    .map_err(crate::agentloop::context::ContextError::into_loop)?,
             )),
             other => Ok(other),
         }
@@ -1523,10 +1526,11 @@ impl LoopDriver {
         snapshot: &TurnSnapshot,
         history: &[crate::agentloop::context::ContextEvent],
     ) -> Result<ProviderRequest, LoopError> {
-        let effective = crate::agentloop::compaction::reconstruct(history).map_err(persist)?;
+        let effective = crate::agentloop::compaction::reconstruct(history)
+            .map_err(crate::agentloop::context::ContextError::into_loop)?;
         let messages =
             crate::agentloop::context::with_summary(effective.summary.as_deref(), &effective.tail)
-                .map_err(persist)?;
+                .map_err(crate::agentloop::context::ContextError::into_loop)?;
         let request = ProviderRequest {
             system_prompt: snapshot.prompt(),
             messages,
@@ -1541,7 +1545,8 @@ impl LoopDriver {
                 .collect(),
             artifact_schema_json: None,
         };
-        crate::agentloop::context::check_request(&request).map_err(persist)?;
+        crate::agentloop::context::check_request(&request)
+            .map_err(crate::agentloop::context::ContextError::into_loop)?;
         Ok(request)
     }
 
@@ -1663,7 +1668,8 @@ impl LoopDriver {
                         persist("context_scope_refused")
                     }
                 })?;
-            let effective = crate::agentloop::compaction::reconstruct(&events).map_err(persist)?;
+            let effective = crate::agentloop::compaction::reconstruct(&events)
+                .map_err(crate::agentloop::context::ContextError::into_loop)?;
             let live = |e: &&crate::agentloop::context::ContextEvent| {
                 e.exchange_id == Some(exchange_id) && e.row.kind != "compaction"
             };
@@ -3167,6 +3173,63 @@ mod tests {
         assert_eq!(raw, 0, "audit evidence stores hashes, not payloads");
     }
 
+    /// loops-harden item 3: a secret marker in the context ends the
+    /// exchange with a named terminal outcome (`context_content_refused`),
+    /// settled and released, never a kept claim; and the tripwire matches on
+    /// token boundaries, so `disk-` / `risk-` prose runs normally.
+    #[test]
+    fn a_tripwire_match_ends_the_exchange_named_and_prose_does_not_trip() {
+        rt().block_on(async {
+            let f = fixture(vec![scripted_text("done")]);
+            let outcome = f
+                .driver
+                .run_turns(
+                    1,
+                    "the disk-full alarm is risk-based",
+                    &CancellationToken::new(),
+                )
+                .await
+                .expect("ordinary prose runs");
+            assert!(
+                matches!(outcome, RunOutcome::Completed { .. }),
+                "{outcome:?}"
+            );
+            let f = fixture(vec![scripted_text("unused")]);
+            let outcome = f
+                .driver
+                .run_turns(
+                    1,
+                    "use key sk-live0123456789abcdef",
+                    &CancellationToken::new(),
+                )
+                .await
+                .expect("a tripwire match terminalizes the exchange");
+            assert!(
+                matches!(
+                    outcome,
+                    RunOutcome::ProviderFailed {
+                        failure: ProviderError::ContentRefused
+                    }
+                ),
+                "{outcome:?}"
+            );
+            assert_eq!(
+                ProviderError::ContentRefused.code(),
+                "context_content_refused"
+            );
+            assert_eq!(
+                f.driver.harness.phase(),
+                brain_engine_sdk::harness::Phase::Idle
+            );
+            // The claim was released: a second exchange can run.
+            let again = f
+                .driver
+                .run_turns(1, "plain follow-up", &CancellationToken::new())
+                .await;
+            assert!(again.is_ok(), "the run is not stuck: {again:?}");
+        });
+    }
+
     #[test]
     fn r4_provider_start_error_settles() {
         rt().block_on(async {
@@ -4543,13 +4606,27 @@ mod tests {
             ] {
                 let f = fixture(vec![scripted_text(&summary)]);
                 seed_compaction_pressure(&f, 25, 4_000, "pressure");
-                let error = f
+                let result = f
                     .driver
                     .run_turns(1, "current", &CancellationToken::new())
-                    .await
-                    .unwrap_err();
-                assert!(error.to_string().contains(reason));
-                assert!(!error.to_string().contains(&summary));
+                    .await;
+                if reason == "context_sensitive_content" {
+                    // loops-harden item 3: a tripwire match is a named
+                    // terminal outcome, not a kept-claim persist error.
+                    assert!(
+                        matches!(
+                            result,
+                            Ok(RunOutcome::ProviderFailed {
+                                failure: ProviderError::ContentRefused
+                            })
+                        ),
+                        "{result:?}"
+                    );
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.to_string().contains(reason));
+                    assert!(!error.to_string().contains(&summary));
+                }
                 assert_eq!(f.provider.requests().len(), 1);
                 assert!(!session_kinds(&f).iter().any(|(_, k)| k == "compaction"));
             }

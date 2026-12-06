@@ -99,6 +99,21 @@ impl std::fmt::Display for ContextError {
 }
 impl std::error::Error for ContextError {}
 
+impl ContextError {
+    /// The tripwire classes end the exchange with a named terminal outcome
+    /// (nothing is dispatched); every other class stays a persist refusal.
+    pub(crate) fn into_loop(self) -> crate::agentloop::run_loop::LoopError {
+        match self {
+            Self::SensitiveContent | Self::SuspiciousContent => {
+                crate::agentloop::run_loop::LoopError::Provider(
+                    crate::agentloop::provider::ProviderError::ContentRefused,
+                )
+            }
+            other => crate::agentloop::run_loop::LoopError::Persist(other.to_string()),
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedUsage {
@@ -571,6 +586,16 @@ fn normalized(text: &str) -> String {
 /// Bounded marker detection, not entropy analysis or a complete secret scanner.
 /// Covers common credential assignments, bearer headers and private-key/provider
 /// token prefixes. Encoded arbitrary secrets and unmarked secrets remain a ceiling.
+/// `marker` occurs in `haystack` at a token start: the byte before it is not
+/// an ASCII letter or digit. "disk-full" and "risk-based" do not hold `sk-`.
+fn contains_token(haystack: &str, marker: &str) -> bool {
+    haystack.match_indices(marker).any(|(at, _)| {
+        haystack.as_bytes()[..at]
+            .last()
+            .is_none_or(|b| !b.is_ascii_alphanumeric())
+    })
+}
+
 fn tripwire(text: &str) -> Result<(), ContextError> {
     let lower = text.to_ascii_lowercase();
     let compact: String = lower
@@ -588,7 +613,7 @@ fn tripwire(text: &str) -> Result<(), ContextError> {
         "akia",
     ]
     .iter()
-    .any(|marker| lower.contains(marker))
+    .any(|marker| contains_token(&lower, marker))
         || [
             "api_key",
             "apikey",
@@ -1435,6 +1460,33 @@ mod tests {
             shape_document(r#"{"api\\u005fkey":"synthetic"}"#),
             Err(ContextError::SensitiveContent)
         );
+    }
+
+    /// loops-harden item 3: token markers match on a token boundary only.
+    #[test]
+    fn the_tripwire_matches_markers_on_token_boundaries() {
+        for prose in [
+            "the disk-full alarm",
+            "a risk-based review",
+            "inside words: sghp_x, axoxb-y, malakia",
+            "kask-ed",
+        ] {
+            assert_eq!(tripwire(prose), Ok(()), "{prose}");
+        }
+        for secret in [
+            "sk-live0123",
+            "key=(sk-live0123)",
+            "token: ghp_abc",
+            "AKIAABCDEFGH",
+            "x xoxb-123",
+            "Bearer abc",
+        ] {
+            assert_eq!(
+                tripwire(secret),
+                Err(ContextError::SensitiveContent),
+                "{secret}"
+            );
+        }
     }
 
     /// F7: the GDL phase instruction lands on the `user` replay arm mixing

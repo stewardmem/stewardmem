@@ -233,6 +233,9 @@ pub(crate) enum ProviderError {
     Timeout,
     /// The consumer cancelled the stream.
     Cancelled,
+    /// The kernel refused to send the request: the context tripped the
+    /// secret or injection tripwire. Nothing was dispatched to the provider.
+    ContentRefused,
 }
 
 impl ProviderError {
@@ -243,6 +246,7 @@ impl ProviderError {
             Self::Malformed => "provider_response_invalid",
             Self::Timeout => "provider_timeout",
             Self::Cancelled => "provider_cancelled",
+            Self::ContentRefused => "context_content_refused",
         }
     }
 }
@@ -255,6 +259,7 @@ impl std::fmt::Display for ProviderError {
             Self::Malformed => "provider response invalid",
             Self::Timeout => "provider timeout",
             Self::Cancelled => "provider stream cancelled",
+            Self::ContentRefused => "context content refused before dispatch",
         })
     }
 }

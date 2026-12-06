@@ -493,7 +493,7 @@ fn stream_error(failure: WireFailure) -> StreamError {
     };
     let code = failure.code().to_string();
     match failure {
-        ProviderError::Refused => StreamError::Upstream(code),
+        ProviderError::Refused | ProviderError::ContentRefused => StreamError::Upstream(code),
         ProviderError::Malformed => StreamError::Protocol(code),
         ProviderError::Unavailable | ProviderError::Timeout | ProviderError::Cancelled => {
             StreamError::Transport(code)

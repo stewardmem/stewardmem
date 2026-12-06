@@ -100,6 +100,10 @@ fn refused_from_provider(e: ProviderError) -> HandlerError {
             "provider stream cancelled",
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
         ),
+        ProviderError::ContentRefused => HandlerError::unprocessable(
+            "context_content_refused",
+            "the case context tripped the secret or injection screen; nothing was sent",
+        ),
     }
 }
 
