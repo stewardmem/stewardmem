@@ -481,6 +481,19 @@ impl Executor for CoderExecutor {
                 &mut context,
             );
 
+            // The run's usage, folded by the loop from the engine's own
+            // reports: one event, so the consumer's totals are the engine's.
+            if (outcome.usage.input > 0 || outcome.usage.output > 0)
+                && tx
+                    .blocking_send(Ok(ExecutorEvent::Usage {
+                        input_tokens: outcome.usage.input,
+                        output_tokens: outcome.usage.output,
+                    }))
+                    .is_err()
+            {
+                cancelled_for_body.store(true, Ordering::SeqCst);
+            }
+
             if audit_failed
                 && tx
                     .blocking_send(Err(ExecutorError::Unavailable(

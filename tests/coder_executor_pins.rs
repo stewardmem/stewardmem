@@ -927,3 +927,43 @@ fn the_seam_refuses_git_state() {
         .expect("a dotted name is fine");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The run's usage reaches the seam: the crate loop folds the engine's
+/// usage reports into its outcome, and the executor sends it as one
+/// `Usage` event before the run ends. Without it the chat route's
+/// `run_ended` reports zero tokens for a run the engine billed.
+#[test]
+fn the_run_reports_its_usage() {
+    let workdir = temp_workdir("usage");
+    let provider = Arc::new(SeamScript::new(vec![wire_run(None, Some("done"))]));
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(
+            util::temp_pool(),
+        )),
+    );
+    let envelope = CapabilityEnvelope {
+        max_turns: 2,
+        max_wall: std::time::Duration::from_secs(30),
+        ..CapabilityEnvelope::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("the seam admits the run");
+    let (mut input, mut output) = (0u64, 0u64);
+    while let Some(event) = rx.blocking_recv() {
+        if let Ok(ExecutorEvent::Usage {
+            input_tokens,
+            output_tokens,
+        }) = event
+        {
+            input += input_tokens;
+            output += output_tokens;
+        }
+    }
+    assert_eq!(
+        (input, output),
+        (10, 3),
+        "the wire's usage reached the seam"
+    );
+}
