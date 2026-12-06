@@ -1138,7 +1138,10 @@ pub async fn approve_proposal(
             )
             .map_err(|e| {
                 if let Some(detail) = e.detail() {
-                    tracing::warn!("coding change set {id} not applied: {detail}");
+                    tracing::warn!(
+                        detail = %crate::server::router::memory::LogValue::new(detail),
+                        "coding change set {id} not applied"
+                    );
                 }
                 if e.is_conflict() {
                     HandlerError::conflict_with(e.code(), e.message(), serde_json::json!({}))
