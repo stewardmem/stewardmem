@@ -333,6 +333,14 @@ that do are recorded for the operator, not landed. No wire shape moves.
 - Dead code removed (four unread `BRAIN_CODER_*` readers, an unused
   outcome, `cited_articles`, `type_anchor`) and stale comments corrected.
 
+### Measured
+
+- **One coding run against a real engine** (Arm 2 on llama-server, a
+  scratch kernel, 2026-12-06): routed, ran to `Completed`, approved; the
+  checkout's diff matched the proposal's digest, the project's tests
+  passed, and the audit chain verified. Three of the findings above came
+  from it. Record: `docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md` §4c.
+
 ### Owed
 
 - **`tool_call` carries no arguments**, so a watcher cannot see which

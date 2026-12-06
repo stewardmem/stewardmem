@@ -177,8 +177,31 @@ locales. The language list is OS-version dependent.
   crates' clippy, census (re-derived), deny, the full suite (4,485
   passed), the badge by `scripts/badges.sh --verify-count`, and the
   shell's check, lint and vitest suite.
-- **Not verified here:** a coding run against a real engine (Arm 2 on
-  llama-server) from the app. Every pin uses a stub engine.
+- **Not verified here:** a coding run against a real engine from the
+  app. Every pin uses a stub engine.
+
+## 4c · One coding run against a real engine, added 2026-12-07
+
+Run on 2026-12-06 at `029b1432`: a test kernel with its own scratch
+store, the pinned llama-server serving Arm 2 on loopback, one registered
+project (a small Rust crate). Driven over HTTP, not from the app.
+
+- `POST /chat/turns` with an imperative naming the project: `route`,
+  path coding, that project.
+- `POST /chat/coding/runs`: 78 s, stop reason `Completed`, 8 tool calls
+  (glob 3, read 3, edit 2), every effect ok, one proposal (one file
+  modified). The project's checkout was unchanged until the approval.
+- The approval (`/proposals/1/approve?digest=…`): 200, one file applied.
+  The checkout's diff hashes to the proposal's `diff_digest`; the
+  crate's tests pass 2 of 2, one of them written by the model.
+- The scratch store's audit chain: 16 rows (the run, 8 tool effects,
+  the run's end, the turn, the file, the approval); `/audit/verify` ok.
+- **Three findings, handled in the loop-wiring audit** (`16f0cd63` to
+  `bb9b26db`): `run_ended` reported 0 tokens (the executor never sent
+  the loop's usage; fixed, `4c742b83`); a tool's output reached the user
+  as a `delta`, as if the model had said it, and `tool_effect.preview`
+  was always empty (fixed, `6f8f2964`); `tool_call` carries no arguments
+  (a wire change, owed to a later round).
 
 ## 5 · Recorded, not fixed here
 
