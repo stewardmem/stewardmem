@@ -472,7 +472,7 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (234): rp8-replan W5's POST /v1/pi/stream (2026-12-03) - the
     // pi-native model proxy (no tool execution); openapi.yaml + docs/api.md
     // + gen:api in the same commit. A named act, not drift.
-    const OPEN_ROUTES: usize = 234;
+    const OPEN_ROUTES: usize = 235;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -501,7 +501,7 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (223): rp8-replan W5's POST /v1/pi/stream (2026-12-03) - Read
     // on global, the /chat/turns posture (a model call, no store read or
     // write). A named act, not drift.
-    const OPEN_GATES: usize = 223;
+    const OPEN_GATES: usize = 224;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
@@ -521,11 +521,11 @@ fn r48_the_route_tables_are_unchanged() {
         .count();
     assert_eq!(
         routes, OPEN_ROUTES,
-        "OPENAPI_ROUTES holds {routes} rows; the count moves only with a round that names its routes (rp8-replan W5, 2026-12-03, moved it 233 -> 234 with POST /v1/pi/stream)"
+        "OPENAPI_ROUTES holds {routes} rows; the count moves only with a round that names its routes (rp8-replan W5, 2026-12-03, moved it 233 -> 234 with POST /v1/pi/stream; chat-truth-contract C2, 2026-12-05, moved it 234 -> 235 with POST /chat/coding/runs)"
     );
     assert_eq!(
         gates, OPEN_GATES,
-        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (rp8-replan W5, 2026-12-03, moved it 222 -> 223 with POST /v1/pi/stream's Read gate)"
+        "AUTHZ_GATES holds {gates} rows; the count moves only with a round that names its gates (rp8-replan W5, 2026-12-03, moved it 222 -> 223 with POST /v1/pi/stream's Read gate; chat-truth-contract C2, 2026-12-05, moved it 223 -> 224 with POST /chat/coding/runs's Write gate)"
     );
 
     let role = read_repo("src/role.rs");

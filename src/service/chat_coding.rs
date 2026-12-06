@@ -22,6 +22,12 @@ pub enum ResolveError {
     Unregistered { named: String },
 }
 
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message())
+    }
+}
+
 impl ResolveError {
     /// The wire's named code for the refusal (400).
     pub fn code(&self) -> &'static str {

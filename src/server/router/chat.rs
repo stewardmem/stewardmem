@@ -46,11 +46,12 @@ pub fn turn_router() -> Router<Arc<AppState>> {
 /// Its authz row is `("/chat/coding/runs", "Write")` in `AUTHZ_GATES`.
 pub fn coding_run_router() -> Router<Arc<AppState>> {
     use axum::http::StatusCode;
+    use axum::routing::post;
     use std::time::Duration;
     Router::new()
         .route(
             "/chat/coding/runs",
-            axum::routing::post(crate::handlers::chat_coding::coding_run),
+            post(crate::handlers::chat_coding::coding_run),
         )
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(

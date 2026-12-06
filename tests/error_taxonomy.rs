@@ -29,6 +29,10 @@ use std::path::{Path, PathBuf};
 /// (hashes/keys/vectors), `service` (operator workflows), `workflow`
 /// (governed lanes), `http` (the wire envelope).
 const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
+    // The coding run's project resolution. `input`: the name is the
+    // request's. The Display is the refusal's fixed message, the same one
+    // the route answers with — no path, no secret.
+    ("ResolveError", "service/chat_coding.rs", "input", "display"),
     (
         "BridgeError",
         "agentloop/bridge_afm.rs",
