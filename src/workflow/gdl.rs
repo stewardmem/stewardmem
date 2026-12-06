@@ -5827,8 +5827,12 @@ pub(crate) fn escalate_overdue_return_contracts(
         stmt.query_map([BACK_REFERRAL_ROW_KIND], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
-        .map(|it| it.filter_map(Result::ok).collect())
-        .map_err(checkpoint::persist_error)?
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .map_err(|_| {
+            checkpoint::persist_error(
+                "undecodable back-referral row — the sweep refuses fail-closed",
+            )
+        })?
     };
     // Latest state per (run, contract), in first-seen order.
     let mut order: Vec<(i64, String)> = Vec::new();
@@ -15008,6 +15012,48 @@ all VDs not; fw 2.10 flashed last week; tsr://node-042 sel://events";
                 .unwrap();
             assert_eq!(rows, 1, "{kind} commits with the handoff");
         }
+    }
+
+    /// A back-referral row the sweep cannot decode refuses the sweep
+    /// fail-closed (the scoreboard's stated law), never a silent skip that
+    /// lets an overdue contract read as merely open.
+    #[test]
+    fn an_undecodable_back_referral_row_refuses_the_sweep() {
+        register_sqlite_vec();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mgr = crate::pool::SqliteConnectionManager::file(tmp.path());
+        let pool: Pool = r2d2::Pool::builder().max_size(4).build(mgr).unwrap();
+        run_migration(&mut pool.get().unwrap(), config::DB_MMAP_SIZE_MIB).unwrap();
+        let mut conn = pool.get().unwrap();
+        conn.execute(
+            "INSERT INTO workflow_runs(domain, kind, state_json, state_revision, status, created_at, updated_at)
+             VALUES ('acme', 'troubleshoot', '{}', 0, 'active', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let contract: BackReferralContract = serde_json::from_value(serde_json::json!({
+            "referrer": "l1:steward-dpc", "receiver": "eng-storage",
+            "clinical_question": "confirm the battery",
+            "required_report": ["finding", "treatment_plan", "follow_up"],
+            "status": "open",
+        }))
+        .unwrap();
+        {
+            let mut tx = super::super::tx::WorkflowTx::begin(&mut conn).unwrap();
+            write_back_referral_row(tx.tx(), 1, "owner", &contract, "P3", 1_000_000).unwrap();
+            tx.commit().unwrap();
+        }
+        // The row's payload stops being text (storage damage, a foreign
+        // writer): the column no longer decodes as a String.
+        conn.execute(
+            "UPDATE agent_session_events SET payload_json = X'FF00' WHERE kind = 'back_referral'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            escalate_overdue_return_contracts(&mut conn, 2_000_000).is_err(),
+            "the sweep refuses instead of skipping the row"
+        );
     }
 
     #[test]
