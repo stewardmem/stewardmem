@@ -96,7 +96,24 @@ locales. The language list is OS-version dependent.
 - Live pins on both tiers: the empty-store turn is the kernel's notice on
   the on-device tier and on the real MLX tier.
 
-## 4a · The coding route (D6 stage C2) and the OCR bound, added 2026-12-06
+## 4a · The route classifier, the coding route, and two flakes, added 2026-12-06
+
+- **The route classifier** (D6 stage C1, 848c0777):
+  `src/service/chat_route.rs`, a pure function from a message to recall,
+  coding, ask or unregistered, decided before any model runs. Recall is
+  the default; coding needs an imperative AND a registered project; two
+  named projects ask; an unregistered path is named back and never
+  searched for; a follow-up instruction stays on the coding path. Eight
+  truth-table pins. The table was red first on a possessive ("fix brain
+  server's read path"), so the matcher treats any non-alphanumeric
+  character as a word boundary.
+- **The history-pressure pin, fixed** (0dd83cd4). The macOS lane's test
+  was refused intermittently by Apple's guardrail ("May contain unsafe
+  content": 2 passes in 5 with the guides, 3 in 4 without). Its filler
+  was one word repeated over a thousand times. It is now prose, sized so
+  the trimmer can drop every exchange (a first prose attempt at twelve
+  repeats failed 6 of 6 with a raw overflow). 8 of 8 runs pass, no
+  guardrail refusals, and the anti-vacuity assertion still holds.
 
 - **The route.** `POST /chat/coding/runs` (aeab6d25, 8d2145ab): Write
   gate, registered projects only (`BRAIN_CODING_PROJECTS`, empty by
@@ -132,11 +149,6 @@ locales. The language list is OS-version dependent.
 
 ## 5 · Recorded, not fixed here
 
-- **A live-model test is non-deterministic on a guardrail.** The macOS
-  lane's history-pressure test makes many live generations and is
-  intermittently refused with "May contain unsafe content": counted
-  across both builds that day, 2 passes in 5 with the guides, 3 in 4
-  without. The control failing at all shows the guides did not cause it.
 - **The span matcher's floor.** A sentence under six words shared with a
   long memory is not matched ("Do not burst blisters."). It predates this
   round.

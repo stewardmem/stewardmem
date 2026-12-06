@@ -45,6 +45,12 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 ## Open commitments
 
 - **v1.29.49** — the claim gate should also scan the newest changelog section.
+- **chat-truth-contract (2026-12-06)**: open: stage C3, the approval
+  before a coding run's first write to the user's files; T3 (the claim
+  schema on the MLX tier) reopens only if the chat default moves to an
+  MLX tier or derived-claim verdicts prove too coarse on a labelled set;
+  the span matcher's six-word floor misses a short sentence a long memory
+  carries.
 - **SI0 CLOSED (2026-11-29); SI1+SI2 LANDED (2026-11-30); SI3–SI6
   RE-PLANNING-PENDING** — si1: the bench runner computes (`brain
   scaffold-bench`), the route records (`POST /workflow/scaffolds/

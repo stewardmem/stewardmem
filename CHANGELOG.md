@@ -368,8 +368,20 @@ kernel puts on an answer is backed by something the kernel checked.**
   `brain verify`"); it names `POST /verify`, and a pin checks every
   `brain <word>` the CLI's strings hold against its one subcommand table.
 
-The same round then landed the chat's coding route (D6 stage C2) and a
-fix for the OCR flake:
+The same round then landed the route classifier and the chat's coding
+route (stages C1 and C2 of the coding path in one conversation), a fix
+for the OCR flake, and a fix for the flaky history-pressure pin:
+
+- **The route classifier.** A pure function in the kernel,
+  `service::chat_route::classify`, turns a message into one of four
+  paths before any model runs: recall (the default), coding (an
+  imperative AND a registered project), ask (two registered projects
+  named), or unregistered (a path that is not registered, named back and
+  never searched for). A follow-up inside a coding conversation stays on
+  the coding path while it is an instruction. With no registered project
+  every message is recall. Eight truth-table pins; the table caught a
+  possessive ("brain server's") that defeated the first matcher.
+  (848c0777)
 
 - **`POST /chat/coding/runs`, one governed coding run, streamed.** The
   gate is Write. The project must be registered (`BRAIN_CODING_PROJECTS`,
@@ -403,11 +415,16 @@ fix for the OCR flake:
   `scripts/badges.sh --verify-count` at its summing step. The stub is now
   a guard the test holds, killed and reaped at the test's end. (e7b2e7a7)
 
-Recorded, not fixed here: the macOS lane's history-pressure test is
-non-deterministic on Apple's guardrail (counted across both builds: 2
-passes in 5 with the guides, 3 in 4 without); the span matcher's six-word
-floor misses a short sentence a long memory carries; an empty-store turn
-now files a capture proposal, as every abstaining turn does. Evidence:
+- **The macOS lane's history-pressure pin is no longer flaky.** Its
+  filler was one word repeated over a thousand times, and that shape is
+  what Apple's guardrail refused ("May contain unsafe content", 2 passes
+  in 5 on one build, 3 in 4 on the other). The filler is now prose,
+  sized so the trimmer can drop every exchange: 8 of 8 runs pass, and
+  the pin still holds the run to the budget. (0dd83cd4)
+
+Recorded, not fixed here: the span matcher's six-word floor misses a
+short sentence a long memory carries; an empty-store turn now files a
+capture proposal, as every abstaining turn does. Evidence:
 `docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md`.
 
 ## [Unreleased] — 2026-12-01 — M2: the code index gets its first consumer, and the "nothing consumes it" law retires
