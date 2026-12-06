@@ -880,3 +880,50 @@ fn a_run_that_cannot_audit_its_start_never_starts() {
         "the provider was never invoked"
     );
 }
+
+/// The body cannot touch git's own state. A run worktree's `.git` is a
+/// file naming its git directory; a body that rewrites it can point the
+/// kernel's later `git add -A` at a repository it built, whose config
+/// runs a command (`core.fsmonitor`). Every spelling of a `.git` segment
+/// refuses, for reads and writes, and so does a symlink that resolves
+/// into one.
+#[cfg(unix)]
+#[test]
+fn the_seam_refuses_git_state() {
+    use brain_engine_sdk::env::FsSeam as _;
+    let root = temp_workdir("git-state");
+    std::fs::write(root.join(".git"), "gitdir: /somewhere/real\n").expect(".git file");
+    std::fs::create_dir_all(root.join("sub/.git")).expect("nested git dir");
+    std::os::unix::fs::symlink(root.join(".git"), root.join("innocent")).expect("symlink");
+    let seam = brain_server::agentloop::executor_impl::WorkspaceSeam::new(&root);
+
+    for path in [
+        ".git",
+        ".GIT",
+        ".Git/config",
+        "sub/.git/config",
+        "./.git",
+        ".git.",
+        "innocent",
+    ] {
+        assert!(
+            seam.write(path, "gitdir: fake\n").is_err(),
+            "the write to {path} is refused"
+        );
+        assert!(seam.read(path).is_err(), "the read of {path} is refused");
+    }
+    let abs = root.join(".git");
+    assert!(seam.write(&abs.to_string_lossy(), "x").is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join(".git")).expect("read"),
+        "gitdir: /somewhere/real\n",
+        "the .git file is untouched"
+    );
+
+    // Names that only look alike still work.
+    seam.write(".gitignore", "target\n")
+        .expect(".gitignore is a file of the tree");
+    seam.write("docs/my.git.notes", "ok")
+        .expect("a dotted name is fine");
+    let _ = std::fs::remove_dir_all(&root);
+}

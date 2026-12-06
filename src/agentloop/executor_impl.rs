@@ -62,6 +62,31 @@ impl WorkspaceSeam {
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, EnvError> {
+        let resolved = self.resolve_rooted(path)?;
+        // Git's own state is never the body's: a rewritten `.git` file in a
+        // run worktree points the kernel's `git add -A` at a repository the
+        // body built, whose config runs a command. Checked on the resolved
+        // form too, so a symlink into `.git` refuses as well.
+        let lexical = Path::new(path);
+        let lexical = lexical
+            .strip_prefix(&self.raw_root)
+            .or_else(|_| lexical.strip_prefix(&self.root))
+            .unwrap_or(lexical);
+        if names_git_state(lexical)
+            || resolved
+                .strip_prefix(&self.root)
+                .or_else(|_| resolved.strip_prefix(&self.raw_root))
+                .map(names_git_state)
+                .unwrap_or(true)
+        {
+            return Err(EnvError::Denied(format!(
+                "git state is not the body's: {path}"
+            )));
+        }
+        Ok(resolved)
+    }
+
+    fn resolve_rooted(&self, path: &str) -> Result<PathBuf, EnvError> {
         if path.split('/').any(|seg| seg == "..") {
             return Err(EnvError::Denied(format!("path escapes the root: {path}")));
         }
@@ -126,6 +151,19 @@ impl WorkspaceSeam {
             }
         }
     }
+}
+
+/// Does any component of `path` name git's state directory? Compared
+/// case-insensitively (APFS and NTFS are case-insensitive by default) and
+/// with trailing dots and spaces dropped (NTFS drops them on open).
+fn names_git_state(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        std::path::Component::Normal(name) => name
+            .to_str()
+            .map(|n| n.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git"))
+            .unwrap_or(true),
+        _ => false,
+    })
 }
 
 impl WorkspaceSeam {
