@@ -508,7 +508,7 @@ impl Executor for GjcExecutor {
             .audit(
                 AuditKind::Workflow,
                 GJC_AUDIT_ACTOR,
-                &task.session_id,
+                &crate::agentloop::executor_impl::audit_target("session", &task.session_id),
                 AuditStatus::Ok,
                 &format!("gjc run started (tools {})", tools.join(",")),
             )
@@ -519,7 +519,7 @@ impl Executor for GjcExecutor {
             let closed = self.host.audit(
                 AuditKind::Workflow,
                 GJC_AUDIT_ACTOR,
-                &task.session_id,
+                &crate::agentloop::executor_impl::audit_target("session", &task.session_id),
                 AuditStatus::Denied,
                 &format!("gjc run ended: {why}"),
             );
@@ -667,7 +667,7 @@ impl Executor for GjcExecutor {
                         .audit(
                             AuditKind::Workflow,
                             GJC_AUDIT_ACTOR,
-                            call_id,
+                            &crate::agentloop::executor_impl::audit_target("tool", call_id),
                             status,
                             "gjc tool effect",
                         )
@@ -742,7 +742,7 @@ impl Executor for GjcExecutor {
                 .audit(
                     AuditKind::Workflow,
                     GJC_AUDIT_ACTOR,
-                    &session,
+                    &crate::agentloop::executor_impl::audit_target("session", &session),
                     status,
                     &format!(
                         "gjc run ended: {} after {turns} turn(s), {effects} tool effect(s)",

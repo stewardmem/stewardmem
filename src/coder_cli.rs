@@ -373,7 +373,10 @@ fn audit_print_run(
             host.audit(
                 brain_engine_sdk::host::AuditKind::Workflow,
                 "coder_print",
-                v.get("call_id").and_then(|c| c.as_str()).unwrap_or("?"),
+                &crate::agentloop::executor_impl::audit_target(
+                    "tool",
+                    v.get("call_id").and_then(|c| c.as_str()).unwrap_or("?"),
+                ),
                 if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
                     brain_engine_sdk::host::AuditStatus::Ok
                 } else {

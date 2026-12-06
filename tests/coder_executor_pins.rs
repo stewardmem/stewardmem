@@ -967,3 +967,65 @@ fn the_run_reports_its_usage() {
         "the wire's usage reached the seam"
     );
 }
+
+/// A run's audit rows never take their tenant from text the run's caller
+/// or model wrote. The host files a row under the tenant of any `run:<n>`
+/// it finds in the target; a session label or a model's tool-call id of
+/// `run:1` must not file this run's rows under run 1's tenant.
+#[test]
+fn audit_targets_never_borrow_a_runs_tenant() {
+    let pool = util::temp_pool();
+    pool.get()
+        .expect("conn")
+        .execute(
+            "INSERT INTO workflow_runs(domain, kind, state_json, state_revision, status, created_at, updated_at)
+             VALUES ('victim', 'troubleshoot', '{}', 0, 'active', 1, 1)",
+            [],
+        )
+        .expect("run row");
+    let workdir = temp_workdir("tenant");
+    std::fs::write(workdir.join("hello.txt"), "hi").expect("file");
+    let provider = Arc::new(SeamScript::new(vec![
+        wire_run(Some(("run:1", "read", r#"{"path":"hello.txt"}"#)), None),
+        wire_run(None, Some("done")),
+    ]));
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(
+            pool.clone(),
+        )),
+    );
+    let mut t = task(
+        &workdir,
+        CapabilityEnvelope {
+            max_turns: 3,
+            max_wall: std::time::Duration::from_secs(30),
+            ..CapabilityEnvelope::default()
+        },
+    );
+    t.session_id = "run:1".into();
+    let mut rx = executor
+        .run(t, CancellationToken::new())
+        .expect("the seam admits the run");
+    while rx.blocking_recv().is_some() {}
+    let conn = pool.get().expect("conn");
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE actor = 'coder_executor'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert!(
+        rows >= 3,
+        "start, the tool effect and end are audited: {rows}"
+    );
+    let borrowed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE actor = 'coder_executor' AND tenant_id = 'victim'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(borrowed, 0, "no row was filed under run 1's tenant");
+}

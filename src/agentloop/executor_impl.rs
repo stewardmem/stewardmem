@@ -153,6 +153,21 @@ impl WorkspaceSeam {
     }
 }
 
+/// An audit target built by the kernel from text a caller or model wrote
+/// (a session label, a tool-call id). The host files a row under the
+/// tenant of any `run:<n>` in its target, so every `:` is neutralized and
+/// the text is cut: the written text can never choose the row's tenant.
+pub(crate) fn audit_target(scope: &str, raw: &str) -> String {
+    let mut cleaned: String = raw
+        .chars()
+        .map(|c| if c == ':' || c.is_control() { '_' } else { c })
+        .collect();
+    if cleaned.len() > 128 {
+        cleaned.truncate(cleaned.floor_char_boundary(128));
+    }
+    format!("{scope}/{cleaned}")
+}
+
 /// Does any component of `path` name git's state directory? Compared
 /// case-insensitively (APFS and NTFS are case-insensitive by default) and
 /// with trailing dots and spaces dropped (NTFS drops them on open).
@@ -292,7 +307,7 @@ impl Executor for CoderExecutor {
             .audit(
                 brain_engine_sdk::host::AuditKind::Workflow,
                 "coder_executor",
-                &task.session_id,
+                &audit_target("session", &task.session_id),
                 brain_engine_sdk::host::AuditStatus::Ok,
                 "coder run started",
             )
@@ -431,7 +446,7 @@ impl Executor for CoderExecutor {
                                 let audited = host.audit(
                                     brain_engine_sdk::host::AuditKind::Workflow,
                                     "coder_executor",
-                                    call_id,
+                                    &audit_target("tool", call_id),
                                     if *ok {
                                         brain_engine_sdk::host::AuditStatus::Ok
                                     } else {
@@ -508,7 +523,7 @@ impl Executor for CoderExecutor {
             let closed = host.audit(
                 brain_engine_sdk::host::AuditKind::Workflow,
                 "coder_executor",
-                &task.session_id,
+                &audit_target("session", &task.session_id),
                 if audit_failed {
                     brain_engine_sdk::host::AuditStatus::Denied
                 } else {
