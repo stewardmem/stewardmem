@@ -407,6 +407,11 @@ impl Executor for CoderExecutor {
             let mut audit_failed = false;
 
             let mut tool_effects = 0u64;
+            // The latest display preview per tool call, held until the
+            // call ends: a tool's output rides its `ToolResult`, never a
+            // `TextDelta` (which the chat route shows as the model's words).
+            let mut previews: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
             let outcome = brain_coder_core::loop_::run_loop::run_loop(
                 brain_coder_core::loop_::run_loop::LoopDeps {
                     stream_fn: provider.as_ref(),
@@ -431,11 +436,12 @@ impl Executor for CoderExecutor {
                                 name: format!("tool:{name}:{call_id}"),
                             }),
                             brain_coder_core::events::AgentEvent::ToolExecutionUpdate {
+                                call_id,
                                 preview,
-                                ..
-                            } => Some(ExecutorEvent::TextDelta {
-                                text: preview.clone(),
-                            }),
+                            } => {
+                                previews.insert(call_id.clone(), preview.clone());
+                                None
+                            }
                             brain_coder_core::events::AgentEvent::ToolExecutionEnd {
                                 call_id,
                                 ok,
@@ -465,12 +471,19 @@ impl Executor for CoderExecutor {
                                 // The receipt on the seam's own vocabulary:
                                 // the effect's id and whether it succeeded.
                                 // The audit Phase below it stays (the RP6
-                                // pins count it).
+                                // pins count it). The preview is the
+                                // crate's display cut: a successful result
+                                // that reaches the cap was cut (a refusal
+                                // is never cut).
+                                let preview_text = previews.remove(call_id).unwrap_or_default();
+                                let preview_cut = *ok
+                                    && preview_text.len() + 4
+                                        > brain_coder_core::loop_::run_loop::DISPLAY_PREVIEW_CAP;
                                 let _ = tx.blocking_send(Ok(ExecutorEvent::ToolResult {
                                     call_id: call_id.clone(),
                                     ok: *ok,
-                                    preview: String::new(),
-                                    truncated: false,
+                                    preview: preview_text,
+                                    truncated: preview_cut,
                                 }));
                                 Some(ExecutorEvent::Phase {
                                     name: format!("audit:tool:{call_id}"),

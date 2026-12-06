@@ -520,6 +520,9 @@ fn drain_run(
             }
             ExecutorEvent::TextDelta { text } => stream.push(format!("text:{text}")),
             ExecutorEvent::Phase { name } => stream.push(format!("phase:{name}")),
+            // A tool's output (a refusal included) rides its result's
+            // preview, never a text delta.
+            ExecutorEvent::ToolResult { preview, .. } => stream.push(format!("result:{preview}")),
             _ => {}
         }
     }
@@ -1028,4 +1031,64 @@ fn audit_targets_never_borrow_a_runs_tenant() {
         )
         .expect("count");
     assert_eq!(borrowed, 0, "no row was filed under run 1's tenant");
+}
+
+/// A tool's output is the tool's, never the model's: it rides the
+/// `ToolResult` preview (cut to the display cap, `truncated` set when it
+/// was cut) and never a `TextDelta`, which the chat route sends as the
+/// assistant's own words.
+#[test]
+fn tool_output_rides_the_preview_never_a_delta() {
+    let workdir = temp_workdir("preview");
+    std::fs::write(workdir.join("short.txt"), "TOOL_ONLY_MARKER").expect("file");
+    std::fs::write(workdir.join("long.txt"), "L".repeat(5_000)).expect("file");
+    let provider = Arc::new(SeamScript::new(vec![
+        wire_run(Some(("c1", "read", r#"{"path":"short.txt"}"#)), None),
+        wire_run(Some(("c2", "read", r#"{"path":"long.txt"}"#)), None),
+        wire_run(None, Some("done")),
+    ]));
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(
+            util::temp_pool(),
+        )),
+    );
+    let envelope = CapabilityEnvelope {
+        max_turns: 4,
+        max_wall: std::time::Duration::from_secs(30),
+        ..CapabilityEnvelope::default()
+    };
+    let mut rx = executor
+        .run(task(&workdir, envelope), CancellationToken::new())
+        .expect("the seam admits the run");
+    let mut deltas = String::new();
+    let mut previews = std::collections::HashMap::new();
+    while let Some(event) = rx.blocking_recv() {
+        match event.expect("event") {
+            ExecutorEvent::TextDelta { text } => deltas.push_str(&text),
+            ExecutorEvent::ToolResult {
+                call_id,
+                preview,
+                truncated,
+                ..
+            } => {
+                previews.insert(call_id, (preview, truncated));
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        !deltas.contains("TOOL_ONLY_MARKER"),
+        "tool output leaked into a delta: {deltas}"
+    );
+    assert!(!deltas.contains("LLLL"), "tool output leaked into a delta");
+    let (short, short_cut) = previews.get("c1").expect("c1 result");
+    assert!(
+        short.contains("TOOL_ONLY_MARKER"),
+        "the preview carries the output: {short:?}"
+    );
+    assert!(!short_cut, "a short output is not cut");
+    let (long, long_cut) = previews.get("c2").expect("c2 result");
+    assert!(*long_cut, "a long output is marked cut");
+    assert!(long.len() <= brain_coder_core::loop_::run_loop::DISPLAY_PREVIEW_CAP);
 }
