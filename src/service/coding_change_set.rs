@@ -1,0 +1,658 @@
+//! The approval before the first write (stage C3 of the coding path in one
+//! conversation): a coding run's change set becomes a proposal on the
+//! existing review surface, and only an approval applies it to the user's
+//! checkout.
+//!
+//! THE LAWS:
+//! - The run works in a detached worktree; nothing it does reaches the
+//!   user's files. At the run's end the kernel reads the worktree's change
+//!   set (what `git` sees against the run's base), files it as a pending
+//!   proposal of kind [`PROP_KIND_CODING_CHANGE_SET`], and the run ends.
+//! - The model never sees the approval. It is a kernel state on the
+//!   proposal row, decided by a human after the run has ended, so no
+//!   prompt can talk its way past it.
+//! - The kind is the kernel's: the ingest route refuses it, so an approval
+//!   only ever applies what a run produced.
+//! - The apply re-checks everything the approval could not see: the
+//!   project is still registered (the root comes from the registry, never
+//!   from the row), the worktree is still a run worktree of that root, its
+//!   change set still digests to what was shown, every file the (possibly
+//!   edited) proposal names is one the run changed, and the user's own file
+//!   at each path is still the run's base. Any miss refuses by name and
+//!   writes nothing.
+//! - The writes go through the rooted seam, and the approval, its HITL
+//!   tick and one audit row per applied file share ONE transaction. A
+//!   write that fails, or a commit that fails, restores every file already
+//!   written: the checkout ends as it was or as approved, never between.
+
+use crate::agentloop::executor_impl::WorkspaceSeam;
+use crate::service::chat_route::RegisteredProject;
+use brain_engine_sdk::env::FsSeam as _;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The proposal kind a run's change set is filed under. Kernel-only.
+pub const PROP_KIND_CODING_CHANGE_SET: &str = "coding_change_set";
+
+/// More files than this in one run is not a change a person reviews in a
+/// chat; the run's filing refuses by name instead.
+pub const MAX_CHANGED_FILES: usize = 200;
+
+/// What a file of the change set does to the checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// One file of a change set, by its path relative to the project root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub status: FileStatus,
+}
+
+/// A worktree's change set against the commit the run started from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSet {
+    /// The commit the run's worktree was cut from.
+    pub base: String,
+    pub files: Vec<ChangedFile>,
+    /// The full binary diff, as `git` writes it.
+    pub diff: String,
+    /// sha256 (hex) of [`ChangeSet::diff`]: what the approval binds to.
+    pub digest: String,
+}
+
+/// The proposal's content: what the reviewer is shown and what the apply
+/// re-checks. The diff is a preview, bounded to the proposal seam's
+/// ceiling; the digest covers the whole diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSetBody {
+    pub project: String,
+    pub worktree: String,
+    pub base: String,
+    pub files: Vec<ChangedFile>,
+    pub diff_digest: String,
+    pub diff: String,
+    pub diff_truncated: bool,
+}
+
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(stderr
+            .lines()
+            .last()
+            .unwrap_or("git failed")
+            .trim()
+            .to_owned());
+    }
+    Ok(out.stdout)
+}
+
+/// The `-z --name-status` grammar: `<status>\0<path>\0`, repeated. Renames
+/// are off at the call site, so every entry is one status and one path.
+fn parse_name_status(raw: &[u8]) -> Result<Vec<ChangedFile>, String> {
+    let fields: Vec<&[u8]> = raw.split(|b| *b == 0).filter(|f| !f.is_empty()).collect();
+    if !fields.len().is_multiple_of(2) {
+        return Err("git name-status output is not status/path pairs".to_owned());
+    }
+    fields
+        .chunks(2)
+        .map(|pair| {
+            let status = match pair[0].first() {
+                Some(b'A') => FileStatus::Added,
+                Some(b'M') | Some(b'T') => FileStatus::Modified,
+                Some(b'D') => FileStatus::Deleted,
+                other => {
+                    return Err(format!(
+                        "git reported a change this apply does not carry: {:?}",
+                        other.map(|b| *b as char)
+                    ));
+                }
+            };
+            let path = String::from_utf8(pair[1].to_vec())
+                .map_err(|_| "a changed path is not UTF-8".to_owned())?;
+            Ok(ChangedFile { path, status })
+        })
+        .collect()
+}
+
+/// The worktree's change set: every change the run made (staged into the
+/// WORKTREE's own index, never the user's), against the commit the
+/// worktree was cut from.
+pub fn change_set(worktree: &Path) -> Result<ChangeSet, String> {
+    git_bytes(worktree, &["add", "-A"])?;
+    let base = String::from_utf8_lossy(&git_bytes(worktree, &["rev-parse", "HEAD"])?)
+        .trim()
+        .to_owned();
+    let names = git_bytes(
+        worktree,
+        &[
+            "diff",
+            "--cached",
+            "--no-renames",
+            "-z",
+            "--name-status",
+            "HEAD",
+        ],
+    )?;
+    let files = parse_name_status(&names)?;
+    let diff = git_bytes(
+        worktree,
+        &[
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "HEAD",
+        ],
+    )?;
+    Ok(ChangeSet {
+        base,
+        files,
+        digest: crate::ingest_document::sha256_hex(&diff),
+        diff: String::from_utf8_lossy(&diff).into_owned(),
+    })
+}
+
+/// The proposal's content for a change set, sized to the proposal seam's
+/// ceiling: the diff preview shrinks until the whole body fits. Refused
+/// when the file list alone cannot fit, or holds more than
+/// [`MAX_CHANGED_FILES`].
+pub fn proposal_body(
+    project: &str,
+    worktree: &Path,
+    set: &ChangeSet,
+    ceiling: usize,
+) -> Result<String, String> {
+    if set.files.len() > MAX_CHANGED_FILES {
+        return Err(format!(
+            "the run changed {} files; a change set holds at most {MAX_CHANGED_FILES}",
+            set.files.len()
+        ));
+    }
+    let mut keep = set.diff.chars().count();
+    loop {
+        let preview: String = set.diff.chars().take(keep).collect();
+        let body = ChangeSetBody {
+            project: project.to_owned(),
+            worktree: worktree.to_string_lossy().into_owned(),
+            base: set.base.clone(),
+            files: set.files.clone(),
+            diff_digest: set.digest.clone(),
+            diff_truncated: keep < set.diff.chars().count(),
+            diff: preview,
+        };
+        let text = serde_json::to_string(&body).map_err(|e| e.to_string())?;
+        if text.chars().count() <= ceiling {
+            return Ok(text);
+        }
+        if keep == 0 {
+            return Err("the change set's file list does not fit a proposal".to_owned());
+        }
+        keep = keep.saturating_sub(keep.div_ceil(4).max(64));
+    }
+}
+
+/// A short title for the review queue.
+pub fn proposal_title(project: &str, files: usize) -> String {
+    format!("A change to {project}: {files} file(s), from a coding run")
+}
+
+/// File the change set as a pending proposal, its `proposal_pending` audit
+/// row in the same transaction. Returns the id and the digest the
+/// approval binds to (the review queue's own `content_digest`).
+pub fn file_change_set(
+    conn: &mut rusqlite::Connection,
+    owner: &str,
+    session: &str,
+    project: &str,
+    body: &str,
+    files: usize,
+    now: i64,
+) -> Result<(i64, String), String> {
+    let title = proposal_title(project, files);
+    let producer: String = format!("chat-coding:{session}")
+        .chars()
+        .take(crate::service::review::MAX_PRODUCER_REF)
+        .collect();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let id = crate::service::review::insert_proposal(
+        &tx,
+        &crate::service::review::NewProposal {
+            kind: PROP_KIND_CODING_CHANGE_SET,
+            content: body,
+            source: Some("chat-coding"),
+            authority: None,
+            observed_at: None,
+            novelty: 1.0,
+            conflict_with: None,
+            salience: 0.5,
+            created_at: now,
+            source_prompt: None,
+            owner: Some(owner),
+            lint_json: None,
+            domain: "global",
+            title: Some(&title),
+            derived_from: "agent",
+            producer_ref: Some(&producer),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((id, crate::workflow::channels::review_digest(body)))
+}
+
+/// Why an approval did not apply. Every variant writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyError {
+    /// The stored content is not a change set.
+    Malformed(String),
+    /// The project is no longer registered (or none are).
+    Unregistered(String),
+    /// The run's worktree is gone, or is not a run worktree of the root.
+    WorkspaceGone,
+    /// The worktree's change set no longer digests to what was shown.
+    Drift,
+    /// The (edited) proposal names a file the run did not change.
+    PathUnknown(String),
+    /// The user's own file at a path is no longer the run's base.
+    Conflict(String),
+    /// A file to write is not text (the seam writes text).
+    NotText(String),
+    /// The proposal is no longer pending.
+    NotPending,
+    /// A write, a restore, the audit or the commit failed.
+    Failed(String),
+}
+
+impl ApplyError {
+    /// The wire's named code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Malformed(_) => "coding_change_set_malformed",
+            Self::Unregistered(_) => "coding_project_unregistered",
+            Self::WorkspaceGone => "coding_change_set_workspace_gone",
+            Self::Drift => "coding_change_set_drift",
+            Self::PathUnknown(_) => "coding_change_set_path_unknown",
+            Self::Conflict(_) => "coding_change_set_conflict",
+            Self::NotText(_) => "coding_change_set_not_text",
+            Self::NotPending => "proposal_not_pending",
+            Self::Failed(_) => "coding_change_set_apply_failed",
+        }
+    }
+
+    /// The plain-language message: fixed strings, and the relative path a
+    /// refusal is about. The internal cause of `Malformed` and `Failed` is
+    /// for the log ([`ApplyError::detail`]), never the wire.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Malformed(_) => {
+                "the stored change set cannot be read; nothing was written".to_owned()
+            }
+            Self::Unregistered(name) => {
+                format!("{name:?} is no longer a registered project; nothing was written")
+            }
+            Self::WorkspaceGone => {
+                "the run's copy of the project is gone; nothing was written".to_owned()
+            }
+            Self::Drift => {
+                "the run's copy changed after it was shown; nothing was written".to_owned()
+            }
+            Self::PathUnknown(path) => {
+                format!("{path} is not a file this run changed; nothing was written")
+            }
+            Self::Conflict(path) => {
+                format!("{path} changed in your project since the run started; nothing was written")
+            }
+            Self::NotText(path) => {
+                format!("{path} is not a text file; nothing was written")
+            }
+            Self::NotPending => "the proposal is no longer pending".to_owned(),
+            Self::Failed(_) => {
+                "the change set was not applied; any file already written was restored".to_owned()
+            }
+        }
+    }
+
+    /// The internal cause, for the operator's log.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Malformed(why) | Self::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Whether the refusal is a 409 (the world moved) rather than a 400.
+    pub fn is_conflict(&self) -> bool {
+        matches!(
+            self,
+            Self::WorkspaceGone | Self::Drift | Self::Conflict(_) | Self::NotPending
+        )
+    }
+}
+
+impl std::fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message())
+    }
+}
+
+/// What an approval applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub project: String,
+    pub files: Vec<ChangedFile>,
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let ca = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
+    let cb = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
+/// Is `worktree` a run worktree (`coding-run-*`) that `git` lists under
+/// `root`? The row's path is never trusted alone.
+pub fn is_run_worktree(root: &Path, worktree: &Path) -> bool {
+    let named = worktree
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("coding-run-"));
+    if !named || !worktree.is_dir() {
+        return false;
+    }
+    let Ok(listed) = git_bytes(root, &["worktree", "list", "--porcelain"]) else {
+        return false;
+    };
+    String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .any(|p| same_path(Path::new(p.trim()), worktree))
+}
+
+/// The file's bytes at the run's base, read from the worktree's object
+/// store (shared with the root). `None` when the base has no such file.
+fn base_text(worktree: &Path, base: &str, path: &str) -> Option<Vec<u8>> {
+    git_bytes(worktree, &["show", &format!("{base}:{path}")]).ok()
+}
+
+/// One file of an approved apply: the new text (`None` deletes) and the
+/// user's bytes before it (`None` = the file did not exist).
+struct Step {
+    file: ChangedFile,
+    new_text: Option<String>,
+    before: Option<Vec<u8>>,
+}
+
+/// Apply a change set on approval. Owns the approval's transaction: the
+/// pending-to-approved CAS, the HITL tick and one audit row per applied
+/// file land in it, the files are written through the rooted seam, and the
+/// commit comes last. Every failure restores what was written.
+pub fn apply_change_set(
+    tx: rusqlite::Transaction<'_>,
+    id: i64,
+    content: &str,
+    projects: &[RegisteredProject],
+    actor: &str,
+    now: i64,
+) -> Result<Applied, ApplyError> {
+    let body: ChangeSetBody =
+        serde_json::from_str(content).map_err(|e| ApplyError::Malformed(e.to_string()))?;
+    if body.files.is_empty() {
+        return Err(ApplyError::Malformed(
+            "the change set names no file".to_owned(),
+        ));
+    }
+    let project = crate::service::chat_coding::resolve_project(&body.project, projects)
+        .map_err(|_| ApplyError::Unregistered(body.project.clone()))?;
+    let root = PathBuf::from(&project.root);
+    let worktree = PathBuf::from(&body.worktree);
+    if !is_run_worktree(&root, &worktree) {
+        return Err(ApplyError::WorkspaceGone);
+    }
+    let now_set = change_set(&worktree).map_err(ApplyError::Failed)?;
+    if now_set.digest != body.diff_digest || now_set.base != body.base {
+        return Err(ApplyError::Drift);
+    }
+    for file in &body.files {
+        if !now_set.files.contains(file) {
+            return Err(ApplyError::PathUnknown(file.path.clone()));
+        }
+    }
+
+    // Read everything before writing anything: the new text from the
+    // worktree, and the user's file checked against the run's base.
+    let seam = WorkspaceSeam::new(&root);
+    let mut plan: Vec<Step> = Vec::new();
+    for file in &body.files {
+        let current = std::fs::read(root.join(&file.path)).ok();
+        let base = base_text(&worktree, &body.base, &file.path);
+        let unchanged = match file.status {
+            FileStatus::Added => current.is_none(),
+            FileStatus::Modified | FileStatus::Deleted => current.is_some() && current == base,
+        };
+        if !unchanged {
+            return Err(ApplyError::Conflict(file.path.clone()));
+        }
+        let new_text = match file.status {
+            FileStatus::Deleted => None,
+            FileStatus::Added | FileStatus::Modified => {
+                let bytes = std::fs::read(worktree.join(&file.path))
+                    .map_err(|e| ApplyError::Failed(format!("{}: {e}", file.path)))?;
+                Some(String::from_utf8(bytes).map_err(|_| ApplyError::NotText(file.path.clone()))?)
+            }
+        };
+        plan.push(Step {
+            file: file.clone(),
+            new_text,
+            before: current,
+        });
+    }
+
+    // The decision and its evidence, inside the approval's transaction.
+    let n = crate::service::review::cas_proposal_approved(&tx, id, now, actor)
+        .map_err(|e| ApplyError::Failed(e.to_string()))?;
+    if n == 0 {
+        return Err(ApplyError::NotPending);
+    }
+    let target = format!("proposal:{id}");
+    for Step { file, .. } in &plan {
+        crate::audit::record_tenant_checked(
+            &tx,
+            crate::audit::AuditKind::Workflow,
+            actor,
+            &target,
+            crate::audit::AuditStatus::Ok,
+            &format!(
+                "coding_change_set applied {:?} {} to {}",
+                file.status, file.path, project.name
+            ),
+            "global",
+        )
+        .map_err(|e| ApplyError::Failed(format!("audit: {e:?}")))?;
+    }
+    crate::audit::record_tenant_checked(
+        &tx,
+        crate::audit::AuditKind::Workflow,
+        actor,
+        &target,
+        crate::audit::AuditStatus::Ok,
+        &format!(
+            "coding_change_set approved: {} file(s) to {}",
+            plan.len(),
+            project.name
+        ),
+        "global",
+    )
+    .map_err(|e| ApplyError::Failed(format!("audit: {e:?}")))?;
+
+    // The writes, through the rooted seam; restore on any failure.
+    let mut written: Vec<&Step> = Vec::new();
+    for step in &plan {
+        let result = match &step.new_text {
+            Some(text) => seam.write(&step.file.path, text),
+            None => seam.remove(&step.file.path),
+        };
+        if let Err(e) = result {
+            restore_written(&root, &written);
+            return Err(ApplyError::Failed(format!("{}: {e:?}", step.file.path)));
+        }
+        written.push(step);
+    }
+    if let Err(e) = tx.commit() {
+        restore_written(&root, &written);
+        return Err(ApplyError::Failed(format!("commit: {e}")));
+    }
+    if let Err(e) = crate::service::chat_coding::remove_worktree(&root, &worktree) {
+        tracing::warn!("an applied run's worktree was not removed: {e}");
+    }
+    Ok(Applied {
+        project: project.name.clone(),
+        files: body.files,
+    })
+}
+
+/// Put back what an interrupted apply wrote: each file to the bytes it
+/// held before, an added file removed. A restore that fails is named in
+/// the log; the caller's error already names the apply's failure.
+fn restore_written(root: &Path, written: &[&Step]) {
+    for Step { file, before, .. } in written.iter().rev() {
+        let target = root.join(&file.path);
+        let result = match before {
+            Some(bytes) => std::fs::write(&target, bytes),
+            None => std::fs::remove_file(&target),
+        };
+        if let Err(e) = result {
+            tracing::error!(
+                "an interrupted change set could not restore {}: {e}",
+                file.path
+            );
+        }
+    }
+}
+
+/// A rejected change set's worktree, removed. Called after the rejection
+/// committed; any other kind, an unreadable row, or a path that is not a
+/// run worktree of a registered root is left alone.
+pub fn discard_rejected(conn: &rusqlite::Connection, id: i64, projects: &[RegisteredProject]) {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT kind, content FROM proposals WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((kind, content)) = row else {
+        return;
+    };
+    if kind != PROP_KIND_CODING_CHANGE_SET {
+        return;
+    }
+    let Ok(body) = serde_json::from_str::<ChangeSetBody>(&content) else {
+        return;
+    };
+    let Ok(project) = crate::service::chat_coding::resolve_project(&body.project, projects) else {
+        return;
+    };
+    let root = PathBuf::from(&project.root);
+    let worktree = PathBuf::from(&body.worktree);
+    if is_run_worktree(&root, &worktree)
+        && let Err(e) = crate::service::chat_coding::remove_worktree(&root, &worktree)
+    {
+        tracing::warn!("a rejected run's worktree was not removed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_status_reads_added_modified_and_deleted() {
+        let raw = b"A\0new.txt\0M\0src/a.rs\0D\0old.md\0T\0link\0";
+        let files = parse_name_status(raw).expect("parses");
+        assert_eq!(
+            files,
+            vec![
+                ChangedFile {
+                    path: "new.txt".into(),
+                    status: FileStatus::Added
+                },
+                ChangedFile {
+                    path: "src/a.rs".into(),
+                    status: FileStatus::Modified
+                },
+                ChangedFile {
+                    path: "old.md".into(),
+                    status: FileStatus::Deleted
+                },
+                ChangedFile {
+                    path: "link".into(),
+                    status: FileStatus::Modified
+                },
+            ]
+        );
+        assert!(
+            parse_name_status(b"R100\0a\0").is_err(),
+            "a rename is not carried"
+        );
+    }
+
+    #[test]
+    fn the_body_fits_the_ceiling_and_says_when_the_preview_is_cut() {
+        let set = ChangeSet {
+            base: "abc".into(),
+            files: vec![ChangedFile {
+                path: "a.txt".into(),
+                status: FileStatus::Added,
+            }],
+            diff: "x".repeat(20_000),
+            digest: "d".repeat(64),
+        };
+        let body =
+            proposal_body("proj", Path::new("/tmp/coding-run-1"), &set, 10_000).expect("fits");
+        assert!(body.chars().count() <= 10_000);
+        let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
+        assert!(parsed.diff_truncated);
+        assert_eq!(
+            parsed.diff_digest, set.digest,
+            "the digest covers the whole diff"
+        );
+
+        let small = ChangeSet {
+            diff: "tiny".into(),
+            ..set
+        };
+        let body =
+            proposal_body("proj", Path::new("/tmp/coding-run-1"), &small, 10_000).expect("fits");
+        let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
+        assert!(!parsed.diff_truncated);
+        assert_eq!(parsed.diff, "tiny");
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_run_worktree_is_never_trusted() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        assert!(!is_run_worktree(dir.path(), dir.path()));
+        let fake = dir.path().join("coding-run-1");
+        std::fs::create_dir_all(&fake).expect("mkdir");
+        assert!(
+            !is_run_worktree(dir.path(), &fake),
+            "the name alone is not enough: git must list it"
+        );
+    }
+}

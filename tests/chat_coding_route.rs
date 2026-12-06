@@ -679,3 +679,333 @@ fn remove_run_worktrees(root: &str) {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// STAGE C3: THE APPROVAL BEFORE THE FIRST WRITE. A run's change set is a
+// proposal on the existing review surface; only an approval applies it
+// to the user's checkout, through the rooted seam, audited in the
+// approval's own transaction.
+// ---------------------------------------------------------------------
+
+/// A run against a fresh project, through the stub engine: the run's
+/// events, the project root (held by its temp dir), and the state.
+async fn run_once(
+    session: &str,
+) -> (
+    tempfile::TempDir,
+    String,
+    std::sync::Arc<brain_server::AppState>,
+    Vec<(String, serde_json::Value)>,
+    StubEngine,
+) {
+    let stub = stub_engine().expect("the stub engine starts");
+    let (dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    unsafe {
+        std::env::set_var("BRAIN_CODING_PROJECTS", &projects);
+        std::env::set_var("BRAIN_CODER_WIRE", "openai-completions");
+        std::env::set_var(
+            "BRAIN_CODER_BASE_URL",
+            format!("http://127.0.0.1:{}", stub.addr.port()),
+        );
+        std::env::set_var("BRAIN_CODER_MODEL", "stub-engine");
+        std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1");
+    }
+    let state = app_state().await;
+    let body =
+        serde_json::json!({"session": session, "project": "proj", "objective": "write note.txt"});
+    let (status, events, _json) = post_run(state.clone(), &body.to_string()).await;
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    assert_eq!(status, StatusCode::OK, "{events:?}");
+    (dir, root, state, events, stub)
+}
+
+async fn post_json(
+    state: std::sync::Arc<brain_server::AppState>,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .expect("request");
+    let resp = app(state).oneshot(req).await.expect("oneshot");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+fn workflow_audit_rows(state: &brain_server::AppState) -> i64 {
+    state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE kind = 'workflow'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count")
+}
+
+fn run_worktree(root: &str) -> Option<String> {
+    let listed = std::process::Command::new("git")
+        .args(["-C", root, "worktree", "list", "--porcelain"])
+        .output()
+        .expect("git worktree list");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("worktree ")
+                .filter(|p| p.contains("coding-run-"))
+        })
+        .map(|p| p.trim().to_owned())
+}
+
+/// A run with changes ENDS WITH A PROPOSAL and writes nothing to the
+/// checkout: `proposal_ready` names the files and carries the digest the
+/// approval binds to, and the run's turn records the proposal.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_run_with_changes_files_a_proposal_and_writes_nothing() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, _state, events, _stub) = run_once("c3-file").await;
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names.last(), Some(&"run_ended"), "{names:?}");
+    let ready = events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .unwrap_or_else(|| panic!("a change set is a proposal: {names:?}"));
+    let ready = &ready.1;
+    assert!(
+        ready["proposal_id"].as_i64().is_some_and(|id| id > 0),
+        "{ready}"
+    );
+    assert_eq!(ready["digest"].as_str().map(str::len), Some(64), "{ready}");
+    assert_eq!(ready["project"], "proj", "{ready}");
+    assert_eq!(
+        ready["files"],
+        serde_json::json!([{"path": "note.txt", "status": "added"}]),
+        "{ready}"
+    );
+    assert!(
+        ready["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("from the coding run"),
+        "the diff the user approves is shown: {ready}"
+    );
+    let ended = &events.last().expect("ended").1;
+    assert_eq!(ended["proposal_id"], ready["proposal_id"], "{ended}");
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "no approval, no write"
+    );
+    remove_run_worktrees(&root);
+}
+
+/// THE APPROVAL APPLIES THE CHANGE SET: the file lands in the checkout
+/// with the run's bytes, one audit row per applied file plus the
+/// approval's own row, and the run's worktree is gone.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn approving_the_change_set_applies_it_and_audits_each_file() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-approve").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let id = ready["proposal_id"].as_i64().expect("id");
+    let digest = ready["digest"].as_str().expect("digest");
+    let before = workflow_audit_rows(&state);
+    let (status, json) = post_json(
+        state.clone(),
+        &format!("/proposals/{id}/approve?digest={digest}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "approved", "{json}");
+    assert_eq!(json["kind"], "coding_change_set", "{json}");
+    assert_eq!(json["applied"], serde_json::json!(["note.txt"]), "{json}");
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(&root).join("note.txt")).unwrap_or_default(),
+        "from the coding run",
+        "the approved bytes reached the checkout"
+    );
+    assert_eq!(
+        workflow_audit_rows(&state) - before,
+        2,
+        "one row per applied file and one for the approval"
+    );
+    assert_eq!(run_worktree(&root), None, "the run's copy is removed");
+}
+
+/// DRIFT REFUSES: a change set whose worktree changed after it was shown
+/// is not the one the user approves. Nothing is written.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_change_set_that_moved_after_it_was_shown_is_refused() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-drift").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let worktree = run_worktree(&root).expect("the run's copy");
+    std::fs::write(PathBuf::from(&worktree).join("note.txt"), "something else").expect("write");
+    let (status, json) = post_json(
+        state,
+        &format!(
+            "/proposals/{}/approve?digest={}",
+            ready["proposal_id"],
+            ready["digest"].as_str().expect("digest")
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(code_of(&json), "coding_change_set_drift", "{json}");
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "nothing written"
+    );
+    remove_run_worktrees(&root);
+}
+
+/// A CONFLICT IN THE CHECKOUT REFUSES: the user's own file at the same
+/// path is never overwritten by an approval of something they did not see.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_conflict_in_the_checkout_refuses_the_apply() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-conflict").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    std::fs::write(PathBuf::from(&root).join("note.txt"), "the user's own note").expect("write");
+    let (status, json) = post_json(
+        state,
+        &format!(
+            "/proposals/{}/approve?digest={}",
+            ready["proposal_id"],
+            ready["digest"].as_str().expect("digest")
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(code_of(&json), "coding_change_set_conflict", "{json}");
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(&root).join("note.txt")).unwrap_or_default(),
+        "the user's own note",
+        "the user's file is untouched"
+    );
+    remove_run_worktrees(&root);
+}
+
+/// A REJECTION ENDS THE RUN WITH NOTHING WRITTEN, and the copy is removed.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn rejecting_the_change_set_writes_nothing_and_removes_the_copy() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-reject").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let (status, json) = post_json(
+        state,
+        &format!("/proposals/{}/reject", ready["proposal_id"]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "nothing written"
+    );
+    assert_eq!(run_worktree(&root), None, "the run's copy is removed");
+}
+
+/// AN EDITED SET IS WHAT APPLIES, and it can only narrow: an edit that
+/// names a file the run did not change is refused, nothing written.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_edited_set_naming_a_file_the_run_did_not_change_is_refused() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-edit").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let id = ready["proposal_id"].as_i64().expect("id");
+    let content: String = state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row("SELECT content FROM proposals WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("content");
+    let mut edited: serde_json::Value = serde_json::from_str(&content).expect("json");
+    edited["files"] = serde_json::json!([{"path": "README.md", "status": "modified"}]);
+    let edited = edited.to_string();
+    let (status, json) = post_json(
+        state.clone(),
+        &format!("/proposals/{id}/edit"),
+        Some(serde_json::json!({ "content": edited })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the edit lands: {json}");
+    let digest = brain_server::handlers::gate::review_digest(&edited);
+    let (status, json) = post_json(
+        state,
+        &format!("/proposals/{id}/approve?digest={digest}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(code_of(&json), "coding_change_set_path_unknown", "{json}");
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(&root).join("README.md")).unwrap_or_default(),
+        "the project\n",
+        "nothing written"
+    );
+    remove_run_worktrees(&root);
+}
+
+/// THE KIND IS THE KERNEL'S: no caller can file a change set through the
+/// ingest route, so an approval can only ever apply what a run produced.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn the_ingest_route_cannot_file_a_change_set() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let state = app_state().await;
+    let (status, json) = post_json(
+        state,
+        "/ingest/proposal",
+        Some(serde_json::json!({
+            "kind": "coding_change_set",
+            "content": "{\"project\":\"proj\",\"worktree\":\"/tmp/x\",\"files\":[]}"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(code_of(&json), "invalid_kind", "{json}");
+}

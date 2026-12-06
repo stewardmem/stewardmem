@@ -1120,6 +1120,46 @@ pub async fn approve_proposal(
             ));
         }
 
+        // A CODING RUN'S CHANGE SET: the approval is the first write to
+        // the user's files. The service owns the transaction from here:
+        // the CAS, the HITL tick and one audit row per applied file share
+        // it, the files go through the rooted seam, and a failure restores
+        // what was written. The root comes from the operator's registry,
+        // never from the row.
+        if kind == crate::service::coding_change_set::PROP_KIND_CODING_CHANGE_SET {
+            let actor = principal_to_owner(&principal.0).unwrap_or_else(|| "api".to_owned());
+            let applied = crate::service::coding_change_set::apply_change_set(
+                tx,
+                id,
+                &content,
+                &crate::config::coding_projects(),
+                &actor,
+                chrono::Utc::now().timestamp(),
+            )
+            .map_err(|e| {
+                if let Some(detail) = e.detail() {
+                    tracing::warn!("coding change set {id} not applied: {detail}");
+                }
+                if e.is_conflict() {
+                    HandlerError::conflict_with(e.code(), e.message(), serde_json::json!({}))
+                } else if matches!(
+                    e,
+                    crate::service::coding_change_set::ApplyError::Failed(_)
+                ) {
+                    HandlerError::internal(e.message())
+                } else {
+                    HandlerError::bad_request(e.code(), e.message())
+                }
+            })?;
+            return Ok(serde_json::json!({
+                "id": id,
+                "status": "approved",
+                "kind": crate::service::coding_change_set::PROP_KIND_CODING_CHANGE_SET,
+                "project": applied.project,
+                "applied": applied.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            }));
+        }
+
         // THE APPEAL'S DISPOSAL (IMPROVE15) — the branch that makes the
         // appeal a DECISION, never an auto-reversal. An appeal proposal's
         // approve: the EXISTING CAS (which writes the HITL ledger row in its
@@ -2549,6 +2589,13 @@ pub async fn reject_proposal(
                 &format!("proposal:{id}"),
                 crate::audit::AuditStatus::Ok,
                 "proposal_rejected",
+            );
+            // A rejected coding change set ends its run with nothing
+            // written; the run's copy of the project is removed.
+            crate::service::coding_change_set::discard_rejected(
+                &conn,
+                id,
+                &crate::config::coding_projects(),
             );
             // the conversation-event producer — `proposal/decided`
             // (terminal) after the rejection committed; the digest rides the

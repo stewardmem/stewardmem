@@ -2107,6 +2107,18 @@ paths:
         model's envelope is read + write inside that worktree, no exec, no
         network, 30 turns, one hour; every tool effect audits inside its
         own transaction. A disconnect cancels the run. The gate is WRITE.
+        THE APPROVAL BEFORE THE FIRST WRITE: when the run ends with
+        changes, the kernel files them as a pending `coding_change_set`
+        proposal and sends `proposal_ready` (`{proposal_id, digest,
+        project, files:[{path, status}], diff, diff_truncated,
+        diff_digest}`; `digest` is what POST /proposals/{id}/approve binds
+        to, `diff` a preview bounded to the proposal ceiling) before
+        `run_ended`, which then carries `proposal_id` (null when the run
+        changed nothing). Only that approval writes to the user's files; a
+        rejection removes the run's copy. A run that fails, is cancelled,
+        or changes nothing files nothing and its copy is removed. The run
+        persists as a turn of its session (tier `coding`), so a follow-up
+        instruction stays on the coding path.
       operationId: codingRun
       requestBody:
         required: true
@@ -2129,8 +2141,8 @@ paths:
         "200":
           description: >
             The run as a text/event-stream. Event payloads are JSON objects
-            on the data line. A disconnect cancels the RUN (the worktree
-            stays for inspection; stage C3's proposal is what applies it).
+            on the data line. A disconnect cancels the RUN and removes its
+            copy; a change set already filed stays on the review surface.
           content:
             text/event-stream:
               schema:
@@ -2840,6 +2852,21 @@ paths:
             safe, never double-sends), or — only when the kernel's own gates
             still refuse (e.g. no standing consent for business-initiated
             contact) — 409 with the approval rolled back and nothing written.
+            `coding_change_set` (a coding run's change set, filed only by the
+            kernel at the run's end) APPLIES the set to the registered
+            project's checkout through the rooted seam, the approval and one
+            audit row per applied file in one transaction:
+            `{id, status:"approved", kind:"coding_change_set", project,
+            applied:[path]}`. Before any write it re-checks that the project
+            is still registered, the run's worktree still digests to what
+            was shown, every named file is one the run changed, and the
+            user's own file at each path is still the run's base; a miss
+            refuses by name and writes nothing (400
+            coding_change_set_malformed · coding_project_unregistered ·
+            coding_change_set_path_unknown · coding_change_set_not_text;
+            409 coding_change_set_drift · coding_change_set_conflict ·
+            coding_change_set_workspace_gone). A write that fails restores
+            every file already written.
           content:
             application/json:
               schema:

@@ -33,6 +33,16 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
     // request's. The Display is the refusal's fixed message, the same one
     // the route answers with — no path, no secret.
     ("ResolveError", "service/chat_coding.rs", "input", "display"),
+    // The approval's apply of a coding run's change set. `workflow`: a
+    // governed lane's refusal. The Display is a fixed string plus the
+    // repo-relative path the refusal is about; the internal cause of a
+    // failed or malformed apply goes to the log, never the wire.
+    (
+        "ApplyError",
+        "service/coding_change_set.rs",
+        "workflow",
+        "display",
+    ),
     (
         "BridgeError",
         "agentloop/bridge_afm.rs",

@@ -67,6 +67,7 @@ pub mod chat_coding;
 pub mod chat_route;
 pub mod chat_sessions;
 pub mod chat_support;
+pub mod coding_change_set;
 #[cfg(feature = "compliance-pack")]
 pub mod compliance;
 pub mod create;

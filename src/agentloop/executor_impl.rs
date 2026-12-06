@@ -92,6 +92,19 @@ impl WorkspaceSeam {
     }
 }
 
+impl WorkspaceSeam {
+    /// Remove one file under the root, by the same guard every write
+    /// takes (an approved change set's deletions). The body's tools have
+    /// no delete; only the kernel's apply calls this.
+    pub fn remove(&self, path: &str) -> Result<(), EnvError> {
+        let p = self.resolve(path)?;
+        std::fs::remove_file(&p).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => EnvError::NotFound(path.to_string()),
+            _ => EnvError::Internal(format!("{e}")),
+        })
+    }
+}
+
 impl FsSeam for WorkspaceSeam {
     fn read(&self, path: &str) -> Result<String, EnvError> {
         let p = self.resolve(path)?;

@@ -3,7 +3,7 @@
 //! one conversation, stage C2). The two vocabularies never blend: a
 //! memory turn is `final` + `support`, a coding run is
 //! `run_started` → (`delta` | `tool_call` | `tool_effect` | `diff`)* →
-//! `run_ended`, or `error`.
+//! `proposal_ready`? → `run_ended`, or `error`.
 //!
 //! ```text
 //! event: run_started   data: {session, project}
@@ -11,7 +11,8 @@
 //! event: tool_call     data: {call_id, name}
 //! event: tool_effect   data: {call_id, ok, preview, truncated}
 //! event: diff          data: {paths, diff_digest}
-//! event: run_ended     data: {stop_reason, tool_effects, input_tokens, output_tokens}
+//! event: proposal_ready data: {proposal_id, digest, project, files, diff, diff_truncated, diff_digest}
+//! event: run_ended     data: {stop_reason, tool_effects, input_tokens, output_tokens, proposal_id}
 //! event: error         data: {code, message?}   (terminal)
 //! ```
 //!
@@ -22,7 +23,9 @@
 //!   refused by name (400), and with none registered every request is.
 //! - The run works in a DETACHED WORKTREE of the project's HEAD, never in
 //!   the checkout the user sees. Nothing reaches the user's files without
-//!   approval (stage C3's proposal); this route cannot apply anything.
+//!   approval: a run that ends with changes files them as a pending
+//!   `coding_change_set` proposal, and only `/proposals/{id}/approve`
+//!   applies it. This route cannot apply anything.
 //! - The model's envelope is read + write in the worktree, no exec, no
 //!   network; 30 turns; one hour. The kernel, not the model, runs nothing
 //!   else.
@@ -306,16 +309,24 @@ pub async fn coding_run(
     let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
         .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
     let persist_objective = objective.to_owned();
+    let run_root = project.root.clone();
+    let run_worktree = worktree.clone();
+    let reader = principal.0.clone();
     tokio::spawn(async move {
         let send = |event: Event| async { tx.send(Ok(event)).await.is_ok() };
+        let clean = |s: &str| crate::gate::sanitize_read(s, false, &reader);
+        let discard = || discard_worktree(&run_root, &run_worktree);
         if !send(
             Event::default()
                 .event("run_started")
-                .json_data(json!({"session": stream_session, "project": stream_project}))
+                .json_data(
+                    json!({"session": clean(&stream_session), "project": clean(&stream_project)}),
+                )
                 .unwrap_or_default(),
         )
         .await
         {
+            discard();
             return;
         }
         let mut tool_effects = 0u64;
@@ -326,11 +337,13 @@ pub async fn coding_run(
             let event = match item {
                 Ok(e) => e,
                 Err(e) => {
+                    // A failed run files nothing: its copy is removed.
+                    discard();
                     let _ = send(
                         Event::default()
                             .event("error")
                             .json_data(
-                                json!({"code": "coding_run_failed", "message": e.to_string()}),
+                                json!({"code": "coding_run_failed", "message": clean(&e.to_string())}),
                             )
                             .unwrap_or_default(),
                     )
@@ -342,11 +355,11 @@ pub async fn coding_run(
             let sse = match event {
                 ExecutorEvent::TextDelta { text } => Event::default()
                     .event("delta")
-                    .json_data(json!({ "text": text }))
+                    .json_data(json!({ "text": clean(&text) }))
                     .unwrap_or_default(),
                 ExecutorEvent::ToolCall { call_id, name, .. } => Event::default()
                     .event("tool_call")
-                    .json_data(json!({ "call_id": call_id, "name": name }))
+                    .json_data(json!({ "call_id": clean(&call_id), "name": clean(&name) }))
                     .unwrap_or_default(),
                 ExecutorEvent::ToolResult {
                     call_id,
@@ -357,12 +370,12 @@ pub async fn coding_run(
                     tool_effects += 1;
                     Event::default()
                         .event("tool_effect")
-                        .json_data(json!({ "call_id": call_id, "ok": ok, "preview": preview, "truncated": truncated }))
+                        .json_data(json!({ "call_id": clean(&call_id), "ok": ok, "preview": clean(&preview), "truncated": truncated }))
                         .unwrap_or_default()
                 }
                 ExecutorEvent::DiffProduced { paths, diff_digest } => Event::default()
                     .event("diff")
-                    .json_data(json!({ "paths": paths, "diff_digest": diff_digest }))
+                    .json_data(json!({ "paths": paths.iter().map(|p| clean(p)).collect::<Vec<_>>(), "diff_digest": diff_digest }))
                     .unwrap_or_default(),
                 ExecutorEvent::Usage {
                     input_tokens: i,
@@ -380,9 +393,10 @@ pub async fn coding_run(
                         if let Some((tool, call_id)) = rest.rsplit_once(':') {
                             let sse = Event::default()
                                 .event("tool_call")
-                                .json_data(json!({ "call_id": call_id, "name": tool }))
+                                .json_data(json!({ "call_id": clean(call_id), "name": clean(tool) }))
                                 .unwrap_or_default();
                             if !send(sse).await {
+                                discard();
                                 return;
                             }
                         }
@@ -394,19 +408,112 @@ pub async fn coding_run(
                 _ => continue,
             };
             if !send(sse).await {
+                // A disconnect cancels the run, and a cancelled run files
+                // nothing: its copy is removed.
+                discard();
                 return;
             }
         }
+
+        // THE APPROVAL BEFORE THE FIRST WRITE: the run has ended, and its
+        // change set is read from the worktree and filed as a pending
+        // proposal. Nothing reaches the user's files until a person
+        // approves it; the model never sees that decision. An empty change
+        // set files nothing and removes the copy.
+        let filing_pool = persist_pool.clone();
+        let filing_owner = persist_owner.clone();
+        let filing_session = stream_session.clone();
+        let filing_project = stream_project.clone();
+        let filing_worktree = run_worktree.clone();
+        let filed = tokio::task::spawn_blocking(move || -> Result<Option<(i64, String, crate::service::coding_change_set::ChangeSetBody)>, String> {
+            use crate::service::coding_change_set as cs;
+            let set = cs::change_set(&filing_worktree)?;
+            if set.files.is_empty() {
+                return Ok(None);
+            }
+            let body = cs::proposal_body(
+                &filing_project,
+                &filing_worktree,
+                &set,
+                crate::handlers::MAX_PROPOSAL_CONTENT,
+            )?;
+            let parsed: cs::ChangeSetBody =
+                serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let mut conn = filing_pool.get().map_err(|e| e.to_string())?;
+            let (id, digest) = cs::file_change_set(
+                &mut conn,
+                &filing_owner,
+                &filing_session,
+                &filing_project,
+                &body,
+                set.files.len(),
+                chrono::Utc::now().timestamp(),
+            )?;
+            Ok(Some((id, digest, parsed)))
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        let proposal = match filed {
+            Ok(Some(filed)) => Some(filed),
+            Ok(None) => {
+                discard();
+                None
+            }
+            Err(e) => {
+                discard();
+                let _ = send(
+                    Event::default()
+                        .event("error")
+                        .json_data(
+                            json!({"code": "coding_change_set_refused", "message": clean(&e)}),
+                        )
+                        .unwrap_or_default(),
+                )
+                .await;
+                return;
+            }
+        };
+        let proposal_id = proposal.as_ref().map(|(id, _, _)| *id);
+        if let Some((id, digest, body)) = &proposal
+            && !send(
+                Event::default()
+                    .event("proposal_ready")
+                    .json_data(json!({
+                        "proposal_id": id,
+                        "digest": digest,
+                        "project": clean(&body.project),
+                        "files": body.files.iter().map(|f| json!({"path": clean(&f.path), "status": f.status})).collect::<Vec<_>>(),
+                        "diff": clean(&body.diff),
+                        "diff_truncated": body.diff_truncated,
+                        "diff_digest": body.diff_digest,
+                    }))
+                    .unwrap_or_default(),
+            )
+            .await
+        {
+            // The proposal stands on the review surface; only the stream
+            // is gone.
+            return;
+        }
+
         // THE RUN IS A TURN OF THE CONVERSATION: the objective and the
         // kernel's one-line summary persist as a turn pair under the
         // session, tier `coding`, so the next message's classifier knows
         // the conversation is on the coding path (the follow-up law) and
         // the transcript keeps the run. The same service transaction, and
         // its audit row, as every memory turn.
-        let summary = format!(
-            "The coding run on {stream_project} ended ({stop_reason}) after {tool_effects} file effect(s) in a copy of the project."
-        );
-        let grounding = crate::service::chat_coding::coding_turn_grounding(&stream_project, None);
+        let summary = match &proposal {
+            Some((_, _, body)) => format!(
+                "The coding run on {stream_project} changed {} file(s) in a copy of the project. Nothing in your files changes until you approve.",
+                body.files.len()
+            ),
+            None => format!(
+                "The coding run on {stream_project} ended ({stop_reason}) without changing a file."
+            ),
+        };
+        let grounding =
+            crate::service::chat_coding::coding_turn_grounding(&stream_project, proposal_id);
         let persist_session = stream_session.clone();
         let persisted = tokio::task::spawn_blocking(move || -> Result<i64, String> {
             let mut conn = persist_pool.get().map_err(|e| e.to_string())?;
@@ -437,6 +544,7 @@ pub async fn coding_run(
                     "tool_effects": tool_effects,
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    "proposal_id": proposal_id,
                 }))
                 .unwrap_or_default(),
         )
