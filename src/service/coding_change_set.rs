@@ -273,7 +273,8 @@ pub fn proposal_title(project: &str, files: usize) -> String {
 }
 
 /// File the change set as a pending proposal, its `proposal_pending` audit
-/// row in the same transaction. Returns the id and the digest the
+/// row in the same transaction. The body is screened first (a refused body
+/// is never stored). Returns the id and the digest the
 /// approval binds to (the review queue's own `content_digest`).
 pub fn file_change_set(
     conn: &mut rusqlite::Connection,
@@ -285,6 +286,32 @@ pub fn file_change_set(
     now: i64,
 ) -> Result<(i64, String), String> {
     let title = proposal_title(project, files);
+    // The model wrote this diff: untrusted text, screened at write time like
+    // every other. `Reject` is never stored; `Quarantine` is stored and the
+    // review queue badges it at read time (the ingest law).
+    // What the model wrote is screened as text: the paths and the diff's
+    // added lines without their `+` marker (inside the JSON body newlines
+    // are escaped, and the marker glued to a word hides it from the screen).
+    let parsed: ChangeSetBody = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let mut screened: String = parsed
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for line in parsed.diff.lines() {
+        if let Some(added) = line.strip_prefix('+')
+            && !line.starts_with("+++")
+        {
+            screened.push('\n');
+            screened.push_str(added);
+        }
+    }
+    if crate::screen::screen(&screened, &title) == crate::screen::ScreenResult::Reject {
+        return Err(
+            "the change set holds text the injection screen refuses; nothing was filed".to_owned(),
+        );
+    }
     let producer: String = format!("chat-coding:{session}")
         .chars()
         .take(crate::service::review::MAX_PRODUCER_REF)

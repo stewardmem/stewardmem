@@ -2116,7 +2116,11 @@ paths:
         `run_ended`, which then carries `proposal_id` (null when the run
         changed nothing). Only that approval writes to the user's files; a
         rejection removes the run's copy. A run that fails, is cancelled,
-        or changes nothing files nothing and its copy is removed. The run
+        or changes nothing files nothing and its copy is removed. The
+        change set is screened at filing like any untrusted text: under
+        `INJECTION_POLICY=reject` a set the screen refuses is never stored
+        (`error` `coding_change_set_refused`); a quarantined set is stored
+        and badged on the review surface. The run
         persists as a turn of its session (tier `coding`), so a follow-up
         instruction stays on the coding path.
       operationId: codingRun
