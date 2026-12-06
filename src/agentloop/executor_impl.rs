@@ -121,6 +121,12 @@ pub struct CoderExecutor {
     descriptor: ExecutorDescriptor,
     provider: CoderStreamHost,
     host: Arc<SqliteWorkflowHost>,
+    /// The coding harness posture: `Some(model_id)` seeds the body with
+    /// the coding system prompt and the task's objective, sends the
+    /// caller's model id, and turns on the coding preset. `None` is the
+    /// bare seam the RP6/RP7 pins hold: the packed bundle as the user
+    /// message, the placeholder model id, every nudge off.
+    harness: Option<String>,
 }
 
 impl CoderExecutor {
@@ -135,7 +141,19 @@ impl CoderExecutor {
             },
             provider,
             host,
+            harness: None,
         }
+    }
+
+    /// Carry the coding harness (the bench's and `coder print`'s posture):
+    /// the context leads with the coding system prompt and carries the
+    /// objective, the model id is the caller's, and the coding preset is
+    /// on (budget nudges, the repeat detector, the completion gate,
+    /// tool-result clearing). Without it a run told to "write note.txt"
+    /// is never told that: the seam's body seeds from the bundle alone.
+    pub fn with_coding_harness(mut self, model_id: String) -> Self {
+        self.harness = Some(model_id);
+        self
     }
 }
 
@@ -179,6 +197,7 @@ impl Executor for CoderExecutor {
             crate::agentloop::exec::mediated_exec_tool(Arc::clone(&self.host), "coder_executor");
         let cancelled_for_body = Arc::clone(&cancelled);
         let workspace = task.workdir.clone();
+        let harness = self.harness.clone();
 
         std::thread::spawn(move || {
             // The body's workspace seam: rooted at the task's workdir.
@@ -207,37 +226,58 @@ impl Executor for CoderExecutor {
             // The context: the task's packed bundle rides in as the user
             // message — the executor does not get raw recall (§A.1's
             // fourth boundary).
-            let mut context = brain_coder_core::context::AppendOnlyContext::new();
-            context.append(brain_coder_core::protocol::Message {
-                role: brain_coder_core::protocol::Role::User,
-                content: vec![brain_coder_core::protocol::ContentBlock::Text {
-                    text: task.context_bundle.clone(),
-                }],
-            });
-
-            let config = brain_coder_core::loop_::run_loop::LoopConfig {
-                max_turns: task.envelope.max_turns as usize,
-                harmony_guard: false,
-                model: "coder".into(),
-                max_output_tokens: task.envelope.max_output_tokens.saturating_as_u32(),
-                max_retries: 2,
-                // Mid-run compaction armed (RP7's loop-completeness): an
-                // overflow consults the SDK's admission and, admitted,
-                // compacts and CONTINUES; only a refusal ends
-                // `Maintenance`.
-                compaction: Some(brain_coder_core::loop_::compact::CompactionArms::default()),
-                // The executor body sends no coding system prompt (that is
-                // the bench's and print's, rp8-replan P2.1), so it makes
-                // no budget promise to keep.
-                budget_nudges: false,
-                stall_detector: false,
-                no_edit_nudge_at: None,
-                unoffered_strikes: None,
-                output_cap_strikes: None,
-                completion_gate: false,
-                clear_tool_results: None,
-                // No loop-side wall clock here; the bench sets its own.
-                max_wall: None,
+            let max_turns = task.envelope.max_turns as usize;
+            let (mut context, config) = match &harness {
+                Some(model_id) => {
+                    // THE HARNESS: the coding system prompt leads, the
+                    // objective is the task, the preset is the bench's.
+                    let context =
+                        brain_coder_core::prompt::seed_context(&task.objective, max_turns);
+                    let config = brain_coder_core::loop_::run_loop::LoopConfig {
+                        model: model_id.clone(),
+                        max_output_tokens: task.envelope.max_output_tokens.saturating_as_u32(),
+                        max_wall: Some(task.envelope.max_wall),
+                        ..brain_coder_core::loop_::run_loop::LoopConfig::coding(max_turns)
+                    };
+                    (context, config)
+                }
+                None => {
+                    let mut context = brain_coder_core::context::AppendOnlyContext::new();
+                    context.append(brain_coder_core::protocol::Message {
+                        role: brain_coder_core::protocol::Role::User,
+                        content: vec![brain_coder_core::protocol::ContentBlock::Text {
+                            text: task.context_bundle.clone(),
+                        }],
+                    });
+                    let config = brain_coder_core::loop_::run_loop::LoopConfig {
+                        max_turns,
+                        harmony_guard: false,
+                        model: "coder".into(),
+                        max_output_tokens: task.envelope.max_output_tokens.saturating_as_u32(),
+                        max_retries: 2,
+                        // Mid-run compaction armed (RP7's loop-completeness): an
+                        // overflow consults the SDK's admission and, admitted,
+                        // compacts and CONTINUES; only a refusal ends
+                        // `Maintenance`.
+                        compaction: Some(
+                            brain_coder_core::loop_::compact::CompactionArms::default(),
+                        ),
+                        // The bare seam sends no coding system prompt (that is
+                        // the harness's, rp8-replan P2.1), so it makes no
+                        // budget promise to keep.
+                        budget_nudges: false,
+                        stall_detector: false,
+                        no_edit_nudge_at: None,
+                        unoffered_strikes: None,
+                        output_cap_strikes: None,
+                        completion_gate: false,
+                        clear_tool_results: None,
+                        // No loop-side wall clock here; the cancel closure
+                        // keeps the deadline.
+                        max_wall: None,
+                    };
+                    (context, config)
+                }
             };
 
             // Tier 1 (RP7): the read-only set plus the write path
@@ -306,6 +346,16 @@ impl Executor for CoderExecutor {
                                     },
                                     "coder tool effect",
                                 );
+                                // The receipt on the seam's own vocabulary:
+                                // the effect's id and whether it succeeded.
+                                // The audit Phase below it stays (the RP6
+                                // pins count it).
+                                let _ = tx.blocking_send(Ok(ExecutorEvent::ToolResult {
+                                    call_id: call_id.clone(),
+                                    ok: *ok,
+                                    preview: String::new(),
+                                    truncated: false,
+                                }));
                                 Some(ExecutorEvent::Phase {
                                     name: format!("audit:tool:{call_id}"),
                                 })

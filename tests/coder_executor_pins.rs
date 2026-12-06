@@ -619,3 +619,170 @@ fn rp7_exec_with_an_empty_operator_allowlist_refuses_the_named_way() {
         "the named refusal: {refused}"
     );
 }
+
+// ── the coding harness posture (the coding path in one conversation, C2) ──
+
+/// A scripted provider that RECORDS what the body asked: the model id and
+/// the rendered text of every message in the first request.
+struct RecordingScript {
+    seen: Mutex<Vec<(String, Vec<String>)>>,
+    runs: Mutex<Vec<String>>,
+}
+
+impl RecordingScript {
+    fn new(runs: Vec<String>) -> Self {
+        Self {
+            seen: Mutex::new(Vec::new()),
+            runs: Mutex::new(runs),
+        }
+    }
+}
+
+impl brain_coder_core::stream::StreamFn for RecordingScript {
+    fn stream(
+        &self,
+        req: &brain_coder_core::stream::StreamRequest<'_>,
+    ) -> Result<
+        Box<
+            dyn Iterator<
+                    Item = Result<
+                        brain_coder_core::stream::AssistantMessageEvent,
+                        brain_coder_core::stream::StreamError,
+                    >,
+                > + '_,
+        >,
+        brain_coder_core::stream::StreamError,
+    > {
+        use brain_coder_core::stream::StreamError;
+        let texts = req
+            .messages
+            .iter()
+            .map(|m| {
+                m.content
+                    .iter()
+                    .filter_map(|b| match b {
+                        brain_coder_core::protocol::ContentBlock::Text { text } => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect();
+        self.seen
+            .lock()
+            .expect("seen")
+            .push((req.model.to_owned(), texts));
+        let mut runs = self.runs.lock().expect("script");
+        let Some(bytes) = runs.first_mut().map(std::mem::take) else {
+            return Err(StreamError::Protocol(
+                "the scripted provider ran out of runs".into(),
+            ));
+        };
+        if runs.first().is_some_and(|v| v.is_empty()) && runs.len() > 1 {
+            runs.remove(0);
+        }
+        let iter: Box<dyn Iterator<Item = Result<Vec<u8>, StreamError>>> =
+            Box::new(std::iter::once(Ok(bytes.into_bytes())));
+        Ok(Box::new(brain_coder_core::provider::openai_stream(iter)))
+    }
+}
+
+/// THE BODY CARRIES THE CODING HARNESS. A run told to "write note.txt" is
+/// TOLD that: with the harness posture the first request leads with the
+/// coding system prompt and carries the objective, the model id is the one
+/// the caller named (not the body's placeholder), and the coding preset is
+/// on. Without the posture the body is the bare seam it was: an empty
+/// bundle, `objective` unused, the model id "coder".
+#[test]
+fn the_coding_harness_posture_tells_the_model_the_objective_and_the_model_id() {
+    let provider = Arc::new(RecordingScript::new(vec![wire_run(None, Some("done"))]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as brain_server::agentloop::executor_impl::CoderStreamHost,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    )
+    .with_coding_harness("arm-2".to_owned());
+    let dir = temp_workdir("harness-posture");
+    let task = brain_engine_sdk::executor::ExecutorTask {
+        run_id: 1,
+        session_id: "s".into(),
+        objective: "write note.txt".into(),
+        context_bundle: String::new(),
+        envelope: brain_engine_sdk::executor::CapabilityEnvelope {
+            read_files: true,
+            write_files: true,
+            exec: false,
+            network: false,
+            max_turns: 4,
+            max_input_tokens: 0,
+            max_output_tokens: 512,
+            max_wall: std::time::Duration::from_secs(20),
+        },
+        evidence_root: dir.to_string_lossy().into_owned(),
+        workdir: dir.to_string_lossy().into_owned(),
+    };
+    let mut rx = executor
+        .run(task, tokio_util::sync::CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    let seen = provider.seen.lock().expect("seen");
+    let (model, texts) = seen.first().expect("a request was made");
+    assert_eq!(
+        model, "arm-2",
+        "the body sends the caller's model id, not its placeholder"
+    );
+    let all = texts.join("\n");
+    assert!(
+        all.contains("write note.txt"),
+        "the objective reaches the model: {all:?}"
+    );
+    assert!(
+        all.contains("Tools:"),
+        "the coding system prompt leads the context: {all:?}"
+    );
+}
+
+/// WITHOUT the posture the body is unchanged: the placeholder model id and
+/// an empty bundle (the seam's original contract, kept for its own pins).
+#[test]
+fn without_the_posture_the_body_is_the_bare_seam() {
+    let provider = Arc::new(RecordingScript::new(vec![wire_run(None, Some("done"))]));
+    let pool = util::temp_pool();
+    let executor = CoderExecutor::new(
+        Arc::clone(&provider) as brain_server::agentloop::executor_impl::CoderStreamHost,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(pool)),
+    );
+    let dir = temp_workdir("bare-seam");
+    let task = brain_engine_sdk::executor::ExecutorTask {
+        run_id: 1,
+        session_id: "s".into(),
+        objective: "write note.txt".into(),
+        context_bundle: "packed bundle".into(),
+        envelope: brain_engine_sdk::executor::CapabilityEnvelope {
+            read_files: true,
+            write_files: false,
+            exec: false,
+            network: false,
+            max_turns: 4,
+            max_input_tokens: 0,
+            max_output_tokens: 512,
+            max_wall: std::time::Duration::from_secs(20),
+        },
+        evidence_root: dir.to_string_lossy().into_owned(),
+        workdir: dir.to_string_lossy().into_owned(),
+    };
+    let mut rx = executor
+        .run(task, tokio_util::sync::CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    let seen = provider.seen.lock().expect("seen");
+    let (model, texts) = seen.first().expect("a request was made");
+    assert_eq!(model, "coder", "the seam's placeholder model id");
+    assert_eq!(
+        texts.join("\n"),
+        "packed bundle",
+        "the bundle rides as the user message, the objective does not"
+    );
+}
