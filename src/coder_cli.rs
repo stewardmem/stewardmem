@@ -282,7 +282,7 @@ pub(crate) fn live_wire_provider(
 ) -> Result<WireStream, String> {
     use brain_coder_core::stream::Protocol;
     let protocol = Protocol::from_name(&wire.wire).ok_or_else(|| {
-        "unknown --wire (openai-responses | openai-completions | anthropic-messages | ollama-chat | \
+        "unknown wire (openai-responses | openai-completions | anthropic-messages | ollama-chat | \
              pi-native)"
             .to_string()
     })?;
@@ -290,7 +290,9 @@ pub(crate) fn live_wire_provider(
         || wire.model.len() > 256
         || wire.model.chars().any(char::is_control)
     {
-        return Err("--model refused (empty, over 256 bytes, or a control character)".into());
+        return Err(
+            "the model id is refused (empty, over 256 bytes, or a control character)".into(),
+        );
     }
     let url = format!(
         "{}{}",
@@ -340,9 +342,9 @@ fn read_api_key(path: &Path) -> Result<String, String> {
         .unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()
-        .ok_or_else(|| "--api-key-file names no file".to_string())?;
+        .ok_or_else(|| "the API key file path names no file".to_string())?;
     crate::secret_file::read_provider_secret(root, Path::new(name))
-        .map_err(|e| format!("--api-key-file refused: {e}"))
+        .map_err(|e| format!("the API key file is refused: {e}"))
 }
 
 /// The print run's audit rows, the same law as the executor's: one per
@@ -393,6 +395,39 @@ fn audit_print_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// loops-harden item 8: the live wire's refusals reach the chat route,
+    /// so they name the setting, never a CLI flag.
+    #[test]
+    fn the_live_wire_refusals_name_no_cli_flag() {
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let base = LiveWire {
+            wire: "openai-completions".into(),
+            base_url: "https://1.1.1.1/v1".into(),
+            model: "m".into(),
+            api_key_file: None,
+        };
+        let cases = [
+            LiveWire {
+                wire: "nope".into(),
+                ..base.clone()
+            },
+            LiveWire {
+                model: String::new(),
+                ..base.clone()
+            },
+            LiveWire {
+                api_key_file: Some(std::path::PathBuf::from("/")),
+                ..base.clone()
+            },
+        ];
+        for wire in cases {
+            let err = live_wire_provider(&wire, rt.handle().clone())
+                .err()
+                .expect("refused");
+            assert!(!err.contains("--"), "{err}");
+        }
+    }
 
     /// A print run whose audit rows cannot be written fails loudly: the
     /// pool's one connection is held, so the host's audit cannot check

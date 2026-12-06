@@ -41,11 +41,12 @@ impl ResolveError {
     pub fn message(&self) -> String {
         match self {
             Self::NoneRegistered => {
-                "no projects are registered for coding; register one in settings first".to_owned()
+                "no projects are registered for coding; the operator registers them with BRAIN_CODING_PROJECTS"
+                    .to_owned()
             }
             Self::Unregistered { named } => {
                 format!(
-                    "{named:?} is not a registered project; register it in settings, or ask from memory instead"
+                    "{named:?} is not a registered project; the operator registers projects with BRAIN_CODING_PROJECTS, or ask from memory instead"
                 )
             }
         }
@@ -177,7 +178,7 @@ pub fn route_message(route: &crate::service::chat_route::ChatRoute) -> Option<St
             ))
         }
         ChatRoute::Unregistered { named } => Some(format!(
-            "{named} is not a registered project, so I will not touch it. Register it in settings, or ask me to answer from memory."
+            "{named} is not a registered project, so I will not touch it. The operator registers projects with BRAIN_CODING_PROJECTS; or ask me to answer from memory."
         )),
     }
 }
@@ -224,7 +225,23 @@ mod tests {
     fn an_empty_registry_refuses_before_the_name_is_consulted() {
         let err = resolve_project("anything", &[]).expect_err("empty registry refuses");
         assert_eq!(err.code(), "coding_no_projects");
-        assert!(err.message().contains("register one in settings"));
+        assert!(err.message().contains("BRAIN_CODING_PROJECTS"));
+    }
+
+    /// loops-harden item 8: every refusal names the registration that
+    /// exists (`BRAIN_CODING_PROJECTS`), never a settings page.
+    #[test]
+    fn the_refusals_name_the_real_registration() {
+        let none = resolve_project("x", &[]).expect_err("none");
+        let unreg = resolve_project("velodrome", &projects()).expect_err("unregistered");
+        let named = route_message(&ChatRoute::Unregistered {
+            named: "velodrome".to_owned(),
+        })
+        .expect("speaks");
+        for text in [none.message(), unreg.message(), named] {
+            assert!(text.contains("BRAIN_CODING_PROJECTS"), "{text}");
+            assert!(!text.to_lowercase().contains("settings"), "{text}");
+        }
     }
 
     #[test]
