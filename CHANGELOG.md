@@ -422,6 +422,45 @@ for the OCR flake, and a fix for the flaky history-pressure pin:
   sized so the trimmer can drop every exchange: 8 of 8 runs pass, and
   the pin still holds the run to the budget. (0dd83cd4)
 
+The round then closed the coding path end to end:
+
+- **The kernel routes a conversation's message.** The classifier was
+  wired to nothing. `POST /chat/turns` now classifies the message before
+  any model runs and before the chat bridge is needed. Recall stays the
+  default, and with no registered project it is the only path. A
+  message asking for a change to a registered project answers one
+  `route` event and ends: `coding` (the project and objective the client
+  starts the run with), `ask` (two named projects), or `unregistered`
+  (a path, named back). No project root rides the wire, and the memory
+  route never starts a run. `from_memory:true` skips the classifier. A
+  coding run now persists as a turn of its session (tier `coding`), so
+  "and add a test" after a run stays on the coding path. The run's own
+  audit row, written with `let _ =` after the run had started, is now
+  written before it starts, and a run whose audit cannot land does not
+  start. (9f8854aa)
+- **Nothing reaches the user's files without a yes (stage C3).** A run
+  that ends with changes files them as a pending `coding_change_set`
+  proposal and sends `proposal_ready` (files, a diff preview, the digest
+  the approval binds to); `run_ended` carries the proposal id. Only
+  `POST /proposals/{id}/approve` writes to the project, through the
+  rooted seam, after re-checking that the project is registered, the
+  run's copy still digests to what was shown, every named file is one
+  the run changed, and the user's own file is still the run's base. A
+  miss refuses by name (`coding_change_set_drift`,
+  `coding_change_set_conflict`, `coding_change_set_path_unknown`, and
+  others) and writes nothing. The approval and one audit row per file
+  share one transaction; a failed write restores what was written. The
+  kind is the kernel's: `/ingest/proposal` refuses it. A rejection, a
+  failure, a cancel or an empty run removes the run's copy. (dd828e14)
+- **The shell can do all of it in one conversation.** The spine reads the
+  `route` frame; the coding run streams with its own reader; one receipt
+  block in the transcript shows the route in the user's language, the
+  run's progress with a Stop button, the proposed change with its diff,
+  and Apply and Discard, then the receipt of what was applied. A tie
+  offers a button per project and "answer from memory instead". 22 keys
+  in five locales; the bundle band moved +4,865 bytes gzipped by a named
+  act. (42b16c21)
+
 Recorded, not fixed here: the span matcher's six-word floor misses a
 short sentence a long memory carries; an empty-store turn now files a
 capture proposal, as every abstaining turn does. Evidence:

@@ -144,10 +144,52 @@ locales. The language list is OS-version dependent.
 - **Verified on the final tree:** fmt, clippy (default and bench), the
   crates' clippy, census, deny, the full suite (4,467 passed), and the
   badge by `scripts/badges.sh --verify-count`.
-- **Open:** stage C3, the approval gate before the first write, is
-  designed and waits on the operator.
+
+## 4b · The coding path end to end, added 2026-12-06
+
+- **The dispatch** (9f8854aa). The classifier is now called by
+  `POST /chat/turns`, before any model and before the bridge. Red first:
+  four of six new route-lane pins failed (the coding outcome, the tie,
+  the unregistered path, the follow-up after a run); the two that passed
+  are the guards (a question and `from_memory` reach the memory path).
+- **The approval before the first write** (dd828e14). Red first: six of
+  seven new route-lane pins failed (the filing, the apply with its audit
+  rows, drift, a conflict in the checkout, the rejection, an edited set
+  naming a file the run did not change); the ingest guard passed, as it
+  should. Through the real router, a real git repository, the real
+  executor and a stub engine: the approval writes the run's bytes to the
+  checkout with two audit rows (the file, the approval), and every
+  refusal leaves the checkout as it was.
+- **The shell** (42b16c21). Ten new pins; written after the spine
+  change, so their red was taken by drill (the `route` payload arm off:
+  three fail). check, lint and the full vitest suite green (466 passed).
+- **Two guards earned their keep.** The duplicate-helper guard caught
+  two helper names in the new service module; the error taxonomy made
+  the apply's error enum classify itself (the internal cause of a failed
+  apply goes to the log, not the wire).
+- **One pin read past its row.** A review-queue pin read the last census
+  row to the end of the test file, so a `reject` path listed later in
+  the file counted as that row's claim. It now stops at the row's close.
+- **The full suite caught one more.** The R70 pin found the approve
+  branch's warning interpolating the apply's internal cause outside the
+  LogValue seam; it now rides the seam (c5ff4351).
+- **Verified on the final tree:** fmt, clippy (default and bench), the
+  crates' clippy, census (re-derived), deny, the full suite (4,485
+  passed), the badge by `scripts/badges.sh --verify-count`, and the
+  shell's check, lint and vitest suite.
+- **Not verified here:** a coding run against a real engine (Arm 2 on
+  llama-server) from the app. Every pin uses a stub engine.
 
 ## 5 · Recorded, not fixed here
+
+- **Projects are registered by environment only.** `BRAIN_CODING_PROJECTS`
+  is the registry; the Settings entry the design names (a folder picker)
+  is not built.
+- **The engine is the operator's to start.** The kernel reads
+  `BRAIN_CODER_*`; launching Arm 2 beside the on-device model, and the
+  pin check before it runs, are not wired into the product.
+- **The classifier is unmeasured.** No labelled set of real-shaped
+  messages exists yet, so its confusion is not known.
 
 - **The span matcher's floor.** A sentence under six words shared with a
   long memory is not matched ("Do not burst blisters."). It predates this

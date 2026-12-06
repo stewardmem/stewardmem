@@ -16218,3 +16218,42 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > --verify-count`; the macOS lane's 44 AFM tests and 9 vision-sidecar tests
 > green. Evidence: `docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md`; the law's row in
 > `docs/gate-law-register.md`. Round: chat-truth-contract · Base: ee9ed41e.
+
+> **THE CODING PATH IN ONE CONVERSATION, WIRED END TO END: THE CLASSIFIER,
+> THE ROUTE, THE APPROVAL BEFORE THE FIRST WRITE, AND THE SHELL BLOCK (the
+> chat-truth-contract round, continued, 2026-12-05 to 2026-12-06; base
+> `ee9ed41e`).** Stage C1 (848c0777): a pure classifier,
+> `service::chat_route::classify`, turns a message into recall (the
+> default), coding (an imperative AND a registered project), ask (two
+> named projects) or unregistered (a path named back, never searched
+> for); eight truth-table pins, red first on a possessive. Stage C2
+> (aeab6d25, db1ba266, 8d2145ab): `POST /chat/coding/runs`, a governed run
+> in a detached worktree of a registered project, Write-gated, its own SSE
+> vocabulary; the executor body gained an opt-in coding harness because it
+> had never used the task's objective. The OCR sidecar's bound moved from
+> 30 s to 120 s (835477a1): a cold Vision OCR took 27.7 s alone and 34 s
+> under load. A leaked stub engine that hung the badge was killed by a
+> guard (e7b2e7a7). The history-pressure pin's filler became prose
+> (0dd83cd4): Apple's guardrail had refused one word repeated a thousand
+> times. THE AUDIT THAT FOLLOWED found the classifier wired to nothing and
+> the shell unable to reach the route, so coding in a conversation did not
+> work. The dispatch (9f8854aa): `/chat/turns` classifies before any model
+> and before the bridge, answers one `route` event for a non-recall path
+> and never starts a run itself; a coding run persists as a `coding` turn
+> so a follow-up instruction stays on the coding path; the run's audit
+> row, once a `let _ =` after the run started, now lands before it starts
+> or the run does not start. Stage C3 (dd828e14): a run that ends with
+> changes files a kernel-only `coding_change_set` proposal and streams
+> `proposal_ready`; only the approve writes to the project, through the
+> rooted seam, after re-checking registration, the run copy's digest, the
+> named files and the user's own files; the approval and one audit row
+> per file share one transaction, and a failed write restores what was
+> written. The shell (42b16c21): one receipt block in the transcript with
+> the route, the run's progress, the diff, Apply and Discard. Red first
+> on every kernel stage (four of six dispatch pins, six of seven C3 pins);
+> the shell's red by drill. OPEN: projects register only by
+> `BRAIN_CODING_PROJECTS`; the product does not launch the coding engine;
+> no live run against a real engine; the classifier is unmeasured; T3 and
+> the span matcher's floor as before. Evidence:
+> `docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md` §4a, §4b. Round:
+> chat-truth-contract · Base: ee9ed41e.
