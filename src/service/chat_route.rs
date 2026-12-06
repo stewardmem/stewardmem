@@ -103,7 +103,9 @@ fn contains_phrase(message: &str, phrase: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = at + 1;
+        // Step past the whole first character of the hit, never one byte
+        // into a multibyte one.
+        start = at + text[at..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -340,5 +342,17 @@ mod tests {
         ] {
             assert_eq!(classify(message, None, &p), ChatRoute::Recall, "{message}");
         }
+    }
+
+    /// A project name that starts with a multibyte character never panics
+    /// the matcher: a first hit that fails the boundary check must step
+    /// past the whole character, not one byte into it.
+    #[test]
+    fn a_non_ascii_name_never_panics_the_matcher() {
+        assert!(
+            !contains_phrase("xété", "été"),
+            "a hit inside a word is no match"
+        );
+        assert!(contains_phrase("xété fix été please", "été"));
     }
 }
