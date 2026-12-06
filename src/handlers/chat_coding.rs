@@ -190,13 +190,14 @@ pub async fn coding_run(
         )
         .into_response();
     }
-    let session = req
-        .session
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_owned();
+    // The session label takes the memory route's bound (one token, within
+    // the byte ceiling), refused by name before anything is cut.
+    let session = match crate::handlers::chat::bounded_session_label(req.session.as_deref()) {
+        Ok(session) => session,
+        Err(message) => {
+            return HandlerError::bad_request("coding_session_invalid", message).into_response();
+        }
+    };
 
     // The project, among the registered ones.
     let projects = crate::config::coding_projects();

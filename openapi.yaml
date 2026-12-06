@@ -2130,7 +2130,8 @@ paths:
               properties:
                 session:
                   type: string
-                  description: The conversation this run belongs to (the chat's session key). Absent = "default".
+                  maxLength: 64
+                  description: The conversation this run belongs to (the chat's session key), one whitespace-free token of at most 64 bytes; anything else is refused 400 coding_session_invalid. Absent or blank = "default".
                 project:
                   type: string
                   description: A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name.
@@ -2148,7 +2149,7 @@ paths:
               schema:
                 type: string
         "400":
-          description: coding_request_invalid · coding_objective_invalid · coding_no_projects · coding_project_unregistered · coding_workspace_refused (the project root is not a git repository, or the worktree could not be cut) · coding_run_refused
+          description: coding_request_invalid · coding_objective_invalid · coding_session_invalid · coding_no_projects · coding_project_unregistered · coding_workspace_refused (the project root is not a git repository, or the worktree could not be cut) · coding_run_refused
         "403":
           description: The Write gate refused the principal (a coding run changes files).
         "503":

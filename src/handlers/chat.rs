@@ -1823,7 +1823,7 @@ pub async fn chat_turn(
 
 /// A session label takes a domain label's shape: one whitespace-free token
 /// within the byte ceiling. `None` → "default" (the Round-1 conversation).
-fn bounded_session_label(raw: Option<&str>) -> Result<String, String> {
+pub(crate) fn bounded_session_label(raw: Option<&str>) -> Result<String, String> {
     let Some(raw) = raw else {
         return Ok("default".to_owned());
     };

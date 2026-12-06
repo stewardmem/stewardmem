@@ -383,6 +383,25 @@ fn the_live_wire_constructor_never_writes_stderr() {
     );
 }
 
+/// loops-harden item 14: the coding route bounds its session label the way
+/// the memory route does, with a named 400, before any worktree is cut.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_unbounded_session_label_is_refused_by_name() {
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    let (_lock, _env) = CodingEnv::set(&projects, None);
+    for session in ["x".repeat(65), "two words".to_owned()] {
+        let state = app_state().await;
+        let body =
+            serde_json::json!({"session": session, "project": "proj", "objective": "add a test"});
+        let (status, _events, json) = post_run(state, &body.to_string()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert_eq!(code_of(&json), "coding_session_invalid", "{json}");
+        assert_eq!(run_worktree(&root), None);
+    }
+}
+
 /// NO ENGINE CONFIGURED: a named 503, never a failed stream.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
