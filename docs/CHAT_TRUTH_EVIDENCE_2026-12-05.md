@@ -96,6 +96,40 @@ locales. The language list is OS-version dependent.
 - Live pins on both tiers: the empty-store turn is the kernel's notice on
   the on-device tier and on the real MLX tier.
 
+## 4a · The coding route (D6 stage C2) and the OCR bound, added 2026-12-06
+
+- **The route.** `POST /chat/coding/runs` (aeab6d25, 8d2145ab): Write
+  gate, registered projects only (`BRAIN_CODING_PROJECTS`, empty by
+  default), a detached worktree of the project's HEAD, read and write
+  there, no exec, no network, 30 turns, one hour, every tool effect
+  audited, its own SSE vocabulary, named 400 and 503 refusals. The route
+  lane passes 4 of 4 and proves the worktree law end to end: the write
+  lands in the worktree and the user's checkout is untouched. The authz
+  matrix passes 62 of 62.
+- **Two findings that shaped it.** The executor body was not the
+  harness: it never used the task's objective and sent the model id
+  `coder`, so `with_coding_harness` was added first (db1ba266). And the
+  seam had no effect receipt, so the body now emits
+  `ToolResult { call_id, ok }`.
+- **The inventories a wire change moves.** The full gate run refused the
+  route three times, each by name: the three-way doc gate could not see
+  a fully qualified `axum::routing::post(...)` call (now written in the
+  house shape, routes 250 to 251); `r48` pins both route tables (moved,
+  round named); the error taxonomy needed `ResolveError` classified
+  (`input`, with the `Display` its renderer requires).
+- **The OCR bound** (835477a1): 30 s to 120 s. A cold Vision OCR took
+  27.7 s alone and 34 s under suite load; the pin failed in three loaded
+  runs before the change and passed in two after.
+- **A leaked test process** (e7b2e7a7): the route lane's stub engine was
+  never killed; 18 had accumulated and one held the pipe that
+  `badges.sh --verify-count` reads, so the badge hung. The stub is now
+  killed and reaped by a guard; the lane leaves zero processes.
+- **Verified on the final tree:** fmt, clippy (default and bench), the
+  crates' clippy, census, deny, the full suite (4,467 passed), and the
+  badge by `scripts/badges.sh --verify-count`.
+- **Open:** stage C3, the approval gate before the first write, is
+  designed and waits on the operator.
+
 ## 5 · Recorded, not fixed here
 
 - **A live-model test is non-deterministic on a guardrail.** The macOS

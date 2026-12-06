@@ -368,6 +368,41 @@ kernel puts on an answer is backed by something the kernel checked.**
   `brain verify`"); it names `POST /verify`, and a pin checks every
   `brain <word>` the CLI's strings hold against its one subcommand table.
 
+The same round then landed the chat's coding route (D6 stage C2) and a
+fix for the OCR flake:
+
+- **`POST /chat/coding/runs`, one governed coding run, streamed.** The
+  gate is Write. The project must be registered (`BRAIN_CODING_PROJECTS`,
+  empty by default) and the engine is the operator's
+  (`BRAIN_CODER_WIRE` / `_BASE_URL` / `_MODEL`). The run works in a
+  detached worktree of the project's HEAD, never in the user's checkout;
+  the envelope is read and write there, no exec, no network, 30 turns,
+  one hour, and every tool effect audits. Its SSE stream has its own
+  event vocabulary (`run_started`, `delta`, `tool_call`, `tool_effect`,
+  `diff`, then one `run_ended` or `error`), never mixed with the memory
+  turn's. A disconnect cancels the run. Named refusals:
+  `coding_request_invalid`, `coding_no_projects`,
+  `coding_project_unregistered`, `coding_workspace_refused` (400);
+  `coding_engine_unconfigured`, `coding_engine_refused` (503). The route,
+  its openapi path, both route tables, the authz row and the matrix row
+  landed in one commit. (aeab6d25, 8d2145ab)
+- **The executor body carries the coding harness when asked.** The body
+  had seeded its context from the bundle alone, never used the task's
+  objective and sent the model id `coder`. `with_coding_harness(model_id)`
+  opts a body into the coding system prompt, the objective, the caller's
+  model id and the coding preset; `new` is unchanged. The body also emits
+  `ToolResult { call_id, ok }` for each effect. (db1ba266)
+- **The OCR sidecar's wall-clock bound is 120 s, not 30 s.** A cold
+  Vision OCR measured 27.7 s alone and 34 s under suite load, so the
+  bound refused honest work; the pin had failed in three loaded suite
+  runs in a row. It passed under full load twice after the change. The
+  protocol document moves with it. (835477a1)
+- **A test leaked a stub engine on every run.** The route lane's python
+  stub was held in a static and never killed; 18 had accumulated, and
+  each held its parent's stdout pipe open, which hung
+  `scripts/badges.sh --verify-count` at its summing step. The stub is now
+  a guard the test holds, killed and reaped at the test's end. (e7b2e7a7)
+
 Recorded, not fixed here: the macOS lane's history-pressure test is
 non-deterministic on Apple's guardrail (counted across both builds: 2
 passes in 5 with the guides, 3 in 4 without); the span matcher's six-word
