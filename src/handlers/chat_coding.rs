@@ -245,7 +245,12 @@ pub async fn coding_run(
     };
     let provider =
         match crate::coder_cli::live_wire_provider(&wire, tokio::runtime::Handle::current()) {
-            Ok(p) => Arc::new(p),
+            Ok((p, warning)) => {
+                if let Some(warning) = warning {
+                    tracing::warn!("{warning}");
+                }
+                Arc::new(p)
+            }
             Err(message) => {
                 discard_worktree(&project.root, &worktree);
                 return HandlerError::coding_engine_refused(message).into_response();

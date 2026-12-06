@@ -204,9 +204,7 @@ pub fn print_coder(
         None => None,
     };
     let provider: CoderStreamHost = match (&live, &runtime) {
-        (Some(wire), Some(runtime)) => {
-            Arc::new(live_wire_provider(wire, runtime.handle().clone())?)
-        }
+        (Some(wire), Some(runtime)) => Arc::new(live_wire_for_cli(wire, runtime.handle().clone())?),
         _ => Arc::new(scripted_demo_provider()),
     };
 
@@ -276,10 +274,14 @@ pub fn print_coder(
 /// literal (http or https), announced loudly on stderr; every other URL
 /// meets the production screen unchanged. The `BRAIN_GDL_PROVIDER_*` chat
 /// path is not read here.
+/// The live wire and, when the local profile admitted a loopback endpoint,
+/// the warning its caller must report (the CLI on stderr, the server in its
+/// log). The constructor itself never prints: on the server, stderr is not
+/// an operator channel.
 pub(crate) fn live_wire_provider(
     wire: &LiveWire,
     handle: tokio::runtime::Handle,
-) -> Result<WireStream, String> {
+) -> Result<(WireStream, Option<String>), String> {
     use brain_coder_core::stream::Protocol;
     let protocol = Protocol::from_name(&wire.wire).ok_or_else(|| {
         "unknown wire (openai-responses | openai-completions | anthropic-messages | ollama-chat | \
@@ -312,24 +314,38 @@ pub(crate) fn live_wire_provider(
                 .to_string()
         }
     })?;
-    if local_profile {
-        // The loud warning (A-RP2): stderr, before any request, never the
-        // key; stdout stays the print contract's.
-        eprintln!(
+    // The loud warning (A-RP2), handed back before any request; never the
+    // key. The caller reports it.
+    let warning = local_profile.then(|| {
+        format!(
             "WARNING: BRAIN_PROVIDER_LOCAL_PROFILE=1 is set: the live wire admits \
              loopback endpoints (plain http allowed for loopback only). Endpoint \
              pinned to {:?}.",
             endpoint.addrs()
-        );
-    }
+        )
+    });
     let api_key = match &wire.api_key_file {
         Some(path) => Some(read_api_key(path)?),
         None => None,
     };
     let transport = WireTransport::new(endpoint, WireLimits::default(), handle)
         .map_err(|_| "live wire transport refused".to_string())?;
-    WireStream::new(protocol, transport, api_key.as_deref())
-        .map_err(|e| format!("wire {} refused: {e:?}", protocol.name()))
+    let stream = WireStream::new(protocol, transport, api_key.as_deref())
+        .map_err(|e| format!("wire {} refused: {e:?}", protocol.name()))?;
+    Ok((stream, warning))
+}
+
+/// The CLI's report of the live wire's warning: stderr, so stdout stays the
+/// print contract's.
+pub(crate) fn live_wire_for_cli(
+    wire: &LiveWire,
+    handle: tokio::runtime::Handle,
+) -> Result<WireStream, String> {
+    let (stream, warning) = live_wire_provider(wire, handle)?;
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    Ok(stream)
 }
 
 /// The API key from an owner-only file (0600/0400), through the server's

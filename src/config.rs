@@ -1163,12 +1163,15 @@ pub fn egress_allow_private() -> Result<bool, String> {
 pub const PROVIDER_LOCAL_PROFILE_ENV: &str = "BRAIN_PROVIDER_LOCAL_PROFILE";
 
 /// The local provider profile: `BRAIN_PROVIDER_LOCAL_PROFILE=1` lets the
-/// coder CLI's live wire reach a loopback IP literal (`127.0.0.0/8`,
-/// `[::1]`, http or https) — never a name, never another address. Read in
-/// exactly ONE place (this function; a source pin holds it), by the live
-/// wire's construction only: the server, the GDL chat path and the webhook
-/// screen never see it. Unset/empty = off; `1` = on; anything else refuses
-/// the run (the `BRAIN_EGRESS_ALLOW_PRIVATE` pattern).
+/// coder live wire reach a loopback IP literal (`127.0.0.0/8`, `[::1]`,
+/// http or https) and nothing else: never a name, never a private or other
+/// address. OFF by default. Read in exactly ONE place (this function; a
+/// source pin holds it), by the live wire's construction only. Two callers
+/// build that wire: the coder CLI (`coder print --live`, the bench) and the
+/// server's coding route (`POST /chat/coding/runs`, whose engine is set by
+/// `BRAIN_CODER_*`). The GDL chat path and the webhook screen never see it.
+/// Unset/empty = off; `1` = on; anything else refuses the run (the
+/// `BRAIN_EGRESS_ALLOW_PRIVATE` pattern).
 pub fn provider_local_profile() -> Result<bool, String> {
     parse_provider_local_profile(
         std::env::var("BRAIN_PROVIDER_LOCAL_PROFILE")

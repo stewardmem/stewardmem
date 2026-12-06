@@ -650,7 +650,7 @@ pub fn run_live(
         .enable_all()
         .build()
         .map_err(|e| format!("live wire runtime: {e}"))?;
-    let provider = crate::coder_cli::live_wire_provider(wire, runtime.handle().clone())?;
+    let provider = crate::coder_cli::live_wire_for_cli(wire, runtime.handle().clone())?;
     run_print_arm(
         corpus,
         db,

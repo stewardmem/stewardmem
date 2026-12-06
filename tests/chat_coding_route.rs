@@ -331,6 +331,58 @@ async fn an_unregistered_project_is_refused_by_name() {
     }
 }
 
+/// loops-harden item 5: the local profile is OFF by default (a loopback
+/// engine is refused without it) and LOOPBACK-ONLY when on (a private
+/// non-loopback address is still refused). Both are named refusals and no
+/// worktree is left behind.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn the_local_profile_is_off_by_default_and_loopback_only() {
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    for (profile, base) in [
+        (None, "http://127.0.0.1:9/v1"),
+        (Some("1"), "http://10.0.0.1:9/v1"),
+        (Some("1"), "http://localhost:9/v1"),
+    ] {
+        let (_lock, _env) =
+            CodingEnv::set(&projects, Some(("openai-completions", base, "stub-engine")));
+        unsafe {
+            match profile {
+                Some(v) => std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", v),
+                None => std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE"),
+            }
+        }
+        let state = app_state().await;
+        let (status, _events, json) =
+            post_run(state, r#"{"project":"proj","objective":"add a test"}"#).await;
+        unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+        assert_ne!(status, StatusCode::OK, "{profile:?} {base}: {json}");
+        assert_eq!(
+            code_of(&json),
+            "coding_engine_refused",
+            "{profile:?} {base}: {json}"
+        );
+        assert_eq!(run_worktree(&root), None, "no worktree is left behind");
+    }
+}
+
+/// The server never writes the local profile's warning to stderr: the live
+/// wire hands the warning back and each caller reports it its own way.
+#[test]
+fn the_live_wire_constructor_never_writes_stderr() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/coder_cli.rs"),
+    )
+    .expect("read");
+    let start = src.find("pub(crate) fn live_wire_provider(").expect("fn");
+    let end = start + src[start..].find("\n}\n").expect("end");
+    assert!(
+        !src[start..end].contains("eprintln!"),
+        "the live wire constructor must not print"
+    );
+}
+
 /// NO ENGINE CONFIGURED: a named 503, never a failed stream.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
