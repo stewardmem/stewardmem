@@ -8,15 +8,14 @@
 //! `brain-code-core` is a different crate, the per-repo code-INDEX substrate
 //! (C0, the indexer). Nothing here reads or writes an index.
 //!
-//! RP0 honesty line (the C0 pattern — the honesty ported from the indexer's
-//! `brain-code-core/src/lib.rs`, per the stage plan): what exists today is
-//! the vocabulary — the protocol types ([`protocol`]), the agent event
-//! stream ([`events`]), and the typed error ([`error`]). What is
-//! deliberately absent: the turn loop, the append-only context, the tools,
-//! the edit engine, the provider adapters, the accounting — they land in
-//! RP1–RP5 per the stage plan. NOTHING consumes the crate yet: the kernel
-//! seam, the `CoderExecutor` impl, and the CLI rows are RP6; until then
-//! there is no route, no wire change, and no caller.
+//! What the crate holds: the protocol types ([`protocol`]), the agent event
+//! stream ([`events`]), the typed error ([`error`]), the turn loop with its
+//! compaction and breakers, the append-only context, the tools and the edit
+//! engine, the provider adapters, and the accounting. Its callers are the
+//! kernel's `CoderExecutor` (the chat route `POST /chat/coding/runs` and
+//! `brain coder run`), `brain coder print` and the coding bench. The crate
+//! does no I/O of its own: the provider stream and the workspace arrive as
+//! ports the kernel fills.
 
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

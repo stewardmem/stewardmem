@@ -2193,15 +2193,9 @@ pub fn max_domain_dbs() -> usize {
         .unwrap_or(MAX_DOMAIN_DBS)
 }
 
-/// The GDL case machine's cumulative token ceiling. `None` (the
-/// current default) = uncapped — the exact posture this seam exists to
-/// replace. The DEFAULT NUMBER IS OWED, not chosen: the measured per-phase
-/// cost of a real case is not recorded anywhere in the tree yet, and a
-/// number without a measurement is a guess wearing a bound. F12b records
-/// per-phase usage on the `gdl_gate` row, runs the 12 judged `eval_run1`
-/// seeds through the eval runner, and sets the default from the observed
-/// p99. Until then an operator may set `BRAIN_GDL_CASE_TOKEN_BUDGET`
-/// explicitly; unparsable → default (None).
+/// The GDL case machine's cumulative token ceiling:
+/// `BRAIN_GDL_CASE_TOKEN_BUDGET`, else the measured
+/// [`GDL_CASE_TOKEN_BUDGET_DEFAULT`]. Unparsable falls back to the default.
 pub fn gdl_case_token_budget() -> Option<u64> {
     std::env::var("BRAIN_GDL_CASE_TOKEN_BUDGET")
         .ok()

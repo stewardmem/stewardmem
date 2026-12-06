@@ -25,8 +25,8 @@
 //!   address set — no redirects, no ambient proxy. The URL is fixed at
 //!   construction, so [`WireTransport::open`] takes no URL: a per-call URL
 //!   could name a host the pin never validated. W3's
-//!   `BRAIN_PROVIDER_LOCAL_PROFILE=1` arrives as a SECOND constructor here;
-//!   the default posture is not widened to make room for it.
+//!   `BRAIN_PROVIDER_LOCAL_PROFILE=1` is a SECOND constructor
+//!   (`WireEndpoint::for_profile`); the default posture is not widened.
 //! - **Cancel law.** The pump selects on `tx.closed()` around the send and
 //!   every body read: dropping the byte source drops the receiver, and the
 //!   connection is released at the next await.

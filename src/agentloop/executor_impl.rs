@@ -2,11 +2,11 @@
 //! executor seam by bridging the crate's sync pull loop onto tokio's
 //! mpsc — the ONE place the two worlds meet. The body's effects stay
 //! behind the ports: the provider stream and the workspace seam ride in
-//! as the kernel-filled port structs (`CoderStreamHost` over the
-//! scripted provider for RP6's governed gate — the live provider_http
-//! fill is RP7's live-run work; `CoderEnvHost` over the rooted
-//! workspace seam — std::fs lives HERE, kernel-side, behind the root
-//! guard, never in the crate).
+//! as the kernel-filled port structs (`CoderStreamHost`: the scripted
+//! provider for `coder run`, or the live `provider_wire::WireStream` for
+//! the chat route, `coder print --wire` and the bench; the workspace seam
+//! is rooted, and std::fs lives HERE, kernel-side, behind the root guard,
+//! never in the crate).
 //!
 //! The audit law rides the loop's event stream: one WorkflowHost audit
 //! row per tool effect, and the run's lifecycle rows through the same
@@ -30,9 +30,9 @@ use brain_engine_sdk::host::WorkflowHost as _;
 
 use crate::workflow::host::SqliteWorkflowHost;
 
-/// The provider port: the crate's `StreamFn` shape, boxed. RP6's governed
-/// gate fills this with the scripted provider; the live provider_http
-/// fill lands with RP7's real-run work (recorded in the round).
+/// The provider port: the crate's `StreamFn` shape, boxed. Filled by the
+/// scripted provider (`coder run`, the pins) or by the live
+/// `provider_wire::WireStream` (the chat route, `coder print --wire`).
 pub type CoderStreamHost = Arc<dyn brain_coder_core::stream::StreamFn + Send + Sync>;
 
 /// The workspace seam: the crate's `FsSeam` port, filled kernel-side with

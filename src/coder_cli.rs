@@ -4,9 +4,10 @@
 //! crosses the boundary but the report. Wiring-only, per the code-index
 //! CLI precedent: parse → ports → crate → print.
 //!
-//! The scripted provider is RP6's ONLY provider (the governed gate runs
-//! deterministic; zero egress) — the live provider_http fill is RP7's
-//! named act. The store is REQUIRED: the run's lifecycle and tool
+//! `coder run` drives the scripted provider (deterministic, zero egress);
+//! `coder print --wire` and the chat route drive the live
+//! `provider_wire::WireStream` built by [`live_wire_provider`]. The store
+//! is REQUIRED: the run's lifecycle and tool
 //! effects audit through the WorkflowHost (the gate's audit law); the
 //! crate never opens the served store — the CLI opens what `--db` names
 //! (RP-5).

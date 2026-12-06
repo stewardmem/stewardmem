@@ -20,8 +20,8 @@ use brain_engine_sdk::executor::{ExecutorDescriptor, ExecutorEvent, ExecutorTask
 /// can outlive a cancelled run — and the body that observes the drop
 /// reports `Cancelled`, never `Completed` (A4).
 pub trait Executor: Send + Sync {
-    /// The body's id: `"native" | "acp:gjc" | "uhp:codex"` — the dispatch
-    /// table's key (RP6 ships `native` only).
+    /// The body's id: `"native"` (the crate loop) or `"gjc"` (the
+    /// subprocess body, reached only by `coder bench --arm gjc`).
     fn id(&self) -> &str;
 
     /// What this body is: ownership attribution (A5 — a delegated

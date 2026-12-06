@@ -8,13 +8,11 @@
 //! CANCEL — no detached producer can outlive a cancelled turn (the .69
 //! TimeoutLayer lesson, applied at the seam instead of a middleware).
 //!
-//! What this module deliberately does NOT do: no real provider ships here
-//! (zero provider code in-tree is the law of this seam — keys, egress,
-//! per-provider caps belong to the provider line that follows), no retries
-//! (a failed stream is the caller's typed error, never an in-seam retry
-//! loop), no env knobs (provider selection is constructor injection;
-//! `BRAIN_*` wiring arrives with the provider line so env-truth never
-//! carries a dead name).
+//! What this module deliberately does NOT do: no real provider lives in
+//! this file (the HTTP and AFM providers are `provider_http` and
+//! `provider_afm`, selected by `BRAIN_GDL_PROVIDER_*`), no retries (a
+//! failed stream is the caller's typed error, never an in-seam retry
+//! loop), no env knobs here (provider selection is constructor injection).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};

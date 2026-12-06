@@ -52,7 +52,8 @@ pub struct LoopConfig {
     pub compaction: Option<CompactionArms>,
     /// Tell the model its remaining turns when 5 and 1 remain (rp8-replan
     /// P2.2): a short note rides the tool results, after the stable
-    /// prefix. On by default; the coding system prompt promises it.
+    /// prefix. Off in `Default`, on in `LoopConfig::coding`, whose system
+    /// prompt promises it.
     pub budget_nudges: bool,
     /// The repeat detector (rp8-replan P4.1): the same call (tool and
     /// arguments) since the last successful edit is warned the 3rd time
