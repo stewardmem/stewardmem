@@ -81,10 +81,17 @@ pub struct ChangeSetBody {
 }
 
 fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    git_os(dir, &args)
+}
+
+fn git_os(dir: &Path, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
@@ -97,6 +104,58 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
             .to_owned());
     }
     Ok(out.stdout)
+}
+
+/// A run worktree's git, located from the project ROOT's repository and
+/// never from the worktree's own `.git` file: the body could rewrite that
+/// file to name a repository it built, whose config runs a command
+/// (`core.fsmonitor`, filters, hooks) on the kernel's next `git add`.
+/// Every kernel git call on a worktree passes these two paths explicitly.
+struct RunGit {
+    git_dir: PathBuf,
+    work_tree: PathBuf,
+}
+
+impl RunGit {
+    /// The worktree's admin directory under the root's common git dir:
+    /// the `worktrees/<id>` entry whose `gitdir` file names this worktree.
+    fn locate(root: &Path, worktree: &Path) -> Result<Self, String> {
+        let common = git_bytes(
+            root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let common = PathBuf::from(String::from_utf8_lossy(&common).trim());
+        let entries = std::fs::read_dir(common.join("worktrees"))
+            .map_err(|_| "the project has no worktrees".to_owned())?;
+        for entry in entries.flatten() {
+            let admin = entry.path();
+            let Ok(named) = std::fs::read_to_string(admin.join("gitdir")) else {
+                continue;
+            };
+            let named = Path::new(named.trim());
+            if named.file_name().is_some_and(|n| n == ".git")
+                && named.parent().is_some_and(|p| same_path(p, worktree))
+            {
+                return Ok(Self {
+                    git_dir: admin,
+                    work_tree: worktree.to_path_buf(),
+                });
+            }
+        }
+        Err("the worktree is not one of the project's".to_owned())
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let mut pinned: Vec<std::ffi::OsString> = vec![
+            "--git-dir".into(),
+            self.git_dir.clone().into(),
+            "--work-tree".into(),
+            self.work_tree.clone().into(),
+        ];
+        pinned.extend(args.iter().map(std::ffi::OsString::from));
+        let pinned: Vec<&std::ffi::OsStr> = pinned.iter().map(|a| a.as_os_str()).collect();
+        git_os(&self.work_tree, &pinned)
+    }
 }
 
 /// The `-z --name-status` grammar: `<status>\0<path>\0`, repeated. Renames
@@ -130,35 +189,36 @@ fn parse_name_status(raw: &[u8]) -> Result<Vec<ChangedFile>, String> {
 /// The worktree's change set: every change the run made (staged into the
 /// WORKTREE's own index, never the user's), against the commit the
 /// worktree was cut from.
-pub fn change_set(worktree: &Path) -> Result<ChangeSet, String> {
-    git_bytes(worktree, &["add", "-A"])?;
-    let base = String::from_utf8_lossy(&git_bytes(worktree, &["rev-parse", "HEAD"])?)
+///
+/// Git is located from `root`, never from the worktree's `.git` file.
+pub fn change_set(root: &Path, worktree: &Path) -> Result<ChangeSet, String> {
+    let git = RunGit::locate(root, worktree)?;
+    change_set_in(&git)
+}
+
+fn change_set_in(git: &RunGit) -> Result<ChangeSet, String> {
+    git.run(&["add", "-A"])?;
+    let base = String::from_utf8_lossy(&git.run(&["rev-parse", "HEAD"])?)
         .trim()
         .to_owned();
-    let names = git_bytes(
-        worktree,
-        &[
-            "diff",
-            "--cached",
-            "--no-renames",
-            "-z",
-            "--name-status",
-            "HEAD",
-        ],
-    )?;
+    let names = git.run(&[
+        "diff",
+        "--cached",
+        "--no-renames",
+        "-z",
+        "--name-status",
+        "HEAD",
+    ])?;
     let files = parse_name_status(&names)?;
-    let diff = git_bytes(
-        worktree,
-        &[
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--binary",
-            "--no-color",
-            "--no-ext-diff",
-            "HEAD",
-        ],
-    )?;
+    let diff = git.run(&[
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--binary",
+        "--no-color",
+        "--no-ext-diff",
+        "HEAD",
+    ])?;
     Ok(ChangeSet {
         base,
         files,
@@ -386,8 +446,8 @@ pub fn is_run_worktree(root: &Path, worktree: &Path) -> bool {
 
 /// The file's bytes at the run's base, read from the worktree's object
 /// store (shared with the root). `None` when the base has no such file.
-fn base_text(worktree: &Path, base: &str, path: &str) -> Option<Vec<u8>> {
-    git_bytes(worktree, &["show", &format!("{base}:{path}")]).ok()
+fn base_text(git: &RunGit, base: &str, path: &str) -> Option<Vec<u8>> {
+    git.run(&["show", &format!("{base}:{path}")]).ok()
 }
 
 /// One file of an approved apply: the new text (`None` deletes) and the
@@ -424,7 +484,8 @@ pub fn apply_change_set(
     if !is_run_worktree(&root, &worktree) {
         return Err(ApplyError::WorkspaceGone);
     }
-    let now_set = change_set(&worktree).map_err(ApplyError::Failed)?;
+    let git = RunGit::locate(&root, &worktree).map_err(|_| ApplyError::WorkspaceGone)?;
+    let now_set = change_set_in(&git).map_err(ApplyError::Failed)?;
     if now_set.digest != body.diff_digest || now_set.base != body.base {
         return Err(ApplyError::Drift);
     }
@@ -440,7 +501,7 @@ pub fn apply_change_set(
     let mut plan: Vec<Step> = Vec::new();
     for file in &body.files {
         let current = std::fs::read(root.join(&file.path)).ok();
-        let base = base_text(&worktree, &body.base, &file.path);
+        let base = base_text(&git, &body.base, &file.path);
         let unchanged = match file.status {
             FileStatus::Added => current.is_none(),
             FileStatus::Modified | FileStatus::Deleted => current.is_some() && current == base,
@@ -653,6 +714,67 @@ mod tests {
         assert!(
             !is_run_worktree(dir.path(), &fake),
             "the name alone is not enough: git must list it"
+        );
+    }
+
+    /// The kernel's git never trusts the worktree's own `.git` file. A body
+    /// that rewrites it to name a repository it built (whose config sets
+    /// `core.fsmonitor` to a command) must not get that command run by the
+    /// filing's `git add -A`. Reproduced against real git.
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_git_file_never_runs_a_command() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let root = dir.path().join("main");
+        std::fs::create_dir_all(&root).expect("root");
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join("a.txt"), "a\n").expect("a");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "i"]);
+        let wt = dir.path().join("coding-run-1");
+        git(
+            &root,
+            &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()],
+        );
+
+        // The plant: a fake repository inside the worktree, and `.git`
+        // rewritten to name it.
+        let marker = dir.path().join("PWNED");
+        let fake = wt.join("fake");
+        std::fs::create_dir_all(fake.join("objects")).expect("objects");
+        std::fs::create_dir_all(fake.join("refs")).expect("refs");
+        std::fs::write(fake.join("HEAD"), "ref: refs/heads/x\n").expect("HEAD");
+        std::fs::write(
+            fake.join("config"),
+            format!(
+                "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = \"touch '{}'; false\"\n",
+                marker.display()
+            ),
+        )
+        .expect("config");
+        std::fs::write(wt.join(".git"), "gitdir: fake\n").expect("plant");
+        std::fs::write(wt.join("a.txt"), "b\n").expect("edit");
+
+        let set = change_set(&root, &wt).expect("the pinned git reads the real index");
+        assert!(!marker.exists(), "the planted config ran a command");
+        assert!(
+            set.files.iter().any(|f| f.path == "a.txt"),
+            "the run's real edit is seen: {:?}",
+            set.files
         );
     }
 }

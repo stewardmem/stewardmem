@@ -425,9 +425,10 @@ pub async fn coding_run(
         let filing_session = stream_session.clone();
         let filing_project = stream_project.clone();
         let filing_worktree = run_worktree.clone();
+        let filing_root = std::path::PathBuf::from(&run_root);
         let filed = tokio::task::spawn_blocking(move || -> Result<Option<(i64, String, crate::service::coding_change_set::ChangeSetBody)>, String> {
             use crate::service::coding_change_set as cs;
-            let set = cs::change_set(&filing_worktree)?;
+            let set = cs::change_set(&filing_root, &filing_worktree)?;
             if set.files.is_empty() {
                 return Ok(None);
             }
