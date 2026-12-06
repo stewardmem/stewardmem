@@ -1,0 +1,421 @@
+//! THE CODING RUN ROUTE (the coding path in one conversation, stage C2).
+//!
+//! `POST /chat/coding/runs` through the REAL router with a stub engine
+//! that speaks the openai-completions wire: the pins are the route's named
+//! refusals and THE WORKTREE LAW — a run's write lands in a detached
+//! worktree and never in the project's own checkout.
+//!
+//! The stub is self-contained (a python TCP server speaking the SSE chunk
+//! grammar the wire's parser reads) and owns its process; the env window
+//! is serialized behind a file-local mutex.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use brain_server::pool::SqliteConnectionManager;
+use brain_server::server::router::app;
+use brain_server::server::router::auth::JwtMiddlewareState;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use tower::ServiceExt;
+
+const OP_TOKEN: &str = "coding-route-pins-token";
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+static STUB: OnceLock<Option<(std::net::SocketAddr, std::process::Child)>> = OnceLock::new();
+
+/// The stub engine: three scripted frames — a text delta, a `write` tool
+/// call, a final text — so the run writes one file and ends `Completed`.
+fn stub_engine() -> Option<std::net::SocketAddr> {
+    STUB.get_or_init(|| {
+        let script = std::env::temp_dir().join(format!("coding-stub-{}.py", std::process::id()));
+        std::fs::write(
+            &script,
+            r#"import socket, sys, threading, os, json
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0)); s.listen(16)
+print(s.getsockname()[1], flush=True)
+LOG = os.environ.get("CODING_STUB_LOG")
+def log(x):
+    if LOG: open(LOG, "a").write(x + "\n")
+def frame(obj):
+    return ("data: " + json.dumps(obj) + "\n\n").encode()
+ARGS = json.dumps({"path": "note.txt", "content": "from the coding run"})
+# Turn 1: the model writes the note. Every later turn: the model says it
+# is done (no tool call), so the run ENDS completed after one real effect.
+SCRIPT = {
+    1: (frame({"choices": [{"delta": {"content": "Writing the note now."}}]})
+        + frame({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call-1",
+              "function": {"name": "write", "arguments": ARGS}}]}, "finish_reason": "tool_calls"}]})
+        + b"data: [DONE]\n\n"),
+}
+DONE = (frame({"choices": [{"delta": {"content": "The note is written."}}]})
+        + frame({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        + b"data: [DONE]\n\n")
+count = 0
+lock = threading.Lock()
+def handle(c):
+    global count
+    f = c.makefile("rb")
+    try:
+        while True:
+            line = f.readline()
+            if not line or line == b"\r\n": break
+        with lock:
+            count += 1; n = count
+        body = SCRIPT.get(n, DONE)
+        c.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: "
+                  + str(len(body)).encode() + b"\r\nconnection: close\r\n\r\n")
+        c.sendall(body)
+        c.shutdown(socket.SHUT_WR)
+        log("REQUEST %d answered" % n)
+    except Exception as e:
+        log("ERR " + repr(e))
+    finally:
+        c.close()
+while True:
+    c, _ = s.accept(); threading.Thread(target=handle, args=(c,), daemon=True).start()
+"#,
+        )
+        .expect("write the stub");
+        let mut child = std::process::Command::new("python3")
+            .arg(&script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn the stub");
+        let port: u16 = {
+            use std::io::BufRead;
+            let mut line = String::new();
+            std::io::BufReader::new(child.stdout.take().expect("stdout"))
+                .read_line(&mut line)
+                .expect("the stub prints its port");
+            line.trim().parse().expect("a port")
+        };
+        Some((std::net::SocketAddr::from(([127, 0, 0, 1], port)), child))
+    })
+    .as_ref()
+    .map(|(addr, _)| *addr)
+}
+
+struct CodingEnv {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl CodingEnv {
+    fn set(projects: &str, engine: Option<(&str, &str, &str)>) -> (MutexGuard<'static, ()>, Self) {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut saved = Vec::new();
+        let mut put = |k: &'static str, v: String| {
+            saved.push((k, std::env::var(k).ok()));
+            unsafe { std::env::set_var(k, v) };
+        };
+        put("BRAIN_CODING_PROJECTS", projects.to_owned());
+        match engine {
+            Some((wire, base, model)) => {
+                put("BRAIN_CODER_WIRE", wire.to_owned());
+                put("BRAIN_CODER_BASE_URL", base.to_owned());
+                put("BRAIN_CODER_MODEL", model.to_owned());
+            }
+            None => {
+                for k in [
+                    "BRAIN_CODER_WIRE",
+                    "BRAIN_CODER_BASE_URL",
+                    "BRAIN_CODER_MODEL",
+                ] {
+                    saved.push((k, std::env::var(k).ok()));
+                    unsafe { std::env::remove_var(k) };
+                }
+            }
+        }
+        (guard, Self { saved })
+    }
+}
+
+impl Drop for CodingEnv {
+    fn drop(&mut self) {
+        for (k, v) in &self.saved {
+            match v {
+                Some(v) => unsafe { std::env::set_var(k, v) },
+                None => unsafe { std::env::remove_var(k) },
+            }
+        }
+    }
+}
+
+/// A registered project: a real git repository in a temp dir with one
+/// committed file, so the worktree law can be asserted against it.
+fn project() -> (tempfile::TempDir, String) {
+    let dir = tempfile::TempDir::new().expect("tmp");
+    let root = dir.path().to_path_buf();
+    fn git_in(root: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_AUTHOR_NAME", "pins")
+            .env("GIT_AUTHOR_EMAIL", "pins@example.invalid")
+            .env("GIT_COMMITTER_NAME", "pins")
+            .env("GIT_COMMITTER_EMAIL", "pins@example.invalid")
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    git_in(&root, &["init", "-q"]);
+    git_in(&root, &["checkout", "-q", "-b", "main"]);
+    std::fs::write(root.join("README.md"), "the project\n").expect("write");
+    git_in(&root, &["add", "."]);
+    git_in(&root, &["commit", "-q", "-m", "init"]);
+    (dir, root.to_string_lossy().into_owned())
+}
+
+async fn app_state() -> std::sync::Arc<brain_server::AppState> {
+    let dir = tempfile::TempDir::new().expect("tmp");
+    let db_path = dir.path().join("brain.db");
+    brain_server::register_sqlite_vec::register_sqlite_vec();
+    let mgr = SqliteConnectionManager::file(&db_path);
+    let pool: brain_server::Pool = r2d2::Pool::builder().max_size(4).build(mgr).expect("pool");
+    brain_server::migration::run_migration(
+        &mut pool.get().expect("conn"),
+        brain_server::config::DB_MMAP_SIZE_MIB,
+    )
+    .expect("migration");
+    let model: std::sync::Arc<dyn brain_server::embed::Embedder> = std::sync::Arc::new(
+        brain_server::embed::StaticEmbedder::new(brain_server::config::MODEL_ID).expect("model"),
+    );
+    let tok_file = dir.path().join("tokens");
+    std::fs::write(&tok_file, format!("{OP_TOKEN}\n")).expect("token file");
+    let token_store = brain_server::auth::TokenStore::from_file(Some(tok_file));
+    token_store.reload_parts_from(vec![OP_TOKEN.to_string()], None);
+    let state = std::sync::Arc::new(brain_server::AppState {
+        token_store,
+        jwt_middleware_state: std::sync::Arc::new(JwtMiddlewareState::opaque_for_tests(
+            pool.clone(),
+            db_path.clone(),
+        )),
+        cors: tower_http::cors::CorsLayer::new(),
+        chat_answer_cache: std::sync::Arc::new(
+            brain_server::service::chat_answer_cache::ChatAnswerCache::new(),
+        ),
+        durability: Default::default(),
+        loom: Default::default(),
+        model,
+        registry: brain_server::domain_registry::DomainRegistry::new(pool.clone(), &db_path, false),
+        pool: pool.clone(),
+        db_path: db_path.clone(),
+        connection_tracker: std::sync::Arc::new(brain_server::http_limit::ConnectionTracker::new()),
+        rate_limiter: std::sync::Arc::new(brain_server::http_limit::RateLimiter::new()),
+        snapshot: brain_server::integrity::SnapshotState::default(),
+        audit_chain_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        auth_mode: brain_server::auth::AuthMode::Opaque,
+        key_store: brain_server::auth::jwks::KeyStore::default(),
+        revocation_cache: std::sync::Arc::new(
+            brain_server::auth::revocation::RevocationCache::new(),
+        ),
+        jwt_issuer: String::new(),
+        jwt_audience: String::new(),
+        oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
+        ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
+        alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        alert_seq: std::sync::atomic::AtomicU64::new(0),
+        chain_watch: brain_server::alert::ChainWatchState::default(),
+        concurrency: &brain_server::concurrency::CONCURRENCY,
+    });
+    std::mem::forget(dir);
+    state
+}
+
+async fn post_run(
+    state: std::sync::Arc<brain_server::AppState>,
+    body: &str,
+) -> (
+    StatusCode,
+    Vec<(String, serde_json::Value)>,
+    serde_json::Value,
+) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/chat/coding/runs")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::from(body.to_owned()))
+        .expect("request");
+    let resp = app(state).oneshot(req).await.expect("oneshot");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("body")
+        .to_vec();
+    let text = String::from_utf8_lossy(&bytes);
+    let mut events = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("event: ") {
+            current = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("data: ")
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(rest)
+        {
+            events.push((current.clone(), v));
+        }
+    }
+    let json =
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, events, json)
+}
+
+fn code_of(json: &serde_json::Value) -> String {
+    json["error"]["code"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// NO PROJECT REGISTERED: the fresh-install law at the route. Nothing can
+/// become a coding run until the operator registers a project.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn an_unregistered_project_is_refused_by_name() {
+    // Two SEPARATE critical sections: the env lock is a non-reentrant
+    // mutex, so a second `set` inside the first's scope deadlocks (the
+    // trap `set_chat_model` already recorded). Each block acquires,
+    // asserts, releases.
+    {
+        let (_lock, _env) = CodingEnv::set(r#"[]"#, None);
+        let state = app_state().await;
+        let (status, _events, json) =
+            post_run(state, r#"{"project":"garden","objective":"add a test"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert_eq!(code_of(&json), "coding_no_projects", "{json}");
+    }
+    {
+        let (_lock, _env) =
+            CodingEnv::set(r#"[{"name":"garden log","root":"/tmp/nowhere"}]"#, None);
+        let state = app_state().await;
+        let (status, _events, json) =
+            post_run(state, r#"{"project":"velodrome","objective":"add a test"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert_eq!(code_of(&json), "coding_project_unregistered", "{json}");
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("velodrome"),
+            "{json}"
+        );
+    }
+}
+
+/// NO ENGINE CONFIGURED: a named 503, never a failed stream.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn without_an_engine_the_run_is_refused_by_name() {
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    let (_lock, _env) = CodingEnv::set(&projects, None);
+    let state = app_state().await;
+    let (status, _events, json) =
+        post_run(state, r#"{"project":"proj","objective":"add a test"}"#).await;
+    eprintln!(
+        "PROJECTS={projects:?} PARSED={:?}",
+        brain_server::config::coding_projects()
+    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+    assert_eq!(code_of(&json), "coding_engine_unconfigured", "{json}");
+}
+
+/// A MALFORMED BODY is a named 400, not the framework's default.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn a_malformed_body_is_refused_by_name() {
+    let (_lock, _env) = CodingEnv::set(r#"[]"#, None);
+    let state = app_state().await;
+    let (status, _events, json) = post_run(state, "{not json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(code_of(&json), "coding_request_invalid", "{json}");
+}
+
+/// THE WORKTREE LAW. A run's write lands in a DETACHED WORKTREE of the
+/// project's HEAD and never in the project's own checkout: the stub model
+/// writes `note.txt`, the receipt streams, and the checkout does not have
+/// the file. This is the pin that makes the route safe before the
+/// approval gate (stage C3) exists.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_runs_write_lands_in_a_worktree_and_never_in_the_checkout() {
+    let Some(addr) = stub_engine() else {
+        eprintln!("SKIPPING: the stub engine could not start");
+        return;
+    };
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    let (_lock, _env) = CodingEnv::set(
+        &projects,
+        Some((
+            "openai-completions",
+            &format!("http://127.0.0.1:{}", addr.port()),
+            "stub-engine",
+        )),
+    );
+    unsafe { std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1") };
+    let state = app_state().await;
+    let (status, events, _json) = post_run(
+        state,
+        r#"{"session":"s1","project":"proj","objective":"write note.txt"}"#,
+    )
+    .await;
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    assert_eq!(status, StatusCode::OK, "the run streams: {events:?}");
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names.first(), Some(&"run_started"), "{names:?}");
+    assert_eq!(names.last(), Some(&"run_ended"), "{names:?}");
+    assert!(
+        names.contains(&"tool_call") && names.contains(&"tool_effect"),
+        "the receipts streamed: {names:?}"
+    );
+    let write = events
+        .iter()
+        .find(|(n, v)| n == "tool_call" && v["name"] == "write")
+        .expect("a write call");
+    assert_eq!(write.1["call_id"], "call-1", "{write:?}");
+    let effect = events
+        .iter()
+        .find(|(n, v)| n == "tool_effect" && v["call_id"] == "call-1")
+        .expect("the write's effect");
+    assert_eq!(effect.1["ok"], true, "{effect:?}");
+    let ended = events
+        .iter()
+        .find(|(n, _)| n == "run_ended")
+        .expect("run_ended");
+    assert_eq!(ended.1["stop_reason"], "Completed", "{ended:?}");
+    assert_eq!(ended.1["tool_effects"], 1, "{ended:?}");
+
+    // The checkout is untouched; the write is in a worktree of it.
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "the user's checkout must not hold the run's write"
+    );
+    let listed = std::process::Command::new("git")
+        .args(["-C", &root, "worktree", "list", "--porcelain"])
+        .output()
+        .expect("git worktree list");
+    let list = String::from_utf8_lossy(&listed.stdout);
+    let worktree = list
+        .lines()
+        .find(|l| l.starts_with("worktree ") && l.contains("coding-run-"))
+        .expect("the run left a detached worktree");
+    let path = worktree.trim_start_matches("worktree ").trim().to_owned();
+    let note = PathBuf::from(&path).join("note.txt");
+    let content = std::fs::read_to_string(&note).unwrap_or_default();
+    assert_eq!(
+        content, "from the coding run",
+        "the write landed in the worktree"
+    );
+    let _ = std::process::Command::new("git")
+        .args(["-C", &root, "worktree", "remove", "--force", &path])
+        .output();
+}

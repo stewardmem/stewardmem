@@ -2074,6 +2074,57 @@ paths:
           description: chat_message_empty · chat_message_too_long · chat_session_invalid · chat_request_invalid · chat_reply_cap_invalid · locale_not_supported
         "503":
           description: chat_bridge_unavailable — no brain-afm binary beside the kernel (every other surface unaffected)
+  /chat/coding/runs:
+    post:
+      summary: >
+        One governed coding run, streamed (the coding path in one
+        conversation). Its own event vocabulary on the chat spine's SSE
+        framing; it never blends with the memory turn's `final`/`support`.
+        Sequence: `run_started` (`{session, project}`), then zero or more
+        `delta` (`{text}`), `tool_call` (`{call_id, name}`),
+        `tool_effect` (`{call_id, ok, preview, truncated}`) and `diff`
+        (`{paths, diff_digest}`), then exactly one terminal `run_ended`
+        (`{stop_reason, tool_effects, input_tokens, output_tokens}`) or
+        `error` (`{code, message?}`). The run works in a DETACHED WORKTREE
+        of the registered project's HEAD, never in the checkout the user
+        sees: nothing reaches the user's files through this route. The
+        model's envelope is read + write inside that worktree, no exec, no
+        network, 30 turns, one hour; every tool effect audits inside its
+        own transaction. A disconnect cancels the run. The gate is WRITE.
+      operationId: codingRun
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, objective]
+              properties:
+                session:
+                  type: string
+                  description: The conversation this run belongs to (the chat's session key). Absent = "default".
+                project:
+                  type: string
+                  description: A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name.
+                objective:
+                  type: string
+                  description: What to do, in the user's words (1..=4000 bytes).
+      responses:
+        "200":
+          description: >
+            The run as a text/event-stream. Event payloads are JSON objects
+            on the data line. A disconnect cancels the RUN (the worktree
+            stays for inspection; stage C3's proposal is what applies it).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          description: coding_request_invalid · coding_objective_invalid · coding_no_projects · coding_project_unregistered · coding_workspace_refused (the project root is not a git repository, or the worktree could not be cut) · coding_run_refused
+        "403":
+          description: The Write gate refused the principal (a coding run changes files).
+        "503":
+          description: coding_engine_unconfigured (no BRAIN_CODER_WIRE / BRAIN_CODER_BASE_URL / BRAIN_CODER_MODEL) · coding_engine_refused (the configured wire's endpoint or model was refused)
   /chat/sessions:
     get:
       summary: >

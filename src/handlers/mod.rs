@@ -25,6 +25,7 @@ pub mod case_run;
 pub mod channel;
 pub mod channel_webhook;
 pub mod chat;
+pub mod chat_coding;
 pub mod chat_sessions;
 pub mod claims;
 pub mod clients;
@@ -366,6 +367,25 @@ impl HandlerError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             inner: ApiError::new("recall_unavailable", message.into()),
+        }
+    }
+    /// HTTP 503, code `coding_engine_unconfigured` — the coding run route
+    /// before the operator has named an engine. Distinct from
+    /// [`Self::unavailable`] (`recall_unavailable`, the read path's
+    /// posture) so a client can tell a missing engine from a failed recall.
+    pub fn coding_engine_unconfigured(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            inner: ApiError::new("coding_engine_unconfigured", message.into()),
+        }
+    }
+    /// HTTP 503, code `coding_engine_refused` — the coding run route when
+    /// the configured wire's endpoint or model is refused (the local
+    /// profile's loopback law, a malformed model id).
+    pub fn coding_engine_refused(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            inner: ApiError::new("coding_engine_refused", message.into()),
         }
     }
     /// HTTP 503, code `model_not_ready` — the bind-first write posture. The

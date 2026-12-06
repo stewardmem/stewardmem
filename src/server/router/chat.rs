@@ -39,6 +39,26 @@ pub fn turn_router() -> Router<Arc<AppState>> {
         ))
 }
 
+/// The coding run's router (the coding path in one conversation, C2): a
+/// wire change of its own. Merged OUTSIDE the shared `REQUEST_TIMEOUT_SECS`
+/// layer like the chat turn — a run is minutes-scale — with the body's
+/// wall cap plus a margin, so `run_ended` travels before the layer's 408.
+/// Its authz row is `("/chat/coding/runs", "Write")` in `AUTHZ_GATES`.
+pub fn coding_run_router() -> Router<Arc<AppState>> {
+    use axum::http::StatusCode;
+    use std::time::Duration;
+    Router::new()
+        .route(
+            "/chat/coding/runs",
+            axum::routing::post(crate::handlers::chat_coding::coding_run),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(crate::handlers::chat_coding::CODING_MAX_WALL_SECS + 30),
+        ))
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         // The chat session store (the chat spine's durable store). One registration PER

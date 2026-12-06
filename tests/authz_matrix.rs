@@ -341,6 +341,12 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             // status, and the honest one: the matrix proves the GATE, not
             // the model).
             "/chat/turns" => ("POST", r#"{"message":"matrix"}"#),
+            // the coding run's typed extractor demands `project` and
+            // `objective` pre-gate; with them, denied cells hit the Write
+            // gate (403) and pass cells reach the route's own named
+            // refusal (no project registered in this fixture — the matrix
+            // proves the GATE, not the engine).
+            "/chat/coding/runs" => ("POST", r#"{"project":"matrix","objective":"matrix"}"#),
             "/domains/move" => ("POST", r#"{"ids":[1],"to":"global"}"#),
             "/profiles/{name}" => ("POST", "{}"),
             "/roles/{name}" => ("POST", r#"{"scopes":["read"],"can":["read"]}"#),

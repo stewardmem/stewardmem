@@ -253,6 +253,11 @@ pub fn app(state: Arc<AppState>) -> Router {
     // everything layered BELOW this point in source (CatchPanic, the RBAC
     // route_layer, auth) still covers it.
     .merge(chat::turn_router())
+    // The coding run (the coding path in one conversation, C2): merged
+    // here for the turn router's reason — its own budget, outside the
+    // shared 30 s wall — and, like it, still under CatchPanic, the RBAC
+    // route_layer and auth, which layer below this point.
+    .merge(chat::coding_run_router())
     .layer(CatchPanicLayer::new())
     // the RBAC evaluation middleware.
     //

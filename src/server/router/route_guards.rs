@@ -472,6 +472,7 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/chat/sessions",
     "/chat/sessions/{session}",
     "/chat/sessions/{session}/turns",
+    "/chat/coding/runs",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -498,6 +499,9 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/graph/traverse", "Read"),
     ("/graph/relationships/{id}/history", "Admin"),
     ("/chat/turns", "Read"),
+    // the coding path in one conversation (C2): a run changes files, so
+    // the gate is WRITE where the memory turn's is Read.
+    ("/chat/coding/runs", "Write"),
     ("/recall", "Read"),
     ("/ingest", "Write"),
     ("/memory/{id}", "Admin"),

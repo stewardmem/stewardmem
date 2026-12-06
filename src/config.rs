@@ -4209,3 +4209,122 @@ pub fn brain_coder_rolls_dir() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.trim().to_string())
 }
+
+/// The projects a coding run may touch (the coding path in one
+/// conversation, C0-3): `BRAIN_CODING_PROJECTS`, a JSON array of
+/// `{"name": "...", "root": "/absolute/path"}`. Registered by the
+/// operator; nothing is discovered, and the list is EMPTY by default, so
+/// on a fresh install no message can become a coding run. Read per call:
+/// settings change without a restart, as the other env-backed seams.
+pub fn coding_projects() -> Vec<crate::service::chat_route::RegisteredProject> {
+    let Ok(raw) = std::env::var("BRAIN_CODING_PROJECTS") else {
+        return Vec::new();
+    };
+    let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter_map(|v| {
+            let name = v.get("name")?.as_str()?.trim();
+            let root = v.get("root")?.as_str()?.trim();
+            if name.is_empty() || root.is_empty() {
+                return None;
+            }
+            Some(crate::service::chat_route::RegisteredProject {
+                name: name.to_owned(),
+                root: root.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The coding engine the route drives (C0-1): the live wire the operator
+/// names — `BRAIN_CODER_WIRE`, `BRAIN_CODER_BASE_URL`, `BRAIN_CODER_MODEL`
+/// and the optional `BRAIN_CODER_API_KEY_FILE`. The default is none, so
+/// the route answers `coding_engine_unconfigured` until the operator
+/// configures an engine; the pin check and the launch are the operator's
+/// (the bench's `scripts/rp8-arm-pin-check.sh` enforces the first).
+pub struct CodingEngine {
+    pub wire: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_file: Option<std::path::PathBuf>,
+}
+
+/// The configured coding engine, or `None` when it is not configured.
+pub fn coding_engine() -> Option<CodingEngine> {
+    let wire = std::env::var("BRAIN_CODER_WIRE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    let base_url = std::env::var("BRAIN_CODER_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    let model = std::env::var("BRAIN_CODER_MODEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    Some(CodingEngine {
+        wire,
+        base_url,
+        model,
+        api_key_file: std::env::var("BRAIN_CODER_API_KEY_FILE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from),
+    })
+}
+
+#[cfg(test)]
+mod coding_route_tests {
+    use super::*;
+
+    struct Env(Vec<(&'static str, Option<String>)>);
+    impl Drop for Env {
+        fn drop(&mut self) {
+            for (k, saved) in &self.0 {
+                match saved {
+                    Some(v) => unsafe { std::env::set_var(k, v) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+        }
+    }
+
+    fn set(key: &'static str, value: &str) -> Env {
+        let saved = std::env::var(key).ok();
+        unsafe { std::env::set_var(key, value) };
+        Env(vec![(key, saved)])
+    }
+
+    /// Empty by default: a fresh install has no registered project.
+    #[test]
+    fn no_projects_are_registered_by_default() {
+        unsafe { std::env::remove_var("BRAIN_CODING_PROJECTS") };
+        assert!(coding_projects().is_empty());
+    }
+
+    #[test]
+    fn registered_projects_parse_and_malformed_entries_drop() {
+        let _e = set(
+            "BRAIN_CODING_PROJECTS",
+            r#"[{"name":"garden log","root":"/tmp/garden"},{"name":"","root":"/x"},{"name":"no root"}]"#,
+        );
+        let p = coding_projects();
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].name, "garden log");
+        assert_eq!(p[0].root, "/tmp/garden");
+    }
+
+    #[test]
+    fn the_engine_is_unconfigured_until_all_three_are_set() {
+        let _a = set("BRAIN_CODER_WIRE", "openai-completions");
+        unsafe { std::env::remove_var("BRAIN_CODER_BASE_URL") };
+        unsafe { std::env::remove_var("BRAIN_CODER_MODEL") };
+        assert!(coding_engine().is_none(), "a wire alone is not an engine");
+        let _b = set("BRAIN_CODER_BASE_URL", "http://127.0.0.1:8080");
+        let _c = set("BRAIN_CODER_MODEL", "arm-2");
+        let e = coding_engine().expect("all three set");
+        assert_eq!(e.wire, "openai-completions");
+        assert_eq!(e.base_url, "http://127.0.0.1:8080");
+        assert_eq!(e.model, "arm-2");
+    }
+}
