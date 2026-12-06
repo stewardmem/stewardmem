@@ -14,7 +14,6 @@
 //!    (`kcs_unlinked_case`) — visible on the scoreboard feed, never a veto.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
 
 use brain_engine_sdk::pure::kcs::{CaptureAction, article_body, capture_decision, preamble};
 
@@ -521,21 +520,6 @@ pub(crate) fn parse_preamble(content: &str) -> Option<(String, Option<i64>)> {
         }
     }
     case_ref.map(|c| (c, article))
-}
-
-/// The distinct cited-article ids across SIR rows (helper for tests/routes).
-#[allow(dead_code)]
-pub(crate) fn cited_articles(conn: &Connection, case_ref: &str) -> HashSet<i64> {
-    let mut stmt = match conn.prepare(
-        "SELECT DISTINCT knowledge_id FROM case_articles
-         WHERE case_ref = ?1 AND sir = 'searched_found' AND knowledge_id IS NOT NULL",
-    ) {
-        Ok(s) => s,
-        Err(_) => return Default::default(),
-    };
-    stmt.query_map(params![case_ref], |r| r.get(0))
-        .map(|it| it.filter_map(Result::ok).collect())
-        .unwrap_or_default()
 }
 
 /// The Evolve-loop performance measures (scoreboard + weekly report).

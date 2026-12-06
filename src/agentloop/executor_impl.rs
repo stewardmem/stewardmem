@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use brain_engine_sdk::env::{EnvError, ExecutionEnv, FsSeam};
 use brain_engine_sdk::executor::{
-    CostClass, ExecutorDescriptor, ExecutorEvent, ExecutorOutcome, ExecutorTask, PromptOwnership,
+    CostClass, ExecutorDescriptor, ExecutorEvent, ExecutorTask, PromptOwnership,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -546,30 +546,6 @@ impl Executor for CoderExecutor {
                     "coder_executor: the closing audit failure could not reach the consumer"
                 );
             }
-
-            // The verdict is the gate's, not the body's: the outcome maps
-            // to a claim — Completed with NO citations — and the verdict
-            // module refuses it (A1). A paused run is Incomplete with the
-            // question (A6); a cancelled run maps to the executor's
-            // Canceled vocabulary (A4).
-            let executor_outcome = match outcome.stop_reason {
-                brain_coder_core::events::StopReason::Completed => {
-                    ExecutorOutcome::Completed {
-                        summary: format!("coder run completed after {} turn(s)", outcome.turns),
-                        claims: Vec::new(), // no fabricated citations — the gate refuses
-                    }
-                }
-                brain_coder_core::events::StopReason::Paused => ExecutorOutcome::Incomplete {
-                    question: brain_engine_sdk::executor::Question {
-                        prompt: "the coding run paused (budget or malformed-tool terminal); \
-                                 resume with a widened envelope or better instructions"
-                            .into(),
-                        kind: brain_engine_sdk::executor::QuestionKind::Confirmation,
-                    },
-                },
-                _ => ExecutorOutcome::Canceled,
-            };
-            let _ = executor_outcome; // the verdict consumes it at the gate (A1's pin maps it)
 
             // The terminal phase names the stop reason, then the channel
             // closes — dropping the sender is the close (A4's "no

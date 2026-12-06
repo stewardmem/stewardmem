@@ -144,14 +144,6 @@ pub(crate) fn open_pool(path: &Path) -> Result<crate::Pool, String> {
     Ok(pool)
 }
 
-/// The executor's audit events ride the stream as `audit:` phases; the
-/// run's terminal line as `run_end:`. The PathBuf import anchors the
-/// workdir types this module names.
-#[allow(dead_code)]
-fn type_anchor(p: PathBuf) -> PathBuf {
-    p
-}
-
 /// The headless print mode (`--mode`): `text` puts the final message on
 /// stdout; `json` streams one crate event per line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

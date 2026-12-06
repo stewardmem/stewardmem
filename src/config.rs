@@ -4156,59 +4156,9 @@ pub(crate) mod tests {
     }
 }
 
-// ── brain-coder (RP6): the coding executor's closed env vocabulary ─────
+// ── brain-coder: the coding path's env vocabulary ─────
 // Empty reads are the posture, not an error (the crate's own defaults
 // hold); an unknown value refuses boot-side callers fail-closed.
-
-/// The model id the coding body's provider port receives.
-/// `BRAIN_CODER_MODEL`, empty = the crate's own default.
-pub fn brain_coder_model() -> String {
-    std::env::var("BRAIN_CODER_MODEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "coder".into())
-}
-
-/// The provider vocabulary for the coding body's stream host. RP6 ships
-/// exactly one value: `scripted` (the governed gate's deterministic
-/// provider; zero egress). Anything else refuses — the live provider is
-/// a named act of its own.
-pub fn brain_coder_provider() -> Option<&'static str> {
-    match std::env::var("BRAIN_CODER_PROVIDER")
-        .ok()
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_lowercase)
-        .as_deref()
-    {
-        Some("scripted") => Some("scripted"),
-        Some("") | None => None,
-        Some(other) => {
-            eprintln!(
-                "BRAIN_CODER_PROVIDER: refusing unknown provider {other:?} (RP6 ships 'scripted' only)"
-            );
-            None
-        }
-    }
-}
-
-/// The maximum provider turns per coding run.
-/// `BRAIN_CODER_MAX_TURNS`, empty = the crate's default (16).
-pub fn brain_coder_max_turns() -> Option<u32> {
-    std::env::var("BRAIN_CODER_MAX_TURNS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-}
-
-/// The rolls directory for CLI-driven coding sessions.
-/// `BRAIN_CODER_ROLLS_DIR`, empty = no CLI persistence (the roll store
-/// stays closed until the operator names a root).
-pub fn brain_coder_rolls_dir() -> Option<String> {
-    std::env::var("BRAIN_CODER_ROLLS_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_string())
-}
 
 /// The projects a coding run may touch (the coding path in one
 /// conversation, C0-3): `BRAIN_CODING_PROJECTS`, a JSON array of

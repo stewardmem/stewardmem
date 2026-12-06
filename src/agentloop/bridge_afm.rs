@@ -422,7 +422,6 @@ impl AfmBridge {
 
     /// Whether the child is still alive (best-effort; the reader's
     /// fail-all-pending is the authoritative signal).
-    #[allow(dead_code)]
     pub fn alive(&self) -> bool {
         self.child
             .lock()
