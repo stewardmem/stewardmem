@@ -295,7 +295,7 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
-## [Unreleased] — 2026-12-07 — loop wiring audit: the coding run cannot reach git, and its audit rows deny loudly
+## [Unreleased] — 2026-12-07 — loop wiring audit: the coding run cannot reach git, its audit rows deny loudly, and tool output stops posing as the model
 
 An audit of every agent loop (the native coding loop, gjc, the kernel
 loop and GDL). The fixes below need no operator decision; the findings
@@ -320,6 +320,10 @@ that do are recorded for the operator, not landed. No wire shape moves.
   n's tenant; targets are now built by the kernel.
 - **`run_ended` reported zero tokens.** The executor now sends the
   loop's usage.
+- **A tool's output reached the chat as the model's own words.** The
+  executor sent each tool's display preview as a `delta` event and left
+  `tool_effect.preview` empty. The preview now rides `tool_effect`
+  (sanitized, `truncated` set when cut) and never a `delta`.
 - **A provider-failed recheck child made the parent's replay refuse.**
   `provider_failed` is now a typed delegation outcome on both readers.
 - **Panics:** the kernel's tool-result cap on a multibyte character, and
@@ -328,6 +332,14 @@ that do are recorded for the operator, not landed. No wire shape moves.
   refusing, as its contract states.
 - Dead code removed (four unread `BRAIN_CODER_*` readers, an unused
   outcome, `cited_articles`, `type_anchor`) and stale comments corrected.
+
+### Owed
+
+- **`tool_call` carries no arguments**, so a watcher cannot see which
+  path a tool read or edited. Adding them moves the wire (a field on the
+  crate's start event and on the SSE `tool_call`, with openapi, route
+  coverage and authz rows, plus a size cap and `sanitize_read`). The
+  operator deferred it to a later round.
 
 ## [Unreleased] — 2026-12-05 — the chat's truth guarantee: four labels that were not earned, each closed, and the chat model chosen by its guarantee
 
