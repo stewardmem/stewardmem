@@ -262,37 +262,7 @@ pub fn print_coder(
         &mut context,
         mode_crate,
     );
-    // The audit rows ride the same law as the executor's: one per tool
-    // effect. The JSON stream's tool_execution_end events are the facts.
-    let mut tool_effects = 0u64;
-    for line in &out.json_lines {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
-            && v.get("type").and_then(|t| t.as_str()) == Some("tool_execution_end")
-        {
-            tool_effects += 1;
-            let _ = host.audit(
-                brain_engine_sdk::host::AuditKind::Workflow,
-                "coder_print",
-                v.get("call_id").and_then(|c| c.as_str()).unwrap_or("?"),
-                if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
-                    brain_engine_sdk::host::AuditStatus::Ok
-                } else {
-                    brain_engine_sdk::host::AuditStatus::Denied
-                },
-                "coder print tool effect",
-            );
-        }
-    }
-    let _ = host.audit(
-        brain_engine_sdk::host::AuditKind::Workflow,
-        "coder_print",
-        &format!("coder-print-{}", std::process::id()),
-        brain_engine_sdk::host::AuditStatus::Ok,
-        &format!(
-            "coder print ended: {stop:?}, {tool_effects} tool effect(s)",
-            stop = out.stop_reason
-        ),
-    );
+    audit_print_run(&host, &out.json_lines, &format!("{:?}", out.stop_reason))?;
 
     match mode {
         PrintMode::Text => println!("{}", out.final_text),
@@ -380,4 +350,72 @@ fn read_api_key(path: &Path) -> Result<String, String> {
         .ok_or_else(|| "--api-key-file names no file".to_string())?;
     crate::secret_file::read_provider_secret(root, Path::new(name))
         .map_err(|e| format!("--api-key-file refused: {e}"))
+}
+
+/// The print run's audit rows, the same law as the executor's: one per
+/// tool effect (the JSON stream's `tool_execution_end` events are the
+/// facts) and one for the run's end. A row that cannot be written fails
+/// the command loudly; it is never dropped.
+fn audit_print_run(
+    host: &SqliteWorkflowHost,
+    json_lines: &[String],
+    stop: &str,
+) -> Result<(), String> {
+    let failed = |_: brain_engine_sdk::host::HostError| {
+        "the print run's audit row could not be written".to_owned()
+    };
+    let mut tool_effects = 0u64;
+    for line in json_lines {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+            && v.get("type").and_then(|t| t.as_str()) == Some("tool_execution_end")
+        {
+            tool_effects += 1;
+            host.audit(
+                brain_engine_sdk::host::AuditKind::Workflow,
+                "coder_print",
+                v.get("call_id").and_then(|c| c.as_str()).unwrap_or("?"),
+                if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
+                    brain_engine_sdk::host::AuditStatus::Ok
+                } else {
+                    brain_engine_sdk::host::AuditStatus::Denied
+                },
+                "coder print tool effect",
+            )
+            .map_err(failed)?;
+        }
+    }
+    host.audit(
+        brain_engine_sdk::host::AuditKind::Workflow,
+        "coder_print",
+        &format!("coder-print-{}", std::process::id()),
+        brain_engine_sdk::host::AuditStatus::Ok,
+        &format!("coder print ended: {stop}, {tool_effects} tool effect(s)"),
+    )
+    .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A print run whose audit rows cannot be written fails loudly: the
+    /// pool's one connection is held, so the host's audit cannot check
+    /// one out.
+    #[test]
+    fn a_print_run_that_cannot_audit_fails_loudly() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let db = dir.path().join("audit.db");
+        drop(open_pool(&db).expect("migrated pool"));
+        let short = r2d2::Pool::builder()
+            .max_size(1)
+            .connection_timeout(std::time::Duration::from_millis(200))
+            .build(crate::pool::SqliteConnectionManager::file(&db))
+            .expect("pool");
+        let held = short.get().expect("the one connection");
+        let host = SqliteWorkflowHost::new(short.clone());
+        let lines = vec![r#"{"type":"tool_execution_end","call_id":"c1","ok":true}"#.to_owned()];
+        assert!(audit_print_run(&host, &lines, "Completed").is_err());
+        drop(held);
+        audit_print_run(&host, &lines, "Completed").expect("with a connection, the rows land");
+    }
 }
