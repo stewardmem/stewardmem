@@ -2770,6 +2770,17 @@ pub async fn edit_proposal(
                 producer_ref,
             } = row;
 
+            // A coding run's change set is the kernel's record of what the
+            // run produced: the approval binds to its digest, so its preview
+            // is never rewritten. Refused by name; the row is unchanged.
+            if kind == crate::service::coding_change_set::PROP_KIND_CODING_CHANGE_SET {
+                return Err(HandlerError::conflict_with(
+                    "coding_change_set_not_editable",
+                    "a coding run's change set cannot be edited; approve or reject it",
+                    serde_json::json!({}),
+                ));
+            }
+
             // Triage: row-domain re-auth BEFORE the edit CAS — same by-id law
             // as approve/reject. The refusal rolls the tx back on drop; the
             // row is never rewritten by a caller its domain never answered

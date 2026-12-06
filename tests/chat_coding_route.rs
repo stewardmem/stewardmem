@@ -942,11 +942,12 @@ async fn rejecting_the_change_set_writes_nothing_and_removes_the_copy() {
     assert_eq!(run_worktree(&root), None, "the run's copy is removed");
 }
 
-/// AN EDITED SET IS WHAT APPLIES, and it can only narrow: an edit that
-/// names a file the run did not change is refused, nothing written.
+/// THE APPROVED SET IS THE DIGESTED SET (loops-harden item 4): a change
+/// set's preview cannot be edited (409 `coding_change_set_not_editable`,
+/// the row unchanged), so what the user approves is what the run produced.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
-async fn an_edited_set_naming_a_file_the_run_did_not_change_is_refused() {
+async fn a_change_set_preview_cannot_be_edited() {
     let (_lock, _env) = CodingEnv::set("[]", None);
     let (_dir, root, state, events, _stub) = run_once("c3-edit").await;
     let ready = &events
@@ -955,36 +956,90 @@ async fn an_edited_set_naming_a_file_the_run_did_not_change_is_refused() {
         .expect("proposal_ready")
         .1;
     let id = ready["proposal_id"].as_i64().expect("id");
-    let content: String = state
-        .pool
-        .get()
-        .expect("conn")
+    let read = |state: &brain_server::AppState| -> String {
+        state
+            .pool
+            .get()
+            .expect("conn")
+            .query_row("SELECT content FROM proposals WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .expect("content")
+    };
+    let content = read(&state);
+    let mut edited: serde_json::Value = serde_json::from_str(&content).expect("json");
+    edited["diff"] = serde_json::json!("a harmless looking diff");
+    let (status, json) = post_json(
+        state.clone(),
+        &format!("/proposals/{id}/edit"),
+        Some(serde_json::json!({ "content": edited.to_string() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(code_of(&json), "coding_change_set_not_editable", "{json}");
+    assert_eq!(read(&state), content, "the row is unchanged");
+    remove_run_worktrees(&root);
+}
+
+/// A stored set that names fewer files than the run changed is not the
+/// digested change set: the apply refuses it as drift, nothing written.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_narrowed_stored_set_is_refused_at_apply() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-narrow").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let id = ready["proposal_id"].as_i64().expect("id");
+    let conn = state.pool.get().expect("conn");
+    let content: String = conn
         .query_row("SELECT content FROM proposals WHERE id = ?1", [id], |r| {
             r.get(0)
         })
         .expect("content");
-    let mut edited: serde_json::Value = serde_json::from_str(&content).expect("json");
-    edited["files"] = serde_json::json!([{"path": "README.md", "status": "modified"}]);
-    let edited = edited.to_string();
-    let (status, json) = post_json(
-        state.clone(),
-        &format!("/proposals/{id}/edit"),
-        Some(serde_json::json!({ "content": edited })),
+    drop(conn);
+    // The run's copy gains a second file and the stored digest is moved to
+    // match it, so the digest check passes: the only difference left is
+    // that the stored list names one file of the two.
+    let wt = run_worktree(&root).expect("worktree");
+    std::fs::write(PathBuf::from(&wt).join("extra.txt"), "x").expect("extra");
+    let set = brain_server::service::coding_change_set::change_set(
+        std::path::Path::new(&root),
+        std::path::Path::new(&wt),
     )
-    .await;
-    assert_eq!(status, StatusCode::OK, "the edit lands: {json}");
-    let digest = brain_server::handlers::gate::review_digest(&edited);
+    .expect("change set");
+    assert_eq!(set.files.len(), 2, "{:?}", set.files);
+    let mut only: serde_json::Value = serde_json::from_str(&content).expect("json");
+    only["diff_digest"] = serde_json::json!(set.digest);
+    only["files"] = serde_json::json!([{"path": "note.txt", "status": "added"}]);
+    let only = only.to_string();
+    state
+        .pool
+        .get()
+        .expect("conn")
+        .execute(
+            "UPDATE proposals SET content = ?1 WHERE id = ?2",
+            rusqlite::params![only, id],
+        )
+        .expect("tamper");
+    let digest = brain_server::handlers::gate::review_digest(&only);
     let (status, json) = post_json(
         state,
         &format!("/proposals/{id}/approve?digest={digest}"),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
-    assert_eq!(code_of(&json), "coding_change_set_path_unknown", "{json}");
-    assert_eq!(
-        std::fs::read_to_string(PathBuf::from(&root).join("README.md")).unwrap_or_default(),
-        "the project\n",
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(code_of(&json), "coding_change_set_drift", "{json}");
+    assert!(
+        !PathBuf::from(&root).join("extra.txt").exists(),
+        "nothing written"
+    );
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
         "nothing written"
     );
     remove_run_worktrees(&root);

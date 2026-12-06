@@ -2859,8 +2859,9 @@ paths:
             `{id, status:"approved", kind:"coding_change_set", project,
             applied:[path]}`. Before any write it re-checks that the project
             is still registered, the run's worktree still digests to what
-            was shown, every named file is one the run changed, and the
-            user's own file at each path is still the run's base; a miss
+            was shown, the stored set names exactly the files the run
+            changed, and the user's own file at each path is still the run's
+            base. The bytes written are the staged blobs the digest covers. A miss
             refuses by name and writes nothing (400
             coding_change_set_malformed · coding_project_unregistered ·
             coding_change_set_path_unknown · coding_change_set_not_text;
@@ -2904,7 +2905,10 @@ paths:
         novelty / conflict / salience scores, and stamps `edited_at`. The
         injection screen still runs (Reject → 400 `input_rejected`). The audit
         detail records only the SHA-256 of the before + after content. Only
-        `pending` proposals may be edited (already-decided → 409).
+        `pending` proposals may be edited (already-decided → 409). A
+        `coding_change_set` is never editable (409
+        `coding_change_set_not_editable`, the row unchanged): its approval
+        binds to the digest of what the run produced.
       requestBody:
         required: true
         content:

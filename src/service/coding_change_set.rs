@@ -16,8 +16,9 @@
 //! - The apply re-checks everything the approval could not see: the
 //!   project is still registered (the root comes from the registry, never
 //!   from the row), the worktree is still a run worktree of that root, its
-//!   change set still digests to what was shown, every file the (possibly
-//!   edited) proposal names is one the run changed, and the user's own file
+//!   change set still digests to what was shown, the stored proposal names
+//!   exactly the files the run changed (a change set is never editable; the
+//!   bytes written are the staged blobs the digest covers), and the user's own file
 //!   at each path is still the run's base. Any miss refuses by name and
 //!   writes nothing.
 //! - The writes go through the rooted seam, and the approval, its HITL
@@ -328,7 +329,7 @@ pub enum ApplyError {
     WorkspaceGone,
     /// The worktree's change set no longer digests to what was shown.
     Drift,
-    /// The (edited) proposal names a file the run did not change.
+    /// The stored proposal names a file the run did not change.
     PathUnknown(String),
     /// The user's own file at a path is no longer the run's base.
     Conflict(String),
@@ -494,6 +495,11 @@ pub fn apply_change_set(
             return Err(ApplyError::PathUnknown(file.path.clone()));
         }
     }
+    // The approval binds to the whole digested set: a stored list naming
+    // fewer files than the digest covers is not the set that was shown.
+    if body.files.len() != now_set.files.len() {
+        return Err(ApplyError::Drift);
+    }
 
     // Read everything before writing anything: the new text from the
     // worktree, and the user's file checked against the run's base.
@@ -512,7 +518,10 @@ pub fn apply_change_set(
         let new_text = match file.status {
             FileStatus::Deleted => None,
             FileStatus::Added | FileStatus::Modified => {
-                let bytes = std::fs::read(worktree.join(&file.path))
+                // The staged blob the digest covers, never a re-read of the
+                // worktree file (which could move after the digest check).
+                let bytes = git
+                    .run(&["show", &format!(":{}", file.path)])
                     .map_err(|e| ApplyError::Failed(format!("{}: {e}", file.path)))?;
                 Some(String::from_utf8(bytes).map_err(|_| ApplyError::NotText(file.path.clone()))?)
             }
