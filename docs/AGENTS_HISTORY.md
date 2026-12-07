@@ -16257,3 +16257,33 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > the span matcher's floor as before. Evidence:
 > `docs/CHAT_TRUTH_EVIDENCE_2026-12-05.md` §4a, §4b. Round:
 > chat-truth-contract · Base: ee9ed41e.
+
+> **THE LOOPS-HARDEN ROUND AND THE v1.29.52 RELEASE (2026-12-07).** An
+> audit of the four agent loops (the native coding loop, gjc, the
+> kernel loop and the GDL case runner) closed every decision as harden
+> and correct, one red test and one fix per commit (baf1b55f through
+> 1124edd4). The coding run cannot reach git; gjc runs under a macOS
+> sandbox profile (writes to its workdir, temp dir and state; network
+> to loopback and port 443) and a relative `BRAIN_GJC_PATH` is refused;
+> GDL transitions, checkpoints, the session log and the host audit fail
+> closed; a disconnect cancels the run; an expired change set removes
+> its worktree; git and DNS on the coding route run off the async
+> workers; the AFM child gets a cleared environment; the GDL
+> first-byte deadline sits below the total; the module-wide
+> `allow(dead_code)` left agentloop and workflow, with the dead code
+> deleted. A last audit of the round's diff found and fixed the
+> tool-call slot bound, the mid-batch cancel, the run filed without an
+> end record, the unreadable checkout file, the back-referral status,
+> the adversarial verdict, the duplicate tool, the exec bound and the
+> wall-clock overflow; a final review of the round's own diff found five
+> more, each fixed red first (80d9a1de through 1ec7dd2f): the sentinel
+> strip's cost on a deep forge, a path that looks like a git stage, the
+> case route's body limit, expiry after a concurrent approve, and a
+> Windows-path ticket refused by the context screen. Findings left, each with its reason, are in
+> `CHANGELOG.md` §[1.29.52] and AGENTS.md's open commitments. The
+> release: version and lock 1.29.52, openapi `version` and
+> `x-api-version` 1.29.52 (the wire moved: `tool_call` arguments, the
+> coding route, `/v1/pi/stream`), the typed client regenerated, the
+> SBOM, the Engineering record naming every range commit, and a local
+> annotated tag; nothing pushed. Round: loops-harden-release · Base:
+> c981e80a.

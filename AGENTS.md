@@ -1,6 +1,6 @@
 # brain-server — agent instructions
 
-**Release:** v1.29.51 (2026-12-02) · notes in `CHANGELOG.md` §[1.29.51].
+**Release:** v1.29.52 (2026-12-07) · notes in `CHANGELOG.md` §[1.29.52].
 Round history is `docs/AGENTS_HISTORY.md` (append-only, load on demand).
 New rounds are appended there — not here.
 
@@ -44,13 +44,27 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 
 ## Open commitments
 
+- **loops-harden-release (2026-12-07)**: every agent loop hardened and
+  released as v1.29.52 (tag local, not pushed). Left for the operator,
+  with reasons in `CHANGELOG.md` §[1.29.52] and the round record: the
+  case recheck shows every hypothesis as confirmed (no status field);
+  an untouched expired change set is never swept (expiry is lazy); the
+  approve holds its write lock across git; `coder print --write` in
+  text mode writes no per-effect rows; the seam's read has no size cap;
+  the AFM bridge's reader has no line cap and its stdin write blocks a
+  worker; gjc's bench has no Ctrl-C handler and its audit rows are
+  thin; a case ticket carrying a credential key (`password:`) is
+  refused by the secret tripwire, as all loop input is. Not verified here: the real AFM bridge and a real gjc run
+  under the new sandbox profile.
 - **v1.29.49** — the claim gate should also scan the newest changelog section.
 - **chat-truth-contract (2026-12-06)**: the coding path is wired end
   to end (route, run, approval before the first write, the shell
   block), pinned against a stub engine.
+  Closed since: one live run against a real engine (evidence §4c),
+  `tool_call` arguments (v1.29.52).
   Open: projects register only by `BRAIN_CODING_PROJECTS` (no Settings
-  entry); the product does not launch the coding engine; no live run
-  against a real engine; the classifier is unmeasured; T3 reopens only
+  entry); the product does not launch the coding engine; the classifier
+  is unmeasured; T3 reopens only
   if the chat default moves to an MLX tier; the span matcher's six-word
   floor.
 - **SI0 CLOSED (2026-11-29); SI1+SI2 LANDED (2026-11-30); SI3–SI6

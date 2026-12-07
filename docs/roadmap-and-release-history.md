@@ -4,7 +4,12 @@ StewardMem ships on a strict linear release chain. This page is the roadmap summ
 
 ## Current status
 
-- **Latest server version:** 1.29.51 (2026-12-02) — the measurement chain
+- **Latest server version:** 1.29.52 (2026-12-07). A conversation can
+  start a coding run in a copy of a registered project and approve or
+  discard its change; the chat's support labels are earned; every agent
+  loop is hardened (the coding run cannot reach git, gjc runs confined on
+  macOS, audit writes fail the operation). Before it, 1.29.51 (2026-12-02),
+  the measurement chain
   finds its first consumer: the code index's first reader lands as the GDL
   Triage-side provider (additive-optional over `BRAIN_CODE_INDEX_ROOT`; the
   preregistered gate passes at Δ +0.000), beside the GJC→Rust port RP0–RP8

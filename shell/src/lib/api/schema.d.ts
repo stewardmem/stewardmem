@@ -3032,7 +3032,7 @@ export interface paths {
         put?: never;
         /**
          * Launch one GDL case episode on a fresh run through the real configured provider (Write on domain + workflow role)
-         * @description The operator case-launch boundary. Agents (`agent@loopback` bearers) are refused (403): agents do not self-launch cases. JWT callers must also hold the `workflow` role; role-less JWTs and unknown roles are refused. The run must be fresh (kind `troubleshoot`, status `active`, revision 0, state `{}`) -- the checkpoint law admits nothing else. Provider destination, model, and secret are server-owned configuration (`BRAIN_GDL_PROVIDER_BASE_URL`, `BRAIN_GDL_PROVIDER_MODEL`, `BRAIN_GDL_PROVIDER_SECRET_FILE`, and `BRAIN_GDL_PROVIDER_SECRET_ROOT`); caller-supplied legacy provider fields are refused with `gdl_request_migrated` and are never used. Production endpoints require HTTPS, reject unsafe URL shapes, pass the existing address screen and DNS pinning, and never follow redirects. The request has a 25-second total request/body deadline; dropping the stream receiver cancels the in-flight HTTP future. A provider failure after admission is durably terminal and non-retryable: the first launch returns 503 `gdl_provider_failed`, and a later launch returns 409 `gdl_provider_failed` without replaying provider work. Outcomes otherwise use the existing GDL vocabulary: a pending capture PROPOSAL (human-approved later) or a Handoff/route/escalation -- nothing publishes automatically. Provider failures expose stable codes only; raw provider text, credentials, secret paths, and secret-bearing URLs are not reflected.
+         * @description The operator case-launch boundary. Agents (`agent@loopback` bearers) are refused (403): agents do not self-launch cases. JWT callers must also hold the `workflow` role; role-less JWTs and unknown roles are refused. The run must be fresh (kind `troubleshoot`, status `active`, revision 0, state `{}`) -- the checkpoint law admits nothing else. Provider destination, model, and secret are server-owned configuration (`BRAIN_GDL_PROVIDER_BASE_URL`, `BRAIN_GDL_PROVIDER_MODEL`, `BRAIN_GDL_PROVIDER_SECRET_FILE`, and `BRAIN_GDL_PROVIDER_SECRET_ROOT`); caller-supplied legacy provider fields are refused with `gdl_request_migrated` and are never used. Production endpoints require HTTPS, reject unsafe URL shapes, pass the existing address screen and DNS pinning, and never follow redirects. Each provider request has a 25-second total request/body deadline; dropping the stream receiver cancels the in-flight HTTP future. The case shows the model its ticket in the Intake instruction, inside a labelled untrusted block. The case runs under a 900-second wall cap on its own route budget (930 s, outside the shared 30-second wall): past the cap, or when the client disconnects, the case's token is cancelled and the case settles `canceled` (the wall answers 503 `gdl_case_wall_cap`). A provider failure after admission is durably terminal and non-retryable: the first launch returns 503 `gdl_provider_failed`, and a later launch returns 409 `gdl_provider_failed` without replaying provider work. Outcomes otherwise use the existing GDL vocabulary: a pending capture PROPOSAL (human-approved later) or a Handoff/route/escalation -- nothing publishes automatically. Provider failures expose stable codes only; raw provider text, credentials, secret paths, and secret-bearing URLs are not reflected.
          */
         post: operations["launchGdlCase"];
         delete?: never;
@@ -12866,14 +12866,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description run_kind_invalid | provider_endpoint_refused | provider_refused */
+            /** @description run_kind_invalid | provider_endpoint_refused | provider_refused | context_content_refused (the case context tripped the secret or injection screen; nothing was sent) */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description provider_unavailable | provider_response_invalid | provider_timeout | provider_cancelled | gdl_provider_failed | gdl_episode_unavailable -- no loopback fallback */
+            /** @description provider_unavailable | provider_response_invalid | provider_timeout | provider_cancelled | gdl_provider_failed | gdl_case_wall_cap | gdl_episode_unavailable -- no loopback fallback */
             503: {
                 headers: {
                     [name: string]: unknown;

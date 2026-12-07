@@ -11,7 +11,14 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.51 — the measurement chain
+**v1.29.x — the current server line (1.29.52, 2026-12-07: a
+conversation can start a coding run in a copy of a registered project
+and approve or discard its change before anything touches the checkout;
+the chat's support labels are earned, with the on-device tier as the
+default chat model; and every agent loop is hardened: the coding run
+cannot reach git, gjc runs confined on macOS, audit writes on those
+paths fail the operation, and no loop can be panicked by its input.
+Before it, 1.29.51 — the measurement chain
 finds its first consumer and the port meets its gate: the code index's
 first reader lands as the GDL Triage-side provider (additive-optional
 over `BRAIN_CODE_INDEX_ROOT` — unset, and Triage is byte-identical),

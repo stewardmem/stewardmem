@@ -13,6 +13,317 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.52] — 2026-12-07 — a conversation can start a coding run, every agent loop is hardened, and the chat's labels are earned
+
+Four rounds since 1.29.51. A conversation in the chat can now start a
+coding run in a copy of a registered project, watch its tools, and
+approve or discard the change before anything touches the checkout. The
+chat's support labels are now backed by a check the kernel made: the
+default chat model is the on-device tier, whose answers carry claims,
+and an answer with no claims is judged by its own sentences. An audit
+of all four agent loops (the native coding loop, gjc, the kernel loop
+and the case runner) closed its decisions as harden and correct: the
+coding run cannot reach git, gjc runs confined on macOS, every write on
+those paths audits or fails, and no loop can be panicked by its input.
+The port's bench harness grew its wires and preregistered addenda; its
+runs are recorded, not scored.
+
+### Release notes
+
+**New**
+
+- **Coding runs from the chat.** `POST /chat/coding/runs` runs the
+  native coding loop in a worktree of a project registered in
+  `BRAIN_CODING_PROJECTS`, streams its events, and files the result as
+  a change set the operator approves or discards; nothing is written to
+  the checkout before the yes (`aeab6d25`, `9f8854aa`, `dd828e14`,
+  `42b16c21`). A message is routed to recall, coding, a question or a
+  refusal by the kernel (`848c0777`).
+- **A coding run's `tool_call` event carries its arguments**, cut to
+  2,000 characters and sanitized, so a watcher sees which path a tool
+  read or edited (`b61a80d4`).
+- **`POST /v1/pi/stream`**, a model proxy to a loopback engine that
+  executes no tool (`6ea4ed04`).
+- **The case runner** (`POST /workflow/cases/{id}/gdl`) has its own budget, a
+  wall cap and cancellation (`a1c7bc2a`).
+
+**Security fixes**
+
+- **A coding run could reach git.** It could rewrite its worktree's
+  `.git` file, and the kernel's git then read a repository the run
+  built. The workspace refuses any `.git` path and the kernel's git
+  names its own directories (`d872d3f6`, `2fc15b24`).
+- **gjc runs confined on macOS.** Its child runs under a sandbox
+  profile that allows writes only to its workdir, its temp dir and its
+  own state, and network only to loopback and port 443. A relative
+  `BRAIN_GJC_PATH` is refused (`e0b6f7d7`, `e35bc2a2`).
+- **A fresh write through a symlinked directory left the workspace**
+  (`16f0cd63`).
+- **A coding run's audit target could choose its tenant** (`cd34aecf`).
+- **Audit writes deny loudly.** The coding path, `coder print`, GDL
+  transitions, checkpoints, the session log and the host audit fail
+  the operation when their audit row fails (`eedbd739`, `d1117b29`,
+  `c661be15`).
+- **The secret tripwire** matches on token boundaries and ends the run
+  by name (`baf1b55f`).
+- **A change set applies exactly the digested set**, is screened before
+  it is stored, and an unreadable checkout file refuses the apply
+  (`d77d4a92`, `b837d512`, `ca85ecf7`).
+- **Forged fence markers** in a ticket or a model's text are stripped
+  to a fixed point in bounded time, and the case recheck reads the case
+  text fenced (`cdbaacb3`, `217d963f`, `47172691`, `80d9a1de`,
+  `2bad9e30`).
+- **A change set's apply reads each file's own staged content**, even
+  for a path that looks like a git stage number (`516c8273`).
+- **The case route keeps the 1 MiB body limit** (`5b1c7ddf`).
+- **The AFM bridge child** gets a cleared environment and is killed
+  with its bridge (`71f80a57`).
+- **Worktree errors name no host path** (`296c0859`).
+
+**Bug fixes**
+
+- **The chat's "Grounded" label was not earned.** An answer with no
+  claims was labelled supported. It is now judged by its sentences, the
+  kernel answers zero hits itself, and a reply cap too small for a
+  typed answer is refused by name (`30510e30`, `4d0c515f`, `e7769b4d`,
+  `a3d8b341`).
+- **A tool's output reached the chat as the model's own words.** It now
+  rides the tool's result preview (`6f8f2964`).
+- **Panics removed:** the kernel's tool-result cap and the chat router
+  on multibyte text, an out-of-range tool-call slot, and an
+  out-of-range wall clock (`b0a9b52f`, `b75c80b4`, `b97a7b6c`,
+  `1124edd4`).
+- **A disconnect cancels the coding run** and waits for it before the
+  copy is removed; a cancel raised mid-batch stops the next tool
+  (`e2831fd3`, `ad128131`).
+- **An expired change set removes its worktree** (only when it was the
+  expiry that decided it), and a run that ended without its end record
+  files nothing (`0f54abf0`, `93886235`, `d9f680bc`).
+- **The case runner shows the model its ticket**, and a ticket with a
+  Windows path is no longer refused; backslashes are shown as `/`
+  (`217d963f`, `1ec7dd2f`).
+- **Coding runs take a slot**, one per project and two in all, and the
+  session label is bounded (`c762a7f6`, `e779c900`).
+- **A duplicate kernel tool** refuses every invocation by name
+  (`f35a23da`).
+- **A back-referral contract** is stored open, and the overdue sweep
+  refuses a row it cannot decode (`beff644d`, `08fe053b`).
+- **`run_ended` reported zero tokens** (`4c742b83`).
+- **The OCR sidecar's bound** is 120 seconds (`835477a1`).
+
+**Changed**
+
+- **The default chat model is the on-device tier**, whose answers carry
+  claims; `BRAIN_CHAT_MODEL` still selects any tier (`d52794ad`).
+- **`coder print` runs under a one-hour wall cap**, and the GDL
+  provider's first-byte deadline sits below its total (`07a4e8fe`,
+  `51a2b6de`).
+- **The local engine profile is off by default** and loopback-only on
+  the coding route (`c0f4c955`).
+- **Blocking calls on the coding route** run off the async workers
+  (`86a92759`).
+- **Dead code removed** from the agent loop and workflow modules
+  (`94952f19`).
+
+### Engineering record
+
+Every commit since v1.29.51 that is not docs, tests or chores, by
+round. Bullets above cite the user-facing ones.
+
+**The RP8 re-plan round (2026-12-02 to 2026-12-05).** The port's wires, the bench harness and its preregistered addenda. Recorded runs are not scored; the bench is not a product surface.
+
+- `0202d42b` rp8-replan W1: the OpenAI Responses adapter — the crate's first typed wire, a pure pull over ByteSource
+- `f6cd7417` rp8-replan W2: the kernel bridge — provider_wire streams the named wire on the live path, the buffering adapter retired to the soak
+- `c1ed5690` rp8-replan W3: the named act (A-RP2) — BRAIN_PROVIDER_LOCAL_PROFILE=1 admits a loopback IP literal on the live wire, every other screen untouched
+- `f386c1d5` rp8-replan W4a: the chat-completions completion — the crate's completions encoder under OpenAiCompat flags, and three stream fixes the local engines need, each fixture-pinned
+- `87eb9da0` rp8-replan W4b: the Messages wire encodes, signed reasoning survives the loop, and an orphan tool result after compaction becomes text on both encoders
+- `e494bf25` rp8-replan W4c: the ndjson frame layer and the Ollama chat wire, the turn pauses on a cut tool call, and the sampling temperature lands where Ollama reads it
+- `6edff6aa` rp8-replan W4d: the pi-native wire in both directions, a model proxy that executes no tool, and calls on dense slots whatever their content index
+- `21c8f01a` rp8-replan W4b-fix: Anthropic tool calls take dense slots, so a call after reasoning commits no ghost calls
+- `bc59bfc2` rp8-replan W3 follow-up: split_host_port strips IPv6 brackets before the address screen — an IPv6 literal is screened as an IP, no resolver call
+- `ef8bf50b` rp8-replan W5 prep: brain coder print reads --live/--write/--exec by presence
+- `6ea4ed04` rp8-replan W5: POST /v1/pi/stream, the pi-native model proxy to a loopback engine
+- `433f1171` rp8-replan W6: gjc ships inside StewardMem (Tools pkg, Linux tarball, Developer ID app with its own entitlements)
+- `5780bef4` rp8-replan W7: the second body, gjc behind the executor seam, and brain coder bench --arm live|gjc
+- `0e0758a0` rp8-replan W7 follow-up: the release gate's lipstyk findings on executor_gjc answered
+- `c1d1b945` rp8-replan S5: the RP8 corpus derived by the preregistered rule - 17 of 20 (10 Rust, 7 TS)
+- `a8feaa57` rp8-replan S5 addendum: the operator runs the corpus as derived, 17 tasks (10 Rust, 7 TS), decided before any model run
+- `77f98f66` rp8-replan S2: fixture alignment per arm - Arm 2 passes, Arms 1/3/4 do not load on S1's engine, Arm 5 blocked on mlx-serve
+- `c41308ea` rp8-replan S3: the arms' digest pins land before any run - Arm 2 runnable, the rest pinned and refused
+- `e583535a` rp8-replan S1: the engine rebuilt from upstream llama.cpp 59b71652, static, one digest for the whole engine
+- `3e823078` rp8-replan S2 follow-up: re-run on the rebuilt engine - Arms 1 and 2 pass, Arm 3 unloadable, Arm 4 dropped for this host, Arm 6 preregistered
+- `bd6a8eba` rp8-replan S3 follow-up: re-pinned on the rebuilt engine - Arms 1 and 2 runnable
+- `5fb4f95d` rp8-replan S2 follow-up: Arm 6 (the pi-codemode LoRA over Qwen3.5-9B) passes on the rebuilt engine
+- `b6d42e63` rp8-replan S3 follow-up: Arm 6 pinned and runnable - base, converted adapter, and its conversion inputs
+- `55352fe4` rp8-replan S6 prep: the edit ladder's exact-substring rung - a sub-line old_string replaces only its own bytes
+- `3fa3aadf` rp8-replan S6 prep: a call whose arguments fail to assemble replays as an empty object on every wire, never ""
+- `8f85a1d3` rp8-replan S6 prep: the edit refusal's closest match names its own line, not the next one
+- `075757e7` rp8-replan S2 follow-up: Arm 5 (Looped-Bonsai on mlx-serve) passes
+- `85670137` rp8-replan S3 follow-up: Arm 5 pinned and runnable - mlx-serve with its libexec, the pack's links, the plugin home
+- `9db14f47` rp8-replan S2 amendment: Arm 5 runs with --no-pld and --prefill-chunk 512, and the pin check refuses any other launch
+- `bca443c7` rp8-replan S2 amendment follow-up: Arm 5 smoke passes under --no-pld --prefill-chunk 512, and the addendum's duplicated section is removed
+- `54a6b311` rp8-replan S6: the loop cuts a long tool result on a char boundary
+- `5f7c8d53` rp8-replan S6: the seed run on Arm 1, live and gjc, machinery green, 0/3 resolved
+- `59f13355` rp8-replan pre-S7: the model sees up to 16 KiB of each tool result
+- `c87abd2d` rp8-replan S6: the seed record adds the 16 KiB cap change and the live rerun under it
+- `676e5f6e` rp8-replan pre-S7: gjc's compaction configured for the 32k window
+- `0d8b8a5c` rp8-replan S6: the seed record adds gjc's 32k compaction and both paths on the pre-S7 harness
+- `99eb6ecd` rp8-replan pre-S7: gjc's goal tool off in the bench's gjc settings
+- `086ae7ae` rp8-replan pre-S7: preregister a gjc maintenance end as that body's context failure
+- `1207ea18` rp8-replan S7: llama-server runs with --cache-ram 0
+- `a4466eab` rp8-replan S7: gjc's models.yml lists every arm
+- `2d0beda1` rp8-replan P0.1: the repaired resend fires once
+- `daf4fffd` rp8-replan P0.2: context-length refusals reach the loop as context_overflow
+- `9ea8c28e` rp8-replan P0.3: read returns plain text, no double cut
+- `e9cc38d8` rp8-replan P0.4: grep reports the walker's truncation
+- `4e4162d0` rp8-replan P1.1: read takes offset and limit, with a continue footer
+- `1246d9c6` rp8-replan P1.2: grep takes a path scope, groups per file, names every cut
+- `ffcada2a` rp8-replan P1.3: edit matches exactly or after normalizing, and shows what changed
+- `cb783a58` rp8-replan P2.1: a fixed coding system prompt leads the bench and print runs
+- `9867db54` rp8-replan P2.2: the loop tells the model when 5 and 1 turns remain
+- `ed78e804` rp8-replan P0-P2: the test census re-derived
+- `3d7c4c38` rp8-replan P4.1: the repeat detector warns at 3 identical calls and ends the run at 4
+- `961f6d96` rp8-replan P4.2: one nudge when no edit has landed by turn 15
+- `e3998f30` rp8-replan P4.3: an un-offered tool call is refused, counted, and the third ends the run
+- `9e453dc2` rp8-replan P3.1: old tool results are cleared in one batch past a threshold
+- `848c9e76` rp8-replan P3.1: a compaction never orphans a tool result
+- `3f3236dd` rp8-replan P3.2: the bench runs the loop as print configures it, minus exec
+- `d28cf382` rp8-replan P3-P4: the test census re-derived
+- `2facbeb7` rp8-replan P5: llama-server runs one slot, f16 KV, no host prompt cache
+- `27d7b677` rp8-replan P5: the bench trace keeps each request's prompt and cache split
+- `ff87234b` rp8-replan P6.1: a bench task runs in a full worktree at its start state
+- `8417b819` rp8-replan P6.2: the runner applies the hidden tests and runs the checker
+- `cc3fe86f` rp8-replan P6.3: scoring per D5, a no-op fails compile@1 and test@1
+- `4dcfb7db` rp8-replan P6.4: end-state digests, the diff digest, the trajectory file
+- `1186f994` rp8-replan P6.6: an un-granted tool gjc refused is counted, not a bypass
+- `bf8c66a2` rp8-replan P6.6: only gjc's exact refusal text counts as never ran
+- `0cdd168c` rp8-replan P6.5: control rows, the start must fail and the reference pass twice
+- `88d4e650` rp8-replan P6: the arms run full-checkout tasks and score them per D5
+- `6b8c7512` rp8-replan P8: gjc's fair configuration, sampling checked on the wire
+- `d662a00f` rp8-replan P5-P6: the test census re-derived
+- `d2a5b8fc` rp8-replan P5-P6: comments carry no round labels; the badge re-derived
+- `bc9c09d1` rp8-replan P6: the end-reason comment names the real snake_case values
+- `b2690be0` rp8-replan P6.1: a TS task's node_modules is a copy, not a symlink
+- `7506b001` rp8-replan P7.1-P7.2: the fail-to-pass corpus, 10 Rust and 10 TS
+- `6016f157` rp8-replan P7.3: the corpus addendum, its rule, count and briefs' hash
+- `f8dd8658` rp8-replan P7-P8: the test census re-derived
+- `b97c4b57` rp8-replan P7-P8: the badge re-derived (4424 passed)
+- `77bcdfe8` rp8-replan P9.1: the harness addendum, written before any scored run
+- `23b2029f` rp8-replan P9.2: the S6' pilot record, the wall cap fixed at 3600 s
+- `d6ee847b` rp8-replan pre-S7': a clearing batch re-arms only after the context grows
+- `383ea701` rp8-replan pre-S7': the native loop ends at the 3600 s wall cap, as gjc does
+- `83a1054e` rp8-replan pre-S7': the addendum amends the clearing rule and the wall cap
+- `5b561ec1` rp8-replan pre-S7': the census and badge re-derived (4425 passed)
+- `35510083` rp8-replan pre-S7': the native rerun of one Rust corpus task recorded (not scored)
+- `112288d3` rp8-replan pre-S7': why a clearing batch resumes at 1,480 tokens, checked
+- `98ba0d9b` rp8-replan pre-S7': the prefix probe on Arm 6 and an MLX Qwen3.5-4B
+- `1ec7b4d8` rp8-replan pre-S7': the coding preset clears past 24k, re-arming after 8k
+- `36f0a641` rp8-replan pre-S7': the clearing addendum (24k threshold, 8k re-arm)
+- `c0592673` rp8-replan pre-S7': the clearing-addendum rerun recorded (not scored)
+- `3fc4c82a` rp8-replan pre-S7': a turn cut off at the output cap is recovered, not fatal
+- `a54d8d68` rp8-replan pre-S7': the output-cap addendum
+- `eaee47ee` rp8-replan pre-S7': the census and badge re-derived (4426 passed)
+- `6eaa2e02` rp8-replan pre-S7': the output-cap rerun recorded (not scored)
+- `05b58308` rp8-replan pre-S7': the clearing estimate counts what the engine reads
+- `c4c25d36` rp8-replan pre-S7': the llama-server arms run a 64k window
+- `4bc7a4ae` rp8-replan pre-S7': the 64k-window addendum
+- `ee9ed41e` rp8-replan pre-S7': the 64k-window runs recorded (not scored)
+- `8fc7848f` rp8-replan pre-S7': a final reply gets one gate note before the run may end
+- `f8982e5d` rp8-replan pre-S7': the completion-gate addendum
+- `d1e45b65` rp8-replan pre-S7': the census and badge re-derived (4427 passed)
+- `3bebc8d0` rp8-replan pre-S7': the completion-gate pilot recorded (not scored)
+- `0e718da6` rp8-replan pre-S7': Arm 2 without the gate, and the swap attributed (not scored)
+- `b77c1ba0` rp8-replan pre-S7': the Arm 2 memory figures corrected to the sampler's
+
+**The chat truth-contract round (2026-12-05 to 2026-12-06).** The record is the `[Unreleased] — 2026-12-05` section below.
+
+- `d52794ad` chat: the default chat model is the on-device tier, whose answers carry claims
+- `30510e30` chat: an answer with no claims is judged by its sentences, not labelled supported
+- `4d0c515f` chat: the kernel never asks the model to answer from zero hits
+- `132bed74` chat: the census and badge re-derived (4435 passed)
+- `9b4d278d` chat: the census and badge re-derived on the combined tree (4436 passed)
+- `f190f974` README: the proof bullet names the commands that check the chain
+- `7509cdec` chat: the fence labels each hit with the index the claims ask for
+- `a3d8b341` chat: the model's abstain flag wins, and a decimal is not a sentence end
+- `4f00e1a4` chat: the typed answer's guides carry the answer, and the goldens are replayed
+- `f256e724` chat: the prose-coverage measurement, and the law it pins
+- `1836ca40` blog: a label nobody earned, and the proof map's row for the chat's guarantee
+- `7ffdd178` chat: the register's row for the round, and a pin an earlier commit named
+- `e7769b4d` chat: a reply cap too small for a typed answer is refused by name
+- `36ce4713` chat: the census and badge re-derived (4446 passed)
+- `53fa766a` shell: a declaration that assigned a value nothing read
+- `0dd83cd4` swift: the history-pressure pin's filler is prose, not one word repeated
+- `848c0777` chat: the route classifier — a message becomes recall, coding, a question, or a refusal
+- `3430880c` chat: the census and badge re-derived (4454 passed)
+- `835477a1` ocr: the sidecar's wall-clock bound is 120s, not the 30s that refused honest work
+- `db1ba266` agentloop: the native body can carry the coding harness
+- `aeab6d25` chat: the coding run route, a governed run in a worktree of a registered project
+- `8d2145ab` chat: the coding route in the house call shape, its row in docs/api.md, and the inventories it moves
+- `e7b2e7a7` chat: the census and badge re-derived (4467 passed), and the stub engine dies with its test
+- `9f8854aa` chat: the kernel routes a conversation's message, and a coding run is a turn of it
+- `dd828e14` chat: the approval before the first write, a coding run's change set applied only on a yes
+- `42b16c21` shell: a conversation can start a coding run, watch it, and approve or discard its change
+- `c5ff4351` chat: the change set's refusal log rides the LogValue seam
+- `16f0cd63` agentloop: a fresh write through a symlinked directory stays inside the root
+- `eedbd739` agentloop: the native body's audit writes deny loudly, never 'let _ ='
+- `d872d3f6` agentloop: the workspace seam refuses git's own state
+
+**The loop wiring audit (2026-12-07).** The record is the `[Unreleased] — 2026-12-07` section below.
+
+- `4c742b83` agentloop: the coding run's usage reaches the seam
+- `2fc15b24` chat: the kernel's git on a run worktree never trusts the worktree's .git
+- `d1117b29` coder: 'coder print''s audit rows fail the command loudly
+- `b0a9b52f` agentloop: the kernel's tool-result cap cuts on a character boundary
+- `b75c80b4` chat: a project name that starts with a multibyte character never panics the router
+- `08fe053b` workflow: the overdue sweep refuses a back-referral row it cannot decode
+- `002e4db1` agentloop: a provider-failed child replays as a typed delegation
+- `cd34aecf` agentloop: a coding run's audit target never chooses its tenant
+- `6f8f2964` agentloop: a tool's output rides its result's preview, never a delta
+
+**The loop hardening round (2026-12-07).** Every audit decision closed as harden and correct, then a last audit of the round's own diff.
+
+- `baf1b55f` agentloop: the secret tripwire matches on token boundaries and ends the run by name
+- `d77d4a92` c3: a change set applies exactly the digested set, and its preview is never editable
+- `2ac777aa` chat: coding refusals name BRAIN_CODING_PROJECTS and no CLI flag
+- `c0f4c955` coder: the local profile is pinned off by default and loopback-only on the coding route
+- `e779c900` chat: the coding route bounds its session label with a named 400
+- `c762a7f6` chat: coding runs take a slot (one per project, two in all) and unique run keys
+- `e2831fd3` chat: a disconnect cancels the coding run and waits for it before removing the copy
+- `b837d512` c3: the model's change set is screened at filing, before it is stored
+- `b61a80d4` chat: tool_call carries its arguments, capped and sanitized, end to end
+- `42ff1b79` coder-core: drop the BRAIN_CODER_DEBUG print; the crate reads no env and prints nothing
+- `07a4e8fe` coder: 'coder print' runs under a one-hour wall cap; the exec difference is recorded
+- `217d963f` gdl: the Intake instruction shows the model its ticket, as an untrusted block
+- `cdbaacb3` gdl: the ticket block strips forged markers to a fixed point
+- `a1c7bc2a` gdl: the case route gets its own budget, a wall cap and cancellation
+- `51a2b6de` gdl: the provider's first-byte deadline sits below its total deadline
+- `c661be15` workflow: GDL transitions, the session log and the host audit fail closed
+- `e0b6f7d7` gjc: a relative BRAIN_GJC_PATH is refused; the child runs confined on macOS
+- `e35bc2a2` gjc: the confinement also allows writes to GJC_CODING_AGENT_DIR
+- `b64fb203` coding route: the local-profile warning rides the LogValue seam
+- `94952f19` dead code: the module-wide allow(dead_code) leaves agentloop and workflow
+- `47172691` fence: the sentinel strip runs to its fixed point
+- `0f54abf0` C3: an expired coding change set removes the run's worktree
+- `296c0859` coding route: worktree errors name no host path; a failed removal is reported
+- `86a92759` coding route: git and DNS run off the async workers
+- `71f80a57` afm bridge: the child gets a cleared environment and dies with its bridge
+- `b97a7b6c` coder-core: a tool-call slot index is bounded; an unopened slot never runs
+- `ad128131` coder-core: a cancel raised mid-batch stops the next dispatch
+- `d9f680bc` coding route: a run that ended without its end record files nothing
+- `ca85ecf7` C3: an unreadable checkout file refuses the apply instead of reading as absent
+- `beff644d` gdl: an attached back-referral contract is stored open
+- `2bad9e30` gdl: the adversarial recheck needs a boolean verdict and reads fenced case text
+- `f35a23da` kernel loop: a duplicate tool refuses every invocation by name
+- `86c97a0a` hostcalls: the exec bound sits below the loop's tool timeout
+- `1124edd4` executors: an out-of-range wall clock is refused, never a panic
+- `80d9a1de` fence: the sentinel strip is bounded on a forge nested thousands deep
+- `516c8273` c3: a path that looks like a stage number reads its own staged blob
+- `5b1c7ddf` gdl: the case route keeps the shared 1 MiB body limit
+- `93886235` review: expiry removes a change set's copy only when it expired the row
+- `1ec7dd2f` gdl: a ticket with a Windows path no longer refuses the case
+- `3a25e79f` cascade: the escalation surface the source laws pin is restored (no behaviour change; the dead-code pass had deleted it)
+- `097d86ab` cascade: keep the dead-code pass's field removals; the allow is file-wide
+
 ## [1.29.51] — 2026-12-02 — the measurement chain finds its first consumer, the port meets its gate, and the nothing-consumes law retires
 
 The widest range since the registry release — 36 commits, five rounds

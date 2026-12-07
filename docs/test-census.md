@@ -37,12 +37,12 @@ that applies them, not in prose that can drift from it.
 
 | Class | Tests | Share |
 |---|---:|---:|
-| `behavioral_pin` | 3760 | 84.1% |
-| `structural` | 528 | 11.8% |
-| `control` | 101 | 2.3% |
+| `behavioral_pin` | 3776 | 84.1% |
+| `structural` | 530 | 11.8% |
+| `control` | 101 | 2.2% |
 | `residual_documentation` | 72 | 1.6% |
 | `unclassified` | 10 | 0.2% |
-| **total** | **4471** | |
+| **total** | **4489** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both
@@ -59,9 +59,9 @@ eleven such cases). The census counts what the compiler does.
 | File | Tests |
 |---|---:|
 | `tests/main_suite.rs` | 361 |
-| `src/workflow/gdl.rs` | 203 |
+| `src/workflow/gdl.rs` | 207 |
 | `tests/authz_matrix.rs` | 62 |
-| `src/agentloop/run_loop.rs` | 58 |
+| `src/agentloop/run_loop.rs` | 59 |
 | `src/search/tests.rs` | 55 |
 | `src/workflow/delivery.rs` | 54 |
 | `src/bin/mcp.rs` | 53 |
@@ -84,8 +84,8 @@ have no call in it.
 | `src/handlers/case_run.rs:493` `the_gdl_route_budget_exceeds_the_wall_cap` |
 | `src/handlers/relay.rs:486` `decline_reason_validation_bounds_hold` |
 | `src/trace.rs:47` `trace_traversal_caps_are_bounded` |
-| `src/workflow/gdl.rs:7580` `adversarial_task_bound_is_pinned_by_value` |
-| `src/workflow/gdl.rs:7591` `artifact_bounds_are_pinned_by_value` |
+| `src/workflow/gdl.rs:7666` `adversarial_task_bound_is_pinned_by_value` |
+| `src/workflow/gdl.rs:7677` `artifact_bounds_are_pinned_by_value` |
 | `src/workflow/reflection.rs:1173` `the_adversarial_fallback_value_is_frozen` |
 | `src/workflow/session_log.rs:1225` `scope_caps_are_pinned_by_value` |
 | `tests/watch_pins.rs:184` `rw8_the_etiquette_constants_are_pinned` |
