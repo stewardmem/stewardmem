@@ -1365,6 +1365,35 @@ async fn an_expired_change_set_removes_the_copy() {
     assert_eq!(left, None, "the expired run's copy is removed");
 }
 
+/// Expiry removes the copy only when it expired the row: a change set a
+/// concurrent approve already decided keeps its worktree.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_expiry_that_changed_nothing_leaves_the_copy() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-expired-raced").await;
+    let id = events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1["proposal_id"]
+        .as_i64()
+        .expect("id");
+    let conn = state.pool.get().expect("conn");
+    conn.execute(
+        "UPDATE proposals SET status = 'approved' WHERE id = ?1",
+        [id],
+    )
+    .expect("a concurrent approve won");
+    let now = 10_i64.pow(10);
+    let fresh = brain_server::service::review::expire_if_stale(&conn, id, 0, now).expect("expire");
+    drop(conn);
+    let left = run_worktree(&root);
+    remove_run_worktrees(&root);
+    assert!(!fresh, "past the window");
+    assert!(left.is_some(), "an already-decided row keeps its copy");
+}
+
 /// THE KIND IS THE KERNEL'S: no caller can file a change set through the
 /// ingest route, so an approval can only ever apply what a run produced.
 #[tokio::test]

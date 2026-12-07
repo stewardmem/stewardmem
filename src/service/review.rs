@@ -669,12 +669,13 @@ pub fn expire_if_stale(
     if kind.as_deref() == Some(crate::handlers::gate::PROP_KIND_APPEAL) {
         return Ok(true);
     }
-    conn.execute(
-        "UPDATE proposals SET status = 'rejected', decided_at = ?1
+    let expired = conn
+        .execute(
+            "UPDATE proposals SET status = 'rejected', decided_at = ?1
          WHERE id = ?2 AND status = 'pending'",
-        params![now, id],
-    )
-    .map_err(GateError::from)?;
+            params![now, id],
+        )
+        .map_err(GateError::from)?;
     crate::audit::record(
         conn,
         crate::audit::AuditKind::Reconcile,
@@ -685,11 +686,15 @@ pub fn expire_if_stale(
     );
     // An expired coding change set ends its run like a rejected one: the
     // run's copy of the project is removed (any other kind is left alone).
-    crate::service::coding_change_set::discard_rejected(
-        conn,
-        id,
-        &crate::config::coding_projects(),
-    );
+    // Only when this call expired the row: a concurrent decision that won
+    // owns the copy.
+    if expired > 0 {
+        crate::service::coding_change_set::discard_rejected(
+            conn,
+            id,
+            &crate::config::coding_projects(),
+        );
+    }
     Ok(false)
 }
 
