@@ -34,6 +34,10 @@ This installs:
 - `bench` — the latency/recall harness.
 - `brain-migrate-rehearse` — migration rehearsal / recovery.
 - `brain-connector-stub` (and `brain-connector-gh` when the feature is enabled).
+- `brain-afm` — the on-device chat writer bridge (macOS), placed beside the
+  server so the chat finds it without `BRAIN_AFM_BRIDGE`.
+- `gjc` — the second coding agent used by the bench, built from its pinned
+  source and placed beside the server so `BRAIN_GJC_PATH` can stay unset.
 
 > **Optional:** `brain-connector-crm` (feature `connector-crm`) is built
 > best-effort by `install-service.sh` — present only when the feature was
@@ -68,8 +72,10 @@ This installs:
 
 ## Configuration
 
-StewardMem is configured through environment variables (all resolved in
-`src/config.rs`). The most important:
+StewardMem is configured through environment variables. Most are resolved in
+`src/config.rs`; a few are read by the module that uses them (for example
+the storage paths in `src/storage_layout.rs`). See
+[Configuration](./configuration.md) for the full list. The most important:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -117,9 +123,11 @@ Grant the least-privilege `workflow-operator` role through the public role API
 to JWT operators that must launch GDL. Do not add `workflow` to the `agent`
 preset. A provider failure after admission is terminal and non-retryable:
 expect HTTP 503/`gdl_provider_failed` on the first launch and HTTP 409 with the
-same code on a later launch, with no provider replay. The provider request has
-a 25-second total body deadline; slow-drip responses cannot extend it, and
-receiver cancellation drops the in-flight HTTP future. Raw provider bodies,
+same code on a later launch, with no provider replay. Each provider request
+has a 25-second total deadline (5 s to connect, 20 s to the first byte);
+slow-drip responses cannot extend it, and receiver cancellation drops the
+in-flight HTTP future. The whole case runs under a 900-second wall cap; past
+it the case is cancelled and the route answers `503 gdl_case_wall_cap`. Raw provider bodies,
 bearer values, secret paths, and secret-bearing URLs are not emitted.
 
 ---
@@ -182,8 +190,9 @@ brain check-consistency   # duplicates, conflicts, stale sources
 The audit log is read via the HTTP API (`GET /audit`) or the shell's audit surface, not the `brain`
 CLI (the CLI has no audit subcommand).
 
-`/health` reports liveness plus a `capacity` object (docs / DB size / RSS) and a
-`hardening` object (unsafe blocks, panics caught). Writes are guarded by a capacity
+`/health` reports liveness only (`{status, version}`). The `capacity` object
+(docs / DB size / RSS) and the `hardening` object (unsafe blocks, panics
+caught) are on `/health/db`, which needs a credential. Writes are guarded by a capacity
 envelope — reads are never blocked.
 
 ---
@@ -221,8 +230,9 @@ scripts/install-service.sh   # restart the server — the JWT key dir is read at
 
 `brain token rotate` refuses to replace a group/world-readable token file and
 the server fails closed at startup on wide secret modes (token file, JWT keys,
-webhook signing secret, UMP signing keys — v1.27.12). Restart the server after
-rotating (`scripts/install-service.sh`) to load the new token.
+webhook signing secret, UMP signing keys — v1.27.12). An opaque token is
+picked up without a restart: the server re-reads the token file every 5
+seconds. Only JWT keys need a restart, as above.
 
 ### Incident response — suspected memory poisoning
 
@@ -363,7 +373,8 @@ is the decommission this text already reflects.)
 - Set `BRAIN_WORKER_THREADS=2` to trim RSS and context-switch overhead.
 - The release profile is speed-optimized (`opt-level = 2`) and the memory ceiling is bounded and
   configurable (`CAPACITY_MAX_RSS_MIB` defaults 512 on Jetson, 1024 on desktop targets; RSS is
-  an advisory soft signal, not a hard kill).
+  an advisory soft signal by default, not a hard kill; with `BRAIN_RSS_RESTART=1` a sustained
+  breach makes the process exit so its supervisor restarts it).
 - No GPU, no embedding API, no Docker stack required.
 
 ---
@@ -750,7 +761,7 @@ existing DB fails closed with the `--re-embed` instruction:
 
 ```
 MODEL_PROFILE=enterprise
-BRAIN_RERANK_MODEL_DIR=models/mxbai-rerank-large-v1/
+BRAIN_RERANK_MODEL_DIR=/absolute/path/to/models/mxbai-rerank-large-v1/
 BRAIN_INJECTION_CLASSIFIER=/path/to/tuned-model.onnx
 BRAIN_INJECTION_TOKENIZER=/path/to/tuned-tokenizer.json
 BRAIN_INJECTION_THRESHOLD_HIGH=0.9
