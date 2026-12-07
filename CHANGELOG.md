@@ -79,6 +79,9 @@ runs are recorded, not scored.
 - **The AFM bridge child** gets a cleared environment and is killed
   with its bridge (`71f80a57`).
 - **Worktree errors name no host path** (`296c0859`).
+- **serde_json 1.0.157** fixes two advisories (RUSTSEC-2026-0649 and
+  -0650): a RawValue read from a map skipped JSON validation, and parsing
+  untrusted input could overflow the stack (`969a8f7a`).
 
 **Bug fixes**
 
@@ -323,6 +326,24 @@ round. Bullets above cite the user-facing ones.
 - `1ec7dd2f` gdl: a ticket with a Windows path no longer refuses the case
 - `3a25e79f` cascade: the escalation surface the source laws pin is restored (no behaviour change; the dead-code pass had deleted it)
 - `097d86ab` cascade: keep the dead-code pass's field removals; the allow is file-wide
+
+**Docs and test-only commits in the loop hardening round and the re-cut.** These ship no behaviour. The docs pass re-checked every current page against the v1.29.52 source, and the audit layer map (`docs/AUDIT_LAYERS.md`) sorts every tracked surface by the layer that guards it. The test commits re-aim source scans and line pins that the dead-code pass moved.
+
+- `add412cf` docs: the coding path's threat model, env rows and evidence for the loops round
+- `19fef2a3` tests: source scans cut at the first cfg(test) module
+- `3f916c96` tests: the plan citations' line numbers re-derived after this round's edits
+- `5dc934a8` tests: the code inventory's ts count is a floor, not an exact count
+- `87cd4fc8` tests: the code inventory's svelte count is a floor too
+- `8f98fd2f` tests: the verdict-carry scan cuts at the first cfg(test) module
+- `f9bdda72` docs: the audit layer map, stamped to v1.29.52
+- `68ef9216` docs: the four agent loops, checked against the v1.29.52 source
+- `897861ac` docs: the API, authz, shell and threat model match v1.29.52
+- `5d91a36d` docs: configuration, CLI, quickstart and deployment match v1.29.52
+- `7ac9eb6f` docs: security, features, hygiene and the loop-adjacent pages match v1.29.52
+- `14ee3300` docs: the remaining current pages match v1.29.52
+- `f2310d11` docs: plain-language pass and two doc-pin repairs
+- `2f16b8a9` docs: the roadmap's test counts match the census and the badge
+- `ac0ab62b` tests: the Ed25519 call-site table re-measured after the dead-code pass
 
 ## [1.29.51] — 2026-12-02 — the measurement chain finds its first consumer, the port meets its gate, and the nothing-consumes law retires
 

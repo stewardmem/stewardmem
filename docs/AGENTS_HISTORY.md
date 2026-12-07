@@ -16287,3 +16287,10 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > SBOM, the Engineering record naming every range commit, and a local
 > annotated tag; nothing pushed. Round: loops-harden-release · Base:
 > c981e80a.
+>
+> THE RE-CUT (same day, the operator's "Yes, re-cut it"): the Ed25519
+> call-site pin re-measured (parcels.rs 722 to 717; its private-checkout
+> half had skipped in the worktree run), the audit layer map and the
+> v1.29.52 docs pass merged, both folded into the Engineering record, the
+> full gate suite run again, and the local tag moved to the new release
+> commit. Nothing pushed.
