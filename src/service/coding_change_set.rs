@@ -478,6 +478,17 @@ fn base_text(git: &RunGit, base: &str, path: &str) -> Option<Vec<u8>> {
     git.run(&["show", &format!("{base}:{path}")]).ok()
 }
 
+/// A checkout file's bytes; `None` only when the file does not exist. Any
+/// other read failure is an error: treating it as absent would let an
+/// added file be written over something the kernel could not read.
+fn checkout_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// One file of an approved apply: the new text (`None` deletes) and the
 /// user's bytes before it (`None` = the file did not exist).
 struct Step {
@@ -533,7 +544,8 @@ pub fn apply_change_set(
     let seam = WorkspaceSeam::new(&root);
     let mut plan: Vec<Step> = Vec::new();
     for file in &body.files {
-        let current = std::fs::read(root.join(&file.path)).ok();
+        let current = checkout_bytes(&root.join(&file.path))
+            .map_err(|e| ApplyError::Failed(format!("{}: {e}", file.path)))?;
         let base = base_text(&git, &body.base, &file.path);
         let unchanged = match file.status {
             FileStatus::Added => current.is_none(),
@@ -739,6 +751,22 @@ mod tests {
         let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
         assert!(!parsed.diff_truncated);
         assert_eq!(parsed.diff, "tiny");
+    }
+
+    /// A checkout file the kernel cannot read is an error, never "absent":
+    /// an absent file is what lets an added file be written.
+    #[test]
+    fn an_unreadable_checkout_file_is_not_absent() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        assert_eq!(
+            checkout_bytes(&dir.path().join("missing.txt")).expect("absent is fine"),
+            None
+        );
+        std::fs::create_dir(dir.path().join("a_dir")).expect("mkdir");
+        assert!(
+            checkout_bytes(&dir.path().join("a_dir")).is_err(),
+            "a path that exists but cannot be read is refused"
+        );
     }
 
     #[test]
