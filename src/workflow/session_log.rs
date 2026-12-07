@@ -21,7 +21,6 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::audit_write;
 use crate::audit::AuditStatus;
 
 /// Default replay window (bounds law): the loop asks for at most this many
@@ -100,13 +99,13 @@ pub(crate) fn append(
     }
     let seq = row.seq;
     if created {
-        audit_write(
+        crate::workflow::audit_write_checked(
             conn,
             run_id,
             "agent-session",
             AuditStatus::Ok,
             &format!("append:{kind}:{seq}"),
-        );
+        )?;
     }
     Ok((created, seq))
 }
@@ -928,6 +927,28 @@ mod tests {
     use crate::register_sqlite_vec::register_sqlite_vec;
     use crate::workflow::ACTOR;
     use crate::workflow::tx::WorkflowTx;
+
+    /// loops-harden item 13: a session append whose audit row cannot land
+    /// is refused, and its transaction leaves no row (fail-closed).
+    #[test]
+    fn an_append_whose_audit_cannot_land_is_refused() {
+        let mut conn = db();
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+             BEGIN SELECT RAISE(ABORT, 'fixture_audit_refused'); END;",
+        )
+        .unwrap();
+        let mut tx = WorkflowTx::begin(&mut conn).unwrap();
+        let appended = append(tx.tx(), 1, "user", "{}", "k1", 1);
+        assert!(appended.is_err(), "{appended:?}");
+        drop(tx);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM agent_session_events", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
 
     fn db() -> Connection {
         register_sqlite_vec();

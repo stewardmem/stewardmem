@@ -303,7 +303,7 @@ impl WorkflowHost for SqliteWorkflowHost {
                 _ => {
                     // Unmapped SDK kinds audit loudly as Error rows — never a
                     // silent relabel onto the wrong vocabulary.
-                    crate::audit::record_tenant(
+                    crate::audit::record_tenant_checked(
                         conn,
                         crate::audit::AuditKind::Workflow,
                         actor,
@@ -311,11 +311,12 @@ impl WorkflowHost for SqliteWorkflowHost {
                         crate::audit::AuditStatus::Error,
                         "unmapped sdk audit kind",
                         &tenant,
-                    );
+                    )
+                    .map_err(audit_refused)?;
                     return Ok(());
                 }
             };
-            crate::audit::record_tenant(
+            crate::audit::record_tenant_checked(
                 conn,
                 chain_kind,
                 actor,
@@ -327,7 +328,8 @@ impl WorkflowHost for SqliteWorkflowHost {
                 },
                 detail,
                 &tenant,
-            );
+            )
+            .map_err(audit_refused)?;
             // Art.12 decision evidence is recorded HERE, on the host write
             // path — never in engine code — so a workflow cannot modify its
             // own evidence. Coarse fields only; `detail` stays out of the
@@ -580,6 +582,12 @@ fn tenant_for_run(conn: &Connection, run_id: i64) -> Result<String, HostError> {
     })
 }
 
+/// A refused audit insert as the host's SQL error: the host's audit is
+/// fail-closed (loops-harden), never a silent `Ok`.
+fn audit_refused(e: crate::audit::AuditWriteError) -> rusqlite::Error {
+    rusqlite::Error::InvalidParameterName(format!("audit refused: {e:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +595,28 @@ mod tests {
     use crate::config;
     use crate::migration::run_migration;
     use crate::register_sqlite_vec::register_sqlite_vec;
+
+    /// loops-harden item 13: the host's audit is fail-closed: a row that
+    /// cannot land is an error, never a silent `Ok`.
+    #[test]
+    fn the_host_audit_fails_closed() {
+        let (host, tmp) = host();
+        rusqlite::Connection::open(tmp.path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+                 BEGIN SELECT RAISE(ABORT, 'fixture_audit_refused'); END;",
+            )
+            .unwrap();
+        let out = host.audit(
+            AuditKind::Workflow,
+            "coder_executor",
+            "session:x",
+            AuditStatus::Ok,
+            "a row that cannot land",
+        );
+        assert!(out.is_err(), "{out:?}");
+    }
 
     fn host() -> (SqliteWorkflowHost, tempfile::NamedTempFile) {
         register_sqlite_vec();

@@ -4912,24 +4912,8 @@ fn checked_audit_write(
     status: AuditStatus,
     detail: &str,
 ) -> Result<(), LoopError> {
-    let tenant: String = conn
-        .query_row(
-            "SELECT domain FROM workflow_runs WHERE id = ?1",
-            rusqlite::params![run_id],
-            |r| r.get(0),
-        )
-        .unwrap_or_else(|_| "global".to_string());
-    crate::audit::record_tenant(
-        conn,
-        crate::audit::AuditKind::Workflow,
-        crate::workflow::ACTOR,
-        target,
-        status,
-        detail,
-        &tenant,
-    )
-    .ok_or_else(|| checkpoint::persist_error("GDL satellite audit insertion failed"))?;
-    Ok(())
+    super::audit_write_checked(conn, run_id, target, status, detail)
+        .map_err(|_| checkpoint::persist_error("GDL satellite audit insertion failed"))
 }
 
 /// The typed soft-handoff row: the integer predicate, the latch state, and
@@ -5587,13 +5571,13 @@ pub(crate) fn write_handoff_transition(
     );
     session_log::append(conn, run_id, HANDOFF_LIFECYCLE_KIND, &payload, &key, now)
         .map_err(checkpoint::persist_error)?;
-    super::audit_write(
+    checked_audit_write(
         conn,
         run_id,
         "handoff_lifecycle",
         AuditStatus::Ok,
         &format!("handoff {}", transition.as_str()),
-    );
+    )?;
     // The LINEAGE row, inside this same transaction and after its audit, so a
     // rolled-back transition leaves no event claiming it happened. `subject`
     // is the owner the case was handed to and `outcome` is the transition —
@@ -5654,14 +5638,14 @@ pub(crate) fn write_back_referral_row(
     .to_string();
     session_log::append(conn, run_id, BACK_REFERRAL_ROW_KIND, &payload, &key, now)
         .map_err(checkpoint::persist_error)?;
-    super::audit_write(
+    checked_audit_write(
         conn,
         run_id,
         "back_referral",
         AuditStatus::Ok,
         "return contract attached — the referral handoff carries its return \
          obligation",
-    );
+    )?;
     Ok(())
 }
 
@@ -5753,7 +5737,7 @@ pub(crate) fn write_back_referral_return(
         now,
     )
     .map_err(checkpoint::persist_error)?;
-    super::audit_write(
+    checked_audit_write(
         tx,
         run_id,
         "back_referral",
@@ -5762,7 +5746,7 @@ pub(crate) fn write_back_referral_return(
             "return contract released by operator decision {decision_ref}{}",
             if late { " — LATE receipt" } else { "" }
         ),
-    );
+    )?;
     // The LINEAGE row, inside this same transaction and after its audit, so
     // the release commits with the contract row it closes or not at all.
     // `subject` is the contract key the reader already holds. The `report` —
@@ -5946,13 +5930,13 @@ pub(crate) fn escalate_overdue_return_contracts(
             now,
         )
         .map_err(checkpoint::persist_error)?;
-        super::audit_write(
+        checked_audit_write(
             tx.tx(),
             *run_id,
             "back_referral",
             AuditStatus::Ok,
             justification,
-        );
+        )?;
         escalated += 1;
     }
     tx.commit().map_err(checkpoint::persist_error)?;

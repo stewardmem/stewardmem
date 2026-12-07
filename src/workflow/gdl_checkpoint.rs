@@ -926,7 +926,7 @@ fn advance_tx(
                     chrono::Utc::now().timestamp(),
                 )
                 .map_err(persist_error)?;
-                crate::workflow::audit_write(
+                crate::workflow::audit_write_checked(
                     tx.tx(),
                     old.run,
                     &format!("hand_down_match:{}", mark.procedure_id),
@@ -939,7 +939,8 @@ fn advance_tx(
                         mark.snapshot_digest,
                         skipped
                     ),
-                );
+                )
+                .map_err(persist_error)?;
                 break;
             }
         }
@@ -1134,25 +1135,27 @@ fn write_phase(
     )
     .map_err(persist_error)?;
     let parent = conn.last_insert_rowid();
-    crate::workflow::audit_write(
+    crate::workflow::audit_write_checked(
         conn,
         run,
         &format!("step:{name}"),
         crate::audit::AuditStatus::Ok,
         &format!("gdl phase {name} passed"),
-    );
+    )
+    .map_err(persist_error)?;
     if phase == GdlPhase::Act {
         let rows: super::ActArtifact = serde_json::from_str(artifact).map_err(persist_error)?;
         for row in rows.rows {
             let key = format!("act-{}", row.order);
             conn.execute("INSERT INTO workflow_steps(run_id, phase, step_key, state_json, parent_step_id) VALUES (?1, 'act', ?2, ?3, ?4)", params![run, key, serde_json::to_string(&row).map_err(persist_error)?, parent]).map_err(persist_error)?;
-            crate::workflow::audit_write(
+            crate::workflow::audit_write_checked(
                 conn,
                 run,
                 &format!("step:{key}"),
                 crate::audit::AuditStatus::Ok,
                 &format!("test-log row {} persisted", row.order),
-            );
+            )
+            .map_err(persist_error)?;
         }
     }
     let batch = super::typed_evidence_for(phase, artifact, chrono::Utc::now().timestamp());

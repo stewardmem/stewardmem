@@ -298,6 +298,40 @@ pub(crate) fn audit_write(
     );
 }
 
+/// [`audit_write`] made fail-closed (loops-harden, the house law): the row
+/// lands in the caller's transaction or the call is an error, so the write
+/// it records rolls back with it. Used by the GDL transitions, the session
+/// log and the checkpoint. An unknown run audits against `global`; any
+/// other tenant-lookup error refuses too.
+pub(crate) fn audit_write_checked(
+    conn: &Connection,
+    run_id: i64,
+    target: &str,
+    status: AuditStatus,
+    detail: &str,
+) -> rusqlite::Result<()> {
+    let tenant: String = match conn.query_row(
+        "SELECT domain FROM workflow_runs WHERE id = ?1",
+        params![run_id],
+        |r| r.get(0),
+    ) {
+        Ok(domain) => domain,
+        Err(rusqlite::Error::QueryReturnedNoRows) => "global".to_string(),
+        Err(e) => return Err(e),
+    };
+    crate::audit::record_tenant_checked(
+        conn,
+        AuditKind::Workflow,
+        ACTOR,
+        target,
+        status,
+        detail,
+        &tenant,
+    )
+    .map(|_| ())
+    .map_err(|e| rusqlite::Error::InvalidParameterName(format!("workflow audit refused: {e:?}")))
+}
+
 /// Emit a workflow audit row against the `global` tenant — for substrate
 /// events that are not bound to one run (calibration reports/signatures).
 fn audit_write_global(conn: &Connection, target: &str, status: AuditStatus, detail: &str) {
