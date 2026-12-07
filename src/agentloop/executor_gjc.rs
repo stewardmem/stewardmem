@@ -48,7 +48,7 @@
 //!
 //! The confinement (macOS only): gjc runs under `sandbox-exec` with a
 //! profile that refuses file writes outside the workdir, the temp dir,
-//! `~/.gjc` and the standard device files, and refuses network use other
+//! `~/.gjc`, `GJC_CODING_AGENT_DIR` and the standard device files, and refuses network use other
 //! than loopback, outbound TCP to port 443 and unix sockets. Not confined:
 //! reads (gjc can read any file the kernel's user can), HTTPS to any host
 //! (Seatbelt cannot filter by host name), and everything on other systems,
@@ -98,14 +98,15 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// gjc's Seatbelt profile (macOS). Everything gjc and its tools do is
 /// allowed except: a file write outside the task's workdir, the temp dir,
-/// gjc's own state under HOME and the standard device files; and any
+/// gjc's state directories (`~/.gjc`, and `GJC_CODING_AGENT_DIR` when set)
+/// and the standard device files; and any
 /// network use other than loopback, outbound TCP to port 443, and unix
 /// sockets. Seatbelt cannot filter by host name, so HTTPS to any host stays
 /// open (gjc must reach its model provider); reads are not confined.
 const GJC_SEATBELT_PROFILE: &str = r#"(version 1)
 (allow default)
 (deny file-write*)
-(allow file-write* (subpath "{WORKDIR}") (subpath "{TMPDIR}") (subpath "{GJC_HOME}") (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
+(allow file-write* (subpath "{WORKDIR}") (subpath "{TMPDIR}"){STATE} (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
 (deny network*)
 (allow network-outbound (remote ip "localhost:*") (remote tcp "*:443") (remote unix-socket))
 (allow system-socket)
@@ -116,15 +117,22 @@ const GJC_SEATBELT_PROFILE: &str = r#"(version 1)
 pub(crate) fn gjc_profile(
     workdir: &Path,
     tmpdir: &Path,
-    gjc_home: &Path,
+    state_dirs: &[PathBuf],
 ) -> Result<String, String> {
-    for path in [workdir, tmpdir, gjc_home] {
+    let mut state = String::new();
+    for path in [workdir, tmpdir]
+        .into_iter()
+        .chain(state_dirs.iter().map(PathBuf::as_path))
+    {
         crate::workflow::sandbox::check_profile_safe(path)?;
+    }
+    for dir in state_dirs {
+        state.push_str(&format!(" (subpath \"{}\")", dir.to_string_lossy()));
     }
     Ok(GJC_SEATBELT_PROFILE
         .replace("{WORKDIR}", &workdir.to_string_lossy())
         .replace("{TMPDIR}", &tmpdir.to_string_lossy())
-        .replace("{GJC_HOME}", &gjc_home.to_string_lossy()))
+        .replace("{STATE}", &state))
 }
 
 /// The command that starts gjc. On macOS it is gjc under sandbox-exec with
@@ -142,8 +150,15 @@ fn confined_command(gjc: &Path, workdir: &Path) -> Result<Command, String> {
         let workdir_real = real(workdir)?;
         let tmpdir_real = real(&std::env::temp_dir())?;
         let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
-        let gjc_home = real(Path::new(&home))?.join(".gjc");
-        let profile = gjc_profile(&workdir_real, &tmpdir_real, &gjc_home)?;
+        let mut state_dirs = vec![real(Path::new(&home))?.join(".gjc")];
+        if let Some(dir) = std::env::var_os("GJC_CODING_AGENT_DIR") {
+            let dir = PathBuf::from(dir);
+            if !dir.is_absolute() {
+                return Err("GJC_CODING_AGENT_DIR must be an absolute path".into());
+            }
+            state_dirs.push(real(&dir)?);
+        }
+        let profile = gjc_profile(&workdir_real, &tmpdir_real, &state_dirs)?;
         let mut command = Command::new(SANDBOX_EXEC);
         command.arg("-p").arg(profile).arg(gjc);
         Ok(command)
@@ -1510,24 +1525,30 @@ sleep 30"#,
     /// profile syntax is refused, never rendered.
     #[test]
     fn the_confinement_profile_is_pinned() {
-        let profile = gjc_profile(Path::new("/w"), Path::new("/t"), Path::new("/h/.gjc"))
-            .expect("plain paths render");
+        let profile = gjc_profile(
+            Path::new("/w"),
+            Path::new("/t"),
+            &[PathBuf::from("/h/.gjc"), PathBuf::from("/a/agent")],
+        )
+        .expect("plain paths render");
         for line in [
             "(deny file-write*)",
             "(subpath \"/w\")",
             "(subpath \"/t\")",
             "(subpath \"/h/.gjc\")",
+            "(subpath \"/a/agent\")",
             "(deny network*)",
             "(remote ip \"localhost:*\")",
             "(remote tcp \"*:443\")",
         ] {
             assert!(profile.contains(line), "{line} missing from {profile}");
         }
+        assert!(gjc_profile(Path::new("/w\")(allow default"), Path::new("/t"), &[]).is_err());
         assert!(
             gjc_profile(
-                Path::new("/w\")(allow default"),
+                Path::new("/w"),
                 Path::new("/t"),
-                Path::new("/h")
+                &[PathBuf::from("/h\")(x")]
             )
             .is_err()
         );
