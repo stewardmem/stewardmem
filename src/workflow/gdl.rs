@@ -5643,11 +5643,16 @@ pub(crate) fn write_back_referral_row(
         checkpoint::persist_error("back-referral return window overflows the epoch")
     })?;
     let key = format!("run{run_id}:back_referral:{owner}");
+    // The status is the kernel's: an attached contract is open, whatever the
+    // model wrote. A model-chosen `returned` or `escalated` here would take
+    // the obligation out of the overdue sweep before anyone returned it.
+    let mut stored = contract.clone();
+    stored.status = "open".to_owned();
     let payload = serde_json::json!({
         "contract_key": key,
-        "status": if contract.status.is_empty() { "open" } else { contract.status.as_str() },
+        "status": "open",
         "deadline_epoch": deadline_epoch,
-        "contract": contract,
+        "contract": stored,
     })
     .to_string();
     session_log::append(conn, run_id, BACK_REFERRAL_ROW_KIND, &payload, &key, now)
@@ -14999,6 +15004,51 @@ all VDs not; fw 2.10 flashed last week; tsr://node-042 sel://events";
             payload.contains("\"receiver\":\"eng-storage\""),
             "{payload}"
         );
+    }
+
+    /// The attached contract's status is the kernel's (loops-harden audit
+    /// K1): a model that marks it `returned` or `escalated` at attach time
+    /// would take it out of the overdue sweep. It is stored `open`.
+    #[test]
+    fn an_attached_contract_is_stored_open_whatever_the_model_wrote() {
+        register_sqlite_vec();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mgr = crate::pool::SqliteConnectionManager::file(tmp.path());
+        let pool: Pool = r2d2::Pool::builder().max_size(2).build(mgr).unwrap();
+        run_migration(&mut pool.get().unwrap(), config::DB_MMAP_SIZE_MIB).unwrap();
+        pool.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO workflow_runs(domain, kind, state_json, state_revision, status, created_at, updated_at)
+                 VALUES ('acme', 'troubleshoot', '{}', 0, 'active', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let contract: BackReferralContract = serde_json::from_value(serde_json::json!({
+            "referrer": "l1:steward-dpc", "receiver": "eng-storage",
+            "clinical_question": "confirm the battery",
+            "required_report": ["finding"],
+            "status": "returned",
+        }))
+        .unwrap();
+        {
+            let mut conn = pool.get().unwrap();
+            let mut tx = super::super::tx::WorkflowTx::begin(&mut conn).unwrap();
+            write_back_referral_row(tx.tx(), 1, "owner", &contract, "P3", 1).unwrap();
+            tx.commit().unwrap();
+        }
+        let payload: String = pool
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT payload_json FROM agent_session_events WHERE kind = 'back_referral'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let row: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(row["status"], "open", "{payload}");
+        assert_eq!(row["contract"]["status"], "open", "{payload}");
     }
 
     #[test]
