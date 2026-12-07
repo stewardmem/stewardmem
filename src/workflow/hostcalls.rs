@@ -15,9 +15,10 @@ use crate::workflow::host::SqliteWorkflowHost;
 
 /// Hard cap on captured exec stdout/stderr and HTTP bodies (each stream).
 pub(crate) const EFFECT_OUTPUT_CAP: usize = 64 * 1024;
-/// Exec wall-clock bound (the SDK `Budget` default effective timeout; the
-/// per-op budget seam lands with the GUI crank).
-const EXEC_TIMEOUT_SECS: u64 = 30;
+/// Exec wall-clock bound. It sits below the loop's 30 s tool timeout so the
+/// exec's own kill-and-reap ends a slow child before the tool timeout
+/// abandons the blocking call.
+const EXEC_TIMEOUT_SECS: u64 = 25;
 
 /// Operator env: whitespace-separated argv0 prefixes an engine may execute.
 /// Empty/absent = deny ALL engine exec (fail-closed).
@@ -845,6 +846,19 @@ fn run_knowledge_suggest(host: &SqliteWorkflowHost, body: &str) -> Result<String
 
 #[cfg(test)]
 mod tests {
+    /// The exec bound sits BELOW the loop's tool timeout (loops-harden
+    /// audit K5): at equal bounds the tool timeout fires first, abandons
+    /// the blocking call and leaves the child to be killed later, so the
+    /// exec's own kill-and-reap never gets to be the bound that ends it.
+    #[test]
+    fn the_exec_bound_sits_below_the_tool_timeout() {
+        assert!(
+            std::time::Duration::from_secs(EXEC_TIMEOUT_SECS)
+                < crate::agentloop::run_loop::TOOL_TIMEOUT,
+            "exec {EXEC_TIMEOUT_SECS}s must end before the tool timeout"
+        );
+    }
+
     use super::*;
     use crate::config;
     use crate::migration::run_migration;
