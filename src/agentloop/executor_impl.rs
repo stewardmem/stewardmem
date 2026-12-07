@@ -283,7 +283,13 @@ impl Executor for CoderExecutor {
                 "the envelope allows zero turns".into(),
             ));
         }
-        let deadline = std::time::Instant::now() + task.envelope.max_wall;
+        // A wall the clock cannot represent is refused, never a panic (the
+        // release profile aborts the process on one).
+        let Some(deadline) = std::time::Instant::now().checked_add(task.envelope.max_wall) else {
+            return Err(ExecutorError::Refused(
+                "the envelope's wall clock is out of range".into(),
+            ));
+        };
         let cancelled = Arc::new(AtomicBool::new(false));
 
         let (tx, rx) = mpsc::channel::<Result<ExecutorEvent, ExecutorError>>(64);

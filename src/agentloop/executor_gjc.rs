@@ -552,6 +552,14 @@ impl Executor for GjcExecutor {
                 "the envelope allows zero turns".into(),
             ));
         }
+        // A wall the clock cannot represent is refused before anything
+        // starts; `Instant + Duration` would panic, and the release
+        // profile aborts the process on a panic.
+        let Some(deadline) = Instant::now().checked_add(task.envelope.max_wall) else {
+            return Err(ExecutorError::Refused(
+                "the envelope's wall clock is out of range".into(),
+            ));
+        };
         let tools = envelope_tools(&task.envelope);
         if tools.is_empty() {
             return Err(ExecutorError::Refused(
@@ -630,7 +638,6 @@ impl Executor for GjcExecutor {
 
         let (tx, rx) = mpsc::channel::<Result<ExecutorEvent, ExecutorError>>(64);
         let host = Arc::clone(&self.host);
-        let deadline = Instant::now() + task.envelope.max_wall;
         let max_turns = task.envelope.max_turns;
         let workdir_text = workdir_prefixes(workdir);
         let session = task.session_id.clone();
@@ -1577,6 +1584,14 @@ sleep 30"#,
                 task(&ws, envelope(false, false, false)),
                 CancellationToken::new()
             ),
+            Err(ExecutorError::Refused(_))
+        ));
+        // A wall the clock cannot represent is refused, never a panic
+        // (the release profile aborts the whole process on one).
+        let mut endless = envelope(true, false, false);
+        endless.max_wall = Duration::MAX;
+        assert!(matches!(
+            exec.run(task(&ws, endless), CancellationToken::new()),
             Err(ExecutorError::Refused(_))
         ));
         let missing = GjcExecutor::new(dir.join("absent"), None, host(&dir));
