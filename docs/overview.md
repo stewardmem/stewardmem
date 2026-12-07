@@ -24,8 +24,11 @@ structural costs that don't fit every use case:
 StewardMem inverts all three: **zero per-query cost, zero data egress on the
 retrieval path, zero
 network latency on recall.** (Operator-configured egress exists and is pinned
-at the boundary: webhook/DSAR sinks, OIDC/JWKS fetch, the loop engine's
-provider calls — all behind the SSRF-hardened egress policy; see
+at the boundary: webhook and DSAR sinks, OIDC/JWKS fetch, the loop engine's
+provider calls, the coding engine's wire, the CRM connectors and the GitHub
+read adapters. All of it sits behind the SSRF-hardened egress policy. The
+coding engine may reach a loopback address only when the operator sets
+`BRAIN_PROVIDER_LOCAL_PROFILE=1`, which is off by default. See
 `docs/architecture.md`.) It is designed to run on a 4 GB ARM device (Jetson
 Nano, Raspberry Pi 5, a small mini PC).
 
@@ -59,9 +62,16 @@ v2.0 "Cortex" milestone).
 Every turn, the agent calls one `/recall` and gets the evidence to inject. No LLM
 decides whether to recall, and no LLM extracts memories on write. Token accounting:
 **0 decision tokens, 0 embedding tokens.** Only the capped returned snippets cost
-context. Outside recall, the OPTIONAL operator-launched GDL provider lane
-can call a configured HTTP provider for GDL workflow runs — operator-launched,
-human-gated, and local-endpoint-capable.
+context. Outside recall, a few paths do call a model, and each is
+operator-configured:
+
+- the GDL provider lane, for workflow cases (`POST /workflow/cases/{id}/gdl`);
+- the chat (`POST /chat/turns`), which writes its answer with an on-device tier;
+- a coding run (`POST /chat/coding/runs`), which drives the coding engine the
+  operator names;
+- `POST /v1/pi/stream`, a model proxy to a loopback engine that runs no tool.
+
+Recall itself never calls a model.
 
 ### ② Local embeddings — offline, private, ~free on CPU
 The default profile uses `potion-retrieval-32M` via `model2vec` — a **static**
@@ -118,8 +128,9 @@ verdict on every card, with every decision written to a tamper-evident audit cha
 
 - **Hybrid retrieval** — vector KNN + lexical FTS5 fused via Reciprocal Rank
   Fusion, with deterministic PRF expansion and full provenance.
-- **Temporal evidence** — every ingest stamps `observed_at` / `valid_from` /
-  `valid_to`; point-in-time recall returns the revision active at a timestamp.
+- **Temporal evidence** — the structured ingest path stamps `observed_at` /
+  `valid_from` / `valid_to`; point-in-time recall returns the revision active at
+  a timestamp. Markdown and vault chunks carry no temporal stamps.
 - **Knowledge graph** — entities and relationships extracted from markdown,
   traversable and queryable, with faithful multi-hop explanations.
 - **Governance** — append-only audit log, prompt-injection quarantine, write-back
