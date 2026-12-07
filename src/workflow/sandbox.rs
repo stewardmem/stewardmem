@@ -254,7 +254,10 @@ fn minimial_child_env(command: &mut std::process::Command, workdir: &Path, tmpdi
 /// A spawned-but-not-yet-waited child, for the handle laws' tests.
 pub(crate) struct RunningSandbox {
     pub(crate) handle: SandboxHandle,
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the handle-law pins"))]
+    #[cfg_attr(
+        not(all(test, target_os = "macos")),
+        allow(dead_code, reason = "read by the handle-law pins, which run on macOS")
+    )]
     pub(crate) budget: Duration,
 }
 
@@ -338,7 +341,7 @@ fn seatbelt_run(spec: SandboxSpec, cancel: CancellationToken) -> SandboxOutcome 
 /// The closed enforcement vocabulary the fail-closed refusal law speaks.
 /// The Linux worker feeds the real `RulesetStatus` into this mapping; the
 /// law itself is platform-independent and pinned on every platform.
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) enum Enforcement {
     Fully,
     Partially,
@@ -347,7 +350,7 @@ pub(crate) enum Enforcement {
 
 /// Enforcement honesty: a requested boundary that the kernel cannot fully
 /// enforce is a named refusal, never unconfined execution.
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn enforcement_decision(enforced: Enforcement) -> Result<(), String> {
     match enforced {
         Enforcement::Fully => Ok(()),
@@ -578,8 +581,8 @@ pub(crate) fn exec_sandboxed(spec: SandboxSpec, backend: Backend) -> SandboxOutc
     OsBackendProvider { backend }.run(spec)
 }
 
-/// Spawns without waiting — the handle laws' test seam.
-#[cfg(test)]
+/// Spawns without waiting — the handle laws' test seam (macOS-only tests).
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn spawn_sandboxed(
     spec: SandboxSpec,
     backend: Backend,
@@ -615,6 +618,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn seatbelt() -> OsBackendProvider {
         OsBackendProvider {
             backend: Backend::SandboxExec,

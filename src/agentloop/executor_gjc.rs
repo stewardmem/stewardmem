@@ -103,6 +103,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// network use other than loopback, outbound TCP to port 443, and unix
 /// sockets. Seatbelt cannot filter by host name, so HTTPS to any host stays
 /// open (gjc must reach its model provider); reads are not confined.
+#[cfg(any(test, target_os = "macos"))]
 const GJC_SEATBELT_PROFILE: &str = r#"(version 1)
 (allow default)
 (deny file-write*)
@@ -114,6 +115,7 @@ const GJC_SEATBELT_PROFILE: &str = r#"(version 1)
 
 /// Render the profile for these realized paths; a path carrying profile
 /// syntax is refused, never rendered.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn gjc_profile(
     workdir: &Path,
     tmpdir: &Path,
