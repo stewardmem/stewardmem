@@ -20,13 +20,17 @@ use crate::server::bootstrap::AppState;
 /// ([`crate::config::GDL_CASE_TIMEOUT_SECS`], the case's wall cap plus the
 /// shared budget) and merges outside the shared 30 s wall, which cut every
 /// real case mid-flight; CatchPanic, the RBAC route_layer and auth still
-/// cover it.
+/// cover it. Merging outside also skips the shared 1 MiB body limit, so the
+/// route carries the same limit itself.
 pub(crate) fn gdl_case_router() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/workflow/cases/{id}/gdl",
             post(handlers::case_run::run_gdl_case),
         )
+        .layer(tower_http::limit::RequestBodyLimitLayer::new(
+            crate::config::MAX_REQUEST_SIZE,
+        ))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             std::time::Duration::from_secs(crate::config::GDL_CASE_TIMEOUT_SECS),

@@ -1408,6 +1408,23 @@ pub(crate) mod tests {
         );
     }
 
+    /// The case route merges outside the shared body limit, so it carries
+    /// its own: a body past `MAX_REQUEST_SIZE` is refused before it is
+    /// parsed.
+    #[test]
+    fn the_case_route_refuses_a_body_past_the_shared_limit() {
+        let f = fixture();
+        let run_id = seed_run(&f.state, "acme");
+        let huge = serde_json::json!({
+            "ticket": "t",
+            "padding": "a".repeat(crate::config::MAX_REQUEST_SIZE + 1),
+        })
+        .to_string();
+        let status = test_runtime()
+            .block_on(async { post_launch(&f.state, run_id, huge, None).await.status() });
+        assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
     #[test]
     fn gdl_provider_profile_is_resolved_server_side() {
         let f = fixture();
