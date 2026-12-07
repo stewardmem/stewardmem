@@ -201,7 +201,8 @@ project (a small Rust crate). Driven over HTTP, not from the app.
   the loop's usage; fixed, `4c742b83`); a tool's output reached the user
   as a `delta`, as if the model had said it, and `tool_effect.preview`
   was always empty (fixed, `6f8f2964`); `tool_call` carries no arguments
-  (a wire change, owed to a later round).
+  (a wire change, owed to a later round; closed in the loops-harden
+  round, see §5).
 
 ## 4d · The chat run, the CLI and the bench: what differs
 
@@ -220,6 +221,18 @@ its measured arms stay comparable. A chat number is therefore not a bench
 number.
 
 ## 5 · Recorded, not fixed here
+
+Closed since this record was written (loops-harden round, v1.29.52):
+
+- **`tool_call` carries its arguments.** The SSE event now has
+  `arguments` (the model's JSON, cut to 2,000 characters and passed
+  through `sanitize_read`) and `arguments_truncated`; the shell shows the
+  first 120 characters under the tool's name.
+- **The refusals name `BRAIN_CODING_PROJECTS`** and show no CLI flag.
+- **`coder print` has a wall cap** (one hour, as the chat run), and the
+  exec difference between the three callers is recorded in §4d.
+
+Still open:
 
 - **Projects are registered by environment only.** `BRAIN_CODING_PROJECTS`
   is the registry; the Settings entry the design names (a folder picker)

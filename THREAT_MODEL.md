@@ -562,6 +562,31 @@ architecture):
 
 ---
 
+## 5c. The coding path and the agent loops (v1.29.52, 2026-12-07)
+
+The chat's coding route (`POST /chat/coding/runs`) runs a model against a
+detached git worktree of a registered project; nothing reaches the
+project's files until a person approves the change set (stage C3). This
+round's controls and their limits:
+
+| Threat | Control | Limit stated |
+|---|---|---|
+| The approved change differs from the one shown | The approval binds `?digest=` to the stored row; the row cannot be edited (`409 coding_change_set_not_editable`); at apply the worktree's whole set must equal the digested set, a narrowed file list is refused as drift, and each file's new text is the staged blob the digest covers | none known |
+| Hostile text filed for review | The change set's paths and the diff's added lines pass the injection screen at filing; under `INJECTION_POLICY=reject` nothing is filed | the screen's own recall is the limit |
+| One host swamped by runs | One run per project and two in all; refusals are `409 coding_run_in_progress` and `429 coding_runs_at_capacity`; the session label is capped (`400 coding_session_invalid`) | per process, not per cluster |
+| A crashed or abandoned run leaves its work | A disconnect cancels the run and removes the copy after the body ends; a run without its end record files nothing; a rejected or expired change set removes its worktree | expiry is checked when someone acts on the row; an untouched set waits for that act |
+| Host paths in responses | Worktree refusals name the cause, not the path; git's words go to the log through `LogValue` | none known |
+| Secrets in model context | The tripwire matches markers on token boundaries and ends the exchange `context_content_refused` | a marker-free secret is not detected |
+| The local provider profile widens egress | `BRAIN_PROVIDER_LOCAL_PROFILE` is off by default and admits only loopback IP literals | none known |
+| GDL case route held open | Its own timeout layer, a 900 s wall cap (`503 gdl_case_wall_cap`) and cancellation on drop; the provider's first byte within 20 s and the whole request within 25 s | none known |
+| The ticket read as instructions | The Intake instruction carries the ticket inside a ticket block stripped of invisible and control characters, markdown refs, fence sentinels and forged block markers (to a fixed point); the adversarial recheck reads the case text fenced and needs a boolean verdict | fencing is advisory to the model; the gates are the control |
+| gjc reaches beyond its task | A relative `BRAIN_GJC_PATH` is refused. On macOS gjc runs under `sandbox-exec`: writes only to the workdir, the temp dir, `~/.gjc`, `GJC_CODING_AGENT_DIR` and device files; network only to loopback, outbound TCP 443 and unix sockets | NOT confined: reads (gjc can read any file the kernel's user can), HTTPS to any host (Seatbelt cannot filter by host name), and everything on Linux, where only the cleared environment and the `--tools` list apply. gjc is reached only from the bench |
+| The AFM bridge child inherits secrets | The child starts with PATH, HOME, TMPDIR, the locale and USER only, and dies with its bridge | the real bridge was not run with the cleared environment in this round (it was not built here) |
+| A wire index or wall value aborts the process | Tool-call slot indexes past 64 are a protocol fault; an unrepresentable wall clock is refused before a run starts | none known |
+| Audit rows lost on the loop's writes | GDL transitions, checkpoints, the session-log append and the workflow host's audit write their row in the write's own transaction and fail closed | the other workflow `audit_write` sites keep their documented best-effort contract |
+
+---
+
 ## 6. Per-release security exit gates
 
 Each major release must complete these exit gates (in addition to fmt/clippy/test).
