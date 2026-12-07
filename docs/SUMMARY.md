@@ -224,6 +224,7 @@
 - [Roadmap](roadmap.md)
 - [Benchmarks](BENCHMARKS.md)
 - [Audit register](AUDIT.md)
+  - [Audit layer map (v1.29.52)](AUDIT_LAYERS.md)
   - [Eighth-Pass Full-Spectrum Audit — index](audit8/README.md)
   - [Executive summary](audit8/00-executive-summary.md)
   - [Mode A findings (server Rust tree)](audit8/01-mode-a-findings.md)

@@ -207,6 +207,9 @@ These are the source-of-truth technical records referenced throughout this guide
 - **openapi.yaml** — the machine-readable OpenAPI 3.0 contract (`GET /openapi.yaml` at runtime).
 - **SPECS.md** — the technical specification.
 - **SECURITY.md** / **THREAT_MODEL.md** — security posture and threat analysis.
+- **AUDIT_LAYERS.md**: the audit layer map. Every tracked surface sorted by
+  software layer, security layer, trust boundary, data lifecycle stage and
+  audit dimension, stamped to the release it describes.
 - **COMPLIANCE.md** — compliance mapping and governance controls.
 - **BENCHMARKS.md** — measured latency / recall / RSS figures.
 - **CHANGELOG.md** — per-version release notes. (The former root `ROADMAP.md`
