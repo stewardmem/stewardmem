@@ -183,7 +183,7 @@ mod tests {
         // The corpus can only grow as this round lands code — the exact count
         // is reported per ingest, never hand-typed here.
         assert!(rs >= 639, "rs corpus at least the round-start count: {rs}");
-        assert_eq!(ts, 171, "ts count (no ts files landed this round)");
+        assert!(ts >= 171, "ts corpus at least the round-start count: {ts}");
         assert_eq!(tsx, 0, "no tsx exists (recorded finding)");
         let svelte = inv
             .unparsed
