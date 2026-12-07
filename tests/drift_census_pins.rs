@@ -21,6 +21,26 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// The byte offset of the first `#[cfg(test)]` that gates a module (an
+/// item-level `#[cfg(test)]` on a helper is production-file text, not the
+/// test region's start).
+fn test_mod_start(src: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = src[from..].find("#[cfg(test)]") {
+        let at = from + i;
+        let rest = src[at + "#[cfg(test)]".len()..].trim_start();
+        let rest = rest
+            .strip_prefix("pub(crate) ")
+            .or_else(|| rest.strip_prefix("pub "))
+            .unwrap_or(rest);
+        if rest.starts_with("mod ") {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -47,8 +67,7 @@ fn read(rel: &str) -> String {
 /// assertion that uses it.
 fn production_region(rel: &str) -> String {
     let src = read(rel);
-    src.split_once("#[cfg(test)]")
-        .map_or(src.clone(), |(head, _)| head.to_string())
+    src[..test_mod_start(&src).unwrap_or(src.len())].to_string()
 }
 
 fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -790,10 +809,8 @@ fn the_disproof_representation_exists_and_its_refusal_is_driven_not_spelled() {
     // error code must appear in PRODUCTION. A `#[cfg(test)]` mention cannot
     // satisfy any clause below.
     let disproof_src = read("src/workflow/create/disproof.rs");
-    let disproof_prod = disproof_src
-        .split_once("#[cfg(test)]")
-        .map_or(disproof_src.as_str(), |(head, _)| head)
-        .to_string();
+    let disproof_prod =
+        disproof_src[..test_mod_start(&disproof_src).unwrap_or(disproof_src.len())].to_string();
     assert!(
         !disproof_prod.is_empty() && disproof_prod.len() < disproof_src.len(),
         "the test-stripped body must be SHORTER than the file — if it is not, the strip idiom \

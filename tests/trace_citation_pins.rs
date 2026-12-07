@@ -56,6 +56,26 @@ const RULES_JSON: &str = r#"{
   ]
 }"#;
 
+/// The byte offset of the first `#[cfg(test)]` that gates a module (an
+/// item-level `#[cfg(test)]` on a helper is production-file text, not the
+/// test region's start).
+fn test_mod_start(src: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = src[from..].find("#[cfg(test)]") {
+        let at = from + i;
+        let rest = src[at + "#[cfg(test)]".len()..].trim_start();
+        let rest = rest
+            .strip_prefix("pub(crate) ")
+            .or_else(|| rest.strip_prefix("pub "))
+            .unwrap_or(rest);
+        if rest.starts_with("mod ") {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
 fn config_json(model_digest: &str) -> String {
     format!(
         r#"{{
@@ -546,9 +566,7 @@ fn the_writer_cannot_be_called_without_a_citation() {
     // The production region: a `#[cfg(test)]` fixture's call site is not a
     // production writer, and `persist_decision_run_trace` is the thin
     // `side: None` forwarder over the same writer.
-    let production = src
-        .split_once("#[cfg(test)]")
-        .map_or(src.as_str(), |(head, _)| head);
+    let production = &src[..test_mod_start(&src).unwrap_or(src.len())];
 
     let mut checked = 0usize;
     for fn_name in [
@@ -619,11 +637,14 @@ fn the_citation_has_exactly_one_production_write_seam() {
 
     let mut writers: Vec<String> = Vec::new();
     for path in &files {
+        // This file names the statement as a literal; it is not a writer.
+        if path.ends_with("tests/trace_citation_pins.rs") {
+            continue;
+        }
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        // The production region only: a `#[cfg(test)]` seed is not a writer.
-        let production = text
-            .split_once("#[cfg(test)]")
-            .map_or(text.as_str(), |(head, _)| head);
+        // The production region only: a `#[cfg(test)]` seed module is not a
+        // writer (an item-level `#[cfg(test)]` does not end the region).
+        let production = &text[..test_mod_start(&text).unwrap_or(text.len())];
         for (n, line) in production.lines().enumerate() {
             if line.contains("INSERT INTO decision_run_traces") {
                 writers.push(format!("{}:{}", path.display(), n + 1));
