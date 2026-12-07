@@ -210,6 +210,9 @@ pub(crate) struct LoopDriver {
     /// distinguishable from the parent's in the same run log
     /// (`child:<name>:`); empty for the parent loop.
     session_prefix: String,
+    /// Set when construction found a duplicate tool: every invocation is
+    /// refused with it.
+    registry_refusal: Option<String>,
     retry_spec: String,
     policy_snapshot: Option<(String, String, Vec<String>, Vec<String>)>,
     #[cfg(test)]
@@ -385,12 +388,15 @@ impl LoopDriver {
         hooks: LoopHooks,
     ) -> Self {
         let mut registry = ToolRegistry::new();
+        let mut registry_refusal = None;
         for def in &tools {
-            // Duplicate registration is a construction-time contract breach;
-            // fail loud by refusing the whole driver at first execute would
-            // be late — so register here and let the first execute fail
-            // closed on the SDK's own duplicate refusal instead.
-            let _ = registry.register(def.clone());
+            // A duplicate is a construction-time contract breach. The SDK
+            // keeps the first and refuses the second; the driver records the
+            // refusal and every invocation is refused by name (below), so
+            // the breach can never run as a silently narrowed tool list.
+            if let Err(e) = registry.register(def.clone()) {
+                registry_refusal.get_or_insert(format!("tool registry refused: {e:?}"));
+            }
         }
         LoopDriver {
             pool,
@@ -403,6 +409,7 @@ impl LoopDriver {
             config,
             hooks,
             session_prefix: session_prefix.to_string(),
+            registry_refusal,
             retry_spec: String::new(),
             policy_snapshot: None,
             #[cfg(test)]
@@ -632,6 +639,9 @@ impl LoopDriver {
             + Send
             + 'static,
     {
+        if let Some(refusal) = &self.registry_refusal {
+            return Err(LoopError::Harness(refusal.clone()));
+        }
         let invocation = uuid::Uuid::new_v4().to_string();
         let pool = self.pool.clone();
         let owned = owner.to_string();
@@ -2170,6 +2180,44 @@ mod tests {
             "",
             hooks,
         )
+    }
+
+    /// A tool list that names one tool twice refuses every invocation by
+    /// name (loops-harden audit K6): the registry kept the first and
+    /// dropped the second silently, so the model was offered a tool whose
+    /// runner was not the one the caller passed.
+    #[test]
+    fn a_duplicate_tool_refuses_the_driver_by_name() {
+        let f = fixture(vec![scripted_text("unreached")]);
+        let pool: Pool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(crate::pool::SqliteConnectionManager::file(f.tmp.path()))
+            .unwrap();
+        let host = Arc::new(SqliteWorkflowHost::new(pool.clone()));
+        let harness = Arc::new(AgentHarness::new(
+            host.clone(),
+            "test-model",
+            "you are a steward",
+        ));
+        let driver = LoopDriver::new(
+            pool,
+            host,
+            harness,
+            f.provider.clone(),
+            vec![
+                brain_engine_sdk::env::create_read_tool(),
+                brain_engine_sdk::env::create_read_tool(),
+            ],
+            f.driver.env.clone(),
+            LoopConfig::default(),
+            "",
+            LoopHooks::pass_through(),
+        );
+        let outcome = rt().block_on(driver.run_turns(1, "hi", &CancellationToken::new()));
+        match outcome {
+            Err(LoopError::Harness(m)) => assert!(m.contains("read"), "{m}"),
+            other => panic!("a duplicate tool must refuse the run: {other:?}"),
+        }
     }
 
     /// Deny-at-start policy: refuses every owned entry (test helper).
