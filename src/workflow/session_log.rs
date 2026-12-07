@@ -114,6 +114,7 @@ pub(crate) fn append(
 /// oldest-first (prefix-stable order). A cap larger than the log returns the
 /// whole log; callers wanting the full history for tooling pass an explicit
 /// number and own that choice visibly.
+#[cfg(test)]
 pub(crate) fn replay(
     conn: &Connection,
     run_id: i64,
@@ -450,6 +451,7 @@ fn scope_child_result(
 /// the checkpoint reader, not by this projection. Unknown kinds are not gates.
 /// A sparse scope beyond the lookup ceiling refuses instead of appearing empty.
 #[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub(crate) fn scoped_replay(
     conn: &Connection,
     run_id: i64,
@@ -889,6 +891,7 @@ pub(crate) fn release(conn: &Connection, run_id: i64, owner: &str) -> rusqlite::
 /// harness's failure diagnostics read them. The SQL lives HERE (the
 /// events table's own domain core) — handlers are protocol adapters only
 /// (the no_sql_in_handlers law).
+#[cfg(test)]
 pub(crate) fn gate_rows_for(conn: &Connection, run_id: i64) -> Vec<serde_json::Value> {
     let mut stmt = conn
         .prepare(

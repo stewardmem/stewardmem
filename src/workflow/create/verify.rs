@@ -106,7 +106,7 @@ pub(crate) struct SlotDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SlotValue {
     Integer(i64),
-    Instant(i64),
+    #[cfg_attr(not(test), allow(dead_code, reason = "constructed by the slot pins"))]
     Label(String),
     Free(String),
 }
@@ -116,8 +116,7 @@ impl SlotValue {
     /// whole closed range for a label, because a label's extent is its class.
     pub(crate) fn interval(&self, ty: SlotType) -> Interval {
         match (self, ty) {
-            (SlotValue::Integer(v), SlotType::Integer)
-            | (SlotValue::Instant(v), SlotType::Instant) => Interval::Point(*v),
+            (SlotValue::Integer(v), SlotType::Integer) => Interval::Point(*v),
             // A label's "extent" is the identity of the label itself, which is
             // why two different labels on one class are disjoint by
             // construction rather than by comparison of stored numbers.
@@ -131,6 +130,10 @@ impl SlotValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Interval {
     Point(i64),
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "constructed by the interval pins")
+    )]
     Range(i64, i64),
     All,
 }
@@ -213,6 +216,7 @@ pub(crate) enum Check {
 }
 
 impl Check {
+    #[cfg(test)]
     pub(crate) const ALL: [Check; 6] = [
         Check::SchemaConformance,
         Check::Bounds,
@@ -245,7 +249,9 @@ pub(crate) enum GateOutcome {
     /// The battery could not be completed because a check is not available in
     /// this build. Distinct from `Pass`: an unavailable check is not a pass,
     /// and a claim that waits here has been refused nothing and admitted
-    /// nothing.
+    /// nothing. No check is unavailable in this build; the variant stays
+    /// because the claims route names its wire verdict.
+    #[allow(dead_code)]
     Unavailable {
         check: Check,
     },
@@ -328,7 +334,6 @@ fn check_schema_conformance(claim: &ClaimUnderTest, slots: &[SlotDecl]) -> Optio
     }
     let _conforms = match (&claim.value, decl.ty) {
         (SlotValue::Integer(_), SlotType::Integer) => true,
-        (SlotValue::Instant(_), SlotType::Instant) => true,
         (SlotValue::Label(l), SlotType::Label) => decl.labels.contains(&l.as_str()),
         (SlotValue::Free(_), SlotType::Free) => true,
         _ => false,
@@ -365,11 +370,6 @@ fn check_bounds(claim: &ClaimUnderTest, slots: &[SlotDecl]) -> Option<Refusal> {
     }
     match claim.value {
         SlotValue::Integer(v) => {
-            if decl.lo.is_some_and(|lo| v < lo) || decl.hi.is_some_and(|hi| v > hi) {
-                return Some(Refusal::OutOfBounds);
-            }
-        }
-        SlotValue::Instant(v) => {
             if decl.lo.is_some_and(|lo| v < lo) || decl.hi.is_some_and(|hi| v > hi) {
                 return Some(Refusal::OutOfBounds);
             }

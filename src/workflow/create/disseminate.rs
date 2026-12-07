@@ -27,10 +27,12 @@
 //! is a definite no-harm *within the declared interactions*, which is much
 //! weaker than "no harm", and the name says so.
 
+#[cfg(test)]
 use crate::workflow::create::verify::SlotType;
 
 /// The set-level verdict. Three values, because two would overstate the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum SetVerdict {
     /// No declared interaction among the members produces a conflict. This is
     /// a statement about DECLARED interactions and nothing wider.
@@ -38,13 +40,11 @@ pub(crate) enum SetVerdict {
     /// The members conflict through a declared interaction, or a member is
     /// not itself ratified.
     Fail(&'static str),
-    /// The check could not run. Distinct from `Pass`: an unrunnable check is
-    /// not a pass, and a batch that waits here has been admitted nothing.
-    Unavailable,
 }
 
 /// A batch member reduced to what the set check needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct BatchMember {
     pub(crate) claim_id: String,
     pub(crate) predicate: String,
@@ -61,10 +61,12 @@ pub(crate) struct BatchMember {
 
 /// The bound on a batch's membership. A set-level check over an unbounded set
 /// is an unbounded check.
+#[cfg(test)]
 pub(crate) const MAX_BATCH_MEMBERS: usize = 64;
 
 /// Run the set-level check. Deterministic and replayable: the same members in
 /// the same declared interactions give the same verdict, always.
+#[cfg(test)]
 pub(crate) fn set_level_check(members: &[BatchMember]) -> SetVerdict {
     if members.is_empty() {
         // An empty batch cannot harm anyone, but it is also not a passed

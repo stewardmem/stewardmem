@@ -126,7 +126,9 @@ pub(crate) struct ChainLink {
 pub(crate) struct Sealed {
     pub envelope: Value,
     pub envelope_json: String,
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the attestation pins"))]
     pub content_hash: String,
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the attestation pins"))]
     pub signature: Vec<u8>,
     pub chain_hash: String,
     pub row_id: String,
@@ -192,12 +194,6 @@ pub(crate) enum AttestationError {
     NameRefused {
         field: &'static str,
     },
-    ModelNotRegistered,
-    ModelNotPromoted,
-    ModelRetired,
-    /// A registry row that resolves but carries no artifact digest, so there is
-    /// nothing saying which bytes acted.
-    ModelDigestMissing,
     /// The chain is already at its bound.
     ChainFull,
     EnvelopeRefused(String),
@@ -210,10 +206,6 @@ impl std::fmt::Display for AttestationError {
             Self::KeyAbsent => write!(f, "operator_key_absent"),
             Self::KeyRefused(detail) => write!(f, "operator_key_refused: {detail}"),
             Self::NameRefused { field } => write!(f, "attestation_field_ambiguous:{field}"),
-            Self::ModelNotRegistered => write!(f, "model_not_registered"),
-            Self::ModelNotPromoted => write!(f, "model_not_promoted"),
-            Self::ModelRetired => write!(f, "model_retired"),
-            Self::ModelDigestMissing => write!(f, "model_digest_missing"),
             Self::ChainFull => write!(f, "attestation_chain_full"),
             Self::EnvelopeRefused(detail) => write!(f, "attestation_envelope_refused: {detail}"),
             Self::Storage(detail) => write!(f, "attestation_storage: {detail}"),
@@ -1864,7 +1856,7 @@ mod tests {
     /// or unlocatable extraction fails loudly rather than passing on nothing.
     fn fn_body(source: &str, symbol: &str) -> String {
         let boundary = source
-            .find("#[cfg(test)]")
+            .find("#[cfg(test)]\nmod ")
             .expect("the test boundary must be locatable — a scan of the whole file is vacuous");
         let production = &source[..boundary];
         let needle = format!("fn {symbol}(");

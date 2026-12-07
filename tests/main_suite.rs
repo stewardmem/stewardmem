@@ -6906,6 +6906,14 @@ Final paragraph after the rule.";
                             i += 1;
                             continue;
                         }
+                        // A brace-less test-only item (`const X: T = ..;`,
+                        // `use ..;`) ends at its semicolon; waiting on would
+                        // cut the next production item instead.
+                        if c == ';' {
+                            pending_cfg = false;
+                            i += 1;
+                            continue;
+                        }
                         if !c.is_whitespace()
                             && c != '#'
                             && c != '['
@@ -20278,7 +20286,7 @@ mod r38_delivery {
             // The production region is everything before the test module. If
             // the tests ever move out of this file the whole file is scanned,
             // which is strictly stricter — never weaker.
-            let production = match text.find("#[cfg(test)]") {
+            let production = match text.find("#[cfg(test)]\nmod ") {
                 Some(at) => &text[..at],
                 None => text.as_str(),
             };
@@ -20655,7 +20663,7 @@ mod r40_attestations {
     fn production_of(rel: &str) -> String {
         let full = src(rel);
         let boundary = full
-            .find("#[cfg(test)]")
+            .find("#[cfg(test)]\nmod ")
             .unwrap_or_else(|| panic!("{rel} has no #[cfg(test)] boundary to scan against"));
         assert!(
             boundary > 0,
@@ -21019,7 +21027,7 @@ mod r40_attestations {
             let text = std::fs::read_to_string(&path).expect("read a source file");
             // Only the production region counts: a test that inserts a row is
             // a fixture, not a writer.
-            let production = match text.find("#[cfg(test)]") {
+            let production = match text.find("#[cfg(test)]\nmod ") {
                 Some(b) if b > 0 => &text[..b],
                 _ => text.as_str(),
             };
@@ -21160,7 +21168,7 @@ mod r41_replay {
     fn production_of(rel: &str) -> String {
         let full = src(rel);
         let boundary = full
-            .find("#[cfg(test)]")
+            .find("#[cfg(test)]\nmod ")
             .unwrap_or_else(|| panic!("{rel} has no #[cfg(test)] boundary to scan against"));
         assert!(
             boundary > 0,

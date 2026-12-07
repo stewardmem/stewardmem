@@ -138,7 +138,6 @@ fn materialize(
                     crate::agentloop::provider::StopReason::EndTurn
                     | crate::agentloop::provider::StopReason::ToolUse => CoderStopReason::Completed,
                     crate::agentloop::provider::StopReason::MaxTokens => CoderStopReason::Paused,
-                    crate::agentloop::provider::StopReason::Refused => CoderStopReason::Maintenance,
                 };
                 out.push(Ok(AssistantMessageEvent::Done {
                     stop_reason: coder_stop,

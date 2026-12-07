@@ -155,6 +155,7 @@ impl ExchangeBudget {
 
     /// The single root-owned dispatch permit, shared by every view/child of
     /// this authority tree.
+    #[cfg(test)]
     pub(crate) fn dispatch_permit(&self) -> Arc<Semaphore> {
         Arc::clone(&self.dispatch)
     }
@@ -562,6 +563,7 @@ pub(crate) enum SubagentOutcome {
 /// same run (same session log, kind-prefixed), narrowed env, filtered
 /// tools, bounded calls. Appends a parent-visible `subagent_result` event.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) async fn delegate(
     pool: &Pool,
     host: &Arc<SqliteWorkflowHost>,
@@ -596,6 +598,7 @@ pub(crate) async fn delegate(
 /// The parent holds its case claim across delegation and projection. The
 /// invocation key is stable for retry, not the human-readable child name.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) async fn delegate_owned(
     pool: &Pool,
     host: &Arc<SqliteWorkflowHost>,
@@ -779,6 +782,7 @@ fn child_result(
     }
 }
 
+#[cfg(test)]
 async fn change_claim(
     pool: &Pool,
     run_id: i64,

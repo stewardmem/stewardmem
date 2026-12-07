@@ -27,6 +27,7 @@
 use crate::audit::AuditStatus;
 use rusqlite::{Connection, OptionalExtension, params};
 
+#[cfg(test)]
 pub(crate) const KIND_REMINDER: &str = "valet/reminder";
 pub(crate) const KIND_DIGEST: &str = "valet/digest";
 
@@ -119,6 +120,7 @@ fn vet(what: &str, repeat: &str) -> Result<(), ValetError> {
 /// Stamp the canonical valet state JSON (including the `sla_deadline`
 /// mirror other envelope consumers already read). The injection screen runs
 /// HERE — the fence is function-held, not caller discipline.
+#[cfg(test)]
 pub(crate) fn stamp_state(what: &str, due_at: i64, repeat: &str) -> Result<String, ValetError> {
     vet(what, repeat)?;
     let st = ValetState {

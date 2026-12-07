@@ -75,7 +75,7 @@ fn src_files() -> Vec<PathBuf> {
 /// fixtures did.
 fn production_sql(src: &str) -> Vec<String> {
     let code = common::code_only(src);
-    let production = match code.find("#[cfg(test)]") {
+    let production = match code.find("#[cfg(test)]\nmod ") {
         Some(idx) => &code[..idx],
         None => code.as_str(),
     };

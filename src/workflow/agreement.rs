@@ -1115,6 +1115,7 @@ pub(crate) fn agreement_pair_report(
 /// How many distinct reviewers labeled anything, over the whole set. `1` is
 /// the single-rater era, declared in data: no inter-rater reliability exists
 /// behind any number a single-rater report carries.
+#[cfg(test)]
 pub(crate) fn distinct_reviewers(conn: &rusqlite::Connection) -> Result<usize, String> {
     let mut stmt = conn
         .prepare("SELECT payload_json FROM agent_session_events WHERE kind = ?1")

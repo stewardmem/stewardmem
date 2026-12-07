@@ -331,8 +331,9 @@ disciplinary:
 | Injection screen / ONNX | process-wide `LazyLock`, copied unconditionally into every `Screen` | Content selects the **verdict**; there is no second model to select. |
 | Embedder | chosen once at boot from the retrieval profile | The model is a property of the concrete type bound into `AppState`. |
 
-The one content-dependent model router in the tree — `workflow/decide/router.rs` —
-has **no production caller**; its only importer analyses an *empty* state.
+The tree holds no content-dependent model router. The one that existed
+(`workflow/decide/router.rs`, never given a production caller) was deleted
+as dead code in the loops-harden-release round.
 
 **This was an unpinned accident, and that was the finding.** The property held
 because of how the code happens to be written, with zero assertions anywhere

@@ -345,10 +345,6 @@ fn storage(detail: impl std::fmt::Display) -> DeliveryError {
 fn attestation(error: crate::workflow::attestations::AttestationError) -> DeliveryError {
     use crate::workflow::attestations::AttestationError as E;
     match error {
-        E::ModelNotRegistered => DeliveryError::ModelNotRegistered,
-        E::ModelNotPromoted => DeliveryError::ModelNotPromoted,
-        E::ModelRetired => DeliveryError::ModelRetired,
-        E::ModelDigestMissing => DeliveryError::ModelDigestMissing,
         // A failed audit INSERT is a STORAGE failure, not an attestation law
         // refusal: conflating the two would make the rollback pin's boundary
         // message lie, and "the evidence substrate is gone" is a different
@@ -528,6 +524,7 @@ impl TraceRow {
     /// Read a stored row back into the struct, so an id can be re-derived from
     /// the database alone. `None` when the row is absent — absence is not an
     /// error at this boundary, the caller decides what it means.
+    #[cfg(test)]
     pub(crate) fn read_back(conn: &Connection, id: &str) -> Result<Option<Self>, DeliveryError> {
         conn.query_row(
             "SELECT id, run_id, seq, stage, phase, status, tier, actor, model_ref, \
@@ -697,7 +694,6 @@ pub(crate) enum DenyReason {
     TerminalPhase,
     IllegalPhaseTransition,
     ClosedVocabulary,
-    ExhaustedBudget,
 }
 
 impl DenyReason {
@@ -706,7 +702,6 @@ impl DenyReason {
             Self::TerminalPhase => "terminal-phase",
             Self::IllegalPhaseTransition => "illegal-phase-transition",
             Self::ClosedVocabulary => "closed-vocabulary",
-            Self::ExhaustedBudget => "exhausted-budget",
         }
     }
 }
@@ -1864,6 +1859,7 @@ impl ReplayReport {
     /// violations folded in. A run with a broken ordinal series and no digest
     /// mismatch reads `false` here and `true` there. This is the stricter rule
     /// and the one a reader of THIS payload wants.
+    #[cfg(test)]
     fn is_clean(&self) -> bool {
         self.mismatched == 0
     }
@@ -5555,7 +5551,7 @@ mod tests {
     fn delivery_replay_makes_no_model_call_and_persists_nothing() {
         let full = include_str!("delivery.rs");
         let boundary = full
-            .find("#[cfg(test)]")
+            .find("#[cfg(test)]\nmod ")
             .expect("delivery.rs has a #[cfg(test)] boundary");
         assert!(boundary > 0, "the test region must not start at byte 0");
         let production = &full[..boundary];
@@ -5635,7 +5631,7 @@ mod tests {
     fn delivery_production_carries_no_swallowed_let_underscore() {
         let full = include_str!("delivery.rs");
         let boundary = full
-            .find("#[cfg(test)]")
+            .find("#[cfg(test)]\nmod ")
             .expect("delivery.rs has a #[cfg(test)] boundary");
         let production = &full[..boundary];
         for (i, line) in production.lines().enumerate() {

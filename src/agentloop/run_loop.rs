@@ -351,12 +351,6 @@ impl TurnSettlement {
         }
         Err(original)
     }
-
-    /// The fixed bounded secondary status, for diagnostics that must not
-    /// carry backend text.
-    fn secondary_status(&self) -> Option<&'static str> {
-        self.secondary
-    }
 }
 
 impl Drop for TurnSettlement {
@@ -502,6 +496,7 @@ impl LoopDriver {
     ///
     /// Convenience calls always create a NEW exchange; explicit retries must
     /// use run_turns_keyed with a caller-persisted request key.
+    #[cfg(test)]
     pub(crate) async fn run_turns(
         &self,
         run_id: i64,
@@ -514,6 +509,7 @@ impl LoopDriver {
             .outcome)
     }
 
+    #[cfg(test)]
     pub(crate) async fn run_turns_keyed(
         &self,
         run_id: i64,
@@ -1730,6 +1726,7 @@ impl LoopDriver {
         hash_text(&spec.to_string())
     }
 
+    #[cfg(test)]
     async fn claim(&self, run_id: i64, owner: &str, acquire: bool) -> Result<(), LoopError> {
         let pool = self.pool.clone();
         let owner = owner.to_string();
@@ -1887,33 +1884,6 @@ pub(crate) async fn append_session_events_owned(
     })
     .await
     .map_err(persist)?
-}
-
-/// Append session events in one workflow transaction on a pool — the shared
-/// writer for the parent loop and the subagent delegation surface.
-pub(crate) async fn append_session_events(
-    pool: &Pool,
-    run_id: i64,
-    events: Vec<(String, String, String)>,
-) -> Result<(), LoopError> {
-    let pool = pool.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut conn = pool
-            .get()
-            .map_err(|e| LoopError::Persist(format!("pool: {e}")))?;
-        let mut wtx =
-            WorkflowTx::begin(&mut conn).map_err(|e| LoopError::Persist(e.to_string()))?;
-        let now = chrono::Utc::now().timestamp();
-        for (kind, payload, key) in events {
-            session_log::append(wtx.tx(), run_id, &kind, &payload, &key, now)
-                .map_err(|e| LoopError::Persist(e.to_string()))?;
-        }
-        wtx.commit()
-            .map_err(|e| LoopError::Persist(e.to_string()))?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| LoopError::Persist(format!("append join failed: {e}")))?
 }
 
 /// How one in-turn attempt ended (before the loop-level outcome decision).

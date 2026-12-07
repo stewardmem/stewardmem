@@ -100,6 +100,7 @@ impl AfmBridgeProvider {
     /// Arm D's wiring: install the per-phase TIER table (the live arm
     /// run's constructor; the table is the measurement's, never a silent
     /// default — and the GATE below still decides which row is honored).
+    #[cfg(test)]
     pub(crate) fn with_phase_tiers(mut self, tiers: BTreeMap<&'static str, String>) -> Self {
         self.phase_tiers = tiers;
         self
@@ -118,6 +119,7 @@ impl AfmBridgeProvider {
     /// Arm A's wiring: install the per-phase artifact-schema table (the
     /// live runs' arm; the table is the measurement's, never a silent
     /// default).
+    #[cfg(test)]
     pub(crate) fn with_phase_schemas(mut self, schemas: BTreeMap<&'static str, String>) -> Self {
         self.phase_schemas = schemas;
         self

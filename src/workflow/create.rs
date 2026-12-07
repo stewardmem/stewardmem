@@ -117,6 +117,7 @@ impl Refusal {
     }
 
     /// Every member, for the pins that walk the set.
+    #[cfg(test)]
     pub(crate) const ALL: [Refusal; 8] = [
         Refusal::SchemaMismatch,
         Refusal::OutOfBounds,
@@ -144,6 +145,7 @@ pub(crate) struct RefusalReceipt {
 impl RefusalReceipt {
     /// Build the receipt. This is the ONLY constructor, and it accepts no
     /// detail argument — the absence is structural rather than a convention.
+    #[cfg(test)]
     pub(crate) fn new(claim_id: &str, reason: Refusal) -> Self {
         RefusalReceipt {
             claim_id: claim_id.to_string(),
@@ -173,6 +175,7 @@ pub(crate) const fn principal_kind_string(kind: PrincipalKind) -> &'static str {
 
 /// The inverse mapping, for reading a stored row back. Unknown strings fail
 /// closed rather than defaulting to the more privileged side.
+#[cfg(test)]
 pub(crate) fn principal_kind_from_stored(raw: &str) -> Option<PrincipalKind> {
     match raw {
         "human" => Some(PrincipalKind::Jwt),

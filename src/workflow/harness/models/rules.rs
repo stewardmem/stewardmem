@@ -148,6 +148,7 @@ impl RuleTable {
 #[derive(Debug)]
 pub(crate) struct RulesModel {
     table: RuleTable,
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the digest pins"))]
     canonical: String,
     digest: String,
     config_key: String,
@@ -181,6 +182,7 @@ impl RulesModel {
     }
 
     /// The canonical bytes themselves (stable across re-serializations).
+    #[cfg(test)]
     pub(crate) fn canonical_json(&self) -> &str {
         &self.canonical
     }
@@ -286,11 +288,16 @@ impl DecisionModel for RulesModel {
 /// test): every file loads to the table or a named refusal — never a
 /// panic, never a widened vocabulary.
 mod corpus {
+    #[cfg(test)]
     pub(crate) const EMPTY_RULES: &str = include_str!("corpus/empty_rules.json");
+    #[cfg(test)]
     pub(crate) const DUPLICATE_QUESTION_IDS: &str =
         include_str!("corpus/duplicate_question_ids.json");
+    #[cfg(test)]
     pub(crate) const UNKNOWN_FIELD: &str = include_str!("corpus/unknown_field.json");
+    #[cfg(test)]
     pub(crate) const BAD_OUTPUT_LABEL: &str = include_str!("corpus/bad_output_label.json");
+    #[cfg(test)]
     pub(crate) const SCORE_OUT_OF_RANGE: &str = include_str!("corpus/score_out_of_range.json");
 }
 

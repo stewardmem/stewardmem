@@ -1057,6 +1057,7 @@ fn advance_tx(
     Ok(next)
 }
 
+#[cfg(test)]
 pub(super) fn provider_failure_audit_count(conn: &Connection) -> Result<i64, LoopError> {
     conn.query_row(
         "SELECT COUNT(*) FROM audit_events WHERE kind='workflow' AND detail_hash=?1",

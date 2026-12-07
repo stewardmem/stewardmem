@@ -1760,7 +1760,6 @@ pub async fn approve_proposal(
                 &tx,
                 &cfg,
                 &crate::workflow::channels::TemplateRequest {
-                    tenant: &tenant,
                     conversation_ref: &conversation_ref,
                     template: &template,
                     body: &body,
@@ -1811,7 +1810,6 @@ pub async fn approve_proposal(
                     tx.rollback()
                         .map_err(|e| HandlerError::internal(e.to_string()))?;
                     let code = match &e {
-                        crate::workflow::channels::TemplateDispatchError::BridgeNotFound => "unknown_bridge",
                         crate::workflow::channels::TemplateDispatchError::ChannelMismatch => "channel_mismatch",
                         crate::workflow::channels::TemplateDispatchError::ConversationRefInvalid => "conversation_ref_invalid",
                         crate::workflow::channels::TemplateDispatchError::BodyMutated => "template_body_mutated_by_screen",

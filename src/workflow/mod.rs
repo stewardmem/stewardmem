@@ -12,15 +12,9 @@
 //! is transaction-aware (SAVEPOINT when nested), so a transition + its audit
 //! row commit atomically inside a [`tx::WorkflowTx`] and roll back together.
 //!
-//! `#![allow(dead_code)]` is a truthful allow (the connector-module precedent,
-//! not a blanket one): this substrate ships one release before its consumers —
-//! the engine crates that call [`tx::WorkflowTx`], [`outbox::enqueue`] etc.
-//! land after this release. Every item is `pub(crate)` and covered by its own
-//! test, so the clippy dead-code watchdog stays a real gate once the callers
-//! arrive — any dead item removed then re-flags. Do not delete items of this
-//! module until the crates consume it.
-
-#![allow(dead_code)]
+//! Dead items are not kept: the dead-code lint is live across this module
+//! (loops-harden-release item 12). A test-only helper sits under
+//! `#[cfg(test)]`.
 
 pub(crate) mod accounts;
 pub(crate) mod agreement;
@@ -43,8 +37,6 @@ pub(crate) mod delivery;
 pub(crate) mod delivery_intents;
 pub(crate) mod delivery_read;
 pub(crate) mod drift_census;
-pub(crate) mod driver;
-pub(crate) mod entitlement;
 pub mod measurement;
 pub(crate) mod ranking;
 pub mod routing;
@@ -228,7 +220,6 @@ pub(crate) mod hand_down;
 pub(crate) mod harness;
 pub mod host;
 pub(crate) mod hostcalls;
-pub(crate) mod interview;
 pub mod journey;
 pub(crate) mod kappa;
 pub mod kcs;
@@ -238,7 +229,6 @@ pub(crate) mod outreach;
 pub(crate) mod parcels;
 pub(crate) mod pipeline;
 pub(crate) mod proficiency;
-pub(crate) mod recall;
 pub(crate) mod reflection;
 pub(crate) mod registry;
 pub(crate) mod relay;
@@ -246,13 +236,15 @@ pub(crate) mod releases;
 pub mod report;
 pub(crate) mod sandbox;
 pub(crate) mod scoreboard;
-pub(crate) mod session;
 pub(crate) mod session_log;
 pub(crate) mod shifts;
 pub mod state;
-pub(crate) mod tiers;
 pub(crate) mod tx;
 pub mod valet;
+// The tier-profile meta-gates (deploy/tiers/*.env against the guide);
+// test-only, since no runtime path reads a tier profile.
+#[cfg(test)]
+pub(crate) mod tiers;
 pub(crate) mod wfm;
 pub(crate) mod wizard;
 pub(crate) mod workload;

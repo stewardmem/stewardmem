@@ -81,6 +81,7 @@ impl GapMethod {
         GapMethod::EntropyRank,
     ];
 
+    #[cfg(test)]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             GapMethod::DrillInduced => "drill_induced",
@@ -94,6 +95,7 @@ impl GapMethod {
     /// them? Only the drill-induced class, and even that is refused in this
     /// round because nothing may be promoted at all. The predicate exists so
     /// that a future round changing the default has to change THIS.
+    #[cfg(test)]
     pub(crate) const fn requires_human_before_promotion(self) -> bool {
         true
     }
@@ -101,8 +103,6 @@ impl GapMethod {
 
 /// One generation method behind one trait.
 pub(crate) trait GapGenerator {
-    /// A stable name for the adapter.
-    fn name(&self) -> GapMethod;
     /// Produce candidates for a domain. Pure: same input, same output.
     fn generate(
         &self,
@@ -132,10 +132,6 @@ pub(crate) struct DomainState {
 pub(crate) struct DrillInduced;
 
 impl GapGenerator for DrillInduced {
-    fn name(&self) -> GapMethod {
-        GapMethod::DrillInduced
-    }
-
     fn generate(
         &self,
         domain: &str,
@@ -187,10 +183,6 @@ const DRILL_PROBES: &[&str] = &[
 pub(crate) struct SymbolicPredicateGap;
 
 impl GapGenerator for SymbolicPredicateGap {
-    fn name(&self) -> GapMethod {
-        GapMethod::SymbolicPredicate
-    }
-
     fn generate(
         &self,
         domain: &str,
@@ -227,10 +219,6 @@ impl GapGenerator for SymbolicPredicateGap {
 pub(crate) struct ImpliedFact;
 
 impl GapGenerator for ImpliedFact {
-    fn name(&self) -> GapMethod {
-        GapMethod::ImpliedFact
-    }
-
     fn generate(
         &self,
         domain: &str,
@@ -267,12 +255,15 @@ const IMPLICATION_AXIOMS: &[(&str, &str)] = &[
 /// That is the control: an ordering method that could authorize would be a
 /// second, unaudited gate, and it would be the one nobody reads.
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg(test)]
 pub(crate) struct EntropyRank;
 
+#[cfg(test)]
 impl EntropyRank {
     /// Sort by score, then by gap id, so the order is total and stable.
     /// The tie-break is the identity, never a comparison of scores that
     /// "feels" more informative.
+    #[cfg(test)]
     pub(crate) fn rank(&self, mut candidates: Vec<GapCandidate>) -> Vec<GapCandidate> {
         candidates.sort_by(|a, b| a.score.cmp(&b.score).then_with(|| a.gap_id.cmp(&b.gap_id)));
         candidates

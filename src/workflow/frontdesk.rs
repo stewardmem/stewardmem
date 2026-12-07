@@ -40,12 +40,21 @@ pub(crate) const CLOSE_ATTEMPT_EXCEPTION_MIN: usize = 3;
 /// The legal re-ask sources — a closed vocabulary, validated at the door.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReaskSource {
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "a closed vocabulary; the door pins construct it")
+    )]
     CrmMerge,
     Marked,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "a closed vocabulary; the door pins construct it")
+    )]
     Derived,
 }
 
 impl ReaskSource {
+    #[cfg(test)]
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "crm_merge" => Some(ReaskSource::CrmMerge),
@@ -106,6 +115,7 @@ pub(crate) fn evaluate_close(events: &[LineageEvent]) -> CloseDecision {
 ///   repeat (×2).
 ///
 /// Score = repeats×2 + switches×1 + handovers×3 + re_asks×2.
+#[cfg(test)]
 pub(crate) fn effort_proxy(events: &[LineageEvent]) -> i64 {
     use std::collections::BTreeSet;
     let mut subjects_asked = BTreeSet::new();
@@ -133,6 +143,7 @@ pub(crate) fn effort_proxy(events: &[LineageEvent]) -> i64 {
 
 /// Count `case/reask` events on the lineage (the effort proxy's missing
 /// input, now emitted from three deterministic sources).
+#[cfg(test)]
 pub(crate) fn re_asks(events: &[LineageEvent]) -> i64 {
     events.iter().filter(|e| e.topic == TOPIC_REASK).count() as i64
 }

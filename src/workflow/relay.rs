@@ -17,6 +17,7 @@ use crate::audit::AuditStatus;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::audit_write;
+#[cfg(test)]
 use super::frontdoor::DISPUTE_REASON;
 use super::outbox;
 
@@ -111,6 +112,7 @@ pub struct OfferDraft<'a> {
 
 /// The audit detail for an escalation-to-dispute (ISO 10003 handover of a
 /// complaint). The complaints register IS the audit chain — this row is it.
+#[cfg(test)]
 pub const DISPUTE_AUDIT_DETAIL: &str = "handover/dispute";
 
 /// Insert an offer row + its lineage event + its audit row. The caller owns
@@ -123,6 +125,7 @@ pub fn insert_offer(conn: &Connection, draft: &OfferDraft<'_>) -> Result<(i64, b
 /// Escalate a complaint to dispute: the SAME documented handover machinery
 /// (offer row + lineage event) audited with reason `handover/dispute` in the
 /// caller's transaction — the dispute register entry.
+#[cfg(test)]
 pub fn record_dispute_escalation(
     conn: &Connection,
     draft: &OfferDraft<'_>,

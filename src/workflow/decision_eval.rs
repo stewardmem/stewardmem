@@ -66,20 +66,7 @@ pub(crate) enum EvaluationError {
     Db(rusqlite::Error),
 }
 
-impl EvaluationError {
-    pub(crate) fn wire_code(&self) -> &'static str {
-        match self {
-            Self::Invalid { code, .. } => code,
-            Self::JudgmentSetUnavailable => "judgment_set_unavailable",
-            Self::TargetMismatch => "evaluation_target_mismatch",
-            Self::ModelArtifactDigestRequired => "model_artifact_digest_required",
-            Self::IdempotencyConflict => "evaluation_idempotency_conflict",
-            Self::RecordTampered => "evaluation_record_tampered",
-            Self::Audit(_) => "evaluation_audit_failed",
-            Self::Db(_) => "evaluation_storage_failed",
-        }
-    }
-}
+impl EvaluationError {}
 
 impl fmt::Display for EvaluationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1235,6 +1222,7 @@ pub(crate) fn list_evaluations(
 }
 
 /// Verify a stored row without exposing its report. Used by focused tests.
+#[cfg(test)]
 pub(crate) fn verify_record_digest(record: &EvaluationRecord) -> Result<(), EvaluationError> {
     let manifest_json = serde_json::to_string(&record.judgment_set).map_err(|error| {
         evaluation_invalid(

@@ -131,16 +131,19 @@ pub(crate) fn forward_phase(phase: GdlPhase, hand_down: bool) -> Option<GdlPhase
 /// consistent and the confirmation disagrees). The ceiling is `3 × 3 = 9`:
 /// only a FAILING attempt repeats, and the failing attempt is the expensive
 /// one. Asks are not exchanges — that distinction is the whole finding.
+#[cfg(test)]
 pub(crate) const VERIFY_PHASE_EXCHANGE_COSTS: [usize; 4] = [5, 7, 6, 9];
 
 /// The ceiling, named on its own because it is the number a reader sizing
 /// provider spend needs, and the one the arithmetic above produces.
+#[cfg(test)]
 pub(crate) const VERIFY_PHASE_EXCHANGE_CEILING: usize = 9;
 
 /// The measured cost of a NON-Verify phase's whole retry ladder: one provider
 /// exchange per attempt, because such a phase delegates nothing and asks no
 /// confirmation. Measured in the same test, for the same reason — the document
 /// states it, so a derived number would be a number nothing checks.
+#[cfg(test)]
 pub(crate) const NON_VERIFY_PHASE_EXCHANGE_COST: usize = 3;
 
 /// The plan strip is bounded (bounds law + cache discipline): a strip that
@@ -1404,6 +1407,9 @@ pub(crate) fn intake_scaffold(case: &GdlCase) -> IsNotTable {
 /// walks a serialized representative artifact and reds if any serde field
 /// name is missing here — a field change without a schema change is the
 /// drift this builder exists to never have.
+// Test-only, but not `cfg(test)`: the gate-law census scanner cannot
+// brace-match the raw JSON literal inside a test-attributed item.
+#[cfg_attr(not(test), allow(dead_code, reason = "the schema pins read it"))]
 pub(crate) fn intake_artifact_schema_json() -> String {
     // ONE literal: no interpolation, no format! brace-escaping hazards —
     // the guides are static text and the document is const-shaped.
@@ -3118,6 +3124,7 @@ pub(crate) enum HypothesisStatus {
 
 /// Render the live plan strip (bounded): the current phase, remaining plan
 /// steps, and live hypotheses — the thing L1 SEES instead of hidden state.
+#[cfg(test)]
 pub(crate) fn plan_strip(case: &GdlCase) -> String {
     plan_strip_with_law(case, false)
 }
@@ -3591,6 +3598,7 @@ pub(crate) fn provider_failed_terminal(
         .map_err(|_| "GDL terminal state is unreadable".to_string())
 }
 
+#[cfg(test)]
 pub(crate) fn provider_failure_audit_count(conn: &rusqlite::Connection) -> Result<i64, String> {
     checkpoint::provider_failure_audit_count(conn)
         .map_err(|_| "GDL provider audit state is unreadable".to_string())
@@ -3614,6 +3622,7 @@ impl EscapeFlag {
         Self(Arc::new(AtomicBool::new(false)))
     }
 
+    #[cfg(test)]
     pub(crate) fn request(&self) {
         self.0.store(true, std::sync::atomic::Ordering::Release);
     }
@@ -3647,6 +3656,7 @@ pub(crate) struct GdlDriver {
     /// policy identity (the bind below annotates the model arg), so a
     /// tier flip MOVES the hash: the re-baseline is loud, never silent
     /// (LL-05's own warning, pinned by KT-6).
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the triage pins"))]
     triage_tier: Option<String>,
     /// The adversarial re-check posture (the loop config's default is ON;
     /// the eval ablation constructors turn it off together with the
@@ -3861,16 +3871,9 @@ impl GdlDriver {
         self
     }
 
-    /// Arm B's wiring: the intake instruction carries the kernel-derived
-    /// KT scaffold as CONFIRM/EDIT (the live arm run's constructor; OFF is
-    /// the pre-field byte-identical behavior).
-    pub(crate) fn with_intake_scaffold(mut self) -> Self {
-        self.intake_scaffold = true;
-        self
-    }
-
     /// The arm-harness twin: apply the scaffold only when the arm carries
     /// it (OFF = the pre-field behavior).
+    #[cfg(test)]
     pub(crate) fn with_scaffold_if(mut self, scaffold: bool) -> Self {
         if scaffold {
             self.intake_scaffold = true;
@@ -3881,6 +3884,7 @@ impl GdlDriver {
     /// The arm-harness twin: apply the triage tier only when the arm
     /// names one (the hash re-baselines loudly WITH the tier — the
     /// invocation-spec seam, see `with_triage_tier`).
+    #[cfg(test)]
     pub(crate) fn with_tier_if(mut self, tier: Option<&str>) -> Self {
         if let Some(tier) = tier {
             self.triage_tier = Some(tier.to_owned());
@@ -3896,6 +3900,7 @@ impl GdlDriver {
     /// differs from the untiered construction and every gate verdict
     /// re-baselines LOUDLY (LL-05's per-phase law; KT-6's pin drives the
     /// identity difference directly).
+    #[cfg(test)]
     pub(crate) fn with_triage_tier(mut self, tier: &str) -> Self {
         self.triage_tier = Some(tier.to_owned());
         self.loop_driver.bind_policy(
@@ -4091,6 +4096,7 @@ impl GdlDriver {
     /// evaluation on an already-fired run without any recorded
     /// justification is the named violation — it lands a `denied` audit
     /// row and a gap proposal through the SDK's gap rule.
+    #[cfg(test)]
     async fn record_soft_handoff_row(
         &self,
         run_id: i64,
@@ -4127,6 +4133,7 @@ impl GdlDriver {
     /// summary POINTER (never a packet body), the NEW session opens on the
     /// reinjected packet context. ONE WorkflowTx: every row and its audit
     /// commit together or not at all.
+    #[cfg(test)]
     async fn record_handoff_handover(
         &self,
         run_id: i64,
@@ -5519,6 +5526,13 @@ pub(crate) enum HandoffTransition {
     Generated,
     Delivered,
     Cancelled,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "a closed vocabulary; the handoff pins construct it"
+        )
+    )]
     Failed,
 }
 
@@ -6034,6 +6048,7 @@ pub(crate) fn ipass_facts(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_artifacts_of(
     case: &GdlCase,
     audit_ok: bool,
@@ -15651,6 +15666,7 @@ mod eval_run1 {
             &'static str,
         ),
         pub(crate) bad: Option<(GdlPhase, String)>,
+        #[allow(dead_code, reason = "documents the seed in the table")]
         pub(crate) note: &'static str,
     }
 

@@ -86,6 +86,7 @@ pub(crate) fn fallback() -> RouteDecision {
 /// content spans every relevant doc IS the answer (evidence-as-answer);
 /// otherwise the writer composes. `read_more` is never chosen — the oracle
 /// bounds the functional split {answer-from-memory, synthesize}.
+#[cfg(test)]
 pub(crate) fn oracle_route(relevant_is_empty: bool, top1_verifies_all_gold: bool) -> RouteDecision {
     if relevant_is_empty || top1_verifies_all_gold {
         RouteDecision::AnswerFromMemory
@@ -332,15 +333,17 @@ pub(crate) const EVIDENCE_MAX_HITS: usize = 6;
 #[derive(Debug, Clone)]
 pub(crate) struct EvidenceChunk {
     pub(crate) hit_index: usize,
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reader's pins"))]
     pub(crate) chunk_id: i64,
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reader's pins"))]
     pub(crate) score: f32,
-    pub(crate) title: Option<String>,
     pub(crate) content: String,
     /// The substrate's structured provenance (`search::Evidence`): line
     /// span, heading path, source URI, revision id, validity window.
     /// `None` when the recall ran without a provenance request — the
     /// caller's lane decides whether to request it; the reader carries
     /// what the substrate gave, verbatim.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reader's pins"))]
     pub(crate) provenance: Option<crate::search::Evidence>,
 }
 
@@ -359,7 +362,6 @@ pub(crate) fn evidence_from_results(
             hit_index,
             chunk_id: r.id,
             score: r.score,
-            title: r.title.clone(),
             content: r.content.clone(),
             provenance: r.evidence.clone(),
         })
@@ -431,12 +433,11 @@ pub(crate) struct JudgedClaim {
     pub(crate) cites: Vec<usize>,
 }
 
-/// The kernel gate's verdict on one writer answer: the prose (verbatim), the
-/// verified claims, and the abstain flag — TRUE when NO sentence verifies
+/// The kernel gate's verdict on one writer answer: the verified claims
+/// and the abstain flag — TRUE when NO sentence verifies
 /// against any evidence (the zero-hit abstain, the deterministic gate).
 #[derive(Debug, Clone)]
 pub(crate) struct JudgedAnswer {
-    pub(crate) prose: String,
     pub(crate) claims: Vec<JudgedClaim>,
     pub(crate) abstained: bool,
 }
@@ -488,105 +489,9 @@ pub(crate) fn judge_answer(prose: &str, evidence: &[EvidenceChunk]) -> JudgedAns
         }
     }
     JudgedAnswer {
-        prose: prose.to_string(),
         abstained: claims.is_empty(),
         claims,
     }
-}
-
-/// One synthesis turn (the MLX tier through the bridge): the configured
-/// writer id rides the `model` field (the T3 half of one-session-one-tier),
-/// the evidence rides the prompt through the reader's fenced block (the
-/// writer never sees un-vetted text — a hostile injection is fenced data),
-/// and the answer comes back as prose the KERNEL then judges.
-pub(crate) async fn writer_turn(
-    bridge: &Arc<crate::agentloop::bridge_afm::AfmBridge>,
-    session: &str,
-    query: &str,
-    evidence_block: &str,
-) -> Result<(String, i64, i64, u128), crate::agentloop::bridge_afm::BridgeError> {
-    let prompt = format!("{evidence_block}\n\nQuery: {query}");
-    let started = Instant::now();
-    let (_id, mut rx) = bridge
-        .turn(BridgeTurn {
-            session: session.to_string(),
-            prompt,
-            instructions: Some(WRITER_CONTRACT.to_owned()),
-            max_response_tokens: Some(512),
-            history: None,
-            // ONE SESSION = ONE TIER (TC-6, the T3 half): the writer's OWN
-            // tier rides the field — resolved through `ChatModelId`, run on
-            // the child's native ChatSession path.
-            model: crate::config::cascade_writer_model(),
-            // The MLX tier has no guided-generation schema (the bridge's
-            // additive defaults) — the claims come from the KERNEL's span
-            // gate, not from guided generation.
-            schema: None,
-        })
-        .await?;
-    let mut final_event: Option<BridgeEvent> = None;
-    while let Some(event) = rx.recv().await {
-        let terminal = !matches!(event, BridgeEvent::Delta { .. });
-        if terminal {
-            final_event = Some(event);
-            break;
-        }
-    }
-    let duration_ms = started.elapsed().as_millis();
-    match final_event {
-        Some(BridgeEvent::Final {
-            text,
-            input_tokens,
-            output_tokens,
-            ..
-        }) => Ok((text, input_tokens, output_tokens, duration_ms)),
-        Some(BridgeEvent::Failed { code, message, .. }) => Err(
-            crate::agentloop::bridge_afm::BridgeError::Protocol(format!(
-                "writer turn failed: {code}{}",
-                message.map(|m| format!(" — {m}")).unwrap_or_default()
-            )),
-        ),
-        Some(BridgeEvent::Delta { .. }) => unreachable!("terminal guarded above"),
-        None => Err(crate::agentloop::bridge_afm::BridgeError::Protocol(
-            "writer turn ended without a terminal event".into(),
-        )),
-    }
-}
-
-/// The audit row for one writer call (TC-7's T3 half — the same
-/// `AuditKind::Cascade` kind): the tier, the configured model, tokens,
-/// duration, the judged verdict (claims, abstained), the query sha256 as
-/// the target. No text rides a row.
-pub(crate) fn audit_writer_call(
-    conn: &rusqlite::Connection,
-    model: &str,
-    input_tokens: i64,
-    output_tokens: i64,
-    duration_ms: u128,
-    judged: &JudgedAnswer,
-    query_sha256: &str,
-) -> Option<i64> {
-    let detail = serde_json::json!({
-        "tier": "T3",
-        "model": model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "duration_ms": duration_ms,
-        "claims": judged.claims.len(),
-        "abstained": judged.abstained,
-        "kernel_gate": "span-derived cites, zero-hit abstain",
-    })
-    .to_string();
-    // A zero-hit abstain is the GATE WORKING — a successful writer call
-    // whose verdict the row carries in `abstained`; never an error row.
-    crate::audit::record(
-        conn,
-        crate::audit::AuditKind::Cascade,
-        "cascade-writer",
-        query_sha256,
-        crate::audit::AuditStatus::Ok,
-        &detail,
-    )
 }
 
 // ── T4: the frontier escalation (round 17 S4) ────────────────────────────────
@@ -607,11 +512,7 @@ pub(crate) fn audit_writer_call(
 // network leg dies still leaves its evidence row (the audited-regardless
 // posture), and the outcome row follows.
 
-/// The preregistered trigger law: T1's confidence below the threshold AND
-/// the writer abstained (either alone never fires — a miscalibrated router
-/// must not be able to summon the frontier by itself).
-pub(crate) const ESCALATE_CONFIDENCE_THRESHOLD: f64 = 0.5;
-
+#[cfg(test)]
 pub(crate) fn escalation_due(t1_confidence: f64, threshold: f64, t3_abstained: bool) -> bool {
     t1_confidence < threshold && t3_abstained
 }
@@ -652,6 +553,7 @@ pub(crate) fn synthesis_shaped(query: &str) -> bool {
 /// the audit row. No `Default`, no `From<bool>` — a grant that cannot be
 /// silently constructed cannot be cached or made session-scoped.
 #[derive(Debug, Clone)]
+#[cfg(test)]
 pub(crate) struct EscalationGrant {
     pub(crate) reason: String,
 }
@@ -659,11 +561,10 @@ pub(crate) struct EscalationGrant {
 /// The named refusals (each has a caller-facing meaning — the S0 fallback
 /// law keys on these).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum EscalationRefusal {
     /// The operator never configured `BRAIN_GDL_PROVIDER_*`.
     ProviderUnconfigured,
-    /// The provider profile is configured but invalid (partial/decoding).
-    ProviderInvalid,
     /// No per-task grant: the config's existence is not a permission.
     NotGranted,
 }
@@ -671,6 +572,7 @@ pub(crate) enum EscalationRefusal {
 /// The refusal gate — pure, so the pins can hold it without env or network.
 /// A partially-invalid profile refuses by the same law that refuses an
 /// absent one (fail-closed), with its own name.
+#[cfg(test)]
 pub(crate) fn escalation_refusal(
     profile: Option<&crate::config::GdlProviderProfile>,
     grant: Option<&EscalationGrant>,
@@ -680,169 +582,6 @@ pub(crate) fn escalation_refusal(
         return Err(EscalationRefusal::ProviderUnconfigured);
     }
     Ok(())
-}
-
-/// The escalation's output: a PROPOSAL value — text, the model that served,
-/// tokens, duration. The CALLER routes it into the governed proposal lane
-/// (the synthesis/watch law); this module writes no memory (TC-1).
-#[derive(Debug, Clone)]
-pub(crate) struct FrontierProposal {
-    pub(crate) text: String,
-    pub(crate) model: String,
-    pub(crate) input_tokens: i64,
-    pub(crate) output_tokens: i64,
-    pub(crate) duration_ms: u128,
-}
-
-/// The BEFORE-network request row (TC-5's audit law): tier, the grant's
-/// reason (operator context, hashed content aside), the query sha256 as the
-/// target, and the explicit marker that this row precedes the network call.
-pub(crate) fn audit_frontier_request(
-    conn: &rusqlite::Connection,
-    grant_reason: &str,
-    query_sha256: &str,
-) -> Option<i64> {
-    let detail = serde_json::json!({
-        "tier": "T4",
-        "event": "escalation_requested",
-        "grant_reason": grant_reason,
-        "audit_order": "row precedes the network call",
-    })
-    .to_string();
-    crate::audit::record(
-        conn,
-        crate::audit::AuditKind::Cascade,
-        "cascade-frontier",
-        query_sha256,
-        crate::audit::AuditStatus::Ok,
-        &detail,
-    )
-}
-
-/// The AFTER-network outcome row: the model served, tokens, duration, the
-/// proposal sha256 (the chain stores hashes — the proposal TEXT never rides
-/// a row).
-pub(crate) fn audit_frontier_outcome(
-    conn: &rusqlite::Connection,
-    model: &str,
-    input_tokens: i64,
-    output_tokens: i64,
-    duration_ms: u128,
-    proposal_sha256: &str,
-    query_sha256: &str,
-) -> Option<i64> {
-    let detail = serde_json::json!({
-        "tier": "T4",
-        "event": "escalation_served",
-        "model": model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "duration_ms": duration_ms,
-        "proposal_sha256": proposal_sha256,
-        "proposal_kind": "proposal-never-memory",
-    })
-    .to_string();
-    crate::audit::record(
-        conn,
-        crate::audit::AuditKind::Cascade,
-        "cascade-frontier",
-        query_sha256,
-        crate::audit::AuditStatus::Ok,
-        &detail,
-    )
-}
-
-/// The escalation orchestrator: the refusal gate → the BEFORE-network audit
-/// row → the provider call (SSRF-screened at construction, redirect-none) →
-/// the proposal. A network failure after the request row is an Err whose
-/// row already exists — the evidence precedes the attempt.
-pub(crate) async fn escalate_frontier(
-    conn: &rusqlite::Connection,
-    query: &str,
-    evidence_block: &str,
-    grant: &EscalationGrant,
-) -> Result<FrontierProposal, EscalationRefusal> {
-    let profile = crate::config::GdlProviderProfile::from_env()
-        .map_err(|_| EscalationRefusal::ProviderInvalid)?;
-    escalation_refusal(profile.as_ref(), Some(grant))?;
-    let profile = profile.expect("refusal gate passed");
-    let query_sha = crate::doc_corrector::sha256_hex(query.as_bytes());
-
-    // THE AUDIT ROW PRECEDES THE NETWORK CALL (TC-5).
-    let request_row =
-        audit_frontier_request(conn, &grant.reason, &query_sha).expect("audit-per-write");
-
-    // The provider: the same construction seam the GDL lane uses — shape
-    // validation, the secret read, then `HttpProvider::new` (the SSRF
-    // screen lives inside `new`, at construction).
-    crate::agentloop::provider_http::HttpProvider::validate_endpoint(&profile.base_url)
-        .map_err(|_| EscalationRefusal::ProviderInvalid)?;
-    let secret_root = profile.secret_root.clone();
-    let secret_file = profile.secret_file.clone();
-    let secret = tokio::task::spawn_blocking(move || {
-        crate::secret_file::read_provider_secret(&secret_root, &secret_file)
-    })
-    .await
-    .map_err(|_| EscalationRefusal::ProviderInvalid)?
-    .map_err(|_| EscalationRefusal::ProviderInvalid)?;
-    let cfg = crate::agentloop::provider_http::HttpProviderConfig {
-        base_url: profile.base_url.clone(),
-        model: profile.model.clone(),
-        auth_header: format!("Bearer {secret}"),
-        connect_timeout: std::time::Duration::from_secs(5),
-        first_byte_timeout: std::time::Duration::from_secs(30),
-        total_timeout: std::time::Duration::from_secs(60),
-        max_response_bytes: crate::agentloop::provider_http::DEFAULT_MAX_RESPONSE_BYTES,
-    };
-    let provider = crate::agentloop::provider_http::HttpProvider::new(cfg)
-        .map_err(|_| EscalationRefusal::ProviderInvalid)?;
-    let started = Instant::now();
-    let req = crate::agentloop::provider::ProviderRequest {
-        system_prompt: "You are the frontier escalation tier of a memory-grounded assistant. Answer from the fenced evidence and the query; the answer will be recorded as a PROPOSAL for human review, never as fact."
-            .to_string(),
-        messages: vec![crate::agentloop::provider::ChatMessage::User {
-            text: format!("{evidence_block}
-
-Query: {query}"),
-        }],
-        tools: Vec::new(),
-        artifact_schema_json: None,
-    };
-    let mut rx = crate::agentloop::provider::LlmProvider::stream(&*provider, req)
-        .map_err(|_| EscalationRefusal::ProviderInvalid)?;
-    let mut text = String::new();
-    let (mut input_tokens, mut output_tokens) = (0i64, 0i64);
-    while let Some(event) = rx.recv().await {
-        match event {
-            Ok(crate::agentloop::provider::StreamEvent::TextDelta(delta)) => text.push_str(&delta),
-            Ok(crate::agentloop::provider::StreamEvent::MessageEnd { usage, .. }) => {
-                input_tokens = usage.input_tokens as i64;
-                output_tokens = usage.output_tokens as i64;
-            }
-            Ok(_) => {}
-            Err(_) => return Err(EscalationRefusal::ProviderInvalid),
-        }
-    }
-    let duration_ms = started.elapsed().as_millis();
-    let proposal = FrontierProposal {
-        text,
-        model: profile.model.clone(),
-        input_tokens,
-        output_tokens,
-        duration_ms,
-    };
-    let proposal_sha = crate::doc_corrector::sha256_hex(proposal.text.as_bytes());
-    audit_frontier_outcome(
-        conn,
-        &proposal.model,
-        proposal.input_tokens,
-        proposal.output_tokens,
-        proposal.duration_ms,
-        &proposal_sha,
-        &query_sha,
-    );
-    let _ = request_row; // the request row's evidence stands regardless
-    Ok(proposal)
 }
 
 /// The writer drain's named outcome (plan 18 §2): the answer's prose and
@@ -1221,7 +960,6 @@ pub(crate) mod tests {
                 hit_index: i,
                 chunk_id: i as i64,
                 score: 0.5,
-                title: None,
                 content: long.clone(),
                 provenance: None,
             })
@@ -1283,7 +1021,6 @@ pub(crate) mod tests {
             hit_index: 0,
             chunk_id: 1,
             score: 0.9,
-            title: None,
             content: "vSAN storage policies set FTT failures to tolerate and FTM per VM.".into(),
             provenance: None,
         }];
@@ -1303,7 +1040,6 @@ pub(crate) mod tests {
                 hit_index: 0,
                 chunk_id: 1,
                 score: 0.9,
-                title: None,
                 content: "vSAN storage policies set FTT failures to tolerate and FTM per VM.".into(),
                 provenance: None,
             },
@@ -1311,7 +1047,6 @@ pub(crate) mod tests {
                 hit_index: 1,
                 chunk_id: 2,
                 score: 0.7,
-                title: None,
                 content: "PowerFlex protection domains map fault sets to failure boundaries across SDS storage pools.".into(),
                 provenance: None,
             },

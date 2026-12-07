@@ -245,6 +245,7 @@ fn refused(msg: String) -> rusqlite::Error {
 /// writer owns. `now` is the row's creation instant (time as argument).
 /// `citation` is REQUIRED: the resolved model identity the row records. There
 /// is no way to call this without one (see [`ModelCitation`]).
+#[cfg(test)]
 pub(crate) fn persist_decision_run_trace(
     conn: &mut Connection,
     trace: &DecisionRunTrace,
@@ -420,6 +421,7 @@ fn persist_inner(
 
 /// The pipeline_version the stamp columns carry (the module's compile-time
 /// constant, re-exported for the tests).
+#[cfg(test)]
 pub(crate) fn pipeline_version() -> &'static str {
     PIPELINE_VERSION
 }

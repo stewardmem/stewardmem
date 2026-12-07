@@ -29,6 +29,7 @@ pub(crate) const LINK_ROW_KIND: &str = "account:link";
 /// The audit targets this module writes (one per account operation).
 pub(crate) const AUDIT_ACCOUNT: &str = "account";
 pub(crate) const AUDIT_ACCOUNT_LINK: &str = "account_link";
+#[cfg(test)]
 pub(crate) const AUDIT_ACCOUNT_ARCHIVE: &str = "account_archive";
 
 /// Name + identifier bound: the `decision_ref` screening shape.
@@ -44,12 +45,6 @@ pub(crate) enum AccountStatus {
 }
 
 impl AccountStatus {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            AccountStatus::Active => "active",
-            AccountStatus::Archived => "archived",
-        }
-    }
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw {
             "active" => Some(AccountStatus::Active),
@@ -236,6 +231,7 @@ pub(crate) fn load_account(
 /// machine-refusal law verbatim — no decision reference, no archive. The
 /// run COLUMN status stays `active` (the reader vocabulary is untouched);
 /// only the record flips.
+#[cfg(test)]
 pub(crate) fn archive_account(
     tx: &mut WorkflowTx<'_>,
     account_id: i64,

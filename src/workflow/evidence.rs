@@ -83,6 +83,7 @@ impl EvidenceKind {
     /// Parse the kind back off a persisted finding's claim. Unknown
     /// prefixes (pre-GDL findings rows, foreign writers) map to None —
     /// untyped rows are the kernel's, not ours to reinterpret.
+    #[cfg(test)]
     pub(crate) fn of_claim(claim: &str) -> Option<EvidenceKind> {
         let prefix = claim.split(':').next()?;
         EvidenceKind::ALL.into_iter().find(|k| k.prefix() == prefix)
@@ -120,6 +121,7 @@ impl TypedEvidence {
 
     /// Rebuild the typed view off a persisted finding row (the inverse of
     /// [`to_finding`]); None for untyped rows.
+    #[cfg(test)]
     pub(crate) fn from_finding(f: &Finding) -> Option<TypedEvidence> {
         let kind = EvidenceKind::of_claim(&f.claim)?;
         let claim = f
@@ -310,6 +312,7 @@ fn record_with_path(
 /// Resolve one surfaced contradiction by naming the finding that settles
 /// it (the A4 discipline: contradictions are surfaced and resolved with
 /// evidence, never merged away).
+#[cfg(test)]
 pub(crate) fn resolve_contradiction(
     conn: &Connection,
     run_id: i64,

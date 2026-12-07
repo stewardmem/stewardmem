@@ -13,6 +13,7 @@ pub(crate) enum QType {
 }
 
 impl QType {
+    #[cfg(test)]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             QType::Choice => "choice",
@@ -53,6 +54,7 @@ pub(crate) struct TypedQuestion {
 }
 
 impl TypedQuestion {
+    #[cfg(test)]
     pub(crate) fn choice(instructions: &str, options: &[(&str, Option<&str>)]) -> Self {
         Self {
             qtype: QType::Choice,
@@ -65,6 +67,7 @@ impl TypedQuestion {
             ),
         }
     }
+    #[cfg(test)]
     pub(crate) fn score(instructions: &str, levels: &[&str]) -> Self {
         Self {
             qtype: QType::Score,
@@ -72,6 +75,7 @@ impl TypedQuestion {
             criteria: Criteria::ScoreList(levels.iter().map(|s| (*s).to_string()).collect()),
         }
     }
+    #[cfg(test)]
     pub(crate) fn noul(instructions: &str) -> Self {
         Self {
             qtype: QType::Noul,
@@ -228,6 +232,7 @@ pub(crate) fn render_options(q: &TypedQuestion) -> Vec<String> {
 
 /// The state serializer: a string passes through verbatim; anything else
 /// renders as compact JSON (the model text never carries whitespace noise).
+#[cfg(test)]
 pub(crate) fn serialize_state(s: &serde_json::Value) -> String {
     match s {
         serde_json::Value::String(text) => text.clone(),
@@ -237,6 +242,7 @@ pub(crate) fn serialize_state(s: &serde_json::Value) -> String {
 
 /// The tokenizer seam: the fixed-vocabulary fake in tests; the real
 /// `tokenizers::Tokenizer` implementation lands with the Phase 1 feature.
+#[cfg(test)]
 pub(crate) trait TokenizerLike {
     fn cls_id(&self) -> i64;
     fn sep_id(&self) -> i64;
@@ -248,6 +254,7 @@ pub(crate) trait TokenizerLike {
 
 /// The built input: token ids + the marker positions the head scores.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct BuiltSequence {
     pub ids: Vec<i64>,
     pub markers: Vec<usize>,
@@ -279,6 +286,7 @@ pub(crate) fn validate_schema(questions: &[(String, TypedQuestion)]) -> Result<(
 /// state [SEP]` under the head/state budgets. Total: budget-exhausted
 /// schemas refuse with the named error instead of truncating a marker
 /// silently.
+#[cfg(test)]
 pub(crate) fn build_sequence(
     tokenizer: &dyn TokenizerLike,
     state: &serde_json::Value,

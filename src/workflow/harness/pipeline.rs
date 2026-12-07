@@ -26,7 +26,9 @@ use super::model::{
     DecisionValue, EvidenceRef, ModelMetadata, QuestionKind, QuestionRef, RefusalReason, RunMode,
     TrustTier,
 };
+#[cfg(test)]
 use crate::search::SearchResult;
+#[cfg(test)]
 use crate::search::rrf_fuse;
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -76,14 +78,6 @@ pub(crate) enum AskKind {
 }
 
 impl AskKind {
-    pub(crate) fn of(kind: QuestionKind) -> Self {
-        match kind {
-            QuestionKind::Choice => AskKind::Choice,
-            QuestionKind::Score => AskKind::Score,
-            QuestionKind::Noul => AskKind::Noul,
-        }
-    }
-
     fn question_kind(self) -> QuestionKind {
         match self {
             AskKind::Choice => QuestionKind::Choice,
@@ -231,6 +225,7 @@ const _: fn() = || {
 /// trust tier, and its taint labels — the deterministic in-tree
 /// retriever's input rows.
 #[derive(Debug, Clone)]
+#[cfg(test)]
 pub(crate) struct DeclaredHit {
     pub(crate) id: i64,
     pub(crate) digest: String,
@@ -245,13 +240,16 @@ pub(crate) struct DeclaredHit {
 /// text never exists on this path — and mapped to reference-only
 /// [`ContextHit`]s. The DB-bound production retriever wires where a caller
 /// with state exists.
+#[cfg(test)]
 pub(crate) struct DeclaredListRetriever {
     pub(crate) vector: Vec<DeclaredHit>,
     pub(crate) fts: Vec<DeclaredHit>,
     pub(crate) graph: Vec<DeclaredHit>,
 }
 
+#[cfg(test)]
 impl DeclaredListRetriever {
+    #[cfg(test)]
     fn to_results(hits: &[DeclaredHit]) -> Vec<SearchResult> {
         hits.iter()
             .map(|h| SearchResult {
@@ -263,6 +261,7 @@ impl DeclaredListRetriever {
             .collect()
     }
 
+    #[cfg(test)]
     fn hit_map(&self) -> std::collections::HashMap<i64, &DeclaredHit> {
         self.vector
             .iter()
@@ -273,6 +272,7 @@ impl DeclaredListRetriever {
     }
 }
 
+#[cfg(test)]
 impl ContextRetriever for DeclaredListRetriever {
     fn retrieve(
         &self,

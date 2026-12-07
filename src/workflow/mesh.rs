@@ -56,7 +56,6 @@ pub const MAX_REVOKE_REASON_LEN: usize = 500;
 pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_DESCRIPTION_LEN: usize = 1000;
 pub const MAX_CAPABILITIES_LEN: usize = 4000;
-pub const MAX_TASK_LEN: usize = 4000;
 
 /// Per-run delegation ceiling — a run cannot be drowned in agent work
 /// orders; evidence is refused, never drop-oldest-deleted.
@@ -382,7 +381,6 @@ pub struct CardDraft<'a> {
 /// consumer can re-verify independently).
 #[derive(Debug, Clone)]
 pub struct AgentCard {
-    pub id: i64,
     pub domain: String,
     pub principal: String,
     pub name: String,
@@ -483,13 +481,6 @@ pub(crate) fn provision_card(
     )
     .map_err(|e| MeshError::Database(e.to_string()))?;
     Ok(AgentCard {
-        id: conn
-            .query_row(
-                "SELECT id FROM agent_cards WHERE domain = ?1 AND principal = ?2",
-                params![draft.domain, draft.principal],
-                |r| r.get(0),
-            )
-            .map_err(|e| MeshError::Database(e.to_string()))?,
         domain: draft.domain.to_string(),
         principal: draft.principal.to_string(),
         name: draft.name.to_string(),
@@ -521,22 +512,21 @@ pub(crate) fn verify_card(
     }
     let row = conn
         .query_row(
-            "SELECT id, principal, name, description, capabilities_json, card_json,
+            "SELECT principal, name, description, capabilities_json, card_json,
                     signature, signed_by, domain, signing_epoch
                FROM agent_cards WHERE domain = ?1 AND principal = ?2",
             params![domain, principal],
             |r| {
                 Ok(AgentCard {
-                    id: r.get(0)?,
-                    principal: r.get(1)?,
-                    name: r.get(2)?,
-                    description: r.get(3)?,
-                    capabilities_json: r.get(4)?,
-                    card_json: r.get(5)?,
-                    signature_hex: r.get(6)?,
-                    signed_by: r.get(7)?,
-                    domain: r.get(8)?,
-                    signing_epoch: r.get(9)?,
+                    principal: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    capabilities_json: r.get(3)?,
+                    card_json: r.get(4)?,
+                    signature_hex: r.get(5)?,
+                    signed_by: r.get(6)?,
+                    domain: r.get(7)?,
+                    signing_epoch: r.get(8)?,
                 })
             },
         )
@@ -595,6 +585,7 @@ pub(crate) fn list_cards(conn: &Connection, domain: &str) -> Result<Vec<AgentCar
 /// [`crate::storage_layout::is_valid_domain`]), collision-safe via a
 /// content hash of the principal. Agent writes land here; the shared base
 /// domain only receives promoted knowledge through the proposal gate.
+#[cfg(test)]
 pub fn working_set_domain(base_domain: &str, agent_principal: &str) -> String {
     let digest = sha256_hex(agent_principal.as_bytes());
     let stem: String = base_domain
@@ -608,6 +599,7 @@ pub fn working_set_domain(base_domain: &str, agent_principal: &str) -> String {
 /// True when `domain` was produced by [`working_set_domain`] for this base —
 /// the read-side marker that lets surfaces tell agent scratch from shared
 /// knowledge. Pure suffix/shape check over the same derivation.
+#[cfg(test)]
 pub fn is_working_set_domain(base_domain: &str, candidate: &str) -> bool {
     let stem: String = base_domain
         .chars()

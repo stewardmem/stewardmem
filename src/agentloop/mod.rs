@@ -5,11 +5,8 @@
 //! caller's tx; fail-closed (`let _ =` on writes forbidden); the provider
 //! is a PLUGGABLE SEAM (no provider code in-tree; the loopback fixture
 //! carries the tests); no routes — a loop-serving route ships its wire
-//! tables in its own release. `#![allow(dead_code)]` is the truthful
-//! connector precedent: substrates land before the run loop consumes
-//! them, and every item is test-covered so removals re-flag.
-
-#![allow(dead_code)]
+//! tables in its own release. The dead-code lint is live here: a dead
+//! item is deleted, and a test-only helper sits under `#[cfg(test)]`.
 
 pub(crate) mod bridge_afm;
 pub(crate) mod cascade;
@@ -31,5 +28,4 @@ pub(crate) mod provider_afm;
 pub(crate) mod provider_http;
 pub(crate) mod provider_wire;
 pub(crate) mod run_loop;
-pub(crate) mod services;
 pub(crate) mod subagents;

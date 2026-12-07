@@ -527,6 +527,7 @@ pub(crate) fn append_case_decision(
 /// must reference an existing row of the SAME run with a SMALLER id. Smaller-id
 /// parents make cycles impossible by construction; this verifies the stored
 /// rows actually obey the law (orphan / cross-run / forward links fail).
+#[cfg(test)]
 pub(crate) fn verify_outbox_lineage(conn: &Connection, run_id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT COUNT(*) FROM outbox c

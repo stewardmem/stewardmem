@@ -19,6 +19,7 @@
 
 use crate::agentloop::context::{self, ContextError, ContextEvent};
 use crate::agentloop::provider::ChatMessage;
+#[cfg(test)]
 use crate::workflow::session_log::SessionEventRow;
 
 /// Deterministic token estimate (chars ÷ 4, rounded up). The kernel never
@@ -28,9 +29,11 @@ pub(crate) const CHARS_PER_TOKEN: usize = 4;
 
 /// Kinds whose payloads ride into the summary input VERBATIM however old
 /// they are (the user's own words are the thread a summary must not blur).
+#[cfg(test)]
 pub(crate) const RETAINED_KINDS: &[&str] = &["user"];
 
 /// The stub that replaces a cleared tool-result body in the summary input.
+#[cfg(test)]
 pub(crate) const CLEARED_TOOL_RESULT: &str = "[tool result cleared by compaction]";
 
 /// The three compaction strategies as switches, defaults pinned all-on.
@@ -64,6 +67,7 @@ pub(crate) fn estimate_tokens(text: &str) -> usize {
 }
 
 /// The session window's estimated token weight.
+#[cfg(test)]
 pub(crate) fn window_tokens(events: &[SessionEventRow]) -> usize {
     events
         .iter()
@@ -74,6 +78,7 @@ pub(crate) fn window_tokens(events: &[SessionEventRow]) -> usize {
 /// A compaction split: the HEAD (older events, to be summarized — the log
 /// keeps them untouched) and the TAIL (recent events carried verbatim).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub(crate) struct CompactionSplit {
     pub head: Vec<SessionEventRow>,
     pub tail: Vec<SessionEventRow>,
@@ -82,6 +87,7 @@ pub(crate) struct CompactionSplit {
 /// Plan a compaction over the replayed window: `None` while pressure is
 /// under the SDK's threshold; otherwise split at the verbatim-tail boundary
 /// (the most recent events fitting the SDK's keep-verbatim budget).
+#[cfg(test)]
 pub(crate) fn plan(events: &[SessionEventRow]) -> Option<CompactionSplit> {
     let budget = brain_engine_sdk::prompt::KEEP_VERBATIM_TOKENS;
     if !brain_engine_sdk::prompt::should_compact(window_tokens(events)) {
@@ -113,6 +119,7 @@ pub(crate) fn plan(events: &[SessionEventRow]) -> Option<CompactionSplit> {
 /// Shape the summary input per policy: retained kinds verbatim, cleared
 /// tool-result bodies stubbed, everything else passed as-is for the model
 /// to compress. The knobs only reshape THIS input — the log is untouched.
+#[cfg(test)]
 pub(crate) fn summary_input(split: &CompactionSplit, policy: CompactionPolicy) -> Vec<ChatMessage> {
     split
         .head

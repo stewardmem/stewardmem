@@ -14,8 +14,11 @@
 //! failed stream is the caller's typed error, never an in-seam retry
 //! loop), no env knobs here (provider selection is constructor injection).
 
+#[cfg(test)]
 use std::collections::VecDeque;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
@@ -87,6 +90,7 @@ pub(crate) enum ChatMessage {
 impl ChatMessage {
     /// Display/search convenience only; adapters must match the variant to
     /// preserve roles, call correlation, failure status and truncation evidence.
+    #[cfg(test)]
     pub(crate) fn text(&self) -> &str {
         match self {
             Self::User { text } | Self::Assistant { text, .. } | Self::Summary { text } => text,
@@ -197,8 +201,6 @@ pub(crate) enum StopReason {
     ToolUse,
     /// A budget/cap cut the message short.
     MaxTokens,
-    /// The provider refused mid-message (content policy, auth).
-    Refused,
 }
 
 /// One streamed event, in arrival order. Tool-call arguments arrive as
@@ -289,6 +291,7 @@ pub(crate) trait LlmProvider: Send + Sync {
 /// can assert exactly what the loop asked for. Asking for more turns than
 /// the script holds is a typed [`ProviderError::Unavailable`] — a loop that
 /// over-runs its scenario fails loud, never silently idles.
+#[cfg(test)]
 pub(crate) struct LoopbackProvider {
     label: String,
     turns: Mutex<VecDeque<Vec<StreamEvent>>>,
@@ -298,7 +301,9 @@ pub(crate) struct LoopbackProvider {
     live_senders: Arc<AtomicUsize>,
 }
 
+#[cfg(test)]
 impl LoopbackProvider {
+    #[cfg(test)]
     pub(crate) fn new(label: &str, script: Vec<Vec<StreamEvent>>) -> Arc<Self> {
         Arc::new(LoopbackProvider {
             label: label.to_string(),
@@ -309,16 +314,19 @@ impl LoopbackProvider {
     }
 
     /// Every request the loop made, in order (test assertions).
+    #[cfg(test)]
     pub(crate) fn requests(&self) -> Vec<ProviderRequest> {
         self.requests.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Sender tasks still alive; 0 means every stream ended.
+    #[cfg(test)]
     pub(crate) fn live_senders(&self) -> usize {
         self.live_senders.load(Ordering::SeqCst)
     }
 }
 
+#[cfg(test)]
 impl LlmProvider for LoopbackProvider {
     fn name(&self) -> &str {
         &self.label
@@ -356,6 +364,7 @@ impl LlmProvider for LoopbackProvider {
 // -- script builders (shared by every loopback-driven test in this line) ----
 
 /// A plain text turn that ends the exchange (no tool calls).
+#[cfg(test)]
 pub(crate) fn scripted_text(text: &str) -> Vec<StreamEvent> {
     vec![
         StreamEvent::MessageStart,
@@ -371,6 +380,7 @@ pub(crate) fn scripted_text(text: &str) -> Vec<StreamEvent> {
 }
 
 /// A turn that asks for exactly one tool call.
+#[cfg(test)]
 pub(crate) fn scripted_tool_call(id: &str, name: &str, arguments_json: &str) -> Vec<StreamEvent> {
     vec![
         StreamEvent::MessageStart,
@@ -390,6 +400,7 @@ pub(crate) fn scripted_tool_call(id: &str, name: &str, arguments_json: &str) -> 
 }
 
 /// A turn that emits text AND asks for one tool call.
+#[cfg(test)]
 pub(crate) fn scripted_text_then_tool(
     text: &str,
     id: &str,

@@ -60,6 +60,7 @@ pub(crate) fn selected_backend_for_exec() -> Result<Option<Backend>, String> {
 /// The effective wall-clock budget for a sandboxed spawn: the caller's spec
 /// budget intersected with the exec handler's ceiling (whose value is the
 /// SDK `Budget::effective_timeout()` default). Whichever is smaller kills.
+#[cfg(test)]
 pub(crate) fn effective_budget(spec_budget: Duration, handler_budget: Duration) -> Duration {
     spec_budget.min(handler_budget)
 }
@@ -253,6 +254,7 @@ fn minimial_child_env(command: &mut std::process::Command, workdir: &Path, tmpdi
 /// A spawned-but-not-yet-waited child, for the handle laws' tests.
 pub(crate) struct RunningSandbox {
     pub(crate) handle: SandboxHandle,
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the handle-law pins"))]
     pub(crate) budget: Duration,
 }
 
@@ -336,6 +338,7 @@ fn seatbelt_run(spec: SandboxSpec, cancel: CancellationToken) -> SandboxOutcome 
 /// The closed enforcement vocabulary the fail-closed refusal law speaks.
 /// The Linux worker feeds the real `RulesetStatus` into this mapping; the
 /// law itself is platform-independent and pinned on every platform.
+#[cfg(test)]
 pub(crate) enum Enforcement {
     Fully,
     Partially,
@@ -344,6 +347,7 @@ pub(crate) enum Enforcement {
 
 /// Enforcement honesty: a requested boundary that the kernel cannot fully
 /// enforce is a named refusal, never unconfined execution.
+#[cfg(test)]
 pub(crate) fn enforcement_decision(enforced: Enforcement) -> Result<(), String> {
     match enforced {
         Enforcement::Fully => Ok(()),

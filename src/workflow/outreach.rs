@@ -36,6 +36,7 @@ pub(crate) const AUDIT_CAMPAIGN: &str = "outreach/campaign";
 pub(crate) const MAX_RECIPIENTS: usize = 1_000;
 pub(crate) const MAX_RAW_SUBJECT_LEN: usize = 512;
 pub(crate) const MAX_TEMPLATE_ID_LEN: usize = 256;
+#[cfg(test)]
 pub(crate) const COHORT_LIMIT: usize = 200;
 
 #[derive(Debug)]
@@ -551,6 +552,7 @@ pub(crate) fn schedule_followup(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct RetentionRow {
     pub(crate) run_id: i64,
     pub(crate) kind: String,
@@ -566,6 +568,7 @@ pub(crate) struct RetentionRow {
 /// Retention itself stays a human strategy: this view makes the cohort and
 /// each member's consent state visible; it proposes nothing by itself.
 /// Same input state → byte-identical output, always.
+#[cfg(test)]
 pub(crate) fn retention_cohort(
     conn: &Connection,
     now: i64,

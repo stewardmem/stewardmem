@@ -159,6 +159,7 @@ pub(crate) struct GapQueue {
 
 impl GapQueue {
     /// Total predicted value across the admitted population, in units.
+    #[cfg(test)]
     pub(crate) fn predicted_total_units(&self) -> i64 {
         self.items
             .iter()
@@ -168,16 +169,19 @@ impl GapQueue {
 
     /// Total cost across the admitted population, in units. This is what the
     /// spend ceiling bounds.
+    #[cfg(test)]
     pub(crate) fn cost_total_units(&self) -> i64 {
         self.items.iter().map(|i| i64::from(i.cost_units)).sum()
     }
 
     /// How many admitted items are exploratory.
+    #[cfg(test)]
     pub(crate) fn exploratory_count(&self) -> usize {
         self.items.iter().filter(|i| i.exploratory).count()
     }
 
     /// Is this queue empty?
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

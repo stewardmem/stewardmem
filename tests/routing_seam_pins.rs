@@ -123,7 +123,7 @@ fn the_wiring_holds_no_domain_to_queue_table() {
     let src = common::code_only(&read("src/service/routing.rs"));
 
     // Cut the test region: a fixture naming a queue is not a production map.
-    let production = match src.find("#[cfg(test)]") {
+    let production = match src.find("#[cfg(test)]\nmod ") {
         Some(idx) => &src[..idx],
         None => src.as_str(),
     };
@@ -164,7 +164,7 @@ fn the_wiring_holds_no_domain_to_queue_table() {
 #[test]
 fn the_routing_core_holds_no_queue_list_of_its_own() {
     let src = common::code_only(&read("src/workflow/routing.rs"));
-    let production = match src.find("#[cfg(test)]") {
+    let production = match src.find("#[cfg(test)]\nmod ") {
         Some(idx) => &src[..idx],
         None => src.as_str(),
     };
@@ -298,7 +298,7 @@ fn the_routing_seam_has_a_production_caller() {
                 continue;
             };
             let code = common::code_only(&raw);
-            let production = match code.find("#[cfg(test)]") {
+            let production = match code.find("#[cfg(test)]\nmod ") {
                 Some(idx) => &code[..idx],
                 None => code.as_str(),
             };

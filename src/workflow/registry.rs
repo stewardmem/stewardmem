@@ -967,14 +967,6 @@ pub(crate) mod test_support {
         seed_rules_model(conn, rules_json, STATUS_PROMOTED)
     }
 
-    pub(crate) fn remove_model(conn: &Connection, id: &str, version: &str) {
-        conn.execute(
-            "DELETE FROM decision_model_registry WHERE id = ?1 AND version = ?2",
-            rusqlite::params![id, version],
-        )
-        .unwrap();
-    }
-
     /// The row count (the bounded-listing + refusal pins).
     pub(crate) fn registry_row_count(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM decision_model_registry", [], |r| {

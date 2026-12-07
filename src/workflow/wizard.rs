@@ -16,11 +16,12 @@
 //! optional) — this module only mints the case value. The renderer and the
 //! interaction telemetry are GUI-owned (the SvelteTauri shell plan).
 
-use crate::workflow::decide::sequence::{
-    Criteria, TypedQuestion, parse_question, render_options, validate_schema,
-};
+#[cfg(test)]
+use crate::workflow::decide::sequence::render_options;
+use crate::workflow::decide::sequence::{Criteria, TypedQuestion, parse_question, validate_schema};
 
 /// The closed origin-channel vocabulary the assembled case names.
+#[cfg(test)]
 pub(crate) const ORIGIN_CHANNELS: &[&str] = &[
     "email",
     "web_form",
@@ -53,6 +54,7 @@ impl WizardQuestion {
         }
     }
 
+    #[cfg(test)]
     fn target_of(&self, key: &str) -> Option<&str> {
         self.next
             .iter()
@@ -70,6 +72,7 @@ pub(crate) struct WizardPack {
 }
 
 impl WizardPack {
+    #[cfg(test)]
     fn question(&self, id: &str) -> Option<&WizardQuestion> {
         self.questions.iter().find(|q| q.id == id)
     }
@@ -220,6 +223,7 @@ pub(crate) fn validate_wizard_pack(value: &serde_json::Value) -> Result<WizardPa
 
 /// One typed answer key: the vocabulary key the branch map indexes by, plus
 /// the rendered (typed, free-text-free) answer text.
+#[cfg(test)]
 fn classify_answer(
     q: &WizardQuestion,
     given: Option<&serde_json::Value>,
@@ -253,6 +257,7 @@ fn classify_answer(
 /// along the branch the answers drive, abstaining (never inventing) on
 /// anything ambiguous or unanswered. The result lands through the existing
 /// `/webhooks/channel/{kind}` seam — this fn only mints the value.
+#[cfg(test)]
 pub(crate) fn assemble_answers(
     pack: &WizardPack,
     answers: &serde_json::Value,

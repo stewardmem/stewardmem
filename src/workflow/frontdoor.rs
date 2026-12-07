@@ -1,6 +1,8 @@
+#[cfg(test)]
 use brain_engine_sdk::policy::{Envelope, Worktype};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum IntentClass {
     Auth,
     StatusCheck,
@@ -22,9 +24,11 @@ pub enum IntentClass {
     RetentionOutreach,
 }
 
+#[cfg(test)]
 impl IntentClass {
     /// The universal-line thesis, decided at the front door: every intent
     /// class maps to a worktype (= run `kind`) with its own policy rows.
+    #[cfg(test)]
     pub fn worktype(&self) -> Worktype {
         match self {
             IntentClass::BoundedDiagnostic => Worktype::Troubleshoot,
@@ -50,6 +54,7 @@ impl IntentClass {
 /// the worktype must gather (tags shared with the engine crates) and the
 /// decision gates it must pass, in waterfall order. Pure data — no I/O, no
 /// judgment; the gates themselves live with their cores.
+#[cfg(test)]
 pub struct WorktypePolicy {
     pub kind: &'static str,
     pub required_evidence: &'static [&'static str],
@@ -57,6 +62,7 @@ pub struct WorktypePolicy {
 }
 
 /// The routing table itself — every worktype has exactly one row.
+#[cfg(test)]
 pub const WORKTYPE_TABLE: &[(&str, WorktypePolicy)] = &[
     (
         "troubleshoot",
@@ -134,6 +140,7 @@ pub const WORKTYPE_TABLE: &[(&str, WorktypePolicy)] = &[
 
 /// Resolve the policy row for a worktype kind string. Unknown kinds deny
 /// loudly (`None`) — the table is closed, like the vocabulary it routes.
+#[cfg(test)]
 pub fn worktype_policy(kind: &str) -> Option<&'static WorktypePolicy> {
     WORKTYPE_TABLE
         .iter()
@@ -159,6 +166,7 @@ pub fn worktype_skills(kind: &str) -> &'static [&'static str] {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum RouteDecision {
     Resolved { class: IntentClass, reason: String },
     Routed { reason: String },
@@ -166,6 +174,7 @@ pub enum RouteDecision {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub struct Handoff {
     pub conversation: String,
     pub intent: String,
@@ -179,8 +188,10 @@ pub struct Handoff {
 }
 
 /// The handover reason recorded when a complaint escalates to dispute.
+#[cfg(test)]
 pub const DISPUTE_REASON: &str = "dispute";
 
+#[cfg(test)]
 fn is_escape(input: &str) -> bool {
     let l = input.to_ascii_lowercase();
     l.contains("talk to a human")
@@ -194,6 +205,7 @@ fn is_escape(input: &str) -> bool {
 /// phrases that make ANY message safety-relevant regardless of its
 /// commercial framing. Substring match on the lowercased input; the
 /// vocabulary is data, pinned by tests.
+#[cfg(test)]
 fn safety_vocabulary(l: &str) -> bool {
     [
         "caught fire",
@@ -206,6 +218,7 @@ fn safety_vocabulary(l: &str) -> bool {
     .any(|k| l.contains(k))
 }
 
+#[cfg(test)]
 fn classify_rules(input: &str) -> Option<(IntentClass, String)> {
     let l = input.to_ascii_lowercase();
     // Safety screen FIRST: a safety-relevant complaint escalates to the
@@ -278,6 +291,7 @@ fn classify_rules(input: &str) -> Option<(IntentClass, String)> {
     None
 }
 
+#[cfg(test)]
 pub fn route(
     input: &str,
     envelope: &Envelope,
@@ -309,6 +323,7 @@ pub fn route(
 /// carries the complaint envelope (its own ack + response clocks) and the
 /// documented `dispute` reason — persisted downstream as an audit row
 /// reading `handover/dispute` (see `workflow::relay`).
+#[cfg(test)]
 pub fn escalate_complaint_dispute(
     input: &str,
     envelope: &Envelope,
@@ -329,17 +344,20 @@ pub fn escalate_complaint_dispute(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum DraftKind {
     TestLog,
     Packet,
     Knowledge,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub struct Draft {
     pub kind: DraftKind,
     pub content: String,
 }
 
+#[cfg(test)]
 pub fn post_call_drafts(steps: &[String]) -> Vec<Draft> {
     let log = steps.join("\n");
     vec![
@@ -356,12 +374,6 @@ pub fn post_call_drafts(steps: &[String]) -> Vec<Draft> {
             content: "knowledge gap proposal draft".into(),
         },
     ]
-}
-
-pub fn gap_action(similarity_units: i32) -> Option<DraftKind> {
-    use brain_engine_sdk::pure::qa_score::gap_decision;
-    // Every gap action funnels to the same HITL surface: a knowledge draft.
-    gap_decision(similarity_units).map(|_| DraftKind::Knowledge)
 }
 
 #[cfg(test)]

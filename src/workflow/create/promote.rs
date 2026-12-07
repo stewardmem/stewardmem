@@ -77,15 +77,6 @@ impl PromotionOutcome {
             PromotionOutcome::Authorized { .. } => "authorized",
         }
     }
-
-    pub(crate) fn claim_id(&self) -> &str {
-        match self {
-            PromotionOutcome::Disabled { claim_id }
-            | PromotionOutcome::NotHuman { claim_id }
-            | PromotionOutcome::TokenRejected { claim_id }
-            | PromotionOutcome::Authorized { claim_id, .. } => claim_id,
-        }
-    }
 }
 
 /// A single-use, expiring, digest-bound promotion token.

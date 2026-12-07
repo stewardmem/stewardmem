@@ -224,6 +224,9 @@ fn brace_span(lines: &[String], start_idx: usize, from_col: usize) -> Option<usi
                         return Some(idx + 1);
                     }
                 }
+                // A brace-less item (`const X: T = ...;`, `use ...;`) ends at
+                // its own semicolon; scanning on would swallow the next item.
+                ';' if !seen && depth == 0 => return Some(idx + 1),
                 _ => {}
             }
         }
@@ -611,43 +614,22 @@ fn r51_delegate_call_sites_are_the_gdl_recheck_seam() {
             });
         }
     }
-    // A production-SOURCE call site outside the chain is only tolerable if it is
-    // UNREACHABLE. `services.rs:361` (AgentsSvc::delegate) is exactly that case, and
-    // the proof is mechanical: the service registry is only ever entered through
-    // `resolve_profile` + `assemble`, and neither has a caller outside `services.rs`'s
-    // own `mod tests` — so the `web` profile that mounts `KEY_AGENTS` is resolved by
-    // tests only. Assert the UNREACHABILITY rather than assuming it, because the
-    // difference between "production source" and "reachable" is the whole point.
+    // No production-SOURCE call site may sit outside the chain. The one that
+    // once did (`AgentsSvc::delegate` in the unreachable service registry) was
+    // deleted with that registry (loops-harden-release item 12); a new one
+    // must prove its output reaches `parse_and_gate` before it lands here.
     let outside: Vec<&Site> = call_sites
         .iter()
         .filter(|s| s.file != "src/agentloop/subagents.rs" && s.file != "src/workflow/gdl.rs")
         .collect();
-    for s in &outside {
-        let services = strip_comments(&read_src("src/agentloop/services.rs"));
-        let tests_from = detector_a_module_boundary(&services).map_or(services.len(), |(a, _)| a);
-        // every key the profile could mount must be requested by a caller OUTSIDE tests
-        for entry in ["resolve_profile(", "assemble("] {
-            let prod_callers = services
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.contains(entry) && !l.trim_start().starts_with("pub(crate) fn"))
-                .filter(|(i, _)| *i + 1 < tests_from)
-                .count();
-            assert_eq!(
-                prod_callers, 0,
-                "{entry} now has {prod_callers} production caller(s) in services.rs, so the \
-                 delegate call at {}:{} may be REACHABLE. Re-derive the gate-law argument: a \
-                 reachable spawn path must prove its output reaches `parse_and_gate` before it \
-                 can change durable state, or it is a live finding.",
-                s.file, s.line
-            );
-        }
-        println!(
-            "note: {}:{} is production SOURCE but UNREACHABLE (no production caller of \
-             resolve_profile/assemble) — the unreachability argument holds",
-            s.file, s.line
-        );
-    }
+    assert!(
+        outside.is_empty(),
+        "a production delegate call site sits outside the gated chain: {:?}",
+        outside
+            .iter()
+            .map(|s| format!("{}:{}", s.file, s.line))
+            .collect::<Vec<_>>()
+    );
 
     // The GDL seam specifically: exactly one, and it is the root of the chain.
     let gdl_sites: Vec<&Site> = call_sites

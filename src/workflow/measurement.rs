@@ -37,6 +37,7 @@
 //! reachable through [`falsify`].
 
 use crate::workflow::create::replay_gate::{ReplayGateVerdict, classify_replay};
+#[cfg(test)]
 use crate::workflow::delivery::ReplayReport;
 use rusqlite::Connection;
 
@@ -150,6 +151,7 @@ pub enum FalsificationOutcome {
 /// `falsify` is **crate-private**: its parameter is the crate-private
 /// `ReplayReport`, and a public signature cannot name a private type. External
 /// callers use [`falsify_verdict`], which is the same decision.
+#[cfg(test)]
 pub(crate) fn falsify(
     configuration: MeasurementConfiguration,
     subject: &str,

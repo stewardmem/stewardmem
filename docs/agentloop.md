@@ -173,9 +173,8 @@ Humans enter at the edges this loop deliberately leaves open:
   unknown roles, and `agent@loopback` bearers are refused before any
   secret, DNS, or provider work (era-pin: v1.29.0, 2026-09-25, "GDL
   boundary, governed decisions, and model identity").
-- **Stuck is human-routed, not machine-resolved.** The workflow driver
-  carries the `AskHuman` stop verdict (`src/workflow/driver.rs`), and the
-  operator answers through `POST /workflow/runs/{id}/handoff/decision` and
+- **Stuck is human-routed, not machine-resolved.** The operator answers
+  through `POST /workflow/runs/{id}/handoff/decision` and
   `POST /workflow/runs/{id}/back-referral/return` (era-pin: v1.28.92,
   2026-09-22).
 - **Close proposes; only the gate disposes.** On resolve the loop enqueues
@@ -221,13 +220,6 @@ Humans enter at the edges this loop deliberately leaves open:
   fixed kernel reasons only). Compaction commits carry their probe report
   (`control:compaction_probe`: probes, pre/post hits, lost-per-mille,
   degraded) beside the summary event.
-- **Inspect the assembly, not the environment.** The `ctx.*` service tree
-  (`ctx.tools`, `ctx.llm`, `ctx.sessions`, `ctx.systemPrompt`,
-  `ctx.compaction`, `ctx.sandbox`, `ctx.agents`, `ctx.agentLoop`,
-  `ctx.evidence`, `ctx.scoring`; `web` vs `headless` profiles in
-  `src/agentloop/services.rs`) renders through a pure, env-blind inspector:
-  profile name, mounted keys, scalar config, provider **name** only —
-  `sandbox: unavailable (denied)`, always.
 
 ## Honest limits
 

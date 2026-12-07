@@ -17,7 +17,10 @@
 
 use crate::workflow::shifts::{RingView, Shift};
 
+// The file is shared with the `brain` bin, which calls its parsers; the
+// library uses only the schema version (and the parsers in its tests).
 #[path = "../bin_common/wfm_import.rs"]
+#[allow(dead_code)]
 mod bin_common_wfm_import;
 
 pub(crate) use bin_common_wfm_import::WFM_SCHEMA_VERSION;

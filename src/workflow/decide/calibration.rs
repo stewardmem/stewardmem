@@ -5,11 +5,13 @@
 //! (0..=10000), and anything off the ≤4-decimal grid refuses instead of
 //! clamping.
 
+#[cfg(test)]
 use super::sequence::QType;
 
 /// Confidence = 1 − H/ln(k) over the probability vector, clipped 0..1;
 /// `k < 2` (a coin or a single option) is perfectly confident by the
 /// source's convention.
+#[cfg(test)]
 pub(crate) fn confidence_from_probs(p: &[f32], k: usize) -> f32 {
     if k < 2 || p.is_empty() {
         return 1.0;
@@ -25,6 +27,7 @@ pub(crate) fn confidence_from_probs(p: &[f32], k: usize) -> f32 {
 
 /// The temperature bucket key: `{type}:{2|3-5|6-10|11+}` — one fitted
 /// temperature per option-count band per question type.
+#[cfg(test)]
 pub(crate) fn temp_bucket(qtype: QType, k: usize) -> String {
     let band = match k {
         0..=2 => "2",
@@ -74,6 +77,7 @@ pub(crate) fn ece_score(conf: &[f32], correct: &[bool], bins: usize) -> f32 {
 }
 
 /// Numerically-stable in-place softmax (the post-step boundary helper).
+#[cfg(test)]
 pub(crate) fn softmax_inplace(z: &mut [f32]) {
     let Some(max) = z.iter().copied().max_by(|a, b| a.total_cmp(b)) else {
         return;
@@ -115,6 +119,7 @@ pub(crate) fn score_to_units(s: f32) -> Option<u32> {
 }
 
 /// The display-only inverse (never a store path — units are the law).
+#[cfg(test)]
 pub(crate) fn units_to_f32(u: u32) -> f32 {
     u as f32 / 10_000.0
 }
@@ -238,32 +243,16 @@ mod tests {
     // ── the source scan (the rubric pin, enforced at the file boundary) ──
     #[test]
     fn no_f32_in_decide_math_outside_boundary() {
-        // calibration.rs (this file) is THE conversion boundary this round;
-        // lang.rs/router.rs may carry the detection-fraction signatures only
-        // (their f32 is display measurement, never a stored score); the
-        // transport-free modules carry none at all. inference.rs is the
-        // Phase 1 file and does not exist yet.
-        for (file, allowed) in [
-            ("mod.rs", false),
-            ("sequence.rs", false),
-            ("presets.rs", false),
-            ("lang.rs", true),
-            ("router.rs", true),
+        // calibration.rs (this file) is THE conversion boundary; the other
+        // decide modules carry no f32 at all.
+        for (file, source) in [
+            ("mod.rs", include_str!("mod.rs")),
+            ("sequence.rs", include_str!("sequence.rs")),
         ] {
-            let source = match file {
-                "mod.rs" => include_str!("mod.rs"),
-                "sequence.rs" => include_str!("sequence.rs"),
-                "presets.rs" => include_str!("presets.rs"),
-                "lang.rs" => include_str!("lang.rs"),
-                "router.rs" => include_str!("router.rs"),
-                _ => unreachable!("test table"),
-            };
-            if !allowed {
-                assert!(
-                    !source.contains("f32"),
-                    "{file} must carry no f32 — the units boundary is calibration.rs"
-                );
-            }
+            assert!(
+                !source.contains("f32"),
+                "{file} must carry no f32 — the units boundary is calibration.rs"
+            );
         }
         // calibration.rs itself: units only leave through score_to_units.
         let me = include_str!("calibration.rs");

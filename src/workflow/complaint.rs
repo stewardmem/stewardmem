@@ -172,7 +172,6 @@ pub(crate) fn transition(
 /// `coc: max_goodwill_cents=<n>`.
 pub(crate) struct ConductClause {
     pub(crate) clause_id: String,
-    pub(crate) excerpt: String,
     pub(crate) excludes: Vec<RemedyKind>,
     pub(crate) max_goodwill_cents: Option<i64>,
 }
@@ -197,7 +196,6 @@ fn parse_clause(clause_id: &str, body: &str) -> ConductClause {
     }
     ConductClause {
         clause_id: clause_id.to_string(),
-        excerpt: body.chars().take(512).collect(),
         excludes,
         max_goodwill_cents,
     }

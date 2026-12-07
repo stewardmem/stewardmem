@@ -548,6 +548,7 @@ fn fail_all_pending(
 /// layout first, then the plain swift-build layout). ONE list, shared by
 /// the chat spawn path's callers and every lane that drives the real child,
 /// so a build-layout change moves all of them together.
+#[cfg(test)]
 pub(crate) fn bridge_path_candidates() -> Vec<std::path::PathBuf> {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     vec![

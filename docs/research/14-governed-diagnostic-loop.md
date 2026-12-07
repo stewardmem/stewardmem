@@ -102,11 +102,11 @@ de-identified under a dual gate with frozen train/holdout partitions.
 - **Acuity is advisory by construction.** Monitor-only beside P-class; a
   deployment that wants acuity to bind resourcing must say so explicitly
   (no such knob exists today).
-- **Local judgment is ungated potential until 1.32.8 stamps.** Phase 0 is
-  pure math with 134 tests and no production caller: the one consumer in the
-  tree is `src/workflow/harness/models/decide_adapter.rs`, which maps the
-  shipped `TypedQuestion`/`route()` vocabulary onto the SDK's decision seam and
-  may only propose. Base checkpoints are weak
+- **Local judgment is ungated potential until 1.32.8 stamps.** Phase 0
+  was pure math with no production caller; its router, language analysis,
+  presets and decide adapter were deleted as dead code in the
+  loops-harden-release round (the calibration and typed-question modules
+  stay, because live code uses them). Base checkpoints are weak
   zero-shot, measured at **0.362** on typed decisions against a **0.318**
   random baseline, so near-chance rather than usable. A separate figure that
   circulates as "73%" is a *video-reported* result for a different model on

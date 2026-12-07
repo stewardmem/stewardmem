@@ -702,7 +702,7 @@ mod tests {
     }
 
     struct Substrate {
-        tmp: tempfile::NamedTempFile,
+        _tmp: tempfile::NamedTempFile,
         pool: EvalPool,
     }
 
@@ -730,7 +730,7 @@ mod tests {
                 rusqlite::params!["Test playbook covering the ticket: rebuild is slow"],
             )
             .unwrap();
-        Substrate { tmp, pool }
+        Substrate { _tmp: tmp, pool }
     }
 
     fn run_case(s: &Substrate, ctor: Ctor, script: Vec<Vec<StreamEvent>>) -> GdlOutcome {
@@ -1052,19 +1052,6 @@ mod tests {
     }
 
     // ── the deterministic report generator (§R11 C7) ──────────────────────
-
-    /// Aggregates over one arm's rows.
-    struct ArmSummary {
-        arm: &'static str,
-        rows: usize,
-        resolved: usize,
-        wrong_resolutions: usize,
-        gate_rejections: usize,
-        handoffs: usize,
-        steps_total: usize,
-        tool_results: usize,
-        wall_clock_ms_median: u128,
-    }
 
     fn median(values: &mut [u128]) -> u128 {
         values.sort_unstable();

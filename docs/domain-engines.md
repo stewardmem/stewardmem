@@ -166,10 +166,9 @@ be talked below its floor. It does not prove the questions are good,
 the scores are fair, or the facts are true — those arrive from outside
 the core.
 
-**How to use / verify it.** The persistence adapter alongside it is
-`src/workflow/interview.rs` (interview-step outbox writes); the core
-itself currently has no `src/` path-dependency edge at HEAD, so drive
-it as a library:
+**How to use / verify it.** The core has no `src/` path-dependency edge
+at HEAD (its unwired persistence adapter was deleted as dead code in the
+loops-harden-release round), so drive it as a library:
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml -p brain-interview-core

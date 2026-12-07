@@ -42,7 +42,7 @@ fn read(rel: &str) -> String {
 #[test]
 fn production_builds_keep_promotion_disabled() {
     let src = common::code_only(&read("src/workflow/create/promote.rs"));
-    let production = match src.find("#[cfg(test)]") {
+    let production = match src.find("#[cfg(test)]\nmod ") {
         Some(idx) => &src[..idx],
         None => src.as_str(),
     };
@@ -60,7 +60,7 @@ fn production_builds_keep_promotion_disabled() {
 #[test]
 fn the_production_switch_has_no_configuration_reach() {
     let src = common::code_only(&read("src/workflow/create/promote.rs"));
-    let production = match src.find("#[cfg(test)]") {
+    let production = match src.find("#[cfg(test)]\nmod ") {
         Some(idx) => &src[..idx],
         None => src.as_str(),
     };

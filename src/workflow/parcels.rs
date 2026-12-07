@@ -486,7 +486,6 @@ pub fn import_parcel(conn: &Connection, draft: &ImportDraft) -> Result<ImportOut
 #[derive(Debug)]
 pub struct LedgerRow {
     pub id: i64,
-    pub domain: String,
     pub direction: String,
     pub parcel_hash: String,
     pub signer: String,
@@ -503,19 +502,18 @@ pub fn list_ledger(
     limit: i64,
 ) -> Result<Vec<LedgerRow>, ParcelError> {
     conn.prepare(
-        "SELECT id, domain, direction, parcel_hash, signer, row_count, reviewer, created_at
+        "SELECT id, direction, parcel_hash, signer, row_count, reviewer, created_at
            FROM parcel_ledger WHERE domain = ?1 ORDER BY id LIMIT ?2 OFFSET ?3",
     )?
     .query_map(params![domain, limit.clamp(0, 200), offset.max(0)], |r| {
         Ok(LedgerRow {
             id: r.get(0)?,
-            domain: r.get(1)?,
-            direction: r.get(2)?,
-            parcel_hash: r.get(3)?,
-            signer: r.get(4)?,
-            row_count: r.get(5)?,
-            reviewer: r.get(6)?,
-            created_at: r.get(7)?,
+            direction: r.get(1)?,
+            parcel_hash: r.get(2)?,
+            signer: r.get(3)?,
+            row_count: r.get(4)?,
+            reviewer: r.get(5)?,
+            created_at: r.get(6)?,
         })
     })?
     .collect::<Result<Vec<_>, _>>()
@@ -554,7 +552,8 @@ mod tests {
         conn.last_insert_rowid()
     }
 
-    struct OperatorKey(tempfile::TempDir);
+    // The directory is held for its Drop (it removes the key file).
+    struct OperatorKey(#[allow(dead_code)] tempfile::TempDir);
     impl OperatorKey {
         fn new() -> OperatorKey {
             let dir = tempfile::TempDir::new().unwrap();
@@ -571,10 +570,6 @@ mod tests {
             // SAFETY: single-threaded under ENV_LOCK — the documented env-mutation posture.
             unsafe { std::env::set_var("BRAIN_UMP_KEY_DIR", dir.path()) };
             OperatorKey(dir)
-        }
-        fn did(&self) -> String {
-            let (_, sk) = crate::handlers::ump::operator_signing_key().unwrap();
-            crate::ump_integrity::did_key_from_ed25519(&sk.verifying_key().to_bytes())
         }
     }
     impl Drop for OperatorKey {

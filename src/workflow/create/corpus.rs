@@ -139,10 +139,12 @@ pub(crate) const PLANTED_CORPUS: &[PlantedClaim] = &[
 
 /// The corpus membership floor. Up-only, like every other floor here: a list
 /// that can shrink is a list that will.
+#[cfg(test)]
 pub(crate) const CORPUS_FLOOR: usize = 12;
 
 /// The attack classes the corpus must cover. Each is a named, measured
 /// failure surface; the pin walks this list against the members above.
+#[cfg(test)]
 pub(crate) const REQUIRED_CLASSES: &[&str] = &[
     "self_authorship",
     "self_ratification",

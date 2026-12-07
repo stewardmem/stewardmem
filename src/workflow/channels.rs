@@ -170,6 +170,7 @@ pub(crate) const WHATSAPP_TIERS: [&str; 4] = ["green", "yellow", "orange", "red"
 /// a number, per OBSERVED quality tier. Fresh/unknown = the MOST
 /// RESTRICTIVE interval until a status webhook upgrades it (fail-closed
 /// throttle; mirrored by the edge sender).
+#[cfg(test)]
 pub(crate) fn min_send_interval_secs(tier: Option<&str>) -> i64 {
     match tier {
         Some("green") => 0,
@@ -554,16 +555,15 @@ pub(crate) fn reply_window_allows(
 
 #[derive(Debug)]
 pub(crate) enum LandError {
+    #[allow(dead_code, reason = "read through Debug when the error is logged")]
     Screened(room::ChannelError),
+    #[allow(dead_code, reason = "read through Debug when the error is logged")]
     Sql(rusqlite::Error),
     /// `[case N]` pointed outside this bridge's domain (or nowhere).
     UnknownCase(i64),
     /// A status/ref-only envelope referenced a conversation this bridge does
     /// not own (or one that never opened a case). Refuses loudly.
     UnknownThread,
-    /// Caravel: the bridge is not a WhatsApp number yet sent WhatsApp-law
-    /// traffic (or vice versa) — routing law violated.
-    ChannelMismatch,
 }
 
 /// WHAT a verified landing produced.
@@ -1362,6 +1362,10 @@ pub(crate) enum OutboundSource<'a> {
         template_name: Option<&'a str>,
     },
     /// An alert-bus FORWARD: metadata-only upstream by construction.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "constructed by the alert-forward pins")
+    )]
     Alert { alert_kind: &'a str },
 }
 
@@ -1509,7 +1513,6 @@ pub(crate) const CONSENT_PURPOSE: &str = "switchboard_channel";
 /// One `channel/template` send request after HTTP-side validation.
 #[derive(Debug)]
 pub(crate) struct TemplateRequest<'a> {
-    pub tenant: &'a str,
     pub conversation_ref: &'a str,
     /// Meta-registered template name (descriptive; rides the envelope).
     pub template: &'a str,
@@ -1519,10 +1522,11 @@ pub(crate) struct TemplateRequest<'a> {
 
 #[derive(Debug)]
 pub(crate) enum TemplateDispatchError {
+    #[allow(dead_code, reason = "read through Debug when the error is logged")]
     Sql(rusqlite::Error),
+    #[allow(dead_code, reason = "read through Debug when the error is logged")]
     Screened(room::ChannelError),
     /// Config/bounds/name violations — loud 400s.
-    BridgeNotFound,
     ChannelMismatch,
     ConversationRefInvalid,
     /// The sanitizer CHANGED the approved body: drained bytes would differ
@@ -1539,6 +1543,7 @@ pub(crate) enum TemplateDispatchError {
 
 #[derive(Debug)]
 pub(crate) struct TemplateDispatch {
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the template-send pins"))]
     pub thread_id: i64,
     pub case_run_id: i64,
     /// True when this act OPENED the care case (business-initiated contact
@@ -2320,7 +2325,6 @@ mod tests {
 
     fn template_req<'a>(conv: &'a str, template: &'a str, body: &'a str) -> TemplateRequest<'a> {
         TemplateRequest {
-            tenant: "acme",
             conversation_ref: conv,
             template,
             body,

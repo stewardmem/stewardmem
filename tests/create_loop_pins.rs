@@ -32,12 +32,13 @@ fn exists(rel: &str) -> bool {
     repo_root().join(rel).exists()
 }
 
-/// The production region of a source file: everything before the first
-/// `#[cfg(test)]` item. A scan that reads a test module is a scan that can be
+/// The production region of a source file: everything before its
+/// `#[cfg(test)] mod tests` (a test-only item above it stays in the region,
+/// which only ever adds text the scan must already tolerate). A scan that reads a test module is a scan that can be
 /// satisfied by the test's own text.
 fn production(rel: &str) -> String {
     let text = read_repo(rel);
-    match text.find("#[cfg(test)]") {
+    match text.find("#[cfg(test)]\nmod ") {
         Some(at) => text[..at].to_string(),
         None => text,
     }

@@ -179,6 +179,7 @@ const GDL_PACK_FILES: &[(&str, &str)] = &[
 /// The census cannot link `gold-sets`, so the agreement between this decoder and
 /// the crate's declared shape is checked by reading the declaration rather than
 /// by calling it. The `r46_evidence_pins.rs` idiom.
+#[cfg(test)]
 pub(crate) const GOLD_SETS_DECLARATION: &str = include_str!("../../crates/gold-sets/src/lib.rs");
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -399,6 +400,7 @@ impl Census {
 
     /// Is the census clean? **Only when every cell is [`CellVerdict::Stable`].**
     /// An unmeasured cell is not a pass, so it does not leave the census clean.
+    #[cfg(test)]
     pub(crate) fn is_clean(&self) -> bool {
         !self.results.is_empty()
             && self
@@ -408,6 +410,7 @@ impl Census {
     }
 
     /// The total absolute movement across every baselined cell, in units.
+    #[cfg(test)]
     pub(crate) fn total_drift_units(&self) -> i64 {
         self.results
             .iter()

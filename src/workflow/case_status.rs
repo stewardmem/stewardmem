@@ -207,6 +207,7 @@ pub(crate) fn revoke(conn: &Connection, run_id: i64, now: i64) -> Result<(), Cas
 
 /// The live refs a build consumes: never revoked. Static artifact = these
 /// are the only runs whose status pages exist.
+#[cfg(test)]
 pub(crate) fn live_refs(conn: &Connection) -> Result<Vec<(i64, String)>, CaseStatusError> {
     let mut stmt = conn.prepare(
         "SELECT run_id, ref FROM case_status_refs
