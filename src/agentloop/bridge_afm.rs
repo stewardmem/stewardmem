@@ -177,7 +177,17 @@ impl AfmBridge {
     /// consumer of stdout; every line routes by id to the registered sender,
     /// and a dead child fails all pending turns at once.
     pub fn spawn(path: &Path) -> Result<Arc<Self>, BridgeError> {
+        // A cleared environment: the kernel's secrets and knobs never reach
+        // the child; it keeps only what a macOS process needs to start.
+        let keep = std::env::vars_os().filter(|(key, _)| {
+            matches!(
+                key.to_string_lossy().as_ref(),
+                "PATH" | "HOME" | "TMPDIR" | "LANG" | "LC_ALL" | "LC_CTYPE" | "USER"
+            )
+        });
         let mut child = Command::new(path)
+            .env_clear()
+            .envs(keep)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -432,6 +442,25 @@ impl AfmBridge {
     }
 }
 
+/// The child dies with its bridge: killed, then reaped, so a dropped
+/// bridge (a respawn, the process ending its use) leaves no process behind.
+impl Drop for AfmBridge {
+    fn drop(&mut self) {
+        let child = match self.child.get_mut() {
+            Ok(child) => child,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Err(e) = child.kill()
+            && e.kind() != std::io::ErrorKind::InvalidInput
+        {
+            tracing::debug!(error = %e, "afm bridge: child already gone");
+        }
+        if let Err(e) = child.wait() {
+            tracing::warn!(error = %e, "afm bridge: reap failed");
+        }
+    }
+}
+
 /// Route one parsed stdout line to its pending sender (or cache capabilities
 /// in-flight via a synthetic Final — see `capabilities()`).
 fn route_line(
@@ -598,6 +627,70 @@ pub fn chat_bridge() -> Option<Arc<AfmBridge>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stub_bridge(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("afm-stub");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        path
+    }
+
+    /// The child sees a cleared environment: the kernel's own variables
+    /// (here cargo's, standing in for a secret) never reach it.
+    #[test]
+    fn the_bridge_child_gets_a_cleared_environment() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let out = dir.path().join("env.txt");
+        let stub = stub_bridge(dir.path(), &format!("env > '{}'\nsleep 5", out.display()));
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "cargo sets it"
+        );
+        let bridge = AfmBridge::spawn(&stub).expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !out.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let env = std::fs::read_to_string(&out).expect("the stub wrote its env");
+        drop(bridge);
+        assert!(!env.contains("CARGO_MANIFEST_DIR"), "{env}");
+    }
+
+    /// Dropping the bridge kills and reaps its child.
+    #[test]
+    fn dropping_the_bridge_kills_its_child() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let pidfile = dir.path().join("pid");
+        let stub = stub_bridge(
+            dir.path(),
+            &format!("echo $$ > '{}'\nexec sleep 300", pidfile.display()),
+        );
+        let bridge = AfmBridge::spawn(&stub).expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !pidfile.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid = std::fs::read_to_string(&pidfile)
+            .expect("pid")
+            .trim()
+            .to_owned();
+        drop(bridge);
+        let alive = || {
+            let out = std::process::Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .expect("ps");
+            let stat = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            !stat.is_empty() && !stat.starts_with('Z')
+        };
+        let gone_by = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while alive() && std::time::Instant::now() < gone_by {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!alive(), "the bridge child {pid} outlived its bridge");
+    }
 
     /// The pinned protocol: drive the REAL bridge binary when it is built
     /// (the suite's own build produces it), asserting the wire contract the

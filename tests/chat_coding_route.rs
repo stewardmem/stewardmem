@@ -1396,7 +1396,11 @@ fn the_route_runs_its_blocking_calls_off_the_async_workers() {
     )
     .expect("the handler source");
     let lines: Vec<&str> = src.lines().collect();
-    for call in ["create_worktree(", "remove_worktree(", "live_wire_provider("] {
+    for call in [
+        "create_worktree(",
+        "remove_worktree(",
+        "live_wire_provider(",
+    ] {
         let sites: Vec<usize> = lines
             .iter()
             .enumerate()
