@@ -642,8 +642,8 @@ fn restore_written(root: &Path, written: &[&Step]) {
     }
 }
 
-/// A rejected change set's worktree, removed. Called after the rejection
-/// committed; any other kind, an unreadable row, or a path that is not a
+/// A rejected or expired change set's worktree, removed. Called after the
+/// rejection or the TTL expiry committed; any other kind, an unreadable row, or a path that is not a
 /// run worktree of a registered root is left alone.
 pub fn discard_rejected(conn: &rusqlite::Connection, id: i64, projects: &[RegisteredProject]) {
     let row: Option<(String, String)> = conn

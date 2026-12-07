@@ -1317,6 +1317,54 @@ async fn a_narrowed_stored_set_is_refused_at_apply() {
     remove_run_worktrees(&root);
 }
 
+/// AN EXPIRED CHANGE SET IS DISCARDED LIKE A REJECTED ONE (loops-harden
+/// safe fix): the approval past the review window is refused
+/// `proposal_expired`, nothing is written, and the run's copy is removed.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_expired_change_set_removes_the_copy() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let (_dir, root, state, events, _stub) = run_once("c3-expired").await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let id = ready["proposal_id"].as_i64().expect("id");
+    assert!(
+        run_worktree(&root).is_some(),
+        "the copy exists before expiry"
+    );
+    let conn = state.pool.get().expect("conn");
+    let content: String = conn
+        .query_row("SELECT content FROM proposals WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("content");
+    conn.execute(
+        "UPDATE proposals SET created_at = created_at - 400 * 86400 WHERE id = ?1",
+        [id],
+    )
+    .expect("age the row past the window");
+    drop(conn);
+    let digest = brain_server::handlers::gate::review_digest(&content);
+    let (status, json) = post_json(
+        state,
+        &format!("/proposals/{id}/approve?digest={digest}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(code_of(&json), "proposal_expired", "{json}");
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "nothing written"
+    );
+    let left = run_worktree(&root);
+    remove_run_worktrees(&root);
+    assert_eq!(left, None, "the expired run's copy is removed");
+}
+
 /// THE KIND IS THE KERNEL'S: no caller can file a change set through the
 /// ingest route, so an approval can only ever apply what a run produced.
 #[tokio::test]

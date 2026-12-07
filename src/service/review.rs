@@ -683,6 +683,13 @@ pub fn expire_if_stale(
         crate::audit::AuditStatus::Ok,
         "proposal_expired",
     );
+    // An expired coding change set ends its run like a rejected one: the
+    // run's copy of the project is removed (any other kind is left alone).
+    crate::service::coding_change_set::discard_rejected(
+        conn,
+        id,
+        &crate::config::coding_projects(),
+    );
     Ok(false)
 }
 
