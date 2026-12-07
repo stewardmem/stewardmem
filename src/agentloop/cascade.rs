@@ -32,12 +32,9 @@
 //!   is a returned value; what the CALLER does with it is the caller's
 //!   governed lane.
 
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the cascade's tier surface (writer and frontier escalation) has no production caller yet; its laws are pinned by tests/cascade_source_pins.rs and its run by the witness test"
-    )
+#![allow(
+    dead_code,
+    reason = "the cascade's tier surface (writer and frontier escalation) has no caller yet; its laws are pinned by tests/cascade_source_pins.rs and docs/TIERED_CASCADE.md describes it"
 )]
 
 use crate::agentloop::bridge_afm::{BridgeEvent, BridgeTurn};
@@ -342,7 +339,6 @@ pub(crate) struct EvidenceChunk {
     pub(crate) hit_index: usize,
     pub(crate) chunk_id: i64,
     pub(crate) score: f32,
-    pub(crate) title: Option<String>,
     pub(crate) content: String,
     /// The substrate's structured provenance (`search::Evidence`): line
     /// span, heading path, source URI, revision id, validity window.
@@ -367,7 +363,6 @@ pub(crate) fn evidence_from_results(
             hit_index,
             chunk_id: r.id,
             score: r.score,
-            title: r.title.clone(),
             content: r.content.clone(),
             provenance: r.evidence.clone(),
         })
@@ -439,12 +434,11 @@ pub(crate) struct JudgedClaim {
     pub(crate) cites: Vec<usize>,
 }
 
-/// The kernel gate's verdict on one writer answer: the prose (verbatim), the
-/// verified claims, and the abstain flag — TRUE when NO sentence verifies
+/// The kernel gate's verdict on one writer answer: the verified claims and
+/// the abstain flag — TRUE when NO sentence verifies
 /// against any evidence (the zero-hit abstain, the deterministic gate).
 #[derive(Debug, Clone)]
 pub(crate) struct JudgedAnswer {
-    pub(crate) prose: String,
     pub(crate) claims: Vec<JudgedClaim>,
     pub(crate) abstained: bool,
 }
@@ -496,7 +490,6 @@ pub(crate) fn judge_answer(prose: &str, evidence: &[EvidenceChunk]) -> JudgedAns
         }
     }
     JudgedAnswer {
-        prose: prose.to_string(),
         abstained: claims.is_empty(),
         claims,
     }
@@ -1181,7 +1174,6 @@ pub(crate) mod tests {
             let r = crate::SearchResult {
                 id: 7,
                 score: 0.9,
-                title: Some("t1".into()),
                 content: "The chunk content rides verbatim.".into(),
                 ..Default::default()
             };
@@ -1229,7 +1221,6 @@ pub(crate) mod tests {
                 hit_index: i,
                 chunk_id: i as i64,
                 score: 0.5,
-                title: None,
                 content: long.clone(),
                 provenance: None,
             })
@@ -1291,7 +1282,6 @@ pub(crate) mod tests {
             hit_index: 0,
             chunk_id: 1,
             score: 0.9,
-            title: None,
             content: "vSAN storage policies set FTT failures to tolerate and FTM per VM.".into(),
             provenance: None,
         }];
@@ -1311,7 +1301,6 @@ pub(crate) mod tests {
                 hit_index: 0,
                 chunk_id: 1,
                 score: 0.9,
-                title: None,
                 content: "vSAN storage policies set FTT failures to tolerate and FTM per VM.".into(),
                 provenance: None,
             },
@@ -1319,7 +1308,6 @@ pub(crate) mod tests {
                 hit_index: 1,
                 chunk_id: 2,
                 score: 0.7,
-                title: None,
                 content: "PowerFlex protection domains map fault sets to failure boundaries across SDS storage pools.".into(),
                 provenance: None,
             },
