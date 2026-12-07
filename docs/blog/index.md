@@ -39,5 +39,6 @@ proof map.
 - [EO 131 and the registry that refuses to guess](./30-eo-131-and-the-registry-that-refuses-to-guess.md), *the Philippines put an AI governance framework over every agency this month. The honest question is not "are we compliant" — it is whether a machine can tell, on any date, which rules it is governed by, and prove it (2026-11-23)*
 
 - [A label nobody earned](./31-a-label-nobody-earned.md), *four ways a memory answer carried a verdict nothing had checked, each measured and closed — and the cap that was not the limiter*
+- [Four loops, and the run that could reach git](./32-four-loops-and-the-run-that-could-reach-git.md), *v1.29.52: the four agent loops, how a coding run from the chat works, the git escape the loop audit found, and the release that failed its Linux build first (2026-12-08)*
 
 Positions and one-liners live in the [media kit](../media-kit.md).
