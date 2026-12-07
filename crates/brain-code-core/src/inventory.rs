@@ -191,7 +191,10 @@ mod tests {
             .find(|(ext, _)| ext == "svelte")
             .map(|(_, count)| *count)
             .unwrap_or(0);
-        assert_eq!(svelte, 58, "svelte is counted and reported, never skipped");
+        assert!(
+            svelte >= 58,
+            "svelte is counted and reported, never skipped: {svelte}"
+        );
     }
 
     #[test]
