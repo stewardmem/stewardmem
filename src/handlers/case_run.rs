@@ -406,6 +406,12 @@ async fn build_http_provider_from_server_profile() -> Result<Arc<dyn LlmProvider
     build_provider(profile, auth_header)
 }
 
+/// The GDL provider's per-request deadlines. Each is below the next: a
+/// first-byte deadline above the total one could never fire.
+const GDL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const GDL_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(20);
+const GDL_TOTAL_TIMEOUT: Duration = Duration::from_secs(25);
+
 fn build_provider(
     profile: crate::config::GdlProviderProfile,
     auth_header: String,
@@ -414,9 +420,9 @@ fn build_provider(
         base_url: profile.base_url,
         model: profile.model,
         auth_header,
-        connect_timeout: Duration::from_secs(5),
-        first_byte_timeout: Duration::from_secs(30),
-        total_timeout: Duration::from_secs(25),
+        connect_timeout: GDL_CONNECT_TIMEOUT,
+        first_byte_timeout: GDL_FIRST_BYTE_TIMEOUT,
+        total_timeout: GDL_TOTAL_TIMEOUT,
         max_response_bytes: crate::agentloop::provider_http::DEFAULT_MAX_RESPONSE_BYTES,
     };
     let provider: Arc<dyn LlmProvider> = HttpProvider::new(cfg).map_err(provider_endpoint_error)?;
@@ -473,6 +479,14 @@ pub(crate) mod tests {
             "settled after the drop"
         );
         assert!(cancel.is_cancelled(), "the drop cancelled the case");
+    }
+
+    #[test]
+    fn the_gdl_provider_deadlines_nest() {
+        const {
+            assert!(GDL_CONNECT_TIMEOUT.as_secs() < GDL_FIRST_BYTE_TIMEOUT.as_secs());
+            assert!(GDL_FIRST_BYTE_TIMEOUT.as_secs() < GDL_TOTAL_TIMEOUT.as_secs());
+        }
     }
 
     #[test]
