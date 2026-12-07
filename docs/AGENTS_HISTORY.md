@@ -16294,3 +16294,12 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > v1.29.52 docs pass merged, both folded into the Engineering record, the
 > full gate suite run again, and the local tag moved to the new release
 > commit. Nothing pushed.
+>
+> Second re-cut (2026-12-08): the first tag push failed the Linux build
+> (the dead-code pass had gated the Landlock and gjc sandbox items to
+> tests); nothing published. The Linux fix (`ee90e181`) and the
+> operator's dependency refresh (`4ddaff9b`, from the
+> `dep-refresh-snapshot` branch, minus four stale doc copies) ride the
+> same v1.29.52. The full gate suite ran on the combined tree, with a
+> Linux cross-clippy lane added. Nothing pushed; the tag is left to
+> `scripts/release.sh`.

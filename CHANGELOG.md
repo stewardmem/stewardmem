@@ -13,7 +13,7 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [1.29.52] — 2026-12-07 — a conversation can start a coding run, every agent loop is hardened, and the chat's labels are earned
+## [1.29.52] — 2026-12-07 — a conversation can start a coding run, every agent loop is hardened, the chat's labels are earned, and the dependencies are refreshed
 
 Four rounds since 1.29.51. A conversation in the chat can now start a
 coding run in a copy of a registered project, watch its tools, and
@@ -26,7 +26,9 @@ and the case runner) closed its decisions as harden and correct: the
 coding run cannot reach git, gjc runs confined on macOS, every write on
 those paths audits or fails, and no loop can be panicked by its input.
 The port's bench harness grew its wires and preregistered addenda; its
-runs are recorded, not scored.
+runs are recorded, not scored. Every dependency moved to its newest
+release, and four crates are vendored where an upstream pin blocked a
+security or maintenance fix.
 
 ### Release notes
 
@@ -127,6 +129,36 @@ runs are recorded, not scored.
   (`86a92759`).
 - **Dead code removed** from the agent loop and workflow modules
   (`94952f19`).
+
+**Improvements**
+
+- **The SQLite stack:** rusqlite 0.43.0 with r2d2_sqlite 0.38.0 in both
+  workspaces. The bundled SQLite stays 3.54.1 (`4ddaff9b`).
+- **Embeddings:** fastembed 7.8.0 with ort 2.0.0-rc.15, which now links
+  on the macOS 27.2 SDK, and model2vec-rs 0.6.0. The model2vec golden
+  embeddings are unchanged (`4ddaff9b`).
+- **chrono is replaced by jiff 1.1** in the server and channel-bridge.
+  chrono is unmaintained (RUSTSEC-2026-0543). Timestamps keep their
+  `+00:00` wire shape (`4ddaff9b`).
+- **Vendored, each with its license and a delete-when trigger in
+  `vendor/README.md`:** pdf-extract (on lopdf 0.48, which drops the
+  unmaintained ttf-parser, RUSTSEC-2026-0192), tokenizers (paste
+  replaced by pastey, RUSTSEC-2024-0436), model2vec-rs (hf-hub 0.5 and
+  ureq 3, RUSTSEC-2025-0119), and in signal-gateway phonenumber (postcard
+  without heapless 0.7, RUSTSEC-2026-0574 to -0582). The vendored
+  sqlx-sqlite copy is deleted: sqlx-sqlite 0.9.1 accepts the patched
+  libsqlite3-sys (`4ddaff9b`).
+- **`cargo audit` waives one advisory**, chrono in the shell and
+  signal-gateway locks, where upstream still pulls it (`4ddaff9b`).
+- **Also moved:** parking_lot 0.13, sysinfo 0.40, tokio 1.54, uuid 1.29,
+  OpenTelemetry 0.33.1, and the rest to their newest patch releases
+  (`4ddaff9b`).
+- **The shell:** paraglide 3.5, mermaid 12.4.1 (the bundle-size baseline
+  re-based), minimatch 11.0.10
+  (GHSA-3924-r96c-gp9w), esbuild 0.28.2, pnpm 12.26. The plugin builds
+  with TypeScript 7 (`4ddaff9b`).
+- **The macOS app:** mlx-swift-lm from its 3.33.0 tag instead of a
+  commit pin (`4ddaff9b`).
 
 ### Engineering record
 
@@ -326,6 +358,18 @@ round. Bullets above cite the user-facing ones.
 - `1ec7dd2f` gdl: a ticket with a Windows path no longer refuses the case
 - `3a25e79f` cascade: the escalation surface the source laws pin is restored (no behaviour change; the dead-code pass had deleted it)
 - `097d86ab` cascade: keep the dead-code pass's field removals; the allow is file-wide
+
+**The re-cut and the dependency refresh (2026-12-08).** The first push of the tag failed the Linux build; nothing published. The fix and the operator's dependency refresh ride the same release.
+
+- `ee90e181` fix(linux): the Landlock and gjc sandbox items compile on every platform (the dead-code pass had gated them to tests; Linux production reads them)
+- `4ddaff9b` deps: the operator's dependency refresh, folded onto v1.29.52
+- `969a8f7a` deps: serde_json 1.0.154 -> 1.0.157 in every lockfile (RUSTSEC-2026-0649, -0650)
+- `ea1b01a9` style: two verbose matches in this round's lines, as lipstyk flags them
+- `5f35d88c` tests: the engagement-name pin allows the vendored pdf-extract source (a PDF operator name in upstream code)
+- `3c7f91f1` docs: the mdBook summary lists the newest blog post (31, a label nobody earned)
+- `f8de4881` docs(blog): four loops, and the run that could reach git (post 32, on this release)
+- `ed8b1585` docs: clear the book's HTML-tag warnings; link stewardmem.com
+- `c08a6a06` tests: the gjc executor's audit count leaves out the compliance-pack decision rows
 
 **Docs and test-only commits in the loop hardening round and the re-cut.** These ship no behaviour. The docs pass re-checked every current page against the v1.29.52 source, and the audit layer map (`docs/AUDIT_LAYERS.md`) sorts every tracked surface by the layer that guards it. The test commits re-aim source scans and line pins that the dead-code pass moved.
 
