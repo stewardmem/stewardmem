@@ -1467,8 +1467,9 @@ fn intake_gate(a: &IntakeArtifact, case: &GdlCase) -> Vec<String> {
     // direction, reused verbatim). A bound that cites nothing refuses BY
     // NAME, exactly like a fabricated citation. `unknown` is exempt: it
     // IS the honesty vocabulary, recorded wherever the inputs lack data.
-    let trace_universe = [case.ticket.clone(), a.what_changed.trim().to_owned()]
+    let trace_universe = ticket_universe(&case.ticket)
         .into_iter()
+        .chain(std::iter::once(a.what_changed.trim().to_owned()))
         .chain(a.telemetry_refs.iter().cloned())
         .collect::<Vec<_>>();
     for (name, row) in [
@@ -2030,8 +2031,28 @@ pub(crate) const MIN_CITATION_LOCATOR_CHARS: usize = 3;
 /// that cites it. (The dead-end's `required_evidence` is deliberately
 /// absent: it names what an ESCALATION must carry, a forward requirement
 /// on the human receiver — not a citation of held evidence.)
+/// The ticket as the gates read it: the stored text, and the form the
+/// Intake block shows the model when that differs (backslashes shown as
+/// `/`), so a bound quoted from either traces.
+pub(crate) fn ticket_universe(ticket: &str) -> Vec<String> {
+    let shown = ticket_shown(ticket);
+    if shown == ticket {
+        vec![ticket.to_owned()]
+    } else {
+        vec![ticket.to_owned(), shown]
+    }
+}
+
+/// The ticket's backslashes shown as `/`. The Intake instruction replays
+/// through the context screen, which refuses `\u`, `\x` and `\0`-`\7` as
+/// encoded escapes; a Windows path (`C:\Users`, `\\fs01\2024`) is
+/// ordinary support text and must not refuse the case.
+fn ticket_shown(ticket: &str) -> String {
+    ticket.replace('\\', "/")
+}
+
 pub(crate) fn citation_universe(case: &GdlCase) -> Vec<String> {
-    let mut universe = vec![case.ticket.clone()];
+    let mut universe = ticket_universe(&case.ticket);
     if let Some(intake) = &case.intake {
         universe.extend(intake.telemetry_refs.iter().cloned());
         for row in [
@@ -3277,12 +3298,12 @@ pub(crate) const TICKET_BLOCK_BEGIN: &str =
 /// The closing line of the ticket block.
 pub(crate) const TICKET_BLOCK_END: &str = "END CASE TICKET";
 
-/// The ticket as an untrusted block: invisible and control characters and
-/// markdown references stripped, any forged block marker removed, then
-/// bounded by the two marker lines.
+/// The ticket as an untrusted block: backslashes shown as `/`, invisible
+/// and control characters and markdown references stripped, any forged
+/// block marker removed, then bounded by the two marker lines.
 fn ticket_block(ticket: &str) -> String {
     let visible = crate::fence::strip_markdown_refs(&crate::strip_invisible::strip_control_chars(
-        &crate::strip_invisible::strip_invisible(ticket),
+        &crate::strip_invisible::strip_invisible(&ticket_shown(ticket)),
     ));
     // To a fixed point: one pass over "END CASE END CASE TICKETTICKET"
     // would leave a marker the deletion itself welded together.
@@ -9784,6 +9805,25 @@ mod tests {
         // Only the Intake instruction carries it (later phases replay it).
         let triage = phase_instruction_with_law(GdlPhase::Triage, &case, &[], false);
         assert!(!triage.contains(TICKET_BLOCK_BEGIN));
+    }
+
+    /// A Windows path in a ticket is ordinary support text: the Intake
+    /// instruction that carries it must pass the context screen it replays
+    /// through, and a bound quoted from the shown form still traces.
+    #[test]
+    fn a_ticket_with_a_windows_path_passes_the_context_screen() {
+        let ticket = r"Outlook log at C:\Users\amy\AppData and \\fs01\2024 share";
+        let case = GdlCase::fresh(ticket);
+        let text = phase_instruction_with_law(GdlPhase::Intake, &case, &[], false);
+        assert!(
+            crate::agentloop::context::shape_prose(&text).is_ok(),
+            "the instruction is refused by the context screen: {text}"
+        );
+        assert!(text.contains("C:/Users/amy/AppData"), "{text}");
+        let universe = ticket_universe(&case.ticket);
+        assert!(locator_resolves("C:/Users/amy/AppData", &universe));
+        assert!(locator_resolves(r"C:\Users\amy", &universe));
+        assert!(locator_resolves("C:/Users/amy", &citation_universe(&case)));
     }
 
     const GATE_TICKET: &str = "PERC H740P write-cache write-through on \
