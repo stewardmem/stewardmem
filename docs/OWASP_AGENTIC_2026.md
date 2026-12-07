@@ -1,4 +1,4 @@
-# OWASP 2026 Compliance Matrix — brain-server (origin v1.27.12 "Agentic"; re-verified through 1.29.49, 2026-11-28)
+# OWASP 2026 Compliance Matrix — brain-server (origin v1.27.12 "Agentic"; re-verified through 1.29.49, 2026-11-28; ASI05 and the decide seam checked against 1.29.52, 2026-12-07)
 
 **Last reviewed:** 2026-11-07 against the two 2026 OWASP agentic frameworks
 + the ATLAS v6.1.0 re-map and the 2026 incident/research classes (the
@@ -81,7 +81,7 @@ GitHub MCP exploit (supply chain), AutoGPT RCE (code exec), Gemini memory attack
 | **ASI02 Tool Misuse** | MCP tools are thin typed proxies over a validated API; per-route action matrix; no tool-description parsing of untrusted input | **Shipped** |
 | **ASI03 Identity & Privilege Abuse** | JWT/JWS + revocation + refresh-chain reuse detection; per-handler AuthZ; tenant-scoped audit; capability tokens not grantable for admin | **Shipped v1.2–v1.17.3**; full multi-team tenancy = **Ceiling v2.x** (owner v2.0 Cortex) |
 | **ASI04 Agentic Supply Chain** | First-party MCP only; plugin pinned by openclaw config; SBOM; UMP integrity; fork MCP catalog sha256-pinned per tool and reconciled every run, with fingerprint-moved tools hard-blocked until re-acknowledged and pin acks Ed25519-signed (v1.28.80) | **Shipped** |
-| **ASI05 Unexpected Code Execution** | brain-server is a token validator — no eval path on the served surface; client render never executes bodies. The ONE exec seam is the loop-mediated `exec` path, now WIRED behind the typed sandbox seam (v1.28.92): deny-default `sandbox-exec` profiles on macOS, target-gated Landlock on Linux, fail-closed on unavailable backend, `Drop`-kills-and-reaps on every path out — on top of the v1.28.75 mediation (operator allowlist empty-absent = deny ALL engine exec, argv-only, cwd-pinned, caps, argv0 + allowlist-entry canonicalization, danger screen incl. pipe-to-shell) | **Shipped (architectural) + v1.28.75 (mediation) + v1.28.92 (OS boundary, unwired pin retired with the Loop landing)** |
+| **ASI05 Unexpected Code Execution** | brain-server is a token validator — no eval path on the served surface; client render never executes bodies. The ONE exec seam is the loop-mediated `exec` path, now WIRED behind the typed sandbox seam (v1.28.92): deny-default `sandbox-exec` profiles on macOS, target-gated Landlock on Linux, fail-closed on unavailable backend, `Drop`-kills-and-reaps on every path out — on top of the v1.28.75 mediation (operator allowlist empty-absent = deny ALL engine exec, argv-only, cwd-pinned, caps, argv0 + allowlist-entry canonicalization, danger screen incl. pipe-to-shell). Since v1.29.52: the native coding loop has no exec of its own (a chat coding run's envelope never grants it; only `brain coder print --exec` does, through the same mediated seam). gjc, the bench-only second coding agent, is a separate child that gets its own `bash` tool when exec is granted (the bench never grants it); it runs under an allow-default `sandbox-exec` profile that denies writes and network outside a short list on macOS, and is unconfined on Linux | **Shipped (architectural) + v1.28.75 (mediation) + v1.28.92 (OS boundary, unwired pin retired with the Loop landing)** |
 | **ASI06 Memory & Context Poisoning** | **The core of this line**: screen (G1) + approval gate (G2) + classifier (G5) + quarantine + retention decay + cryptographic integrity (audit chain, UMP blocks) + provenance (`origin`) + optional two-principal quorum (v1.28.80) | **Shipped + v1.20.1–3** |
 | **ASI07 Insecure Inter-Agent Communication** | HMAC webhooks + `webhook_seen` idempotency; **Standard Webhooks handshake (v1.20.4)**; UMP capability tokens | **Shipped + v1.20.4**; A2A federation = **Ceiling v2.x** (owner v2.0 Cortex) |
 | **ASI08 Cascading Failures** | Proposal TTL auto-reject + expiry audit (v1.20.1); bounded webhook queue + idempotency; per-row batch outcomes; failure isolation in DSAR/consolidate | **Shipped + v1.20.1** |
@@ -92,8 +92,8 @@ GitHub MCP exploit (supply chain), AutoGPT RCE (code exec), Gemini memory attack
 
 The decision-harness seam landed as types + tests only (the `DecisionModel`
 trait in the always-on SDK `decision` module; the kernel's
-`workflow::harness` consumes it with a deterministic reference model and
-the decide adapter). No routes, no state change, no learned models — the
+`workflow::harness` consumes it with a deterministic reference model; the
+decide adapter that also consumed it was removed as dead code in v1.29.52). No routes, no state change, no learned models — the
 v1.32.8 gate is untouched. The type-level controls:
 
 | Control | The type-level law |

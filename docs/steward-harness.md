@@ -135,5 +135,15 @@ the RPC `crank` verb:
   → count`, additive JSON; the audit chain is the durable count).
 - The vacuity census: `gates_declared` (how many of the five declared keys —
   `evidence_refs`, `required_evidence`, `mutations`, `supporting_lines`,
-  `needs_approval` — were PRESENT on this turn's queue items), 
-...[1512 chars]
+  `needs_approval` — were PRESENT on this turn's queue items; presence is
+  the test, since `mutations` defaults to 1 when absent), `gates_evaluated`
+  (how many gate checks actually ran), and `gates_vacuous` (no constraint
+  was declared, so the gates passed on nothing).
+- `run_kind`, `live` or `replay`, which decides what `gates_vacuous` means.
+  For a `replay` turn (recorded steps replayed under the gates they
+  declared) it stays advisory, and the turn may still end `Done`. For a
+  `live` turn, gates that checked nothing certified nothing, so the turn is
+  refused `Done` and stops at `gates_vacuous`. The flag is reported for both
+  kinds. A `replay` label is a claim about what the turn exercises, never a
+  permission: it relaxes only this one stop and cannot skip any other check
+  (`tools/steward-harness/src/engine.rs`).

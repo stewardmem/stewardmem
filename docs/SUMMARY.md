@@ -63,10 +63,12 @@
 - [The capture taint (origin labels)](taint-labels.md)
 - [The memory lifecycle](memory-lifecycle.md)
 - [Architecture](architecture.md)
-- [The agent loop](agentloop.md)
+- [The agent loops (kernel loop, GDL cases, coding runs, gjc)](agentloop.md)
+- [The tiered cascade](TIERED_CASCADE.md)
 - [Domain engines (aftersales, care, interview, evidence, evolve)](domain-engines.md)
 - [Connectors](connectors.md)
 - [Custom CRM connectors](connector-crm-custom.md)
+- [Plugin principals](plugin-principals.md)
 
 # Reference
 
@@ -80,6 +82,12 @@
 - [The secrets ladder](secrets-ladder.md)
 - [Storage & migrations](storage-and-migrations.md)
 - [Input hygiene & transport limits](input-hygiene-and-limits.md)
+- [Document ingestion contract](DOCUMENT_INGESTION_CONTRACT.md)
+- [Docling tool protocol](DOCLING_TOOL_PROTOCOL.md)
+- [OCR sidecar protocol](OCR_SIDECAR_PROTOCOL.md)
+- [The VLM-OCR tier](VLM_OCR_TIER.md)
+- [The document-correction lane](DOC_CORRECTION_LANE.md)
+- [Scholar adapters](SCHOLAR_ADAPTERS.md)
 - [Model identity & the registry surfaces](model-identity.md)
 - [Authorization (RBAC middleware)](authz.md)
 - [Retrieval & recall](retrieval-and-recall.md)
@@ -113,6 +121,11 @@
 - [Records pack (Art30/RoPA/breach/transfers)](records-pack.md)
 - [Steward harness (driving the governed loop)](steward-harness.md)
 - [Observability](observability.md)
+- [The thin customer portal](DEPLOYMENT_PORTAL.md)
+- [The support vertical runbook](support-vertical-runbook.md)
+- [PIA: the education vertical](pia-education.md)
+- [PIA: the finance vertical](pia-finance.md)
+- [Upstream tracking](UPSTREAM_TRACKING.md)
 
 # Trust & verification
 
@@ -127,6 +140,29 @@
 - [Throughput proof (concurrency)](THROUGHPUT_PROOF_20260905.md)
 - [Loom proof (parallelism)](LOOM_PROOF_20260906.md)
 - [Meridian proof (content hygiene)](MERIDIAN_PROOF_20260907.md)
+- [The chat's truth guarantee (evidence, 2026-12-05)](CHAT_TRUTH_EVIDENCE_2026-12-05.md)
+
+# The coding bench (dated records)
+
+- [W3: the local-profile security review](coder/bench/W3_LOCAL_PROFILE_SECURITY_REVIEW_2026-12-02.md)
+- [W5: the model proxy's security note](coder/bench/W5_PI_ROUTE_SECURITY_NOTE_2026-12-03.md)
+- [W6: how gjc ships](coder/bench/W6_GJC_SHIPPING_NOTE_2026-12-03.md)
+- [RP7: the headless parity comparison](coder/RP7_PARITY_COMPARISON_2026-11-30.md)
+- [RP8: preregistration](coder/bench/RP8_PREREGISTRATION_2026-11-30.md)
+- [RP8: the gate record](coder/bench/RP8_GATE_RECORD_2026-11-30.md)
+- [M1: the vector-arm gate record](coder/bench/M1_GATE_RECORD_2026-11-30.md)
+- [M2: the first consumer's gate record](coder/bench/M2_GATE_RECORD_2026-12-01.md)
+- [S1: the engine rebuild](coder/bench/RP8_S1_ENGINE_2026-12-04.md)
+- [S2 addendum: fixture alignment per arm](coder/bench/RP8_PREREGISTRATION_ADDENDUM_S2_2026-12-04.md)
+- [S6: the seed run](coder/bench/RP8_S6_SEED_RUN_2026-12-04.md)
+- [S6': the pilot](coder/bench/RP8_S6P_PILOT_2026-12-05.md)
+- [The harness addendum](coder/bench/RP8_PREREGISTRATION_ADDENDUM_HARNESS_2026-12-05.md)
+- [The pre-S7' addendum](coder/bench/RP8_PREREGISTRATION_ADDENDUM_PRE_S7P_2026-12-05.md)
+- [The clearing addendum](coder/bench/RP8_PREREGISTRATION_ADDENDUM_CLEAR_2026-12-05.md)
+- [The output-cap addendum](coder/bench/RP8_PREREGISTRATION_ADDENDUM_OUTPUT_CAP_2026-12-05.md)
+- [The 64k-window addendum](coder/bench/RP8_PREREGISTRATION_ADDENDUM_WINDOW_64K_2026-12-05.md)
+- [The completion-gate addendum](coder/bench/RP8_PREREGISTRATION_ADDENDUM_COMPLETION_GATE_2026-12-05.md)
+- [P8: gjc's fair configuration](coder/bench/RP8_P8_GJC_FAIR_CONFIG_2026-12-05.md)
 
 # Regulation & trust
 

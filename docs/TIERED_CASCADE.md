@@ -46,9 +46,12 @@ exists); **the frontier is the ~1% tail** (T1's measured classification rate).
 | T4 the frontier | `escalate_frontier` through `HttpProvider` (the operator's existing `BRAIN_GDL_PROVIDER_*` seam — SSRF-screened at construction, redirect-none) | the provider profile's model | per-task, audited twice |
 
 The wire's tier stamps name the arms the chat surface shows: `deterministic`
-(T2), `on_device` (the served chat's own AFM/MLX writer), `mlx_native` (this
-cascade's writer), and the frontier — the vocabulary `chat.tier` renders and
-the sessions ledger stores. The T-numbers are this page's measurement
+(T2), `on_device` (the served chat's own AFM/MLX writer) and `mlx_native` (this
+cascade's writer): the vocabulary `chat.tier` renders and the sessions ledger
+stores. No chat turn is served by T4. `escalate_frontier` exists in
+`src/agentloop/cascade.rs` but nothing in production calls it: a chat turn the
+coordinator routes to the frontier has no grant, so the refusal is recorded in
+the audit row and the writer answers instead. The T-numbers are this page's measurement
 vocabulary; the stamps are what the kernel emits.
 
 ## The laws (what this cascade is and is not)
@@ -95,7 +98,14 @@ phase proved necessary (whole-document chunks).
 
 ## Configuration walkthrough (the operator posture)
 
+The cascade is off by default. `BRAIN_CHAT_CASCADE=1` (or `true`) arms it in
+`POST /chat/turns`; any other value leaves it off, and the chat runs its
+normal flow unchanged.
+
 ```sh
+# Arm the cascade in the chat (off by default):
+export BRAIN_CHAT_CASCADE=1
+
 # T1/T3 need the bridge child (prebuilt or via `swift build` in shell-macos):
 export BRAIN_AFM_BRIDGE=/path/to/brain-afm        # or install beside the kernel
 
@@ -109,6 +119,8 @@ export BRAIN_AFM_BRIDGE=/path/to/brain-afm        # or install beside the kernel
 # export BRAIN_GDL_PROVIDER_MODEL=...      # variables — no new ones added
 # export BRAIN_GDL_PROVIDER_SECRET_FILE=...
 # export BRAIN_GDL_PROVIDER_SECRET_ROOT=...
+# (These four belong to BRAIN_GDL_PROVIDER_KIND=http. With
+# BRAIN_GDL_PROVIDER_KIND=afm-stdio they must be unset.)
 ```
 
 ## The pins

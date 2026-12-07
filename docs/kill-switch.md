@@ -2,7 +2,7 @@
 
 Revocation is identity-wide and immediate. One call names a principal;
 from that moment its cards fail verification, its dispatches are refused,
-and its in-flight runs are cancelled. Re-provisioning the same name does
+and its active delegated workflow runs are cancelled. Re-provisioning the same name does
 not resurrect it.
 
 ## HTTP
@@ -36,3 +36,11 @@ This revokes brain-server principals, not JWTs at the identity provider
 (a separate layer with its own revocation list). The registry is one row
 per principal; per-agent attribution inside a shared identity is not
 modeled.
+
+What the drain does not reach: it cancels active `workflow_runs` that this
+principal delegated (the `delegations` rows it owns). It does not stop a
+coding run that is already streaming (`POST /chat/coding/runs`), a GDL case
+already running, or a gjc child. Those end at their own caps (one hour for a
+coding run, 900 s for a GDL case), on a client disconnect, or on cancel. The
+revoked principal is refused at its next request, and a coding run's change
+set still needs a person's approval before anything is written.

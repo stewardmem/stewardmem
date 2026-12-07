@@ -130,6 +130,34 @@ The same philosophy extends across the write surface:
 - **Purge / deletion** is a deliberate, audited human action (`POST /purge`, the DSAR
   workflow). Nothing is silently erased.
 
+### A coding run's change is a human decision (v1.29.52)
+
+Since v1.29.52 the chat can start a coding run against a project the
+operator registered. The run works in a separate copy of the project (a
+detached git worktree). Its result reaches the project's real files only
+through a person:
+
+- When the run ends with changes, the kernel screens them for injection and
+  files them as a pending `coding_change_set` proposal. Under
+  `INJECTION_POLICY=reject` a flagged change is not filed at all.
+- The proposal holds the changed files, the diff and a digest of the whole
+  diff. It can never be edited.
+- A person approves with `POST /proposals/{id}/approve?digest=…`, from the
+  chat's **Apply the change** button or the API. The approver needs the
+  `approve` capability, which the `agent` preset does not hold.
+- At approval the kernel checks again: the project is still registered, the
+  run's copy still digests to what was shown, the files are exactly the
+  run's, and each file in the project still matches what the run started
+  from. Any difference refuses by name and writes nothing.
+- The writes, the approval and one audit row per file land in one
+  transaction. If any write fails, the files already written are restored.
+- Rejecting the proposal (the chat's **Discard**), or letting it expire,
+  removes the run's copy. Expiry is checked when someone next acts on the
+  proposal; the default window is seven days (`BRAIN_PROPOSAL_TTL_SECS`).
+
+The model never sees the approval. It is a state on the proposal row, set by a
+person after the run has ended.
+
 ### Erasure is a human action, not an agent capability
 
 The write-back gate governs *entering* memory. The **erase side** is governed by the same
