@@ -71,10 +71,27 @@ fn read(rel: &str) -> String {
 /// temporary across the assertion that uses it.
 fn production_region(rel: &str) -> String {
     let src = read(rel);
-    match src.split_once("#[cfg(test)]") {
-        Some((head, _)) => head.to_string(),
-        None => src,
+    src[..test_mod_start(&src).unwrap_or(src.len())].to_string()
+}
+
+/// The byte offset of the first `#[cfg(test)]` that gates a module (an
+/// item-level `#[cfg(test)]` on a helper is production-file text, not the
+/// test region's start).
+fn test_mod_start(src: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = src[from..].find("#[cfg(test)]") {
+        let at = from + i;
+        let rest = src[at + "#[cfg(test)]".len()..].trim_start();
+        let rest = rest
+            .strip_prefix("pub(crate) ")
+            .or_else(|| rest.strip_prefix("pub "))
+            .unwrap_or(rest);
+        if rest.starts_with("mod ") {
+            return Some(at);
+        }
+        from = at + 1;
     }
+    None
 }
 
 /// The lines `name` occurs on, as word-bounded tokens, one entry per line.
