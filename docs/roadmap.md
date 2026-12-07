@@ -166,8 +166,8 @@ digest-pinned model registry), delivery persistence, and the engine executor
 the loop can actually call — with the bindings, governed-release (replay-gate
 promoted), and operate/delivery-read-model rounds continuing unreleased on
 top. The server core (retrieval, graph, governance) is stable and heavily tested
-(4,477 tests across the workspace, machine-derived by `scripts/test-census.py`;
-the README badge's 4,401 counts the passed-after-skips run the build performs —
+(4,489 tests across the workspace, machine-derived by `scripts/test-census.py`;
+the README badge's 4,413 counts the passed-after-skips run the build performs;
 [test-census.md](./test-census.md) explains the difference).
 
 ---
