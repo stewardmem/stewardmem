@@ -2821,10 +2821,7 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
             )?
         }
         "gjc" => {
-            let gjc = brain_server::config::gjc_path().ok_or_else(|| {
-                "no gjc path (BRAIN_GJC_PATH is unset and brain's own path is unreadable)"
-                    .to_string()
-            })?;
+            let gjc = brain_server::config::gjc_path()?;
             if !gjc.is_file() {
                 return Err(format!(
                     "no gjc at {} (set BRAIN_GJC_PATH, or install it beside brain)",

@@ -2813,28 +2813,40 @@ pub const GJC_PATH_ENV: &str = "BRAIN_GJC_PATH";
 /// gjc, the governed second body (rp8-replan W6): `BRAIN_GJC_PATH` when set
 /// and non-empty, else `gjc` beside the running executable (the
 /// `afm_bridge_path` pattern: the Tools pkg, the Linux tarball and
-/// `scripts/install-service.sh` all land it there). `None` only when the
-/// executable's own path cannot be read. The caller checks the file exists;
-/// a missing gjc is a named refusal at the executor, never a crash.
-pub fn gjc_path() -> Option<std::path::PathBuf> {
+/// `scripts/install-service.sh` all land it there). A relative
+/// `BRAIN_GJC_PATH` is refused by name (it would resolve against the
+/// kernel's cwd), and so is an unreadable executable path. The caller
+/// checks the file exists; a missing gjc is a named refusal at the
+/// executor, never a crash.
+pub fn gjc_path() -> Result<std::path::PathBuf, String> {
     gjc_path_from(
         std::env::var(GJC_PATH_ENV).ok().as_deref(),
         std::env::current_exe().ok().as_deref(),
     )
 }
 
-/// The pure half of [`gjc_path`], so both arms are testable without env.
+/// The pure half of [`gjc_path`], so every arm is testable without env.
 pub fn gjc_path_from(
     explicit: Option<&str>,
     exe: Option<&std::path::Path>,
-) -> Option<std::path::PathBuf> {
+) -> Result<std::path::PathBuf, String> {
     if let Some(explicit) = explicit {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
-            return Some(std::path::PathBuf::from(trimmed));
+            let path = std::path::PathBuf::from(trimmed);
+            if !path.is_absolute() {
+                return Err(format!(
+                    "{GJC_PATH_ENV} must be an absolute path (a relative path resolves against the kernel's working directory)"
+                ));
+            }
+            return Ok(path);
         }
     }
-    exe?.parent().map(|dir| dir.join("gjc"))
+    exe.and_then(|exe| exe.parent())
+        .map(|dir| dir.join("gjc"))
+        .ok_or_else(|| {
+            format!("no gjc path ({GJC_PATH_ENV} is unset and brain's own path is unreadable)")
+        })
 }
 
 /// The Tier-2 document converter path (`BRAIN_DOCLING_PATH`, IMPROVE04 S4) —
@@ -3052,17 +3064,27 @@ pub(crate) mod tests {
         let exe = std::path::Path::new("/opt/stewardmem/bin/brain-server");
         assert_eq!(
             gjc_path_from(Some(" /x/gjc "), Some(exe)),
-            Some(std::path::PathBuf::from("/x/gjc"))
+            Ok(std::path::PathBuf::from("/x/gjc"))
         );
         assert_eq!(
             gjc_path_from(Some("  "), Some(exe)),
-            Some(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
+            Ok(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
         );
         assert_eq!(
             gjc_path_from(None, Some(exe)),
-            Some(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
+            Ok(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
         );
-        assert_eq!(gjc_path_from(None, None), None);
+        assert!(gjc_path_from(None, None).is_err());
+    }
+
+    /// A relative BRAIN_GJC_PATH is refused by name: it would resolve
+    /// against whatever cwd the kernel runs in.
+    #[test]
+    fn a_relative_gjc_path_is_refused() {
+        let exe = std::path::Path::new("/opt/stewardmem/bin/brain-server");
+        let refused = gjc_path_from(Some("bin/gjc"), Some(exe)).expect_err("relative");
+        assert!(refused.contains("BRAIN_GJC_PATH"), "{refused}");
+        assert!(gjc_path_from(Some("./gjc"), Some(exe)).is_err());
     }
 
     /// A cleartext sink carries signed, subject-bearing payloads (an alert, an

@@ -87,7 +87,7 @@ fn realized(path: &Path) -> Result<PathBuf, String> {
     std::fs::canonicalize(path).map_err(|e| format!("path not canonicalizable: {e}"))
 }
 
-fn check_profile_safe(path: &Path) -> Result<(), String> {
+pub(crate) fn check_profile_safe(path: &Path) -> Result<(), String> {
     let text = path.to_string_lossy();
     if let Some(c) = text.chars().find(|c| PROFILE_METACHARACTERS.contains(*c)) {
         return Err(format!(

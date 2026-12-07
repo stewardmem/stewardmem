@@ -45,6 +45,14 @@
 //! locale, USER and `GJC_*` (gjc's own model configuration lives under
 //! HOME). The prompt always starts `Task:`, so it can never be read as a
 //! flag (`-`), a file include (`@`) or a slash command (`/`).
+//!
+//! The confinement (macOS only): gjc runs under `sandbox-exec` with a
+//! profile that refuses file writes outside the workdir, the temp dir,
+//! `~/.gjc` and the standard device files, and refuses network use other
+//! than loopback, outbound TCP to port 443 and unix sockets. Not confined:
+//! reads (gjc can read any file the kernel's user can), HTTPS to any host
+//! (Seatbelt cannot filter by host name), and everything on other systems,
+//! where only the cleared environment and the `--tools` list apply.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -81,6 +89,71 @@ pub(crate) const TEXT_BYTES: usize = PREVIEW_BYTES * 8;
 const WATCH_TICK: Duration = Duration::from_millis(20);
 /// The audit actor for this body's rows.
 const GJC_AUDIT_ACTOR: &str = "coder_executor_gjc";
+
+/// The group kill runs by absolute path, never through PATH.
+pub(crate) const KILL_BIN: &str = "/bin/kill";
+/// The macOS confinement launcher.
+#[cfg(target_os = "macos")]
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// gjc's Seatbelt profile (macOS). Everything gjc and its tools do is
+/// allowed except: a file write outside the task's workdir, the temp dir,
+/// gjc's own state under HOME and the standard device files; and any
+/// network use other than loopback, outbound TCP to port 443, and unix
+/// sockets. Seatbelt cannot filter by host name, so HTTPS to any host stays
+/// open (gjc must reach its model provider); reads are not confined.
+const GJC_SEATBELT_PROFILE: &str = r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath "{WORKDIR}") (subpath "{TMPDIR}") (subpath "{GJC_HOME}") (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
+(deny network*)
+(allow network-outbound (remote ip "localhost:*") (remote tcp "*:443") (remote unix-socket))
+(allow system-socket)
+"#;
+
+/// Render the profile for these realized paths; a path carrying profile
+/// syntax is refused, never rendered.
+pub(crate) fn gjc_profile(
+    workdir: &Path,
+    tmpdir: &Path,
+    gjc_home: &Path,
+) -> Result<String, String> {
+    for path in [workdir, tmpdir, gjc_home] {
+        crate::workflow::sandbox::check_profile_safe(path)?;
+    }
+    Ok(GJC_SEATBELT_PROFILE
+        .replace("{WORKDIR}", &workdir.to_string_lossy())
+        .replace("{TMPDIR}", &tmpdir.to_string_lossy())
+        .replace("{GJC_HOME}", &gjc_home.to_string_lossy()))
+}
+
+/// The command that starts gjc. On macOS it is gjc under sandbox-exec with
+/// [`GJC_SEATBELT_PROFILE`] (sandbox-exec applies the profile and then execs
+/// gjc in place, so the child's pid and process group are gjc's own). On
+/// other systems gjc runs unconfined beyond its cleared environment and its
+/// `--tools` list.
+fn confined_command(gjc: &Path, workdir: &Path) -> Result<Command, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let real = |p: &Path| {
+            std::fs::canonicalize(p)
+                .map_err(|e| format!("{} is not canonicalizable: {e}", p.display()))
+        };
+        let workdir_real = real(workdir)?;
+        let tmpdir_real = real(&std::env::temp_dir())?;
+        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+        let gjc_home = real(Path::new(&home))?.join(".gjc");
+        let profile = gjc_profile(&workdir_real, &tmpdir_real, &gjc_home)?;
+        let mut command = Command::new(SANDBOX_EXEC);
+        command.arg("-p").arg(profile).arg(gjc);
+        Ok(command)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = workdir;
+        Ok(Command::new(gjc))
+    }
+}
 
 /// gjc's tools for an envelope, in a fixed order.
 pub(crate) fn envelope_tools(envelope: &CapabilityEnvelope) -> Vec<&'static str> {
@@ -353,7 +426,7 @@ fn kill_and_reap(child: &mut Child) {
         let group = format!("-{}", child.id());
         // A missing group (everything already exited) is not an error here:
         // the reap below is what must not be skipped.
-        if let Err(e) = Command::new("kill")
+        if let Err(e) = Command::new(KILL_BIN)
             .args(["-KILL", "--", &group])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -482,7 +555,9 @@ impl Executor for GjcExecutor {
             ));
         }
 
-        let mut command = Command::new(&self.gjc);
+        let mut command = confined_command(&self.gjc, workdir).map_err(|why| {
+            ExecutorError::Refused(format!("gjc's confinement could not be set up: {why}"))
+        })?;
         command
             .args(gjc_argv(
                 &tools,
@@ -1390,6 +1465,76 @@ sleep 30"#,
         );
         assert_eq!(run_end(&events), "deadline", "{events:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The confinement (loops-harden-release item 9): on macOS gjc runs
+    /// under sandbox-exec. A write inside the workdir lands; a write beside
+    /// the temp dir, outside every allowed subpath, is refused.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_child_writes_only_inside_its_allowed_paths() {
+        let dir = scratch("confine");
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let temp_real = std::fs::canonicalize(std::env::temp_dir()).expect("temp");
+        let escape = temp_real
+            .parent()
+            .expect("the temp dir has a parent")
+            .join(format!("gjc-escape-{}", std::process::id()));
+        std::fs::remove_file(&escape).ok();
+        let gjc = stub(
+            &dir,
+            &format!(
+                "printf in > inside.txt\nprintf out > '{}'\necho '{{\"type\":\"agent_end\",\"stopReason\":\"completed\"}}'",
+                escape.display()
+            ),
+        );
+        let exec = GjcExecutor::new(gjc, None, host(&dir));
+        let events = drain(
+            exec.run(
+                task(&ws, envelope(true, true, false)),
+                CancellationToken::new(),
+            )
+            .expect("the run starts"),
+        );
+        assert_eq!(run_end(&events), "completed", "{events:?}");
+        assert!(ws.join("inside.txt").exists(), "the workdir write landed");
+        let escaped = escape.exists();
+        std::fs::remove_file(&escape).ok();
+        assert!(!escaped, "the child wrote outside its allowed paths");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The profile's text: writes denied except the named subpaths, network
+    /// denied except loopback, HTTPS and unix sockets, and a path carrying
+    /// profile syntax is refused, never rendered.
+    #[test]
+    fn the_confinement_profile_is_pinned() {
+        let profile = gjc_profile(Path::new("/w"), Path::new("/t"), Path::new("/h/.gjc"))
+            .expect("plain paths render");
+        for line in [
+            "(deny file-write*)",
+            "(subpath \"/w\")",
+            "(subpath \"/t\")",
+            "(subpath \"/h/.gjc\")",
+            "(deny network*)",
+            "(remote ip \"localhost:*\")",
+            "(remote tcp \"*:443\")",
+        ] {
+            assert!(profile.contains(line), "{line} missing from {profile}");
+        }
+        assert!(
+            gjc_profile(
+                Path::new("/w\")(allow default"),
+                Path::new("/t"),
+                Path::new("/h")
+            )
+            .is_err()
+        );
+        assert!(
+            KILL_BIN.starts_with('/'),
+            "the group kill runs by absolute path"
+        );
     }
 
     /// Refusals before the child starts: zero turns, no tool granted, no gjc.
