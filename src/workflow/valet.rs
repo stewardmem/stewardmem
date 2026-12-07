@@ -821,7 +821,7 @@ mod tests {
         let (_dir, state) = brief_state();
         {
             let conn = state.pool.get().unwrap();
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             brief_seed(&conn, now);
         }
         let res = crate::handlers::valet::get_brief(

@@ -38,7 +38,7 @@ pub(crate) fn now_param(params: &HashMap<String, String>) -> Result<i64, Handler
             "now_invalid",
             "now must be epoch seconds",
         )),
-        None => Ok(chrono::Utc::now().timestamp()),
+        None => Ok(jiff::Timestamp::now().as_second()),
     }
 }
 
@@ -220,7 +220,7 @@ pub async fn post_ops_skills(
             &content,
             &actor,
             &change.domain,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(|e| HandlerError::internal(e.to_string()))?;
         crate::audit::record_tenant(
@@ -273,7 +273,7 @@ pub async fn post_ops_crew_config(
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
-        crew::set_presence_enabled(&tx, &domain_tx, enabled, chrono::Utc::now().timestamp())
+        crew::set_presence_enabled(&tx, &domain_tx, enabled, jiff::Timestamp::now().as_second())
             .map_err(crew_err)?;
         crate::audit::record_tenant(
             &tx,

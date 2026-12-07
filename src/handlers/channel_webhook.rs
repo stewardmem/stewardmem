@@ -200,7 +200,7 @@ pub async fn receive_channel(
             if recent >= CHANNEL_MAX_PER_HOUR {
                 return Err("flood".into());
             }
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let mut tx =
                 crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(|e| format!("{e}"))?;
             let outcome = channels::land_inbound_message(tx.tx(), &cfg, &envelope, now).map_err(
@@ -323,7 +323,7 @@ pub async fn drain_channel(
         let tenant = cfg.tenant.clone();
         move || -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), String> {
             let mut conn = state.pool.get().map_err(|e| format!("{e}"))?;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let envelopes = channels::drain_out_batch(&mut conn, &kind, &tenant, now)
                 .map_err(|e| format!("{e}"))?;
             // Herald: Relay handover pings ride the SAME claim law, delivered
@@ -402,7 +402,7 @@ pub async fn ack_channel(
         let tenant = cfg.tenant.clone();
         move || -> Result<usize, String> {
             let mut conn = state.pool.get().map_err(|e| format!("{e}"))?;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             channels::ack_out_batch(&mut conn, &kind, &tenant, &req.event_ids, now)
                 .map_err(|e| format!("{e}"))
         }
@@ -835,7 +835,7 @@ async fn console_due_action(
         }
         Err(e) => return HandlerError::internal(format!("{e}")).into_response(),
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pool = state.pool.clone();
     let shaped =
         tokio::task::spawn_blocking(move || -> Result<(Vec<serde_json::Value>, usize), String> {

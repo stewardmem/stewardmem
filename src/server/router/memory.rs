@@ -1381,7 +1381,9 @@ pub async fn ingest_memory(
                     if sources::stamp_evidence(
                         &tx,
                         chunk_id,
-                        &chrono::Utc::now().to_rfc3339(),
+                        &jiff::Timestamp::now()
+                            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                            .to_string(),
                         None,
                         None,
                         sources::AUTHORITY_MANUAL,
@@ -1909,7 +1911,9 @@ pub(crate) async fn scholar_fetch(
         }
     };
 
-    let fetched_at = chrono::Utc::now().to_rfc3339();
+    let fetched_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let transport = crate::scholar::process_transport(profile.rate_per_sec);
     // The fetch: both arms unify through ONE named-refusal mapping (the
     // EPMC arm returns the raw Result; the PubMed arm adds the secret-file
@@ -2290,8 +2294,10 @@ pub(crate) async fn watch_tick(
     let model = Arc::clone(&state.model);
     let pool = state.pool.clone();
     let lane_name = lane_name.to_string();
-    let fetched_at = chrono::Utc::now().to_rfc3339();
-    let now_epoch = chrono::Utc::now().timestamp();
+    let fetched_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
+    let now_epoch = jiff::Timestamp::now().as_second();
 
     let report = task::spawn_blocking(
         move || -> Result<crate::watch::TickReport, crate::handlers::HandlerError> {
@@ -2346,7 +2352,7 @@ pub(crate) async fn watch_tick(
 
     // The queue signals (the wrapper's posture): one publish per filed
     // proposal, payloads are ids — never content.
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     for id in &report.proposal_ids {
         crate::alert::publish(
             &state,
@@ -2468,7 +2474,9 @@ pub(crate) async fn research_synthesize(
             })?;
 
     let actor = handlers::recall::principal_label(&principal.0);
-    let fetched_at = chrono::Utc::now().to_rfc3339();
+    let fetched_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     // The act is audited BEFORE the network leg: the evidence row exists
     // even if the provider fails (the failure is itself evidence), the
     // task rides AS A HASH (never plaintext).
@@ -3494,7 +3502,9 @@ pub async fn ingest_document(
     };
     // 2. the deterministic emitter (the clock lands HERE — the only
     //    volatile field in the output).
-    let extracted_utc = chrono::Utc::now().to_rfc3339();
+    let extracted_utc = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let markdown = crate::ingest_document::emit_annotated_markdown(
         &stripped_doc,
         &sha,
@@ -3879,7 +3889,9 @@ async fn run_correction(
 
     // The route owns the header wholesale; the body is the corrector's
     // (reasoning-stripped, from the first page heading).
-    let corrected_utc = chrono::Utc::now().to_rfc3339();
+    let corrected_utc = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let header = crate::ingest_document::emit_corrected_header(
         &verbatim_header,
         &input_sha,
@@ -5151,7 +5163,9 @@ pub(crate) fn link_vault_source(
         // stamp temporal evidence on the freshly-linked vault chunks.
         // valid_from defaults to observed_at (no world-time beyond ingest time is
         // known for a vault file); authority is the vault kind's constant.
-        let observed = chrono::Utc::now().to_rfc3339();
+        let observed = jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         // was `let _ =` — a silently-missed evidence
         // stamp left vault chunks with no temporal provenance. Fail the ingest;
         // the caller reports it (matching link_chunks above).

@@ -85,7 +85,7 @@ pub(crate) async fn post_legal_hold_for_domain(
                     serde_json::json!({ "unknown_id": missing }),
                 ));
             }
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let created =
                 crate::legal_hold::insert_holds(&tx, &ids, &reason_for, Some(&held_by), now)?;
             tx.commit()
@@ -130,7 +130,7 @@ pub async fn release_legal_hold(
             let tx = conn
                 .transaction()
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let hold = crate::legal_hold::release(&tx, id, now)?;
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;

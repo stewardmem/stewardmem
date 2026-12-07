@@ -295,7 +295,7 @@ async fn send_message_v2(
         Ok(_id) => (
             axum::http::StatusCode::OK,
             Json(
-                json!({ "timestamp": chrono::Utc::now().timestamp_millis(), "recipient": recipient, "message": "Sent successfully" }),
+                json!({ "timestamp": jiff::Timestamp::now().as_millisecond(), "recipient": recipient, "message": "Sent successfully" }),
             ),
         ),
         Err(e) => {
@@ -348,7 +348,7 @@ async fn handle_rpc_method(
             let message = params["message"].as_str().ok_or("missing message")?;
 
             signal.send_message(recipient, message).await
-                .map(|id| json!({"timestamp": chrono::Utc::now().timestamp_millis(), "messageId": id}))
+                .map(|id| json!({"timestamp": jiff::Timestamp::now().as_millisecond(), "messageId": id}))
                 .map_err(|e| e.to_string())
         }
         "getAccountNumber" | "about" | "getAccounts" => signal
@@ -387,7 +387,7 @@ async fn handle_rpc_method(
             signal
                 .send_reaction(recipient, target_timestamp, emoji, remove)
                 .await
-                .map(|_| json!({"timestamp": chrono::Utc::now().timestamp_millis()}))
+                .map(|_| json!({"timestamp": jiff::Timestamp::now().as_millisecond()}))
                 .map_err(|e| e.to_string())
         }
         _ => Err(format!("Method not found: {}", method)),

@@ -13,20 +13,20 @@ overrides:
   # `parseSetCookie`, `stringifyCookie`, `stringifySetCookie`. cookie 2.x is
   # NOT usable here — it drops `parse`/`serialize` entirely.
   cookie: 1.1.1
-  esbuild: 0.25.12
+  esbuild: 0.28.2
   # Exact pin on purpose: keeps the lockfile on the patched line (GHSA-cf2h-
-  # pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75). Bump the number
-  # here AND the minimumReleaseAgeExclude entry below together.
-  minimatch: 11.0.9
-  # mermaid 12.4.0 HELD OFF (2026-12-02, the dependency-update round). The
-  # bump is in range but costs +72 KB gzipped across the lazy diagram chunk
-  # — measured by bisecting the round's bundle-band red (1,808,365 →
-  # 1,886,566 with it, 1,814,633 without). The band is the shell's own law
-  # ("a size move is a named act"), and 72 KB is ~80x the last dependency
-  # round's move, so it waits for an operator's named act, not a re-lock. Lift
-  # this override and re-base the R0_BASELINE in tests/chat-spine.test.ts
-  # together.
-  mermaid: 12.3.0
+  # pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75; 11.0.10 also closes
+  # GHSA-3924-r96c-gp9w, which 11.0.9 itself carried — bumped at the
+  # 2026-12-07 dep-refresh round). Bump the number here AND the
+  # minimumReleaseAgeExclude entry below together.
+  minimatch: 11.0.10
+  # mermaid hold LIFTED (2026-12-07 dep-refresh round, operator-ordered):
+  # the 2026-12-02 hold (12.4.0 costs +72 KB gzipped on the lazy diagram
+  # chunk; band law = size move is a named act) is discharged by the
+  # operator's explicit latest-everything instruction. Override now pins
+  # the newest 12.x (12.4.1) and R0_BASELINE in tests/chat-spine.test.ts
+  # re-based in the same round.
+  mermaid: 12.4.1
 
 # pnpm 12's build-script policy (scaffolded by pnpm itself at first
 # install). The enumerated allowlist IS the supply-chain posture: nothing
@@ -58,4 +58,4 @@ minimumReleaseAgeExclude:
   - '@tauri-apps/cli-win32-ia32-msvc@2.12.3'
   - '@tauri-apps/cli-win32-x64-msvc@2.12.3'
   - '@tauri-apps/cli@2.12.3'
-  - minimatch@11.0.9
+  - minimatch@11.0.10

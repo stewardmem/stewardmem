@@ -78,7 +78,11 @@ let package = Package(
         // to upstream main (ahead_by 95, head #790) — the return-to-tags law: when
         // 3.33.0 tags, this line re-points to the TAG and B0 re-verifies.
         // plans/improvements/18_KV_MAIN_ADOPTION_2026-11-14.md is the act's record.
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm", revision: "6352907543270ae9c61fcaf59cb3e07b0b989ea1"),
+        // RETURNED TO TAGS (2026-12-07 dep-refresh round): 3.33.0 tagged
+        // upstream, so the revision pin re-points to the tag per the law
+        // above. B0 re-verification rides the shell-macos CI lane (the MLX
+        // C++ build is not run on the dev machine).
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm", from: "3.33.0"),
         // Not optional conveniences. `#huggingFaceLanguageModel` expands to code
         // that names `HubClient`/`HubCache` (module `HuggingFace`) and
         // `AutoTokenizer` (module `Tokenizers`). Without these two the macro
@@ -86,6 +90,10 @@ let package = Package(
         // reads like a missing package rather than a missing import, which is
         // why it is recorded here rather than rediscovered.
         // swift-transformers 1.4.0 requires swift-huggingface >= 0.8.1.
+        // 2026-12-07: resolves 0.13.0 (newest 0.x). swift-huggingface 1.0.1
+        // exists, but the mlx 3.33 macro expansion synthesizes HubCache
+        // weightsLocation against the 0.x surface — the 1.0 bump waits for
+        // an MLX-build-verified named act on the xcode-27 lane.
     .package(url: "https://github.com/huggingface/swift-huggingface", from: "0.8.1"),
         // CG-10 fix (2026-11-05): 0.1.x resolved swift-jinja 1.3.0, whose slice
     // evaluation returns EMPTY for implicit-range slices with a step

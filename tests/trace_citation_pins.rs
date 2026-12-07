@@ -203,7 +203,7 @@ async fn json(
 
 /// One open case, so the route's run resolution has a row to find.
 fn seed_case(conn: &Connection) -> i64 {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     conn.execute(
         "INSERT INTO workflow_runs(domain, kind, state_json, state_revision, status, created_at, updated_at)
          VALUES ('global', 'troubleshoot', '{}', 0, 'active', ?1, ?1)",

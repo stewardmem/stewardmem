@@ -279,7 +279,7 @@ pub(crate) async fn post_console(
 ) -> Result<Value> {
     let payload = serde_json::to_vec(body)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let ts = chrono::Utc::now().timestamp().to_string();
+    let ts = jiff::Timestamp::now().as_second().to_string();
     let sig = sw_sign(secret, &id, &ts, &payload);
     let url = format!(
         "{}/webhooks/channel/{kind}/console",

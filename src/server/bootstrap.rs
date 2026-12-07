@@ -856,7 +856,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
         crate::workflow::delivery::provision_bindings(
             tx.tx(),
             profile,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(|e| anyhow::anyhow!("fatal delivery binding provisioning: {e}"))?;
         tx.commit()

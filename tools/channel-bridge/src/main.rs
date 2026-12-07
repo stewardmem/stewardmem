@@ -462,7 +462,7 @@ fn external_for_status(message_ref: &str, state: &str) -> String {
 }
 
 fn external_for_quality(new_tier: &str) -> String {
-    format!("quality:{new_tier}:{}", chrono::Utc::now().timestamp())
+    format!("quality:{new_tier}:{}", jiff::Timestamp::now().as_second())
 }
 
 /// Sign the envelope Standard-Webhooks style and POST it to the kernel's
@@ -470,7 +470,7 @@ fn external_for_quality(new_tier: &str) -> String {
 pub(crate) async fn forward_envelope(app: &App, envelope: &serde_json::Value) -> Result<u16> {
     let body = serde_json::to_vec(envelope)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let ts = chrono::Utc::now().timestamp().to_string();
+    let ts = jiff::Timestamp::now().as_second().to_string();
     let sig = outbound::sw_sign(&app.cfg.webhook_secret, &id, &ts, &body);
     let url = format!(
         "{}/webhooks/channel/{}",

@@ -206,14 +206,14 @@ pub async fn receive(
     let received_at = headers
         .get(axum::http::header::DATE)
         .and_then(|h| h.to_str().ok())
-        .and_then(|s| chrono::DateTime::parse_from_rfc2822(s).ok())
+        .and_then(|s| crate::watch::parse_rfc2822(s).map(|z| z.timestamp()))
         .and_then(|dt| {
             // Guard against pre-epoch timestamps so the `u64` cast can't panic.
-            if dt.timestamp() < 0 {
+            if dt.as_second() < 0 {
                 return None;
             }
-            let secs = dt.timestamp() as u64;
-            let nanos = dt.timestamp_subsec_nanos();
+            let secs = dt.as_second() as u64;
+            let nanos = dt.subsec_nanosecond() as u32;
             Some(std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos))
         });
 
@@ -365,13 +365,13 @@ async fn receive_delivery(
     let received_at = headers
         .get(axum::http::header::DATE)
         .and_then(|h| h.to_str().ok())
-        .and_then(|s| chrono::DateTime::parse_from_rfc2822(s).ok())
+        .and_then(|s| crate::watch::parse_rfc2822(s).map(|z| z.timestamp()))
         .and_then(|dt| {
-            if dt.timestamp() < 0 {
+            if dt.as_second() < 0 {
                 return None;
             }
-            let secs = dt.timestamp() as u64;
-            let nanos = dt.timestamp_subsec_nanos();
+            let secs = dt.as_second() as u64;
+            let nanos = dt.subsec_nanosecond() as u32;
             Some(std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos))
         });
     let queue = WebhookQueue::new(Arc::new(state.pool.clone()));

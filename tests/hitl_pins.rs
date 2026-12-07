@@ -258,7 +258,7 @@ fn decided_proposals_without_event_rows(conn: &Connection) -> Vec<(i64, String)>
 #[tokio::test]
 async fn ht1_approve_emits_exactly_one_event_row() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "the approver measured one approval", now)
@@ -310,7 +310,7 @@ async fn ht1_approve_emits_exactly_one_event_row() {
 #[tokio::test]
 async fn ht1_reject_emits_exactly_one_event_row() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "the approver measured one refusal", now)
@@ -338,7 +338,7 @@ async fn ht1_reject_emits_exactly_one_event_row() {
 #[tokio::test]
 async fn ht1_edit_emits_exactly_one_event_row_with_depth() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "alpha", now)
@@ -376,7 +376,7 @@ async fn ht1_edit_emits_exactly_one_event_row_with_depth() {
 #[tokio::test]
 async fn ht1_edit_then_approve_is_two_rows_one_per_act() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "draft one", now)
@@ -409,7 +409,7 @@ async fn ht1_edit_then_approve_is_two_rows_one_per_act() {
 #[tokio::test]
 async fn ht1_interval_reaches_the_actors_previous_event() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let (p1, p2) = {
         let conn = srv.state.pool.get().expect("conn");
         (
@@ -439,7 +439,7 @@ async fn ht1_interval_reaches_the_actors_previous_event() {
 #[tokio::test]
 async fn control_ht1_the_accounting_reds_on_a_stripped_write_and_names_the_act() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "the checker must be able to fail", now)
@@ -591,7 +591,7 @@ fn ht4_ledger_columns_and_the_closed_vocabulary() {
 #[tokio::test]
 async fn ht3_report_carries_the_hitl_segment_when_decisions_exist() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "the report must carry the measurement", now)
@@ -678,7 +678,7 @@ fn ht3_report_is_absent_honest_when_no_decisions_exist() {
 #[tokio::test]
 async fn ht3_scoreboard_serves_the_hitl_block() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "the board must serve the measurement", now)
@@ -1019,7 +1019,7 @@ fn control_ht2_the_append_only_scan_reds_on_a_planted_write() {
 #[tokio::test]
 async fn witness_fast_burst_then_slow_considered_edit_and_approve() {
     let srv = server();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let (b1, b2, b3, slow) = {
         let conn = srv.state.pool.get().expect("conn");
         (

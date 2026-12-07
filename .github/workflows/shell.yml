@@ -49,12 +49,12 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.3.4
+          version: 12.26.0
 
       - name: Install Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
           cache-dependency-path: shell/pnpm-lock.yaml
 
@@ -67,7 +67,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev
 
       - name: Install pinned stable Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, signed 2026-09-03
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable, signed 2026-10-16
         with:
           # 1.100, matching what the SERVER binaries build with (ci.yml
           # tracks `stable`, which resolves to 1.100) AND what the committed
@@ -192,7 +192,7 @@ jobs:
       - name: Install pinned cargo-audit and audit the Tauri lockfile
         working-directory: ${{ github.workspace }}
         run: |
-          cargo install cargo-audit --version 0.22.2 --locked
+          cargo install cargo-audit --version 0.23.0 --locked
           cargo audit --file shell/src-tauri/Cargo.lock
 
       - name: Tauri build (no bundle — no signing, no secrets)
@@ -237,17 +237,17 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.3.4
+          version: 12.26.0
 
       - name: Install Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
           cache-dependency-path: shell/pnpm-lock.yaml
 
       - name: Install pinned stable Rust (both Apple targets)
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, signed 2026-09-03
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable, signed 2026-10-16
         with:
           toolchain: 1.100
           components: rustfmt, clippy
@@ -289,7 +289,7 @@ jobs:
           ref: ${{ steps.gjcpins.outputs.commit }}
           path: gajae-code
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ steps.gjcpins.outputs.bun }}
       - name: Build gjc (darwin-arm64)

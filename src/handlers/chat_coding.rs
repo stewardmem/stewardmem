@@ -538,7 +538,7 @@ pub async fn coding_run(
                 &filing_project,
                 &body,
                 set.files.len(),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )?;
             Ok(Some((id, digest, parsed)))
         })
@@ -617,7 +617,7 @@ pub async fn coding_run(
                 Some(&grounding),
                 Some(crate::service::chat_coding::CODING_TURN_TIER),
                 None,
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .map_err(|e| e.to_string())
         })

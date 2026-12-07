@@ -70,7 +70,17 @@ ignore = [
     # The rationale lives on in .cargo/audit.toml as the record of why they
     # existed; the entries themselves must not return unless the advisory
     # re-enters the graph.
-    { id = "RUSTSEC-2026-0543", reason = "chrono UNMAINTAINED (not a vulnerability; triaged 2026-11-17) — direct dep 0.4.45, timestamps across the tree; no fixed upstream, replacement (jiff/time) is its own migration round. Review by 2027-02-17" },
+    #
+    # RUSTSEC-2026-0543 (chrono unmaintained) LEFT IT 2026-12-07 (dep-refresh
+    # round), pruned not re-dated: the root graph migrated chrono → jiff
+    # 1.1.0 (direct dep replaced; the lopdf copy left with lopdf 0.48
+    # default-features=false), so the advisory no longer matches the ROOT
+    # graph this check runs against — `unused-ignored-advisory = "deny"`
+    # fired on the stale waiver, which is the ratchet working. Chrono
+    # remains in the shell lock (tauri-utils → serde_with optional dep)
+    # and the signal-gateway lock (presage/libsignal-service); those
+    # graphs' advisory coverage is the audit lane's (.cargo/audit.toml
+    # keeps its chrono entry for them), not this root-only check.
 ]
 
 [licenses]

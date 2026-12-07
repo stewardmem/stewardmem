@@ -612,7 +612,7 @@ pub(crate) mod tests {
             insert_fresh_troubleshoot_run, insert_resolved_troubleshoot_run,
         };
         let conn = state.pool.get().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         for _ in 0..3 {
             insert_resolved_troubleshoot_run(&conn, domain, now - 86400).unwrap();
         }
@@ -1594,7 +1594,7 @@ mod conformance {
             let Fixture { _dir, state } = fixture();
             use crate::workflow::state::test_support::insert_fresh_troubleshoot_run;
             let conn = state.pool.get().unwrap();
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let run_id = insert_fresh_troubleshoot_run(&conn, "acme", now).expect("seed fresh run");
             drop(conn);
             // F8: the corpus row the pack's citations resolve against —
@@ -1687,7 +1687,7 @@ mod conformance {
         );
 
         // Persist the scrubbed outputs and pin the hashes for the evidence.
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
+        let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S");
         let out_path = std::env::temp_dir().join(format!("r10_gdl_conformance_{stamp}.jsonl"));
         std::fs::write(&out_path, &out).expect("write conformance outputs");
         let pack_hash = hex(&Sha256::digest(pack_raw.as_bytes()));
@@ -1728,7 +1728,7 @@ mod conformance {
         let f = fixture();
         use crate::workflow::state::test_support::insert_fresh_troubleshoot_run;
         let conn = f.state.pool.get().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let run_id = insert_fresh_troubleshoot_run(&conn, "acme", now).expect("seed fresh run");
         drop(conn);
 
@@ -1751,7 +1751,7 @@ mod conformance {
         println!(
             "LIVE CASE: model={} endpoint_class=operator-provided date={} http={status} trace_sha256={trace_hash}",
             profile.model,
-            chrono::Utc::now().format("%Y-%m-%d")
+            jiff::Timestamp::now().strftime("%Y-%m-%d")
         );
         println!("LIVE BODY: {}", String::from_utf8_lossy(&bytes));
         assert_eq!(

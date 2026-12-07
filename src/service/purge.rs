@@ -262,7 +262,7 @@ mod tests {
         let id: i64 = conn
             .query_row("SELECT id FROM knowledge", [], |r| r.get(0))
             .unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let tx = conn.transaction().unwrap();
         purge_chunk_ids(&tx, &[id], now, "test", None).unwrap();
         tx.commit().unwrap();
@@ -305,7 +305,7 @@ mod tests {
             rusqlite::params![id],
         )
         .unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let tx = conn.transaction().unwrap();
         purge_chunk_ids(&tx, &[id], now, "test", None).unwrap();
         tx.commit().unwrap();
@@ -336,7 +336,7 @@ mod tests {
         let id: i64 = conn
             .query_row("SELECT id FROM knowledge", [], |r| r.get(0))
             .unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let tx = conn.transaction().unwrap();
         crate::legal_hold::insert_holds(&tx, &[id], "case-42 litigation", Some("dpo"), now)
             .unwrap();

@@ -1,144 +1,65 @@
 # cargo-audit configuration (consumed by the CI `cargo audit` job).
 #
-# RUSTSEC-2023-0071 (rsa 0.9.10 "Marvin Attack", timing sidechannel on RSA
-# private-key operations, severity 5.9) — accepted with documentation:
+# ── CLEARED 2026-12-07 (dep-refresh round) — seven waivers PRUNED ──────────
+# The file's own law held throughout: prune, never re-date. Each entry
+# below left because its advisory stopped matching every tracked lockfile
+# (measured with `cargo audit` run config-free per lockfile):
 #
-# 1. NO fixed version exists anywhere. Verified 2026-08-24: jsonwebtoken 11
-#    still depends on rsa ^0.9 internally for RS256 verify (we ship rsa
-#    0.10.0-rc.18 for our own keygen; it still carries no Marvin fix).
-# 2. Threat model: brain-server mints/verifies JWTs for its own local daemon
-#    (loopback, single-tenant default). The advisory's own workaround is that
-#    local use on a non-compromised computer is acceptable.
-# 3. Defense in depth: signing keys are PEM files at mode 0600 in a 0700 dir
-#    (enforced + tested); deployments minimizing RSA exposure can issue
-#    EdDSA (Ed25519) keys, supported since v1.2.0.
+#   - RUSTSEC-2023-0071 (rsa Marvin Attack) — patched >= 0.10.0; the lock
+#     carries rsa 0.10.0 stable (c0-close S4). The 2026-08 acceptance note
+#     (no fixed version existed; loopback threat model; EdDSA alternative)
+#     is superseded by the fix shipping.
+#   - RUSTSEC-2024-0436 (paste, unmaintained) — tokenizers vendored onto
+#     pastey 0.2.3 (the advisory's own recommended successor; see
+#     vendor/README.md). paste left every lockfile.
+#   - RUSTSEC-2024-0429 (glib unsound) — patched >= 0.20.0; the shell lock
+#     resolves glib 0.22.11 via tauri 2.13 (gtk 0.19). The GTK4 migration
+#     this waiver waited on shipped upstream.
+#   - RUSTSEC-2025-0119 (number_prefix, unmaintained) — indicatif 0.18
+#     (unit-prefix) via hf-hub 0.5 in the vendored model2vec-rs.
+#     number_prefix left every lockfile.
+#   - RUSTSEC-2026-0381 (webpki-roots emSign) — patched >= 1.0.10,
+#     unaffected = 0.26.11 (the shim). The shim left the root graph with
+#     ureq 2 (vendored model2vec-rs on hf-hub 0.5 / ureq 3); remaining
+#     locks resolve webpki-roots 1.0.12. No lockfile matches any more.
+#   - RUSTSEC-2026-0387 (crypto-bigint timing) — patched >= 0.7.6; locks
+#     carry only 0.7.12 (rsa 0.10 / elliptic-curve 0.14 via jsonwebtoken
+#     12). The unreachable 0.5.5 ECDSA copy left with jsonwebtoken 12.
+#   - RUSTSEC-2026-0192 (ttf-parser, unmaintained) — lopdf 0.48 (font
+#     stack moved to skrifa, optional and off) via the vendored
+#     pdf-extract. ttf-parser left every lockfile.
 #
-# ── Unmaintained transitive crates (informational; zero known vulns) ──────
+# Root, crates, channel-bridge, steward-harness, and fuzz locks audit
+# CLEAN with no config at all (zero advisories, zero warnings). The
+# register row is AUDIT.md's 2026-12-07 section; the `lock_discipline_pins`
+# floor moved 6 → 1 entries with this prune.
 #
-# RUSTSEC-2024-0436 (paste, proc-macro): archived upstream; successor is
-# `pastey`. Enters ONLY via `tokenizers` (Hugging Face, actively maintained —
-# 0.23.1 is current and still uses paste). Compile-time codegen macro: zero
-# runtime surface. Every consumer of HF tokenizers carries this warning today;
-# it clears when tokenizers migrates to pastey. NOT removable locally — our
-# direct tokenizers 0.23 and model2vec-rs' pinned 0.21 both use it.
+# ── RUSTSEC-2026-0543 (chrono, unmaintained) — the one remaining waiver ───
 #
-# RUSTSEC-2025-0119 (number_prefix): unmaintained formatting helper used by
-# indicatif 0.17. Chain: model2vec-rs 0.2.1 → hf-hub ^0.4 → indicatif ^0.17.
-# indicatif 0.18 dropped it, and hf-hub 0.5/1.0 use indicatif ^0.18 — the fix
-# lands when model2vec-rs bumps hf-hub. model2vec-rs itself is ACTIVELY
-# maintained (MinishLab, 0.2.1 published 2026-05). Not droppable: it is the
-# default edge/Jetson embedder (`potion-retrieval-32M`) and fastembed ships NO
-# model2vec/static-model equivalent — swapping embedders would invalidate the
-# retrieval-quality golden pins and the recall floors.
+# chrono 0.4.45 is unmaintained upstream (no fixed release; the advisory
+# recommends jiff/time). The ROOT graph migrated to jiff 1.1.0 at the
+# 2026-12-07 dep-refresh round (direct dep replaced; the lopdf copy left
+# with lopdf 0.48 default-features=false; channel-bridge migrated too),
+# so chrono is gone from the root, crates, channel-bridge,
+# steward-harness, and fuzz locks. It remains in exactly two locks:
 #
-# RUSTSEC-2024-0429 (glib 0.18.5 VariantStrIter unsoundness / GHSA-wrw7-89jp-8q8g):
-# fixed ONLY in glib ≥ 0.20.0. The shell's lockfile pins
-# glib 0.18.5 via tauri 2.x → gtk 0.18 → glib ^0.18 (Linux backend only;
-# macOS/Windows do not load this code). No tauri 2.x release allows glib 0.20 —
-# it needs the GTK4 / gtk 0.20 migration (tauri-apps/tauri#12561). Our shell
-# has exactly one command (D7 token env pass-through) and never calls
-# VariantStrIter / GVariant child iteration. Accepted as tolerable risk;
-# Dependabot alert #3 dismissed 2026-09-23 on the same grounds.
+#   - shell/src-tauri/Cargo.lock: via tauri-utils → serde_with's OPTIONAL
+#     chrono dep. Measured unreachable: `cargo tree -i chrono` prints
+#     nothing for macOS, Linux, Windows, and wasm targets — the package
+#     sits in the lock graph but is compiled on no target (no feature in
+#     the graph enables serde_with/chrono). Upstream-blocked on tauri.
+#   - tools/signal-gateway/Cargo.lock: via presage + libsignal-service-rs
+#     (compiled; their public APIs carry chrono types). Upstream-blocked
+#     on the presage/libsignal stack — clearing it means vendoring that
+#     stack, which this tree does not do.
 #
-# RUSTSEC-2026-0367 / 0368 / 0369 (zip): CLEARED 2026-11-14 — the waivers are
-# PRUNED, per this file's own re-check trigger. History: zip 4.6.1's one-shot
-# `extract()` (SUID/SGID preservation, symlink escape, permissions through
-# symlinks) was WINDOWS-ONLY in our graph — tauri-plugin-updater 2.14 declared
-# `zip = "4"` under a windows-only target, nothing we publish compiled it —
-# and the fix (zip >= 9.0.0) needed a tauri-plugin-updater release first.
-# That release happened: the shell's lockfile now resolves zip 9.5.1 (the
-# patched line, >= 9.0.0), `cargo audit --file shell/src-tauri/Cargo.lock`
-# reports no zip advisory, and the three ignores below left with it. The
-# entry stands as the record of why they existed, not as a suppression.
-#
-# RUSTSEC-2026-0381 (webpki-roots 0.26.11): the bundled root certificates
-# allowed a certificate path through the DISTRUSTED `emSign ECC Root CA - G3`
-# intermediate, whose private key is now public (CVE-2026-111943). The fix
-# (webpki-roots 1.0.10) DROPS that root.
-#
-# A FALSE POSITIVE, and the measurement is the only thing that makes it one.
-# The 0.26.11 release is a SEMVER SHIM, not a root bundle: its source is
-# `pub use parent::TLS_SERVER_ROOTS;` over a dependency on `webpki-roots` v1,
-# so it compiles in NO roots of its own — every root it serves comes from the
-# v1 crate the lockfile resolves. Measured 2026-10-21: `emSign ECC Root CA -
-# G3` appears 4x in webpki-roots 1.0.8/1.0.9's bundle and 0x in 1.0.10's, and
-# every tracked lockfile that carries the shim resolves its parent to
-# webpki-roots 1.0.10 — the FIXED release. cargo-audit compares the shim's
-# VERSION NUMBER (0.26.11) against the advisory's `patched = [">= 1.0.10"]`,
-# finds 0.26.11 < 1.0.10, and reports a vulnerability the artifact does not
-# carry.
-#
-# NOT FIXABLE BY A RE-LOCK, which is the load-bearing fact behind the ignore.
-# The 0.26.x line ENDS at 0.26.11 (upstream moved to 1.x), and the shim has
-# exactly two consumers in this repo: `ureq` 2.12.1 (root workspace: via
-# model2vec-rs 0.3.0 -> hf-hub 0.4.3; channel-bridge: via tokio-tungstenite
-# 0.30.0). ureq's LAST 2.x release still requires `webpki-roots ^0.26`, and
-# model2vec-rs 0.3.0 — the newest published — requires BOTH `hf-hub ^0.4` and
-# `ureq ^2` directly, so the shim cannot leave any tracked lockfile today.
-#
-# RUSTSEC-2026-0192 (ttf-parser 0.25.1, unmaintained): measured 2026-11-27
-# (c0-close S3b) as NOT clearable in this graph. lopdf 0.42.0 carries it as a
-# hard dependency, and pdf-extract 0.12.1 — the NEWEST release on crates.io
-# (published 2026-09-16; verified live) — requires lopdf ^0.42, which still
-# carries ttf-parser (lopdf's font stack moved to skrifa in 0.43+, but the
-# ^0.42 caret excludes those). Bumping our direct lopdf to 0.47 would fork
-# the graph into lopdf 0.47 + lopdf 0.42 (pdf-extract's) — a NEW duplicate,
-# which the round forbids — and ttf-parser would remain via pdf-extract's
-# 0.42 anyway. So the direct lopdf stays 0.42.0 (the RUSTSEC-2026-0187
-# patched band) and this advisory is waived, not fixed. Unmaintained ≠
-# vulnerable: zero known vulns; the surface is embedded-font parsing inside
-# document ingest, which runs on already-sandboxed, size-capped inputs.
-#
-# Re-check trigger (any one → this ignore is PRUNED, not re-dated):
-#   - pdf-extract releases with lopdf >= 0.43 (ttf-parser leaves with it)
-#   - lopdf 0.43+ drops ttf-parser AND pdf-extract's requirement admits it
-#   - a real vulnerability lands against ttf-parser (re-evaluate posture)
-#
-# RUSTSEC-2026-0387 (crypto-bigint: multiple timing-variability issues in
-# operations intended to be constant-time; published 2026-10-23 — the day
-# AFTER v1.29.30 shipped green, which is why this entry did not exist for
-# that tag). Found by the v1.29.31 tag's own CI, before anything published
-# (release.yml fail-closed on the red matrix).
-#
-# TWO copies were in the root lock, and they are NOT the same story:
-#
-# 1. crypto-bigint 0.7.5 (rsa 0.10.0-rc.19 / crypto-primes 0.7.2 — the
-#    server's own keygen) — UPDATED FOR REAL to 0.7.7 (the fixed release,
-#    >= 0.7.6; ctutils rode along 0.4.4 -> 0.4.5). This entry's ignore never
-#    matches that copy again.
-# 2. crypto-bigint 0.5.5 — the one this ignore is FOR, and it is UNREACHABLE
-#    CODE: the chain is jsonwebtoken 11.1.0 -> ecdsa 0.16.9 / p256 0.13.2 /
-#    p384 0.13.1 -> elliptic-curve 0.13.8 -> crypto-bigint 0.5.5, and
-#    jsonwebtoken only enters the elliptic-curve code when verifying
-#    ES256/ES384 keys. This server pins RSA: `src/auth/jwks.rs` sets
-#    `pinned_alg: Algorithm::RS256` (and `src/reg_watch.rs:474` documents
-#    the RS256/RS384/RS512 posture) — no ECDSA verification is ever
-#    performed, so the constant-time operations the advisory is about never
-#    run. Same threat-model context as the Marvin entry above: loopback,
-#    single-tenant default.
-#
-# NOT REMOVABLE BY A RE-LOCK (measured 2026-10-25): jsonwebtoken 11.1.0 is
-# the newest release and still requires p256/p384 ^0.13; elliptic-curve
-# 0.13.8 is the line's newest; `cargo update -p jsonwebtoken` and
-# `-p elliptic-curve -p p256 -p p384 -p ecdsa -p primeorder` each lock ZERO
-# packages. The 0.5 line has no fixed release — the advisory's solution is
-# >= 0.7.6 only.
-#
-# Re-check trigger: an elliptic-curve/p256 0.14 release (or a jsonwebtoken
-# release moving its ECDSA stack to crypto-bigint >= 0.7.6) — then this
-# ignore is pruned, not re-dated.
-#
-# Re-check triggers (any one → revisit these ignores):
-#   - model2vec-rs releases with hf-hub >= 0.5  (clears number_prefix)
-#   - tokenizers release without paste          (clears paste — root/fuzz path;
-#     the Dioxus client's second paste path (image → exr → pulp) left the tree
-#     with the client on 2026-11-13)
-#   - a real vulnerability lands against either crate (re-evaluate posture)
-#   - tauri 2.x bumps gtk ≥ 0.19 / glib ≥ 0.20  (clears RUSTSEC-2024-0429)
-#   - [CLEARED 2026-11-14] tauri-plugin-updater moved its zip requirement to the
-#     9.x line — RUSTSEC-2026-0367/0368/0369 waivers pruned (see above)
-#   - ureq 3.x, or a model2vec-rs release dropping `ureq ^2`, drops the
-#     webpki-roots 0.26 shim (clears RUSTSEC-2026-0381)
+# Unmaintained ≠ vulnerable: zero known advisories against chrono itself;
+# the surface is timestamp formatting/parsing. Re-check triggers (any one
+# → this ignore is PRUNED, not re-dated):
+#   - tauri-utils drops serde_with (or serde_with drops its chrono dep)
+#     AND presage/libsignal-service drop chrono — then chrono leaves the
+#     last two locks and this entry goes with them.
+#   - a real vulnerability lands against chrono (re-evaluate posture).
 #
 # Re-check with: cargo audit (exit 0 required for green CI).
 [advisories]
@@ -147,12 +68,5 @@
 # parses that annotation and fails when the crate is gone from every tracked
 # lockfile — a fixed-and-removed advisory must not stay suppressed forever.
 ignore = [
-    "RUSTSEC-2023-0071", # rsa — the Marvin timing model (X-C7); no fixed upstream
-    "RUSTSEC-2024-0436", # paste — clears when tokenizers drops paste (root, fuzz); the Dioxus client's image→exr→pulp path left the tree with the client on 2026-11-13
-    "RUSTSEC-2024-0429", # glib — clears when tauri bumps gtk >= 0.19 / glib >= 0.20
-    "RUSTSEC-2025-0119", # number_prefix — clears when model2vec-rs ships hf-hub >= 0.5
-    "RUSTSEC-2026-0381", # webpki-roots
-    "RUSTSEC-2026-0387", # crypto-bigint — the 0.7 copy was UPDATED to 0.7.7 (the fixed release); the remaining 0.5.5 copy is unreachable ECDSA code under RS256-pinned jsonwebtoken; clears when elliptic-curve/p256 0.14 (or jsonwebtoken moving to crypto-bigint >= 0.7.6) — the 0.26.11 semver shim compiles in the FIXED 1.0.10 roots (4x emSign G3 in 1.0.9, 0x in 1.0.10); clears when ureq 3.x / model2vec-rs drops ureq ^2
-    "RUSTSEC-2026-0543", # chrono — UNMAINTAINED (not a vulnerability; triaged 2026-11-17 by the 22A round's S7 deny lane): chrono 0.4.45 is a DIRECT dependency (timestamps: audit rows, retention, webhooks) with no fixed upstream — unmaintained ≠ vulnerable, and the replacement (jiff or time) is a migration round of its own (chrono's use sites span the tree). Review by 2027-02-17 or the migration round, whichever lands first; a SECURITY finding against chrono re-evaluates the posture immediately.
-    "RUSTSEC-2026-0192", # ttf-parser — clears when pdf-extract releases with lopdf >= 0.43 (measured 2026-11-27: pdf-extract 0.12.1 is the newest and requires lopdf ^0.42; bumping our direct lopdf would fork the graph)
+    "RUSTSEC-2026-0543", # chrono — shell lock only via tauri-utils → serde_with optional dep (compiled on no target, tree-verified 2026-12-07); signal-gateway lock via presage/libsignal-service (upstream-blocked). Root/crates/channel/harness/fuzz graphs migrated to jiff 1.1.0 at the 2026-12-07 dep-refresh round. Clears when tauri-utils/serde_with and presage both drop chrono.
 ]

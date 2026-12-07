@@ -11,7 +11,16 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 brain-server = { path = ".." }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
+
+# Same vendored patches as the root workspace (vendor/README.md there) —
+# patches only apply from the building workspace's manifest, and fuzz is
+# its own workspace node, so the root [patch.crates-io] does not reach
+# this graph. Keep the two lists in step.
+[patch.crates-io]
+pdf-extract = { path = "../vendor/pdf-extract" }
+tokenizers = { path = "../vendor/tokenizers" }
+model2vec-rs = { path = "../vendor/model2vec-rs" }
 
 # The fuzz targets live in `fuzz/fuzz_targets/`. Each is a separate binary that
 # libFuzzer drives. Run with:

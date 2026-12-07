@@ -149,7 +149,7 @@ pub const AUTHORITY_VAULT: f32 = 0.8;
 /// Normalize a temporal stamp to the one format the read side compares:
 /// `%Y-%m-%d %H:%M:%S` (UTC), exactly what [`crate::search::normalize_since`]
 /// emits for a `?at=`/`?since=` query. Callers hand us raw
-/// `Utc::now().to_rfc3339()` (`'T'` separator, `+00:00` offset), so storing the
+/// `jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()` (`'T'` separator, `+00:00` offset), so storing the
 /// string verbatim made SQLite's lexicographic comparison decide every same-day
 /// question on the SEPARATOR byte — `'T'` (0x54) > `' '` (0x20) — which
 /// excluded facts that were valid at the instant and leaked superseded ones as

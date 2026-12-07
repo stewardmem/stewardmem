@@ -70,7 +70,7 @@ pub async fn forget(
             (retained, truncated) = crate::service::forget::retained_proposal_copies(&tx, content)
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
             if q.scrub_proposals && !retained.is_empty() {
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 let ids: Vec<i64> = retained.iter().map(|(id, _)| *id).collect();
                 scrubbed_count =
                     crate::service::forget::scrub_proposal_content(&tx, &ids, now, &actor)

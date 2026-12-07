@@ -491,17 +491,22 @@ pub fn guard_capacity(state: &crate::AppState) -> Result<(), HandlerError> {
     // System::used_memory() is the whole-host figure; on any machine with a
     // real workload it would always exceed the 320 MB per-process ceiling and
     // block every write with a spurious 507.
-    let mut sys = sysinfo::System::new();
     let pid = sysinfo::Pid::from_u32(std::process::id());
-    sys.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[pid]),
-        false,
-        sysinfo::ProcessRefreshKind::nothing().with_memory(),
-    );
-    let rss_mib: u64 = sys
-        .process(pid)
-        .map(|p| p.memory() / 1_000_000)
-        .unwrap_or(0);
+    // sysinfo 0.40: System::new() is fallible — fail open (0) like every
+    // other measurement error on this guard.
+    let rss_mib: u64 = match sysinfo::System::new() {
+        Ok(mut sys) => {
+            sys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[pid]),
+                false,
+                sysinfo::ProcessRefreshKind::nothing().with_memory(),
+            );
+            sys.process(pid)
+                .map(|p| p.memory() / 1_000_000)
+                .unwrap_or(0)
+        }
+        Err(_) => 0,
+    };
     let envelope = CapacityEnvelope::for_target(capacity_target());
     let status = crate::capacity::classify(docs, db_mib, rss_mib, &envelope);
     if status.blocks_writes() {

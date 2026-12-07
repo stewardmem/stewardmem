@@ -4666,7 +4666,7 @@ Final paragraph after the rule.";
     #[test]
     fn test_gate_approve_promotes_proposal_in_one_tx() {
         let mut db = test_db();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let pid: i64 = db
             .query_row(
                 "INSERT INTO proposals(kind, content, novelty, salience, created_at)
@@ -4728,7 +4728,7 @@ Final paragraph after the rule.";
     #[test]
     fn test_proposal_expires_after_ttl_and_audits() {
         let db = test_db();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         // Two proposals: one within TTL, one aged far beyond it.
         let fresh: i64 = db
             .query_row(
@@ -4753,7 +4753,7 @@ Final paragraph after the rule.";
                 &db,
                 fresh,
                 now,
-                chrono::Utc::now().timestamp()
+                jiff::Timestamp::now().as_second()
             )
             .expect("fresh is fresh")
         );
@@ -4763,7 +4763,7 @@ Final paragraph after the rule.";
                 &db,
                 stale,
                 now - brain_server::config::proposal_ttl_secs() - 1,
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .expect("stale refused")
         );
@@ -5022,7 +5022,7 @@ Final paragraph after the rule.";
         );
         // Purge exactly like `POST /dsar` does: roots with the owner reason,
         // derived with the origin stamp.
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         brain_server::service::purge::purge_chunk_ids(
             &tx,
             &roots,
@@ -5179,7 +5179,7 @@ Final paragraph after the rule.";
         // roles_json), skills (principal_skills), and the Watchbill site.
         {
             let conn = state.pool.get().unwrap();
-            let ts = chrono::Utc::now().timestamp() - 10;
+            let ts = jiff::Timestamp::now().as_second() - 10;
             conn.execute(
                 "INSERT INTO presence(domain, principal, ts, activity_kind, current_case_ref, roles_json)
                  VALUES ('global', ?1, ?2, 'reading', ?3, ?4)",
@@ -5264,7 +5264,7 @@ Final paragraph after the rule.";
         let dir = tempfile::TempDir::new().unwrap();
         let state = graph_seam_state(&dir);
         let app = brain_server::server::router::app(state.clone());
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         // Walk helper: every string leaf must be free of invisible/bidi
         // bytes — the seam's minimum guarantee on stored text.
         fn walk(v: &serde_json::Value) -> bool {
@@ -12923,7 +12923,7 @@ Final paragraph after the rule.";
         )
         .await;
         assert_eq!(v["profile"], "call-center");
-        let before = chrono::Utc::now().timestamp();
+        let before = jiff::Timestamp::now().as_second();
         let (status, v) = req(
             &app,
             "POST",
@@ -13744,7 +13744,7 @@ Final paragraph after the rule.";
         }
 
         // Two expired alice-owned rows; one of them will go under hold.
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let past = now - 3600;
         let conn = pool.get()?;
         conn.execute(
@@ -15016,7 +15016,7 @@ Final paragraph after the rule.";
     async fn approve_reauths_row_domain_before_the_cas() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let state = drawbridge_state(&tmp);
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let pid: i64 = {
             let conn = state.pool.get().unwrap();
             conn.execute(
@@ -15328,7 +15328,7 @@ Final paragraph after the rule.";
 
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let state = drawbridge_state(&tmp);
-        let now = chrono::Utc::now().timestamp().to_string();
+        let now = jiff::Timestamp::now().as_second().to_string();
         let body = br#"{"slug":"wifi-drops","helpful":true,"day_bucket":"2026-08-24","anonymous_id":"abc123"}"#;
 
         // No headers → refused before any secret work.
@@ -15675,7 +15675,7 @@ Final paragraph after the rule.";
         // The weekly report carries the same numbers on the audit chain.
         {
             let conn = state.pool.get().unwrap();
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             brain_server::workflow::calibration::record_report(
                 &conn,
                 9000,
@@ -15835,7 +15835,7 @@ Final paragraph after the rule.";
         conn.execute(
             "INSERT INTO proposals(kind, content, novelty, salience, created_at, owner)
              VALUES ('draft', ?1, 0.5, 0.5, ?2, 'proposer@acme')",
-            params![content, chrono::Utc::now().timestamp()],
+            params![content, jiff::Timestamp::now().as_second()],
         )
         .unwrap();
         let proposal_id: i64 = conn
@@ -15920,7 +15920,7 @@ Final paragraph after the rule.";
             use hmac::{Hmac, KeyInit, Mac};
             type HmacSha256 = Hmac<sha2::Sha256>;
             let id = "test-webhook-id".to_string();
-            let ts = chrono::Utc::now().timestamp().to_string();
+            let ts = jiff::Timestamp::now().as_second().to_string();
             let mut mac = HmacSha256::new_from_slice(secret).unwrap();
             mac.update(id.as_bytes());
             mac.update(b".");
@@ -16091,7 +16091,7 @@ Final paragraph after the rule.";
 
         pub fn sign(body: &[u8]) -> [String; 3] {
             let id = "deadbolt-webhook-id".to_string();
-            let ts = chrono::Utc::now().timestamp().to_string();
+            let ts = jiff::Timestamp::now().as_second().to_string();
             let mut mac = HmacSha256::new_from_slice(secret().as_bytes()).unwrap();
             mac.update(id.as_bytes());
             mac.update(b".");
@@ -16246,7 +16246,7 @@ Final paragraph after the rule.";
         conn.execute(
             "INSERT INTO proposals(kind, content, novelty, salience, created_at, owner)
              VALUES ('draft', ?1, 0.5, 0.5, ?2, 'proposer@deadbolt')",
-            rusqlite::params![content, chrono::Utc::now().timestamp()],
+            rusqlite::params![content, jiff::Timestamp::now().as_second()],
         )
         .unwrap();
         let proposal_id: i64 = conn
@@ -17360,7 +17360,7 @@ Final paragraph after the rule.";
             &state,
             run_id,
             &["finding", "treatment_plan", "follow_up"],
-            chrono::Utc::now().timestamp() - 2 * 86_400,
+            jiff::Timestamp::now().as_second() - 2 * 86_400,
         );
         // Sanity before the read: the contract counts as open.
         {
@@ -17942,7 +17942,7 @@ Final paragraph after the rule.";
             &state,
             run_id,
             &["finding", "treatment_plan", "follow_up"],
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         );
 
         // B4 at the surface: no reference, no release.
@@ -18042,7 +18042,7 @@ Final paragraph after the rule.";
             &state,
             run_id,
             &["finding"],
-            chrono::Utc::now().timestamp() - 2 * 86_400,
+            jiff::Timestamp::now().as_second() - 2 * 86_400,
         );
         let ok = brain_server::handlers::workflow_decisions::post_back_referral_return(
             State(state.clone()),
@@ -18066,7 +18066,12 @@ Final paragraph after the rule.";
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let state = drawbridge_state(&tmp);
         let run_id = seed_run(&state);
-        let key = seed_contract(&state, run_id, &["finding"], chrono::Utc::now().timestamp());
+        let key = seed_contract(
+            &state,
+            run_id,
+            &["finding"],
+            jiff::Timestamp::now().as_second(),
+        );
         for bad in [
             None,
             Some(serde_json::json!("battery confirmed")),

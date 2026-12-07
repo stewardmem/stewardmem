@@ -511,7 +511,7 @@ pub async fn run_recall(
     base_filters.source_leg = source_leg;
     // decay + memory_kind + min_relevance + access scope.
     base_filters.include_decayed = req.include_decayed;
-    base_filters.now_unix = chrono::Utc::now().timestamp();
+    base_filters.now_unix = jiff::Timestamp::now().as_second();
     base_filters.memory_kind = req.memory_kind.as_deref().map(str::to_string);
     if let Some(t) = &req.min_relevance {
         if !matches!(t.as_str(), "high" | "medium" | "low") {
@@ -987,7 +987,7 @@ fn results_to_hits(
     include_decayed: bool,
     principal: &Option<crate::auth::Principal>,
 ) -> Vec<RecallHit> {
-    let now_unix = chrono::Utc::now().timestamp();
+    let now_unix = jiff::Timestamp::now().as_second();
     results
         .into_iter()
         .map(|(mut r, domain)| {

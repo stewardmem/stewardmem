@@ -298,8 +298,12 @@ pub async fn health_db(
     let wal_targets = handlers::domain_pools(&s.registry, &pool);
 
     let db_future = task::spawn_blocking(move || {
-        let mut sys = System::new();
-        sys.refresh_memory();
+        // sysinfo 0.40: System::new() is fallible. A health probe must not
+        // fail on a memory-reader init error — figures degrade to 0.
+        let mut sys = System::new().ok();
+        if let Some(sys) = sys.as_mut() {
+            sys.refresh_memory();
+        }
         let pool_state = pool.state();
         // capacity measurement needs a connection. Best-effort — if the
         // pool is exhausted, capacity is omitted rather than failing the probe.
@@ -338,8 +342,12 @@ pub async fn health_db(
         }
         crate::concurrency::CONCURRENCY.set_wal_snapshot(wal);
         Ok::<_, anyhow::Error>((
-            sys.used_memory() / 1_000_000,
-            sys.total_memory() / 1_000_000,
+            sys.as_ref()
+                .map(|s| s.used_memory() / 1_000_000)
+                .unwrap_or(0),
+            sys.as_ref()
+                .map(|s| s.total_memory() / 1_000_000)
+                .unwrap_or(0),
             pool_state,
             capacity,
             snapshot.read(),
@@ -476,13 +484,9 @@ pub(crate) async fn list_audit(
     // listing believing it bounded.
     let mut since_bound = None;
     if let Some(raw) = params.since.as_deref() {
-        match chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        match raw.trim().parse::<jiff::Timestamp>() {
             Ok(t) => {
-                since_bound = Some(
-                    t.with_timezone(&chrono::Utc)
-                        .format("%Y-%m-%d %H:%M:%S")
-                        .to_string(),
-                );
+                since_bound = Some(t.strftime("%Y-%m-%d %H:%M:%S").to_string());
             }
             Err(_) => {
                 return Json(serde_json::json!({

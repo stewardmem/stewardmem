@@ -196,7 +196,9 @@ pub async fn apply(
     refuse_agent_class(&principal.0)?;
     let pool = state.pool.clone();
     let links = req.links;
-    let now_utc = chrono::Utc::now().to_rfc3339();
+    let now_utc = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let (recorded, rejected) = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let mut recorded = 0usize;

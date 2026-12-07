@@ -17,7 +17,7 @@ brain-engine-sdk = { path = "../brain-engine-sdk", features = ["harness-kernel"]
 # for the roundtrip pins. No other dependency joins in RP0 — the named-act
 # crates (similar, ignore, globset) wait for RP3/RP4.
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 # NAMED ACT (P-3), RP3, 2026-11-29: the bounded workspace walker for the
 # Tier 0 find/glob/grep tools — respects .gitignore (require_git(false),
 # the coding-agent shape), hidden-default. ignore 0.4.35, current stable,
@@ -33,10 +33,10 @@ globset = "0.4.22"
 # NAMED ACT (P-3), RP4, 2026-11-29: the vendored hashline format's line
 # hash IS xxh32 — changing it would change the hashline addressing format
 # itself (RP-6: vendored logic changes only with a fixture proving why;
-# the format is the fixture). xxhash-rust 0.8.19, the ROOT's own pin and
+# the format is the fixture). xxhash-rust 0.8.21, the ROOT's own pin and
 # already in the root lock (xxh3 there) — zero new crates enter the ROOT
 # lock; Unlicense OR MIT (the same house as ignore/globset).
-xxhash-rust = { version = "0.8.19", features = ["xxh32"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
 # NAMED ACT (P-3), RP4, 2026-11-29: the unified diff engine behind the
 # patch mode (note 05 §7's pick). similar 3.2.1, current stable,
 # Apache-2.0 — the workspace's own license. Rationale: hand-rolling a

@@ -317,7 +317,7 @@ async fn workflow_replay_since(
                 let payload_json = crate::gate::sanitize_stored(&payload_json, false, &None);
                 out.push(json!({
                     "kind": ALERT_KIND_WORKFLOW,
-                    "ts": chrono::Utc::now().timestamp(),
+                    "ts": jiff::Timestamp::now().as_second(),
                     "seq": 0,
                     "payload": {
                         "topic": topic,
@@ -342,7 +342,7 @@ pub(crate) fn publish(state: &Arc<AppState>, kind: &str, payload: Value) {
     let seq = state.alert_seq.fetch_add(1, Ordering::Relaxed);
     let event = json!({
         "kind": kind,
-        "ts": chrono::Utc::now().timestamp(),
+        "ts": jiff::Timestamp::now().as_second(),
         "seq": seq,
         "payload": payload,
     });
@@ -411,7 +411,8 @@ pub(crate) fn drain_workflow_events(state: &Arc<AppState>) -> usize {
         for (id, run_id, topic, payload_json, parent_event_id, idempotency_key) in rows {
             // Deliver first (audit row in its tx); a failed delivery skips the
             // publish — an undrained event reads as lag, never as a phantom.
-            if crate::workflow::outbox::deliver(&conn, id, chrono::Utc::now().timestamp()).is_err()
+            if crate::workflow::outbox::deliver(&conn, id, jiff::Timestamp::now().as_second())
+                .is_err()
             {
                 continue;
             }
@@ -516,7 +517,9 @@ async fn sink(state: &Arc<AppState>, seq: u64, body: &str) {
             return;
         }
     };
-    let ts = chrono::Utc::now().to_rfc3339();
+    let ts = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let mut last_err: Option<String> = None;
     for attempt in 0..3u32 {
         let mut req = client.post(&url).header("content-type", "application/json");
@@ -569,7 +572,7 @@ pub(crate) async fn spawn_expiry_watcher(state: Arc<AppState>) {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .and_then(|m| m.collect::<rusqlite::Result<_>>())
                 .unwrap_or_default();
-            (rows, chrono::Utc::now().timestamp())
+            (rows, jiff::Timestamp::now().as_second())
         })
         .await
         .unwrap_or_default();
@@ -615,7 +618,7 @@ pub(crate) async fn spawn_chain_watcher(state: Arc<AppState>, watch: ChainWatchS
         })
         .await
         .unwrap_or((false, String::new()));
-        let checked_at = chrono::Utc::now().timestamp();
+        let checked_at = jiff::Timestamp::now().as_second();
         watch.set(ChainStatus {
             chain_ok: ok,
             checked_at,
@@ -650,7 +653,7 @@ pub(crate) async fn spawn_freshness_watcher(state: Arc<AppState>) {
                 Ok(c) => c,
                 Err(_) => return Vec::new(),
             };
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let mut stmt = match conn.prepare(
                 "SELECT id, freshness_review_due FROM knowledge
                  WHERE kcs_state = 'published' AND freshness_review_due IS NOT NULL

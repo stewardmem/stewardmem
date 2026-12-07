@@ -1309,16 +1309,19 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
 
     // (file, line-of-call, cfg(test)-boundary) — the boundary is where the test
     // region BEGINS; a call above it is production, at or below it is test.
+    // Line numbers re-measured 2026-12-08 on the combined v1.29.52 tree:
+    // parcels.rs test call 722 -> 717; each boundary is the `#[cfg(test)]`
+    // line. Production count unchanged: exactly 3.
     let sites: &[(&str, usize, usize)] = &[
-        ("standby.rs", 279, 536),
-        ("provenance.rs", 122, 269),
-        ("provenance.rs", 826, 269),
-        ("workflow/parcels.rs", 242, 524),
-        ("workflow/parcels.rs", 717, 524),
-        ("ump_integrity.rs", 552, 450),
-        ("ump_integrity.rs", 555, 450),
-        ("ump_integrity.rs", 564, 450),
-        ("ump_integrity.rs", 575, 450),
+        ("standby.rs", 279, 535),
+        ("provenance.rs", 122, 268),
+        ("provenance.rs", 826, 268),
+        ("workflow/parcels.rs", 242, 523),
+        ("workflow/parcels.rs", 717, 523),
+        ("ump_integrity.rs", 552, 449),
+        ("ump_integrity.rs", 555, 449),
+        ("ump_integrity.rs", 564, 449),
+        ("ump_integrity.rs", 575, 449),
     ];
 
     let mut measured_production: Vec<String> = Vec::new();

@@ -152,7 +152,7 @@ pub async fn post_account(
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
     let actor = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let domain = body.domain.clone();
     let created = tokio::task::spawn_blocking(
         move || -> Result<crate::workflow::accounts::AccountCreated, HandlerError> {
@@ -261,7 +261,7 @@ pub async fn post_pipeline(
     let raw_ref = body.decision_ref.as_deref().unwrap_or("");
     let decision_ref = validate_account_decision_ref(raw_ref)?;
     let echo = crate::gate::sanitize_read(&decision_ref, false, &principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let receipt = tokio::task::spawn_blocking(
         move || -> Result<crate::workflow::pipeline::PipelineReceipt, HandlerError> {
             let mut conn = pool
@@ -306,7 +306,7 @@ pub async fn post_link(
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let outcome = tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
         let mut conn = pool
             .get()
