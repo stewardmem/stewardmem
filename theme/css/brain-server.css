@@ -146,3 +146,15 @@ a:focus-visible, button:focus-visible {
 /* mermaid diagrams (client-rendered from fenced ```mermaid blocks) */
 .mermaid { display: flex; justify-content: center; margin: 1rem 0; }
 .mermaid svg { max-width: 100%; height: auto; }
+
+/* site-wide footer (theme/index.hbs): the product site and the source */
+.site-footer {
+  max-width: var(--content-max-width);
+  margin: 3rem auto 0;
+  padding: 1rem 0 0;
+  border-top: 1px solid var(--border-soft);
+  font-size: 0.875em;
+  color: var(--muted);
+  text-align: center;
+}
+.site-footer p { margin: 0.25rem 0; }

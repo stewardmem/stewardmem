@@ -5,6 +5,9 @@
 > tokens per query, local embeddings, MCP + UMP 1.0 L3, hash-chained audit,
 > GDPR DSAR erasure with certificates. Runs offline on a Raspberry Pi.
 
+Product site: https://stewardmem.com/
+Documentation: https://stewardmem.github.io/stewardmem/
+
 Audience paths: use it (L1), run it (L2), build on it (builder), verify it (L3).
 
 ## Course

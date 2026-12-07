@@ -186,4 +186,5 @@ How each loop is started, limited, audited and stopped is in
 [The agent loops](../agentloop.md). The surface-by-surface map the audit
 worked from is the [audit layer map](../AUDIT_LAYERS.md). The chat side of
 this release is
-[A label nobody earned](./31-a-label-nobody-earned.md).*
+[A label nobody earned](./31-a-label-nobody-earned.md). To try StewardMem, start at
+[stewardmem.com](https://stewardmem.com/).*

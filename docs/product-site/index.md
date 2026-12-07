@@ -3,6 +3,8 @@
 **Governed, local-first memory and decision infrastructure for AI agents.
 Deterministic, privacy-preserving, human-auditable.**
 
+The live product site is [stewardmem.com](https://stewardmem.com/).
+
 StewardMem gives an agent a second brain that lives on the operator's own
 device. Recall never has to think: a static, local embedding model plus a
 deterministic retrieval pipeline answer the question *without* an LLM deciding,

@@ -3,7 +3,7 @@
 One technical-buyer post per hard-won mechanism. Written for the engineer or
 security/trust lead who wants the *why* behind the store, each post links to
 its [research](../research/index.md) explainer and [trust](../trust/proof-map.md)
-proof map.
+proof map. For the product itself, start at [stewardmem.com](https://stewardmem.com/).
 
 - [Your agent's memory is a compliance time bomb](./01-compliance-time-bomb.md)
 - [Human-in-the-loop, not "ask the model nicely"](./02-human-gate.md)

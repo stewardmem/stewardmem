@@ -7569,7 +7569,7 @@ when an operator records a `supersedes` link. This release closes that gap.
   plain `link_evidence` path (no retrieval-state change).
 - **`brain resolve <new_id> <old_id>` CLI** — operator-facing shortcut.
   POSTs one supersedes link; prints confirmation + the "still retrievable via
-  /recall?at=<past>" note.
+  /recall?at=\<past>" note.
 - **`brain check-consistency` CLI + `unresolved_contradictions` field** on
   `/consolidate/propose` + new `find_unresolved_contradictions()` in
   `consolidate.rs`. Surfaces `contradicts` links with no paired `supersedes`.
@@ -14728,8 +14728,8 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > got Ok(...)`; P8 `BIND_HOST=0.0.0.0` `left: Some("0.0.0.0") right:
 > Some("127.0.0.1")`; P9 wrong subdir `.../Contents/MacOS/Resources/
 > brain-server`; P10 kill dropped `shutdown waited 5.005256875s; the child
-> was not killed`; P11 children on refusal `expected <p
-> data-testid="host-content"></p> to be null`; P12a start-on-mount never
+> was not killed`; P11 children on refusal
+> `expected <p data-testid="host-content"></p> to be null`; P12a start-on-mount never
 > rendered the consent dialog (Cancel had no button); P12b `consent: false`
 > `expected { consent: false } to deeply equal { consent: true }`.
 > S1 package.json fallback `sidecar.rs must not read package.json`; S2 a
@@ -14841,8 +14841,8 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > Some("0.0.0.0") right: Some("127.0.0.1")`; P9 `left:
 > ".../Contents/MacOS/Resources/brain-server" right:
 > ".../Contents/MacOS/brain-server"`; P10 `shutdown waited 5.005302083s;
-> the child was not killed`; P11 `expected <p data-testid="host-content">
-> </p> to be null`; P12a `TestingLibraryElementError: Unable to find
+> the child was not killed`; P11
+> `expected <p data-testid="host-content"></p> to be null`; P12a `TestingLibraryElementError: Unable to find
 > role="dialog"`; P12b `expected { consent: false } to deeply equal {
 > consent: true }`; S1 `sidecar.rs must not read package.json`; S2 `the
 > shell plugin must not be a dependency`; S3 `an HTTP client edge was added:

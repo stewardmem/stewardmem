@@ -83,7 +83,7 @@ a better reading exists beside it.**
    files its OWN proposals (per chunk, the same 50-cap) — nothing
    auto-promotes. The stamp travels to the chunks' provenance through the
    row (chunks point at the corrected row by its unique key), so recall
-   can cite "corrected by <model>".
+   can cite "corrected by \<model>".
 8. **The corrector's output is untrusted input.** It crosses the SAME
    hygiene the verbatim pages cross: the reasoning-trace strip
    (`<think>` spans never survive) and the two-layer injection screen

@@ -2,6 +2,8 @@
 
 **The governed decision and memory substrate for AI agents — deployed on your infrastructure, audited to the letter.**
 
+The product site, with downloads and a short tour, is **[stewardmem.com](https://stewardmem.com/)**. This book is the full documentation.
+
 StewardMem is a self-hosted engine that gives your AI agents a durable, deterministic second brain — entirely on hardware your organization controls. It combines high-quality local memory (hybrid vector + lexical + knowledge graph) with a governance layer and an emerging decision harness, so that both what an agent remembers *and* the structured decisions it makes can be private, explainable, and provably audited.
 
 Where every other memory framework puts an LLM or an embedding API between you and every read and write (metered per query, egressing your data to a vendor's datacenter), StewardMem does recall with **zero token cost, zero data egress, and zero network latency**. Every permanent write is human-gated, every decision and retrieval can carry a replayable trace, and the entire history lives on a tamper-evident append-only audit chain.
