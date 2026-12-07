@@ -478,6 +478,13 @@ fn base_text(git: &RunGit, base: &str, path: &str) -> Option<Vec<u8>> {
     git.run(&["show", &format!("{base}:{path}")]).ok()
 }
 
+/// The staged blob for `path`. The `:0:` stage is always named: a bare
+/// `:<path>` reads a path such as `0:README.md` as stage 0 of
+/// `README.md`, which would write another file's bytes.
+fn staged_bytes(git: &RunGit, path: &str) -> Result<Vec<u8>, String> {
+    git.run(&["show", &format!(":0:{path}")])
+}
+
 /// A checkout file's bytes; `None` only when the file does not exist. Any
 /// other read failure is an error: treating it as absent would let an
 /// added file be written over something the kernel could not read.
@@ -559,8 +566,7 @@ pub fn apply_change_set(
             FileStatus::Added | FileStatus::Modified => {
                 // The staged blob the digest covers, never a re-read of the
                 // worktree file (which could move after the digest check).
-                let bytes = git
-                    .run(&["show", &format!(":{}", file.path)])
+                let bytes = staged_bytes(&git, &file.path)
                     .map_err(|e| ApplyError::Failed(format!("{}: {e}", file.path)))?;
                 Some(String::from_utf8(bytes).map_err(|_| ApplyError::NotText(file.path.clone()))?)
             }
@@ -786,6 +792,38 @@ mod tests {
     /// `core.fsmonitor` to a command) must not get that command run by the
     /// filing's `git add -A`. Reproduced against real git.
     #[cfg(unix)]
+    #[test]
+    fn a_path_that_looks_like_a_stage_reads_its_own_blob() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let root = dir.path().join("main");
+        std::fs::create_dir_all(&root).expect("root");
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}");
+        };
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join("README.md"), "readme\n").expect("readme");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "i"]);
+        let wt = dir.path().join("coding-run-1");
+        git(
+            &root,
+            &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()],
+        );
+        std::fs::write(wt.join("0:README.md"), "the new file\n").expect("new");
+        let run_git = RunGit::locate(&root, &wt).expect("locate");
+        let set = change_set_in(&run_git).expect("set");
+        assert!(set.files.iter().any(|f| f.path == "0:README.md"));
+        let bytes = staged_bytes(&run_git, "0:README.md").expect("staged");
+        assert_eq!(bytes, b"the new file\n", "another file's bytes were read");
+    }
+
     #[test]
     fn a_planted_git_file_never_runs_a_command() {
         let dir = tempfile::TempDir::new().expect("tmp");
