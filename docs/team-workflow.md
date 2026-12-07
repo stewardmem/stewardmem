@@ -54,13 +54,14 @@ Write-back is human-gated by default: a plugin `memory_store` with
 `captureMode: "proposal"` lands as a **proposal**, not a memory. A human approves,
 rejects (optionally superseding a conflict), or suggests re-ingest.
 
-- **The Review queue is ordered by expiry first** — decisions that will
-  auto-expire are surfaced before ones that can wait, so nothing silently
-  rolls off.
-- **The reviewer calibration strip** shows approve-rate, median decision
-  latency, edit-rate, and screen-override rate. If anyone is rubber-stamping
-  (approve-rate > 0.9 over ≥ 20 decisions), the strip says so. This keeps the
-  gate honest for the *whole* team, not just one reviewer.
+- **The Review queue lists the newest proposals first.** A proposal past its
+  review window (`BRAIN_PROPOSAL_TTL_SECS`, default seven days) is expired and
+  refused when someone acts on it, so check the queue regularly.
+- **The scoreboard flags rubber-stamping.** `GET /workflow/scoreboard` reports
+  `review_independence_risk`: it is 1 when the approve rate is above 0.9 over
+  at least 20 decisions, alongside the approval rate itself. This keeps the
+  gate honest for the *whole* team, not just one reviewer. (The old reviewer
+  calibration strip went with the retired console.)
 - **Approvals bind to the shown bytes** (v1.27.12) — the review form is
   read-canonical (PII-redacted, markdown-ref-stripped, invisible-Unicode-free)
   and the approve call carries its SHA-256 `content_digest`; any drift between

@@ -390,15 +390,17 @@ cargo test --manifest-path crates/Cargo.toml -p brain-troubleshoot-core
 (expect a green run over an empty battery — that emptiness is the
 finding, not a pass).
 
-## Ceilings and limits (all eight cores)
+## Ceilings and limits (the eight cores on this page)
 
 - **Islands, named.** At HEAD, `src/` wires evidence-core
   (`src/workflow/create/verify.rs`, `src/workflow/create/promote.rs`),
   evolve-core (`src/handlers/gate.rs`, `src/workflow/state.rs`), and
   consensus/executor-core (`src/workflow/delivery.rs`,
-  `src/workflow/releases.rs`); the root `Cargo.toml` carries path
-  edges for exactly those four (plus delivery-core, evidence of the
-  same law). Interview, care, aftersales, and troubleshoot cores have
+  `src/workflow/releases.rs`). The root `Cargo.toml` carries path edges
+  for those four and for the engine SDK, `legal-rules-db`,
+  delivery-core, code-core, scaffold-core and coder-core, which are
+  covered elsewhere ([Engine SDK](engine-sdk.md),
+  [The agent loops](agentloop.md)). Interview, care, aftersales, and troubleshoot cores have
   no `src/` caller and no root edge — library cores with in-crate
   batteries (troubleshoot-core: not even that). Building a route or
   caller for any of them is a wiring decision with its own review, not
@@ -408,7 +410,7 @@ finding, not a pass).
   all), emits an audit row, or reaches a model. A consumer that
   normalises inputs before calling is invisible to the core and can
   only ever produce refusals, never false acceptances (evidence-core
-  states this at `crates/brain-evolve-core/src/lib.rs:72-76`).
+  states this at `crates/brain-evidence-core/src/lib.rs:72-76`).
 - **Refusals are the product.** Every core fails closed: closed
   vocabularies, deny-loud unknowns, first-rejection-wins waterfalls,
   fixed by-cause precedence. A gate that refuses everything is not a

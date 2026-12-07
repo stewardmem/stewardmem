@@ -5,7 +5,7 @@
 and law citations) ·
 `src/workflow/gdl_checkpoint.rs` (journal contract) ·
 `src/workflow/gdl_eval.rs` (A/B/C runner, test-only) ·
-`src/workflow/decide/{lang,router,sequence,calibration,presets}.rs` (System-1 pure port) ·
+`src/workflow/decide/{sequence,calibration}.rs` (System-1 pure port; `lang`, `router` and `presets` were removed in v1.29.52) ·
 `src/workflow/reflection.rs` (retrospective corpus) ·
 `src/workflow/redflags_domains.json` (must-miss catalog)
 
@@ -54,9 +54,10 @@ cannot argue with, in deterministic Rust, with every refusal citing its law.
   temperature fitting against held-out data (ECE) before anyone acts on
   them. The System-1 port implements exactly this — entropy confidence,
   temp buckets, hand-computable ECE with a NaN-means-no-measure law —
-  with the rollout consequence the paper implies: conservative 0.85
+  The rollout the paper implies is planned, not built: conservative 0.85
   thresholds (escalate-heavy) until the fit exists, auto-act only behind a
-  fine-tuned checkpoint with a pinned SHA plus ECE evidence.
+  fine-tuned checkpoint with a pinned SHA plus ECE evidence. No 0.85
+  threshold exists in `src/workflow/decide/` at v1.29.52.
 - **Reciprocal structure, not cited as one paper because it isn't one:**
   the loop's per-phase JSON artifact + pure-arbiter (`parse_and_gate`) +
   bounded-then-routed retry (`MAX_PHASE_ATTEMPTS = 3`) is the

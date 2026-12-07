@@ -120,7 +120,7 @@ tracing::instrument(...))]`; additional decision spans (`gate.edit`,
 |---|---|
 | `GET /health` | Liveness (always auth-exempt). Returns `{status, version}`. |
 | `GET /health/db` | Database reachability + operating posture (Read: reduced `{status, version, db_ok}`; full body Admin). |
-| `GET /ready` | Readiness — `{status: OK\|NOT_READY, webhook_signing, gdl_provider}`. |
+| `GET /ready` | Readiness: `{status: OK\|NOT_READY, webhook_signing, gdl_provider}`. `NOT_READY` means the database probe failed (3 s) or the GDL provider setting is invalid. When `BIND_PUBLIC` opts in and `BIND_HOST` is not a loopback address, the body also carries `bind_public: "deprecated"` (`src/server/router/core.rs`, `ready_body`). |
 | `GET /stats` | Operational counters (accepts `?domain=` for per-domain scoping). |
 | `GET /version` | Server version. |
 

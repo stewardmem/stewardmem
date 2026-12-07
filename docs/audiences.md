@@ -10,7 +10,7 @@ memory substrate for AI agents**. This page maps the product's **shipped**
 capabilities to the **concrete people and teams** who use them, so you can tell
 at a glance whether it fits your job — and exactly what you'd get.
 
-Every claim below is **reverse-checked against the current source** (v1.29.51): a
+Every claim below is **reverse-checked against the current source** (v1.29.51; the review-queue and scoreboard claims re-checked at v1.29.52): a
 "Shipped" row names a real route, role preset, or test that exists in this
 repository today. "Planned" means a documented roadmap ceiling. Nothing here is a
 promise dressed as a feature — the honest ceiling is stated plainly at the end,
@@ -100,7 +100,7 @@ DSAR, PII, human-gated writes); the *shared-tenant packaging* is the planned par
 | Who you are | What you need | What StewardMem gives you | Status |
 |---|---|---|---|
 | **BPO (Business Process Outsourcer)** | Serve multiple client accounts with hard isolation; per-client agent-assist memory; per-client audit + DSAR; PII containment | Per-domain isolation, per-tenant audit chain, DSAR + deletion certificates, PII redaction, human write-gate | Per-client domains, DSAR, holds, termination, QA queue and the complaint lifecycle ship today (v1.27–1.28.62, including warm standby and the Attestation line's provenance marks + kill-switch); shared-backend multi-team tenancy remains v2.0 Cortex |
-| **In-house contact / call center** | One org, many teams; agent memory that recalls past resolutions, policies, customer context; supervision + audit | Deterministic recall, knowledge graphs, temporal evidence, HITL write gate, audit chain, reviewer-calibration strip | **Shipped** (single-org form); multi-team packaging in v2.0 |
+| **In-house contact / call center** | One org, many teams; agent memory that recalls past resolutions, policies, customer context; supervision + audit | Deterministic recall, knowledge graphs, temporal evidence, HITL write gate, audit chain, the scoreboard's review-independence flag | **Shipped** (single-org form); multi-team packaging in v2.0 |
 | **Customer-support team / helpdesk** | Faster, grounded answers; "how did we resolve this before?"; no fabricated answers | Calibrated abstention, span verification (`/verify`), recall traces, resolution knowledge graph | **Shipped** |
 | **Managed-service / shared-services support** | Standardized knowledge across internal teams with per-team scope | Domains + centroid routing, per-agent opt-in, chat-type gating | **Shipped** |
 
@@ -186,7 +186,7 @@ solutions don't — in terms a buyer can hand to a decision-maker:
   cannot smuggle a "system:" injection or exfiltrate context to the model.
 - **Memory your reviewer can trust.** Writes go through a human-gated proposal
   queue by default; a reviewer sees novelty, conflict, salience, a PII-safe
-  digest, and a calibration strip — not a rubber stamp.
+  digest and the screen's verdict, and the scoreboard flags a reviewer who approves almost everything. It is not a rubber stamp.
 - **Memory you can prove.** The audit log is a SHA-256 hash chain
   (`/audit/verify` returns `{ok: true}`), recall traces are replayable, DSAR
   produces deletion certificates. "Show me" replaces "trust me."

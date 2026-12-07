@@ -1,7 +1,10 @@
 # Input Hygiene and Transport Limits
 
 > Era pin: **v1.29.2**, verified **2026-10-06** against `src/http_limit.rs`,
-> `src/hygiene.rs`, `src/pii_mask.rs`, `src/strip_invisible.rs`.
+> `src/hygiene.rs`, `src/pii_mask.rs`, `src/strip_invisible.rs`. The body-cap
+> exceptions, the `/health` versus `/health/db` split, the read-seam and fence
+> orders, and section 8 (the coding route's limits) were checked against
+> v1.29.52 on 2026-12-07.
 > Complements [security.md](./security.md) (posture summary) and
 > [17-injection-screen.md](./research/17-injection-screen.md) (the two-layer
 > screen in depth) — it does not re-argue either. The screen, gate, and fence
@@ -11,9 +14,12 @@
 
 1. **Body cap** — `RequestBodyLimitLayer::new(config::MAX_REQUEST_SIZE)`
    (`1 MiB`, `src/config.rs`) applied in `src/server/router/mod.rs::app`,
-   *before* the `import_router()` merge. The import dial raises only its own
-   sub-router to `1 GiB` (`src/server/router/memory.rs::import_router`); an
-   outer limit can never be raised by an inner one (tower-http
+   *before* the routers merged after it. Those carry their own limits: the
+   import dial raises only its own sub-router to `1 GiB`
+   (`src/server/router/memory.rs::import_router`); `POST /chat/coding/runs`
+   caps its body at 64 KiB; the GDL case route re-applies the same 1 MiB
+   itself, because it merges outside the shared layer for its longer timeout.
+   An outer limit can never be raised by an inner one (tower-http
    eager-application pitfall — stated in both files' comments).
 2. **Rate limit** — `rate_limit_middleware` (`src/server/router/mod.rs`) calls
    `http_limit::RateLimiter::is_allowed(&ip)` *outside* both auth layers, so
@@ -72,7 +78,7 @@ watchdogs. Wiring lives in `src/server/bootstrap.rs`; the middleware lives in
 - Over-budget callers get HTTP `429` with the `rate_limited` code; distinct
   IPs are isolated (one user's exhaustion never denies another — pinned).
 - `GET /metrics` carries the `brain_rss_mib` gauge
-  (`src/server/router/core.rs`); `GET /health` reports the `capacity` object
+  (`src/server/router/core.rs`); `GET /health/db` (credentialed) reports the `capacity` object
   (`docs`, `max_docs`, `db_mib`, `max_db_mib`, `rss_mib`, `max_rss_mib`,
   `status`). Capacity and RSS behavior is also described in
   [configuration.md](./configuration.md) and [metrics.md](./metrics.md).
@@ -197,21 +203,23 @@ Short handoffs only — the deep accounts stay in
   (`strip_invisible(content.trim())`), so a bidi-wrapped phrase cannot dodge
   the blocklist while the classifier sees it clean; verdicts move only
   `Clean → Quarantine/Reject` after the strip. Posture is inspectable on
-  `GET /health` (`injection_classifier` tri-state `on`/`off`/`absent`,
+  `GET /health/db` (`injection_classifier` tri-state `on`/`off`/`absent`,
   `injection_classifier_loaded`, `injection_policy`, `allow_policy_bypasses`
   — `src/server/router/core.rs`).
 - Quarantine stores flagged and excluded from retrieval until a human reviews
   (`GET /quarantine`, release/delete endpoints — `src/server/router/memory.rs`).
 - `gate::sanitize_read` order is fixed and pinned:
-  `redact_content → strip_invisible → strip_markdown_refs →
-  strip_control_chars → strip_hostile_elements → strip_sentinels` (invisible
-  first, sentinels last — both orders are PoC-pinned against heal/forge
+  `strip_invisible → strip_control_chars → redact_content`, then
+  `strip_markdown_refs → strip_hostile_elements → strip_sentinels` repeated
+  until nothing changes, at most four passes (invisible first, sentinels
+  last in every pass; both orders are PoC-pinned against heal/forge
   regressions). `review_digest` binds this read-canonical form, so any
   widening of the pipeline moves digests and fails outstanding approvals
   closed (`409`).
 - `fence::wrap_fenced` enforces the same Fencepost invariant
   (`strip_invisible → strip_markdown_refs → strip_control_chars →
-  strip_sentinels → wrap`) with no transform after the final sentinel strip.
+  strip_sentinels → strip_markdown_refs → strip_sentinels → wrap`) with no
+  transform after the final sentinel strip.
 
 ## 7. Honest limits — what hygiene does NOT catch
 
@@ -250,3 +258,20 @@ Short handoffs only — the deep accounts stay in
   mechanical layer. Each is named at its site; the `/health` posture echo (§6)
   is the mitigation that makes them legible. Only the rate limiter fails
   closed.
+
+## 8. The coding route's input limits (v1.29.52)
+
+`POST /chat/coding/runs` checks its input before any work, and refuses by
+name:
+
+| Input | Limit | Refusal |
+|---|---|---|
+| Body | 64 KiB | `400 coding_request_invalid` (an over-cap body fails the JSON read, and the handler answers every failed read this way) |
+| Objective | 1 to 4,000 bytes after trimming | `400 coding_objective_invalid` |
+| Session label | one token, at most 64 bytes | `400 coding_session_invalid` |
+| Runs | one per project, two in all | `409 coding_run_in_progress`, `429 coding_runs_at_capacity` |
+
+On the way out, each `tool_call` event's arguments are cut to 2,000
+characters and pass `sanitize_read`, and tool output appears only in
+`tool_effect.preview`. The GDL case route has a 900-second wall cap (see
+[The agent loops](./agentloop.md#gdl-workflow-cases)).

@@ -50,6 +50,25 @@ The server listens on `127.0.0.1:8765`, reachable only from your machine. The lo
 
 Finding things works three ways at once: by meaning, by keyword, and by the links between memories. The best hits become the answer's evidence. Recall costs zero tokens and needs no outside service.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+    YOU["You, or your AI tool<br/>app · brain CLI · MCP · REST"] --> GATE["Login and permission check"]
+    GATE --> ROUTE{"Chat: what is this message?<br/>(a fixed rule, no AI)"}
+    GATE --> MEM
+    ROUTE -->|"a question (default)"| MEM["Memory search<br/>meaning + keyword + links"]
+    MEM --> DB[("One SQLite file")]
+    ROUTE -->|"change a registered project"| RUN["Coding run<br/>in a separate copy of the project"]
+    RUN --> PROP["Proposed change<br/>waits for your yes"]
+    PROP -->|"you approve"| FILES["Your project files"]
+    GATE --> CASE["Workflow case<br/>(operator only)"]
+    CASE --> PROP2["Proposed knowledge<br/>waits for review"]
+    DB --- LOG["Tamper-evident audit log"]
+```
+
+Memory search never calls an AI model. A few jobs can, and each uses a model the operator sets up: writing the chat's answer (an on-device model by default), a coding run, and a workflow case. A coding run works in a separate copy of the project. Nothing it changes reaches your files until you approve the exact change you were shown. Every write, by a person or an AI, lands in the audit log. [The architecture page](docs/architecture.md) and [the agent loops page](docs/agentloop.md) have the full detail.
+
 ## Who it is for
 
 Anyone who must prove what their AI did. Schools and universities. Offices that handle other people's data. Regulated work. When someone asks "what did the AI store, and where did that answer come from", this server answers with evidence.

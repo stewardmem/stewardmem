@@ -23,6 +23,8 @@ Audience paths: use it (L1), run it (L2), build on it (builder), verify it (L3).
 - [Architecture](architecture.md): the layering law and request flow
 - [The memory lifecycle](memory-lifecycle.md): capture to erasure, step by step
 - [Human in the loop](human-in-the-loop.md): the control doctrine
+- [The agent loops](agentloop.md): the four loops and coding runs from the chat, with their caps
+- [Create loop](create-loop.md): the inert knowledge-promotion loop
 - [API reference](api.md): every route with its authz requirement
 - [CLI reference](cli-reference.md): every operator verb
 - [UMP](universal-memory-protocol.md): the protocol, conformance L3

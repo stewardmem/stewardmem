@@ -57,8 +57,19 @@ list, or when a crate the server actually calls is still called a scaffold.
   so it cannot report a failure it cannot have), and the `Goal`/`parse_brief`
   pair is the scope engine the design owner assigns to D3 rather than to the
   interview crate.
-- `brain-aftersales-core` (dispositions/evidence/gates), `brain-interview-core`,
-  `brain-care-core`, `brain-fuzz` (corpus replay).
+- `brain-evidence-core` and `brain-evolve-core`. **Called by the kernel** (the
+  claim and promotion cores under `src/workflow/create/`, `src/workflow/state.rs`
+  and the gate).
+- `brain-code-core` (the code index), `brain-scaffold-core` (the scaffold
+  registry's pure core) and `brain-coder-core` (the native coding loop: its
+  turn loop, tools and wires). **Called by the kernel**: the coding loop from
+  `src/agentloop/executor_impl.rs`, `src/coder_cli.rs` and `src/coder_bench.rs`.
+
+**Library cores with no host caller.** They carry a decision core and their own
+tests, but nothing in the server or `tools/` calls them (the root `Cargo.toml`
+has no path edge to them): `brain-aftersales-core` (dispositions/evidence/gates),
+`brain-interview-core` (used only by `brain-care-core`), `brain-care-core`, and
+`brain-fuzz` (corpus replay).
 
 **Filled, with a disclosed gap** — carries a decision core but has **no** tests of its
 own: `brain-troubleshoot-core` (advisor/evidence/gates/kernel/subagents). It is **called**

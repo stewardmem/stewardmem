@@ -1,6 +1,8 @@
 # Security
 
-> Coverage current through 1.29.51 (2026-12-04, a docs-truth pass — no control
+> Coverage current through 1.29.52 (2026-12-07: the coding path in the chat
+> and the hardening of all four agent loops; see "Agent loops and coding
+> runs" below). Before that, 1.29.51 (2026-12-04, a docs-truth pass; no control
 > moved; the `jsonwebtoken` pin restated at v12 and the client-HTML guard
 > restated as the shell's `{@html}` ESLint ban; previously 1.29.49, 2026-11-27, the dependency refresh —
 > the SQLite stack move with the read-both-ways drill, `cargo audit`
@@ -35,7 +37,10 @@ is the informational summary.
 - **No data egress.** There is no telemetry to third parties. Outbound HTTP is
   opt-in and off unless configured: an Art 19 DSAR webhook and a system-alert
   webhook (`BRAIN_ALERT_WEBHOOK_URL`), both Standard Webhooks signed and
-  redirect-refusing.
+  redirect-refusing; the GDL provider (`BRAIN_GDL_PROVIDER_*`); the coding
+  engine (`BRAIN_CODER_BASE_URL`); the `/v1/pi/stream` upstream
+  (`BRAIN_PI_UPSTREAM_URL`, loopback only); the OpenTelemetry exporter (the
+  `otel` build feature); and the connectors you set up.
 - **Authentication is explicit.** Off by default if no token resolves; when on, it
   is either opaque bearer or JWT/JWS.
 - **Least privilege.** A deny-by-default AuthZ layer gates every non-public route.
@@ -94,7 +99,7 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
   loopback).
 - **Token lifecycle routes** — `POST /auth/refresh`, `/auth/logout`, and
   `/auth/revoke` cover refresh rotation, logout denylisting, and operator jti
-  revocation (`src/main.rs`).
+  revocation (registered in `src/server/router/auth.rs`).
 - **Prompt-injection quarantine** — suspicious input is stored but excluded from
   retrieval until reviewed. Two layers: the always-on deterministic structural
   screen (blocklist + normalization), plus an optional local ONNX classifier
@@ -134,9 +139,13 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
 - **Required webhook signing** — `BRAIN_REQUIRE_WEBHOOK_SIGNING` defaults
   REQUIRED: a sink URL without its secret refuses the boot; the DSAR path has
   no opt-out (v1.28.86).
-- **SSE re-auth heartbeat** — both SSE endpoints re-consult the identity
-  kill-switch every `BRAIN_SSE_REAUTH_SECS` (default 30s); a revoked principal
-  gets a `{"revoked":true}` frame then close (v1.28.86).
+- **SSE re-auth heartbeat.** The two event streams (`GET /events` and
+  `GET /ump/subscribe`) re-consult the identity kill-switch every
+  `BRAIN_SSE_REAUTH_SECS` (default 30s); a revoked principal gets a
+  `{"revoked":true}` frame then close (v1.28.86). The chat stream
+  (`/chat/turns`), the coding run stream (`/chat/coding/runs`, up to one hour)
+  and `/v1/pi/stream` do not re-check mid-stream: a revoked principal is
+  refused at its next request.
 - **Agent software bill of materials** — `GET /ops/agents/bom` (v1.28.81).
 - **Off-host anchor + physical shred** — `brain anchor` / `--verify` diffs an
   off-host state fingerprint (chain head + knowledge census + counts);
@@ -147,6 +156,42 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
   v1.28.92).
 - **Bulk-read dual gates** — corpus export + account listing require Admin
   scope AND the DPO role, audit per call, de-identify at the seam (v1.28.92).
+
+## Agent loops and coding runs
+
+The four agent loops are described in [The agent loops](./agentloop.md).
+Their security controls, in short:
+
+- **A coding run cannot touch your files.** It works in a detached git
+  worktree of a registered project, with read and write there, no exec and no
+  network. The workspace refuses `..`, paths outside the root, dangling
+  symlinks, a write through a symlinked directory that leaves the root, and
+  any `.git` path. The kernel's own git names its directories, so a run cannot
+  plant a repository for the kernel to read.
+- **Nothing is written without a person.** The change set is screened when it
+  is filed, can never be edited, and is applied only by
+  `POST /proposals/{id}/approve` with the digest the user was shown. The
+  apply re-checks everything and writes nothing on any mismatch.
+- **Caps.** One run per project and two in all; 30 turns and one hour per run;
+  a 64 KiB body, a 4,000-byte objective and a 64-byte session label.
+- **What the user sees is cleaned.** `tool_call` arguments are cut to 2,000
+  characters and pass `sanitize_read`; tool output reaches the chat only as
+  `tool_effect.preview`, never as the model's words.
+- **Every write audits or fails.** The coding run, `brain coder print`, GDL
+  transitions, checkpoints, the session log and the host audit fail the
+  operation when their audit row fails.
+- **The local engine profile is off.** `BRAIN_PROVIDER_LOCAL_PROFILE=1` lets
+  the coding engine reach a loopback IP literal; nothing else changes.
+- **gjc is confined on macOS.** The bench's second coding agent runs under
+  `sandbox-exec`: writes only to its workdir, temp dir and its own state;
+  network only to loopback, port 443 and unix sockets. Reads and HTTPS hosts
+  are not confined, and other systems get no sandbox.
+- **The GDL case route has its own wall cap** (900 s) and cancels the case
+  on the cap, a disconnect or its timeout.
+
+Limits stated plainly: the kernel loop's secret tripwire does not run on the
+coding path; expiry of a pending change set is lazy; the threat model's
+section 5c lists the rest.
 
 ---
 

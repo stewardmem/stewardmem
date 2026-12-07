@@ -73,7 +73,7 @@ A registered row is what decision runs cite, by `model_ref`.
 
 The delivery loop's release family
 (`POST /workflow/delivery/releases/{id}/approve` → `.../promote`,
-`POST /workflow/delivery/{kind}/due` for the crank) promotes for real — this
+`POST /workflow/delivery/due` for the crank) promotes for real. This
 is the live promotion path, distinct from the claim-promote route that ships
 inert (see [create-loop.md](./create-loop.md)).
 
@@ -116,7 +116,7 @@ always-refuse gate would be caught, both live in `releases.rs`'s test battery.
 | `config_hash_mismatch` | execute | config pin moved since registration |
 | `judgment_set_unavailable` | eval records | no judgment set registered |
 | `exploratory_mode_not_promotable` (400) | approve gate | exploratory-run proposals never promote |
-| `replay_divergent` / `replay_insufficient_evidence` | release promote | trace no longer re-derives / nothing to compare (server-namespaced strings — `DenyReason` is a frozen crate enum) |
+| `replay_divergent` | release promote | the trace no longer re-derives (a server-namespaced string, because `DenyReason` is a frozen crate enum). `replay_insufficient_evidence` also exists in the vocabulary but cannot be reached at release promote: a run with no trace rows is refused earlier as `no_artifact` (`src/workflow/releases.rs`) |
 
 ## Local bench arms: digest pins (rp8-replan S3)
 

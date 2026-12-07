@@ -91,7 +91,8 @@ periodic second opinion.
 - **`tools/list`** is static and identical for every caller (compile-time
   constant — no external calls, no per-request query). The ONE exception is
   the `read` scope (above), which adds the additive `x-brain-scope:
-  "read-denied"` annotation on the five write verbs; the default `full`
+  "read-denied"` annotation on seven tools (the five write verbs plus
+  `ump.audit` and `ump.audit.verify`); the default `full`
   list is byte-identical to the pre-1.28.67 wire.
 - **Errors:** unknown tool names / bad params come back as JSON-RPC errors with
   a `message` the host injects into the calling LLM's context, so a bad call is

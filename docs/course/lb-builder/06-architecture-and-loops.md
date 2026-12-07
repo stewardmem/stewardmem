@@ -28,6 +28,16 @@ machinery by which the system would author its own knowledge. It ships
 inert, promotion disabled at compile time, no env override. Your agent
 files proposals into that world; humans are the promotion engine.
 
+**And the agent loops?** Separate from those engines are four model-driven
+loops that call tools turn by turn. The kernel loop runs only inside a GDL
+workflow case (`POST /workflow/cases/{id}/gdl`, 900-second wall cap). The
+native coding loop runs when a chat message asks to change a registered
+project (`POST /chat/coding/runs`): it edits a copy of the project, cannot run
+commands or reach the network, and stops at a change set that a person
+approves before any file in the real project changes. gjc is an outside
+coding agent used only by the bench. Each loop writes audit rows and runs under hard
+limits; the [agent loop page](../../agentloop.md) lists them.
+
 **How is determinism enforced?** Pinned evaluation floors on a frozen
 corpus (recall quality floors in CI), a drift census that re-scores the
 frozen corpus against a committed baseline and raises a finding on

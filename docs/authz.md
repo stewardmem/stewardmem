@@ -134,7 +134,7 @@ it:** the obvious argument for treating `publish` as deny-only was that
 `workflow-operator` grants exactly `can:["workflow"]`. Two in-tree comments
 claimed otherwise and were wrong.
 
-## The thirteen fixed presets (`src/role.rs::PRESETS_RAW`)
+## The seventeen fixed presets (`src/role.rs::PRESETS_RAW`)
 
 Seeded `INSERT OR IGNORE` at migration (operator edits survive a re-migration),
 parse-validated by `all_presets_parse_and_validate`:
@@ -143,21 +143,26 @@ parse-validated by `all_presets_parse_and_validate`:
 |---|---|
 | `admin` | Full control: every scope, every action (incl. `admin`, `purge`), all tools |
 | `solo` | SMB owner: the `admin` action set over all data, every panel (the simplest default) |
-| `agent` | Front-line worker: reads and writes across the shared memory pool — `owner_filter:"all"`, no owner restriction (the gateway's standing identity sees legacy NULL-owner rows too), `read`/`write`/`reject`, UMP recall/get/feedback tools |
+| `agent` | Front-line worker: reads and writes across the shared memory pool. `owner_filter:"all"`, no owner restriction (the gateway's standing identity sees legacy NULL-owner rows too), `read`/`write`/`shared_pool`, no approve and no reject, UMP recall/get/feedback tools |
 | `workflow-operator` | Governed workflow execution without administrative or publication authority: `can:["workflow"]` only |
 | `supervisor` | Call-center lead: sees their agents' rows, approves/rejects their queue, can export (DSAR) but not purge |
 | `qa-specialist` | Reads agent work + calibrates; cannot approve or purge |
 | `clinician` | Min-necessary PHI: own private memory, read/write, no review |
+| `educator` | Min-necessary learner records: own private memory, read/write, no review |
 | `dpo` | DSARs: read + `dsar_export` + calibrate, no routine write |
 | `recruiter` | Per-candidate private memory + team pools, uses the review queue |
+| `advisor` | Finance advisor: per-client private memory; uses the review queue (every write proposes); `read`/`write`/`reject` |
 | `controller` | Daily operational control: broad actions incl. `purge`, retention enforcement |
 | `exec` | Read-only dashboards, no write or destructive actions |
 | `client-auditor` | A client's compliance login: READ-ONLY on exactly one client domain (the min-necessary wedge) |
 | `bpo-ops` | Read-only capacity/connector/queue/breach board across all clients |
+| `scaffold-signer` | Reviews a scaffold proposal and its evidence and signs it: `read` and `scaffold_sign` only |
+| `plugin` | A kernel-side plugin principal: one domain's data, explicit tools, no shared pool, no approvals; `read`/`write` |
 
-The capability vocabulary (`CAN_ACTIONS`) is: `read`, `write`, `approve`,
-`reject`, `calibrate`, `release_quarantine`, `dsar_export`, `purge`, `admin`,
-`workflow`, `shared_pool` — and NOT `publish`.
+The capability vocabulary (`CAN_ACTIONS`) has fourteen entries: `read`,
+`write`, `approve`, `publish`, `reject`, `calibrate`, `release_quarantine`,
+`dsar_export`, `purge`, `admin`, `workflow`, `scaffold_sign`, `shared_pool`
+and `console`.
 
 `shared_pool` is the one capability that is not a route gate: it is read once,
 when the record gate is composed, and it is what permits a role to drop the
@@ -216,12 +221,23 @@ act** and carries its destructive authority on top: Admin scope AND the
 no admin verb exists in the §5.2 vocabulary — while its write-verb soft
 lane is unchanged, as is the loopback/opaque operator path.
 
+## The gates on the agent-loop routes
+
+| Route | Gate | Extra checks in the handler |
+|---|---|---|
+| `POST /workflow/cases/{id}/gdl` | Write | An `agent@loopback` bearer is refused first. Every JWT needs the `workflow` role, and a role-less JWT is refused under *either* posture: this route has its own role check (`require_gdl_workflow_role`) and does not use the shared role-less pass. |
+| `POST /chat/coding/runs` | Write | The project must be registered and a run slot free. There is no agent-class refusal; the Write gate decides. |
+| `POST /v1/pi/stream` | Read | Runs no tool and touches no store. |
+
+Approving a coding run's change set is an ordinary `POST /proposals/{id}/approve`
+and needs the `approve` capability, which the `agent` preset does not hold.
+
 ## The posture knob
 
 `BRAIN_RBAC_ROLELESS_POSTURE` = `pass` (default) | `deny`.
 
 `pass` is the shipped back-compat: a principal with no roles passes role gates
-**except** the two that dispose of a proposal (see below). `deny` is the opt-in
+**except** the three approval capabilities (see below). `deny` is the opt-in
 for a deployment that has minted roles at its IdP and wants a role-less token to
 get nothing — every role gate AND every record read (its gate compiles to the
 empty permit: no row matches at any owner or scope). An **unknown value refuses
@@ -230,9 +246,10 @@ boot and echoed on `explain`.
 
 ## A role-less token cannot dispose of a proposal
 
-`approve` and `reject` are **role acts**. A principal whose `roles` claim is
-empty is refused on both under *either* posture — the knob above is not the
-thing that switches this off, because the failure it closes needs no
+`approve`, `reject` and `scaffold_sign` are **role acts**
+(`APPROVAL_CAPABILITIES`, `src/handlers/mod.rs`). A principal whose `roles`
+claim is empty is refused on all three under *either* posture. The knob above does not
+switch this off, because the failure it closes needs no
 misconfiguration: a write-scoped claim-less token could otherwise call
 `/ingest/proposal` (a Write) and then `/proposals/{id}/approve` (also a Write,
 whose role gate passed on the empty claim) and promote memory with zero humans,

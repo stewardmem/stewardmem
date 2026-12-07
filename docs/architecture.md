@@ -8,25 +8,36 @@ embeddings are computed in-process — the static `model2vec` model by default
 (the edge contract), with optional neural tiers behind feature flags (see
 [Retrieval engine](#retrieval-engine)).
 
-The server package builds **ten binaries**: `brain-server` (the runtime this
-page describes, `src/main.rs`) plus nine tools declared as `[[bin]]` in
-`Cargo.toml` — `brain`, `mcp`, `bench` (`bench` feature), `cascade_bench`
+The server package builds **twelve binaries**. `brain-server` is the runtime
+this page describes (`src/main.rs`). Nine more are declared as `[[bin]]` in
+`Cargo.toml`: `brain`, `mcp`, `bench` (`bench` feature), `cascade_bench`
 (`cascade-bench` feature), `brain-migrate-rehearse` (`migrate` feature),
 `brain-connector-stub`, `brain-connector-gh` (`connector-github` feature),
 `brain-connector-crm` (`connector-crm` feature), and the test-only
-`classify-probe`. The pure
-engine cores live in a **second workspace** (`crates/` — the delivery, evolve,
-engine-SDK, interview/care/consensus/executor/aftersales/evidence/troubleshoot
-cores, the gold-sets corpus, the fuzz harness and the legal-rule resolver);
-the channel bridge, the Signal gateway and the steward harness are separate
-packages under `tools/`. Outbound network egress exists and is pinned at the
-boundary: validated webhook/alert sends, the agent-loop provider HTTP client,
-OIDC/JWKS fetch, the CRM connectors, and the GitHub delivery read adapters
-(all behind the SSRF-hardened egress policy — see Governance layer).
+`classify-probe`. Cargo also builds the two files in `src/bin/` that have no
+`[[bin]]` entry: `extract-document` (the PDF parser child that
+`src/ingest_document.rs` spawns) and `portal`.
+
+The pure engine cores live in a **second workspace** under `crates/` (17
+members): the delivery, evolve, engine-SDK,
+interview/care/consensus/executor/aftersales/evidence/troubleshoot cores, the
+code index (`brain-code-core`, `brain-code-vec0`), the scaffold registry core
+(`brain-scaffold-core`), the native coding loop (`brain-coder-core`), the
+gold-sets corpus, the fuzz harness and the legal-rule resolver. The channel
+bridge, the Signal gateway, the steward harness and the valet relay are
+separate packages under `tools/`.
+
+Outbound network egress exists and is pinned at the boundary: validated
+webhook and alert sends, the agent-loop provider HTTP client, the coding
+engine's live wire, OIDC/JWKS fetch, the CRM connectors, and the GitHub
+delivery read adapters. All of them sit behind the SSRF-hardened egress policy
+(see Governance layer). The one loopback exception is
+`BRAIN_PROVIDER_LOCAL_PROFILE=1`. It is off by default. When set, the coding
+engine's wire (`brain coder print --live` and `POST /chat/coding/runs`) may
+reach a loopback IP literal, and nothing else changes.
 
 > **This page is measured against the tree.** Every path, count and constant
-> below was re-verified against the source on 2026-10-04; the chat-surface
-> section was added and verified against the source on 2026-11-28. The
+> below was re-checked against the v1.29.52 source on 2026-12-07. The
 > private IP repo carries a claim-verification script that re-checks paths,
 > line references and line counts mechanically. Correct this page when the
 > tree moves — never the other way round.
@@ -61,7 +72,7 @@ IP repo after changing anything here.
 | Stage | Where it lives | Status |
 |---|---|---|
 | **Create** | `src/workflow/create.rs` + `src/workflow/create/` (9 modules) · six routes under `/workflow/claim-schemas` and `/workflow/claims*` | Built and wired. **Promotion is inert** — the promote route returns `promotion_disabled` in every configuration. The disproof condition is now stated at write time and evaluated at read time (`create/disproof.rs`) |
-| **Solve** | `src/workflow/gdl.rs`, `gdl_checkpoint.rs`, `gdl_eval.rs`, `hand_down.rs`, `src/agentloop/run_loop.rs` · entry `src/handlers/case_run.rs:108` | The most built — the agentic crank, checkpointed and digest-gated |
+| **Solve** | `src/workflow/gdl.rs`, `gdl_checkpoint.rs`, `gdl_eval.rs`, `hand_down.rs`, `src/agentloop/run_loop.rs` · entry `src/handlers/case_run.rs:112` | The most built: the agentic crank, checkpointed and digest-gated |
 | **Evolve** | `src/gate.rs`, `src/handlers/gate.rs`, `src/service/gate.rs`, `src/workflow/kcs.rs`, `crates/brain-evolve-core` | Built and wired — the human approval gate, plus a per-domain knowledge-version axis that bumps at publication |
 | **Deflect** | `src/workflow/kcs.rs`, `src/workflow/scoreboard.rs`, `src/workflow/drift_census.rs` | Measurement and evidence: reuse, deflection, and scorer-drift over a frozen gold corpus. It does not yet act on what it finds |
 | **Operate** | no module named Operate — and the return path is still the least-built part of the ring | The **first return-path code exists**: the ranked gap queue (`create/queue.rs`, built to be the `Operate → Create` edge) and the agreement/labeling machinery — but nothing yet drains a gap into claim creation end-to-end, and outcome attribution to specific knowledge remains design, not code |
@@ -316,7 +327,7 @@ deflects to self-service entirely — and the scoreboard proves which happened.
 ## The GDL case machine — Solve's deterministic core
 
 The crank above is driven by the **GDL case machine** (`src/workflow/gdl.rs`,
-15,453 lines; `gdl_checkpoint.rs`, 1,164; `gdl_eval.rs`, 1,839;
+16,746 lines; `gdl_checkpoint.rs`, 1,168; `gdl_eval.rs`, 1,977;
 `hand_down.rs`, 902):
 the 7-phase governed troubleshooting loop
 `Intake → Triage → Hypothesize → Plan → Act → Verify → Handoff`
@@ -769,27 +780,100 @@ flowchart TB
     subgraph PROC["brain-server — one process, one SQLite file"]
         direction TB
         H["Handlers (Axum)<br/>parse · authorize · spawn_blocking"]
+        CR["Chat route classifier<br/>recall · coding · ask · unregistered"]
         R["Recall engine<br/>vector + BM25 + graph → RRF k=60<br/>(rerank: profile-gated tier)"]
         E["Embeddings — in-process<br/>model2vec static (default) ·<br/>neural tiers (feature-gated)"]
+        AL["Agent loops<br/>kernel loop (GDL cases) ·<br/>native coding loop"]
         DB[("SQLite (WAL)<br/>vec0 · FTS5 · knowledge graph")]
-        A["Audit log<br/>hash-chained"]
+        A["Audit log<br/>HMAC hash chain"]
     end
 
+    AFM["brain-afm bridge<br/>(on-device chat model)"]
+    ENG["Operator-configured engines<br/>GDL provider · coding engine"]
+    WT["Detached git worktree<br/>(one per coding run)"]
+
     CLI -->|"bearer token"| H
+    H -->|"chat turns"| CR
+    CR -->|"recall (default)"| R
+    CR -.->|"coding: route event,<br/>the shell starts the run"| CLI
     H -->|"auth + AuthZ<br/>capability scoped"| R
     R --> DB
     R --> E
     E -->|"vector written and read<br/>in the same process"| DB
+    H -->|"chat answer"| AFM
+    H -->|"GDL case · coding run"| AL
+    AL --> ENG
+    AL -->|"read + write only"| WT
+    AL -->|"change set filed<br/>as a pending proposal"| DB
     H -->|"every mutation,<br/>inside the same tx"| A
     A --> DB
     DB -.->|"read back on the<br/>next request"| H
 ```
 
-The loops described above are the *control story* over these five boxes, not
-separate services. There is no second process, no message bus, and no cache tier:
+The loops described above are the *control story* over these boxes, not
+separate services. There is no message bus and no cache tier. The process
+starts children only for named jobs: the on-device chat bridge, the PDF
+parser, a coding run's git commands, and (from the bench only) gjc:
 a request enters the handlers, crosses the seam into a domain core, and lands in
 the one database file. The audit row and the mutation it describes commit or roll
 back together — there is no window in which one exists without the other.
+
+### The four agent loops
+
+Four loops in this server let a model take more than one step. They share the
+audit chain and the authz gate, but they differ in who starts them, what they
+can reach and how they stop. [The agent loop](./agentloop.md) has the full
+detail for each.
+
+```mermaid
+flowchart LR
+    subgraph START["Who starts a loop"]
+        direction TB
+        G1["POST /workflow/cases/{id}/gdl<br/>(Write + workflow role)"]
+        C1["POST /chat/turns<br/>classifier answers a route event"]
+        C2["POST /chat/coding/runs<br/>(Write)"]
+        P1["brain coder print · run · bench"]
+        B1["brain coder bench --arm gjc"]
+    end
+
+    subgraph LOOPS["The loops"]
+        direction TB
+        GDL["GDL case runner<br/>900 s wall cap · cancellable"]
+        KL["Kernel agent loop<br/>src/agentloop/run_loop.rs<br/>8 turns · no tools on this route"]
+        NC["Native coding loop<br/>crates/brain-coder-core<br/>CoderExecutor + with_coding_harness"]
+        GJ["gjc child process<br/>GjcExecutor · sandbox-exec on macOS"]
+    end
+
+    G1 --> GDL --> KL
+    C1 -. "the shell starts the run" .-> C2
+    C2 --> NC
+    P1 --> NC
+    B1 --> GJ
+
+    KL --> M1[("GDL provider<br/>BRAIN_GDL_PROVIDER_*")]
+    NC --> M2[("Coding engine<br/>BRAIN_CODER_* or --live")]
+    GJ --> M3[("gjc's own model config")]
+
+    NC --> WT["Detached git worktree<br/>read + write, no exec, no network"]
+    WT --> PROP["Pending coding_change_set proposal"]
+    PROP -- "a person approves by digest" --> CO["The project's checkout"]
+    KL --> CAP["Capture proposals on resolve"]
+```
+
+| Loop | Who starts it | What it can touch | Caps | How it audits | How it fails |
+|---|---|---|---|---|---|
+| **Kernel agent loop** (`src/agentloop/run_loop.rs`) | Only the GDL case route. No CLI drives it. | On the GDL route: no tools and a deny-all environment, so the model can only answer. Its one child is the adversarial recheck. | 8 turns, 16 KiB tool output, 30 s per tool, 1 MiB request, the case token budget (default 11,961) | Session events and the run's end record, each in its own write's transaction | A typed outcome (`Completed`, `TurnCapReached`, `BudgetExceeded`, `Canceled`, `ProviderFailed`); a partial write keeps the claim and refuses a retry |
+| **GDL case runner** (`POST /workflow/cases/{id}/gdl`) | An operator with Write and the `workflow` role. `agent@loopback` and role-less JWTs are refused. | A fresh `troubleshoot` run and the provider the server names | 900 s wall cap inside a 930 s route timeout; provider deadlines 5 s connect, 20 s first byte, 25 s total; 1 MiB body | Phase transitions and checkpoints audit in their own transaction and fail closed | The wall, a disconnect or the route timeout cancels the case, which settles `Canceled`; the wall answers `503 gdl_case_wall_cap` |
+| **Native coding loop** (`crates/brain-coder-core`) | `POST /chat/coding/runs` (through `CoderExecutor` with the coding harness) and `brain coder print`, `run` and `bench --arm live` | Files inside a detached worktree of a registered project. No exec, no network, no `.git` path. Nothing reaches the checkout without approval. | 30 turns, one hour, 8,192 output tokens; one run per project and two in all; the model sees up to 16 KiB of each tool result | One row for the run, one per tool effect, one at the end; a failed audit write ends the run | An `error` event; a failed, cancelled or empty run removes its worktree and files nothing |
+| **gjc** (`GjcExecutor`) | Only `brain coder bench --arm gjc`. No route. | A child process with a cleared environment. On macOS, writes only to its workdir, temp dir and its own state; network only to loopback, port 443 and unix sockets. | The envelope's turns and wall, enforced from gjc's event stream; three refused tool calls end the run | One row at start, one per tool end, one at the end; a failed audit write kills the child | A tool outside the grant that ran is a named bypass and kills the child; cancel kills the whole process group |
+
+Two related routes are not loops. The chat route classifier
+(`src/service/chat_route.rs`) is a pure function that runs before any model.
+It sends a message to recall (the default), to a coding run, to one clarifying
+question, or refuses it as an unregistered path. It is active only when
+`BRAIN_CODING_PROJECTS` names a project. `POST /v1/pi/stream` is a model proxy
+to one loopback engine. It returns the model's tool calls as events and runs
+none of them.
 
 ### The thin binary
 
@@ -820,14 +904,14 @@ advisory, and that the enforcement is a capability check the model cannot reach.
 |---|---|---|---|
 | **May decide** | how to investigate; which recall to run; when it is stuck | whether a proposal becomes memory; quarantine disposition; whether knowledge is wrong | whether a write is admitted at all; which capabilities exist |
 | **May not decide** | whether its own output is stored; whether a claim is true; whether a proposal is promoted | — | what the model *meant*; whether an artifact is good |
-| **Enforced by** | `can:["read","write","reject"]` on the `agent` preset role | approve/promote requires the `workflow` role (delivery surfaces) or the `approve` capability (knowledge proposals), held only by an operator token | `BRAIN_WRITE_POSTURE`, the authz matrix, and the two-principal split |
+| **Enforced by** | `can:["read","write","shared_pool"]` on the `agent` preset role | approve/promote requires the `workflow` role (delivery surfaces) or the `approve` capability (knowledge proposals), held only by an operator token | `BRAIN_WRITE_POSTURE`, the authz matrix, and the two-principal split |
 
 **The three hard human-approval points.** These are not configurable and no posture
 disables them:
 
 1. **Under the `review` posture, nothing enters memory without a human.** The agent-facing
    write surfaces emit a digest-bound *proposal*; an operator disposes of it. The agent role
-   has `reject` but never `approve` or `promote`, so it cannot dispose of its own work.
+   holds no `approve`, `reject` or `promote`, so it cannot dispose of its own work.
    ⚠️ **This holds only under `review`.** The default is `open`, which inserts durable memory
    directly — see "The write posture" below.
 2. **Quarantined content never auto-admits.** A screened write that trips the blocklist is
@@ -839,11 +923,14 @@ disables them:
    tiers propose and never promote; the release approve and promote routes refuse agent
    principals outright.
 
-**The capability vocabulary is closed, and it is twelve entries** (`CAN_ACTIONS`, `src/role.rs`):
+**The capability vocabulary is closed, and it has fourteen entries** (`CAN_ACTIONS`, `src/role.rs`):
 
 ```
-read · write · approve · publish · reject · calibrate · release_quarantine · dsar_export · purge · admin · workflow · scaffold_sign · shared_pool
+read · write · approve · publish · reject · calibrate · release_quarantine · dsar_export · purge · admin · workflow · scaffold_sign · shared_pool · console
 ```
+
+`console` lets a role read the operator console's data panels (the role table
+at `/roles` and the domain census at `/domains`) without holding `admin`.
 
 The agent preset holds `["read", "write", "shared_pool"]`. The route- and gate-facing
 capabilities are `calibrate` (agreement), `release_quarantine` (disposition),
@@ -923,6 +1010,13 @@ The law is machine-checked, not aspirational — two CI guards (tests under
    HTTP status mapping happens only at the handler boundary, via each core's
    typed error enum.
 
+**Known gap.** The guard scans `src/handlers/` only. The router file
+`src/server/router/memory.rs` still holds handler functions (for example the
+markdown ingest) with about 47 SQL statement lines in its production code
+(counted with an `awk` scan for `INSERT INTO`, `DELETE FROM`, `UPDATE … SET`
+and `SELECT … FROM` up to its first `#[cfg(test)]`). The law above holds for
+`src/handlers/**`; it is not yet true of that file.
+
 ### The request flow through the seam
 
 Every write and read crosses the layer boundary the same way:
@@ -988,7 +1082,7 @@ two constructors that move it are `fresh_exchange` (an exchange view) and
 `reserve_child` (a child reservation), each incrementing by one. `reserve_child`
 returns `AccountingRefusal::Invalid` when `depth != 0`. **A child therefore
 cannot delegate again** — the bound is one `if` over a private field, and its
-soundness rests on every depth transition passing through those four sites
+soundness rests on every depth transition passing through those two constructors
 rather than on any guarantee the type system makes.
 
 > **The typestate was considered and DECLINED (this round), with its blast
@@ -998,8 +1092,9 @@ rather than on any guarantee the type system makes.
 > below, because a leaf view stays constructible and only delegating-again stops
 > compiling. It is declined because the type would have to travel through
 > `LoopConfig::budget_accounting` (`run_loop.rs:77`), `GdlDriver::case_budget`
-> (`gdl.rs:2819`), the `AgentsSvc` budget resolution (`services.rs:632`) and
-> `delegate_owned_budgeted`'s parameter (`subagents.rs:633`), plus the test
+> (`gdl.rs:3708`) and `delegate_owned_budgeted`'s parameter (`subagents.rs:636`),
+> plus (at the time) the `AgentsSvc` budget resolution in
+> `src/agentloop/services.rs`, a file removed in v1.29.52, and the test
 > fixtures that construct budgets by hand — in a file F13 had just stabilized,
 > to harden a property that is already enforced and already pinned
 > (`b6_structural_depth_and_generation_overflow_refuse`). Revisit at the second
@@ -1132,8 +1227,8 @@ judged by the kernel's span law against the evidence it served (the cite-truth v
 answer is stored flagged, never silently an answer). The turn pair persists, and the
 decision rides the audit chain like every other act.
 
-When the routing gate is armed (`BRAIN_CHAT_CASCADE=1`, OFF at rest — set-but-unrecognized
-is not armed), the turn's own grounding feeds the tiered cascade:
+When the routing gate is armed (`BRAIN_CHAT_CASCADE=1` or `true`; OFF at rest, and a set but unrecognized value
+does not arm it), the turn's own grounding feeds the tiered cascade:
 
 - **`deterministic`** — the top hit's content IS the answer; zero generative tokens.
 - **read_more** — the deeper recall rebuilds the turn's evidence universe before the
@@ -1142,9 +1237,10 @@ is not armed), the turn's own grounding feeds the tiered cascade:
 - **`escalate_frontier`** — no grant exists in a chat turn; the refusal is audited and
   the execution falls back to the writer.
 
-The writer's default posture is the measured one (1.29.45): an unset `BRAIN_CHAT_MODEL`
-selects the on-device 4B tier, and `BRAIN_CASCADE_WRITER_MODEL` names the cascade
-writer. The four-tier law page is [TIERED_CASCADE.md](./TIERED_CASCADE.md); the shell's
+An unset `BRAIN_CHAT_MODEL` selects the on-device tier `afm3-core` (the default
+since 1.29.52). Its answers carry the abstain flag and the sentence-level claims
+the support verdict judges. `BRAIN_CASCADE_WRITER_MODEL` names the cascade writer
+and defaults to `qwen3.5-4b-4bit`. The four-tier law page is [TIERED_CASCADE.md](./TIERED_CASCADE.md); the shell's
 rendering of it (receipts, verdict chips, the tier badge) is [The shell](./shell.md).
 
 ---

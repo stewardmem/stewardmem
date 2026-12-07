@@ -62,7 +62,9 @@ brain ump keygen --dir /tmp/brain-ump-repro                  # mint a token
 ## 5. Health + hardening + capacity
 
 ```sh
-curl -s "$B/health" | jq '{hardening, capacity}'
+# /health answers only {status, version}; the full body is on /health/db
+# and needs an admin token ($ADMIN). A read token gets the reduced shape.
+curl -s -H "Authorization: Bearer $ADMIN" "$B/health/db" | jq '{hardening, capacity}'
 curl -s "$B/.well-known/ai-notice" | jq '.origin_metadata'
 ```
 
@@ -72,7 +74,7 @@ curl -s "$B/.well-known/ai-notice" | jq '.origin_metadata'
 curl -s -X POST "$B/ingest" -H 'content-type: application/json' \
   -d '{"content":"normal content"}'
 # a screen-flagged payload → stored flagged (read-only probe in the docs)
-curl -s "$B/health" | jq '.injection_classifier_loaded'
+curl -s -H "Authorization: Bearer $ADMIN" "$B/health/db" | jq '.hardening.injection_classifier_loaded'
 ```
 
 ## 6b. Embedding deletion proof — purge clears `vec_knowledge` and is idempotent (EDPB CEF)

@@ -135,8 +135,8 @@ before trusting them after a router edit.)
 
 All 7 are also public-path listed (`route_guards.rs:19-40` `PUBLIC_PATHS`)
 and present in `openapi.yaml` (ump.json + the six — grep the path to locate
-them; the file is re-measured per release, not assumed: at 1.29.51 it is
-12,337 lines, `x-api-version: "1.29.51"` — the stamp moves with the wire
+them; the file is re-measured per release, not assumed: at 1.29.52 it is
+12,461 lines, `x-api-version: "1.29.52"`; the stamp moves with the wire
 shape).
 Standing rule: a new well-known route MUST land in all three places
 (router + `PUBLIC_PATHS` + openapi) or fail review.
