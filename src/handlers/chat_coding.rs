@@ -267,7 +267,10 @@ pub async fn coding_run(
         match crate::coder_cli::live_wire_provider(&wire, tokio::runtime::Handle::current()) {
             Ok((p, warning)) => {
                 if let Some(warning) = warning {
-                    tracing::warn!("{warning}");
+                    tracing::warn!(
+                        warning = %crate::server::router::memory::LogValue::new(&warning),
+                        "the coding engine runs on the local profile"
+                    );
                 }
                 Arc::new(p)
             }
