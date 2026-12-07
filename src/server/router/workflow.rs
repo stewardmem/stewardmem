@@ -13,6 +13,26 @@ use std::sync::Arc;
 use crate::handlers;
 use crate::server::bootstrap::AppState;
 
+/// The operator case-launch boundary: ONE authenticated route where an
+/// operator launches a GDL case episode on a fresh run through the real
+/// configured provider. Agent principals are refused at the handler (agents
+/// do not self-launch cases). It carries its own budget
+/// ([`crate::config::GDL_CASE_TIMEOUT_SECS`], the case's wall cap plus the
+/// shared budget) and merges outside the shared 30 s wall, which cut every
+/// real case mid-flight; CatchPanic, the RBAC route_layer and auth still
+/// cover it.
+pub(crate) fn gdl_case_router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route(
+            "/workflow/cases/{id}/gdl",
+            post(handlers::case_run::run_gdl_case),
+        )
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_secs(crate::config::GDL_CASE_TIMEOUT_SECS),
+        ))
+}
+
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/breach", post(handlers::breaches::post_breach))
@@ -179,16 +199,6 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         // PUBLIC routes (no auth_middleware) except `/auth/revoke` (admin)
         // and `/auth/logout` (the
         .route("/workflow/runs/{id}", get(handlers::workflow::get_run))
-        // the operator case-launch boundary: ONE authenticated
-        // route where an operator launches a GDL case episode on a
-        // fresh run through the real configured provider. Agent
-        // principals are refused at the handler (agents do not
-        // self-launch cases); the same-change openapi/authz/coverage
-        // rows carry the wire change.
-        .route(
-            "/workflow/cases/{id}/gdl",
-            post(handlers::case_run::run_gdl_case),
-        )
         // The hand-down act: Admin-only, behind the conformance
         // precondition. The handler parses typed JSON only; the
         // domain act seals and the chain row is the record.

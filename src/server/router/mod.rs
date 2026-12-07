@@ -258,6 +258,9 @@ pub fn app(state: Arc<AppState>) -> Router {
     // shared 30 s wall — and, like it, still under CatchPanic, the RBAC
     // route_layer and auth, which layer below this point.
     .merge(chat::coding_run_router())
+    // The GDL case launch: its own budget (the case's wall cap), outside
+    // the shared 30 s wall, for the coding router's reason.
+    .merge(workflow::gdl_case_router())
     .layer(CatchPanicLayer::new())
     // the RBAC evaluation middleware.
     //

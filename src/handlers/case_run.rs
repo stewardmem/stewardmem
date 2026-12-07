@@ -249,9 +249,21 @@ pub(crate) async fn run_gdl_case(
             ..crate::agentloop::run_loop::LoopConfig::default()
         },
     );
-    let outcome = driver
-        .run_case(run_id, &ticket, &tokio_util::sync::CancellationToken::new())
-        .await
+    // The case runs in its own task under a wall cap, with a token that
+    // the wall, a client disconnect or the route's timeout cancels; the
+    // case then settles `Canceled` on its own (a dropped future would keep
+    // the claim and the run could never relaunch).
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let case_cancel = cancel.clone();
+    let case = tokio::spawn(async move { driver.run_case(run_id, &ticket, &case_cancel).await });
+    let (joined, walled) = drive_with_wall(
+        cancel,
+        Duration::from_secs(crate::config::GDL_CASE_WALL_SECS),
+        case,
+    )
+    .await;
+    let outcome = joined
+        .map_err(|_| HandlerError::internal("the GDL case task failed"))?
         .map_err(|e| match e {
             crate::agentloop::run_loop::LoopError::Provider(p) => refused_from_provider(p),
             _ => HandlerError::internal_with(
@@ -260,6 +272,13 @@ pub(crate) async fn run_gdl_case(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
             ),
         })?;
+    if walled && matches!(outcome, GdlOutcome::Canceled) {
+        return Err(HandlerError::internal_with(
+            "gdl_case_wall_cap",
+            "the GDL case passed its wall cap and was cancelled",
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        ));
+    }
     if matches!(outcome, GdlOutcome::ProviderFailed { .. }) {
         return Err(HandlerError::internal_with(
             "gdl_provider_failed",
@@ -268,6 +287,25 @@ pub(crate) async fn run_gdl_case(
         ));
     }
     Ok(Json(outcome_summary(run_id, &outcome)))
+}
+
+/// Await the case's task under a wall cap. Past the cap the token is
+/// cancelled and the task is awaited to its settled end (`true` = the wall
+/// fired). If THIS future is dropped (a disconnect, the route's timeout),
+/// the guard cancels the token and the task still settles on its own.
+async fn drive_with_wall<T>(
+    cancel: tokio_util::sync::CancellationToken,
+    wall: Duration,
+    mut task: tokio::task::JoinHandle<T>,
+) -> (Result<T, tokio::task::JoinError>, bool) {
+    let _guard = cancel.clone().drop_guard();
+    tokio::select! {
+        joined = &mut task => (joined, false),
+        () = tokio::time::sleep(wall) => {
+            cancel.cancel();
+            (task.await, true)
+        }
+    }
 }
 
 /// GDL's role gate is deliberately local: shared `authorize_role` retains
@@ -396,6 +434,54 @@ pub(crate) mod tests {
     use tower::ServiceExt;
 
     const OP_TOKEN: &str = "r10-op-token";
+
+    /// loops-harden item 2: the wall cap cancels the case's token and waits
+    /// for the case to settle; dropping the caller (a disconnect, the route's
+    /// timeout) cancels it too, and the case still runs to its settled end.
+    #[tokio::test]
+    async fn the_wall_cap_and_a_drop_cancel_the_case_and_let_it_settle() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let seen = cancel.clone();
+        let task = tokio::spawn(async move {
+            seen.cancelled().await;
+            "settled"
+        });
+        let (out, walled) = drive_with_wall(cancel.clone(), Duration::from_millis(50), task).await;
+        assert_eq!(out.expect("joined"), "settled");
+        assert!(walled, "the wall fired");
+        assert!(cancel.is_cancelled());
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let seen = cancel.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            seen.cancelled().await;
+            let _ = tx.send("settled after the drop");
+        });
+        let caller = tokio::spawn(drive_with_wall(
+            cancel.clone(),
+            Duration::from_secs(3600),
+            task,
+        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        caller.abort();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), rx)
+                .await
+                .expect("the case settles")
+                .expect("sent"),
+            "settled after the drop"
+        );
+        assert!(cancel.is_cancelled(), "the drop cancelled the case");
+    }
+
+    #[test]
+    fn the_gdl_route_budget_exceeds_the_wall_cap() {
+        const {
+            assert!(crate::config::GDL_CASE_TIMEOUT_SECS > crate::config::GDL_CASE_WALL_SECS);
+            assert!(crate::config::GDL_CASE_WALL_SECS > crate::config::REQUEST_TIMEOUT_SECS);
+        }
+    }
 
     const INTAKE_JSON: &str = r#"{"is_not":{"what":{"is":"PERC H740P write-cache write-through","is_not":"read cache"},"where":{"is":"node-042 RAID-10 VDs","is_not":"node-041"},"when":{"is":"since 03:12 during rebuild","is_not":"before 03:12"},"extent":{"is":"VD 5 only","is_not":"all VDs"}},"telemetry_refs":["tsr://node-042","sel://events"],"what_changed":"fw 2.10 flashed last week","known_good":"node-041 same fw"}"#;
     const TRIAGE_JSON: &str = r#"{"priority":"P3","stabilized":false,"search_hits":["kb:1"],"verdict":"accept","acuity_band":"GREEN","esi_level":4,"care_setting":"in_person_primary","red_flag":{"worst_case":"battery-induced data corruption during rebuild","ruled_out":true,"rule_out_basis":["test:sel://events"],"first_would_miss_impact":"write-cache loss corrupts VD 5"}}"#;

@@ -33,6 +33,20 @@ pub const REQUEST_TIMEOUT_SECS: u64 = 30;
 /// WRITER_RESPONSE_TOKENS; the child's clamp owns the ceiling).
 pub const CHAT_TURN_TIMEOUT_SECS: u64 = 300;
 
+/// The GDL case launch's wall cap (`POST /workflow/cases/{id}/gdl`,
+/// loops-harden): a real case is nine or more provider exchanges, each
+/// bounded by the provider's own total timeout, so the shared 30 s wall
+/// cut every real case mid-flight (and a dropped case cannot relaunch).
+/// Past this cap the case's token is cancelled and the case settles
+/// `Canceled`; the route answers `gdl_case_wall_cap`.
+pub const GDL_CASE_WALL_SECS: u64 = 900;
+
+/// The GDL case route's own HTTP budget: the wall cap plus the shared
+/// budget, so the cancelled case's named answer can travel. The route
+/// merges OUTSIDE the shared `REQUEST_TIMEOUT_SECS` TimeoutLayer (see
+/// `server::router::workflow::gdl_case_router`).
+pub const GDL_CASE_TIMEOUT_SECS: u64 = GDL_CASE_WALL_SECS + REQUEST_TIMEOUT_SECS;
+
 /// The document-ingest route's own HTTP budget (IMPROVE06): the converter
 /// bound + the shared budget. The route is merged OUTSIDE the shared
 /// `REQUEST_TIMEOUT_SECS` TimeoutLayer (see `memory::document_ingest_router`)

@@ -6544,8 +6544,14 @@ paths:
         fields are refused with `gdl_request_migrated` and are never used.
         Production endpoints require HTTPS, reject unsafe URL shapes, pass the
         existing address screen and DNS pinning, and never follow redirects.
-        The request has a 25-second total request/body deadline; dropping the
-        stream receiver cancels the in-flight HTTP future. A provider failure
+        Each provider request has a 25-second total request/body deadline;
+        dropping the stream receiver cancels the in-flight HTTP future. The
+        case shows the model its ticket in the Intake instruction, inside a
+        labelled untrusted block. The case runs under a 900-second wall cap
+        on its own route budget (930 s, outside the shared 30-second wall):
+        past the cap, or when the client disconnects, the case's token is
+        cancelled and the case settles `canceled` (the wall answers 503
+        `gdl_case_wall_cap`). A provider failure
         after admission is durably terminal and non-retryable: the first launch
         returns 503 `gdl_provider_failed`, and a later launch returns 409
         `gdl_provider_failed` without replaying provider work. Outcomes
@@ -6594,8 +6600,8 @@ paths:
         "403": { description: Not authorized (domain Write plus the GDL workflow role; includes the agent refusal) }
         "404": { description: Workflow run not found (refused before any provider contact) }
         "409": { description: run_not_fresh | gdl_provider_failed (the run is terminal after provider failure; no provider replay) }
-        "422": { description: run_kind_invalid | provider_endpoint_refused | provider_refused }
-        "503": { description: provider_unavailable | provider_response_invalid | provider_timeout | provider_cancelled | gdl_provider_failed | gdl_episode_unavailable -- no loopback fallback }
+        "422": { description: run_kind_invalid | provider_endpoint_refused | provider_refused | context_content_refused (the case context tripped the secret or injection screen; nothing was sent) }
+        "503": { description: provider_unavailable | provider_response_invalid | provider_timeout | provider_cancelled | gdl_provider_failed | gdl_case_wall_cap | gdl_episode_unavailable -- no loopback fallback }
   /workflow/hand-down:
     post:
       summary: Mark a resolved procedure executable by the lowest tier, behind the conformance precondition (Admin)
