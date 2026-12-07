@@ -336,7 +336,7 @@ annotation engine was retired in v0.9.0).
 ```json
 {
   "status": "ok",
-  "version": "1.28.92"
+  "version": "1.29.52"
 }
 ```
 The primary consumer probes this to confirm the server is up (it only

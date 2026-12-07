@@ -194,10 +194,10 @@ introduces temperature fitting as the fix, applied against held-out data, and
 frames it as a property you must measure rather than assume.
 
 Directly load-bearing for the System-1 port. The implementation has a
-hand-computable ECE with a NaN-means-no-measure law, and the rollout
-consequence is conservative 0.85 thresholds with escalate-heavy behavior until a
-temperature fit exists. Auto-action stays behind a fine-tuned checkpoint with a
-pinned SHA plus ECE evidence.
+hand-computable ECE with a NaN-means-no-measure law. The planned rollout (not
+built at v1.29.52) is conservative 0.85 thresholds with escalate-heavy behavior
+until a temperature fit exists, with auto-action behind a fine-tuned checkpoint
+with a pinned SHA plus ECE evidence.
 Used in [06-abstention-verify](./06-abstention-verify.md) and
 [14-governed-diagnostic-loop](./14-governed-diagnostic-loop.md).
 

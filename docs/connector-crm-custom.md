@@ -39,7 +39,8 @@ REST CRM by writing a thin shim script that:
 1. Polls the CRM's list endpoint (respect its rate limits — 300s cadence
    floor like the built-ins).
 2. Emits one JSON object per case matching the contract table above.
-3. Pipes it to `brain ingest` (the CLI) or `POST /ingest?format=ump` — under
+3. Sends it to `POST /ingest?format=ump` (or writes the cases to files and runs
+   `brain ingest-dir <path>`; the CLI has no stdin ingest) — under
    `BRAIN_WRITE_POSTURE=review` the body lands as a proposal, exactly like
    the built-in connectors.
 4. Opens/reuses a run via `POST /workflow/runs` with

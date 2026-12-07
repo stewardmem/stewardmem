@@ -5,7 +5,8 @@ A plain-language dictionary of the terms used throughout this wiki. Aimed at rea
 ## A
 
 - **Abstention** — the retrieval engine's ability to say "I don't know." When confidence is too low, `/recall` returns `{decision: "low_confidence", hits: []}` instead of a confidently wrong top-1 result.
-- **Audit chain** — an append-only log where each row stores the SHA-256 hash of the previous row, so any modification or deletion is detectable.
+- **Agent loop** — a model-driven loop that calls tools turn by turn under fixed caps. There are four: the kernel loop (`src/agentloop/run_loop.rs`, started only by the GDL case route), GDL workflow cases, the native coding loop (`crates/brain-coder-core`), and gjc (an external coding agent, bench only). See [agentloop.md](./agentloop.md).
+- **Audit chain** — an append-only log where each row is chained to the previous row by a hash (keyed HMAC-SHA256 on a store with a chain key; older rows verify under the epoch they were written in), so any modification or deletion is detectable.
 
 ## B
 
@@ -16,7 +17,9 @@ A plain-language dictionary of the terms used throughout this wiki. Aimed at rea
 ## C
 
 - **Capacity envelope** — a configurable bound on docs / DB size / RSS. Writes that exceed it return HTTP 507; reads are never blocked.
+- **Change set** — the file change a coding run proposes: a `coding_change_set` proposal (at most 200 files), screened when filed. Approving it with the shown digest applies it to the project; rejecting it, or letting it expire, removes the run's copy.
 - **Chunk** — a unit of memory stored in a `knowledge` row. Text is split into chunks by a CommonMark-aware splitter (heading-boundary splits, code-fence-safe).
+- **Coding run** — a native coding loop started from the chat (`POST /chat/coding/runs`) on a project registered in `BRAIN_CODING_PROJECTS`. It works on a copy of the project, cannot run commands or reach the network, and ends in a change set a person approves or discards.
 - **CommonMark** — a standard, unambiguous specification of Markdown. StewardMem's chunker uses a CommonMark parser so all constructs are handled correctly.
 - **Complaint remedy matrix** — the deterministic remedy suggestions proposed on a complaint run (each citing its legal basis and the published code-of-conduct clause); applying one is always a human decision.
 - **Connector** — a supervised ingester (e.g. GitHub issues) that backfills external sources through the source/revision pipeline.
@@ -44,6 +47,7 @@ A plain-language dictionary of the terms used throughout this wiki. Aimed at rea
 ## G
 
 - **Graph leg** — the third retrieval leg: Personalized PageRank over the knowledge graph, on by default, opt out with `BRAIN_RECALL_GRAPH_ENABLED=false` or per-request `graph=false`.
+- **gjc** — an external coding agent the bench can drive (`brain coder bench --arm gjc`) as a comparison arm. On macOS it runs under `sandbox-exec` with writes limited to its work folder. No chat or API route starts it.
 - **Governance** — the layer that keeps memory honest and auditable: audit log, quarantine, write-back gating, DSAR, retention.
 
 ## H

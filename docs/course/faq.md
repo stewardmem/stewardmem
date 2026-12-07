@@ -66,8 +66,11 @@ Backups are encrypted, secrets never ride inside them.
 
 ## Can the AI update its own memory?
 
-It can propose. Every agent write lands in a human review queue, and
-approvals bind to the exact bytes via a digest. The machinery that would
+It can propose. Under `BRAIN_WRITE_POSTURE=review`, the agent-facing write
+routes land in a human review queue, and approvals bind to the exact bytes via
+a digest. The default posture is `open`, where those routes write directly, so
+turn review on if you want the queue. A coding run's file change is always a
+proposal, whatever the posture. The machinery that would
 let the system promote its own knowledge ships disabled at compile time.
 [L3 lesson 5](l3-verification/05-the-human-control-claims.md).
 

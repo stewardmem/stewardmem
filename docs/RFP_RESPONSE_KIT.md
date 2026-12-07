@@ -53,7 +53,7 @@ file (`COMPLIANCE.md`), threat model (`THREAT_MODEL.md`), security map
 | Authentication | Opaque bearer token, or enterprise JWT/JWS + OIDC discovery + JWKS (`/.well-known/openid-configuration`, `/.well-known/jwks.json`) | `SECURITY.md`, v1.2 release |
 | Authorization | Route-by-route AuthZ matrix enforced at handler entry, test-pinned; record-level `access_scope` deny-by-default filter in JWT mode | v1.12.1, `COMPLIANCE.md` §6.1 |
 | Vulnerability management | `cargo audit` gate (0 vulnerabilities), bundled SQLite 3.53.2, semver releases | CI, `SECURITY.md`, v1.12.2 |
-| Memory safety | Zero panics in production paths, `unsafe` blocks documented + counted in `/health`, fuzz + proptest suites | v1.3.0 "Bedrock" |
+| Memory safety | Zero panics in production paths, `unsafe` blocks documented + counted in `/health/db`, fuzz + proptest suites | v1.3.0 "Bedrock" |
 | Data residency | Loopback-first, single-host SQLite; data physically never leaves the host unless the operator chooses to | `COMPLIANCE.md` §1, §6.3 |
 
 ## 2. Privacy, Data Protection & Rights
@@ -83,8 +83,8 @@ file (`COMPLIANCE.md`), threat model (`THREAT_MODEL.md`), security map
 
 | RFP ask | brain-server answer | Evidence |
 |---|---|---|
-| Observability | `/health` (incl. hardening + capacity), `/metrics`, structured audit | `COMPLIANCE.md` §6.1 |
-| Capacity / performance | Capacity envelopes (`/health`), `bench --envelope` ship gate | v0.9.9, `BENCHMARKS.md` |
+| Observability | `/health` (status and version), `/health/db` (admin: hardening + capacity), `/metrics`, structured audit | `COMPLIANCE.md` §6.1 |
+| Capacity / performance | Capacity envelopes (`/health/db`), `bench --envelope` ship gate | v0.9.9, `BENCHMARKS.md` |
 | Disaster recovery | Pre-migration `VACUUM INTO` snapshots (chmod 0600), import/export, migration rehearsal tool | `docs/deployment.md`, v1.16.7 |
 | Documentation | `docs/` site (the single documentation source — the wiki was retired 2026-08-12) + engineering docs (technical file, spec, contract) | `README.md` §Docs |
 
@@ -124,7 +124,7 @@ for them in-repo rather than as a one-line percentage:
 | Per-tenant isolation | Record-level `access_scope` deny-by-default filter in JWT mode | `COMPLIANCE.md` §6.1, v1.12.1 |
 | Memory drift / contradiction | Supersede + stale-source review, operator-driven | v1.6/v1.8, MemSecBench "selective repair" lane |
 | Cost per recall | Zero-token local embeddings (minishlab/potion-32M), no inference on hot path | `README.md` §Architecture |
-| At-scale behavior (100s–1000s sessions) | Capacity envelopes in `/health`; bench scaffold with frozen judged corpus | `BENCHMARKS.md` |
+| At-scale behavior (100s–1000s sessions) | Capacity envelopes in `/health/db`; bench scaffold with frozen judged corpus | `BENCHMARKS.md` |
 | Verifiability of the claim | Append-only SHA-256 audit chain, `/audit/verify` | `COMPLIANCE.md` §3 |
 
 **One-liner for the written response:** "Raw recall % measures retrieval on a

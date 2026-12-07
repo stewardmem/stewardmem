@@ -1,7 +1,7 @@
 # Deterministic Consolidation: Duplicates, Conflicts & Stale Sources (the reviewable sweep)
 
 **File:** `src/consolidate.rs` (`find_near_duplicates`, `find_subject_conflicts`,
-`find_stale_sources`) · surfaced by `POST /consolidate/propose` + `brain consolidate`
+`find_stale_sources`) · surfaced by `POST /consolidate/propose` + `brain check-consistency`
 
 ## The problem
 
@@ -65,7 +65,7 @@ writer.
 - The 0.95 near-dup threshold is a **conservative parameter default, not
   calibrated**, it trades a few missed near-dups for essentially zero false
   positives.
-- Runs **on-demand** (`brain consolidate` / `/consolidate/propose`), never in
+- Runs **on-demand** (`brain check-consistency` / `/consolidate/propose`), never in
   the recall hot path; the conflict scan is still quadratic *within* a single
   heavily-duplicated subject (inherent to the pairwise rule).
 - It is **visibility, not action**: proposals surface decisions; a human still

@@ -13,8 +13,13 @@ graph legs.
 
 ```bash
 B=localhost:8765
-curl -s "$B/recall?q=refund+policy&domain=acme&k=3" | python3 -m json.tool | head -25
-curl -s "$B/suggest?context=customer+asks+about+renewal" | python3 -m json.tool | head -15
+# Both routes are POST with a JSON body, and both need a read token.
+curl -s -X POST "$B/recall" -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"query":"refund policy","domain":"acme","limit":3}' | python3 -m json.tool | head -25
+curl -s -X POST "$B/suggest" -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"context":"customer asks about renewal"}' | python3 -m json.tool | head -15
 ```
 
 **How does an agent WRITE memory?** Via `/ingest/proposal`. It files a

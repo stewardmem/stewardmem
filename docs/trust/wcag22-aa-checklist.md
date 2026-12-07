@@ -48,20 +48,20 @@ claims otherwise.
 - 2.4.1 Bypass Blocks — PASS: landmark regions + skip target on the shell
 - 2.4.3 Focus Order — PASS: walkthrough per panel
 - 2.4.7 Focus Visible — PASS: focus-visible ring styled in both themes
-- 2.4.11 Focus Not Obscured (Minimum) — PASS: `*:focus-visible` scroll margins clear every dock; pinned by `focus_never_obscured_by_docks`
+- 2.4.11 Focus Not Obscured (Minimum) — PASS: `*:focus-visible` scroll margins clear every dock; was pinned by `focus_never_obscured_by_docks` (retired with `client/`; no shell gate yet)
 - 2.5.1 Pointer Gestures — PASS: no multipoint/path gestures exist
 - 2.5.2 Pointer Cancellation — PASS: native buttons; up-event activation
 - 2.5.3 Label in Name — PASS: accessible names contain visible label text
-- 2.5.7 Dragging Movements — PASS: no drag interaction ships; any future one must carry a marked click alternative (`drag_alternatives_exist_for_every_drag`)
+- 2.5.7 Dragging Movements — PASS: no drag interaction ships; any future one must carry a marked click alternative (was `drag_alternatives_exist_for_every_drag`, retired with `client/`; no shell gate yet)
 - 2.5.8 Target Size (Minimum) — PASS: ≥24×24 CSS px interactive targets enforced at class level (`target_size_floor_24px_enforced_by_classes`)
 
 ## Understandable
 
 - 3.1.1 Language of Page — PASS: document lang follows active locale
-- 3.2.6 Consistent Help — PASS: ONE help entry rendered by the shell, same position and content on every panel (`help_entry_consistent_across_panels`)
+- 3.2.6 Consistent Help — PASS: ONE help entry rendered by the shell, same position and content on every panel (was `help_entry_consistent_across_panels`, retired with `client/`; no shell gate yet)
 - 3.2.1 On Focus / 3.2.2 On Input — PASS: no context change on focus/input
 - 3.3.1 Error Identification / 3.3.3 Error Suggestion — PASS: text errors tied to inputs
-- 3.3.7 Redundant Entry — PASS: decisions never re-enter displayed data (approval flow pinned by `no_redundant_entry_in_approval_flow`); replay prompts re-enter only what is required (subject), stated inline
+- 3.3.7 Redundant Entry — PASS: decisions never re-enter displayed data (the approval flow was pinned by `no_redundant_entry_in_approval_flow`, retired with `client/`; no shell gate yet); replay prompts re-enter only what is required (subject), stated inline
 - 3.3.8 Accessible Authentication (Minimum) — PASS: auth is token paste / OS keyring; no memorization, transcription, or cognitive-function test anywhere
 
 ## Robust

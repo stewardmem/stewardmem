@@ -59,7 +59,7 @@ curl -s -X POST "http://localhost:8765/proposals/1/approve?digest=$D"
 
 ```sh
 curl -s http://localhost:8765/audit/verify          # {"ok":true,"domains":{...}} — chain intact (admin-gated)
-curl -s http://localhost:8765/health | jq .         # service + corpus + capacity
+curl -s http://localhost:8765/health | jq .         # {status, version}; the full body is /health/db (admin)
 ```
 
 ## What just happened

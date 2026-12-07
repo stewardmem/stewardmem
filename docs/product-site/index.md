@@ -34,7 +34,9 @@ StewardMem is the tamper-evident, human-gated memory store that defuses it.**
     fail-closed auth admissions, visible mixing flags), the off-host anchor +
     physical shred (v1.28.91 "Notary"), and the governed diagnostic loop with
     its OS-bounded exec path, machine-refusal law, and dual-gated bulk reads
-    (v1.28.92 "Ledger").
+    (v1.28.92 "Ledger"). The v1.29 line adds governed model identity and
+    decision runs (v1.29.0) and, in v1.29.52, coding runs started from the
+    chat, whose file change applies only after a person approves it.
 3. **Tamper-evident audit** — every decision (and, opt-in, every read) lands in
    a keyed hash chain (HMAC-SHA256 under a per-DB epoch, legacy rows verifying
    as legacy) you can verify end to end. DSARs produce chain-

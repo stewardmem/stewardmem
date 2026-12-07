@@ -179,6 +179,8 @@ root.
 | [Quickstart](./quickstart.md) | Build, run, and make your first recall in minutes |
 | [Architecture](./architecture.md) | How recall, ingest, the knowledge graph, and governance fit together |
 | [Human in the loop](./human-in-the-loop.md) | Meaningful human control: what reaches a human, and how to evaluate it |
+| [The agent loops](./agentloop.md) | The four agent loops and coding runs from the chat: who starts each, what it can touch, its caps, its audit |
+| [Create loop](./create-loop.md) | The knowledge-promotion loop that ships inert |
 | [The shell](./shell.md) | The one GUI: the SvelteKit + Tauri shell's chat-first surfaces, review queue, settings, and languages |
 | [Deployment](./deployment.md) | Service install, configuration, backup/restore, operational health |
 | [Docker](./docker.md) | Container image, compose, offline model bake, container ops |
