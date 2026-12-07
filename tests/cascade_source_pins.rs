@@ -24,6 +24,26 @@ const MODULE: &str = "src/agentloop/cascade.rs";
 const MOD_RS: &str = "src/agentloop/mod.rs";
 const AUDIT_RS: &str = "src/audit/mod.rs";
 
+/// The byte offset of the first `#[cfg(test)]` that gates a module (an
+/// item-level `#[cfg(test)]` on a helper is production-file text, not the
+/// test region's start).
+fn test_mod_start(src: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = src[from..].find("#[cfg(test)]") {
+        let at = from + i;
+        let rest = src[at + "#[cfg(test)]".len()..].trim_start();
+        let rest = rest
+            .strip_prefix("pub(crate) ")
+            .or_else(|| rest.strip_prefix("pub "))
+            .unwrap_or(rest);
+        if rest.starts_with("mod ") {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
 fn read(p: &str) -> String {
     let manifest = env!("CARGO_MANIFEST_DIR");
     let full = Path::new(manifest).join(p);
@@ -35,11 +55,11 @@ fn read(p: &str) -> String {
 /// the http surface) hold there; the test modules legitimately add their
 /// own (the pins and the S5 witness).
 fn production_src() -> String {
-    read(MODULE)
-        .split("#[cfg(test)]")
-        .next()
-        .expect("a production section exists")
-        .to_string()
+    {
+        let src = read(MODULE);
+        let end = test_mod_start(&src).unwrap_or(src.len());
+        src[..end].to_string()
+    }
 }
 
 #[test]
@@ -187,11 +207,7 @@ fn tc3_the_reader_is_model_absent_by_construction() {
     // — one per tier turn plus the writer drain. (The cfg(test) modules —
     // the pins and the S5 witness — are excluded: the scan stops at the
     // first cfg(test) mod.)
-    let src = src
-        .split("#[cfg(test)]")
-        .next()
-        .expect("a production section exists")
-        .to_string();
+    let src = src[..test_mod_start(&src).unwrap_or(src.len())].to_string();
     // The module carries the tier turns' async surface — T1's classify_route,
     // T3's writer_turn, T4's escalate_frontier, each the ONLY async surface
     // of its tier — plus round 18 §2's `drain_writer_turn` (the
