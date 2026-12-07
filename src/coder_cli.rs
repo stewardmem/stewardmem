@@ -340,10 +340,7 @@ pub(crate) fn live_wire_provider(
             endpoint.addrs()
         )
     });
-    let api_key = match &wire.api_key_file {
-        Some(path) => Some(read_api_key(path)?),
-        None => None,
-    };
+    let api_key = wire.api_key_file.as_deref().map(read_api_key).transpose()?;
     let transport = WireTransport::new(endpoint, WireLimits::default(), handle)
         .map_err(|_| "live wire transport refused".to_string())?;
     let stream = WireStream::new(protocol, transport, api_key.as_deref())

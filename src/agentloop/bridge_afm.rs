@@ -446,10 +446,10 @@ impl AfmBridge {
 /// bridge (a respawn, the process ending its use) leaves no process behind.
 impl Drop for AfmBridge {
     fn drop(&mut self) {
-        let child = match self.child.get_mut() {
-            Ok(child) => child,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let child = self
+            .child
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(e) = child.kill()
             && e.kind() != std::io::ErrorKind::InvalidInput
         {
