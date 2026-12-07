@@ -26,25 +26,53 @@ The conversation is the app. Each turn shows what the kernel did with it:
   quoted span, so you can check the answer against the memory yourself.
 - **The support verdict.** The kernel grades its own answer against its own
   citations (pure index arithmetic, no model in the gate) and shows one of
-  four verdicts: **supported**, **partial**, **unsupported**, or
-  **abstained**. An unsupported answer renders dimmed with its chip — you
+  five verdicts: **supported**, **partial**, **degraded**, **unsupported**,
+  or **abstained**. An unsupported answer renders dimmed with its chip — you
   see the honest state, never a confident guess.
 - **The tier badge.** The turn names the tier that served it:
   `deterministic` (the recall reader, zero model tokens), `on_device` (the
-  on-device writer), `mlx_native` (the local writer tier), or the frontier
-  (an explicit, audited escalation). See
+  on-device writer), or `mlx_native` (the local writer tier). A saved coding
+  run shows as `coding`. A chat turn the cascade routes to the frontier is
+  refused, audited, and served by the writer instead. See
   [Tiered cascade](./TIERED_CASCADE.md).
 - **Sessions.** A session names itself from its first prompt; the list
   groups by day.
 - **Markdown, code, and diagrams** render in place; a forget action rides
   the same surface.
 
+### Coding runs in the chat
+
+When the operator has registered projects (`BRAIN_CODING_PROJECTS`), the
+kernel checks each chat message before any model runs. A message that asks to
+change a registered project gets a coding block in the transcript instead of
+a memory answer (`CodingRun.svelte`):
+
+- **Coding.** The block names the project and starts the run at once, in a
+  copy of the project. While it runs you see each tool the model calls, with
+  its arguments (cut to 2,000 characters), and the model's own words. A
+  **Stop** button cancels the run.
+- **Ask.** If the message could mean more than one project, the block offers
+  one **Change {project}** button per project. Nothing runs until you pick.
+- **Unregistered.** If the message names a path that is not registered, the
+  block says so.
+- Before a run starts (ask and unregistered), an **Answer from memory
+  instead** button sends the message down the memory path.
+
+When the run ends with changes, the block shows the changed files and the
+diff, with **Apply the change** and **Discard**. Apply sends the digest the
+run showed; the kernel re-checks the change and writes it to the project, or
+refuses by name. Discard rejects the change and removes the run's copy.
+Nothing reaches your files until you apply. See
+[The agent loops](./agentloop.md#coding-runs-from-the-chat) for what the
+kernel does.
+
 `Cmd/Ctrl-K` opens the command palette (in-page — there is no OS global
 shortcut). It navigates and searches chat.
 
 ## The other surfaces
 
-Six more, each one route:
+Six more, each one route. Five are in the navigation; `/decisions` is
+reached from the palette and from Governance.
 
 | Surface | Route | What it is |
 |---|---|---|
@@ -56,7 +84,7 @@ Six more, each one route:
 | **Decisions** | `/decisions` | The decision-run ledger, with one detail view per run. |
 
 Every surface renders the kernel's own sentences or typed values. The
-registry that contributes these entries is a single const array in
+registry that contributes the navigation entries is a single const array in
 `shell/src/lib/extensions/` — the navigation, the palette, the chat's empty
 state, and the settings sections all read from that one source.
 
@@ -68,24 +96,27 @@ verdict (`clean` or `quarantined`), and the provenance badges the kernel
 stamped on the proposal: who or what produced it (`derived_from`,
 `producer_ref`).
 
-Approve is the only write this surface offers, by law: there is no reject
-and no edit here. The approve call rides the digest shown on the card — no
+Approve is the only write the Review surface offers, by law: there is no
+reject and no edit here. (A coding run's change set is the one exception in
+the app: its block in the chat offers Discard, because declining the run is
+part of the same decision.) The approve call rides the digest shown on the card — no
 displayed digest, no approve. Rejection and editing stay kernel-side verbs
 (`POST /proposals/{id}/reject`), not shell buttons; see
 [Human in the loop](./human-in-the-loop.md) for the API-side flow and the
 why.
 
-## Settings — three categories
+## Settings: three categories
 
-The settings dialog has three categories:
+Settings is a full page at `/settings`, with three categories:
 
 - **General** — the session locale (five languages: English, German,
   Spanish, French, Dutch), how StewardMem runs (the gate's one-time
-  decision, re-runnable as a section), the workspace import, and the
-  kernel-origin override.
+  decision, re-runnable as a section, with its detection cards), and the
+  workspace import.
 - **About** — version facts and, on the desktop app, the software update.
-- **Advanced** — read-only fact surfaces: the retrieval model's facts, the
-  rerank tier's facts, the signal section, and the detection cards.
+- **Advanced** — read-only fact surfaces (the retrieval model's facts, the
+  rerank tier's facts, the signal section), and one collapsed **Advanced**
+  disclosure with the kernel-origin override and the token section.
 
 The kernel token section appears only in the desktop app, where the app can
 hold it; the web seat never asks for it in-page.

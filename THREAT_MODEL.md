@@ -4,7 +4,9 @@
 + Cheat Sheet Series (Context7-verified 2026-07-26), NIST SP 800-63B (digital
 identity), NIST SP 800-207 (zero-trust architecture).
 
-**Coverage current through:** R152 (2026-11-07), carried through the
+**Coverage current through:** v1.29.52 (2026-12-07) for section 5c (the
+coding path and the agent loops) and the model-binding rows of section 4b.
+The rest is current through R152 (2026-11-07), carried through the
 2026-11-14 repair round (v1.29.44) — the R152 refresh contributed the
 dependency-policy gate, the supply-chain provenance row, the CSP-vs-advisory
 resolution, the agent-harness taxonomy coverage check, and the post-quantum
@@ -92,7 +94,7 @@ covered / partial / open, with the open items owned:
 | Context and memory | covered | every ingest path is screened + quarantined; provenance (`origin`) is carried on every path into context (v1.29.13); UMP integrity blocks pin record bytes; supersession expiry. *Partial inside covered:* at-rest encryption is the operator's volume boundary (trust boundary 3 above) |
 | Tool and action interfaces | covered | first-party MCP only; the catalog is sha256-pinned per tool and reconciled every run, fingerprint-moved tools hard-blocked until re-acknowledged, pin acks Ed25519-signed (v1.28.80); tools are thin typed proxies over a validated API |
 | Operational knowledge | partial | the server loads NO agent-editable instruction files (the class the paper names "between the prompt and long-term memory") — but the operator's own project-instruction files on the host are outside the kernel's write path and are the operator's trust domain, stated here as the boundary rather than silently assumed |
-| Sandboxing | covered | the ONE exec seam is loop-mediated behind OS boundaries: deny-default `sandbox-exec` profiles (macOS), target-gated Landlock (Linux), fail-closed on unavailable backend, `Drop`-kills-and-reaps on every path out (v1.28.75/.92) |
+| Sandboxing | covered | the kernel's ONE exec seam is loop-mediated behind OS boundaries: deny-default `sandbox-exec` profiles (macOS), target-gated Landlock (Linux), fail-closed on unavailable backend, `Drop`-kills-and-reaps on every path out (v1.28.75/.92). The native coding run has no exec at all. gjc, the bench-only second coding body, is a separate child: it gets its own `bash` tool when its envelope grants exec, and runs under an allow-default `sandbox-exec` profile that denies writes and network outside a short list (macOS only; see section 5c) |
 | The permission model | covered | the authz action matrix at every non-public handler (test-pinned route-by-route); capability tokens verbs×scope, not grantable for admin; Rule of Two approval; digest-bound approval (v1.27.12); optional quorum (v1.28.80) |
 | Verification, evaluation, and observability | partial | hash-chained append-only audit + read-event audit + per-gate decision audit + per-run decision traces (replayable under recorded conditions); κ/agreement metrics are DATA for the operator — the machine never auto-gates. *Open:* external SIEM export is operator-side (the audit export API is the seam) — owned: ops |
 | Execution runtime and lifecycle | partial | bounded webhook queue + idempotency; proposal TTL auto-reject; recall clamps; `spawn_blocking` DB isolation; the `bench --envelope` ship gate. *Open:* per-principal consumption quotas — owned: v2.0 "Cortex" |
@@ -326,14 +328,20 @@ disciplinary:
 
 | Surface | Where the model is bound | Why content cannot move it |
 |---|---|---|
-| The no-LLM posture, stated exactly | Memory operations (recall/search/ingest/approval) run no LLM; the OPTIONAL operator-launched GDL provider lane (`BRAIN_GDL_PROVIDER_*`) is the one provider call the server can make — operator-launched, ticket-only, R34/R35-controlled, output never auto-promoting (human gate), local-endpoint-capable | R34/R35 rows below; docs truth R97 |
+| The no-LLM posture, stated exactly | Memory operations (recall/search/ingest/approval) run no LLM. Outside them the server can call a model on four operator-configured paths: the GDL provider lane (`BRAIN_GDL_PROVIDER_*`; operator-launched, ticket-only, R34/R35-controlled, output never auto-promoting); the chat's on-device writer through the AFM bridge (`BRAIN_CHAT_MODEL`); the coding engine (`BRAIN_CODER_*`, unset by default, so `/chat/coding/runs` answers `coding_engine_unconfigured`); and the `/v1/pi/stream` proxy to a loopback engine (`BRAIN_PI_UPSTREAM_URL`), which runs no tool | R34/R35 rows below; docs truth R97 |
 | LLM provider stream | per-`HttpProvider` field, read off `self` at the send seam | `ProviderRequest` carries **no `model` field**, so a request cannot name a model. |
 | Injection screen / ONNX | process-wide `LazyLock`, copied unconditionally into every `Screen` | Content selects the **verdict**; there is no second model to select. |
 | Embedder | chosen once at boot from the retrieval profile | The model is a property of the concrete type bound into `AppState`. |
 
-The tree holds no content-dependent model router. The one that existed
+The tree holds no content-dependent *model* router. The one that existed
 (`workflow/decide/router.rs`, never given a production caller) was deleted
-as dead code in the loops-harden-release round.
+as dead code in v1.29.52. One content-dependent *path* router does exist:
+the chat route classifier (`src/service/chat_route.rs`). It is a pure
+keyword-and-project check with no model call. It decides whether a chat
+message goes to recall, to a coding run, to a clarifying question, or is
+refused as an unregistered path. It is active only when
+`BRAIN_CODING_PROJECTS` names at least one project, and it never picks a
+model: the coding run uses the one engine the operator configured.
 
 **This was an unpinned accident, and that was the finding.** The property held
 because of how the code happens to be written, with zero assertions anywhere
@@ -356,7 +364,7 @@ surface without turning something red:
 locks on the code's SHAPE. They prove the current surfaces are content-independent;
 they do **not** prove the absence of every possible content-dependent router, and
 they are not a red-team exercise against the named attacks. If a router is ever
-added, the site table in `tests/r53a_decision_class_pins.rs` is the thing that
+added, the site table in `tests/decision_class_pins.rs` is the thing that
 must be updated deliberately, and `DecisionClass` (a closed enum) is what forces
 that round to name the new surface.
 
@@ -576,14 +584,19 @@ round's controls and their limits:
 | One host swamped by runs | One run per project and two in all; refusals are `409 coding_run_in_progress` and `429 coding_runs_at_capacity`; the session label is capped (`400 coding_session_invalid`) | per process, not per cluster |
 | A crashed or abandoned run leaves its work | A disconnect cancels the run and removes the copy after the body ends; a run without its end record files nothing; a rejected or expired change set removes its worktree | expiry is checked when someone acts on the row; an untouched set waits for that act |
 | Host paths in responses | Worktree refusals name the cause, not the path; git's words go to the log through `LogValue` | none known |
-| Secrets in model context | The tripwire matches markers on token boundaries and ends the exchange `context_content_refused` | a marker-free secret is not detected |
+| Secrets in model context | In the kernel loop and the case runner, the tripwire matches markers on token boundaries and ends the exchange `context_content_refused` | a marker-free secret is not detected. The native coding run, gjc and `/v1/pi/stream` do not run this tripwire |
+| A coding run reaches git | The workspace refuses any `.git` path, including through a symlink, and the kernel's own git names its directories explicitly, so a run cannot plant a repository the kernel then reads | none known |
+| A write escapes the worktree | A fresh write through a symlinked directory is resolved and refused if it leaves the root | none known |
+| Tool output passed off as the model's words | Tool output reaches the chat only as `tool_effect.preview` (sanitized), never in `delta`; `tool_call` arguments are cut to 2,000 characters and sanitized | the preview is a preview; the full output is not streamed |
+| A run's audit row picks its tenant | The run's audit target is fixed by the kernel, not by the run | none known |
 | The local provider profile widens egress | `BRAIN_PROVIDER_LOCAL_PROFILE` is off by default and admits only loopback IP literals | none known |
 | GDL case route held open | Its own timeout layer, a 900 s wall cap (`503 gdl_case_wall_cap`) and cancellation on drop; the provider's first byte within 20 s and the whole request within 25 s | none known |
 | The ticket read as instructions | The Intake instruction carries the ticket inside a ticket block stripped of invisible and control characters, markdown refs, fence sentinels and forged block markers (to a fixed point); the adversarial recheck reads the case text fenced and needs a boolean verdict | fencing is advisory to the model; the gates are the control |
 | gjc reaches beyond its task | A relative `BRAIN_GJC_PATH` is refused. On macOS gjc runs under `sandbox-exec`: writes only to the workdir, the temp dir, `~/.gjc`, `GJC_CODING_AGENT_DIR` and device files; network only to loopback, outbound TCP 443 and unix sockets | NOT confined: reads (gjc can read any file the kernel's user can), HTTPS to any host (Seatbelt cannot filter by host name), and everything on Linux, where only the cleared environment and the `--tools` list apply. gjc is reached only from the bench |
 | The AFM bridge child inherits secrets | The child starts with PATH, HOME, TMPDIR, the locale and USER only, and dies with its bridge | the real bridge was not run with the cleared environment in this round (it was not built here) |
-| A wire index or wall value aborts the process | Tool-call slot indexes past 64 are a protocol fault; an unrepresentable wall clock is refused before a run starts | none known |
-| Audit rows lost on the loop's writes | GDL transitions, checkpoints, the session-log append and the workflow host's audit write their row in the write's own transaction and fail closed | the other workflow `audit_write` sites keep their documented best-effort contract |
+| A wire index or wall value aborts the process | Tool-call slot indexes of 64 or more are a protocol fault; an unrepresentable wall clock is refused before a run starts | none known |
+| Audit rows lost on the loop's writes | GDL transitions, checkpoints, the session-log append and the workflow host's audit write their row in the write's own transaction and fail closed. The native coding run's tool effects and `brain coder print` fail the run or the command when their audit row fails | the other workflow `audit_write` sites keep their documented best-effort contract; `coder print --write` in text mode writes no per-effect rows |
+| The model proxy runs tools | `/v1/pi/stream` returns the model's tool calls as events and runs none; it reaches one loopback engine only, Read-gated, two streams at a time | none known |
 
 ---
 
