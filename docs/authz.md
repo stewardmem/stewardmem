@@ -248,8 +248,8 @@ boot and echoed on `explain`.
 
 `approve`, `reject` and `scaffold_sign` are **role acts**
 (`APPROVAL_CAPABILITIES`, `src/handlers/mod.rs`). A principal whose `roles`
-claim is empty is refused on all three under *either* posture — the knob above is not the
-thing that switches this off, because the failure it closes needs no
+claim is empty is refused on all three under *either* posture. The knob above does not
+switch this off, because the failure it closes needs no
 misconfiguration: a write-scoped claim-less token could otherwise call
 `/ingest/proposal` (a Write) and then `/proposals/{id}/approve` (also a Write,
 whose role gate passed on the empty claim) and promote memory with zero humans,

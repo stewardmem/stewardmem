@@ -48,7 +48,7 @@ flowchart TD
     GX --> GC["gjc child<br/>sandbox-exec on macOS"]
 ```
 
-Every loop writes to the same HMAC-chained audit log and every route passes
+Every loop writes to the same hash-chained audit log, and every route passes
 the same authz gate. None of them can publish to memory or write to a
 project's files on its own: the kernel loop proposes, and a coding run's
 change set waits for a person.
@@ -58,11 +58,10 @@ coding route that drives the native loop from a conversation.
 
 ## The kernel agent loop
 
-The kernel loop (`src/agentloop/`, 18 modules) is the async driver that runs
-one model exchange at a time: it takes caller-owned input, projects durable
-session history into a bounded provider request, streams one assistant turn,
-executes any tool calls the model asked for, and repeats until the model stops
-asking or a limit stops it. It is the engine inside the Solve stage's agentic
+The kernel loop (`src/agentloop/`, 18 modules) runs one model exchange at a
+time. It takes the caller's input and turns the saved session history into a
+request of bounded size. It streams one assistant turn, runs any tool calls the
+model asked for, and repeats until the model stops asking or a limit stops it. It is the engine inside the Solve stage's agentic
 crank (see [Architecture](./architecture.md) §Where each stage is implemented).
 It is not a route, a policy or a human.
 
@@ -70,8 +69,8 @@ The same directory also holds code that is not this loop: the coding
 executors (`executor_impl.rs`, `executor_gjc.rs`), the on-device bridge
 (`bridge_afm.rs`, `provider_afm.rs`), the coding engine's wire
 (`provider_wire.rs`, `coder_provider.rs`), the tiered cascade (`cascade.rs`)
-and the `/v1/pi/stream` proxy (`pi_proxy.rs`). Some of those do start
-processes; this loop does not.
+and the `/v1/pi/stream` proxy (`pi_proxy.rs`). Some of those start
+processes. On the GDL route, this loop starts none.
 
 > **One route.** The loop ships no wire tables of its own. The one production
 > route that drives it is `POST /workflow/cases/{id}/gdl`
@@ -481,8 +480,9 @@ end. A failed audit write kills the child and ends the run with an error.
 
 **How it fails.**
 
-- A call to a tool gjc was not given, which gjc refused, never ran. It is
-  counted, and the third ends the run (`unoffered_tools`).
+- gjc may ask for a tool it was not given. gjc refuses that call, so it
+  never runs. The kernel counts these, and the third ends the run
+  (`unoffered_tools`).
 - A tool outside the grant that did run is a bypass. The child is killed and
   the run names it (`bypass:<tool>`).
 - Cancel, the wall cap or a dead receiver kills gjc's whole process group and
@@ -547,9 +547,10 @@ model, no I/O and no SQL. It follows these rules, in order:
    word (one with a `/` or starting with `~`) is refused as unregistered.
    Without such a word it goes to recall.
 
-Recall is the default because a wrong default should give a memory answer to
-a coding request, never a file edit in answer to a question. For coding, ask and unregistered, the turn sends one `route`
-event and ends; the shell, not the kernel, starts the run.
+Recall is the default for a reason. If the classifier guesses wrong, the
+worst case is a memory answer to a coding request, never a file edit in answer
+to a question. For coding, ask and unregistered, the turn sends one `route`
+event and ends. The shell, not the kernel, starts the run.
 `from_memory:true` skips the classifier.
 
 **2. `POST /chat/coding/runs`.** The gate is Write. The checks, in order:
@@ -587,11 +588,15 @@ changes, then exactly one `run_ended` or `error`.
 `coding_change_set` proposal. The change set is screened for injection when it
 is filed, and under `INJECTION_POLICY=reject` it is not stored. It holds at
 most 200 files and can never be edited. Only
-`POST /proposals/{id}/approve?digest=…` writes to the project's checkout. The
-approval re-checks that the project is still registered, the worktree still
-digests to what was shown, the file list is exactly the run's, and each file
-in the checkout still matches the run's base. Any miss refuses by name and
-writes nothing. The writes, the approval and one audit row per file share one
+`POST /proposals/{id}/approve?digest=…` writes to the project's checkout. At
+approval the kernel checks four things again:
+
+- the project is still registered;
+- the worktree still digests to what was shown;
+- the file list is exactly the run's;
+- each file in the checkout still matches the run's base.
+
+Any miss refuses by name and writes nothing. The writes, the approval and one audit row per file share one
 transaction; a failure restores every file already written.
 
 **5. Cleanup.** The run's worktree is removed when:

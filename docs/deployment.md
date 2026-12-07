@@ -34,9 +34,9 @@ This installs:
 - `bench` — the latency/recall harness.
 - `brain-migrate-rehearse` — migration rehearsal / recovery.
 - `brain-connector-stub` (and `brain-connector-gh` when the feature is enabled).
-- `brain-afm` — the on-device chat writer bridge (macOS), placed beside the
+- `brain-afm`: the on-device chat writer bridge (macOS), placed beside the
   server so the chat finds it without `BRAIN_AFM_BRIDGE`.
-- `gjc` — the second coding agent used by the bench, built from its pinned
+- `gjc`: the second coding agent used by the bench, built from its pinned
   source and placed beside the server so `BRAIN_GJC_PATH` can stay unset.
 
 > **Optional:** `brain-connector-crm` (feature `connector-crm`) is built
@@ -230,7 +230,7 @@ scripts/install-service.sh   # restart the server — the JWT key dir is read at
 
 `brain token rotate` refuses to replace a group/world-readable token file and
 the server fails closed at startup on wide secret modes (token file, JWT keys,
-webhook signing secret, UMP signing keys — v1.27.12). An opaque token is
+webhook signing secret, UMP signing keys; since v1.27.12). An opaque token is
 picked up without a restart: the server re-reads the token file every 5
 seconds. Only JWT keys need a restart, as above.
 

@@ -2,7 +2,7 @@
 
 > Coverage current through 1.29.52 (2026-12-07: the coding path in the chat
 > and the hardening of all four agent loops; see "Agent loops and coding
-> runs" below). Before that, 1.29.51 (2026-12-04, a docs-truth pass — no control
+> runs" below). Before that, 1.29.51 (2026-12-04, a docs-truth pass; no control
 > moved; the `jsonwebtoken` pin restated at v12 and the client-HTML guard
 > restated as the shell's `{@html}` ESLint ban; previously 1.29.49, 2026-11-27, the dependency refresh —
 > the SQLite stack move with the read-both-ways drill, `cargo audit`
@@ -139,7 +139,7 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
 - **Required webhook signing** — `BRAIN_REQUIRE_WEBHOOK_SIGNING` defaults
   REQUIRED: a sink URL without its secret refuses the boot; the DSAR path has
   no opt-out (v1.28.86).
-- **SSE re-auth heartbeat** — the two event streams (`GET /events` and
+- **SSE re-auth heartbeat.** The two event streams (`GET /events` and
   `GET /ump/subscribe`) re-consult the identity kill-switch every
   `BRAIN_SSE_REAUTH_SECS` (default 30s); a revoked principal gets a
   `{"revoked":true}` frame then close (v1.28.86). The chat stream

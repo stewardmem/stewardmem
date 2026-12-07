@@ -65,7 +65,7 @@ decides whether to recall, and no LLM extracts memories on write. Token accounti
 context. Outside recall, a few paths do call a model, and each is
 operator-configured:
 
-- the GDL provider lane, for workflow cases (`POST /workflow/cases/{id}/gdl`);
+- the operator-launched GDL provider lane, for workflow cases (`POST /workflow/cases/{id}/gdl`);
 - the chat (`POST /chat/turns`), which writes its answer with an on-device tier;
 - a coding run (`POST /chat/coding/runs`), which drives the coding engine the
   operator names;
@@ -128,7 +128,7 @@ verdict on every card, with every decision written to a tamper-evident audit cha
 
 - **Hybrid retrieval** — vector KNN + lexical FTS5 fused via Reciprocal Rank
   Fusion, with deterministic PRF expansion and full provenance.
-- **Temporal evidence** — the structured ingest path stamps `observed_at` /
+- **Temporal evidence**: the structured ingest path stamps `observed_at` /
   `valid_from` / `valid_to`; point-in-time recall returns the revision active at
   a timestamp. Markdown and vault chunks carry no temporal stamps.
 - **Knowledge graph** — entities and relationships extracted from markdown,

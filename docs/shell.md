@@ -27,7 +27,7 @@ The conversation is the app. Each turn shows what the kernel did with it:
 - **The support verdict.** The kernel grades its own answer against its own
   citations (pure index arithmetic, no model in the gate) and shows one of
   five verdicts: **supported**, **partial**, **degraded**, **unsupported**,
-  or **abstained**. An unsupported answer renders dimmed with its chip — you
+  or **abstained**. An unsupported answer renders dimmed with its chip, so you
   see the honest state, never a confident guess.
 - **The tier badge.** The turn names the tier that served it:
   `deterministic` (the recall reader, zero model tokens), `on_device` (the
@@ -99,7 +99,7 @@ stamped on the proposal: who or what produced it (`derived_from`,
 Approve is the only write the Review surface offers, by law: there is no
 reject and no edit here. (A coding run's change set is the one exception in
 the app: its block in the chat offers Discard, because declining the run is
-part of the same decision.) The approve call rides the digest shown on the card — no
+part of the same decision.) The approve call rides the digest shown on the card. No
 displayed digest, no approve. Rejection and editing stay kernel-side verbs
 (`POST /proposals/{id}/reject`), not shell buttons; see
 [Human in the loop](./human-in-the-loop.md) for the API-side flow and the
@@ -109,12 +109,12 @@ why.
 
 Settings is a full page at `/settings`, with three categories:
 
-- **General** — the session locale (five languages: English, German,
+- **General**: the session locale (five languages: English, German,
   Spanish, French, Dutch), how StewardMem runs (the gate's one-time
   decision, re-runnable as a section, with its detection cards), and the
   workspace import.
 - **About** — version facts and, on the desktop app, the software update.
-- **Advanced** — read-only fact surfaces (the retrieval model's facts, the
+- **Advanced**: read-only fact surfaces (the retrieval model's facts, the
   rerank tier's facts, the signal section), and one collapsed **Advanced**
   disclosure with the kernel-origin override and the token section.
 

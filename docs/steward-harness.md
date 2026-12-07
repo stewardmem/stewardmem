@@ -133,9 +133,9 @@ the RPC `crank` verb:
   `Done`, see below).
 - `steps_executed`, `warn_threshold_fired`, `hostcalls` (`"<label>/<kind>"
   → count`, additive JSON; the audit chain is the durable count).
-- The vacuity census: `gates_declared` (how many of the five declared keys —
-  `evidence_refs`, `required_evidence`, `mutations`, `supporting_lines`,
-  `needs_approval` — were PRESENT on this turn's queue items; presence is
+- The vacuity census: `gates_declared` (how many of the five declared keys
+  (`evidence_refs`, `required_evidence`, `mutations`, `supporting_lines`,
+  `needs_approval`) were PRESENT on this turn's queue items; presence is
   the test, since `mutations` defaults to 1 when absent), `gates_evaluated`
   (how many gate checks actually ran), and `gates_vacuous` (no constraint
   was declared, so the gates passed on nothing).

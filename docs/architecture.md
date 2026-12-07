@@ -72,7 +72,7 @@ IP repo after changing anything here.
 | Stage | Where it lives | Status |
 |---|---|---|
 | **Create** | `src/workflow/create.rs` + `src/workflow/create/` (9 modules) · six routes under `/workflow/claim-schemas` and `/workflow/claims*` | Built and wired. **Promotion is inert** — the promote route returns `promotion_disabled` in every configuration. The disproof condition is now stated at write time and evaluated at read time (`create/disproof.rs`) |
-| **Solve** | `src/workflow/gdl.rs`, `gdl_checkpoint.rs`, `gdl_eval.rs`, `hand_down.rs`, `src/agentloop/run_loop.rs` · entry `src/handlers/case_run.rs:112` | The most built — the agentic crank, checkpointed and digest-gated |
+| **Solve** | `src/workflow/gdl.rs`, `gdl_checkpoint.rs`, `gdl_eval.rs`, `hand_down.rs`, `src/agentloop/run_loop.rs` · entry `src/handlers/case_run.rs:112` | The most built: the agentic crank, checkpointed and digest-gated |
 | **Evolve** | `src/gate.rs`, `src/handlers/gate.rs`, `src/service/gate.rs`, `src/workflow/kcs.rs`, `crates/brain-evolve-core` | Built and wired — the human approval gate, plus a per-domain knowledge-version axis that bumps at publication |
 | **Deflect** | `src/workflow/kcs.rs`, `src/workflow/scoreboard.rs`, `src/workflow/drift_census.rs` | Measurement and evidence: reuse, deflection, and scorer-drift over a frozen gold corpus. It does not yet act on what it finds |
 | **Operate** | no module named Operate — and the return path is still the least-built part of the ring | The **first return-path code exists**: the ranked gap queue (`create/queue.rs`, built to be the `Operate → Create` edge) and the agreement/labeling machinery — but nothing yet drains a gap into claim creation end-to-end, and outcome attribution to specific knowledge remains design, not code |
@@ -1227,8 +1227,8 @@ judged by the kernel's span law against the evidence it served (the cite-truth v
 answer is stored flagged, never silently an answer). The turn pair persists, and the
 decision rides the audit chain like every other act.
 
-When the routing gate is armed (`BRAIN_CHAT_CASCADE=1` or `true`, OFF at rest — set-but-unrecognized
-is not armed), the turn's own grounding feeds the tiered cascade:
+When the routing gate is armed (`BRAIN_CHAT_CASCADE=1` or `true`; OFF at rest, and a set but unrecognized value
+does not arm it), the turn's own grounding feeds the tiered cascade:
 
 - **`deterministic`** — the top hit's content IS the answer; zero generative tokens.
 - **read_more** — the deeper recall rebuilds the turn's evidence universe before the

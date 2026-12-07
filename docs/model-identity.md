@@ -14,7 +14,7 @@ Era pins (all dates from `CHANGELOG.md`): **1.28.6 — 2026-08-22**
 **1.21.0 — 2026-08-15** (Profiles: `src/profile.rs`, 12 presets,
 `GET /profiles`); **1.28.58 — 2026-09-05** (the calendar as code,
 the Enterprise Line opens); **1.29.0 — 2026-09-25** (governed model
-identity and decision-run surfaces); current tree **1.29.52 — 2026-12-07**
+identity and decision-run surfaces); current tree **1.29.52 (2026-12-07)**
 (`Cargo.toml`).
 
 ## 1. What model identity is

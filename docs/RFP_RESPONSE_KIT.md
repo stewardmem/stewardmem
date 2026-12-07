@@ -124,7 +124,7 @@ for them in-repo rather than as a one-line percentage:
 | Per-tenant isolation | Record-level `access_scope` deny-by-default filter in JWT mode | `COMPLIANCE.md` §6.1, v1.12.1 |
 | Memory drift / contradiction | Supersede + stale-source review, operator-driven | v1.6/v1.8, MemSecBench "selective repair" lane |
 | Cost per recall | Zero-token local embeddings (minishlab/potion-32M), no inference on hot path | `README.md` §Architecture |
-| At-scale behavior (100s–1000s sessions) | Capacity envelopes in `/health/db`; bench scaffold with frozen judged corpus | `BENCHMARKS.md` |
+| At-scale behavior (hundreds to thousands of sessions) | Capacity envelopes in `/health/db`; bench scaffold with frozen judged corpus | `BENCHMARKS.md` |
 | Verifiability of the claim | Append-only SHA-256 audit chain, `/audit/verify` | `COMPLIANCE.md` §3 |
 
 **One-liner for the written response:** "Raw recall % measures retrieval on a

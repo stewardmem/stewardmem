@@ -4,9 +4,9 @@
 + Cheat Sheet Series (Context7-verified 2026-07-26), NIST SP 800-63B (digital
 identity), NIST SP 800-207 (zero-trust architecture).
 
-**Coverage current through:** v1.29.52 (2026-12-07) for section 5c (the
-coding path and the agent loops) and the model-binding rows of section 4b.
-The rest is current through R152 (2026-11-07), carried through the
+**Coverage current through:** R152 (2026-11-07) for everything except
+section 5c (the coding path and the agent loops) and the model-binding rows
+of section 4b, which are current through v1.29.52 (2026-12-07). R152 is carried through the
 2026-11-14 repair round (v1.29.44) — the R152 refresh contributed the
 dependency-policy gate, the supply-chain provenance row, the CSP-vs-advisory
 resolution, the agent-harness taxonomy coverage check, and the post-quantum

@@ -65,7 +65,7 @@ list, or when a crate the server actually calls is still called a scaffold.
   turn loop, tools and wires). **Called by the kernel**: the coding loop from
   `src/agentloop/executor_impl.rs`, `src/coder_cli.rs` and `src/coder_bench.rs`.
 
-**Library cores with no host caller** — they carry a decision core and their own
+**Library cores with no host caller.** They carry a decision core and their own
 tests, but nothing in the server or `tools/` calls them (the root `Cargo.toml`
 has no path edge to them): `brain-aftersales-core` (dispositions/evidence/gates),
 `brain-interview-core` (used only by `brain-care-core`), `brain-care-core`, and
