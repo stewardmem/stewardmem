@@ -1890,3 +1890,36 @@ fn the_gate_turn_on_the_last_budget_turn_ends_turn_budget() {
     );
     assert_eq!(harness_notes(&ctx).len(), 1, "the note is on the context");
 }
+
+/// A TOOL-CALL INDEX IS BOUNDED (loops-harden audit N2): the index comes
+/// off the wire and sized the loop's call table, so a hostile or broken
+/// engine could ask for billions of slots. An index past the cap is a
+/// protocol fault: no call runs, and the run does not complete as if the
+/// turn were sound.
+#[test]
+fn a_tool_call_index_past_the_cap_is_a_protocol_fault() {
+    let far = 200_000u32;
+    let provider = ScriptedProvider::new(vec![ScriptedRun::Events(vec![
+        AssistantMessageEvent::ToolCallStart {
+            index: far,
+            id: "call_far".into(),
+            name: "steer_and_set".into(),
+        },
+        AssistantMessageEvent::ToolCallArgsDelta {
+            index: far,
+            args_fragment: "{}".into(),
+        },
+        AssistantMessageEvent::ToolCallEnd { index: far },
+        done_completed(),
+    ])]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let (out, events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolExecutionStart { .. })),
+        "no call runs from an out-of-range slot"
+    );
+    assert_ne!(out.stop_reason, StopReason::Completed, "{:?}", out.end);
+}

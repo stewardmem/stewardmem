@@ -265,6 +265,20 @@ pub struct RunOutput {
     pub end: EndDetail,
 }
 
+/// The most tool-call slots one message may open. The slot index is the
+/// wire's, and it sizes the loop's call table, so it is bounded here.
+pub const MAX_TOOL_CALL_SLOTS: u32 = 64;
+
+fn tool_slot_out_of_range(event: &AssistantMessageEvent) -> bool {
+    let index = match event {
+        AssistantMessageEvent::ToolCallStart { index, .. }
+        | AssistantMessageEvent::ToolCallArgsDelta { index, .. }
+        | AssistantMessageEvent::ToolCallEnd { index } => *index,
+        _ => return false,
+    };
+    index >= MAX_TOOL_CALL_SLOTS
+}
+
 /// The most of one tool result the model sees, in bytes (rp8-replan
 /// pre-S7, operator: "Raise to 16 KiB"; it was 200 since RP5). A longer
 /// result is cut on a char boundary and ends in a marker the model sees.
@@ -457,6 +471,15 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
             }
             Ok(events) => {
                 for event in events {
+                    // The slot index comes off the wire and sizes the call
+                    // table: past the cap it is a protocol fault, never an
+                    // allocation the engine chooses.
+                    let event = match event {
+                        Ok(e) if tool_slot_out_of_range(&e) => Err(StreamError::Protocol(format!(
+                            "a tool call slot index past {MAX_TOOL_CALL_SLOTS}"
+                        ))),
+                        other => other,
+                    };
                     let event = match event {
                         Ok(e) => e,
                         Err(e) => {
@@ -658,6 +681,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 signature: None,
             });
         }
+        // A slot no call opened (a gap below a higher index) is not a call:
+        // it never runs and never replays.
+        calls.retain(|c| !(c.id.is_empty() && c.name.is_empty()));
         let mut malformed_count = 0usize;
         // A call that never reached its end replays as an empty object too.
         for call in calls.iter_mut().filter(|c| !c.args_ok) {
