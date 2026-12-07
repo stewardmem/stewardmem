@@ -30,10 +30,18 @@
 use std::path::Path;
 use std::process::Command;
 
-/// The files permitted to name the engagement: the operator's bio, and this
-/// pin itself (see the module header — the vocabulary must live somewhere, and
-/// scanning this file without exempting it makes the control red forever).
-const ALLOWED_FILES: [&str; 2] = ["docs/product-site/about.md", "tests/no_engagement_name.rs"];
+/// The files permitted to name the engagement: the operator's bio, this pin
+/// itself (see the module header — the vocabulary must live somewhere, and
+/// scanning this file without exempting it makes the control red forever),
+/// and the vendored pdf-extract source, whose content-stream parser matches
+/// the PDF `EMC` (end marked content) operator. That copy is byte-identical
+/// upstream 0.12.1 except the deltas in `vendor/README.md`; the token is the
+/// PDF spec's, not the engagement's.
+const ALLOWED_FILES: [&str; 3] = [
+    "docs/product-site/about.md",
+    "tests/no_engagement_name.rs",
+    "vendor/pdf-extract/src/lib.rs",
+];
 
 fn tracked_files() -> Vec<String> {
     let out = Command::new("git")
