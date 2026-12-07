@@ -148,13 +148,23 @@ pub(crate) async fn route_outcome(
     Some(Sse::new(stream).into_response())
 }
 
-/// A refused run's worktree, removed. A removal that fails is named in the
-/// log and left for `git worktree prune`; it never changes the refusal.
-fn discard_worktree(root: &str, worktree: &std::path::Path) {
-    if let Err(e) =
-        crate::service::chat_coding::remove_worktree(std::path::Path::new(root), worktree)
-    {
-        tracing::warn!("a refused coding run's worktree was not removed: {e}");
+/// A refused run's worktree, removed off the async workers (git is a
+/// blocking child). A removal that fails is named in the log and left for
+/// `git worktree prune`; it never changes the refusal.
+async fn discard_worktree(root: &str, worktree: &std::path::Path) {
+    let root = std::path::PathBuf::from(root);
+    let worktree = worktree.to_path_buf();
+    let removed = tokio::task::spawn_blocking(move || {
+        crate::service::chat_coding::remove_worktree(&root, &worktree)
+    })
+    .await;
+    match removed {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(
+            error = %crate::server::router::memory::LogValue::new(&e),
+            "a refused coding run's worktree was not removed"
+        ),
+        Err(e) => tracing::warn!(error = %e, "the worktree removal task failed"),
     }
 }
 
@@ -244,14 +254,19 @@ pub async fn coding_run(
     let run_id = crate::service::chat_coding::next_run_key();
     let run_key = run_id.to_string();
     let parent = std::env::temp_dir();
-    let worktree = match crate::service::chat_coding::create_worktree(
-        std::path::Path::new(&project.root),
-        &parent,
-        &run_key,
-    ) {
-        Ok(dir) => dir,
-        Err(message) => {
+    let cut_root = std::path::PathBuf::from(&project.root);
+    let cut = tokio::task::spawn_blocking(move || {
+        crate::service::chat_coding::create_worktree(&cut_root, &parent, &run_key)
+    })
+    .await;
+    let worktree = match cut {
+        Ok(Ok(dir)) => dir,
+        Ok(Err(message)) => {
             return HandlerError::bad_request("coding_workspace_refused", message).into_response();
+        }
+        Err(e) => {
+            return HandlerError::internal(format!("the worktree task failed: {e}"))
+                .into_response();
         }
     };
 
@@ -263,22 +278,27 @@ pub async fn coding_run(
         model: engine.model.clone(),
         api_key_file: engine.api_key_file,
     };
-    let provider =
-        match crate::coder_cli::live_wire_provider(&wire, tokio::runtime::Handle::current()) {
-            Ok((p, warning)) => {
-                if let Some(warning) = warning {
-                    tracing::warn!(
-                        warning = %crate::server::router::memory::LogValue::new(&warning),
-                        "the coding engine runs on the local profile"
-                    );
-                }
-                Arc::new(p)
+    // DNS resolution and the key-file read block: off the async workers.
+    let handle = tokio::runtime::Handle::current();
+    let built =
+        tokio::task::spawn_blocking(move || crate::coder_cli::live_wire_provider(&wire, handle))
+            .await
+            .unwrap_or_else(|e| Err(format!("the provider task failed: {e}")));
+    let provider = match built {
+        Ok((p, warning)) => {
+            if let Some(warning) = warning {
+                tracing::warn!(
+                    warning = %crate::server::router::memory::LogValue::new(&warning),
+                    "the coding engine runs on the local profile"
+                );
             }
-            Err(message) => {
-                discard_worktree(&project.root, &worktree);
-                return HandlerError::coding_engine_refused(message).into_response();
-            }
-        };
+            Arc::new(p)
+        }
+        Err(message) => {
+            discard_worktree(&project.root, &worktree).await;
+            return HandlerError::coding_engine_refused(message).into_response();
+        }
+    };
     let host = Arc::new(crate::workflow::host::SqliteWorkflowHost::new(
         state.pool.clone(),
     ));
@@ -316,7 +336,7 @@ pub async fn coding_run(
     })
     .await;
     if !matches!(audited, Ok(Ok(()))) {
-        discard_worktree(&project.root, &worktree);
+        discard_worktree(&project.root, &worktree).await;
         return HandlerError::internal("the coding run's audit row could not be written")
             .into_response();
     }
@@ -326,7 +346,7 @@ pub async fn coding_run(
     let mut rx = match executor.run(task, cancel) {
         Ok(rx) => rx,
         Err(e) => {
-            discard_worktree(&project.root, &worktree);
+            discard_worktree(&project.root, &worktree).await;
             return HandlerError::bad_request("coding_run_refused", e.to_string()).into_response();
         }
     };
@@ -364,7 +384,7 @@ pub async fn coding_run(
         .await
         {
             abandon(rx).await;
-            discard();
+            discard().await;
             return;
         }
         let mut tool_effects = 0u64;
@@ -376,7 +396,7 @@ pub async fn coding_run(
                 Ok(e) => e,
                 Err(e) => {
                     // A failed run files nothing: its copy is removed.
-                    discard();
+                    discard().await;
                     let _ = send(
                         Event::default()
                             .event("error")
@@ -457,7 +477,7 @@ pub async fn coding_run(
                 // A disconnect cancels the run, and a cancelled run files
                 // nothing: its copy is removed once the body has ended.
                 abandon(rx).await;
-                discard();
+                discard().await;
                 return;
             }
         }
@@ -505,11 +525,11 @@ pub async fn coding_run(
         let proposal = match filed {
             Ok(Some(filed)) => Some(filed),
             Ok(None) => {
-                discard();
+                discard().await;
                 None
             }
             Err(e) => {
-                discard();
+                discard().await;
                 let _ = send(
                     Event::default()
                         .event("error")

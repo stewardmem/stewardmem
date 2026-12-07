@@ -1384,3 +1384,33 @@ async fn the_ingest_route_cannot_file_a_change_set() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
     assert_eq!(code_of(&json), "invalid_kind", "{json}");
 }
+
+/// THE ROUTE NEVER BLOCKS AN ASYNC WORKER ON GIT OR DNS (loops-harden safe
+/// fix): cutting and removing a worktree run git as a child, and building
+/// the provider resolves DNS and reads the key file. Each of those calls
+/// sits inside a `spawn_blocking` closure in the handler.
+#[test]
+fn the_route_runs_its_blocking_calls_off_the_async_workers() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/chat_coding.rs"),
+    )
+    .expect("the handler source");
+    let lines: Vec<&str> = src.lines().collect();
+    for call in ["create_worktree(", "remove_worktree(", "live_wire_provider("] {
+        let sites: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains(call) && !l.trim_start().starts_with("//"))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!sites.is_empty(), "{call} is called from the handler");
+        for i in sites {
+            let window = lines[i.saturating_sub(2)..=i].join("\n");
+            assert!(
+                window.contains("spawn_blocking"),
+                "{call} at line {} runs on an async worker",
+                i + 1
+            );
+        }
+    }
+}
