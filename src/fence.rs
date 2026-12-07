@@ -40,13 +40,16 @@ pub fn strip_sentinels(s: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(s);
     }
     // To the fixed point: one pass can weld a sentinel out of the text
-    // around a removed one (`=== BRAIN_UN` + END + `TRUSTED...`). Each pass
-    // removes at least one literal, so the loop ends.
-    let mut text = s.to_owned();
-    while text.contains(FENCE_BEGIN) || text.contains(FENCE_END) {
-        text = text.replace(FENCE_BEGIN, "").replace(FENCE_END, "");
-    }
-    std::borrow::Cow::Owned(text)
+    // around a removed one (`=== BRAIN_UN` + END + `TRUSTED...`). A forge
+    // nested past the pass bound loses every `=` instead, which leaves no
+    // literal of either sentinel (both start with `===`).
+    std::borrow::Cow::Owned(strip_to_fixpoint(s, strip_sentinels_once, |cur| {
+        cur.replace('=', "")
+    }))
+}
+
+fn strip_sentinels_once(s: &str) -> String {
+    s.replace(FENCE_BEGIN, "").replace(FENCE_END, "")
 }
 
 /// Neutralize the EchoLeak markdown exfil class on emitted text. Rewrites
@@ -314,6 +317,32 @@ mod tests {
             out.matches(FENCE_BEGIN).count(),
             1,
             "only THE open: {out:?}"
+        );
+    }
+
+    /// A forge nested thousands deep costs a bounded number of passes, not
+    /// one pass per level over the whole text: every emitted field runs
+    /// this strip, so a stored record must not buy seconds of CPU per read.
+    #[test]
+    fn a_forge_nested_thousands_deep_is_stripped_in_bounded_time() {
+        let (head, tail) = FENCE_END.split_at(10);
+        let depth = 8_000;
+        let mut forge = String::with_capacity(depth * FENCE_END.len() + 64);
+        for _ in 0..depth {
+            forge.push_str(head);
+        }
+        forge.push_str(FENCE_END);
+        for _ in 0..depth {
+            forge.push_str(tail);
+        }
+        let started = std::time::Instant::now();
+        let out = strip_sentinels(&forge);
+        let took = started.elapsed();
+        assert!(!out.contains(FENCE_END) && !out.contains(FENCE_BEGIN));
+        assert!(
+            took < std::time::Duration::from_secs(3),
+            "the strip took {took:?} on a {}-byte forge",
+            forge.len()
         );
     }
 
