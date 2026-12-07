@@ -1923,3 +1923,60 @@ fn a_tool_call_index_past_the_cap_is_a_protocol_fault() {
     );
     assert_ne!(out.stop_reason, StopReason::Completed, "{:?}", out.end);
 }
+
+/// CANCEL STOPS THE BATCH (loops-harden audit N3): a cancel raised while
+/// a batch runs (the kernel raises it when a tool effect's audit row
+/// fails) stops the next dispatch; the later call never runs.
+#[test]
+fn a_cancel_raised_mid_batch_stops_the_next_dispatch() {
+    let fx = fixture();
+    let cancel = Arc::clone(&fx.cancel);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let ran_in_tool = Arc::clone(&ran);
+    let reg = ToolRegistry::from_defs(vec![
+        ToolDef::new(
+            "cancel_now",
+            "raises the cancel flag",
+            r#"{"type":"object"}"#,
+            move |_env, _args| {
+                cancel.store(true, Ordering::SeqCst);
+                Ok("{}".to_string())
+            },
+        ),
+        ToolDef::new(
+            "count",
+            "counts its runs",
+            r#"{"type":"object"}"#,
+            move |_env, _args| {
+                ran_in_tool.fetch_add(1, Ordering::SeqCst);
+                Ok("{}".to_string())
+            },
+        ),
+    ]);
+    let mut batch = Vec::new();
+    for (index, (id, name)) in [("c1", "cancel_now"), ("c2", "count")]
+        .into_iter()
+        .enumerate()
+    {
+        let index = index as u32;
+        batch.push(AssistantMessageEvent::ToolCallStart {
+            index,
+            id: id.into(),
+            name: name.into(),
+        });
+        batch.push(AssistantMessageEvent::ToolCallArgsDelta {
+            index,
+            args_fragment: "{}".into(),
+        });
+        batch.push(AssistantMessageEvent::ToolCallEnd { index });
+    }
+    batch.push(done_completed());
+    let provider = ScriptedProvider::new(vec![ScriptedRun::Events(batch)]);
+    let (out, _events, _ctx) = run(&provider, &reg, &fx, &LoopConfig::default());
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "the call after the cancel ran"
+    );
+    assert_eq!(out.stop_reason, StopReason::Cancelled, "{:?}", out.end);
+}

@@ -776,6 +776,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         let mut slots: Vec<Option<(bool, String, bool)>> = vec![None; calls.len()];
         let all_malformed = malformed_count == calls.len();
         let mut skipped_from: Option<usize> = None;
+        let mut cancelled_from: Option<usize> = None;
         let mut stalled = false;
         for phase in [Concurrency::Shared, Concurrency::Exclusive] {
             for (k, call) in calls.iter().enumerate() {
@@ -793,6 +794,13 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                     .unwrap_or(Concurrency::Exclusive);
                 if class != phase {
                     continue;
+                }
+                // A cancel raised during the batch (the kernel raises it
+                // when a tool effect's audit row fails) stops the next
+                // dispatch; the rest are skipped, by name.
+                if cancel() {
+                    cancelled_from = Some(k);
+                    break;
                 }
                 // The steer boundary: before THIS tool, skip the rest.
                 if queues.pending_steering() {
@@ -896,7 +904,7 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 });
                 slots[k] = Some(outcome);
             }
-            if skipped_from.is_some() {
+            if skipped_from.is_some() || cancelled_from.is_some() {
                 break;
             }
         }
@@ -904,6 +912,9 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
         for (k, call) in calls.iter().enumerate() {
             let (ok, preview, truncated) = match slots[k].take() {
                 Some(outcome) => outcome,
+                None if cancelled_from.is_some_and(|from| k >= from) => {
+                    (false, "skipped: the run was cancelled".to_string(), false)
+                }
                 None if skipped_from.is_some_and(|from| k >= from) => {
                     (false, "skipped: steering arrived".to_string(), false)
                 }
