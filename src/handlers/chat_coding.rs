@@ -64,6 +64,13 @@ pub const CODING_MAX_TURNS: u32 = 30;
 /// The most characters of a tool call's arguments the `tool_call` event
 /// shows; longer arguments are cut and `arguments_truncated` is set.
 pub const TOOL_CALL_ARGUMENTS_CAP: usize = 2_000;
+
+/// Whether a finished run may file its change set: only a run whose
+/// executor sent its end record. A channel that closed without one is an
+/// executor that died mid-run, and its copy may hold a half-made change.
+fn may_file_change_set(run_end: Option<&str>) -> bool {
+    run_end.is_some()
+}
 pub const CODING_MAX_WALL_SECS: u64 = 3600;
 
 /// The envelope: read + write in the worktree, no exec, no network.
@@ -390,7 +397,7 @@ pub async fn coding_run(
         let mut tool_effects = 0u64;
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
-        let mut stop_reason = "ended".to_owned();
+        let mut run_end: Option<String> = None;
         while let Some(item) = rx.recv().await {
             let event = match item {
                 Ok(e) => e,
@@ -467,7 +474,7 @@ pub async fn coding_run(
                 }
                 ExecutorEvent::Phase { name } => {
                     if let Some(reason) = name.strip_prefix("run_end:") {
-                        stop_reason = reason.to_owned();
+                        run_end = Some(reason.to_owned());
                     }
                     continue;
                 }
@@ -481,6 +488,22 @@ pub async fn coding_run(
                 return;
             }
         }
+
+        if !may_file_change_set(run_end.as_deref()) {
+            discard().await;
+            let _ = send(
+                Event::default()
+                    .event("error")
+                    .json_data(json!({
+                        "code": "coding_run_failed",
+                        "message": "the run ended without its end record; nothing was filed",
+                    }))
+                    .unwrap_or_default(),
+            )
+            .await;
+            return;
+        }
+        let stop_reason = run_end.unwrap_or_default();
 
         // THE APPROVAL BEFORE THE FIRST WRITE: the run has ended, and its
         // change set is read from the worktree and filed as a pending
@@ -624,4 +647,18 @@ pub async fn coding_run(
     Sse::new(stream)
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run that never sent its end record (the executor died) files
+    /// nothing; any run that ended by name may file its change set.
+    #[test]
+    fn a_run_without_its_end_record_files_nothing() {
+        assert!(!may_file_change_set(None));
+        assert!(may_file_change_set(Some("completed")));
+        assert!(may_file_change_set(Some("paused")));
+    }
 }
