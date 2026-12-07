@@ -88,22 +88,29 @@ pub fn create_worktree(root: &Path, parent: &Path, run_key: &str) -> Result<Path
         .output()
         .map_err(|e| format!("git worktree: {e}"))?;
     if !out.status.success() {
+        // git's own words carry host paths; they go to the log, and the
+        // user gets the cause without them.
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg = stderr.lines().last().unwrap_or("git worktree add failed");
-        if msg.contains("not a git repository") {
-            return Err(format!(
-                "the project root {} is not a git repository; a coding run needs one to cut a worktree from",
-                root.display()
-            ));
+        let last = stderr.lines().last().unwrap_or("");
+        tracing::warn!(
+            stderr = %crate::server::router::memory::LogValue::new(last),
+            "git worktree add failed"
+        );
+        if last.contains("not a git repository") {
+            return Err(
+                "the project's root is not a git repository; a coding run needs one to cut a worktree from"
+                    .to_owned(),
+            );
         }
-        return Err(msg.to_owned());
+        return Err("git could not cut the run's worktree from the project's root".to_owned());
     }
     Ok(dir)
 }
 
 /// Remove a run's worktree (the refusal paths, and stage C3's cleanup).
-/// Best effort: a worktree that cannot be removed is left for `git
-/// worktree prune`, never a reason to fail a refusal.
+/// Git's failure is returned (its exit status is checked) for the caller
+/// to log; a worktree that cannot be removed is left for `git worktree
+/// prune`, never a reason to fail a refusal.
 pub fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
     std::process::Command::new("git")
         .args([
@@ -115,8 +122,20 @@ pub fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
             &worktree.to_string_lossy(),
         ])
         .output()
-        .map(|_| ())
         .map_err(|e| format!("git worktree remove: {e}"))
+        .and_then(|out| {
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "git worktree remove: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .last()
+                        .unwrap_or("failed")
+                ))
+            }
+        })
 }
 
 /// How many coding runs the server drives at once, across all projects.
@@ -384,5 +403,18 @@ mod tests {
             err.contains("not a git repository"),
             "the refusal names the cause: {err}"
         );
+        assert!(
+            !err.contains(&dir.path().to_string_lossy().into_owned()),
+            "the refusal names no host path: {err}"
+        );
+    }
+
+    /// A worktree git refuses to remove is an error, not a silent success.
+    #[test]
+    fn a_failed_worktree_removal_is_reported() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let err = remove_worktree(dir.path(), &dir.path().join("coding-run-9"))
+            .expect_err("git refuses: not a repository");
+        assert!(err.contains("git worktree remove"), "{err}");
     }
 }
