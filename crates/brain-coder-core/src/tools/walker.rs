@@ -82,6 +82,60 @@ pub(crate) fn walk_scope(env: &ExecutionEnv, scope: Option<&str>, cap: usize) ->
     }
 }
 
+/// Entries a directory listing shows per subdirectory (gjc
+/// `READ_DIRECTORY_CHILD_LIMIT`, `read.ts:3609`); the listed directory's
+/// own entries are not limited, as in gjc (`rootLimit: null`).
+pub(crate) const LIST_CHILD_LIMIT: usize = 12;
+
+/// One listed entry: its depth under the listed directory (1 or 2), its
+/// name, and whether it is a directory.
+pub(crate) struct Listed {
+    pub depth: usize,
+    pub name: String,
+    pub dir: bool,
+}
+
+/// The entries of the directory at `rel` (root-relative) two levels
+/// deep (gjc `READ_DIRECTORY_MAX_DEPTH`), sorted by name, gitignore and
+/// hidden files skipped as every walk does, at most `cap` entries. `None`
+/// when `rel` is not a directory. Returns the entries and whether the cap
+/// cut them.
+pub(crate) fn list_dir(env: &ExecutionEnv, rel: &str, cap: usize) -> Option<(Vec<Listed>, bool)> {
+    let root = env.root.trim_end_matches('/');
+    let start = match rel {
+        "" | "." => root.to_string(),
+        r => format!("{root}/{}", r.trim_matches('/')),
+    };
+    let mut builder = ignore::WalkBuilder::new(&start);
+    builder
+        .require_git(false)
+        .hidden(true)
+        .max_depth(Some(2))
+        .sort_by_file_name(|a, b| a.cmp(b));
+    let mut out = Vec::new();
+    let mut is_dir = false;
+    for entry in builder.build() {
+        let Ok(entry) = entry else { continue };
+        let dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if entry.depth() == 0 {
+            if !dir {
+                return None;
+            }
+            is_dir = true;
+            continue;
+        }
+        if out.len() >= cap {
+            return Some((out, true));
+        }
+        out.push(Listed {
+            depth: entry.depth(),
+            name: entry.file_name().to_string_lossy().into_owned(),
+            dir,
+        });
+    }
+    is_dir.then_some((out, false))
+}
+
 /// The lexical guard shared by the seam-path tools: no `..` segments, and
 /// absolute forms must sit under the root.
 pub(crate) fn guard(env: &ExecutionEnv, path: &str) -> Result<String, ToolError> {

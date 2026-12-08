@@ -438,6 +438,16 @@ block. Markers count only at column 0, alone or followed by one space
 and a label, and a block counts only when it closes. CRLF files are
 scanned the same way.
 
+`read` also takes gjc's line selectors on the path (`src/a.rs:10-20`,
+`:10+5`, `:L10-L20`, `:10-`, and an ignored `:raw`), gjc's `sel`
+argument, and pi's `file_path`. A selector is tried only after the path
+as written is not found, so a file whose name holds a colon still reads.
+A directory path lists its entries two levels deep, a subdirectory's
+first 12 entries shown and the rest counted. A missing path that exactly
+one workspace path ends with (on a component boundary, compared as
+text) is read from there, and the output's first line says so; when
+several end with it, the refusal names them.
+
 `grep` searches for literal text unless the call passes `regex: true`.
 It takes the argument names gjc and upstream pi use as well as its own
 (`paths`, `i`, `skip` from gjc; `glob`, `ignoreCase`, `literal`, `context`,

@@ -784,6 +784,21 @@ comparable with one before on tool surface alone.
   unmentioned. gjc's `conflict://` write target and its session conflict
   history are not ported: `edit` replaces a whole block without them.
 
+- **`read` lists directories, takes line selectors and resolves a
+  mistyped path** (port 8, from gjc `tools/read.ts` and
+  `tools/path-utils.ts`). `path:10-20` (and `:10+5`, `:L10-L20`, `:10-`)
+  and gjc's `sel` argument read a range; pi's `file_path` is accepted. A
+  directory is listed two levels deep (gjc's depth 2 and 12 entries per
+  subdirectory) instead of refused. A missing path that one workspace
+  path ends with is read from there, with a first line saying so. Fixed
+  relative to gjc: gjc builds a glob from the missing path
+  (`read.ts:1176`), so brackets in `pages/[id].tsx` were a character
+  class that could resolve to `pages/i.tsx`; here paths are compared as
+  text. gjc gives up silently when several paths match; here the
+  refusal names them. gjc splits a selector off before looking for the
+  file (`path-utils.ts:148`), so a file named `notes:2` could not be
+  read; here the path as written is tried first.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They
