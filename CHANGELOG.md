@@ -371,6 +371,11 @@ round. Bullets above cite the user-facing ones.
 - `ed8b1585` docs: clear the book's HTML-tag warnings; link stewardmem.com
 - `c08a6a06` tests: the gjc executor's audit count leaves out the compliance-pack decision rows
 
+**The second tag push (2026-12-08).** The tag at `2a690988` failed the release workflow; nothing published. The refreshed rust-toolchain pin made its `toolchain` input required, and the new gjc build job's first Linux run met typings that macOS never regenerates.
+
+- `3e79a6dc` ci: pass toolchain to every rust-toolchain step (the refreshed pin requires it)
+- `b39f4ce8` release: the gjc sidecar build restores the napi typings Linux regenerates
+
 **Docs and test-only commits in the loop hardening round and the re-cut.** These ship no behaviour. The docs pass re-checked every current page against the v1.29.52 source, and the audit layer map (`docs/AUDIT_LAYERS.md`) sorts every tracked surface by the layer that guards it. The test commits re-aim source scans and line pins that the dead-code pass moved.
 
 - `add412cf` docs: the coding path's threat model, env rows and evidence for the loops round
