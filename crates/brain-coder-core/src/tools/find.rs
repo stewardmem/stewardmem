@@ -37,7 +37,7 @@ pub(crate) fn tool_def() -> ToolDef {
                 .ok()
                 .and_then(|v| v.get("name").and_then(|p| p.as_str()).map(String::from))
                 .ok_or_else(|| EnvError::Denied("find needs {\"name\": ...}".into()))?;
-            find_files(env, &name).map_err(|e| EnvError::Denied(e.to_string()))
+            find_files(env, &name).map_err(|e| EnvError::Denied(e.refusal_text()))
         },
     )
 }

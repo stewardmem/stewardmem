@@ -682,6 +682,29 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
+
+Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),
+read from its source, in the order ranked in
+`docs/coder/GJC_INVENTORY_2026-12-08.md`. Each port accepts the argument
+shapes of gjc and of upstream pi beside the native ones, so a model
+prompted for either calls it correctly. No wire shape moves. The
+preregistered seed and `CODING_SYSTEM_PROMPT` are unchanged; ports that
+change a tool's schema are marked, since a bench run after them is not
+comparable with one before on tool surface alone.
+
+### Fixed
+
+- **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They
+  passed the label-only `Display` through, so the model saw "tool
+  refused" or "tool seam error" for a missing file, a bad glob or an
+  empty pattern. Each refusal now carries its reason and the model's
+  own path, root-relative (`src/x.rs: no such file; use glob or find to
+  locate it`). The seam's internal error text stays sealed.
+- **The tools' lexical path guard compared the root as a string
+  prefix,** so `/repo-other/x` passed as inside `/repo`. The seam
+  refused it anyway; the guard now compares on a component boundary.
+
 ## [Unreleased] — 2026-12-08 — loop parity, first pass: the coding run can check its work, reads the project's AGENTS.md, and backs off before a retry
 
 Measured against gjc 0.22.3's source (`~/Sites/gajae-code`): gjc's coding

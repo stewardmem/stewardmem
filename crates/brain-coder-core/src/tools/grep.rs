@@ -130,7 +130,8 @@ pub(crate) fn tool_def() -> ToolDef {
                 .map(String::from)
                 .ok_or_else(|| EnvError::Denied("grep needs {\"pattern\": ...}".into()))?;
             let path = v.get("path").and_then(|p| p.as_str()).map(String::from);
-            grep_files(env, &pattern, path.as_deref()).map_err(|e| EnvError::Denied(e.to_string()))
+            grep_files(env, &pattern, path.as_deref())
+                .map_err(|e| EnvError::Denied(e.refusal_text()))
         },
     )
 }

@@ -5,7 +5,7 @@
 //! never leak an absolute path (the crate's Display law reaches tool
 //! payloads).
 
-use brain_engine_sdk::env::ExecutionEnv;
+use brain_engine_sdk::env::{EnvError, ExecutionEnv};
 
 use super::{MAX_WALK, ToolError};
 
@@ -57,7 +57,8 @@ pub(crate) fn guard(env: &ExecutionEnv, path: &str) -> Result<String, ToolError>
         return Err(ToolError::PathEscape(path.to_string()));
     }
     let root = env.root.trim_end_matches('/');
-    if path.starts_with('/') && !path.starts_with(root) {
+    // On a component boundary: `/repo-other/x` is not under `/repo`.
+    if path.starts_with('/') && path != root && !path.starts_with(&format!("{root}/")) {
         return Err(ToolError::PathEscape(path.to_string()));
     }
     Ok(if path.starts_with('/') {
@@ -65,4 +66,42 @@ pub(crate) fn guard(env: &ExecutionEnv, path: &str) -> Result<String, ToolError>
     } else {
         format!("{root}/{path}")
     })
+}
+
+/// The path as the model should see it: root-relative, never absolute
+/// (the Display law). An absolute path outside the root is shown as
+/// given, since the model wrote it.
+pub(crate) fn display(env: &ExecutionEnv, path: &str) -> String {
+    let root = env.root.trim_end_matches('/');
+    let rel = if path == root {
+        "."
+    } else {
+        path.strip_prefix(&format!("{root}/")).unwrap_or(path)
+    };
+    let rel = rel.trim_start_matches("./");
+    if rel.is_empty() {
+        ".".to_string()
+    } else {
+        rel.to_string()
+    }
+}
+
+/// A seam read's failure as a refusal the model can act on. Before this,
+/// `read`, `grep`, `glob` and `find` passed the label-only `Display`
+/// through, so a missing file reached the model as "tool seam error".
+/// The message names the model's own path (root-relative) and never the
+/// seam's internal error text.
+pub(crate) fn read_refusal(env: &ExecutionEnv, path: &str, e: EnvError) -> ToolError {
+    let shown = display(env, path);
+    match e {
+        EnvError::NotFound(_) => ToolError::Refused(format!(
+            "{shown}: no such file; use glob or find to locate it"
+        )),
+        EnvError::Denied(m) => ToolError::Refused(m),
+        // Internal: a directory, a file that is not UTF-8 text, or an I/O
+        // failure. The seam's own text stays sealed.
+        _ => ToolError::Refused(format!(
+            "{shown}: cannot be read as text (a directory, a binary file, or unreadable)"
+        )),
+    }
 }

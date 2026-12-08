@@ -42,7 +42,7 @@ pub(crate) fn tool_def() -> ToolDef {
                 .ok()
                 .and_then(|v| v.get("pattern").and_then(|p| p.as_str()).map(String::from))
                 .ok_or_else(|| EnvError::Denied("glob needs {\"pattern\": ...}".into()))?;
-            glob_files(env, &pattern).map_err(|e| EnvError::Denied(e.to_string()))
+            glob_files(env, &pattern).map_err(|e| EnvError::Denied(e.refusal_text()))
         },
     )
 }

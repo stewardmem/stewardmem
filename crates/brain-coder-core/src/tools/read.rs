@@ -34,7 +34,10 @@ pub fn read_window(
     limit: usize,
 ) -> Result<String, ToolError> {
     let _ = walker::guard(env, path)?;
-    let raw = env.fs.read(path).map_err(ToolError::from)?;
+    let raw = env
+        .fs
+        .read(path)
+        .map_err(|e| walker::read_refusal(env, path, e))?;
     let total = raw.lines().count();
     let offset = offset.max(1);
     let limit = limit.max(1);
@@ -112,7 +115,7 @@ pub(crate) fn tool_def() -> ToolDef {
                 .ok_or_else(|| EnvError::Denied("read needs {\"path\": ...}".into()))?;
             let offset = arg_usize(&v, "offset")?.unwrap_or(1);
             let limit = arg_usize(&v, "limit")?.unwrap_or(READ_DEFAULT_LIMIT);
-            read_window(env, &path, offset, limit).map_err(|e| EnvError::Denied(e.to_string()))
+            read_window(env, &path, offset, limit).map_err(|e| EnvError::Denied(e.refusal_text()))
         },
     )
 }

@@ -673,4 +673,78 @@ mod tests {
         assert_eq!(TOOL_OUTPUT_CAP, 16 * 1024);
         assert_eq!(MAX_ROWS, 500);
     }
+
+    /// The refusal reaches the model with its reason (fix, 2026-12-08):
+    /// `read`, `grep`, `glob` and `find` used to pass the label-only
+    /// Display through, so the model saw "tool refused" or "tool seam
+    /// error" and nothing it could act on. The text names the model's own
+    /// path, root-relative, and never the root.
+    #[test]
+    fn pinned_tool_refusals_carry_their_reason() {
+        let tree = TempTree::new("refusal-text");
+        tree.write("a.txt", "x\n");
+        std::fs::write(tree.root.join("bin.dat"), [0xff_u8, 0xfe, 0x00]).expect("bin");
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let reg = ToolRegistry::tier0();
+        let root = tree.root.to_string_lossy().into_owned();
+
+        let missing = reg
+            .dispatch(&env, "read", r#"{"path":"src/nope.rs"}"#)
+            .expect_err("missing");
+        let text = missing.refusal_text();
+        assert_eq!(
+            text,
+            "src/nope.rs: no such file; use glob or find to locate it"
+        );
+
+        let abs = format!(r#"{{"path":"{root}/gone.rs"}}"#);
+        let text = reg
+            .dispatch(&env, "read", &abs)
+            .expect_err("missing")
+            .refusal_text();
+        assert_eq!(text, "gone.rs: no such file; use glob or find to locate it");
+        assert!(!text.contains(&root), "the root never leaks: {text}");
+
+        let text = reg
+            .dispatch(&env, "read", r#"{"path":"bin.dat"}"#)
+            .expect_err("binary")
+            .refusal_text();
+        assert!(
+            text.starts_with("bin.dat: cannot be read as text"),
+            "{text}"
+        );
+
+        let text = reg
+            .dispatch(&env, "glob", r#"{"pattern":"src/[*.rs"}"#)
+            .expect_err("bad glob")
+            .refusal_text();
+        assert!(text.starts_with("bad glob:"), "{text}");
+
+        let text = reg
+            .dispatch(&env, "find", r#"{"name":""}"#)
+            .expect_err("empty")
+            .refusal_text();
+        assert_eq!(text, "find needs a name");
+        let text = reg
+            .dispatch(&env, "grep", r#"{"pattern":""}"#)
+            .expect_err("empty")
+            .refusal_text();
+        assert_eq!(text, "grep needs a pattern");
+    }
+
+    /// The lexical guard compares on a component boundary: a sibling
+    /// directory whose name starts with the root's name is outside it.
+    #[test]
+    fn pinned_guard_compares_the_root_on_a_component_boundary() {
+        let tree = TempTree::new("guard-boundary");
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let root = tree.root.to_string_lossy().into_owned();
+        let sibling = format!("{root}-other/secret.txt");
+        let err = walker::guard(&env, &sibling).expect_err("sibling refused");
+        assert!(matches!(err, ToolError::PathEscape(_)), "{err:?}");
+        assert!(walker::guard(&env, &format!("{root}/in.txt")).is_ok());
+        assert!(walker::guard(&env, &root).is_ok());
+    }
 }
