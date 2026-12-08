@@ -1473,18 +1473,25 @@ mod tests {
         ] {
             assert_eq!(tripwire(prose), Ok(()), "{prose}");
         }
-        for secret in [
+        // The failure message names the marker's index, never its value:
+        // assert text rides CI logs, and the law this test pins —
+        // secret-shaped strings do not reach a log — applies to the test
+        // itself.
+        for (nth, marker) in [
             "sk-live0123",
             "key=(sk-live0123)",
             "token: ghp_abc",
             "AKIAABCDEFGH",
             "x xoxb-123",
             "Bearer abc",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert_eq!(
-                tripwire(secret),
+                tripwire(marker),
                 Err(ContextError::SensitiveContent),
-                "{secret}"
+                "the tripwire accepted marker {nth}"
             );
         }
     }

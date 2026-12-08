@@ -106,6 +106,19 @@ features from gjc's source, each with gjc's bugs fixed.
 - **serde_json 1.0.157** fixes two advisories (RUSTSEC-2026-0649 and
   -0650): a RawValue read from a map skipped JSON validation, and parsing
   untrusted input could overflow the stack (`969a8f7a`).
+- **The two CodeQL alerts the release's first scan raised are closed.**
+  `rust/unsafe-deserialization` (critical) on the pi proxy's request
+  decode is dismissed as mitigated with the guards named — the route's
+  Read gate holds before anything is dialed, the body rides the shared
+  `MAX_REQUEST_SIZE` cap (413 over it), the parse is a plain JSON
+  `Value` into a typed decode that refuses any shape the port cannot
+  hold, and the upstream must be a loopback literal (the route is off
+  when unset; a non-loopback upstream is never dialed) — each held by a
+  pin in `tests/pi_route_pins.rs`. `rust/cleartext-logging` (high) was
+  the tripwire boundary test printing its own synthetic marker values
+  into the assert message, which rides CI logs; the message now names
+  the marker's index, never its value — the tripwire's own law applied
+  to its test.
 
 - **Coding exec runs under an OS sandbox by default**: Seatbelt on macOS,
   Landlock on Linux, which needs kernel ABI 6 and fails closed below it; a
