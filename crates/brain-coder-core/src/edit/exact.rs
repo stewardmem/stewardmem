@@ -147,6 +147,79 @@ fn closest_line(content: &str, old: &str) -> Option<(usize, String)> {
     })
 }
 
+/// One replacement of a multi-edit call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditSpec<'a> {
+    pub old: &'a str,
+    pub new: &'a str,
+    pub replace_all: bool,
+}
+
+/// Why a multi-edit call was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultiError {
+    /// Edit `index` (0-based) failed on its own.
+    At { index: usize, error: ExactError },
+    /// Edits `first` and `second` (0-based) match overlapping text, at
+    /// `line` of the original file.
+    Overlap {
+        first: usize,
+        second: usize,
+        line: usize,
+    },
+    /// Every edit matched, but together they leave the file as it was.
+    NoChange,
+}
+
+/// Locate `old` (already LF-normalized, gutter stripped) in `content`:
+/// exact byte spans first, then the normalized pass. Spans never overlap.
+/// Byte spans of one edit's matches, and the strategy that found them.
+type Located = (Vec<(usize, usize)>, &'static str);
+
+fn locate(content: &str, old: &str) -> Result<Located, ExactError> {
+    let spans: Vec<(usize, usize)> = content
+        .match_indices(old)
+        .map(|(i, m)| (i, i + m.len()))
+        .collect();
+    if !spans.is_empty() {
+        return Ok((spans, "exact"));
+    }
+    let (hay, map) = normalized_with_map(content);
+    let (needle, _) = normalized_with_map(old);
+    // A needle that is only whitespace normalizes away.
+    if needle.is_empty() {
+        return Err(ExactError::NotFound {
+            closest: closest_line(content, old),
+        });
+    }
+    let mut spans: Vec<(usize, usize)> = find_all(&hay, &needle)
+        .into_iter()
+        .map(|s| {
+            let e = s + needle.len() - 1;
+            (
+                map[s],
+                map[e] + content[map[e]..].chars().next().map_or(1, char::len_utf8),
+            )
+        })
+        .collect();
+    // Overlapping hits (a repeated pattern) count once each start; keep
+    // them non-overlapping for the splice.
+    let mut last_end = 0usize;
+    spans.retain(|&(s, e)| {
+        let keep = s >= last_end;
+        if keep {
+            last_end = e;
+        }
+        keep
+    });
+    if spans.is_empty() {
+        return Err(ExactError::NotFound {
+            closest: closest_line(content, old),
+        });
+    }
+    Ok((spans, "normalized"))
+}
+
 /// Replace `old` with `new` in `file`: exact first, then normalized.
 pub fn apply_exact(
     file: &str,
@@ -154,83 +227,95 @@ pub fn apply_exact(
     new: &str,
     replace_all: bool,
 ) -> Result<Applied, ExactError> {
-    let old = normalize_to_lf(&strip_gutter(old));
-    let new_text = normalize_to_lf(&strip_gutter(new));
-    if old.is_empty() {
-        return Err(ExactError::EmptySearch);
-    }
-    if old == new_text {
-        return Err(ExactError::NoOp);
-    }
+    apply_many(
+        file,
+        &[EditSpec {
+            old,
+            new,
+            replace_all,
+        }],
+    )
+    .map_err(|e| match e {
+        MultiError::At { error, .. } => error,
+        // One edit's own spans never overlap, and old != new always
+        // changes the file; both arms are unreachable for one edit, and
+        // read as the nearest honest refusal if they ever were not.
+        MultiError::Overlap { .. } | MultiError::NoChange => ExactError::NoOp,
+    })
+}
+
+/// Apply several replacements to one file in one step, pi's semantics
+/// (pi CHANGELOG 0.63.0: "matching all replacements against the original
+/// file content", disjoint regions). Every edit is located in the
+/// ORIGINAL text, each must be unique unless it sets `replace_all`, no
+/// two may touch the same text, and the splice is all or nothing.
+///
+/// This fixes gjc's sequential multi-edit (gjc `edit/modes/replace.ts:
+/// 818-856`), where edit N matches the text edit N-1 produced: there a
+/// later `old_text` can match text an earlier edit inserted, or stop
+/// matching because an earlier edit changed it, and the model is not
+/// told which happened.
+pub fn apply_many(file: &str, edits: &[EditSpec<'_>]) -> Result<Applied, MultiError> {
     let (bom, body) = strip_bom(file);
     let ending: LineEnding = detect_line_ending(body);
     let content = normalize_to_lf(body);
 
-    // Exact, then normalized: each yields byte spans in `content`.
-    let mut spans: Vec<(usize, usize)> = content
-        .match_indices(old.as_str())
-        .map(|(i, m)| (i, i + m.len()))
-        .collect();
+    // (start, end, edit index, replacement)
+    let mut all: Vec<(usize, usize, usize, String)> = Vec::new();
     let mut strategy = "exact";
-    if spans.is_empty() {
-        strategy = "normalized";
-        let (hay, map) = normalized_with_map(&content);
-        let (needle, _) = normalized_with_map(&old);
-        // A needle that is only whitespace normalizes away.
-        if needle.is_empty() {
-            return Err(ExactError::NotFound {
-                closest: closest_line(&content, &old),
-            });
+    for (index, edit) in edits.iter().enumerate() {
+        let at = |error| MultiError::At { index, error };
+        let old = normalize_to_lf(&strip_gutter(edit.old));
+        let new_text = normalize_to_lf(&strip_gutter(edit.new));
+        if old.is_empty() {
+            return Err(at(ExactError::EmptySearch));
         }
-        spans = find_all(&hay, &needle)
-            .into_iter()
-            .map(|s| {
-                let e = s + needle.len() - 1;
-                (
-                    map[s],
-                    map[e] + content[map[e]..].chars().next().map_or(1, char::len_utf8),
-                )
-            })
-            .collect();
-        // Overlapping hits (a repeated pattern) count once each start;
-        // keep them non-overlapping for the splice.
-        let mut last_end = 0usize;
-        spans.retain(|&(s, e)| {
-            let keep = s >= last_end;
-            if keep {
-                last_end = e;
-            }
-            keep
-        });
-    }
-    match spans.len() {
-        0 => {
-            return Err(ExactError::NotFound {
-                closest: closest_line(&content, &old),
-            });
+        if old == new_text {
+            return Err(at(ExactError::NoOp));
         }
-        n if n > 1 && !replace_all => {
-            return Err(ExactError::Ambiguous {
-                count: n,
+        let (spans, how) = locate(&content, &old).map_err(at)?;
+        if spans.len() > 1 && !edit.replace_all {
+            return Err(at(ExactError::Ambiguous {
+                count: spans.len(),
                 first_line: line_of(&content, spans[0].0),
-                strategy,
+                strategy: how,
+            }));
+        }
+        if how == "normalized" {
+            strategy = "normalized";
+        }
+        for (s, e) in spans {
+            all.push((s, e, index, new_text.clone()));
+        }
+    }
+    all.sort_by_key(|&(s, e, i, _)| (s, e, i));
+    for pair in all.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if b.0 < a.1 {
+            let (first, second) = (a.2.min(b.2), a.2.max(b.2));
+            return Err(MultiError::Overlap {
+                first,
+                second,
+                line: line_of(&content, b.0),
             });
         }
-        _ => {}
     }
 
-    let mut out = String::with_capacity(content.len() + new_text.len());
+    let mut out = String::with_capacity(content.len());
     let mut cursor = 0usize;
     let mut new_spans = Vec::new();
-    for (s, e) in spans {
-        out.push_str(&content[cursor..s]);
+    for (s, e, _, new_text) in &all {
+        out.push_str(&content[cursor..*s]);
         let first = line_of(&out, out.len());
-        out.push_str(&new_text);
+        out.push_str(new_text);
         let last = first + new_text.trim_end_matches('\n').matches('\n').count();
         new_spans.push((first, last));
-        cursor = e;
+        cursor = *e;
     }
     out.push_str(&content[cursor..]);
+    if out == content {
+        return Err(MultiError::NoChange);
+    }
     let mut restored = restore_line_endings(&out, ending);
     if let Some(b) = bom {
         restored.insert(0, b);

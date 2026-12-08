@@ -407,6 +407,13 @@ that leaves the root, and any `.git` path. The seam itself never runs a
 command; it refuses to read a file larger than 16 MiB. The tools are `read`,
 `glob`, `find`, `grep`, `write` and `edit`.
 
+`edit` takes one replacement or a list of them (`edits`). Every edit in
+a list is matched against the file as it was before the call, the edits
+must not overlap, and either all of them land or none does. It also
+takes pi's (`oldText`/`newText`) and gjc's (`old_text`/`new_text`/`all`)
+spellings. The read, the splice and the write all happen under the
+file's mutation lock, keyed by its absolute path.
+
 `grep` searches for literal text unless the call passes `regex: true`.
 It takes the argument names gjc and upstream pi use as well as its own
 (`paths`, `i`, `skip` from gjc; `glob`, `ignoreCase`, `literal`, `context`,

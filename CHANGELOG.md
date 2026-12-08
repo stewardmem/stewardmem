@@ -712,6 +712,19 @@ comparable with one before on tool surface alone.
   stable. Pins: gjc's `search-path-lists` and `multi-search-path` cases,
   plus one per fix.
 
+- **`edit` takes several replacements in one call** (port 2, from
+  gjc's replace mode `edit/modes/replace.ts`; **tool schema changes**).
+  `edits` is a list of `{old_string, new_string, replace_all}`; pi's
+  `oldText`/`newText` (and its legacy top-level pair) and gjc's
+  `old_text`/`new_text`/`all` are accepted too. The semantics are pi's
+  (0.63.0), not gjc's: every edit is matched against the original file,
+  overlapping edits are refused by index, and the call lands whole or
+  not at all. Fixed relative to gjc: gjc applies the list in sequence
+  (`replace.ts:818-856`), so a later edit can match text an earlier one
+  inserted, or miss text an earlier one changed, without the model
+  being told. Pins cover both cases, overlap, atomicity, the three
+  argument shapes, and the 64-edit cap.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They
@@ -720,6 +733,12 @@ comparable with one before on tool surface alone.
   empty pattern. Each refusal now carries its reason and the model's
   own path, root-relative (`src/x.rs: no such file; use glob or find to
   locate it`). The seam's internal error text stays sealed.
+- **`edit`'s path lock guarded nothing.** The file was read before the
+  lock was taken and written after it was released; the lock was keyed
+  by the path as the model spelled it, so `x.rs` and `/root/x.rs` took
+  different locks; and a closure that unwound left its path locked for
+  the life of the process. The read, splice and write now run under the
+  lock, keyed by the guarded absolute path, released by a drop guard.
 - **The tools' lexical path guard compared the root as a string
   prefix,** so `/repo-other/x` passed as inside `/repo`. The seam
   refused it anyway; the guard now compares on a component boundary.
