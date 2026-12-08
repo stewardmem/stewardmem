@@ -10,6 +10,7 @@
 //! point ported, the authority behind it the kernel's, never a
 //! model-visible mode string).
 
+pub(crate) mod conflict;
 pub(crate) mod edit;
 pub(crate) mod find;
 pub(crate) mod generated;

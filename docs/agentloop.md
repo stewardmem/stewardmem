@@ -431,6 +431,13 @@ still current. Paths are compared root-relative and normalized. Refused
 results are never superseded. A batch still fires only at the threshold,
 so the prompt prefix stays stable between batches.
 
+A `read` of a file with unresolved git merge conflicts ends in a note that
+names the lines of every conflict block in the file, inside the window
+or not, and says to resolve each one with `edit` by replacing the whole
+block. Markers count only at column 0, alone or followed by one space
+and a label, and a block counts only when it closes. CRLF files are
+scanned the same way.
+
 `grep` searches for literal text unless the call passes `regex: true`.
 It takes the argument names gjc and upstream pi use as well as its own
 (`paths`, `i`, `skip` from gjc; `glob`, `ignoreCase`, `literal`, `context`,

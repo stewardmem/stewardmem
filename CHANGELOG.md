@@ -773,6 +773,17 @@ comparable with one before on tool surface alone.
   behavior changes in bench runs** (which results a batch keeps); the
   thresholds and the bench seed do not.
 
+- **`read` reports unresolved merge conflicts** (port 6, from gjc
+  `tools/conflict-detect.ts`). A file with closed `<<<<<<<` / `=======`
+  / `>>>>>>>` blocks (diff3 bases too) ends its read in a note naming
+  every block's lines and how to resolve it with `edit`. The marker
+  shape is gjc's strict one. Fixed relative to gjc: gjc splits on `\n`
+  only (`:160`), so in a CRLF file the separator line keeps its `\r`
+  and no block is ever found; and gjc names only the blocks inside the
+  read window (`read.ts:3223`), so a conflict past the window went
+  unmentioned. gjc's `conflict://` write target and its session conflict
+  history are not ported: `edit` replaces a whole block without them.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They

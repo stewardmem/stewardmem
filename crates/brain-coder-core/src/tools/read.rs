@@ -49,7 +49,10 @@ pub fn read_window(
             "[offset {offset} is past the end: the file has {total} lines]\n"
         ));
     }
-    let budget = TOOL_OUTPUT_CAP - FOOTER_RESERVE;
+    // Unresolved merge conflicts anywhere in the file (gjc port 6): the
+    // note's room comes off the budget, so output and note fit the cap.
+    let conflict_note = super::conflict::note(&super::conflict::scan(&raw));
+    let budget = TOOL_OUTPUT_CAP - FOOTER_RESERVE - conflict_note.as_ref().map_or(0, String::len);
 
     let mut out = String::new();
     let mut last_shown = offset - 1;
@@ -83,6 +86,9 @@ pub fn read_window(
             out.push_str(&format!("; continue with offset={}", last_shown + 1));
         }
         out.push_str("]\n");
+    }
+    if let Some(note) = conflict_note {
+        out.push_str(&note);
     }
     Ok(out)
 }
