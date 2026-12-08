@@ -84,12 +84,14 @@ while True:
 struct StubEngine {
     addr: std::net::SocketAddr,
     child: std::process::Child,
+    script: PathBuf,
 }
 
 impl Drop for StubEngine {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.script);
     }
 }
 
@@ -103,7 +105,12 @@ fn stub_engine() -> Option<StubEngine> {
 /// `CODING_STUB_CONTENT`): set on the child's command, never on the test
 /// process, so no other test's stub inherits them.
 fn stub_engine_with(vars: &[(&str, &str)]) -> Option<StubEngine> {
-    let script = std::env::temp_dir().join(format!("coding-stub-{}.py", std::process::id()));
+    // One file per call: the tests run in parallel, and a shared per-process
+    // path let one test rewrite the script while another's python read it
+    // (the stub then printed no port).
+    static NEXT_STUB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT_STUB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let script = std::env::temp_dir().join(format!("coding-stub-{}-{n}.py", std::process::id()));
     std::fs::write(&script, STUB_SCRIPT).expect("write the stub");
     let mut child = std::process::Command::new("python3")
         .envs(vars.iter().copied())
@@ -123,6 +130,7 @@ fn stub_engine_with(vars: &[(&str, &str)]) -> Option<StubEngine> {
     Some(StubEngine {
         addr: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         child,
+        script,
     })
 }
 
