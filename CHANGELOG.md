@@ -376,6 +376,12 @@ round. Bullets above cite the user-facing ones.
 - `3e79a6dc` ci: pass toolchain to every rust-toolchain step (the refreshed pin requires it)
 - `b39f4ce8` release: the gjc sidecar build restores the napi typings Linux regenerates
 
+**The third tag push (2026-12-08).** The tag at `dd7e262e` failed CI's unused-dependency step on the vendored crates, and its docs deploy lost the Pages artifact race; nothing published. The same refresh had also broken every macOS build with an ONNX Runtime feature, `install-service.sh` included.
+
+- `bb4993cc` build: link clang's runtime on macOS for the ONNX Runtime features
+- `bc2f2df2` ci: cargo-machete skips the vendored crates
+- `d54881ce` docs-deploy: retry the Pages deploy around the artifact-listing race
+
 **Docs and test-only commits in the loop hardening round and the re-cut.** These ship no behaviour. The docs pass re-checked every current page against the v1.29.52 source, and the audit layer map (`docs/AUDIT_LAYERS.md`) sorts every tracked surface by the layer that guards it. The test commits re-aim source scans and line pins that the dead-code pass moved.
 
 - `add412cf` docs: the coding path's threat model, env rows and evidence for the loops round
