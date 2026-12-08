@@ -486,8 +486,8 @@ mod tests {
     /// stray `GIT_DIR` or a credential in the server's environment cannot
     /// redirect or ride a run's git. (A planted `GIT_DIR` itself is not
     /// set here: it would break the raw git fixtures of tests running in
-    /// parallel. The `GIT_*` names in the dump are the ones git sets for
-    /// an alias; `__CF_*` is set by macOS in every child.)
+    /// parallel. Every other variable the child shows with the server's
+    /// own value is checked instead.)
     #[test]
     fn a_planted_env_var_does_not_reach_a_git_child() {
         let _env = crate::test_support::lock_env();
@@ -513,20 +513,24 @@ mod tests {
             !out.contains("BRAIN_PLANTED_FOR_GIT"),
             "planted var leaked: {out}"
         );
-        let names: Vec<&str> = out
+        // A variable the child carries with the server's own value, other
+        // than the kept ones, leaked. Names git, its shell or Apple's
+        // xcrun shim set themselves (SDKROOT, CPATH, ...) carry their own
+        // values and do not count.
+        let leaked: Vec<&str> = out
             .lines()
             .filter_map(|l| l.split_once('='))
+            .filter(|(k, v)| {
+                // macOS sets `__CF_*` in every process, the same value.
+                !GIT_ENV_KEPT.contains(k)
+                    && !k.starts_with("__CF_")
+                    && std::env::var(k).is_ok_and(|parent| parent == *v)
+            })
             .map(|(k, _)| k)
             .collect();
         assert!(
-            names.iter().all(|k| GIT_ENV_KEPT.contains(k)
-                || k.starts_with("GIT_")
-                || k.starts_with("__CF_")
-                || *k == "PWD"
-                || *k == "OLDPWD"
-                || *k == "SHLVL"
-                || *k == "_"),
-            "only the kept variables, and what git and its shell set: {names:?}"
+            leaked.is_empty(),
+            "the server's variables leaked: {leaked:?}"
         );
         cut.expect("the worktree is cut with the cleared environment");
     }

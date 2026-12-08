@@ -9,7 +9,7 @@
 //! catch it. Reading those files stays allowed.
 
 /// The tools that change files.
-const WRITE_TOOLS: [&str; 2] = ["write", "edit"];
+const CHANGING_TOOLS: [&str; 2] = ["write", "edit"];
 
 /// The argument keys a tool accepts a path under (the native, pi and gjc
 /// spellings). Every one present is checked, so a second key cannot hide
@@ -44,7 +44,7 @@ fn is_ci_config(path: &str) -> bool {
 /// The coding run's tool policy: `Ok` to proceed, or the refusal the
 /// model sees. Unparseable arguments pass here; the tool refuses them.
 pub(crate) fn coding_tool_policy(name: &str, args: &str) -> Result<(), String> {
-    if !WRITE_TOOLS.contains(&name) {
+    if !CHANGING_TOOLS.contains(&name) {
         return Ok(());
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(args) else {
