@@ -1190,10 +1190,14 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The executor's own audit rows. Under `compliance-pack` the host also
+    /// chains one `decision` row per audited event into `audit_events`
+    /// (Art.12 evidence); those are the host's, not the executor's.
     fn audit_rows(dir: &Path) -> i64 {
         let conn = rusqlite::Connection::open(dir.join("audit.db")).expect("audit db");
         conn.query_row(
-            "SELECT COUNT(*) FROM audit_events WHERE actor = 'coder_executor_gjc'",
+            "SELECT COUNT(*) FROM audit_events \
+             WHERE actor = 'coder_executor_gjc' AND kind != 'decision'",
             [],
             |r| r.get(0),
         )
