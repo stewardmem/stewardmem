@@ -113,3 +113,20 @@ schemas the model sees. The preregistered seed and `CODING_SYSTEM_PROMPT` do
 not change, but a bench run after these ports is not comparable with one
 before them on tool surface alone. Each such commit says so in its changelog
 entry.
+
+## Port status (2026-12-08, end of round)
+
+| # | Item | Status | Commit or reason |
+|---|---|---|---|
+| 1 | Regex `grep` | landed | `c2fcbe24` |
+| 2 | Multi-edit | landed | `d9ce08c1`, pi's original-content semantics, not gjc's sequential ones |
+| 3 | Generated-file guard | landed | `4c0d16fd` |
+| 4 | Script-aware token estimate | landed | `5ea8fd97`, as `(bytes + dense) / 4`; gjc's measured blocks only. The "missing CJK ranges" above were not added: gjc measured none of them, and the native byte count already charges them 0.75 |
+| 5 | Staleness-aware clearing | landed | `46993c63` |
+| 6 | Merge-conflict detection | landed | `a56e8d06` |
+| 7 | `exec` interceptor | left | it edits `src/agentloop/exec.rs`, which main's uncommitted loop-parity work also changes; it belongs after the rebase onto that work |
+| 8 | `read` additions | landed | `5fe1ced8`; `ranges` became gjc's `path:N-M` selector and `sel` argument (one range per call) |
+| 9 | `todo_write` | left | a new tool changes the offered tool list, so it changes every bench arm, and its value for the local models the bench runs is unmeasured; it should land with its own measurement |
+| 10 | `Retry-After` | left | it depends on the retry pass in main's uncommitted loop-parity work |
+| 11 | Escaped-unicode guard | not ported | the evidence it acts on (`\uXXXX` in the raw arguments) is also what a server produces when it re-encodes arguments: Go's `encoding/json` escapes `<`, `>`, `&`, and Python's `json.dumps` escapes all non-ASCII by default. The local engines brain-server targets sit behind such servers, so the guard would refuse correct calls (`Vec<String>` in an edit). Exempting the HTML escapes does not cover the Python case |
+| 12 | `checkpoint`/`rewind` | left | a round of its own: it needs session state the native loop does not keep, and it changes the tool list |

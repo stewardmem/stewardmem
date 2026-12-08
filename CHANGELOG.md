@@ -817,6 +817,20 @@ comparable with one before on tool surface alone.
   prefix,** so `/repo-other/x` passed as inside `/repo`. The seam
   refused it anyway; the guard now compares on a component boundary.
 
+### Left
+
+- **`exec` interceptor (7) and `Retry-After` (10)** wait for the rebase
+  onto main's loop-parity work, which changes the same files and is not
+  committed yet. This round was not rebased onto it.
+- **`todo_write` (9) and `checkpoint`/`rewind` (12)** add tools, which
+  changes the tool list every bench arm sees; each should land with its
+  own measurement.
+- **The escaped-unicode guard (11)** is not ported: a server that
+  re-encodes tool arguments (Go's `encoding/json`, Python's `json.dumps`)
+  produces the same `\uXXXX` evidence the guard refuses, so it would
+  refuse correct calls from the local engines brain-server targets.
+  Reasons in full: `docs/coder/GJC_INVENTORY_2026-12-08.md`, port status.
+
 ## [Unreleased] — 2026-12-08 — loop parity, first pass: the coding run can check its work, reads the project's AGENTS.md, and backs off before a retry
 
 Measured against gjc 0.22.3's source (`~/Sites/gajae-code`): gjc's coding
