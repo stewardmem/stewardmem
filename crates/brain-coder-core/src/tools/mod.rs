@@ -12,6 +12,7 @@
 
 pub(crate) mod edit;
 pub(crate) mod find;
+pub(crate) mod generated;
 pub(crate) mod glob;
 pub(crate) mod grep;
 pub(crate) mod read;
