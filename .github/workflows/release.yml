@@ -342,6 +342,13 @@ jobs:
     # cannot drift onto different SDK generations.
     runs-on: xcode-27
     timeout-minutes: 120
+    # The same commit can ride main AND the v* tag (pushed together); this
+    # job and shell.yml's bundle-macos would then stage the identical bundle
+    # twice. One group per SHA — whoever starts second supersedes the twin,
+    # and a different commit's build is never touched.
+    concurrency:
+      group: macos-app-bundle-${{ github.sha }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -376,6 +383,10 @@ jobs:
           workspaces: |
             .
             shell/src-tauri
+          # The default save is post-if: success(); a timed-out job skips it,
+          # and the next run starts cold and slower — the failure fed itself
+          # (the 2026-12-08 lane died that way). Save even when the job dies.
+          cache-on-failure: true
 
       - name: Install shell dependencies (frozen lockfile)
         working-directory: shell

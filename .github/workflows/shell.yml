@@ -224,7 +224,21 @@ jobs:
     # the xcode-27 label keeps this lane on the same SDK generation the
     # Swift package's own lane gates on.
     runs-on: xcode-27
-    timeout-minutes: 60
+    # The measured budget (2026-12-08, the run that died at this cap):
+    # setup ~1m + gjc 16m + stage 39m + tauri bundle 4-5m + post ~2m ≈ 63m
+    # on a capacity-degraded day. The stage step is the growing term
+    # (29m56s Nov 28 → 33m21s Dec 2 → 39m22s here) — 60 left under ten
+    # minutes of headroom and spent it. 120 matches the release lane's
+    # build-app-macos cap.
+    timeout-minutes: 120
+    # main and the v* tag can carry the SAME commit (pushed together); both
+    # workflows then stage the identical bundle on identical runners. One
+    # group per SHA: the release lane's bundle starts last (it waits on
+    # build-gjc first), so its start supersedes this redundant twin — a
+    # different commit's build is never touched.
+    concurrency:
+      group: macos-app-bundle-${{ github.sha }}
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -257,11 +271,16 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
+          # The default save is post-if: success(); a timed-out job skips it,
+          # and the 2026-12-08 timeout left the next run cold and slower —
+          # the failure fed itself. Save even when the job dies.
+          cache-on-failure: true
 
       - name: Rust cache (shell Tauri)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: shell/src-tauri
+          cache-on-failure: true
 
       - name: Install shell dependencies (frozen lockfile)
         working-directory: shell
