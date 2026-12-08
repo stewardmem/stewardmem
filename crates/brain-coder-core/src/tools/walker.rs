@@ -24,17 +24,45 @@ pub(crate) fn walk_from(
     scope: Option<&str>,
     cap: usize,
 ) -> (Vec<String>, bool) {
+    let w = walk_scope(env, scope, cap);
+    (w.rows, w.truncated)
+}
+
+/// One walk's result.
+pub(crate) struct Walked {
+    /// Root-relative rows, in a stable order.
+    pub rows: Vec<String>,
+    /// The cap cut the walk.
+    pub truncated: bool,
+    /// The scope itself exists (a missing scope walks to nothing, which
+    /// without this flag reads the same as an empty directory).
+    pub exists: bool,
+}
+
+/// [`walk_from`] with the scope's existence reported. Entries are
+/// sorted by name within each directory, so two calls over the same
+/// tree list the same files in the same order: `grep`'s `skip` paging
+/// depends on it (gjc's native walker sorts its results by path for the
+/// same reason, pi-natives `grep.rs:1425`).
+pub(crate) fn walk_scope(env: &ExecutionEnv, scope: Option<&str>, cap: usize) -> Walked {
     let root = env.root.trim_end_matches('/').to_string();
     let start = match scope {
         Some(s) if !s.is_empty() && s != "." => format!("{root}/{}", s.trim_matches('/')),
         _ => root.clone(),
     };
     let mut builder = ignore::WalkBuilder::new(&start);
-    builder.require_git(false).hidden(true);
+    builder
+        .require_git(false)
+        .hidden(true)
+        .sort_by_file_name(|a, b| a.cmp(b));
     let mut rows = Vec::new();
     let mut truncated = false;
+    let mut exists = false;
     for entry in builder.build() {
         let Ok(entry) = entry else { continue };
+        if entry.depth() == 0 {
+            exists = true;
+        }
         let Ok(path) = entry.path().strip_prefix(&root) else {
             continue;
         };
@@ -47,7 +75,11 @@ pub(crate) fn walk_from(
         }
         rows.push(path.to_string_lossy().into_owned());
     }
-    (rows, truncated)
+    Walked {
+        rows,
+        truncated,
+        exists,
+    }
 }
 
 /// The lexical guard shared by the seam-path tools: no `..` segments, and

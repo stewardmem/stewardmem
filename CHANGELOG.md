@@ -693,6 +693,25 @@ preregistered seed and `CODING_SYSTEM_PROMPT` are unchanged; ports that
 change a tool's schema are marked, since a bench run after them is not
 comparable with one before on tool surface alone.
 
+### Added
+
+- **`grep` searches with regular expressions** (port 1, from gjc
+  `search.ts` and pi-natives `grep.rs`; **tool schema changes**). The
+  default stays literal text, as the coding system prompt says;
+  `regex: true` turns on the `regex` crate (NAMED ACT; already in both
+  locks at 1.13.2), whose linear-time matching means a model-written
+  pattern cannot hang a run. New arguments: `ignoreCase`, `paths`,
+  `glob`, `context`, `limit`, `skip`, and gjc's and pi's spellings of
+  them. A literal search that finds nothing for text that is a valid
+  regex says how to search it as one. Fixed relative to gjc: the pattern
+  is not trimmed (gjc `search.ts:272`), and one file with thousands of
+  matches no longer hides the files after it (gjc caps per file only
+  after its engine stopped at 2,000 matches in all, though the engine
+  has a per-file cap `search.ts` never passes). The walker now lists
+  entries in sorted order, which also makes `glob` and `find` output
+  stable. Pins: gjc's `search-path-lists` and `multi-search-path` cases,
+  plus one per fix.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They

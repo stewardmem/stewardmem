@@ -407,6 +407,14 @@ that leaves the root, and any `.git` path. The seam itself never runs a
 command; it refuses to read a file larger than 16 MiB. The tools are `read`,
 `glob`, `find`, `grep`, `write` and `edit`.
 
+`grep` searches for literal text unless the call passes `regex: true`.
+It takes the argument names gjc and upstream pi use as well as its own
+(`paths`, `i`, `skip` from gjc; `glob`, `ignoreCase`, `literal`, `context`,
+`limit` from pi), so a model prompted for either agent calls it
+correctly. Files are walked in sorted order, so `skip` pages are stable,
+and the footer says when a file hit the per-file cap and which `skip`
+shows the next files.
+
 **Running commands.** The kernel's mediated `exec` tool takes an argv array
 (no shell) and admits only `BRAIN_ENGINE_EXEC_ALLOWLIST`'s entries, after the
 danger screen and under the sandbox the operator selected. In a coding run it
@@ -446,6 +454,8 @@ once. An overflow compaction and the invalid-prompt resend do not wait.
 | Malformed turns in a row | 5 |
 | No-edit nudge | once, at turn 15 |
 | `grep`/`find` rows, files walked | 500, 20,000 |
+| `grep` matches kept per file | 20 when the search covers several files, 200 for one file |
+| `grep` context lines, compiled regex size | 10, 1 MiB |
 | `read` default | 200 lines |
 
 The wall cap is checked at the start of each turn, so a run can overrun it by

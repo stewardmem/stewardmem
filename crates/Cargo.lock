@@ -76,6 +76,7 @@ dependencies = [
  "brain-engine-sdk",
  "globset",
  "ignore",
+ "regex",
  "serde",
  "serde_json",
  "similar",

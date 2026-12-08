@@ -43,6 +43,15 @@ xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
 # diff with hunk boundaries is exactly the class of bug farm the named
 # act law exists to prevent.
 similar = "3.2.1"
+# NAMED ACT (P-3), gjc port round, 2026-12-08: the regex engine behind
+# grep's opt-in `regex` mode (port of gjc's search tool, which runs
+# ripgrep's grep-regex in pi-natives). regex 1.13.2, current stable,
+# MIT OR Apache-2.0 (the rust-lang house). Already in both lock files at
+# this version (the root's dependency tree and brain-code-core's), so no
+# new crate enters either lock. It matches in linear time, so a
+# model-written pattern cannot hang the run; the compiled size is capped
+# in tools/grep.rs.
+regex = "1.13.2"
 
 [lints.rust]
 unsafe_code = "forbid"
