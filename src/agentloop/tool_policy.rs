@@ -18,15 +18,24 @@ const PATH_KEYS: [&str; 3] = ["path", "file_path", "filePath"];
 
 /// Whether a path names CI configuration. Compared on its components,
 /// lower-cased (APFS and NTFS are case-insensitive by default), with both
-/// separators, so `./`, `..`, an absolute workspace path or a Windows
-/// spelling cannot slip past. A false refusal costs one turn; a missed
-/// one runs code on push.
+/// separators, after a lexical normalization (`.` dropped, `..` pops the
+/// component before it), so `./`, `.github/x/../workflows`, an absolute
+/// workspace path or a Windows spelling cannot slip past. A false refusal
+/// costs one turn; a missed one runs code on push. Ceiling: a symlink in
+/// the workspace (committed, or made by an allowlisted command) is not
+/// resolved here, so a write through one is not caught by this rule.
 fn is_ci_config(path: &str) -> bool {
     let lowered = path.to_lowercase();
-    let parts: Vec<&str> = lowered
-        .split(['/', '\\'])
-        .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
+    let mut parts: Vec<&str> = Vec::new();
+    for part in lowered.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
     parts.windows(2).any(|w| w == [".github", "workflows"])
         || parts.contains(&".circleci")
         || parts.last() == Some(&".gitlab-ci.yml")
@@ -77,6 +86,10 @@ mod tests {
             "sub/.gitlab-ci.yml",
             ".circleci/config.yml",
             ".github\\workflows\\win.yml",
+            ".github/x/../workflows/ci.yml",
+            "src/../.github/./x/../workflows/a.yml",
+            ".circleci/../.circleci/config.yml",
+            "a/b/../../.gitlab-ci.yml",
         ] {
             let m = refused("write", serde_json::json!({ "path": path, "content": "x" }));
             assert!(m.contains("CI configuration"), "{path}: {m}");

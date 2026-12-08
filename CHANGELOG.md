@@ -790,6 +790,10 @@ with one before.
   not attach it. **Model-visible: yes** (a new refusal class); a bench
   run through `CoderExecutor` after this is not comparable with one
   before on a task that touches CI files.
+  A security review then found `.github/x/../workflows/ci.yml` slipped
+  past the component check; the path is now normalized lexically first
+  (`..` pops), pinned with four such spellings (red first). Ceiling: a
+  symlink in the workspace is not resolved by the rule.
 
 - **Audit rows say which tool touched what, and which command ran**
   (B4). A coding run's effect row carried only the call id and ok or
