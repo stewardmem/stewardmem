@@ -479,6 +479,16 @@ in-place `sed`, `perl` and `awk` to `edit`. The check reads `argv`, so
 seam (`CoderExecutor` without the harness) the tool stays on the list and
 refuses at its first line unless the envelope grants exec.
 
+**Tool policy.** Every tool call in a coding run (`CoderExecutor` and
+`brain coder print`) passes the kernel's policy before it runs
+(`src/agentloop/tool_policy.rs`, attached through the coder crate's `before`
+hook). It has one rule: `write` and `edit` may not change CI configuration
+(anything under `.github/workflows/` or `.circleci/`, or a `.gitlab-ci.yml`),
+because a change there runs code on the next push. The path is compared on
+its components, lower-cased, in every argument spelling the tools accept;
+reading those files stays allowed. The rule is a constant: no argument turns
+it off.
+
 **Project instructions.** Under the harness, and in `brain coder print`, the
 first of `AGENTS.md` and `CLAUDE.md` at the workspace root that holds text is
 put in the user message ahead of the task (not in the system prompt: it is

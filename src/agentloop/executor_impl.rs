@@ -555,7 +555,9 @@ impl Executor for CoderExecutor {
             // (write/edit through the RP4 engine — a read-only env
             // refuses them at env.write_file, typed), plus the kernel's
             // mediated exec def. Every effect refusal is typed.
-            let mut registry = brain_coder_core::tools::ToolRegistry::tier1();
+            // The kernel's tool policy rides the hook (hardening B3).
+            let mut registry = brain_coder_core::tools::ToolRegistry::tier1()
+                .with_before(crate::agentloop::tool_policy::coding_tool_policy);
             if harness.is_none() || exec_commands.is_some() {
                 registry.push_def(exec_def);
             }

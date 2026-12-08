@@ -1161,6 +1161,47 @@ fn notes_rows(pool: &brain_server::Pool, detail: &str) -> Vec<String> {
         .collect()
 }
 
+/// Hardening B3: the kernel's tool policy is wired on the coding path. A
+/// write to CI configuration is refused before any effect, the model is
+/// told why, and an ordinary write in the same run lands.
+#[test]
+fn harness_refuses_writes_to_ci_configuration() {
+    let dir = temp_workdir("ci-policy");
+    let provider = Arc::new(RecordingScript::new(vec![
+        wire_run(
+            Some((
+                "call_1",
+                "write",
+                r#"{"path":".github/workflows/ci.yml","content":"on: push"}"#,
+            )),
+            None,
+        ),
+        wire_run(
+            Some(("call_2", "write", r#"{"path":"notes.txt","content":"ok"}"#)),
+            None,
+        ),
+        wire_run(None, Some("done")),
+    ]));
+    let mut rx = harness_executor(&provider)
+        .run(harness_task(&dir, false), CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    assert!(
+        !dir.join(".github/workflows/ci.yml").exists(),
+        "the CI file was not written"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).expect("the ordinary write landed"),
+        "ok"
+    );
+    let seen = provider.seen.lock().expect("seen");
+    assert!(
+        seen[1].1.iter().any(|m| m.contains("CI configuration")),
+        "the model saw the refusal: {:?}",
+        seen[1].1
+    );
+}
+
 /// Hardening B1: a project's AGENTS.md is screened before it reaches the
 /// prompt. One the screen flags is not carried at all (the prompt is no
 /// review surface, so a quarantine fails closed), the run proceeds, and

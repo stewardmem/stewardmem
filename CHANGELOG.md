@@ -775,6 +775,22 @@ with one before.
   `floor_char_boundary`, and the rest slice bytes or vectors.
   Model-visible: no.
 
+- **The coder's policy hook is wired, with one rule** (B3; operator
+  ruling 2026-12-08: wire it). The coder crate's `before` hook, documented
+  as the kernel policy's attach point, had no production caller. It is now
+  owned by the registry (`Send + Sync`, so it moves to the run thread), and
+  `CoderExecutor` and `brain coder print` attach the kernel's
+  `tool_policy`: `write` and `edit` may not change CI configuration
+  (`.github/workflows/`, `.circleci/`, `.gitlab-ci.yml`), compared on path
+  components, lower-cased, under every path key the tools accept. Reads
+  stay allowed. Pins: the spellings refused, reads and nearby paths
+  allowed, extra arguments cannot turn it off, an owned hook refuses on
+  another thread, and a scripted run's CI write is refused with no file
+  while its ordinary write lands. The bench registry (`coder_bench`) does
+  not attach it. **Model-visible: yes** (a new refusal class); a bench
+  run through `CoderExecutor` after this is not comparable with one
+  before on a task that touches CI files.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),

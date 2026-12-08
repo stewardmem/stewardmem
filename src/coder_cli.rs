@@ -218,7 +218,9 @@ pub fn print_coder(
         allowed_commands: Vec::new(),
     };
 
-    let mut registry = brain_coder_core::tools::ToolRegistry::tier1();
+    // The kernel's tool policy rides the hook (hardening B3).
+    let mut registry = brain_coder_core::tools::ToolRegistry::tier1()
+        .with_before(crate::agentloop::tool_policy::coding_tool_policy);
     // The mediated exec def rides when (and only when) the operator
     // granted exec — its first line refuses otherwise, but a surface the
     // envelope denies is noise the model need not see.

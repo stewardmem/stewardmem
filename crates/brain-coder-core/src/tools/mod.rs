@@ -91,15 +91,17 @@ impl From<EnvError> for ToolError {
 }
 
 /// The beforeToolCall hook: receives (tool name, args JSON), refuses with
-/// a reason, or allows.
-pub type BeforeToolCall<'a> = dyn Fn(&str, &str) -> Result<(), String> + 'a;
+/// a reason, or allows. Owned by the registry and `Send + Sync`, so a
+/// registry built with its policy can move to the run's thread
+/// (hardening B3: the kernel's tool policy attaches here).
+pub type BeforeToolCall<'a> = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync + 'a;
 
 /// The crate's tool registry: the SDK [`ToolDef`]s this crate defines,
 /// plus the interposition hook. `dispatch` is the ONE entry the loop
 /// (RP5) and the seam's executor use.
 pub struct ToolRegistry<'a> {
     defs: Vec<ToolDef>,
-    before: Option<&'a BeforeToolCall<'a>>,
+    before: Option<Box<BeforeToolCall<'a>>>,
 }
 
 impl<'a> ToolRegistry<'a> {
@@ -143,8 +145,13 @@ impl<'a> ToolRegistry<'a> {
     }
 
     /// Attach the interposition hook (the kernel policy's attach point).
-    pub fn with_before(mut self, before: &'a BeforeToolCall<'a>) -> Self {
-        self.before = Some(before);
+    /// It runs after the access probe and before the tool, on every call;
+    /// nothing in the call's arguments can skip it.
+    pub fn with_before(
+        mut self,
+        before: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'a,
+    ) -> Self {
+        self.before = Some(Box::new(before));
         self
     }
 
@@ -178,7 +185,7 @@ impl<'a> ToolRegistry<'a> {
             _ => return Err(ToolError::Seam("the access probe failed".into())),
         }
         // The hook second: a refusal lands before any effect.
-        if let Some(hook) = self.before
+        if let Some(hook) = &self.before
             && let Err(reason) = hook(name, args)
         {
             return Err(ToolError::Refused(reason));
@@ -620,7 +627,7 @@ mod tests {
                 Ok(())
             }
         };
-        let reg = ToolRegistry::tier0().with_before(&refused);
+        let reg = ToolRegistry::tier0().with_before(refused);
         let err = reg
             .dispatch(&env, "read", r#"{"path":"x.txt"}"#)
             .expect_err("the hook refuses");
@@ -633,6 +640,38 @@ mod tests {
             0,
             "zero writes — read-only, and the hook ran first"
         );
+    }
+
+    /// Hardening B3: the hook is owned, so a registry built with the
+    /// kernel's policy moves to the run's thread and still refuses there.
+    #[test]
+    fn an_owned_hook_travels_with_its_registry() {
+        fn assert_send<T: Send>(_: &T) {}
+        let reg = ToolRegistry::tier1().with_before(|name: &str, _args: &str| {
+            if name == "write" {
+                Err("no writes".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_send(&reg);
+        let refused = std::thread::spawn(move || {
+            let tree = TempTree::new("hook-thread");
+            let seam = TempSeam::new(tree.root.clone());
+            let env = ExecutionEnv {
+                fs: std::sync::Arc::new(seam),
+                read_only: false,
+                allow_process: false,
+                root: tree.root.to_string_lossy().into_owned(),
+                allowed_commands: Vec::new(),
+            };
+            reg.dispatch(&env, "write", r#"{"path":"a.txt","content":"x"}"#)
+                .expect_err("refused on the run thread")
+                .refusal_text()
+        })
+        .join()
+        .expect("thread");
+        assert_eq!(refused, "no writes");
     }
 
     /// THE EXIT GATE (stages note 07 §5): the scripted read-only task —
