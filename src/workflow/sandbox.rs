@@ -1004,9 +1004,13 @@ mod tests {
             &workdir,
             Duration::from_secs(10),
         ));
-        match saved {
-            Some(h) => unsafe { std::env::set_var("HOME", h) },
-            None => unsafe { std::env::remove_var("HOME") },
+        // SAFETY: the crate-wide env lock is held.
+        unsafe {
+            if let Some(h) = saved {
+                std::env::set_var("HOME", h);
+            } else {
+                std::env::remove_var("HOME");
+            }
         }
         assert!(
             !String::from_utf8_lossy(&secret.stdout).contains("SECRET-KEY"),

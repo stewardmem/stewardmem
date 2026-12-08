@@ -215,10 +215,9 @@ fn shown_lines(s: &Seen<'_>) -> Option<(usize, usize)> {
         return None;
     }
     // A read resolved by suffix (port 8) starts with a `[path ...]` line.
-    let text = match s.preview.strip_prefix("[path ") {
-        Some(rest) => rest.split_once('\n').map_or("", |(_, body)| body),
-        None => s.preview,
-    };
+    let text = s.preview.strip_prefix("[path ").map_or(s.preview, |rest| {
+        rest.split_once('\n').map_or("", |(_, body)| body)
+    });
     if text.starts_with("[the file is empty]") || text.starts_with("[offset ") {
         return None;
     }

@@ -98,10 +98,9 @@ fn read_at(
         // The seam reads text only: a directory fails here as internal.
         Err(e @ EnvError::Internal(_)) => {
             let rel = walker::display(env, path);
-            match walker::list_dir(env, &rel, MAX_ROWS) {
-                Some((entries, cut)) => Ok(render_listing(&rel, &entries, cut)),
-                None => Err(walker::read_refusal(env, path, e)),
-            }
+            walker::list_dir(env, &rel, MAX_ROWS)
+                .map(|(entries, cut)| render_listing(&rel, &entries, cut))
+                .ok_or_else(|| walker::read_refusal(env, path, e))
         }
         Err(e) => Err(walker::read_refusal(env, path, e)),
     }

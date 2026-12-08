@@ -20,10 +20,9 @@ struct Held<'p>(&'p str);
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         // A poisoned registry still holds the set; release through it.
-        let mut set = match locks().lock() {
-            Ok(set) => set,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut set = locks()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set.remove(self.0);
     }
 }

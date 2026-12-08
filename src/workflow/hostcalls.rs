@@ -133,17 +133,20 @@ fn argv0_admission(argv0: &str, allowlist: &[String]) -> Result<(), String> {
     if admitted {
         return Ok(());
     }
-    match allowlist
+    Err(allowlist
         .iter()
         .find(|e| e.ends_with('/') && argv0.starts_with(e.as_str()))
-    {
-        Some(dir) => Err(format!(
-            "argv0 {argv0} resolves to {}, outside the allowlisted directory {dir}; on a \
-             symlink farm (NixOS's {NIXOS_PROFILE_BIN}) list each program by its exact path",
-            resolved.display()
-        )),
-        None => Err(NOT_LISTED.into()),
-    }
+        .map_or_else(
+            || NOT_LISTED.into(),
+            |dir| {
+                format!(
+                    "argv0 {argv0} resolves to {}, outside the allowlisted directory {dir}; \
+                     on a symlink farm (NixOS's {NIXOS_PROFILE_BIN}) list each program by its \
+                     exact path",
+                    resolved.display()
+                )
+            },
+        ))
 }
 
 fn loopback_host(host: &str) -> bool {
@@ -1722,9 +1725,13 @@ mod tests {
         unsafe { std::env::set_var("PATH", "/server/only/bin") };
         let without = child_path_for(None);
         let with = child_path_for(Some(std::path::Path::new("/run/current-system/sw/bin")));
-        match saved {
-            Some(p) => unsafe { std::env::set_var("PATH", p) },
-            None => unsafe { std::env::remove_var("PATH") },
+        // SAFETY: the crate-wide env lock is held.
+        unsafe {
+            if let Some(p) = saved {
+                std::env::set_var("PATH", p);
+            } else {
+                std::env::remove_var("PATH");
+            }
         }
         assert_eq!(without, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
         assert_eq!(

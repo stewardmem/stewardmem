@@ -118,18 +118,21 @@ fn opt_bool(v: &Value, keys: &[&str]) -> Result<Option<bool>, ToolError> {
 fn opt_count(v: &Value, key: &str) -> Result<Option<usize>, ToolError> {
     match v.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(n) => match n.as_u64().or_else(|| {
-            // A float with no fraction (`5.0`, as some providers send
-            // numbers) is the integer; anything else is refused.
-            n.as_f64()
-                .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= u32::MAX as f64)
-                .map(|f| f as u64)
-        }) {
-            Some(n) => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
-            None => Err(refused(format!(
-                "grep: {key} must be a whole number of zero or more"
-            ))),
-        },
+        Some(n) => n
+            .as_u64()
+            .or_else(|| {
+                // A float with no fraction (`5.0`, as some providers send
+                // numbers) is the integer; anything else is refused.
+                n.as_f64()
+                    .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= u32::MAX as f64)
+                    .map(|f| f as u64)
+            })
+            .map(|n| Some(usize::try_from(n).unwrap_or(usize::MAX)))
+            .ok_or_else(|| {
+                refused(format!(
+                    "grep: {key} must be a whole number of zero or more"
+                ))
+            }),
     }
 }
 
@@ -160,12 +163,11 @@ pub fn parse_args(args: &str) -> Result<GrepArgs, ToolError> {
     if pattern.is_empty() {
         return Err(refused("grep needs a pattern"));
     }
-    let regex = match opt_bool(&v, &["regex"])? {
-        Some(r) => r,
-        None => match opt_bool(&v, &["literal"])? {
-            Some(l) => !l,
-            None => false,
-        },
+    // `regex` wins; else `literal: false` asks for a regex; else literal.
+    let regex = if let Some(r) = opt_bool(&v, &["regex"])? {
+        r
+    } else {
+        opt_bool(&v, &["literal"])?.is_some_and(|l| !l)
     };
     let ignore_case = opt_bool(&v, &["ignoreCase", "ignore_case", "i"])?.unwrap_or(false);
     let mut paths: Vec<String> = Vec::new();
@@ -314,10 +316,10 @@ fn show_line(line: &str, hit: Option<(usize, usize)>) -> String {
 fn split_glob_scope(entry: &str) -> (String, Option<String>) {
     let is_meta = |seg: &str| seg.contains(['*', '?', '[', '{']);
     let segs: Vec<&str> = entry.split('/').collect();
-    match segs.iter().position(|s| is_meta(s)) {
-        None => (entry.to_string(), None),
-        Some(i) => (segs[..i].join("/"), Some(segs[i..].join("/"))),
-    }
+    segs.iter().position(|s| is_meta(s)).map_or_else(
+        || (entry.to_string(), None),
+        |i| (segs[..i].join("/"), Some(segs[i..].join("/"))),
+    )
 }
 
 fn compile_glob(g: &str) -> Result<GlobMatcher, ToolError> {
@@ -382,10 +384,11 @@ pub fn grep_with(
     }
     let matcher = Matcher::build(args)?;
     let multiline = spans_lines(args);
-    let call_glob = match &args.glob {
-        Some(g) => Some((compile_glob(g)?, g.contains('/'))),
-        None => None,
-    };
+    let call_glob = args
+        .glob
+        .as_ref()
+        .map(|g| compile_glob(g).map(|m| (m, g.contains('/'))))
+        .transpose()?;
 
     // Resolve the scopes. Each is guarded; a missing one is named in the
     // footer, and when every scope is missing the call is refused.
@@ -424,10 +427,7 @@ pub fn grep_with(
             .to_string();
         scopes.push(Scope {
             base: rel,
-            glob: match g {
-                Some(g) => Some(compile_glob(&g)?),
-                None => None,
-            },
+            glob: g.map(|g| compile_glob(&g)).transpose()?,
             shown: walker::display(env, raw),
         });
     }

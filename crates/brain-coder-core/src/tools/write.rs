@@ -23,13 +23,13 @@ pub fn write_file(env: &ExecutionEnv, path: &str, content: &str) -> Result<Strin
     let shown = walker::display(env, path);
     path_lock::with_path_lock(&key, || {
         Ok((|| {
-            match env.fs.read(path) {
-                Ok(current) => generated::check(&shown, &current)?,
-                // A new file, or one the seam cannot read as text (a
-                // binary file, a directory): only the name is checked, and
-                // the write below refuses what cannot be written.
-                Err(_) => generated::check_name(&shown)?,
-            }
+            // A new file, or one the seam cannot read as text (a binary
+            // file, a directory): only the name is checked, and the write
+            // below refuses what cannot be written.
+            env.fs.read(path).map_or_else(
+                |_| generated::check_name(&shown),
+                |current| generated::check(&shown, &current),
+            )?;
             // `env.write_file` is the gate: a read-only env refuses here,
             // typed, before the seam is consulted (RP7's first prove).
             env.write_file(path, content).map_err(ToolError::from)
