@@ -51,7 +51,9 @@ test_count()   {
   # cannot even compile, so the first cut's full-path skips were written
   # blind and matched nothing on the runner (derived 3166, not 3164). A
   # bare name cannot be wrong about nesting. A new platform-gated sandbox
-  # test must join these skips or the badge drifts by design again.
+  # test must join these skips or the badge drifts by design again. The gjc
+  # confinement test (macOS only, v1.29.52) joined after CI run 47971930160
+  # derived 4414 against a macOS badge of 4415.
   ( cd "$REPO" && cargo test --features bench,migrate -- \
       --skip handlers::case_run::conformance::gdl_conformance_pack_run \
       --skip workflow::sandbox::tests::realized_paths_law_pinned_against_symlinked_temp \
@@ -64,6 +66,7 @@ test_count()   {
       --skip workflow::sandbox::tests::harness_kill_within_budget \
       --skip workflow::sandbox::tests::sandbox_cancel_mid_run_kills_cancelled \
       --skip workflow::sandbox::tests::sandbox_handle_drop_kills_and_reaps_mid_run \
+      --skip agentloop::executor_gjc::tests::the_child_writes_only_inside_its_allowed_paths \
       2>&1 ) \
     | grep -Eo '[0-9]+ passed' | awk '{ s+=$1 } END { print s+0 }'
 }
