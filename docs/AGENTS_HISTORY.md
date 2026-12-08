@@ -16303,3 +16303,22 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > same v1.29.52. The full gate suite ran on the combined tree, with a
 > Linux cross-clippy lane added. Nothing pushed; the tag is left to
 > `scripts/release.sh`.
+>
+> CodeQL fold-in (2026-12-08): the release line's first scan (the tag
+> at c19cdfc3) raised two alerts on the new code, both closed before
+> the next push. #112 rust/unsafe-deserialization (critical) on the pi
+> proxy's request body parse dismissed on GitHub as mitigated with the
+> guards named, each verified and pinned: the Read gate before anything
+> is dialed, the shared MAX_REQUEST_SIZE cap (413 pinned), a plain
+> Value parse into the typed decode refusing unheld shapes (400
+> pi_request_invalid), and the loopback-only upstream (503 unset,
+> non-loopback never dialed) — pins in tests/pi_route_pins.rs; the
+> residual (the Value parse is a real primitive only if the route ever
+> serves an unauthenticated principal or the cap moves) is recorded in
+> the commit, not buried. #111 rust/cleartext-logging (high) fixed at
+> the site: the tripwire boundary test no longer prints its own
+> synthetic marker values into the assert message that rides CI logs —
+> the index, never the value (af4c9c2f). Targeted lanes re-ran green
+> (the tripwire pin, tests/pi_route_pins.rs 7/7, fmt, clippy -D
+> warnings in default and bench). Nothing pushed; the tag moves to the
+> fold.

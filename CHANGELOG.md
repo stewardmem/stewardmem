@@ -118,7 +118,7 @@ features from gjc's source, each with gjc's bugs fixed.
   the tripwire boundary test printing its own synthetic marker values
   into the assert message, which rides CI logs; the message now names
   the marker's index, never its value — the tripwire's own law applied
-  to its test.
+  to its test (`af4c9c2f`).
 
 - **Coding exec runs under an OS sandbox by default**: Seatbelt on macOS,
   Landlock on Linux, which needs kernel ABI 6 and fails closed below it; a
@@ -478,6 +478,10 @@ round. Bullets above cite the user-facing ones.
 - `f2310d11` docs: plain-language pass and two doc-pin repairs
 - `2f16b8a9` docs: the roadmap's test counts match the census and the badge
 - `ac0ab62b` tests: the Ed25519 call-site table re-measured after the dead-code pass
+
+**The CodeQL fold-in, before the fifth tag push (2026-12-08).** The first scan of the release line (the tag at `c19cdfc3`) raised two alerts on the new code; both closed before the next push. `rust/unsafe-deserialization` (critical) on the pi proxy's request decode was dismissed on GitHub as mitigated with the guards named, each verified and pinned (the triage rides the commit message); `rust/cleartext-logging` (high) was fixed at the site. No wire change, no version move.
+
+- `af4c9c2f` codeql: the tripwire test's failure message names the marker's index, never its value; the pi proxy's request decode dismissal recorded (guards: the Read gate, the shared body cap, the typed decode, the loopback-only upstream — each pinned in `tests/pi_route_pins.rs`)
 
 ## [1.29.51] — 2026-12-02 — the measurement chain finds its first consumer, the port meets its gate, and the nothing-consumes law retires
 
