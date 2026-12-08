@@ -638,18 +638,23 @@ splitting a CAS/event twin).
 | `tool` | `secret_status` (status only, never material), `mediated_exec` (destructive-command refusal), `knowledge_suggest` (domain-scoped, quarantine-clean, sanitized) | always allowed | `workflow/hostcall/tool/...` ok/denied |
 | `log` | structured emit (no raw payload echo) | always allowed | dispatch audit ok |
 | `session` | sanitized run-state read (unprivileged view) | always allowed | dispatch audit ok |
-| `exec` | argv-only, operator allowlist (`BRAIN_ENGINE_EXEC_ALLOWLIST`, empty = deny all), cwd pinned (`BRAIN_ENGINE_WORKDIR`), no shell, 64 KiB output caps per stream, 30 s bound, output sanitized | denied unless the operator allowlist is non-empty AND the engine holds the explicit per-engine allow; global deny still outranks any per-engine grant for other caps | `workflow/hostcall/exec/{ok\|denied}` |
+| `exec` | argv-only, operator allowlist on argv[0] (`BRAIN_ENGINE_EXEC_ALLOWLIST`, empty = deny all; arguments are not restricted), no shell, 64 KiB output caps per stream, output sanitized. Runs under the OS backend `BRAIN_ENGINE_SANDBOX_BACKEND` selects, by default the platform's (macOS `sandbox-exec`, Linux Landlock); `inherited` runs it with no OS boundary, and a coding run then refuses exec. The child leads its own process group, killed whole on exit, deadline or cancel. A coding run's exec runs in the run's worktree for at most `BRAIN_CODER_EXEC_TIMEOUT_SECS` (300 s) or the run's wall time left, whichever is smaller; the kernel hostcall path keeps `BRAIN_ENGINE_WORKDIR` and its 25 s test bound | denied unless the operator allowlist is non-empty AND the engine holds the explicit per-engine allow; global deny still outranks any per-engine grant for other caps | `workflow/hostcall/exec/{ok\|denied}` |
 | `http` | egress mediation on the shared hardened client (redirects refused, 5 s/15 s); destination host must be in `BRAIN_ENGINE_HTTP_ALLOWLIST`; remote = HTTPS only, loopback may speak http | http allowed by profile + handler-level allowlist gate (deny-by-default) | `workflow/hostcall/http/{ok\|denied}` |
 | `events` | outbox-only door: `workflow/*` topics, ≤64 KiB payload, idempotency key required | events allowed by profile | `workflow/hostcall/events/{ok\|denied}` |
 | `ui` | named refusal — `reserved: lands with Cockpit` | prompts → Denied server-side | dispatch audit denied |
 
-Honest ceilings: the hostcall mediation gates the boundary AND (v1.28.92) the
-loop-exec path runs OS-bounded (deny-default sandbox-exec / Landlock,
-fail-closed on unavailable backend) — but neither is a sandbox for hostile
-code running inside an engine (worker-thread isolation is not a
-security boundary); exec timeout is the fixed 30 s budget default (the per-op
-budget seam lands with the GUI crank); DNS-rebinding across the egress
-client's connection-pool TTL remains the documented webhook ceiling.
+Honest ceilings: the hostcall mediation gates the boundary AND the exec path
+runs OS-bounded by default (deny-default sandbox-exec / Landlock, fail-closed
+on an unavailable backend; the default since the parity-harden round, before
+it only under the `enterprise` profile or an explicit knob) — but neither is
+a sandbox for hostile code running inside an engine (worker-thread isolation
+is not a security boundary). Under Seatbelt the profile also denies reading
+and writing `$HOME/.ssh` and `$HOME/.config/brain-server`. Landlock cannot
+deny a subpath inside a granted path, so a Linux exec child can still read
+whatever the service user can read, including the store. A Linux kernel
+below Landlock ABI 6 (mainline 6.12) refuses exec by name. DNS-rebinding
+across the egress client's connection-pool TTL remains the documented
+webhook ceiling.
 
 ---
 

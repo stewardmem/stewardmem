@@ -98,8 +98,10 @@ pub(crate) fn coding_exec_tool(
     let allowed = crate::workflow::hostcalls::exec_allowlist().join(", ");
     let description = format!(
         "Run one command in the workspace and return its exit code, stdout and stderr. \
-         argv is an array (no shell: no pipes, redirects, && or globbing). Allowed \
-         commands: {allowed}."
+         argv is an array and there is no shell, so pipes, redirects, && and globbing \
+         are not interpreted. The allowlist decides which programs run; their arguments \
+         are not restricted. Commands run in an OS sandbox: no network, and no writes \
+         outside the workspace and the temp directory. Allowed commands: {allowed}."
     );
     ToolDef::new(
         brain_coder_core::loop_::run_loop::EXEC_TOOL,
@@ -111,6 +113,9 @@ pub(crate) fn coding_exec_tool(
                     "process execution disabled by environment".into(),
                 ));
             }
+            // Hardening A1: a coding run never execs without an OS
+            // boundary; the refusal names why, before anything is parsed.
+            crate::workflow::sandbox::exec_boundary().map_err(EnvError::Denied)?;
             let body = argv_body(input)?;
             // gjc port 7: a command one of the coding tools serves is
             // refused with that tool's name, before anything runs.
@@ -140,6 +145,11 @@ pub(crate) const CODING_EXEC_SCHEMA: &str = r#"{"type":"object","required":["arg
 /// granted, or an empty allowlist that refuses everything).
 pub(crate) fn coding_exec_commands(granted: bool) -> Option<Vec<String>> {
     if !granted {
+        return None;
+    }
+    // Hardening A1: no OS boundary, no exec on offer.
+    if let Err(reason) = crate::workflow::sandbox::exec_boundary() {
+        tracing::warn!(%reason, "coding exec not offered");
         return None;
     }
     let list = crate::workflow::hostcalls::exec_allowlist();
@@ -335,6 +345,45 @@ mod tests {
             .execute(&parent_posture(), r#"{"argv":["/bin/echo","still-runs"]}"#)
             .unwrap();
         assert!(out.contains("still-runs"), "{out}");
+    }
+
+    /// Hardening A1: with the inherited knob a coding run offers no exec,
+    /// and the tool refuses by name before anything runs.
+    #[test]
+    fn coding_exec_refuses_an_unconfined_run() {
+        let _g = crate::test_support::lock_env();
+        unsafe {
+            std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/echo");
+            std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", "inherited");
+        }
+        assert_eq!(coding_exec_commands(true), None, "no exec offered");
+        register_sqlite_vec();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mgr = crate::pool::SqliteConnectionManager::file(tmp.path());
+        let pool: crate::Pool = r2d2::Pool::builder().max_size(2).build(mgr).unwrap();
+        run_migration(&mut pool.get().unwrap(), config::DB_MMAP_SIZE_MIB).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let def = coding_exec_tool(
+            Arc::new(SqliteWorkflowHost::new(pool)),
+            "agentloop",
+            dir.path().to_path_buf(),
+            None,
+            None,
+        );
+        let err = def
+            .execute(&parent_posture(), r#"{"argv":["/bin/echo","ran"]}"#)
+            .unwrap_err();
+        assert!(
+            matches!(&err, EnvError::Denied(m) if m.contains("exec needs an OS boundary")),
+            "{err:?}"
+        );
+        unsafe { std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND") };
+        assert_eq!(
+            coding_exec_commands(true),
+            Some(vec!["/bin/echo".to_string()]),
+            "the platform boundary offers it"
+        );
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
     }
 
     #[test]

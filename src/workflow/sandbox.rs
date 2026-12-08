@@ -1,10 +1,10 @@
 //! The OS boundary for the exec path.
 //!
 //! The ONE process path stays `hostcalls::exec_effect_in` (behind
-//! `exec_effect_for`); when the
-//! operator's knob (or the enterprise profile default) selects an OS
-//! backend, the same screened argv runs under a real confinement boundary
-//! instead of the same-user inherited posture. Three laws shape everything
+//! `exec_effect_for`); the selected OS backend (by default the platform's:
+//! Seatbelt on macOS, Landlock on Linux) runs the same screened argv under
+//! a real confinement boundary instead of the same-user inherited posture,
+//! which only an explicit `inherited` knob selects. Three laws shape everything
 //! here:
 //!
 //! 1. **Deny-default, compiled-in.** The Seatbelt profile is a `const` —
@@ -108,21 +108,36 @@ pub(crate) fn join_bounded(reader: std::thread::JoinHandle<Vec<u8>>) -> Vec<u8> 
 // ── selection ────────────────────────────────────────────────────────────
 
 /// The operator knob: which backend the exec path wraps its spawns in.
-/// Unset + non-enterprise profile → `None` (the inherited posture, exactly
-/// today's behavior). An unknown value is a named refusal, never a silent
-/// inherit — the operator asked for something this build does not name.
-pub(crate) fn selected_backend_for_exec() -> Result<Option<Backend>, String> {
+/// Unset → the platform's OS backend on every profile (hardening A1:
+/// macOS `sandbox-exec`, Linux `landlock`). `inherited` stays available
+/// and keeps its meaning: screened, same-user, no OS boundary. An unknown
+/// value is a named refusal, never a silent inherit — the operator asked
+/// for something this build does not name.
+pub(crate) fn selected_backend_for_exec() -> Result<Backend, String> {
     match std::env::var("BRAIN_ENGINE_SANDBOX_BACKEND") {
         Ok(raw) if !raw.trim().is_empty() => Backend::from_knob(&raw)
-            .map(Some)
             .ok_or_else(|| format!("BRAIN_ENGINE_SANDBOX_BACKEND names no known backend: '{raw}'")),
-        _ => {
-            if crate::config::model_profile() == crate::config::PROFILE_ENTERPRISE {
-                Ok(Some(Backend::platform_default()))
-            } else {
-                Ok(None)
-            }
-        }
+        _ => Ok(Backend::platform_default()),
+    }
+}
+
+/// The backend a coding run's exec runs under, or the reason it has none.
+/// A coding run never execs unconfined: the inherited posture, or a
+/// backend this platform does not build, refuses by name, and the prompt
+/// then does not offer the tool.
+pub(crate) fn exec_boundary() -> Result<Backend, String> {
+    match selected_backend_for_exec()? {
+        Backend::Inherited => Err("exec needs an OS boundary; \
+             BRAIN_ENGINE_SANDBOX_BACKEND=inherited runs commands without one, so a \
+             coding run does not offer exec. Unset it to use the platform's sandbox"
+            .into()),
+        Backend::Landlock if !cfg!(target_os = "linux") => Err("exec needs an OS boundary; \
+             the landlock backend is not built on this platform"
+            .into()),
+        Backend::SandboxExec if !cfg!(target_os = "macos") => Err("exec needs an OS boundary; \
+             the sandbox-exec backend is not built on this platform"
+            .into()),
+        backend => Ok(backend),
     }
 }
 
@@ -140,10 +155,20 @@ pub(crate) fn effective_budget(spec_budget: Duration, handler_budget: Duration) 
 /// writes scoped to the two realized subpaths rendered by
 /// [`seatbelt_profile`]; network denied explicitly (defense against
 /// allow-creep — a future grant can never silently re-open it).
+///
+/// Measured 2026-12-08 against a real `cargo build` and `cargo test`
+/// (hardening A1): without `process-fork` nothing that spawns a child
+/// runs (`fork: Operation not permitted`), without `sysctl-read` a Rust
+/// test binary aborts at start, the rustup proxy writes `/dev/null`, and
+/// build tools signal their own children (scoped to this sandbox).
 const SEATBELT_PROFILE: &str = r#"(version 1)
 (deny default)
 (allow file-read*)
 (allow process-exec)
+(allow process-fork)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-write-data (literal "/dev/null"))
 (allow file-write* (subpath "{WORKDIR}"))
 (allow file-write* (subpath "{TMPDIR}"))
 (deny network*)
@@ -167,10 +192,46 @@ pub(crate) fn check_profile_safe(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn seatbelt_profile(workdir_real: &Path, tmpdir_real: &Path) -> String {
-    SEATBELT_PROFILE
+/// The directories under the service user's home that hold keys and the
+/// server's token (`docs/configuration.md`): a sandboxed command has no
+/// reason to read them.
+const SECRET_DIRS: [&str; 2] = [".ssh", ".config/brain-server"];
+
+/// The realized paths of [`SECRET_DIRS`] under `home` (hardening A1, part
+/// 3). A directory that exists is canonicalized, so a symlinked `.ssh`
+/// denies its target; one that does not is denied at its textual path.
+/// A path carrying a profile metacharacter, or no known home, is a
+/// refusal: the profile is never rendered without its deny list.
+pub(crate) fn secret_read_denies(home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let home = home.ok_or_else(|| {
+        "HOME is not set; the sandbox cannot name the secret directories to deny".to_string()
+    })?;
+    let home = realized(home)?;
+    SECRET_DIRS
+        .iter()
+        .map(|rel| {
+            let path = home.join(rel);
+            let path = std::fs::canonicalize(&path).unwrap_or(path);
+            check_profile_safe(&path)?;
+            Ok(path)
+        })
+        .collect()
+}
+
+/// Render the profile: the compiled-in text, then one deny line per secret
+/// directory. Seatbelt applies the last matching rule, so the denies come
+/// after the read-everywhere grant and win over it.
+fn seatbelt_profile(workdir_real: &Path, tmpdir_real: &Path, denied: &[PathBuf]) -> String {
+    let mut profile = SEATBELT_PROFILE
         .replace("{WORKDIR}", &workdir_real.to_string_lossy())
-        .replace("{TMPDIR}", &tmpdir_real.to_string_lossy())
+        .replace("{TMPDIR}", &tmpdir_real.to_string_lossy());
+    for path in denied {
+        profile.push_str(&format!(
+            "(deny file-read* file-write* (subpath \"{}\"))\n",
+            path.to_string_lossy()
+        ));
+    }
+    profile
 }
 
 // ── the handle: RAII kill + reap on every path out ───────────────────────
@@ -348,7 +409,9 @@ fn prepare_seatbelt(spec: &SandboxSpec) -> Result<PreparedSeatbelt, SandboxOutco
     let tmpdir_real = realized(&tmpdir).map_err(refuse)?;
     check_profile_safe(&workdir_real).map_err(refuse)?;
     check_profile_safe(&tmpdir_real).map_err(refuse)?;
-    let profile = seatbelt_profile(&workdir_real, &tmpdir_real);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let denied = secret_read_denies(home.as_deref()).map_err(refuse)?;
+    let profile = seatbelt_profile(&workdir_real, &tmpdir_real, &denied);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -425,13 +488,54 @@ pub(crate) enum Enforcement {
 
 /// Enforcement honesty: a requested boundary that the kernel cannot fully
 /// enforce is a named refusal, never unconfined execution.
+/// What the running kernel says about Landlock, for the refusal text.
 #[cfg(any(test, target_os = "linux"))]
-pub(crate) fn enforcement_decision(enforced: Enforcement) -> Result<(), String> {
+pub(crate) enum KernelLandlock {
+    /// Not built into the kernel (`ENOSYS`).
+    Missing,
+    /// Built but not enabled (`EOPNOTSUPP`).
+    Disabled,
+    /// Available at this ABI version.
+    Abi(i32),
+}
+
+/// The Landlock ABI exec needs: `ABI_V` in the Linux worker (ABI 6,
+/// mainline Linux 6.12). Keep the two in step.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) const LANDLOCK_ABI_FLOOR: i32 = 6;
+
+/// The refusal when the kernel cannot fully enforce the ruleset: it names
+/// the kernel's ABI and the one exec needs, and states what the inherited
+/// knob does (a fact, not a recommendation).
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn landlock_refusal(kernel: KernelLandlock) -> String {
+    let floor = LANDLOCK_ABI_FLOOR;
+    let found = match kernel {
+        KernelLandlock::Missing => "Landlock is not in this kernel".to_string(),
+        KernelLandlock::Disabled => {
+            "this kernel has Landlock but it is not enabled (the lsm= boot list)".to_string()
+        }
+        KernelLandlock::Abi(n) if n < floor => format!("this kernel's Landlock ABI is {n}"),
+        KernelLandlock::Abi(n) => {
+            return format!(
+                "sandbox unavailable: landlock not fully enforced at this kernel's ABI {n}"
+            );
+        }
+    };
+    format!(
+        "sandbox unavailable: {found}; exec needs {floor} (Linux 6.12). \
+         BRAIN_ENGINE_SANDBOX_BACKEND=inherited runs commands without an OS boundary."
+    )
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn enforcement_decision(
+    enforced: Enforcement,
+    kernel: KernelLandlock,
+) -> Result<(), String> {
     match enforced {
         Enforcement::Fully => Ok(()),
-        Enforcement::Partially | Enforcement::Not => {
-            Err("sandbox unavailable: landlock not fully enforced".to_string())
-        }
+        Enforcement::Partially | Enforcement::Not => Err(landlock_refusal(kernel)),
     }
 }
 
@@ -443,13 +547,29 @@ mod landlock {
     // scope through the glob above, and an unqualified `landlock::...` here
     // would be ambiguous with it.
     use ::landlock::{
-        ABI, Access, AccessFs, AccessNet, BitFlags, PathBeneath, PathFd, Ruleset, RulesetAttr,
-        RulesetCreated, RulesetCreatedAttr, RulesetStatus,
+        ABI, Access, AccessFs, AccessNet, BitFlags, LandlockStatus, PathBeneath, PathFd, Ruleset,
+        RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus,
     };
 
     // Newest fixed ABI: on older kernels the crate degrades best-effort and
     // the enforcement refusal above fires — honest, never half-confined.
+    // Kept in step with LANDLOCK_ABI_FLOOR, which the refusal names.
     const ABI_V: ABI = ABI::V6;
+
+    /// The kernel's own report, for the refusal text. `ABI` is
+    /// non-exhaustive, so its number is read from its `Display`.
+    fn kernel_landlock(status: LandlockStatus) -> KernelLandlock {
+        match status {
+            LandlockStatus::Available {
+                effective_abi,
+                kernel_abi,
+            } => KernelLandlock::Abi(
+                kernel_abi.unwrap_or_else(|| effective_abi.to_string().parse().unwrap_or(0)),
+            ),
+            LandlockStatus::NotEnabled => KernelLandlock::Disabled,
+            LandlockStatus::NotImplemented => KernelLandlock::Missing,
+        }
+    }
 
     fn add_path_rule(
         created: RulesetCreated,
@@ -498,11 +618,14 @@ mod landlock {
             // so a refused run cannot leave a confined orphan. Children
             // created on this (now restricted) thread inherit the
             // restriction; the thread dies after reaping.
-            if let Err(reason) = enforcement_decision(match status.ruleset {
-                RulesetStatus::FullyEnforced => Enforcement::Fully,
-                RulesetStatus::PartiallyEnforced => Enforcement::Partially,
-                RulesetStatus::NotEnforced => Enforcement::Not,
-            }) {
+            if let Err(reason) = enforcement_decision(
+                match status.ruleset {
+                    RulesetStatus::FullyEnforced => Enforcement::Fully,
+                    RulesetStatus::PartiallyEnforced => Enforcement::Partially,
+                    RulesetStatus::NotEnforced => Enforcement::Not,
+                },
+                kernel_landlock(status.landlock),
+            ) {
                 return SandboxOutcome::refused(reason);
             }
 
@@ -724,14 +847,17 @@ mod tests {
         unsafe {
             std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND");
         }
-        // Unset + non-enterprise profile → the inherited posture.
-        assert_eq!(selected_backend_for_exec(), Ok(None));
+        // Hardening A1: unset selects the platform's OS backend on every
+        // profile (macOS: sandbox-exec; Linux: landlock), never inherited.
+        assert_eq!(selected_backend_for_exec(), Ok(Backend::platform_default()));
+        #[cfg(target_os = "macos")]
+        assert_eq!(selected_backend_for_exec(), Ok(Backend::SandboxExec));
 
         for named in ["inherited", "sandbox-exec", "landlock"] {
             unsafe { std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", named) };
             assert_eq!(
                 selected_backend_for_exec(),
-                Ok(Some(Backend::from_knob(named).unwrap()))
+                Ok(Backend::from_knob(named).unwrap())
             );
         }
         for unnamed in ["gvisor", "allow-everything", "sandbox exec"] {
@@ -754,13 +880,13 @@ mod tests {
         }
         let selected =
             selected_backend_for_exec().expect("enterprise selects the platform backend");
-        assert_eq!(selected, Some(Backend::platform_default()));
+        assert_eq!(selected, Backend::platform_default());
         unsafe {
             std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", "sandbox-exec");
         }
         assert_eq!(
             selected_backend_for_exec(),
-            Ok(Some(Backend::SandboxExec)),
+            Ok(Backend::SandboxExec),
             "an explicit knob outranks the profile default"
         );
         unsafe {
@@ -769,9 +895,133 @@ mod tests {
         }
     }
 
+    /// Hardening A1: the inherited knob is not an OS boundary, and the
+    /// coding path's check says so by name. Landlock off Linux is named too.
+    #[test]
+    fn exec_boundary_refuses_the_inherited_posture_by_name() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", "inherited") };
+        let err = exec_boundary().expect_err("inherited is not a boundary");
+        assert!(err.contains("exec needs an OS boundary"), "{err}");
+        assert!(err.contains("BRAIN_ENGINE_SANDBOX_BACKEND"), "{err}");
+        unsafe { std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND") };
+        assert_eq!(exec_boundary(), Ok(Backend::platform_default()));
+        #[cfg(not(target_os = "linux"))]
+        {
+            unsafe { std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", "landlock") };
+            let err = exec_boundary().expect_err("no landlock off Linux");
+            assert!(err.contains("not built on this platform"), "{err}");
+            unsafe { std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND") };
+        }
+    }
+
+    /// Hardening A1: a Landlock refusal names the kernel's ABI and the one
+    /// exec needs, and says what the inherited knob does.
+    #[test]
+    fn a_landlock_refusal_names_the_kernels_abi() {
+        let old = landlock_refusal(KernelLandlock::Abi(4));
+        assert!(old.contains("this kernel's Landlock ABI is 4"), "{old}");
+        assert!(old.contains("exec needs 6 (Linux 6.12)"), "{old}");
+        assert!(
+            old.contains(
+                "BRAIN_ENGINE_SANDBOX_BACKEND=inherited runs commands without an OS boundary"
+            ),
+            "{old}"
+        );
+        assert!(landlock_refusal(KernelLandlock::Missing).contains("not in this kernel"));
+        assert!(landlock_refusal(KernelLandlock::Disabled).contains("not enabled"));
+    }
+
+    /// Hardening A1, part 3: the read-deny list is `$HOME/.ssh` and
+    /// `$HOME/.config/brain-server`, refused (never rendered) when a path
+    /// carries a profile metacharacter, and refused when HOME is unknown.
+    #[test]
+    fn the_secret_read_denies_come_from_home() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        let real = home.path().canonicalize().unwrap();
+        let denied = secret_read_denies(Some(home.path())).unwrap();
+        assert_eq!(
+            denied,
+            vec![real.join(".ssh"), real.join(".config/brain-server")]
+        );
+        let bad = home.path().join("we(ird");
+        std::fs::create_dir_all(&bad).unwrap();
+        let err = secret_read_denies(Some(&bad)).expect_err("metacharacter");
+        assert!(err.contains("profile metacharacter"), "{err}");
+        assert!(secret_read_denies(None).is_err());
+    }
+
+    /// Hardening A1: the rendered profile, pinned whole (as gjc's is).
+    #[test]
+    fn the_confinement_profile_is_pinned() {
+        let rendered = seatbelt_profile(
+            Path::new("/w"),
+            Path::new("/t"),
+            &[
+                PathBuf::from("/h/.ssh"),
+                PathBuf::from("/h/.config/brain-server"),
+            ],
+        );
+        assert_eq!(
+            rendered,
+            "(version 1)\n\
+             (deny default)\n\
+             (allow file-read*)\n\
+             (allow process-exec)\n\
+             (allow process-fork)\n\
+             (allow signal (target same-sandbox))\n\
+             (allow sysctl-read)\n\
+             (allow file-write-data (literal \"/dev/null\"))\n\
+             (allow file-write* (subpath \"/w\"))\n\
+             (allow file-write* (subpath \"/t\"))\n\
+             (deny network*)\n\
+             (deny file-read* file-write* (subpath \"/h/.ssh\"))\n\
+             (deny file-read* file-write* (subpath \"/h/.config/brain-server\"))\n"
+        );
+    }
+
+    /// Hardening A1, part 3, run for real: under Seatbelt a command cannot
+    /// read a file planted in a denied subpath, and can read the worktree.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn seatbelt_denies_reading_the_secret_dirs() {
+        let _g = env_lock();
+        let home = scratch_dir("deny-home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_test"), "SECRET-KEY").unwrap();
+        let workdir = scratch_dir("deny-work");
+        std::fs::write(workdir.join("ok.txt"), "WORKTREE-TEXT").unwrap();
+        let saved = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", &home) };
+        let secret = seatbelt().run(spec(
+            &["/bin/cat", &home.join(".ssh/id_test").to_string_lossy()],
+            &workdir,
+            Duration::from_secs(10),
+        ));
+        let open = seatbelt().run(spec(
+            &["/bin/cat", "ok.txt"],
+            &workdir,
+            Duration::from_secs(10),
+        ));
+        match saved {
+            Some(h) => unsafe { std::env::set_var("HOME", h) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        assert!(
+            !String::from_utf8_lossy(&secret.stdout).contains("SECRET-KEY"),
+            "the denied file was read: {:?}",
+            secret.status
+        );
+        assert!(!matches!(secret.status, SandboxStatus::Exited { code: 0 }));
+        assert_eq!(String::from_utf8_lossy(&open.stdout), "WORKTREE-TEXT");
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
     #[test]
     fn profile_is_deny_default_by_construction() {
-        let rendered = seatbelt_profile(Path::new("/somewhere"), Path::new("/tmp-elsewhere"));
+        let rendered = seatbelt_profile(Path::new("/somewhere"), Path::new("/tmp-elsewhere"), &[]);
         assert!(rendered.starts_with("(version 1)"));
         assert!(rendered.contains("(deny default)"));
         assert!(rendered.contains("(deny network*)"));
@@ -849,7 +1099,7 @@ mod tests {
                 "realization must be a fixed point"
             );
             // What the renderer receives is the realized form, never the alias.
-            let rendered = seatbelt_profile(&realized_dir, &realized_dir);
+            let rendered = seatbelt_profile(&realized_dir, &realized_dir, &[]);
             assert!(rendered.contains(&realized_dir.to_string_lossy().to_string()));
             assert!(
                 !rendered.contains("/alias/"),
@@ -865,11 +1115,14 @@ mod tests {
 
     #[test]
     fn enforcement_decision_refuses_partial_and_absent_enforcement() {
-        assert_eq!(enforcement_decision(Enforcement::Fully), Ok(()));
+        assert_eq!(
+            enforcement_decision(Enforcement::Fully, KernelLandlock::Abi(6)),
+            Ok(())
+        );
         for refused in [Enforcement::Partially, Enforcement::Not] {
-            let err = enforcement_decision(refused)
+            let err = enforcement_decision(refused, KernelLandlock::Abi(4))
                 .expect_err("a requested boundary that cannot enforce must refuse");
-            assert_eq!(err, "sandbox unavailable: landlock not fully enforced");
+            assert_eq!(err, landlock_refusal(KernelLandlock::Abi(4)));
         }
     }
 

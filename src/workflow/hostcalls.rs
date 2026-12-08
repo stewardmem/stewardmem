@@ -544,11 +544,11 @@ pub(crate) fn exec_effect_in(body: &str, root: &ExecRoot) -> Result<ExecOutput, 
         return Err("workdir does not exist".into());
     }
 
-    // The OS boundary wraps INSIDE the one process path: when the knob (or
-    // the enterprise default) selects a backend, the same screened argv
-    // runs under it; with none selected, the spawn below stays
-    // byte-for-byte today's inherited posture.
-    if let Some(backend) = crate::workflow::sandbox::selected_backend_for_exec()? {
+    // The OS boundary wraps INSIDE the one process path: the selected
+    // backend (by default the platform's) runs the same screened argv;
+    // only an explicit `inherited` takes the plain spawn below.
+    let backend = crate::workflow::sandbox::selected_backend_for_exec()?;
+    if backend != brain_engine_sdk::sandbox::Backend::Inherited {
         use brain_engine_sdk::sandbox::{KillReason, SandboxStatus};
         let mut full_argv = Vec::with_capacity(argv.len() + 1);
         full_argv.push(argv0.clone());
@@ -1566,10 +1566,14 @@ mod tests {
     }
 
     /// Hardening A2: the child leads its own process group, never the
-    /// server's (so a group kill can never reach the server).
+    /// server's (so a group kill can never reach the server). Run on the
+    /// inherited path: `/bin/ps` is setuid and an OS sandbox refuses it.
+    /// The sandboxed path's group is proven by the group-kill pin above,
+    /// which can only pass if the child leads its group.
     #[test]
     fn exec_child_leads_its_own_process_group() {
         let _g = env_lock();
+        unsafe { std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", "inherited") };
         let root = tempfile::tempdir().unwrap();
         let script = allow_script(root.path(), "pg.sh", "/bin/ps -o pgid= -p $$");
         let out = exec_effect_in(
@@ -1585,7 +1589,10 @@ mod tests {
         let ours = String::from_utf8_lossy(&ours.stdout).trim().to_string();
         assert!(!child_group.is_empty(), "ps printed: {out:?}");
         assert_ne!(child_group, ours, "the child is not in the server's group");
-        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+        unsafe {
+            std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST");
+            std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND");
+        }
     }
 
     #[test]

@@ -457,8 +457,12 @@ and the footer says when a file hit the per-file cap and which `skip`
 shows the next files.
 
 **Running commands.** The kernel's mediated `exec` tool takes an argv array
-(no shell) and admits only `BRAIN_ENGINE_EXEC_ALLOWLIST`'s entries, after the
-danger screen and under the sandbox the operator selected. In a coding run it
+(no shell) and admits only `BRAIN_ENGINE_EXEC_ALLOWLIST`'s entries by
+argv[0], after the danger screen; the arguments are not restricted. It runs
+under the OS sandbox `BRAIN_ENGINE_SANDBOX_BACKEND` selects, by default the
+platform's (macOS `sandbox-exec`, Linux Landlock): no network, and writes
+only in the workspace and the temp directory. A coding run never runs exec
+without one: with `inherited` the tool is not offered and refuses by name. In a coding run it
 runs in the run's own workspace (for a chat run, the detached worktree), never
 in the server's directory, for at most `BRAIN_CODER_EXEC_TIMEOUT_SECS`
 (default 300 s) per call. Under the coding harness, and in `brain coder

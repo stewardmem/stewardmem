@@ -68,6 +68,7 @@ test_count()   {
       --skip workflow::sandbox::tests::harness_kill_within_budget \
       --skip workflow::sandbox::tests::sandbox_cancel_mid_run_kills_cancelled \
       --skip workflow::sandbox::tests::sandbox_handle_drop_kills_and_reaps_mid_run \
+      --skip workflow::sandbox::tests::seatbelt_denies_reading_the_secret_dirs \
       --skip agentloop::executor_gjc::tests::the_child_writes_only_inside_its_allowed_paths \
       2>&1 ) \
     | grep -Eo '[0-9]+ passed' | awk '{ s+=$1 } END { print s+0 }'

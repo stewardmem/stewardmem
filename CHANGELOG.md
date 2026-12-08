@@ -710,6 +710,33 @@ with one before.
   sandbox tests now share the crate-wide env lock, so they cannot set the
   allowlist under the exec pins. Model-visible: no.
 
+- **Exec runs under an OS sandbox by default, and a coding run never
+  runs it without one** (A1; operator ruling 2026-12-08: Linux defaults
+  to Landlock and fails closed). `BRAIN_ENGINE_SANDBOX_BACKEND` unset now
+  selects the platform's backend on every profile (macOS `sandbox-exec`,
+  Linux `landlock`); before, only the `enterprise` profile did, and every
+  other profile ran exec as the service user with no OS boundary.
+  `inherited` keeps its meaning (and, on the kernel hostcall path, now
+  actually runs: it used to be refused as "not an OS boundary"). A coding
+  run refuses exec by name without a boundary and its prompt does not
+  offer the tool. The Seatbelt profile now denies reading and writing
+  `$HOME/.ssh` and `$HOME/.config/brain-server`, and it gained the four
+  grants a real build needs, measured against `cargo build` and `cargo
+  test`: `process-fork` (without it nothing that spawns a child ran),
+  `sysctl-read` (a Rust test binary aborted without it), writes to
+  `/dev/null`, and signals within the sandbox. A Landlock refusal names
+  the kernel's ABI and the one exec needs (6, Linux 6.12). The tool
+  description and the prompt's exec section now say that arguments are
+  not restricted and what the sandbox denies. Pins: the unset knob, the
+  inherited refusal, the ABI text, the deny list, the whole profile text,
+  and (macOS only, on the badge skip list) a planted secret that Seatbelt
+  will not let a command read while the worktree stays readable. The
+  Linux result comes from the tag's CI run; the code type-checks for
+  Linux here. **Model-visible: yes** (the exec tool description and the
+  prompt's exec section); a bench run after this is not comparable with
+  one before on prompt surface. `CODING_SYSTEM_PROMPT` and the seed are
+  unchanged.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),

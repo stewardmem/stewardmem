@@ -120,8 +120,10 @@ fn exec_section(commands: &[String]) -> String {
         "\nRunning commands:\n\
 - exec: run one command and see its exit code, stdout and stderr. Pass \
 `argv` as an array, for example {{\"argv\": [\"cargo\", \"test\"]}}. \
-There is no shell: no pipes, redirects, `&&` or globbing.\n\
-- Allowed commands: {}. Anything else is refused.\n\
+There is no shell, so pipes, redirects, `&&` and globbing are not interpreted.\n\
+- Allowed commands: {}. Anything else is refused. The arguments are not \
+restricted. Commands run in a sandbox with no network, and can write only in \
+the workspace and the temp directory.\n\
 - Use it to check your work: build and run the tests after an edit, and \
 read the failures. Run the narrowest test that covers your change first.\n",
         commands.join(", ")
