@@ -18,6 +18,12 @@
 # concurrency at job or workflow level anyway.
 name: 'Build + deploy docs (mdBook)'
 description: 'Build the mdBook site and deploy it to GitHub Pages'
+outputs:
+  page_url:
+    description: 'The deployed Pages URL'
+    # Only the successful attempt has outputs; `||` also tolerates the retry
+    # steps being skipped, which happens on the common first-attempt success.
+    value: ${{ steps.deploy-1.outputs.page_url || steps.deploy-2.outputs.page_url || steps.deploy-3.outputs.page_url }}
 runs:
   using: 'composite'
   steps:
@@ -36,13 +42,53 @@ runs:
       uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
       with:
         path: ./book
-    - name: Deploy to GitHub Pages
-      id: deployment
+    # The deploy step can fail ~0.5s after a green upload because the artifact
+    # listing deploy-pages reads is eventually consistent: the just-finalized
+    # `github-pages` artifact is briefly absent (actions/deploy-pages#451).
+    # Measured visibility tails run to ~46s, with one 60s case.
+    #
+    # A REST pre-check does not help — `GET /actions/artifacts` reads a
+    # different service and still races (renovatebot/renovate#48385 and
+    # #48393). Neither does upload-pages-artifact's `artifact_id` output:
+    # deploy-pages v5.0.1 has no input for it (actions/deploy-pages#399 is
+    # unmerged). So the retry has to be around the deploy step itself.
+    #
+    # Never re-upload between attempts: a second `github-pages` artifact in
+    # the same run makes deploy-pages fail with `Multiple artifacts named
+    # "github-pages" were unexpectedly found`, which is exactly what a job
+    # re-run of the original failure produces.
+    - name: Deploy to GitHub Pages (attempt 1)
+      id: deploy-1
+      continue-on-error: true
       uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       with:
-        # 15 minutes (the action's default is 10): one of the two docs-deploy
-        # infra flakes in the 2026-11-09..14 window was the deploy poller
-        # hitting exactly the default ceiling ("Timeout reached, aborting!"
-        # at 620s) while the mdBook build itself was green. The other flake
-        # (artifact-metadata fetch) is Pages-API-side and stays a re-run.
-        timeout: '900000'
+        # 10 minutes is the action's MAX_TIMEOUT (600000 ms). The old 900000
+        # was silently clamped to this, so it never bought the 15 minutes its
+        # comment claimed. The 2026-11-09 poller flake hit this same ceiling.
+        timeout: '600000'
+    - name: Wait for the artifacts listing to catch up
+      if: steps.deploy-1.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+    - name: Deploy to GitHub Pages (attempt 2)
+      id: deploy-2
+      if: steps.deploy-1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      with:
+        timeout: '600000'
+    - name: Wait out a slow artifacts listing
+      # The second wait is longer: 10s covers the common lag, 50s more covers
+      # the observed 46s..60s tail.
+      if: steps.deploy-1.outcome == 'failure' && steps.deploy-2.outcome == 'failure'
+      shell: bash
+      run: sleep 50
+    # Final attempt: no `continue-on-error`, so a persistent failure still
+    # fails the job and release.yml's fail-closed gate still refuses to
+    # publish. Retrying is only for the visibility race, not for a real red.
+    - name: Deploy to GitHub Pages (attempt 3, final)
+      id: deploy-3
+      if: steps.deploy-1.outcome == 'failure' && steps.deploy-2.outcome == 'failure'
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      with:
+        timeout: '600000'
