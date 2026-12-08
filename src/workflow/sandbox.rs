@@ -380,7 +380,7 @@ fn wait_for_child(
 /// prints its environment.
 fn minimial_child_env(command: &mut std::process::Command, workdir: &Path, tmpdir: &Path) {
     command.env_clear();
-    command.env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    command.env("PATH", crate::workflow::hostcalls::child_path());
     command.env("HOME", workdir);
     command.env("TMPDIR", tmpdir);
 }

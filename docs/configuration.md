@@ -266,6 +266,19 @@ and no `BRAIN_REDACT_PII` knob (removed v1.20.19).
 | `PACKING_WEIGHTS` | built-in | Evidence-packing weight overrides (advanced). |
 | `BRAIN_STEWARD_BIN` | — | Override the workflow-crank harness binary. TWO seams read it: the **server-side crank** (`resolve_harness_bin`) requires an ABSOLUTE path — relative refuses (`steward_bin_relative`), PATH is never consulted, and the fallback is the binary beside the kernel; the **CLI crank** (`brain workflow crank`) accepts the override verbatim, then falls back to the binary beside `brain`, then to PATH. Point the override at an absolute path and both seams behave identically. |
 
+> **Exec on NixOS.** An allowlist entry that ends in `/` admits every
+> program whose resolved path is inside that directory. On NixOS
+> `/run/current-system/sw/bin/` is a symlink farm: each program there
+> resolves into `/nix/store`, outside it, so a directory entry for the
+> farm refuses every command, and the refusal says so and names the
+> resolved path. List each program by its exact profile path instead
+> (`/run/current-system/sw/bin/cargo`): both sides resolve to the same
+> store file, and the path survives an upgrade where the store hash does
+> not. When `/run/current-system/sw/bin` exists, the exec child's `PATH`
+> starts with it, so a tool that calls another by name (`cargo` calling
+> `cc`) finds it; nothing else is taken from the server's environment.
+> Not tested on a NixOS host; pinned on planted symlinks.
+
 > **The source of truth** for every tunable is `src/config.rs` and the owning modules named above (`src/server/bootstrap.rs`, `src/capacity.rs`, `src/search/`, `src/bin/mcp.rs`) in the repository.
 
 | `BRAIN_SUBJECT_MATTER_LABEL` | identifier | The procedural lane's subject-matter display label; unset ships no engagement name and the identifier is used |

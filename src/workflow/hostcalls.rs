@@ -50,20 +50,55 @@ fn word_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// The base PATH every exec child gets: never the server's own.
+const CHILD_PATH_BASE: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// NixOS's system profile: almost nothing lives under `/usr/bin` there.
+const NIXOS_PROFILE_BIN: &str = "/run/current-system/sw/bin";
+
+/// The exec child's PATH (hardening 9.2): the system profile's bin dir
+/// first when the host has one, then the base. Nothing comes from the
+/// server's environment. An absolute argv[0] never needs it; a tool that
+/// calls another by name (`cargo` calling `cc`) does.
+pub(crate) fn child_path_for(profile_bin: Option<&std::path::Path>) -> String {
+    match profile_bin {
+        Some(bin) => format!("{}:{CHILD_PATH_BASE}", bin.to_string_lossy()),
+        None => CHILD_PATH_BASE.to_string(),
+    }
+}
+
+/// [`child_path_for`] for this host.
+pub(crate) fn child_path() -> String {
+    let nix = std::path::Path::new(NIXOS_PROFILE_BIN);
+    child_path_for(nix.is_dir().then_some(nix))
+}
+
 /// argv0 admission: exact match, or a trailing-`/` entry acting as a
 /// directory prefix (`/usr/bin/` admits `/usr/bin/ls`). No entry, no exec.
+/// The pins' shorthand; production reads the reason.
+#[cfg(test)]
 fn argv0_allowed(argv0: &str, allowlist: &[String]) -> bool {
+    argv0_admission(argv0, allowlist).is_ok()
+}
+
+/// [`argv0_allowed`] with the reason. One refusal is named apart from the
+/// rest: a directory entry whose program resolves outside it. That is
+/// what a symlink farm does (NixOS's `/run/current-system/sw/bin/cargo`
+/// is a link into `/nix/store`), and an operator who listed the farm's
+/// directory needs to know to list each program by its exact path.
+fn argv0_admission(argv0: &str, allowlist: &[String]) -> Result<(), String> {
+    const NOT_LISTED: &str = "argv0 not in exec allowlist";
     // Prefix admission is only sound on a normalized path: a `..` component
     // could let `/usr/bin/../sbin/evil` masquerade under the `/usr/bin/`
     // prefix — refuse.
     if argv0.split('/').any(|c| c == "..") {
-        return false;
+        return Err(NOT_LISTED.into());
     }
     let textual = allowlist
         .iter()
         .any(|e| e == argv0 || (e.ends_with('/') && argv0.starts_with(e.as_str())));
     if !textual {
-        return false;
+        return Err(NOT_LISTED.into());
     }
     // Symlink-masquerade closure (the preflight line's hardening): the
     // RESOLVED file must still match the allowlist. BOTH sides resolve:
@@ -75,20 +110,36 @@ fn argv0_allowed(argv0: &str, allowlist: &[String]) -> bool {
     // Bare names (`ls`) would resolve through PATH search at spawn — refuse:
     // allowlisted programs are named by path, never by PATH lookup.
     if !argv0.contains('/') {
-        return false;
+        return Err(NOT_LISTED.into());
     }
-    std::fs::canonicalize(argv0).map_or(true, |resolved| {
-        allowlist.iter().any(|e| match std::fs::canonicalize(e) {
-            Ok(entry_resolved) => {
-                entry_resolved == resolved
-                    || (e.ends_with('/') && resolved.starts_with(&entry_resolved))
-            }
-            Err(_) => {
-                let r = resolved.to_string_lossy();
-                e == &r || (e.ends_with('/') && resolved.starts_with(e.as_str()))
-            }
-        })
-    })
+    let Ok(resolved) = std::fs::canonicalize(argv0) else {
+        // Not on disk: the spawn fails by name later.
+        return Ok(());
+    };
+    let admitted = allowlist.iter().any(|e| match std::fs::canonicalize(e) {
+        Ok(entry_resolved) => {
+            entry_resolved == resolved
+                || (e.ends_with('/') && resolved.starts_with(&entry_resolved))
+        }
+        Err(_) => {
+            let r = resolved.to_string_lossy();
+            e == &r || (e.ends_with('/') && resolved.starts_with(e.as_str()))
+        }
+    });
+    if admitted {
+        return Ok(());
+    }
+    match allowlist
+        .iter()
+        .find(|e| e.ends_with('/') && argv0.starts_with(e.as_str()))
+    {
+        Some(dir) => Err(format!(
+            "argv0 {argv0} resolves to {}, outside the allowlisted directory {dir}; on a \
+             symlink farm (NixOS's {NIXOS_PROFILE_BIN}) list each program by its exact path",
+            resolved.display()
+        )),
+        None => Err(NOT_LISTED.into()),
+    }
 }
 
 fn loopback_host(host: &str) -> bool {
@@ -529,9 +580,7 @@ pub(crate) fn exec_effect_in(body: &str, root: &ExecRoot) -> Result<ExecOutput, 
         return Err("exec requires a non-empty argv".into());
     }
     let argv0 = argv.remove(0);
-    if !argv0_allowed(&argv0, &exec_allowlist()) {
-        return Err("argv0 not in exec allowlist".into());
-    }
+    argv0_admission(&argv0, &exec_allowlist())?;
     // Danger-screen runs per argv element — a file argument containing
     // shell metacharacters must not evade (or falsely trip) heuristics that
     // reason about tokenization of a re-joined command line.
@@ -594,7 +643,7 @@ pub(crate) fn exec_effect_in(body: &str, root: &ExecRoot) -> Result<ExecOutput, 
     // bearer tokens, JWT keys) and configuration must not be exfiltratable
     // by any allowlisted program that prints its environment.
     cmd.env_clear();
-    cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    cmd.env("PATH", child_path());
     cmd.env("HOME", &cwd);
     cmd.env("TMPDIR", std::env::temp_dir());
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
@@ -1593,6 +1642,57 @@ mod tests {
             std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST");
             std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND");
         }
+    }
+
+    /// Hardening 9.2 (NixOS), on planted symlinks: a program in a symlink
+    /// farm (`/run/current-system/sw/bin/cargo` -> `/nix/store/...`) is
+    /// admitted by its exact path, and a directory-prefix entry for the
+    /// farm is refused by name with the reason, not silently.
+    #[test]
+    fn a_symlink_farm_admits_exact_paths_and_names_the_prefix_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store/abc-cargo/bin");
+        let farm = dir.path().join("farm/bin");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&farm).unwrap();
+        std::fs::write(store.join("cargo"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(store.join("cargo"), farm.join("cargo")).unwrap();
+        let argv0 = farm.join("cargo").to_string_lossy().into_owned();
+
+        assert_eq!(
+            argv0_admission(&argv0, std::slice::from_ref(&argv0)),
+            Ok(())
+        );
+        let prefix = format!("{}/", farm.to_string_lossy());
+        let err = argv0_admission(&argv0, &[prefix]).expect_err("prefix refused");
+        assert!(err.contains("outside the allowlisted directory"), "{err}");
+        assert!(err.contains("list each program by its exact path"), "{err}");
+        assert_eq!(
+            argv0_admission("/nowhere/cargo", &["/elsewhere/".to_string()]),
+            Err("argv0 not in exec allowlist".to_string())
+        );
+    }
+
+    /// Hardening 9.2 (NixOS): the exec child's PATH carries the system
+    /// profile's bin dir when one exists, and nothing from the server's
+    /// own environment.
+    #[test]
+    fn the_child_path_adds_the_system_profile_and_nothing_else() {
+        let _g = env_lock();
+        let saved = std::env::var_os("PATH");
+        unsafe { std::env::set_var("PATH", "/server/only/bin") };
+        let without = child_path_for(None);
+        let with = child_path_for(Some(std::path::Path::new("/run/current-system/sw/bin")));
+        match saved {
+            Some(p) => unsafe { std::env::set_var("PATH", p) },
+            None => unsafe { std::env::remove_var("PATH") },
+        }
+        assert_eq!(without, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        assert_eq!(
+            with,
+            "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
+        assert!(!with.contains("/server/only"));
     }
 
     #[test]

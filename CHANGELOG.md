@@ -737,6 +737,16 @@ with one before.
   one before on prompt surface. `CODING_SYSTEM_PROMPT` and the seed are
   unchanged.
 
+- **Exec on NixOS** (section 9.2). A directory-prefix allowlist entry
+  for a symlink farm (`/run/current-system/sw/bin/`) refused every
+  command with the generic "argv0 not in exec allowlist"; it now says the
+  program resolves outside the listed directory and to list each program
+  by its exact path, which works. The exec child's `PATH` starts with
+  `/run/current-system/sw/bin` when that directory exists, so a tool that
+  calls another by name finds it; nothing else comes from the server's
+  environment. Pinned on planted symlinks and a pure PATH function; not
+  run on a NixOS host. Model-visible: no.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),
