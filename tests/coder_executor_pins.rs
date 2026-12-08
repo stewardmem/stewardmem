@@ -592,6 +592,7 @@ fn rp7_write_without_write_files_refuses_at_the_seam() {
 /// The envelope grants exec; the operator env grants nothing.
 #[test]
 fn rp7_exec_with_an_empty_operator_allowlist_refuses_the_named_way() {
+    let _env = exec_env_lock();
     // The allowlist is process-global truth; the executor's body thread
     // reads it at dispatch. Tests run in one process — serialize against
     // the other pins that touch the same var by removal-under-test order
@@ -629,6 +630,8 @@ fn rp7_exec_with_an_empty_operator_allowlist_refuses_the_named_way() {
 /// the rendered text of every message in the first request.
 struct RecordingScript {
     seen: Mutex<Vec<(String, Vec<String>)>>,
+    /// The tool names each request offered.
+    tools: Mutex<Vec<Vec<String>>>,
     runs: Mutex<Vec<String>>,
 }
 
@@ -636,6 +639,7 @@ impl RecordingScript {
     fn new(runs: Vec<String>) -> Self {
         Self {
             seen: Mutex::new(Vec::new()),
+            tools: Mutex::new(Vec::new()),
             runs: Mutex::new(runs),
         }
     }
@@ -667,6 +671,9 @@ impl brain_coder_core::stream::StreamFn for RecordingScript {
                         brain_coder_core::protocol::ContentBlock::Text { text } => {
                             Some(text.clone())
                         }
+                        brain_coder_core::protocol::ContentBlock::ToolResult {
+                            preview, ..
+                        } => Some(preview.clone()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -677,6 +684,10 @@ impl brain_coder_core::stream::StreamFn for RecordingScript {
             .lock()
             .expect("seen")
             .push((req.model.to_owned(), texts));
+        self.tools
+            .lock()
+            .expect("tools")
+            .push(req.tools.iter().map(|t| t.name.clone()).collect());
         let mut runs = self.runs.lock().expect("script");
         let Some(bytes) = runs.first_mut().map(std::mem::take) else {
             return Err(StreamError::Protocol(
@@ -1091,4 +1102,162 @@ fn tool_output_rides_the_preview_never_a_delta() {
     let (long, long_cut) = previews.get("c2").expect("c2 result");
     assert!(*long_cut, "a long output is marked cut");
     assert!(long.len() <= brain_coder_core::loop_::run_loop::DISPLAY_PREVIEW_CAP);
+}
+
+// ── exec in the worktree, AGENTS.md in the prompt (loop-parity round) ──
+
+/// The pins here set `BRAIN_ENGINE_EXEC_ALLOWLIST`, which the body reads
+/// at dispatch; tests in one binary run in parallel, so they serialize.
+fn exec_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static EXEC_ENV: Mutex<()> = Mutex::new(());
+    EXEC_ENV.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn harness_task(dir: &Path, exec: bool) -> ExecutorTask {
+    ExecutorTask {
+        run_id: 1,
+        session_id: "s".into(),
+        objective: "check the build".into(),
+        context_bundle: String::new(),
+        envelope: CapabilityEnvelope {
+            read_files: true,
+            write_files: true,
+            exec,
+            network: false,
+            max_turns: 4,
+            max_input_tokens: 0,
+            max_output_tokens: 512,
+            max_wall: std::time::Duration::from_secs(20),
+        },
+        evidence_root: dir.to_string_lossy().into_owned(),
+        workdir: dir.to_string_lossy().into_owned(),
+    }
+}
+
+fn harness_executor(provider: &Arc<RecordingScript>) -> CoderExecutor {
+    CoderExecutor::new(
+        Arc::clone(provider) as brain_server::agentloop::executor_impl::CoderStreamHost,
+        Arc::new(brain_server::workflow::host::SqliteWorkflowHost::new(
+            util::temp_pool(),
+        )),
+    )
+    .with_coding_harness("arm-2".to_owned())
+}
+
+/// With exec granted and an allowlist, the harness offers `exec`, names
+/// the allowed commands in the prompt, and the command runs IN THE RUN'S
+/// WORKSPACE: the model sees the worktree's path from `pwd`, not the
+/// server's directory.
+#[test]
+fn harness_exec_is_offered_and_runs_in_the_workspace() {
+    let _env = exec_env_lock();
+    unsafe { std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/pwd") };
+    let dir = temp_workdir("exec-rooted");
+    let provider = Arc::new(RecordingScript::new(vec![
+        wire_run(Some(("call_1", "exec", r#"{"argv":["/bin/pwd"]}"#)), None),
+        wire_run(None, Some("done")),
+        wire_run(None, Some("done")),
+    ]));
+    let executor = harness_executor(&provider);
+    let mut rx = executor
+        .run(harness_task(&dir, true), CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+
+    let tools = provider.tools.lock().expect("tools");
+    assert!(
+        tools[0].iter().any(|t| t == "exec"),
+        "exec is offered: {:?}",
+        tools[0]
+    );
+    let seen = provider.seen.lock().expect("seen");
+    let system = &seen[0].1[0];
+    assert!(
+        system.contains("Allowed commands: /bin/pwd."),
+        "the prompt names the allowlist: {system}"
+    );
+    let second = seen[1].1.join("\n");
+    let canonical = dir.canonicalize().expect("canonical");
+    assert!(
+        second.contains(canonical.to_string_lossy().as_ref())
+            || second.contains(dir.to_string_lossy().as_ref()),
+        "pwd ran in the workspace {}: {second}",
+        dir.display()
+    );
+}
+
+/// Exec granted but the allowlist empty: every command would be refused,
+/// so the harness does not offer the tool or mention it.
+#[test]
+fn harness_exec_is_not_offered_when_the_allowlist_is_empty() {
+    let _env = exec_env_lock();
+    unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    let dir = temp_workdir("exec-empty");
+    let provider = Arc::new(RecordingScript::new(vec![wire_run(None, Some("done"))]));
+    let executor = harness_executor(&provider);
+    let mut rx = executor
+        .run(harness_task(&dir, true), CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    let tools = provider.tools.lock().expect("tools");
+    assert!(!tools[0].iter().any(|t| t == "exec"), "{:?}", tools[0]);
+    let seen = provider.seen.lock().expect("seen");
+    assert!(!seen[0].1[0].contains("Running commands:"));
+}
+
+/// The workspace's AGENTS.md reaches the system prompt, fenced, with
+/// invisible characters stripped; without one, nothing is added.
+#[test]
+fn harness_carries_the_projects_agents_md() {
+    let dir = temp_workdir("agents-md");
+    std::fs::write(
+        dir.join("AGENTS.md"),
+        "Run cargo test -p core.\u{200B}\nNever edit vendor/.\n",
+    )
+    .expect("agents");
+    let provider = Arc::new(RecordingScript::new(vec![wire_run(None, Some("done"))]));
+    let executor = harness_executor(&provider);
+    let mut rx = executor
+        .run(harness_task(&dir, false), CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    let seen = provider.seen.lock().expect("seen");
+    let system = &seen[0].1[0];
+    assert!(
+        system.contains("<project-instructions file=\"AGENTS.md\">"),
+        "{system}"
+    );
+    assert!(system.contains("Run cargo test -p core.\nNever edit vendor/."));
+    assert!(
+        !system.contains('\u{200B}'),
+        "invisible characters stripped"
+    );
+
+    let bare = temp_workdir("no-agents-md");
+    let provider = Arc::new(RecordingScript::new(vec![wire_run(None, Some("done"))]));
+    let executor = harness_executor(&provider);
+    let mut rx = executor
+        .run(harness_task(&bare, false), CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    let seen = provider.seen.lock().expect("seen");
+    assert!(!seen[0].1[0].contains("project-instructions"));
+}
+
+/// The workspace seam refuses a file past its read cap by name instead of
+/// reading it into memory.
+#[test]
+fn the_workspace_seam_refuses_a_file_past_its_read_cap() {
+    use brain_engine_sdk::env::FsSeam as _;
+    let dir = temp_workdir("seam-cap");
+    let big = dir.join("big.bin");
+    let f = std::fs::File::create(&big).expect("big");
+    f.set_len(brain_server::agentloop::executor_impl::SEAM_READ_CAP + 1)
+        .expect("len");
+    std::fs::write(dir.join("small.txt"), "ok").expect("small");
+    let seam = brain_server::agentloop::executor_impl::WorkspaceSeam::new(&dir);
+    let err = seam.read("big.bin").expect_err("refused");
+    assert!(format!("{err:?}").contains("larger than"), "{err:?}");
+    assert_eq!(seam.read("small.txt").expect("small"), "ok");
 }

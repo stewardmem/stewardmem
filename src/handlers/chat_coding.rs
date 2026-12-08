@@ -26,9 +26,11 @@
 //!   approval: a run that ends with changes files them as a pending
 //!   `coding_change_set` proposal, and only `/proposals/{id}/approve`
 //!   applies it. This route cannot apply anything.
-//! - The model's envelope is read + write in the worktree, no exec, no
-//!   network; 30 turns; one hour. The kernel, not the model, runs nothing
-//!   else.
+//! - The model's envelope is read + write in the worktree, no network;
+//!   30 turns; one hour. Exec is off unless the operator sets
+//!   `BRAIN_CODING_EXEC=1`; then allowlisted commands
+//!   (`BRAIN_ENGINE_EXEC_ALLOWLIST`) run through the mediated path in the
+//!   worktree, under the sandbox the operator selected.
 //! - Every tool effect audits through the workflow host inside the
 //!   executor (the standing law); the route adds one audit row for the
 //!   run itself.
@@ -73,12 +75,14 @@ fn may_file_change_set(run_end: Option<&str>) -> bool {
 }
 pub const CODING_MAX_WALL_SECS: u64 = 3600;
 
-/// The envelope: read + write in the worktree, no exec, no network.
+/// The envelope: read + write in the worktree, no network. Exec only when
+/// the operator opted in (`BRAIN_CODING_EXEC=1`); the mediated tool then
+/// runs allowlisted commands in the worktree, never in the user's checkout.
 pub fn coding_envelope() -> brain_engine_sdk::executor::CapabilityEnvelope {
     brain_engine_sdk::executor::CapabilityEnvelope {
         read_files: true,
         write_files: true,
-        exec: false,
+        exec: crate::config::coding_exec_enabled(),
         network: false,
         max_turns: CODING_MAX_TURNS,
         max_input_tokens: 0,

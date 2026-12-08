@@ -4193,6 +4193,29 @@ pub(crate) mod tests {
 // Empty reads are the posture, not an error (the crate's own defaults
 // hold); an unknown value refuses boot-side callers fail-closed.
 
+/// The time one `exec` call of a coding run may take, in seconds:
+/// `BRAIN_CODER_EXEC_TIMEOUT_SECS`, default 300, clamped to 1..=1800. A
+/// build and test run needs minutes, not the engine default's 25 s; the
+/// run's own wall cap still bounds the whole run. An unparseable value
+/// reads as the default.
+pub fn coder_exec_timeout() -> std::time::Duration {
+    const DEFAULT: u64 = 300;
+    let secs = std::env::var("BRAIN_CODER_EXEC_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT)
+        .clamp(1, 1800);
+    std::time::Duration::from_secs(secs)
+}
+
+/// Whether a chat coding run is offered the mediated `exec` tool:
+/// `BRAIN_CODING_EXEC=1`. Off by default. It also needs a non-empty
+/// `BRAIN_ENGINE_EXEC_ALLOWLIST`; with none, every command is refused,
+/// so the tool is not offered at all.
+pub fn coding_exec_enabled() -> bool {
+    std::env::var("BRAIN_CODING_EXEC").is_ok_and(|v| v.trim() == "1")
+}
+
 /// The projects a coding run may touch (the coding path in one
 /// conversation, C0-3): `BRAIN_CODING_PROJECTS`, a JSON array of
 /// `{"name": "...", "root": "/absolute/path"}`. Registered by the
@@ -4276,6 +4299,41 @@ mod coding_route_tests {
         let saved = std::env::var(key).ok();
         unsafe { std::env::set_var(key, value) };
         Env(vec![(key, saved)])
+    }
+
+    /// The coding exec budget: 300 s by default, clamped to 1..=1800, an
+    /// unparseable value reads as the default.
+    #[test]
+    fn the_coder_exec_timeout_defaults_and_clamps() {
+        use std::time::Duration;
+        let _g = crate::test_support::lock_env();
+        let _a = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "");
+        assert_eq!(coder_exec_timeout(), Duration::from_secs(300));
+        let _b = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "90");
+        assert_eq!(coder_exec_timeout(), Duration::from_secs(90));
+        let _c = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "0");
+        assert_eq!(coder_exec_timeout(), Duration::from_secs(1));
+        let _d = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "99999");
+        assert_eq!(coder_exec_timeout(), Duration::from_secs(1800));
+        let _e = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "soon");
+        assert_eq!(coder_exec_timeout(), Duration::from_secs(300));
+    }
+
+    /// Chat coding exec is off unless the operator writes exactly 1, and
+    /// the chat envelope follows it.
+    #[test]
+    fn chat_coding_exec_is_opt_in() {
+        let _g = crate::test_support::lock_env();
+        unsafe { std::env::remove_var("BRAIN_CODING_EXEC") };
+        assert!(!coding_exec_enabled());
+        assert!(!crate::handlers::chat_coding::coding_envelope().exec);
+        for off in ["0", "true", "yes", ""] {
+            let _o = set("BRAIN_CODING_EXEC", off);
+            assert!(!coding_exec_enabled(), "{off:?}");
+        }
+        let _on = set("BRAIN_CODING_EXEC", "1");
+        assert!(coding_exec_enabled());
+        assert!(crate::handlers::chat_coding::coding_envelope().exec);
     }
 
     /// Empty by default: a fresh install has no registered project.

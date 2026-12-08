@@ -1,6 +1,7 @@
 //! The OS boundary for the exec path.
 //!
-//! The ONE process path stays `hostcalls::exec_effect_for`; when the
+//! The ONE process path stays `hostcalls::exec_effect_in` (behind
+//! `exec_effect_for`); when the
 //! operator's knob (or the enterprise profile default) selects an OS
 //! backend, the same screened argv runs under a real confinement boundary
 //! instead of the same-user inherited posture. Three laws shape everything

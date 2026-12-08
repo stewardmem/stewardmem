@@ -194,13 +194,33 @@ impl WorkspaceSeam {
     }
 }
 
+/// The largest file the workspace seam reads, in bytes. The tools show a
+/// file 200 lines at a time, but the seam reads it whole; a larger file is
+/// refused by name instead of being pulled into memory.
+pub const SEAM_READ_CAP: u64 = 16 * 1024 * 1024;
+
 impl FsSeam for WorkspaceSeam {
     fn read(&self, path: &str) -> Result<String, EnvError> {
+        use std::io::Read as _;
         let p = self.resolve(path)?;
-        std::fs::read_to_string(&p).map_err(|e| match e.kind() {
+        let file = std::fs::File::open(&p).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => EnvError::NotFound(path.to_string()),
             _ => EnvError::Internal(format!("{e}")),
-        })
+        })?;
+        // Read one byte past the cap through a bounded reader: a file that
+        // grows between a size check and the read cannot slip past.
+        let mut bytes = Vec::new();
+        file.take(SEAM_READ_CAP + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| EnvError::Internal(format!("{e}")))?;
+        if bytes.len() as u64 > SEAM_READ_CAP {
+            return Err(EnvError::Denied(format!(
+                "{path} is larger than {} MiB; read refused",
+                SEAM_READ_CAP / (1024 * 1024)
+            )));
+        }
+        String::from_utf8(bytes)
+            .map_err(|_| EnvError::Internal("stream did not contain valid UTF-8".into()))
     }
 
     fn write(&self, path: &str, content: &str) -> Result<(), EnvError> {
@@ -217,6 +237,41 @@ impl FsSeam for WorkspaceSeam {
         Err(EnvError::Denied("exec is not part of this body".into()))
     }
 }
+
+/// The project's agent instructions for a coding run's prompt: the first
+/// of `AGENTS.md` and `CLAUDE.md` at the workspace root, read through the
+/// same rooted seam the tools use, invisible characters stripped, cut
+/// on a char boundary at the crate's cap. A missing or
+/// unreadable file is no notes, never an error: the run proceeds as it
+/// would without one.
+pub(crate) fn project_notes(seam: &dyn FsSeam) -> Option<brain_coder_core::prompt::ProjectNotes> {
+    use brain_coder_core::prompt::{PROJECT_NOTES_CAP, ProjectNotes};
+    for file in PROJECT_NOTE_FILES {
+        let Ok(raw) = seam.read(file) else {
+            continue;
+        };
+        let cleaned = crate::strip_invisible::strip_invisible(&raw);
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let truncated = cleaned.len() > PROJECT_NOTES_CAP;
+        let mut end = cleaned.len().min(PROJECT_NOTES_CAP);
+        while !cleaned.is_char_boundary(end) {
+            end -= 1;
+        }
+        return Some(ProjectNotes {
+            file: (*file).to_string(),
+            text: cleaned[..end].to_string(),
+            truncated,
+        });
+    }
+    None
+}
+
+/// The instruction files a coding run looks for at its workspace root, in
+/// order; the first that holds text wins.
+pub const PROJECT_NOTE_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
 /// The native coding body: the crate's run loop behind the seam.
 pub struct CoderExecutor {
@@ -297,12 +352,20 @@ impl Executor for CoderExecutor {
         let provider = Arc::clone(&self.provider);
         let host = Arc::clone(&self.host);
         // The mediated exec tool (RP7): the kernel's ONE process path,
-        // argv-only, the operator allowlist its trust anchor. The def
-        // rides the registry always; the ENV decides — an envelope
-        // without `exec` refuses at the tool's first line (the named
-        // refusal, fail-closed, visible to the model as a typed value).
-        let exec_def =
-            crate::agentloop::exec::mediated_exec_tool(Arc::clone(&self.host), "coder_executor");
+        // argv-only, the operator allowlist its trust anchor, run in the
+        // task's workspace under the coding time budget (never the
+        // server's directory). On the bare seam the def rides always and
+        // the ENV decides: an envelope without `exec` refuses at the
+        // tool's first line. Under the harness it is offered only when it
+        // can run something (exec granted and a non-empty allowlist), so
+        // the prompt and the completion gate never point at a tool that
+        // refuses everything.
+        let exec_def = crate::agentloop::exec::coding_exec_tool(
+            Arc::clone(&self.host),
+            "coder_executor",
+            std::path::PathBuf::from(&task.workdir),
+        );
+        let exec_commands = crate::agentloop::exec::coding_exec_commands(task.envelope.exec);
         let cancelled_for_body = Arc::clone(&cancelled);
         let workspace = task.workdir.clone();
         let harness = self.harness.clone();
@@ -351,8 +414,15 @@ impl Executor for CoderExecutor {
                 Some(model_id) => {
                     // THE HARNESS: the coding system prompt leads, the
                     // objective is the task, the preset is the bench's.
-                    let context =
-                        brain_coder_core::prompt::seed_context(&task.objective, max_turns);
+                    let extras = brain_coder_core::prompt::SeedExtras {
+                        exec_commands: exec_commands.clone(),
+                        project_notes: project_notes(env.fs.as_ref()),
+                    };
+                    let context = brain_coder_core::prompt::seed_context_with(
+                        &task.objective,
+                        max_turns,
+                        &extras,
+                    );
                     let config = brain_coder_core::loop_::run_loop::LoopConfig {
                         model: model_id.clone(),
                         max_output_tokens: task.envelope.max_output_tokens.saturating_as_u32(),
@@ -395,6 +465,7 @@ impl Executor for CoderExecutor {
                         // No loop-side wall clock here; the cancel closure
                         // keeps the deadline.
                         max_wall: None,
+                        retry_backoff: None,
                     };
                     (context, config)
                 }
@@ -405,7 +476,9 @@ impl Executor for CoderExecutor {
             // refuses them at env.write_file, typed), plus the kernel's
             // mediated exec def. Every effect refusal is typed.
             let mut registry = brain_coder_core::tools::ToolRegistry::tier1();
-            registry.push_def(exec_def);
+            if harness.is_none() || exec_commands.is_some() {
+                registry.push_def(exec_def);
+            }
             let queues = brain_coder_core::loop_::run_loop::LoopQueues::new();
 
             // Any tool-effect audit write that failed: the run stops and

@@ -404,11 +404,32 @@ tool-result clearing).
 refuses `..`, any path outside the root (checked against the root as given and
 as resolved), dangling symlinks, a fresh write through a symlinked directory
 that leaves the root, and any `.git` path. The seam itself never runs a
-command. The tools are `read`, `glob`, `find`, `grep`, `write` and `edit`.
-In a `CoderExecutor` run the kernel's mediated `exec` tool is always on the
-model's list, but it refuses at its first line unless the envelope grants
-exec. The chat route's envelope never grants it. `brain coder print` puts
-`exec` on the list only with `--exec`.
+command; it refuses to read a file larger than 16 MiB. The tools are `read`,
+`glob`, `find`, `grep`, `write` and `edit`.
+
+**Running commands.** The kernel's mediated `exec` tool takes an argv array
+(no shell) and admits only `BRAIN_ENGINE_EXEC_ALLOWLIST`'s entries, after the
+danger screen and under the sandbox the operator selected. In a coding run it
+runs in the run's own workspace (for a chat run, the detached worktree), never
+in the server's directory, for at most `BRAIN_CODER_EXEC_TIMEOUT_SECS`
+(default 300 s) per call. Under the coding harness, and in `brain coder
+print`, the tool is offered only when it can run something: the envelope
+grants exec and the allowlist is not empty. The system prompt then names the
+allowed commands, and the completion gate asks the model to run the build and
+tests before it finishes. The chat route grants exec only with
+`BRAIN_CODING_EXEC=1`; `brain coder print` only with `--exec`. On the bare
+seam (`CoderExecutor` without the harness) the tool stays on the list and
+refuses at its first line unless the envelope grants exec.
+
+**Project instructions.** Under the harness, and in `brain coder print`, the
+first of `AGENTS.md` and `CLAUDE.md` at the workspace root that holds text is
+added to the system prompt, fenced as the repository's text, with invisible
+characters stripped, cut at 16 KiB. The bench's seed does not carry it, so the
+preregistered runs are unchanged.
+
+**Retries.** The coding preset retries a retryable provider fault three times,
+waiting 2 s, 4 s and 8 s (at most 30 s per wait); a cancel ends the wait at
+once. An overflow compaction and the invalid-prompt resend do not wait.
 
 **Its limits** (from `crates/brain-coder-core/src/loop_/run_loop.rs` and
 `tools/mod.rs`):

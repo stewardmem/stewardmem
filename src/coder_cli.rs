@@ -222,16 +222,26 @@ pub fn print_coder(
     // The mediated exec def rides when (and only when) the operator
     // granted exec — its first line refuses otherwise, but a surface the
     // envelope denies is noise the model need not see.
-    if envelope.exec {
-        registry.push_def(crate::agentloop::exec::mediated_exec_tool(
+    // It runs in the workdir under the coding time budget, and is offered
+    // only when the allowlist can admit something.
+    let exec_commands = crate::agentloop::exec::coding_exec_commands(envelope.exec);
+    if exec_commands.is_some() {
+        registry.push_def(crate::agentloop::exec::coding_exec_tool(
             Arc::clone(&host),
             "coder_print",
+            workdir.to_path_buf(),
         ));
     }
 
     // The coding system prompt leads (rp8-replan P2.1), the budget filled
-    // in, then the objective.
-    let mut context = brain_coder_core::prompt::seed_context(objective, max_turns as usize);
+    // in, the exec section when exec is offered, the project's AGENTS.md
+    // or CLAUDE.md, then the objective.
+    let extras = brain_coder_core::prompt::SeedExtras {
+        exec_commands,
+        project_notes: crate::agentloop::executor_impl::project_notes(env.fs.as_ref()),
+    };
+    let mut context =
+        brain_coder_core::prompt::seed_context_with(objective, max_turns as usize, &extras);
     // The coding preset (rp8-replan P2-P4): compaction armed, the budget
     // nudges, the repeat detector.
     let config = print_loop_config(max_turns, live.as_ref().map(|w| w.model.as_str()));

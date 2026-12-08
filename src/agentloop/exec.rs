@@ -34,6 +34,12 @@ use crate::workflow::host::SqliteWorkflowHost;
 /// AFTER the loop's own env gate: capability subtraction delegated to a
 /// child must hold at the seam the child actually reaches, not just at the
 /// operator allowlist.
+///
+/// Production callers use [`coding_exec_tool`], which pins the working
+/// directory and the budget; this unrooted form (the engine default
+/// directory, the 25 s budget) stays for the mediation pins and the
+/// delegated-child pins.
+#[cfg(test)]
 pub(crate) fn mediated_exec_tool(host: Arc<SqliteWorkflowHost>, engine: &str) -> ToolDef {
     let ctx = crate::workflow::hostcalls::build(host, engine);
     ToolDef::new(
@@ -64,6 +70,71 @@ pub(crate) fn mediated_exec_tool(host: Arc<SqliteWorkflowHost>, engine: &str) ->
                 .map_err(|e| EnvError::Denied(e.to_string()))
         },
     )
+}
+
+/// The coding run's `exec` tool: the same mediated path as
+/// [`mediated_exec_tool`] (env gate, loop allowlist, operator allowlist,
+/// danger screen, sandbox, audit), with two differences the host fixes:
+/// commands run in `root` (the run's workspace) under the coding time
+/// budget, and the model is given a real JSON schema and a description
+/// that names what it may run.
+pub(crate) fn coding_exec_tool(
+    host: Arc<SqliteWorkflowHost>,
+    engine: &str,
+    root: std::path::PathBuf,
+) -> ToolDef {
+    let ctx = crate::workflow::hostcalls::build_rooted(
+        host,
+        engine,
+        crate::workflow::hostcalls::ExecRoot {
+            cwd: root,
+            budget: crate::config::coder_exec_timeout(),
+        },
+    );
+    let allowed = crate::workflow::hostcalls::exec_allowlist().join(", ");
+    let description = format!(
+        "Run one command in the workspace and return its exit code, stdout and stderr. \
+         argv is an array (no shell: no pipes, redirects, && or globbing). Allowed \
+         commands: {allowed}."
+    );
+    ToolDef::new(
+        brain_coder_core::loop_::run_loop::EXEC_TOOL,
+        &description,
+        CODING_EXEC_SCHEMA,
+        move |env, input| {
+            if !env.allow_process {
+                return Err(EnvError::Denied(
+                    "process execution disabled by environment".into(),
+                ));
+            }
+            let body = argv_body(input)?;
+            if !env.allowed_commands.is_empty() {
+                let argv0 = argv_head(&body)?;
+                if !env.allowed_commands.iter().any(|c| c == &argv0) {
+                    return Err(EnvError::Denied(format!(
+                        "command not permitted by loop environment allowlist: {argv0}"
+                    )));
+                }
+            }
+            ctx.dispatch("exec", "coding-exec", &body)
+                .map_err(|e| EnvError::Denied(e.to_string()))
+        },
+    )
+}
+
+/// The coding exec tool's argument schema (JSON Schema, as the other
+/// coding tools'): one required `argv` array of strings.
+pub(crate) const CODING_EXEC_SCHEMA: &str = r#"{"type":"object","required":["argv"],"properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1,"description":"the command and its arguments, e.g. [\"cargo\", \"test\"]"}}}"#;
+
+/// The commands a coding run's prompt names when exec is offered: the
+/// operator allowlist, or `None` when the tool is not offered (exec not
+/// granted, or an empty allowlist that refuses everything).
+pub(crate) fn coding_exec_commands(granted: bool) -> Option<Vec<String>> {
+    if !granted {
+        return None;
+    }
+    let list = crate::workflow::hostcalls::exec_allowlist();
+    (!list.is_empty()).then_some(list)
 }
 
 /// Normalize the model's tool arguments into the Exec handler's payload:

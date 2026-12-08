@@ -293,13 +293,38 @@ pub(crate) fn production_policy(engine: &str) -> ExtensionPolicy {
     policy
 }
 
-/// Build the dispatch context for one engine against the shared host.
+/// Build the dispatch context for one engine against the shared host,
+/// exec in the engine default directory (the pins' form; production uses
+/// [`build_rooted`]).
+#[cfg(test)]
 pub(crate) fn build(
     host: Arc<SqliteWorkflowHost>,
     engine: &str,
 ) -> HostCallContext<SqliteWorkflowHost> {
     let ctx = HostCallContext::new(host.clone(), production_policy(engine), engine);
-    register_handlers(&ctx, &host, engine);
+    register_handlers(&ctx, &host, engine, None);
+    ctx
+}
+
+/// Where and how long one context's exec runs: the host picks both, never
+/// the payload. A coding run's commands run in its own workspace (the
+/// detached worktree), not the server's directory.
+#[derive(Debug, Clone)]
+pub(crate) struct ExecRoot {
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) budget: std::time::Duration,
+}
+
+/// [`build`] with exec pinned to `root`: the same policy, the same
+/// mediation and audit; only the working directory and the time budget
+/// differ.
+pub(crate) fn build_rooted(
+    host: Arc<SqliteWorkflowHost>,
+    engine: &str,
+    root: ExecRoot,
+) -> HostCallContext<SqliteWorkflowHost> {
+    let ctx = HostCallContext::new(host.clone(), production_policy(engine), engine);
+    register_handlers(&ctx, &host, engine, Some(root));
     ctx
 }
 
@@ -309,6 +334,7 @@ fn register_handlers(
     ctx: &HostCallContext<SqliteWorkflowHost>,
     host: &Arc<SqliteWorkflowHost>,
     engine: &str,
+    exec_root: Option<ExecRoot>,
 ) {
     // log → structured emit (host-side tracing, no raw payload echo).
     ctx.set_handler(HostCallKind::Log, |name, body| {
@@ -333,7 +359,7 @@ fn register_handlers(
     let h_exec = host.clone();
     let engine_exec = engine.to_string();
     ctx.set_handler(HostCallKind::Exec, move |name, body| {
-        run_mediated_exec(&h_exec, &engine_exec, name, body)
+        run_mediated_exec(&h_exec, &engine_exec, name, body, exec_root.as_ref())
     });
 
     // http → deny-by-default egress mediation on the shared hardened client.
@@ -393,11 +419,16 @@ fn run_mediated_exec(
     engine: &str,
     run: &str,
     body: &str,
+    root: Option<&ExecRoot>,
 ) -> Result<String, String> {
     // `run:<id>`-shaped targets let the host chain resolve the run's domain
     // as the audit tenant (the substrate convention).
     let who = format!("workflow/hostcall/exec/run:{run}");
-    match exec_effect(body) {
+    let effect = root.map_or_else(
+        || exec_effect(body),
+        |root| exec_effect_in(body, root.budget, &root.cwd),
+    );
+    match effect {
         Ok(out) => {
             let payload = serde_json::json!({
                 "exit_code": out.exit_code,
@@ -450,6 +481,17 @@ pub(crate) fn exec_effect_for(
     body: &str,
     budget: std::time::Duration,
 ) -> Result<ExecOutput, String> {
+    exec_effect_in(body, budget, &workdir())
+}
+
+/// [`exec_effect_for`] in a working directory the host chose: the one
+/// process path, with the cwd as a parameter instead of the engine
+/// default.
+pub(crate) fn exec_effect_in(
+    body: &str,
+    budget: std::time::Duration,
+    cwd: &std::path::Path,
+) -> Result<ExecOutput, String> {
     let v: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "invalid exec payload".to_string())?;
     let mut argv: Vec<String> = v
@@ -475,7 +517,7 @@ pub(crate) fn exec_effect_for(
         exec_mediation(arg).map_err(|e| format!("dangerous command refused: {e}"))?;
     }
 
-    let cwd = workdir();
+    let cwd = cwd.to_path_buf();
     if !cwd.is_dir() {
         return Err("workdir does not exist".into());
     }
@@ -1237,7 +1279,7 @@ mod tests {
         // (an explicit refusal, not an absence).
         let h = host();
         let open_ctx = HostCallContext::new(h.clone(), ExtensionPolicy::permissive(), "engine-a");
-        register_handlers(&open_ctx, &h, "engine-a");
+        register_handlers(&open_ctx, &h, "engine-a", None);
         let err = open_ctx.dispatch("ui", "dialog", "{}").unwrap_err();
         assert_eq!(err.to_string(), "internal: reserved: lands with Cockpit");
     }
@@ -1334,6 +1376,58 @@ mod tests {
                 .to_string()
                 .contains("run not found")
         );
+    }
+
+    /// A rooted context runs exec in the directory the host chose (a
+    /// coding run's worktree), not the engine default directory; the
+    /// payload cannot move it.
+    #[test]
+    fn a_rooted_context_runs_exec_in_its_root() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/pwd") };
+        let root = tempfile::tempdir().unwrap();
+        let ctx = build_rooted(
+            host(),
+            "engine-a",
+            ExecRoot {
+                cwd: root.path().to_path_buf(),
+                budget: std::time::Duration::from_secs(10),
+            },
+        );
+        let out = ctx
+            .dispatch("exec", "coding-exec", r#"{"argv":["/bin/pwd"],"cwd":"/"}"#)
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let printed = std::path::PathBuf::from(v["stdout"].as_str().unwrap().trim());
+        assert_eq!(
+            printed.canonicalize().unwrap(),
+            root.path().canonicalize().unwrap(),
+            "exec ran in the root: {out}"
+        );
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    }
+
+    /// The rooted budget is the one the host gave, not the 25 s default.
+    #[test]
+    fn a_rooted_context_keeps_its_own_budget() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/sleep") };
+        let root = tempfile::tempdir().unwrap();
+        let ctx = build_rooted(
+            host(),
+            "engine-a",
+            ExecRoot {
+                cwd: root.path().to_path_buf(),
+                budget: std::time::Duration::from_millis(300),
+            },
+        );
+        let started = std::time::Instant::now();
+        let err = ctx
+            .dispatch("exec", "coding-exec", r#"{"argv":["/bin/sleep","5"]}"#)
+            .unwrap_err();
+        assert!(err.to_string().contains("time budget"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
     }
 
     #[test]

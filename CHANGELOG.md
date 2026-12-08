@@ -682,6 +682,50 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-12-08 — loop parity, first pass: the coding run can check its work, reads the project's AGENTS.md, and backs off before a retry
+
+Measured against gjc 0.22.3's source (`~/Sites/gajae-code`): gjc's coding
+agent has a shell tool (`tools/bash.ts`), loads the project's context files
+(`system-prompt.ts`), and retries provider faults with a wait
+(`agent-session.ts`, `auto_retry_*`). The native loop had none of the three
+working. This round closes them, without a shell.
+
+### Fixed
+
+- The coding run's `exec` ran in `BRAIN_ENGINE_WORKDIR` or the server's own
+  directory, not the run's workspace. It now runs in the workspace the host
+  chose (`hostcalls::build_rooted`); the payload cannot move it.
+- The model was handed `{"argv":["string"]}` as the exec tool's schema, which
+  is not JSON Schema. The coding exec tool sends a real schema and names the
+  allowed commands in its description.
+- The completion gate told the model "You cannot run anything here" even when
+  exec was offered. With exec offered it now asks for the build and tests.
+- `WorkspaceSeam::read` had no size cap (named in 1.29.52's open items). It
+  refuses a file past 16 MiB through a bounded reader.
+- `tests/chat_coding_route.rs`: one stub script per call (`079afa7d`); the
+  shared per-process path raced under parallel tests.
+
+### Added
+
+- Exec in coding runs: the harness and `brain coder print` offer `exec` only
+  when it can run something; the system prompt names the allowed commands;
+  each call may take `BRAIN_CODER_EXEC_TIMEOUT_SECS` (default 300 s, was
+  25 s). The chat route grants exec only with `BRAIN_CODING_EXEC=1`.
+- Project instructions: the first of `AGENTS.md` and `CLAUDE.md` at the
+  workspace root reaches the system prompt, fenced, invisible characters
+  stripped, cut at 16 KiB (`SeedExtras`, `seed_context_with`). The bench's
+  seed is unchanged.
+- Retry backoff: the coding preset retries three times at 2 s, 4 s, 8 s
+  (`retry_backoff`, capped at 30 s, cancel-aware). Other configs are
+  unchanged.
+
+### Not done
+
+- gjc's other tools (todo, subagents, search, ast-grep, fetch and more) are
+  not ported. The next round starts from an inventory of gjc's source.
+- No live engine run under exec. The pins use a scripted provider and
+  `/bin/pwd`.
+
 ## [Unreleased] — 2026-12-07 — loop wiring audit: the coding run cannot reach git, its audit rows deny loudly, and tool output stops posing as the model
 
 An audit of every agent loop (the native coding loop, gjc, the kernel

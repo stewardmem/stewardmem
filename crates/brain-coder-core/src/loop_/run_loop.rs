@@ -87,6 +87,42 @@ pub struct LoopConfig {
     /// in flight finishes, so a run can overrun by at most one turn.
     /// `None` is no cap.
     pub max_wall: Option<std::time::Duration>,
+    /// The wait before a retry of a retryable provider fault: this base,
+    /// doubled per retry already spent this run, capped at
+    /// [`RETRY_BACKOFF_CAP`]. The wait checks the cancel closure every
+    /// [`RETRY_BACKOFF_SLICE`]. Overflow compaction and the invalid-prompt
+    /// resend never wait. `None` retries at once (the RP5 posture).
+    pub retry_backoff: Option<std::time::Duration>,
+}
+
+/// The longest single retry wait.
+pub const RETRY_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often a retry wait checks for cancellation.
+pub const RETRY_BACKOFF_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+/// The coding preset's retry base: 2 s, then 4 s, then 8 s.
+pub const CODING_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
+/// The coding preset's retry budget.
+pub const CODING_MAX_RETRIES: usize = 3;
+
+/// The wait before retry number `spent + 1`: `base * 2^spent`, capped.
+pub fn retry_delay(base: std::time::Duration, spent: usize) -> std::time::Duration {
+    let factor = 1u32 << spent.min(16);
+    base.saturating_mul(factor).min(RETRY_BACKOFF_CAP)
+}
+
+/// Sleep `delay` in slices, returning early once `cancel` answers true.
+fn backoff_wait(delay: std::time::Duration, cancel: &dyn Fn() -> bool) {
+    let until = std::time::Instant::now() + delay;
+    loop {
+        if cancel() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now >= until {
+            return;
+        }
+        std::thread::sleep(RETRY_BACKOFF_SLICE.min(until - now));
+    }
 }
 
 /// When and how much to clear (P3.1).
@@ -129,6 +165,8 @@ impl LoopConfig {
             output_cap_strikes: Some(OUTPUT_CAP_STRIKES),
             completion_gate: true,
             clear_tool_results: Some(DEFAULT_CLEAR_POLICY),
+            max_retries: CODING_MAX_RETRIES,
+            retry_backoff: Some(CODING_RETRY_BACKOFF),
             ..Self::default()
         }
     }
@@ -184,6 +222,7 @@ impl Default for LoopConfig {
             completion_gate: false,
             clear_tool_results: None,
             max_wall: None,
+            retry_backoff: None,
         }
     }
 }
@@ -455,9 +494,14 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                     &mut invalid_prompt,
                     &mut retries_left,
                 ) {
-                    FailureStep::Retry => {
+                    step @ (FailureStep::Retry | FailureStep::RetryAfterFault { .. }) => {
                         // A retry may follow a compaction: the old
                         // calibration point no longer holds.
+                        if let (FailureStep::RetryAfterFault { spent }, Some(base)) =
+                            (&step, config.retry_backoff)
+                        {
+                            backoff_wait(retry_delay(base, *spent), cancel);
+                        }
                         engine_base = None;
                         turns -= 1;
                         continue 'outer;
@@ -498,7 +542,13 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                                 &mut invalid_prompt,
                                 &mut retries_left,
                             ) {
-                                FailureStep::Retry => {
+                                step @ (FailureStep::Retry
+                                | FailureStep::RetryAfterFault { .. }) => {
+                                    if let (FailureStep::RetryAfterFault { spent }, Some(base)) =
+                                        (&step, config.retry_backoff)
+                                    {
+                                        backoff_wait(retry_delay(base, *spent), cancel);
+                                    }
                                     engine_base = None;
                                     turns -= 1;
                                     continue 'outer;
@@ -756,7 +806,10 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 context.append(Message {
                     role: Role::User,
                     content: vec![ContentBlock::Text {
-                        text: completion_gate_note(edited),
+                        text: completion_gate_note(
+                            edited,
+                            registry.defs().iter().any(|d| d.name == EXEC_TOOL),
+                        ),
                     }],
                 });
                 continue 'outer;
@@ -1096,12 +1149,22 @@ pub const STALL_END_AT: usize = 4;
 pub const UNOFFERED_STRIKES: usize = 3;
 /// Cut-off turns in a row that end the run under output-cap recovery.
 pub const OUTPUT_CAP_STRIKES: usize = 3;
+/// The name of the mediated command tool a caller may add to the
+/// registry. The loop never runs it itself; it only words its notes by
+/// whether it is offered.
+pub const EXEC_TOOL: &str = "exec";
+
 /// The completion gate's note. Small models stop after one or two edits
 /// and call the task done without checking (`RP8_S6P_PILOT_2026-12-05.md`,
-/// the 64k-window runs); the bench offers no shell, so reading is the
-/// only check they have.
-fn completion_gate_note(edited: bool) -> String {
-    if edited {
+/// the 64k-window runs). Without a command tool, reading is the only
+/// check they have; with one, the note asks for the project's checks.
+fn completion_gate_note(edited: bool, can_run: bool) -> String {
+    if edited && can_run {
+        "[harness] Before you finish: run the project's build and tests with the exec \
+         tool and read the output. Re-read each file you changed against the brief, \
+         including the test you were asked to add. Fix what fails, then finish."
+            .to_string()
+    } else if edited {
         "[harness] Before you finish: re-read each file you changed and check it against \
          the brief. Look for missing types and imports, and for the test you were asked \
          to add. You cannot run anything here, so reading is your check. Fix what is \
@@ -1212,6 +1275,9 @@ fn classify_failure(e: &StreamError) -> FailureKind {
 enum FailureStep {
     /// Re-invoke: the turn is not counted.
     Retry,
+    /// Re-invoke after the backoff wait for retry number `spent + 1`: a
+    /// retryable provider fault.
+    RetryAfterFault { spent: usize },
     /// End the run with this reason and detail.
     Stop(StopReason, EndDetail),
 }
@@ -1248,8 +1314,9 @@ fn on_failure(
         }
         FailureKind::Retryable => {
             if *retries_left > 0 {
+                let spent = config.max_retries - *retries_left;
                 *retries_left -= 1;
-                FailureStep::Retry
+                FailureStep::RetryAfterFault { spent }
             } else {
                 FailureStep::Stop(StopReason::Paused, EndDetail::RetriesExhausted)
             }

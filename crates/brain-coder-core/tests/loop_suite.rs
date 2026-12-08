@@ -1980,3 +1980,112 @@ fn a_cancel_raised_mid_batch_stops_the_next_dispatch() {
     );
     assert_eq!(out.stop_reason, StopReason::Cancelled, "{:?}", out.end);
 }
+
+/// With a command tool offered, the gate's note asks for the project's
+/// build and tests instead of telling the model it cannot run anything.
+#[test]
+fn the_gate_note_asks_for_the_checks_when_exec_is_offered() {
+    let provider = ScriptedProvider::new(vec![edit_run(1), final_text_run(), final_text_run()]);
+    let mut reg = editing_registry();
+    reg.push_def(ToolDef::new(
+        brain_coder_core::loop_::run_loop::EXEC_TOOL,
+        "a stub command tool",
+        r#"{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"}}}}"#,
+        |_env, _args| Ok("exit 0".to_string()),
+    ));
+    let (out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    assert_eq!(out.end, CapEnd::Completed);
+    let notes = harness_notes(&ctx);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("exec tool") && notes[0].contains("tests"),
+        "the note asks for a run: {notes:?}"
+    );
+    assert!(!notes[0].contains("cannot run anything"), "{notes:?}");
+}
+
+/// Without a command tool the note still says reading is the only check.
+#[test]
+fn the_gate_note_without_exec_says_reading_is_the_check() {
+    let provider = ScriptedProvider::new(vec![edit_run(1), final_text_run(), final_text_run()]);
+    let reg = editing_registry();
+    let (_out, _e, ctx) = run(&provider, &reg, &fixture(), &LoopConfig::coding(30));
+    let notes = harness_notes(&ctx);
+    assert!(notes[0].contains("cannot run anything"), "{notes:?}");
+}
+
+/// The retry wait doubles per retry spent and stops at the cap.
+#[test]
+fn the_retry_delay_doubles_and_is_capped() {
+    use brain_coder_core::loop_::run_loop::{RETRY_BACKOFF_CAP, retry_delay};
+    use std::time::Duration;
+    let base = Duration::from_secs(2);
+    assert_eq!(retry_delay(base, 0), Duration::from_secs(2));
+    assert_eq!(retry_delay(base, 1), Duration::from_secs(4));
+    assert_eq!(retry_delay(base, 2), Duration::from_secs(8));
+    assert_eq!(retry_delay(base, 10), RETRY_BACKOFF_CAP);
+    assert_eq!(retry_delay(base, usize::MAX), RETRY_BACKOFF_CAP);
+}
+
+/// A retryable fault waits before its retry; the wait grows per retry.
+#[test]
+fn a_retryable_fault_waits_before_the_retry() {
+    use std::time::{Duration, Instant};
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Fails(StreamError::Upstream("rate_limit".into())),
+        ScriptedRun::Fails(StreamError::Upstream("rate_limit".into())),
+        ScriptedRun::Events(vec![text_delta("recovered"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let config = LoopConfig {
+        retry_backoff: Some(Duration::from_millis(40)),
+        ..LoopConfig::default()
+    };
+    let started = Instant::now();
+    let (out, _e, _ctx) = run(&provider, &reg, &fx, &config);
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(provider.invocations(), 3);
+    // 40 ms, then 80 ms.
+    assert!(
+        started.elapsed() >= Duration::from_millis(120),
+        "waited {:?}",
+        started.elapsed()
+    );
+}
+
+/// A cancel during the retry wait ends the run at once, cancelled.
+#[test]
+fn a_cancel_during_the_retry_wait_ends_the_run() {
+    use std::time::{Duration, Instant};
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Fails(StreamError::Upstream("rate_limit".into())),
+        ScriptedRun::Events(vec![text_delta("never"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let config = LoopConfig {
+        retry_backoff: Some(Duration::from_secs(20)),
+        ..LoopConfig::default()
+    };
+    let flag = Arc::clone(&fx.cancel);
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let (out, _e, _ctx) = run(&provider, &reg, &fx, &config);
+    setter.join().expect("setter");
+    assert_eq!(out.stop_reason, StopReason::Cancelled);
+    assert_eq!(provider.invocations(), 1, "no retry after the cancel");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// The coding preset retries three times, waiting from 2 s.
+#[test]
+fn the_coding_preset_arms_the_backoff() {
+    let c = LoopConfig::coding(30);
+    assert_eq!(c.max_retries, 3);
+    assert_eq!(c.retry_backoff, Some(std::time::Duration::from_secs(2)));
+    assert_eq!(LoopConfig::default().retry_backoff, None);
+}
