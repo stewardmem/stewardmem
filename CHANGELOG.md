@@ -791,6 +791,19 @@ with one before.
   run through `CoderExecutor` after this is not comparable with one
   before on a task that touches CI files.
 
+- **Audit rows say which tool touched what, and which command ran**
+  (B4). A coding run's effect row carried only the call id and ok or
+  denied; it now reads `tool <name> <target>`, the target being the path
+  (any spelling the tools accept) or argv[0], cut at 128 bytes,
+  neutralized and passed through `sanitize_read`, never the rest of the
+  arguments. The exec hostcall's row said "mediated exec"; it now carries
+  the argv joined with spaces, cut at 512 bytes, and a denied row carries
+  its reason first, then the argv. Rows store a hash of the detail, as
+  every audit row does. Ceiling, stated in `SECURITY.md`: a tool effect
+  is a file write outside SQLite, so the effect and its row are not one
+  transaction; the row is written after the effect succeeds, and a crash
+  between the two leaves an effect with no row. Model-visible: no.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),

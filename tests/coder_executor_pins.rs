@@ -1202,6 +1202,42 @@ fn harness_refuses_writes_to_ci_configuration() {
     );
 }
 
+/// Hardening B4: a tool-effect row names the tool and its target, never
+/// the rest of the arguments; a refused effect's row does too.
+#[test]
+fn tool_effect_rows_name_the_tool_and_target() {
+    let dir = temp_workdir("effect-rows");
+    let pool = util::temp_pool();
+    let provider = Arc::new(RecordingScript::new(vec![
+        wire_run(
+            Some((
+                "call_1",
+                "write",
+                r#"{"path":".github/workflows/ci.yml","content":"secret-body"}"#,
+            )),
+            None,
+        ),
+        wire_run(
+            Some((
+                "call_2",
+                "write",
+                r#"{"path":"notes.txt","content":"secret-body"}"#,
+            )),
+            None,
+        ),
+        wire_run(None, Some("done")),
+    ]));
+    let mut rx = harness_executor_on(&provider, pool.clone())
+        .run(harness_task(&dir, false), CancellationToken::new())
+        .expect("run");
+    while rx.blocking_recv().is_some() {}
+    assert_eq!(notes_rows(&pool, "tool write notes.txt"), vec!["ok"]);
+    assert_eq!(
+        notes_rows(&pool, "tool write .github/workflows/ci.yml"),
+        vec!["denied"]
+    );
+}
+
 /// Hardening B1: a project's AGENTS.md is screened before it reaches the
 /// prompt. One the screen flags is not carried at all (the prompt is no
 /// review surface, so a quarantine fails closed), the run proceeds, and

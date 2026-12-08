@@ -654,7 +654,12 @@ deny a subpath inside a granted path, so a Linux exec child can still read
 whatever the service user can read, including the store. A Linux kernel
 below Landlock ABI 6 (mainline 6.12) refuses exec by name. DNS-rebinding
 across the egress client's connection-pool TTL remains the documented
-webhook ceiling.
+webhook ceiling. A coding run's tool effect (a file write
+through the workspace seam) is outside SQLite, so the effect and its audit
+row cannot share a transaction: the row (`tool <name> <target>`) is written
+right after the effect succeeds, and a crash between the two leaves an
+effect with no row. Exec rows carry the argv (cut at 512 bytes); every
+detail is stored hashed.
 
 ---
 

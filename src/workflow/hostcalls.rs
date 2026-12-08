@@ -497,23 +497,49 @@ fn run_mediated_exec(
                 engine,
                 &who,
                 AuditStatus::Ok,
-                "mediated exec",
+                &format!("mediated exec: {}", argv_for_audit(body)),
             )
             .map_err(|e| e.to_string())?;
             Ok(result)
         }
         Err(reason) => {
+            // The reason first, then what was asked (hardening B4).
             host.audit(
                 AuditKind::Workflow,
                 engine,
                 &who,
                 AuditStatus::Denied,
-                &reason,
+                &format!("{reason}; argv {}", argv_for_audit(body)),
             )
             .map_err(|e| e.to_string())?;
             Err(reason)
         }
     }
+}
+
+/// The most of an exec's argv its audit row carries, in bytes.
+pub(crate) const EXEC_AUDIT_ARGV_CAP: usize = 512;
+
+/// The argv an exec row names (hardening B4): the elements joined with
+/// spaces, control characters made spaces, cut at the cap on a char
+/// boundary, through `sanitize_read`. `?` when the body has no argv.
+pub(crate) fn argv_for_audit(body: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let Some(argv) = value.get("argv").and_then(|a| a.as_array()) else {
+        return "?".into();
+    };
+    let joined: String = argv
+        .iter()
+        .map(|a| a.as_str().unwrap_or("?"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let cut = &joined[..joined.floor_char_boundary(EXEC_AUDIT_ARGV_CAP)];
+    let shown = crate::gate::sanitize_read(cut, true, &unprivileged());
+    // Redaction can lengthen the text; the cap holds on what is stored.
+    shown[..shown.floor_char_boundary(EXEC_AUDIT_ARGV_CAP)].to_string()
 }
 
 #[derive(Debug)]
@@ -1693,6 +1719,55 @@ mod tests {
             "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         );
         assert!(!with.contains("/server/only"));
+    }
+
+    /// The statuses of the exec rows whose detail is `detail`.
+    fn exec_rows(h: &SqliteWorkflowHost, detail: &str) -> Vec<String> {
+        let want = crate::audit::hash(detail);
+        h.with_conn(|c| -> Result<Vec<String>, String> {
+            let mut stmt = c
+                .prepare("SELECT status FROM audit_events WHERE detail_hash = ?1 ORDER BY id")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([&want], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
+        .unwrap()
+    }
+
+    /// Hardening B4: an exec row says which command ran, and a denied one
+    /// says why and what was asked, so a forensics reader can answer
+    /// "which command" for the one tool that runs commands.
+    #[test]
+    fn exec_rows_name_the_argv() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/echo") };
+        let h = host();
+        let ctx = build(h.clone(), "engine-a");
+        ctx.dispatch("exec", "1", r#"{"argv":["/bin/echo","hi"]}"#)
+            .expect("echo runs");
+        assert!(
+            ctx.dispatch("exec", "1", r#"{"argv":["/bin/cat","x"]}"#)
+                .is_err()
+        );
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+        assert_eq!(exec_rows(&h, "mediated exec: /bin/echo hi"), vec!["ok"]);
+        assert_eq!(
+            exec_rows(&h, "argv0 not in exec allowlist; argv /bin/cat x"),
+            vec!["denied"]
+        );
+    }
+
+    /// Hardening B4: an exec row's argv is cut at its cap.
+    #[test]
+    fn exec_row_argv_is_capped() {
+        let long = vec!["x".repeat(400), "y".repeat(400)];
+        let shown = argv_for_audit(&serde_json::json!({ "argv": long }).to_string());
+        assert!(shown.len() <= EXEC_AUDIT_ARGV_CAP, "{}", shown.len());
+        assert!(shown.starts_with("xxx"));
     }
 
     #[test]

@@ -158,14 +158,43 @@ impl WorkspaceSeam {
 /// tenant of any `run:<n>` in its target, so every `:` is neutralized and
 /// the text is cut: the written text can never choose the row's tenant.
 pub(crate) fn audit_target(scope: &str, raw: &str) -> String {
+    format!("{scope}/{}", neutral(raw, 128))
+}
+
+/// Audit text: `:` and control characters become `_` (a `:` would read as
+/// a `run:` tenant hint), cut at `cap` bytes on a char boundary.
+fn neutral(raw: &str, cap: usize) -> String {
     let mut cleaned: String = raw
         .chars()
         .map(|c| if c == ':' || c.is_control() { '_' } else { c })
         .collect();
-    if cleaned.len() > 128 {
-        cleaned.truncate(cleaned.floor_char_boundary(128));
+    if cleaned.len() > cap {
+        cleaned.truncate(cleaned.floor_char_boundary(cap));
     }
-    format!("{scope}/{cleaned}")
+    cleaned
+}
+
+/// The most of a tool's target an effect row carries, in bytes.
+pub(crate) const EFFECT_TARGET_CAP: usize = 128;
+
+/// An effect row's detail (hardening B4): `tool <name> <target>`, the
+/// target being the path argument (any spelling the tools accept) or
+/// argv[0], `-` when there is none. Never the rest of the arguments: no
+/// file contents, no edit text. Neutralized, cut, and passed through
+/// `sanitize_read` like every emitted text field.
+pub(crate) fn effect_detail(name: &str, arguments: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+    let argv = match &value {
+        serde_json::Value::Array(a) => Some(a),
+        v => v.get("argv").and_then(|a| a.as_array()),
+    };
+    let target = ["path", "file_path", "filePath"]
+        .iter()
+        .find_map(|k| value.get(*k).and_then(|v| v.as_str()))
+        .or_else(|| argv.and_then(|a| a.first()).and_then(|v| v.as_str()))
+        .unwrap_or("-");
+    let shown = crate::gate::sanitize_read(&neutral(target, EFFECT_TARGET_CAP), true, &None);
+    format!("tool {} {shown}", neutral(name, 64))
 }
 
 /// Does any component of `path` name git's state directory? Compared
@@ -571,6 +600,9 @@ impl Executor for CoderExecutor {
             // The latest display preview per tool call, held until the
             // call ends: a tool's output rides its `ToolResult`, never a
             // `TextDelta` (which the chat route shows as the model's words).
+            // Each call's effect-row detail, from its start event.
+            let mut details: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
             let mut previews: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
             let outcome = brain_coder_core::loop_::run_loop::run_loop(
@@ -594,11 +626,15 @@ impl Executor for CoderExecutor {
                                 call_id,
                                 name,
                                 arguments,
-                            } => Some(ExecutorEvent::ToolCall {
-                                call_id: call_id.clone(),
-                                name: name.clone(),
-                                arguments_json: arguments.clone(),
-                            }),
+                            } => {
+                                // The effect row names the call (B4).
+                                details.insert(call_id.clone(), effect_detail(name, arguments));
+                                Some(ExecutorEvent::ToolCall {
+                                    call_id: call_id.clone(),
+                                    name: name.clone(),
+                                    arguments_json: arguments.clone(),
+                                })
+                            }
                             brain_coder_core::events::AgentEvent::ToolExecutionUpdate {
                                 call_id,
                                 preview,
@@ -622,7 +658,9 @@ impl Executor for CoderExecutor {
                                     } else {
                                         brain_engine_sdk::host::AuditStatus::Denied
                                     },
-                                    "coder tool effect",
+                                    &details
+                                        .remove(call_id)
+                                        .unwrap_or_else(|| "tool ? -".to_string()),
                                 );
                                 if audited.is_err() {
                                     // An effect that cannot be audited is
@@ -765,5 +803,33 @@ mod tests {
             Some("quarantine")
         );
         assert_eq!(notes_refusal_class(ScreenResult::Reject), Some("reject"));
+    }
+
+    /// Hardening B4: the effect row's detail is `tool <name> <target>`,
+    /// the target the path or argv[0], cut at its cap, never the rest.
+    #[test]
+    fn the_effect_detail_names_tool_and_target_within_its_cap() {
+        assert_eq!(
+            effect_detail("edit", r#"{"file_path":"src/a.rs","old_string":"x"}"#),
+            "tool edit src/a.rs"
+        );
+        assert_eq!(
+            effect_detail("exec", r#"{"argv":["/usr/bin/cargo","test"]}"#),
+            "tool exec /usr/bin/cargo"
+        );
+        assert_eq!(effect_detail("grep", r#"{"pattern":"x"}"#), "tool grep -");
+        let long = effect_detail(
+            "write",
+            &serde_json::json!({ "path": "é".repeat(500) }).to_string(),
+        );
+        assert!(
+            long.len() <= "tool write ".len() + EFFECT_TARGET_CAP,
+            "{}",
+            long.len()
+        );
+        assert_eq!(
+            effect_detail("write", r#"{"path":"a:b\nc"}"#),
+            "tool write a_b_c"
+        );
     }
 }
