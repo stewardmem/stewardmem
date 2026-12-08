@@ -379,7 +379,10 @@ pub(crate) fn fenced_evidence_block(chunks: &[EvidenceChunk], upto: usize) -> St
     let take = upto.min(EVIDENCE_MAX_HITS).min(chunks.len());
     for c in chunks.iter().take(take) {
         let piece: String = if c.content.len() > EVIDENCE_HIT_CAP_CHARS {
-            format!("{}… [truncated]", &c.content[..EVIDENCE_HIT_CAP_CHARS])
+            // Cut on a char boundary: a byte index can land inside a
+            // multibyte character, and that slice panics (hardening B2).
+            let cut = c.content.floor_char_boundary(EVIDENCE_HIT_CAP_CHARS);
+            format!("{}… [truncated]", &c.content[..cut])
         } else {
             c.content.clone()
         };
@@ -926,6 +929,30 @@ pub(crate) mod tests {
     //! in-module rather than in a test binary.
 
     use super::*;
+
+    /// Hardening B2: a hit whose byte 1,000 falls inside a multibyte
+    /// character is cut on the character boundary before it, never sliced
+    /// through it (a panic, and `panic = "abort"` ends the server).
+    #[test]
+    fn an_evidence_hit_is_cut_on_a_char_boundary() {
+        let content = format!("{}é tail", "a".repeat(EVIDENCE_HIT_CAP_CHARS - 1));
+        assert!(!content.is_char_boundary(EVIDENCE_HIT_CAP_CHARS));
+        let chunk = EvidenceChunk {
+            hit_index: 1,
+            chunk_id: 1,
+            score: 1.0,
+            content,
+            provenance: None,
+        };
+        let block = fenced_evidence_block(&[chunk], 1);
+        assert!(
+            block.contains(&format!(
+                "{}… [truncated]",
+                "a".repeat(EVIDENCE_HIT_CAP_CHARS - 1)
+            )),
+            "{block}"
+        );
+    }
 
     /// THE WRITER DRAIN'S NAMED OUTCOMES (plan 18 §2 — the unit form of
     /// the masquerade the chat_writer_refusal pins caught red at the

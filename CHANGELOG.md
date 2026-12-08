@@ -764,6 +764,17 @@ with one before.
   project has notes. The preregistered seed carries no notes and is
   unchanged, as is `CODING_SYSTEM_PROMPT`.
 
+- **The cascade's evidence cut could panic the server** (B2). A recall
+  hit over 1,000 bytes was cut with a byte index; when byte 1,000 fell
+  inside a multibyte character the slice panicked, and the release
+  profile aborts on panic. Reachable only with `BRAIN_CHAT_CASCADE` armed
+  (off by default). It now cuts on the char boundary before. Pin: a hit
+  whose byte 1,000 is inside `é` (red: the panic, reproduced). The sweep
+  of `src/agentloop/**` for string slices found no other: every other
+  `[..n]` on a string is already cut by a char-boundary loop or
+  `floor_char_boundary`, and the rest slice bytes or vectors.
+  Model-visible: no.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),
