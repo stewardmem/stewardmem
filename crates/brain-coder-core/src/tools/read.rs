@@ -393,7 +393,7 @@ mod tests {
     /// no overflow. At 20,000 segments the seam refuses the over-long
     /// path before the first recursion; under PATH_MAX (400 segments)
     /// `read_at` recurses once per segment and returns. The depth is
-    /// bounded by PATH_MAX / 2, not by a cap of ours; step 10 adds one.
+    /// bounded by PATH_MAX / 2; step 10 added `READ_RESOLVE_DEPTH`.
     #[test]
     fn many_line_selectors_do_not_overflow_the_run_stack() {
         let t = TempTree::new("read-sel-deep");

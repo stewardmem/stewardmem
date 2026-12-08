@@ -15,9 +15,11 @@ use crate::workflow::host::SqliteWorkflowHost;
 
 /// Hard cap on captured exec stdout/stderr and HTTP bodies (each stream).
 pub(crate) const EFFECT_OUTPUT_CAP: usize = 64 * 1024;
-/// Exec wall-clock bound. It sits below the loop's 30 s tool timeout so the
-/// exec's own kill-and-reap ends a slow child before the tool timeout
-/// abandons the blocking call.
+/// The unrooted exec's wall-clock bound, a test-only path (hardening B6):
+/// production exec is always rooted ([`build_rooted`]) and takes its
+/// budget from [`ExecRoot`]. It sits below the loop's 30 s tool timeout,
+/// so the mediation pins' kill-and-reap ends a slow child first.
+#[cfg(test)]
 const EXEC_TIMEOUT_SECS: u64 = 25;
 
 /// Operator env: whitespace-separated argv0 prefixes an engine may execute.
@@ -33,8 +35,10 @@ pub(crate) fn http_allowlist() -> Vec<String> {
     word_list(&raw)
 }
 
-/// Working directory engine exec is pinned to. Defaults to the server's
-/// current directory (the domain data dir wiring arrives with Cockpit).
+/// Working directory of the unrooted exec, a test-only path: production
+/// exec runs in the [`ExecRoot`] its caller pins. Defaults to the
+/// server's current directory.
+#[cfg(test)]
 fn workdir() -> std::path::PathBuf {
     std::env::var("BRAIN_ENGINE_WORKDIR")
         .map(std::path::PathBuf::from)
@@ -482,7 +486,15 @@ fn run_mediated_exec(
     // `run:<id>`-shaped targets let the host chain resolve the run's domain
     // as the audit tenant (the substrate convention).
     let who = format!("workflow/hostcall/exec/run:{run}");
-    let effect = root.map_or_else(|| exec_effect(body), |root| exec_effect_in(body, root));
+    let effect = match root {
+        Some(root) => exec_effect_in(body, root),
+        #[cfg(test)]
+        None => exec_effect(body),
+        // Production builds every context rooted; an unrooted exec has no
+        // directory or budget the host chose, so it refuses.
+        #[cfg(not(test))]
+        None => Err("exec refused: this context has no working directory".to_owned()),
+    };
     match effect {
         Ok(out) => {
             let payload = serde_json::json!({
@@ -551,6 +563,7 @@ pub(crate) struct ExecOutput {
 
 /// Validate + run one allowlisted command. Pure-ish seam so tests hit the
 /// refusal logic without spawning processes where possible.
+#[cfg(test)]
 fn exec_effect(body: &str) -> Result<ExecOutput, String> {
     exec_effect_for(body, std::time::Duration::from_secs(EXEC_TIMEOUT_SECS))
 }
@@ -558,6 +571,7 @@ fn exec_effect(body: &str) -> Result<ExecOutput, String> {
 /// [`exec_effect`] with an injectable budget — the seam the deadline pin
 /// drives (the honest re-pin; the old string-contains pin could never
 /// fail: its target literal occurred only inside the assertion itself).
+#[cfg(test)]
 pub(crate) fn exec_effect_for(
     body: &str,
     budget: std::time::Duration,
@@ -573,9 +587,8 @@ pub(crate) fn exec_effect_for(
     )
 }
 
-/// [`exec_effect_for`] in a working directory the host chose: the one
-/// process path, with the cwd as a parameter instead of the engine
-/// default.
+/// One command in the working directory and budget the host chose: the
+/// one process path.
 pub(crate) fn exec_effect_in(body: &str, root: &ExecRoot) -> Result<ExecOutput, String> {
     let cwd = root.cwd.as_path();
     // The budget is the smaller of the call's timeout and the run's wall

@@ -844,6 +844,20 @@ with one before.
   refusal** (two new refusal texts: the selector cap and the argument
   cap); the tool surface and prompts are unchanged.
 
+- **Docs that had drifted** (B6). `SECURITY.md`'s exec row named a 30 s
+  bound and the engine directory; a coding run's exec is the run's
+  worktree and the smaller of its timeout and the wall time left. The
+  25 s constant, the engine directory and the unrooted exec are now
+  compiled only under test, and an unrooted context in a production
+  build refuses (no production caller built one). `docs/agentloop.md`
+  and `src/agentloop/exec.rs` named `hostcalls::build` as the process
+  path; it is `build_rooted`. `AUDIT_LAYERS.md` section 7a gains seven
+  rows for this round's surfaces. `SECURITY.md`'s version history records
+  the Landlock ruling with its implementing commit. `docs/agentloop.md`'s
+  selector example `src/a.rs:10-20` read as a broken file reference to
+  `scripts/docs-truth.sh` (MED, from `e200c9fb`); it now reads
+  `<path>:10-20`. Model-visible: no.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),

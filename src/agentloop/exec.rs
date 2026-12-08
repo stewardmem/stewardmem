@@ -4,8 +4,9 @@
 //! screen incl. pipe-to-shell tripwires, the deadline kill) was hardened
 //! while dormant, pinned unwired until this line. This module is THE
 //! wiring: the loop's `exec` tool routes every process invocation through
-//! `hostcalls::build`'s mediated dispatch — never a private spawn path,
-//! never the raw seam. The dormancy pin's deletion and the live-mediation
+//! `hostcalls::build_rooted`'s mediated dispatch (the run's worktree, its
+//! budget, cancel and wall deadline) — never a private spawn path, never
+//! the raw seam. The unrooted `hostcalls::build` exists only under test. The dormancy pin's deletion and the live-mediation
 //! pins below landed in the same commit as this call, by design: wiring
 //! without deleting the pin fails the old law; deleting without live
 //! replacement pins would be a self-vacating guard.

@@ -125,7 +125,8 @@ environment further, never widen it.
   process or opens a file itself. Tool execution rides the SDK registry over
   an injected `ExecutionEnv`; the only process path is the mediated `exec`
   bridge (`src/agentloop/exec.rs`), which takes an argv **array** (no shell)
-  through `hostcalls::build` mediation. The operator allowlist
+  through `hostcalls::build_rooted` mediation (the run's worktree, its
+  budget, cancel and wall deadline; an unrooted context refuses). The operator allowlist
   `BRAIN_ENGINE_EXEC_ALLOWLIST` is the trust anchor and empty means deny-all,
   fail-closed.
 - A rewriter of history. Compaction appends one `compaction` event; rows are
@@ -438,10 +439,12 @@ block. Markers count only at column 0, alone or followed by one space
 and a label, and a block counts only when it closes. CRLF files are
 scanned the same way.
 
-`read` also takes gjc's line selectors on the path (`src/a.rs:10-20`,
+`read` also takes gjc's line selectors on the path (`<path>:10-20`,
 `:10+5`, `:L10-L20`, `:10-`, and an ignored `:raw`), gjc's `sel`
 argument, and pi's `file_path`. A selector is tried only after the path
 as written is not found, so a file whose name holds a colon still reads.
+Re-resolving one path (a selector or a suffix match) stops at 4, and one
+call's arguments are capped at 16 KiB (`write` and `edit` exempt).
 A directory path lists its entries two levels deep, a subdirectory's
 first 12 entries shown and the rest counted. A missing path that exactly
 one workspace path ends with (on a component boundary, compared as
