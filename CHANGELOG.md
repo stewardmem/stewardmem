@@ -747,6 +747,23 @@ with one before.
   environment. Pinned on planted symlinks and a pure PATH function; not
   run on a NixOS host. Model-visible: no.
 
+- **The project's AGENTS.md is screened, and rides as the repository's
+  text** (B1; operator ruling 2026-12-08: the user message, not the
+  system message). The notes file is repository content (any cloned
+  project, any branch, anything a build step writes), and it reached the
+  system message unscreened. It now passes the injection screen first; a
+  quarantine or a reject drops it whole (the prompt is no review surface,
+  so a quarantine fails closed) and the run proceeds without notes. One
+  audit row per run, chat route and `brain coder print` alike, records
+  `project notes loaded`, `none` or `refused` with the class, never the
+  text; a run whose row cannot be written does not start. The notes now
+  open the user message, fenced, ahead of the task. Under compaction they
+  are summarized with the conversation, as the task is. **Model-visible:
+  yes** (where the notes sit, and one sentence of the fence's preamble);
+  a bench run after this is not comparable with one before when the
+  project has notes. The preregistered seed carries no notes and is
+  unchanged, as is `CODING_SYSTEM_PROMPT`.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),

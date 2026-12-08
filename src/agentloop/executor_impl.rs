@@ -238,14 +238,36 @@ impl FsSeam for WorkspaceSeam {
     }
 }
 
+/// What a coding run's notes read found, and the audit row that says so.
+pub(crate) struct NotesRead {
+    pub(crate) notes: Option<brain_coder_core::prompt::ProjectNotes>,
+    pub(crate) status: brain_engine_sdk::host::AuditStatus,
+    /// The row's detail: the outcome and the file, never the text.
+    pub(crate) detail: String,
+}
+
+/// The refusal class of a screen verdict for project notes: any flag is a
+/// refusal. A quarantine refuses too, because the prompt is no review
+/// surface: nobody sees a badge on it, so fail closed.
+pub(crate) fn notes_refusal_class(verdict: crate::screen::ScreenResult) -> Option<&'static str> {
+    match verdict {
+        crate::screen::ScreenResult::Clean => None,
+        crate::screen::ScreenResult::Quarantine => Some("quarantine"),
+        crate::screen::ScreenResult::Reject => Some("reject"),
+    }
+}
+
 /// The project's agent instructions for a coding run's prompt: the first
 /// of `AGENTS.md` and `CLAUDE.md` at the workspace root, read through the
 /// same rooted seam the tools use, invisible characters stripped, cut
-/// on a char boundary at the crate's cap. A missing or
-/// unreadable file is no notes, never an error: the run proceeds as it
-/// would without one.
-pub(crate) fn project_notes(seam: &dyn FsSeam) -> Option<brain_coder_core::prompt::ProjectNotes> {
+/// on a char boundary at the crate's cap, then screened (hardening B1:
+/// the file is repository content, so untrusted). A missing or unreadable
+/// file is no notes, never an error: the run proceeds as it would without
+/// one. A file the screen flags is no notes either, and the next file is
+/// not tried: the project's notes were refused, not absent.
+pub(crate) fn project_notes(seam: &dyn FsSeam) -> NotesRead {
     use brain_coder_core::prompt::{PROJECT_NOTES_CAP, ProjectNotes};
+    use brain_engine_sdk::host::AuditStatus;
     for file in PROJECT_NOTE_FILES {
         let Ok(raw) = seam.read(file) else {
             continue;
@@ -260,13 +282,34 @@ pub(crate) fn project_notes(seam: &dyn FsSeam) -> Option<brain_coder_core::promp
         while !cleaned.is_char_boundary(end) {
             end -= 1;
         }
-        return Some(ProjectNotes {
-            file: (*file).to_string(),
-            text: cleaned[..end].to_string(),
-            truncated,
-        });
+        let text = &cleaned[..end];
+        if let Some(class) = notes_refusal_class(crate::screen::screen(text, file)) {
+            tracing::warn!(
+                file,
+                class,
+                "coding run: the project's notes were refused by the screen"
+            );
+            return NotesRead {
+                notes: None,
+                status: AuditStatus::Denied,
+                detail: format!("project notes refused: {file} ({class})"),
+            };
+        }
+        return NotesRead {
+            notes: Some(ProjectNotes {
+                file: (*file).to_string(),
+                text: text.to_string(),
+                truncated,
+            }),
+            status: AuditStatus::Ok,
+            detail: format!("project notes loaded: {file}"),
+        };
     }
-    None
+    NotesRead {
+        notes: None,
+        status: AuditStatus::Ok,
+        detail: "project notes: none".into(),
+    }
 }
 
 /// The instruction files a coding run looks for at its workspace root, in
@@ -424,9 +467,36 @@ impl Executor for CoderExecutor {
                 Some(model_id) => {
                     // THE HARNESS: the coding system prompt leads, the
                     // objective is the task, the preset is the bench's.
+                    // Hardening B1: one row per run says whether the
+                    // project's notes were carried, absent or refused. A
+                    // run whose row cannot be written does not start.
+                    let notes = project_notes(env.fs.as_ref());
+                    if host
+                        .audit(
+                            brain_engine_sdk::host::AuditKind::Workflow,
+                            "coder_executor",
+                            &audit_target("session", &task.session_id),
+                            notes.status,
+                            &notes.detail,
+                        )
+                        .is_err()
+                    {
+                        if tx
+                            .blocking_send(Err(ExecutorError::Unavailable(
+                                "the run's notes row could not be audited; the run did not start"
+                                    .into(),
+                            )))
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                "coder_executor: the notes audit failure could not reach the consumer"
+                            );
+                        }
+                        return;
+                    }
                     let extras = brain_coder_core::prompt::SeedExtras {
                         exec_commands: exec_commands.clone(),
-                        project_notes: project_notes(env.fs.as_ref()),
+                        project_notes: notes.notes,
                     };
                     let context = brain_coder_core::prompt::seed_context_with(
                         &task.objective,
@@ -675,5 +745,23 @@ trait SaturatingU32 {
 impl SaturatingU32 for u64 {
     fn saturating_as_u32(&self) -> u32 {
         u32::try_from(*self).unwrap_or(u32::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hardening B1: every screen flag refuses the notes, with its class;
+    /// only a clean verdict carries them.
+    #[test]
+    fn every_screen_flag_refuses_the_notes() {
+        use crate::screen::ScreenResult;
+        assert_eq!(notes_refusal_class(ScreenResult::Clean), None);
+        assert_eq!(
+            notes_refusal_class(ScreenResult::Quarantine),
+            Some("quarantine")
+        );
+        assert_eq!(notes_refusal_class(ScreenResult::Reject), Some("reject"));
     }
 }

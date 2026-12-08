@@ -239,9 +239,20 @@ pub fn print_coder(
     // The coding system prompt leads (rp8-replan P2.1), the budget filled
     // in, the exec section when exec is offered, the project's AGENTS.md
     // or CLAUDE.md, then the objective.
+    // Hardening B1: the notes are screened, and one row says whether
+    // they were carried, absent or refused; no row, no run.
+    let notes = crate::agentloop::executor_impl::project_notes(env.fs.as_ref());
+    host.audit(
+        brain_engine_sdk::host::AuditKind::Workflow,
+        "coder_print",
+        &format!("coder-print-{}", std::process::id()),
+        notes.status,
+        &notes.detail,
+    )
+    .map_err(|_| "the print run's notes row could not be written".to_owned())?;
     let extras = brain_coder_core::prompt::SeedExtras {
         exec_commands,
-        project_notes: crate::agentloop::executor_impl::project_notes(env.fs.as_ref()),
+        project_notes: notes.notes,
     };
     let mut context =
         brain_coder_core::prompt::seed_context_with(objective, max_turns as usize, &extras);

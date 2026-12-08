@@ -481,9 +481,15 @@ refuses at its first line unless the envelope grants exec.
 
 **Project instructions.** Under the harness, and in `brain coder print`, the
 first of `AGENTS.md` and `CLAUDE.md` at the workspace root that holds text is
-added to the system prompt, fenced as the repository's text, with invisible
-characters stripped, cut at 16 KiB. The bench's seed does not carry it, so the
-preregistered runs are unchanged.
+put in the user message ahead of the task (not in the system prompt: it is
+the repository's text, not the operator's), fenced, with invisible characters
+stripped, cut at 16 KiB. It is screened first, like any untrusted write: a
+file the screen quarantines or rejects is not carried at all, the next file
+is not tried, and the run goes on without notes. One audit row per run says
+`project notes loaded`, `project notes: none` or `project notes refused`
+with the screen's class, never the text. Under compaction the notes are
+summarized with the rest of the conversation, as the task is. The bench's
+seed does not carry them, so the preregistered runs are unchanged.
 
 **Retries.** The coding preset retries a retryable provider fault three times,
 waiting 2 s, 4 s and 8 s (at most 30 s per wait); a cancel ends the wait at
