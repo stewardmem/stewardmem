@@ -511,7 +511,12 @@ config with no backoff.
 
 The wall cap is checked at the start of each turn, so a run can overrun it by
 at most one turn. Behind `CoderExecutor` the cancel check also watches the
-deadline.
+deadline, and it reaches a running command: each `exec` call's budget is the
+smaller of `BRAIN_CODER_EXEC_TIMEOUT_SECS` and the wall time left, and a
+cancelled run ends a running command within one 25 ms poll. The command
+leads its own process group; on exit, deadline or cancel the whole group is
+killed, so what it started in the background does not outlive the call or
+hold its output pipes (each pipe reader gets at most 1 s after that).
 
 **How it audits.** `CoderExecutor` writes one row when the run starts (a
 failure refuses the run), one per tool effect, and one when it ends. A tool

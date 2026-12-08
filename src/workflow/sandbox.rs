@@ -37,6 +37,74 @@ use brain_engine_sdk::sandbox::{
 
 use crate::workflow::hostcalls::EFFECT_OUTPUT_CAP;
 
+/// What stops a running command early: the run's cancel, polled by the
+/// wait loops every tick. `true` means stop now.
+pub(crate) type Stop = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// How long a pipe reader may take to finish once the group is dead. A
+/// reader that outlives it is detached (its pipe closes when the last
+/// holder dies); the call never waits on it.
+pub(crate) const READER_JOIN_BOUND: Duration = Duration::from_secs(1);
+
+/// SIGKILL to a whole process group. The exec child leads its own group
+/// (`process_group(0)` at spawn), so this reaches what it left behind
+/// too. A group already gone is not an error.
+// The one FFI call here: std has no group kill, and a process-spawning
+// `kill` would not exist on every host (NixOS has no /bin/kill).
+#[allow(unsafe_code)]
+pub(crate) fn kill_group(pgid: u32) -> std::io::Result<()> {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // Same values on macOS and Linux.
+    const SIGKILL: i32 = 9;
+    const ESRCH: i32 = 3;
+    let Ok(pgid) = i32::try_from(pgid) else {
+        return Err(std::io::Error::other("pid out of range"));
+    };
+    // 0 and 1 would name our own group or every process: never.
+    if pgid <= 1 {
+        return Err(std::io::Error::other("refusing to signal group 0 or 1"));
+    }
+    // SAFETY: kill(2) takes two integers and touches no memory of ours;
+    // the argument is a negated child pid checked above to be > 1.
+    let rc = unsafe { kill(-pgid, SIGKILL) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(ESRCH) {
+        Ok(())
+    } else {
+        Err(err)
+    }
+}
+
+/// Kill the child's group and reap the child. Every outcome is logged:
+/// a failure here leaves a process behind, and that must be visible.
+pub(crate) fn end_group(child: &mut std::process::Child, why: &str) {
+    if let Err(e) = kill_group(child.id()) {
+        tracing::warn!(error = %e, why, "exec: the process-group kill failed");
+    }
+    if let Err(e) = child.wait() {
+        tracing::warn!(error = %e, why, "exec: reaping the child failed");
+    }
+}
+
+/// Join a pipe reader, waiting at most [`READER_JOIN_BOUND`]. A reader
+/// still running then is detached and its output dropped.
+pub(crate) fn join_bounded(reader: std::thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
+    let until = Instant::now() + READER_JOIN_BOUND;
+    while !reader.is_finished() {
+        if Instant::now() >= until {
+            tracing::warn!("exec: a pipe reader outlived the bound; detached");
+            return Vec::new();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap_or_default()
+}
+
 // ── selection ────────────────────────────────────────────────────────────
 
 /// The operator knob: which backend the exec path wraps its spawns in.
@@ -115,7 +183,9 @@ pub(crate) struct SandboxHandle {
 
 impl SandboxHandle {
     fn spawn(command: &mut std::process::Command) -> Result<SandboxHandle, String> {
+        use std::os::unix::process::CommandExt;
         let mut child = command
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -132,23 +202,23 @@ impl SandboxHandle {
 
     /// Kill + reap + collect. Every terminal path goes through here so the
     /// deadbolt law holds: no exit from the wait loop leaves a live child.
-    fn collect(mut self) -> (Option<std::process::ExitStatus>, Vec<u8>, Vec<u8>) {
-        let _ = self.child.kill();
+    fn collect(mut self, why: &str) -> (Vec<u8>, Vec<u8>) {
+        end_group(&mut self.child, why);
         let out = take_drain(&mut self.out_reader);
         let err = take_drain(&mut self.err_reader);
-        let status = self.child.wait().ok();
-        (status, out, err)
+        (out, err)
     }
 }
 
+/// A reader, joined with the bound: a process the command left holding
+/// the pipe cannot hold the call.
 fn take_drain(slot: &mut Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    slot.take().and_then(|h| h.join().ok()).unwrap_or_default()
+    slot.take().map(join_bounded).unwrap_or_default()
 }
 
 impl Drop for SandboxHandle {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        end_group(&mut self.child, "handle drop");
         // The drain threads hit EOF once the child dies and finish on their
         // own; detaching them here costs nothing and cannot hang the drop.
     }
@@ -181,15 +251,21 @@ fn drain<R: Read + Send + 'static>(
 // ── the wait loop: budget, cancellation, deadbolt ────────────────────────
 
 fn wait_for_child(
-    mut handle: SandboxHandle,
+    handle: SandboxHandle,
     budget: Duration,
-    cancel: &CancellationToken,
+    stop: &dyn Fn() -> bool,
 ) -> SandboxOutcome {
     let deadline = Instant::now() + budget;
+    let mut handle = handle;
     loop {
         match handle.child.try_wait() {
             Ok(Some(status)) => {
                 let code = status.code().unwrap_or(-1);
+                // The command is done; what it left in its group is not
+                // allowed to outlive the call or hold its pipes.
+                if let Err(e) = kill_group(handle.child.id()) {
+                    tracing::warn!(error = %e, "exec: the leftover-group kill failed");
+                }
                 let out = take_drain(&mut handle.out_reader);
                 let err = take_drain(&mut handle.err_reader);
                 return SandboxOutcome {
@@ -199,9 +275,8 @@ fn wait_for_child(
                 };
             }
             Ok(None) => {
-                if cancel.is_cancelled() {
-                    let (status, out, err) = handle.collect();
-                    let _ = status;
+                if stop() {
+                    let (out, err) = handle.collect("cancelled");
                     return SandboxOutcome {
                         status: SandboxStatus::Killed {
                             reason: KillReason::Cancelled,
@@ -211,8 +286,7 @@ fn wait_for_child(
                     };
                 }
                 if Instant::now() >= deadline {
-                    let (status, out, err) = handle.collect();
-                    let _ = status;
+                    let (out, err) = handle.collect("deadline");
                     return SandboxOutcome {
                         status: SandboxStatus::Killed {
                             reason: KillReason::Deadline,
@@ -224,7 +298,7 @@ fn wait_for_child(
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => {
-                let (_, out, err) = handle.collect();
+                let (out, err) = handle.collect("wait failed");
                 return SandboxOutcome {
                     status: SandboxStatus::Refused {
                         reason: format!("wait failed: {e}"),
@@ -330,10 +404,10 @@ fn spawn_seatbelt(spec: SandboxSpec) -> Result<RunningSandbox, SandboxOutcome> {
     })
 }
 
-fn seatbelt_run(spec: SandboxSpec, cancel: CancellationToken) -> SandboxOutcome {
+fn seatbelt_run(spec: SandboxSpec, stop: Stop) -> SandboxOutcome {
     let budget = spec.budget;
     spawn_seatbelt(spec)
-        .map(|running| wait_for_child(running.handle, budget, &cancel))
+        .map(|running| wait_for_child(running.handle, budget, &*stop))
         .unwrap_or_else(std::convert::identity)
 }
 
@@ -388,7 +462,7 @@ mod landlock {
             .map_err(|e| format!("landlock rule: {e}"))
     }
 
-    pub(super) fn run_landlocked(spec: SandboxSpec, cancel: CancellationToken) -> SandboxOutcome {
+    pub(super) fn run_landlocked(spec: SandboxSpec, stop: Stop) -> SandboxOutcome {
         super::run_isolated(move || {
             let workdir_real = match realized(&spec.workdir) {
                 Ok(p) => p,
@@ -445,7 +519,7 @@ mod landlock {
                 Ok(h) => h,
                 Err(reason) => return SandboxOutcome::refused(reason),
             };
-            wait_for_child(handle, spec.budget, &cancel)
+            wait_for_child(handle, spec.budget, &*stop)
         })
     }
 
@@ -561,13 +635,21 @@ impl SandboxProvider for OsBackendProvider {
 
     fn run_cancellable(&self, spec: SandboxSpec, cancel: &CancellationToken) -> SandboxOutcome {
         let cancel = cancel.clone();
+        self.run_until(spec, std::sync::Arc::new(move || cancel.is_cancelled()))
+    }
+}
+
+impl OsBackendProvider {
+    /// [`SandboxProvider::run_cancellable`] with any stop signal, not only
+    /// an SDK token: the exec handler passes the run's own cancel.
+    fn run_until(&self, spec: SandboxSpec, stop: Stop) -> SandboxOutcome {
         match self.backend {
             Backend::Inherited => SandboxOutcome::refused(
                 "the inherited posture is not an OS boundary; select a backend",
             ),
-            Backend::SandboxExec => run_isolated(move || seatbelt_run(spec, cancel)),
+            Backend::SandboxExec => run_isolated(move || seatbelt_run(spec, stop)),
             #[cfg(target_os = "linux")]
-            Backend::Landlock => landlock::run_landlocked(spec, cancel),
+            Backend::Landlock => landlock::run_landlocked(spec, stop),
             #[cfg(not(target_os = "linux"))]
             Backend::Landlock => SandboxOutcome::refused(
                 "sandbox unavailable: landlock backend is not built on this platform",
@@ -578,8 +660,15 @@ impl SandboxProvider for OsBackendProvider {
 
 /// The exec handler's entry into this module: one spec under one selected
 /// backend, on the worker island.
-pub(crate) fn exec_sandboxed(spec: SandboxSpec, backend: Backend) -> SandboxOutcome {
-    OsBackendProvider { backend }.run(spec)
+/// The run's stop signal reaches the wait loop (hardening A2; it used to
+/// pass a default token that nothing ever cancelled).
+pub(crate) fn exec_sandboxed(
+    spec: SandboxSpec,
+    backend: Backend,
+    stop: Option<Stop>,
+) -> SandboxOutcome {
+    let stop = stop.unwrap_or_else(|| std::sync::Arc::new(|| false));
+    OsBackendProvider { backend }.run_until(spec, stop)
 }
 
 /// Spawns without waiting — the handle laws' test seam (macOS-only tests).
@@ -599,10 +688,13 @@ pub(crate) fn spawn_sandboxed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    /// Serializes every test that touches process-global env vars.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// Serializes every test that touches process-global env vars: the
+    /// crate-wide lock, so these cannot race the exec pins in hostcalls
+    /// (a private lock here let them set the allowlist mid-test there).
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_support::lock_env()
+    }
 
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sbx-test-{}-{}", std::process::id(), tag));
@@ -628,7 +720,7 @@ mod tests {
 
     #[test]
     fn knob_vocabulary_is_closed_and_never_silently_inherits() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         unsafe {
             std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND");
         }
@@ -655,7 +747,7 @@ mod tests {
 
     #[test]
     fn enterprise_profile_defaults_to_the_platform_backend() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         unsafe {
             std::env::remove_var("BRAIN_ENGINE_SANDBOX_BACKEND");
             std::env::set_var("MODEL_PROFILE", "enterprise");
@@ -845,7 +937,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn exec_route_wraps_the_sandbox_when_selected() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         unsafe {
             std::env::set_var("BRAIN_ENGINE_SANDBOX_BACKEND", "sandbox-exec");
             std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/echo");
@@ -958,7 +1050,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn secret_not_in_hostcall_payload() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         const KEY_MATERIAL: &str =
             "a7f3c1e9d4b25806fa2ce91b7d304c5581ee6b0aa1f2c3d4e5f60718293a4b5c";
         unsafe { std::env::set_var("BRAIN_AUDIT_CHAIN_KEY", KEY_MATERIAL) };
@@ -1015,7 +1107,7 @@ mod tests {
         .expect("the sleep must spawn");
         std::thread::sleep(Duration::from_millis(300));
         cancel.cancel();
-        let outcome = wait_for_child(running.handle, running.budget, &cancel);
+        let outcome = wait_for_child(running.handle, running.budget, &|| cancel.is_cancelled());
         assert_eq!(
             outcome.status,
             SandboxStatus::Killed {

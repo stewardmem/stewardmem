@@ -230,6 +230,9 @@ pub fn print_coder(
             Arc::clone(&host),
             "coder_print",
             workdir.to_path_buf(),
+            None,
+            std::time::Instant::now()
+                .checked_add(std::time::Duration::from_secs(CODER_PRINT_MAX_WALL_SECS)),
         ));
     }
 

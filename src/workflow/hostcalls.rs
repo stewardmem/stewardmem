@@ -309,10 +309,17 @@ pub(crate) fn build(
 /// Where and how long one context's exec runs: the host picks both, never
 /// the payload. A coding run's commands run in its own workspace (the
 /// detached worktree), not the server's directory.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ExecRoot {
     pub(crate) cwd: std::path::PathBuf,
+    /// The per-call exec timeout.
     pub(crate) budget: std::time::Duration,
+    /// The run's cancel: polled while a command runs, so a cancelled run
+    /// does not wait out a call (hardening A2).
+    pub(crate) stop: Option<crate::workflow::sandbox::Stop>,
+    /// The run's wall deadline: a call's budget is the smaller of
+    /// `budget` and the wall time left, so the wall cap bounds a call.
+    pub(crate) deadline: Option<std::time::Instant>,
 }
 
 /// [`build`] with exec pinned to `root`: the same policy, the same
@@ -424,10 +431,7 @@ fn run_mediated_exec(
     // `run:<id>`-shaped targets let the host chain resolve the run's domain
     // as the audit tenant (the substrate convention).
     let who = format!("workflow/hostcall/exec/run:{run}");
-    let effect = root.map_or_else(
-        || exec_effect(body),
-        |root| exec_effect_in(body, root.budget, &root.cwd),
-    );
+    let effect = root.map_or_else(|| exec_effect(body), |root| exec_effect_in(body, root));
     match effect {
         Ok(out) => {
             let payload = serde_json::json!({
@@ -481,17 +485,35 @@ pub(crate) fn exec_effect_for(
     body: &str,
     budget: std::time::Duration,
 ) -> Result<ExecOutput, String> {
-    exec_effect_in(body, budget, &workdir())
+    exec_effect_in(
+        body,
+        &ExecRoot {
+            cwd: workdir(),
+            budget,
+            stop: None,
+            deadline: None,
+        },
+    )
 }
 
 /// [`exec_effect_for`] in a working directory the host chose: the one
 /// process path, with the cwd as a parameter instead of the engine
 /// default.
-pub(crate) fn exec_effect_in(
-    body: &str,
-    budget: std::time::Duration,
-    cwd: &std::path::Path,
-) -> Result<ExecOutput, String> {
+pub(crate) fn exec_effect_in(body: &str, root: &ExecRoot) -> Result<ExecOutput, String> {
+    let cwd = root.cwd.as_path();
+    // The budget is the smaller of the call's timeout and the run's wall
+    // time left (hardening A2): the wall cap bounds a call, not a turn.
+    let budget = match root.deadline {
+        None => root.budget,
+        Some(deadline) => {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err("exec refused: the run's wall time is spent".into());
+            }
+            root.budget.min(left)
+        }
+    };
+    let stopped = || root.stop.as_ref().is_some_and(|stop| stop());
     let v: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "invalid exec payload".to_string())?;
     let mut argv: Vec<String> = v
@@ -538,6 +560,7 @@ pub(crate) fn exec_effect_in(
                 budget,
             },
             backend,
+            root.stop.clone(),
         );
         return match outcome.status {
             SandboxStatus::Exited { code } => Ok(ExecOutput {
@@ -548,12 +571,19 @@ pub(crate) fn exec_effect_in(
             SandboxStatus::Killed {
                 reason: KillReason::Deadline,
             } => Err("exec exceeded time budget".into()),
+            SandboxStatus::Killed {
+                reason: KillReason::Cancelled,
+            } => Err("exec cancelled: the run was stopped".into()),
             SandboxStatus::Killed { reason } => Err(format!("exec terminated: {reason:?}")),
             SandboxStatus::Refused { reason } => Err(reason),
         };
     }
 
+    use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(&argv0);
+    // Its own process group (hardening A2): the kill below reaches what
+    // the command leaves behind, and never the server.
+    cmd.process_group(0);
     cmd.args(&argv)
         .current_dir(&cwd)
         .stdin(std::process::Stdio::null())
@@ -597,45 +627,37 @@ pub(crate) fn exec_effect_in(
     let out_reader = drain(child.stdout.take(), EFFECT_OUTPUT_CAP);
     let err_reader = drain(child.stderr.take(), EFFECT_OUTPUT_CAP);
     let deadline = std::time::Instant::now() + budget;
+    use crate::workflow::sandbox::{end_group, join_bounded, kill_group};
     loop {
-        // Deadbolt (X-M5): every exit from this loop reaps the child — the
-        // deadline branch kills explicitly, and a failed wait would have
-        // returned early with the process alive.
-        let status = match child.try_wait() {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = out_reader.join();
-                let _ = err_reader.join();
-                return Err(format!("wait failed: {e}"));
-            }
-        };
-        match status {
-            Some(status) => {
-                let stdout = out_reader
-                    .join()
-                    .map_err(|_| "stdout reader panicked".to_string())?;
-                let stderr = err_reader
-                    .join()
-                    .map_err(|_| "stderr reader panicked".to_string())?;
+        // Deadbolt (X-M5): every exit from this loop kills the child's
+        // group and reaps the child, and no pipe reader can hold the call
+        // past its bound.
+        let failure = match child.try_wait() {
+            Ok(Some(status)) => {
+                // Done: anything it left in its group dies with the call.
+                if let Err(e) = kill_group(child.id()) {
+                    tracing::warn!(error = %e, "exec: the leftover-group kill failed");
+                }
                 return Ok(ExecOutput {
                     exit_code: status.code().unwrap_or(-1) as i64,
-                    stdout,
-                    stderr,
+                    stdout: join_bounded(out_reader),
+                    stderr: join_bounded(err_reader),
                 });
             }
-            None => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = out_reader.join();
-                    let _ = err_reader.join();
-                    return Err("exec exceeded time budget".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
+            Ok(None) if stopped() => "exec cancelled: the run was stopped".to_string(),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                "exec exceeded time budget".to_string()
             }
-        }
+            Ok(None) => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
+            Err(e) => format!("wait failed: {e}"),
+        };
+        end_group(&mut child, &failure);
+        join_bounded(out_reader);
+        join_bounded(err_reader);
+        return Err(failure);
     }
 }
 
@@ -1392,6 +1414,8 @@ mod tests {
             ExecRoot {
                 cwd: root.path().to_path_buf(),
                 budget: std::time::Duration::from_secs(10),
+                stop: None,
+                deadline: None,
             },
         );
         let out = ctx
@@ -1419,6 +1443,8 @@ mod tests {
             ExecRoot {
                 cwd: root.path().to_path_buf(),
                 budget: std::time::Duration::from_millis(300),
+                stop: None,
+                deadline: None,
             },
         );
         let started = std::time::Instant::now();
@@ -1427,6 +1453,138 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("time budget"), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    }
+
+    /// A2 helper: an executable script in `dir`, allowlisted alone.
+    fn allow_script(dir: &std::path::Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = path.canonicalize().unwrap().to_string_lossy().into_owned();
+        unsafe { std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", &path) };
+        path
+    }
+
+    fn rooted(cwd: &std::path::Path, budget: std::time::Duration) -> ExecRoot {
+        ExecRoot {
+            cwd: cwd.to_path_buf(),
+            budget,
+            stop: None,
+            deadline: None,
+        }
+    }
+
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Hardening A2: a command that leaves a child holding its stdout and
+    /// exits returns promptly, and the child does not outlive the call
+    /// (its process group is killed). Before the fix the reader join
+    /// waited for the grandchild's pipe: 30 s.
+    #[test]
+    fn exec_kills_the_group_a_command_leaves_behind() {
+        let _g = env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let script = allow_script(root.path(), "fork.sh", "/bin/sleep 30 &\necho $!");
+        let started = std::time::Instant::now();
+        let out = exec_effect_in(
+            &serde_json::json!({ "argv": [script] }).to_string(),
+            &rooted(root.path(), std::time::Duration::from_secs(3)),
+        )
+        .expect("the script exits 0");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "returned at most 2 s past the 3 s budget: {:?}",
+            started.elapsed()
+        );
+        let pid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(!pid.is_empty(), "the script printed its child's pid");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!alive(&pid), "the left-behind child {pid} was killed");
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    }
+
+    /// Hardening A2: the run's cancel reaches a running exec; the call
+    /// ends within 250 ms of it.
+    #[test]
+    fn exec_ends_when_the_run_is_cancelled() {
+        let _g = env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let script = allow_script(root.path(), "slow.sh", "/bin/sleep 30");
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut r = rooted(root.path(), std::time::Duration::from_secs(20));
+        let seen = Arc::clone(&flag);
+        r.stop = Some(Arc::new(move || {
+            seen.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        let setter = Arc::clone(&flag);
+        let cancelled_at = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            setter.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::time::Instant::now()
+        });
+        let err = exec_effect_in(&serde_json::json!({ "argv": [script] }).to_string(), &r)
+            .expect_err("a cancelled exec is an error");
+        let ended = std::time::Instant::now();
+        let cancelled_at = cancelled_at.join().unwrap();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(
+            ended.duration_since(cancelled_at) < std::time::Duration::from_millis(250),
+            "ended {:?} after the cancel",
+            ended.duration_since(cancelled_at)
+        );
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    }
+
+    /// Hardening A2: the budget is the smaller of the exec timeout and
+    /// the run's wall time left, so the wall cap bounds a call.
+    #[test]
+    fn exec_stops_at_the_run_wall_deadline() {
+        let _g = env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let script = allow_script(root.path(), "slow.sh", "/bin/sleep 30");
+        let mut r = rooted(root.path(), std::time::Duration::from_secs(300));
+        r.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        let started = std::time::Instant::now();
+        let err = exec_effect_in(&serde_json::json!({ "argv": [script] }).to_string(), &r)
+            .expect_err("the wall deadline fires");
+        assert!(err.contains("time budget"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A call that starts after the wall is spent never spawns.
+        r.deadline = Some(std::time::Instant::now());
+        let err = exec_effect_in(&serde_json::json!({ "argv": [script] }).to_string(), &r)
+            .expect_err("no wall time left");
+        assert!(err.contains("wall time"), "{err}");
+        unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    }
+
+    /// Hardening A2: the child leads its own process group, never the
+    /// server's (so a group kill can never reach the server).
+    #[test]
+    fn exec_child_leads_its_own_process_group() {
+        let _g = env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let script = allow_script(root.path(), "pg.sh", "/bin/ps -o pgid= -p $$");
+        let out = exec_effect_in(
+            &serde_json::json!({ "argv": [script] }).to_string(),
+            &rooted(root.path(), std::time::Duration::from_secs(10)),
+        )
+        .expect("ps runs");
+        let child_group = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let ours = std::process::Command::new("/bin/ps")
+            .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        let ours = String::from_utf8_lossy(&ours.stdout).trim().to_string();
+        assert!(!child_group.is_empty(), "ps printed: {out:?}");
+        assert_ne!(child_group, ours, "the child is not in the server's group");
         unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
     }
 

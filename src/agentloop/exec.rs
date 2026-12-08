@@ -82,6 +82,8 @@ pub(crate) fn coding_exec_tool(
     host: Arc<SqliteWorkflowHost>,
     engine: &str,
     root: std::path::PathBuf,
+    stop: Option<crate::workflow::sandbox::Stop>,
+    deadline: Option<std::time::Instant>,
 ) -> ToolDef {
     let ctx = crate::workflow::hostcalls::build_rooted(
         host,
@@ -89,6 +91,8 @@ pub(crate) fn coding_exec_tool(
         crate::workflow::hostcalls::ExecRoot {
             cwd: root,
             budget: crate::config::coder_exec_timeout(),
+            stop,
+            deadline,
         },
     );
     let allowed = crate::workflow::hostcalls::exec_allowlist().join(", ");
@@ -311,6 +315,8 @@ mod tests {
             Arc::new(SqliteWorkflowHost::new(pool)),
             "agentloop",
             dir.path().to_path_buf(),
+            None,
+            None,
         );
         let err = def
             .execute(&parent_posture(), r#"{"argv":["/bin/cat","secret.txt"]}"#)

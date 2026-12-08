@@ -360,10 +360,20 @@ impl Executor for CoderExecutor {
         // can run something (exec granted and a non-empty allowlist), so
         // the prompt and the completion gate never point at a tool that
         // refuses everything.
+        // The run's cancel and its wall deadline reach a running command
+        // (hardening A2): a stopped run does not wait out a call, and no
+        // call outlives the wall.
+        let exec_stop: crate::workflow::sandbox::Stop = {
+            let token = cancel.clone();
+            let flag = Arc::clone(&cancelled);
+            Arc::new(move || token.is_cancelled() || flag.load(Ordering::SeqCst))
+        };
         let exec_def = crate::agentloop::exec::coding_exec_tool(
             Arc::clone(&self.host),
             "coder_executor",
             std::path::PathBuf::from(&task.workdir),
+            Some(exec_stop),
+            Some(deadline),
         );
         let exec_commands = crate::agentloop::exec::coding_exec_commands(task.envelope.exec);
         let cancelled_for_body = Arc::clone(&cancelled);

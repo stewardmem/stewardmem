@@ -682,6 +682,34 @@ tables + the stamp sweep; the rehearse binary 12/12 under
   two rounds had moved it since) — the SI0 clauses now name every
   mover, so the next re-pin appends rather than repairs.
 
+## [Unreleased] — 2026-12-08 — parity harden: exec gets an OS boundary by default, and a running command can be stopped
+
+Hardens the loop-parity pass and the gjc ports before they ship, from a
+read-only audit of both rounds. One commit per item, each with its pin.
+No wire shape moves unless an item says so. Items that change what the
+model sees say so, because a bench run after them is not comparable
+with one before.
+
+### Fixed
+
+- **A running command can be stopped, and it cannot leave anything
+  behind** (A2). An `exec` call used to poll only its own timeout: a
+  cancelled run waited out the call, one turn of 64 calls could hold
+  5 h 20 m against the one-hour wall cap, and a command that left a
+  background child holding its stdout kept the call blocked until that
+  child exited. Now the command leads its own process group; on exit,
+  deadline, cancel or a failed wait the whole group is killed and the
+  child reaped, each pipe reader gets at most 1 s, and the kill and reap
+  outcomes are logged instead of discarded. The run's cancel and its
+  wall deadline reach the wait loop on both the inherited and the
+  sandboxed path (the sandboxed path used to pass a token nothing
+  cancelled), and a call's budget is the smaller of
+  `BRAIN_CODER_EXEC_TIMEOUT_SECS` and the wall time left. Four pins: the
+  left-behind child dies, a cancel ends the call within 250 ms, the wall
+  deadline ends a call, the child's group is not the server's. The
+  sandbox tests now share the crate-wide env lock, so they cannot set the
+  allowlist under the exec pins. Model-visible: no.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),
