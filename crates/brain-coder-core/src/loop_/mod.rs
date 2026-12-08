@@ -9,3 +9,4 @@ pub mod attempts;
 pub mod breakers;
 pub mod compact;
 pub mod run_loop;
+pub mod stale;

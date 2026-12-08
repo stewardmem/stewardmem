@@ -105,21 +105,41 @@ impl AppendOnlyContext {
 
 impl AppendOnlyContext {
     /// Tool-result clearing (rp8-replan P3.1, the kernel loop's
-    /// pre-overflow policy): every tool result except the last
-    /// `keep_last` has its body replaced by `stub(call_id)`, in ONE batch.
+    /// pre-overflow policy), in ONE batch: every result in `stale` (call
+    /// ids a later result superseded; gjc port 5, see
+    /// [`crate::loop_::stale`]) and every other result except the last
+    /// `keep_last` live ones has its body replaced by `stub(call_id)`.
     /// Like a compaction it is a new conversation prefix (the engine's
     /// cache misses once per batch); the call/result pairing is kept, only
-    /// the result text changes. Results already stubbed are left alone.
-    /// Returns how many results were cleared.
-    pub fn clear_tool_results(&mut self, keep_last: usize, stub: &dyn Fn(&str) -> String) -> usize {
-        let total = self
+    /// the result text changes. Results already stubbed are left alone and
+    /// do not count toward `keep_last`. Returns how many were cleared.
+    pub fn clear_tool_results(
+        &mut self,
+        keep_last: usize,
+        stale: &std::collections::HashSet<String>,
+        stub: &dyn Fn(&str) -> String,
+    ) -> usize {
+        // Which results stay whole: the last `keep_last` that are neither
+        // stale nor already cleared.
+        let mut keep = std::collections::HashSet::new();
+        for b in self
             .messages
             .iter()
-            .flat_map(|m| m.content.iter())
-            .filter(|b| matches!(b, crate::protocol::ContentBlock::ToolResult { .. }))
-            .count();
-        let clear_upto = total.saturating_sub(keep_last);
-        let mut seen = 0usize;
+            .rev()
+            .flat_map(|m| m.content.iter().rev())
+        {
+            if keep.len() == keep_last {
+                break;
+            }
+            if let crate::protocol::ContentBlock::ToolResult {
+                call_id, preview, ..
+            } = b
+                && !stale.contains(call_id)
+                && !preview.starts_with(CLEARED_PREFIX)
+            {
+                keep.insert(call_id.clone());
+            }
+        }
         let mut cleared = 0usize;
         for m in &mut self.messages {
             for b in &mut m.content {
@@ -129,13 +149,12 @@ impl AppendOnlyContext {
                     truncated,
                     ..
                 } = b
+                    && !keep.contains(call_id)
+                    && !preview.starts_with(CLEARED_PREFIX)
                 {
-                    if seen < clear_upto && !preview.starts_with(CLEARED_PREFIX) {
-                        *preview = stub(call_id);
-                        *truncated = false;
-                        cleared += 1;
-                    }
-                    seen += 1;
+                    *preview = stub(call_id);
+                    *truncated = false;
+                    cleared += 1;
                 }
             }
         }

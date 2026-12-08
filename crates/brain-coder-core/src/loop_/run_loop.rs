@@ -441,7 +441,8 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                 let stub = |id: &str| cleared_stub(calls.get(id));
                 let prefix_before = engine_base
                     .map(|(_, at)| context.sent_bytes_from(0) - context.sent_bytes_from(at));
-                if context.clear_tool_results(policy.keep_last, &stub) > 0 {
+                let stale = crate::loop_::stale::stale_call_ids(context.messages(), &env.root);
+                if context.clear_tool_results(policy.keep_last, &stale, &stub) > 0 {
                     // What the batch removed before the calibration point
                     // comes off the engine's count too.
                     if let (Some((tokens, at)), Some(before)) = (engine_base, prefix_before) {

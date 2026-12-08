@@ -753,6 +753,26 @@ comparable with one before on tool surface alone.
   the native estimate never had that bug. Blocks gjc did not measure
   are not charged as dense.
 
+- **A clearing batch clears superseded results first** (port 5, from
+  gjc `packages/agent/src/compaction/pruning.ts` `buildStalenessIndex`).
+  A result is superseded by a later identical call, by a later `edit`
+  or `write` of the file it read, by a later read that showed all its
+  lines, or by a later run of the same build, test or status command.
+  The batch clears those even when recent, and the results it keeps
+  whole are the last current ones, so the model no longer keeps a read
+  its own edit invalidated in place of one it can use. TraceLite (arXiv
+  2610.28612) measured edit-triggered clearing at about a quarter fewer
+  input tokens with no loss in resolve rate. Fixed relative to gjc: gjc
+  keys any call with a `path` argument by that path alone (`:451-452`),
+  so with pi's `grep {pattern, path}` two different searches of one
+  folder made the first stale; here the key is the whole canonical
+  argument object. gjc compares paths as spelled; here they are made
+  root-relative and normalized. gjc takes a read's range from what it
+  asked for; here it is the range the result's footer says was shown,
+  and a result the harness truncated supersedes nothing. **Clearing
+  behavior changes in bench runs** (which results a batch keeps); the
+  thresholds and the bench seed do not.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They

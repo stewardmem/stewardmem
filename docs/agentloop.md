@@ -422,6 +422,15 @@ rest of gjc's list) or whose leading comment block, within the first
 every time; a new file is checked by name only. `write` takes the same
 lock as `edit`.
 
+A clearing batch first clears every tool result a later one superseded:
+a read of a file a later `edit` or `write` changed, a read whose lines a
+later read of the same file showed in full, an earlier identical call of
+any other tool, and an earlier run of the same build, test or status
+command through `exec`. The results it keeps whole are the last ones
+still current. Paths are compared root-relative and normalized. Refused
+results are never superseded. A batch still fires only at the threshold,
+so the prompt prefix stays stable between batches.
+
 `grep` searches for literal text unless the call passes `regex: true`.
 It takes the argument names gjc and upstream pi use as well as its own
 (`paths`, `i`, `skip` from gjc; `glob`, `ignoreCase`, `literal`, `context`,
@@ -462,7 +471,7 @@ once. An overflow compaction and the invalid-prompt resend do not wait.
 | What the model sees of one tool result | 16 KiB |
 | A tool's own output cap | 16 KiB |
 | Tool-call slots per message | 64 |
-| Tool-result clearing (coding preset) | starts at 52,000 tokens, keeps the last 4 results, re-arms after 8,000 tokens of growth |
+| Tool-result clearing (coding preset) | starts at 52,000 tokens, clears every superseded result and keeps the last 4 live ones, re-arms after 8,000 tokens of growth |
 | Token estimate (clearing, compaction) | UTF-8 bytes over 4, with each CJK, Kana or Hangul character charged 1 token; ASCII text estimates as bytes over 4 exactly |
 | Repeat detector | warns at 3 identical calls, ends the run at 4 |
 | Calls to a tool that was not offered | the third ends the run |
