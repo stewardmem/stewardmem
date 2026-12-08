@@ -130,10 +130,13 @@ jobs:
         # utility for" gate: an unused dep is almost always a duplicate of
         # something in-tree (or dead weight on the Jetson envelope).
         # Version-pinned like every other tool; bump deliberately.
+        # `--skip-patterns vendor`: the vendored crates (vendor/ and
+        # tools/signal-gateway/vendor/) are upstream code kept close to
+        # upstream; their dependency lists are upstream's to prune, not ours.
         run: |
           cargo install cargo-machete --locked --version 0.10.1
           # exits non-zero when any unused dependency is found
-          cargo machete
+          cargo machete --skip-patterns vendor
       - name: test (default)
         run: cargo test --all-targets
       - name: test (--features bench,cascade-bench)
