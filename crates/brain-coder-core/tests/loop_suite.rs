@@ -2078,7 +2078,11 @@ fn a_cancel_during_the_retry_wait_ends_the_run() {
     setter.join().expect("setter");
     assert_eq!(out.stop_reason, StopReason::Cancelled);
     assert_eq!(provider.invocations(), 1, "no retry after the cancel");
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// The coding preset retries three times, waiting from 2 s.
