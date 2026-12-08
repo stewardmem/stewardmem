@@ -255,7 +255,7 @@ pub async fn inventory(
         );
     }
     let targets = crate::handlers::domain_pools(&state.registry, &state.pool);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let items = tokio::task::spawn_blocking(move || -> Vec<serde_json::Value> {
         let mut counts = InventoryCounts::default();
         for (_, pool) in &targets {
@@ -432,7 +432,7 @@ async fn ropa_upsert(
         let tx = conn
             .transaction()
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let rid = crate::service::compliance::ropa_upsert_tx(&tx, id, &body, now, &actor).map_err(
             |e| match e {
                 crate::service::compliance::ComplianceError::NotFound(m) => {

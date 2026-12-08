@@ -13,6 +13,85 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.53] — 2026-12-08 — the dependency refresh rolls back to the v1.29.51 runtime stack: the recall timeouts and the memory balloon were the ONNX CoreML default, not the store
+
+v1.29.52's dependency refresh silently changed how the ONNX sessions execute
+on macOS: ort rc.15 registers the CoreML execution provider by default, and
+the rerank cross-encoder ran through it pathologically — recalls that
+v1.29.51 finished in under a second blew the 8-second recall cap, and every
+chat turn answered the kernel's deterministic decline notice. This release
+reverts the refresh and restores the v1.29.51 runtime stack verbatim (the
+golden byte-identical embedder, the CPU execution provider, bundled SQLite
+3.54.1) while keeping every v1.29.52 feature and hardening commit, re-pins
+the shell's minimatch to the patched line, and defaults the rerank window
+to 10. Audits stay clean: `cargo audit`, `pnpm audit`, and `npm audit`
+report zero vulnerabilities on the rolled-back tree.
+
+### Release notes
+
+**Bug fixes**
+
+- **The chat declined every question and recall timed out.**
+  The v1.29.52 dependency refresh moved fastembed 7.1 → 7.8 and ort rc.13 →
+  rc.15, and ort rc.15's session builder now defaults to
+  `AutoDevicePolicy::MaxEfficiency`, which registers the **CoreML execution
+  provider on macOS**. The rerank cross-encoder executed through
+  CoreML/Espresso on the CPU: recalls that finished in well under a second on
+  v1.29.51 took 5–8+ seconds, blowing the 8 s recall cap (`recall timed out`,
+  503 `recall_unavailable`), which the chat route answers with its
+  deterministic decline notice — the shell showed "the assistant declined to
+  answer from memory" on every question, with the store itself untouched.
+  The process ballooned to an 8.7 GB physical footprint (25.8 GB peak, 7.1 GB
+  in CoreML blob allocations) against the ~1 GB a v1.29.51 boot carries.
+
+**Improvements**
+
+- **The rollback restores the v1.29.51 dependency set verbatim**: ort
+  2.0.0-rc.13 (plain CPU execution provider — the CoreML default does not
+  exist there), fastembed 7.1.0, rusqlite 0.42.0 + r2d2_sqlite 0.37.2
+  (bundled SQLite 3.54.1), model2vec-rs 0.5.1 (the golden byte-identical
+  embedder the served store's vectors were written with), vendored copies
+  removed, and chrono back in the search path. Verified on the served store's
+  copy: the chat-grounding recall shape (limit 12) at **2.7 s** (was: timed
+  out), zero CoreML frames in a mid-query sample (was: 138), ~2.0 GB RSS flat
+  (was: 8.7 GB footprint). The pass-1 vector leg returns candidates again
+  (was: 0) — query embeddings from model2vec 0.6.0 no longer match the
+  stored 0.5.1-written vectors.
+- **Every v1.29.52 feature and hardening commit is kept — the coding
+  runs, the loop hardening, the label fixes. The rollback is dependency-only;
+  the tree is "v1.29.52's features on v1.29.51's runtime stack".
+
+**Security fixes**
+
+- **The audits stay clean on the rolled-back stack.** The
+  rollback re-opens none
+  of the advisories the refresh closed: every one it had vendored a fix for
+  (paste, number_prefix, ttf-parser, the heapless/phonenumber set in
+  signal-gateway) was ALREADY waived in `.cargo/audit.toml` — the rollback
+  restores that documented waived posture, audit exit 0 on all seven tracked
+  Rust lockfiles. The one real regression the rollback did carry — the shell
+  pin on **minimatch 11.0.9** (GHSA-3924-r96c-gp9w, low, dev-tooling only) —
+  is re-pinned to **11.0.10** in `shell/pnpm-workspace.yaml` per that file's
+  own law (pin + `minimumReleaseAgeExclude` together); `pnpm audit` and
+  `npm audit` report zero vulnerabilities.
+
+**Changed**
+
+- **The rerank window defaults to 10, not 50** (`BRAIN_RERANK_TOP_N` still
+  overrides; ceiling unchanged). The cross-encoder's cost is linear in
+  docs × tokens, the fused top-10 is the quality frontier, and the incident's
+  margin math (rerank alone ≈ 1.7 s per call through the fallback model) says
+  the recall budget needs the headroom. This is the release's only deliberate
+  behavior change on top of the restored v1.29.51 stack.
+- **Named consequence: the refresh's chrono→jiff migration and the
+  vendored-crate security fixes leave with the rollback. The chrono waiver in
+  `.cargo/audit.toml` (RUSTSEC-2026-0543, unmaintained — not a vulnerability)
+  is the recorded posture; the vendoring round re-lands only after the CoreML
+  default has its own upstream or pinned answer (re-check trigger:
+  ort rc.15+ honoring an explicit CPU-only policy at the session builder, or
+  a fastembed release that passes `AutoDevicePolicy::PreferCPU` through the
+  BYO seams).
+
 ## [1.29.52] — 2026-12-07 — a conversation can start a coding run, every agent loop is hardened, the chat's labels are earned, and the dependencies are refreshed
 
 Four rounds since 1.29.51. A conversation in the chat can now start a

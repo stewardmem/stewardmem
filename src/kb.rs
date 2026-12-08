@@ -74,8 +74,8 @@ fn esc(s: &str) -> String {
 }
 
 fn iso_date(epoch_secs: i64) -> String {
-    jiff::Timestamp::from_second(epoch_secs)
-        .map(|dt| dt.strftime("%Y-%m-%d").to_string())
+    chrono::DateTime::from_timestamp(epoch_secs, 0)
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
 }
 

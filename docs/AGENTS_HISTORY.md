@@ -16322,3 +16322,47 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > (the tripwire pin, tests/pi_route_pins.rs 7/7, fmt, clippy -D
 > warnings in default and bench). Nothing pushed; the tag moves to the
 > fold.
+>
+> Rollback round (2026-12-08): the v1.29.52 dependency refresh broke
+> recall on the operator's macOS deployment. Symptom: every chat turn
+> answered the kernel's deterministic decline notice; the server log
+> showed `chat grounding recall failed … recall timed out` (the 8 s
+> cap) on each turn, and the RSS watchdog screamed at ~3.5 GiB
+> sustained. Diagnosis, measured not guessed: ort rc.15's
+> `SessionBuilder::new` now sets `AutoDevicePolicy::MaxEfficiency`
+> behind `api-22`, which registers the CoreML EP on macOS; the rerank
+> cross-encoder executed through Espresso (`MLNeuralNetworkEngine` →
+> `espresso_plan_execute_sync`, 138 active frames in a mid-query
+> sample), recalls that v1.29.51 finished in well under a second ran
+> 5–8+ s, and the process footprint hit 8.7 GB (25.8 GB peak) in
+> Espresso blob allocations. The chat route's zero-hit abstain envelope
+> was the honest symptom of a recall that never returned, not a store
+> problem — the served store held 8,745 knowledge rows, FTS and vec0
+> populated, green-tea content included.
+>
+> The fix is a full revert of `4ddaff9b` back to the v1.29.51 runtime
+> stack (ort rc.13, fastembed 7.1.0, rusqlite 0.42.0 +
+> r2d2_sqlite 0.37.2 + libsqlite3-sys 0.40.0, model2vec-rs 0.5.1,
+> vendored copies removed, chrono back in the search path), with the
+> refresh's conflict set resolved to HEAD for the CI-workflow/docs
+> files later rounds own. Verified on a copy of the served store: the
+> chat-grounding recall shape (limit 12) 2.7 s on the release binary
+> (was: timed out), zero CoreML frames (was: 138), ~2.0 GB RSS flat,
+> pass-1 `vec_candidates` non-zero again (the 0.6.0 query embeddings
+> had drifted from the stored 0.5.1 vectors — the refresh's "golden
+> unchanged" claim held for the static embedder pin, not the live
+> pipeline). Two deliberate deltas ride the rollback: the rerank
+> window default moves 50 → 10 (`RERANK_TOP_N_DEFAULT`,
+> `BRAIN_RERANK_TOP_N` still overrides) on the incident's margin math,
+> and the shell's minimatch pin re-lands at 11.0.10
+> (GHSA-3924-r96c-gp9w) per `pnpm-workspace.yaml`'s own law — the one
+> real security regression the revert carried, fixed at its layer.
+> Audits: `cargo audit` exit 0 on all seven tracked lockfiles (the
+> refresh's vendored fixes were all already-waived posture, so the
+> rollback re-opens nothing), `pnpm audit` and `npm audit` clean. The
+> jiff migration and the vendored-crate fixes leave with the rollback;
+> their re-landing is gated on an upstream answer to the CoreML
+> default (named in CHANGELOG §[1.29.53]). The docs-truth census
+> re-derived; badges re-derived (4224, the revert's inventory).
+> The published v1.29.52 release (tag `797e617`) carries the broken
+> stack — this round exists so v1.29.53 supersedes it.

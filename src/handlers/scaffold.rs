@@ -290,7 +290,7 @@ pub async fn post_workflow_scaffold_sign(
     super::authorize_role(&principal, &pool, "scaffold_sign")?;
 
     let who = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let outcome = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let conn = pool.get().map_err(HandlerError::db_down)?;
         core::sign(&conn, id, &who, query.digest.as_deref(), now).map_err(scaffold_error)

@@ -394,40 +394,24 @@ mod onnx {
         }
     }
 
-    /// The process environment, created once (fastembed's pattern): ONNX
-    /// Runtime allows one environment per process, so it lives in a static
-    /// for the process lifetime — the scorer is a process singleton
-    /// (`OnceLock` in `try_load`), so the lifetimes agree.
-    fn default_environment() -> anyhow::Result<ort::environment::Environment> {
-        static DEFAULT: std::sync::Mutex<Option<ort::environment::Environment>> =
-            std::sync::Mutex::new(None);
-        let mut default = DEFAULT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(environment) = default.as_ref() {
-            return Ok(environment.clone());
-        }
-        let environment = ort::init()
-            .build()
-            .map_err(|e| anyhow::anyhow!("ort environment: {e:?}"))?;
-        *default = Some(environment.clone());
-        Ok(environment)
-    }
-
     impl OnnxScorer {
         pub fn load(model_path: &str, tokenizer_path: &str) -> anyhow::Result<OnnxScorer> {
             // ort::Error is !Send/!Sync (holds raw pointers + dyn Any), so it
             // can't flow through `?` into anyhow::Result — map to a string.
             //
-            // ort rc.15 (the 2026-12-07 dep round moved the pin rc.13 →
-            // rc.15 with fastembed 7.8.0; rc.15's macOS artifact links on
-            // this SDK — measured by a full `cargo build --features
-            // neural-embed`): `Session::builder` takes an explicit
-            // `&Environment`. The environment is the process static above
-            // (fastembed's pattern); the session itself holds an Arc to the
-            // shared inner, so no lifetime ties the scorer to the borrow.
-            let environment = default_environment()?;
-            let session = Session::builder(&environment)
+            // The IMPLICIT global environment, which is what the PINNED
+            // `ort = "=2.0.0-rc.13"` provides: `Session::builder()` takes no
+            // environment there, and the explicit `EnvironmentBuilder` API
+            // arrived in rc.15. The pin is not a preference — the manifest
+            // declares `ort = "=2.0.0-rc.13"` to unify with fastembed's own
+            // exact pin, and rc.15's ONNX Runtime macOS artifact no longer
+            // links (it references `isPlatformVersionAtLeast`, which the
+            // macOS 27 SDK does not ship), so rc.15 is not reachable here.
+            //
+            // The lifetime argument is unchanged either way: this scorer
+            // loads ONCE per process (the `OnceLock` in `try_load`), so the
+            // environment's lifetime is the session's whole lifetime.
+            let session = Session::builder()
                 .map_err(|e| anyhow::anyhow!("ort session builder: {e:?}"))?
                 .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
                 .map_err(|e| anyhow::anyhow!("ort opt level: {e:?}"))?
@@ -1764,7 +1748,7 @@ mod tests {
 
         /// The declared execution contract is the one this build pins.
         ///
-        /// `ort` 2.0.0-rc.15 exposes NO getter for either setting, so this
+        /// `ort` 2.0.0-rc.13 exposes NO getter for either setting, so this
         /// asserts the DECLARATION, not a value read back off a live session.
         /// Saying so is the point: a pin that claimed to verify the effective
         /// value would be a false claim, and `ort` does not make it available.

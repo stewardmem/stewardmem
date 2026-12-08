@@ -30,6 +30,8 @@
 
 #![deny(unsafe_code)]
 
+use chrono::{NaiveDate, NaiveDateTime, Utc};
+
 /// Result of temporal extraction: the [valid_at, invalid_at) interval in
 /// ISO-8601 form. Either or both may be `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,17 +127,12 @@ fn is_word_byte(b: u8) -> bool {
 /// Render a (year, month, optional day) as the canonical SQLite-comparable
 /// `YYYY-MM-DD HH:MM:SS` string (time = 00:00:00).
 fn iso_from_ymd(year: i32, month: u32, day: Option<u32>) -> Option<String> {
-    let dt = jiff::civil::DateTime::new(
-        i16::try_from(year).ok()?,
-        i8::try_from(month).ok()?,
-        i8::try_from(day.unwrap_or(1)).ok()?,
-        0,
-        0,
-        0,
-        0,
+    let d = NaiveDate::from_ymd_opt(year, month, day.unwrap_or(1))?;
+    Some(
+        d.and_hms_opt(0, 0, 0)?
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
     )
-    .ok()?;
-    Some(dt.strftime("%Y-%m-%d %H:%M:%S").to_string())
 }
 
 /// Lowercase the text once for marker matching, keeping the original for
@@ -153,7 +150,7 @@ fn contains_marker(lower: &str, markers: &[&str]) -> bool {
 /// semantics — "currently" means "as of when this was written".
 ///
 /// `now_utc` is injected so tests are deterministic.
-pub fn extract_interval(text: &str, now_utc: &jiff::civil::DateTime) -> TemporalInterval {
+pub fn extract_interval(text: &str, now_utc: &NaiveDateTime) -> TemporalInterval {
     let lower = text.to_ascii_lowercase();
     let year = find_year(text);
 
@@ -197,7 +194,7 @@ pub fn extract_interval(text: &str, now_utc: &jiff::civil::DateTime) -> Temporal
 
     // "currently" / "now" with NO year → valid_at = now.
     if interval.valid_at.is_none() && contains_marker(&lower, CURRENCY_MARKERS) {
-        interval.valid_at = Some(now_utc.strftime("%Y-%m-%d %H:%M:%S").to_string());
+        interval.valid_at = Some(now_utc.format("%Y-%m-%d %H:%M:%S").to_string());
     }
 
     // Past invalidation markers with a year → invalid_at = that year (already
@@ -212,7 +209,7 @@ pub fn extract_interval(text: &str, now_utc: &jiff::civil::DateTime) -> Temporal
         // ponytail: "formerly X" with no date — we know it's no longer current
         // but can't bound the interval. Mark invalid_at = now so a "?at=now"
         // query skips it, without fabricating a start. Honest degradation.
-        interval.invalid_at = Some(now_utc.strftime("%Y-%m-%d %H:%M:%S").to_string());
+        interval.invalid_at = Some(now_utc.format("%Y-%m-%d %H:%M:%S").to_string());
     }
 
     interval
@@ -262,10 +259,7 @@ fn year_at_start(s: &str) -> Option<(i32, u32, Option<u32>)> {
 /// Convenience wrapper: extract with the real current UTC time. Used by the
 /// ingest path; tests call [`extract_interval`] with a fixed clock.
 pub fn extract_interval_now(text: &str) -> TemporalInterval {
-    let now = jiff::Timestamp::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-        .datetime();
-    extract_interval(text, &now)
+    extract_interval(text, &Utc::now().naive_utc())
 }
 
 /// SQL WHERE-clause fragment for the bi-temporal "as of" filter, plus the
@@ -291,8 +285,13 @@ pub const AT_FILTER_SQL: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixed_now() -> jiff::civil::DateTime {
-        jiff::civil::DateTime::new(2026, 7, 30, 12, 0, 0, 0).unwrap()
+    use chrono::NaiveDate;
+
+    fn fixed_now() -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 7, 30)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
     }
 
     #[test]
@@ -391,7 +390,10 @@ mod tests {
     /// the pin travels with its subject, `extract_interval`.)
     #[test]
     fn temporal_extractor_populates_edge_interval() {
-        let now = fixed_now();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 7, 30)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
         let iv = extract_interval("was CA AG from 2011 to 2017", &now);
         assert_eq!(iv.valid_at.as_deref(), Some("2011-01-01 00:00:00"));
         assert_eq!(iv.invalid_at.as_deref(), Some("2017-01-01 00:00:00"));

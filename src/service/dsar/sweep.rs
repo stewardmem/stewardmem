@@ -124,7 +124,7 @@ pub(crate) fn sweep_subject(
     report.status_refs += crate::workflow::case_status::revoke_for_runs(
         tx,
         &deferred_ids,
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )
     .map_err(|e| DsarError::Database(e.to_string()))?;
     for run_id in targets {

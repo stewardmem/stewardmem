@@ -32,7 +32,7 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 tauri = { version = "2.13.0", features = [] }
-tauri-plugin-updater = { version = "2.14.1", features = [] }
+tauri-plugin-updater = { version = "2.14", features = [] }
 # Phase I: `recall.rs` reads the kernel's `/recall` response body rather than
 # trusting a caller-shaped object, so `serde` derives the wire types and
 # `serde_json` parses them. Both are already in this workspace's graph through
@@ -47,7 +47,7 @@ plist = "1"
 # The v1 `keyring` meta-crate is declined by name: it hard-wires the platform
 # store in a process-global default, so a test cannot inject a mock without
 # replacing global state (and its default feature names zbus on Linux).
-keyring-core = "1.1.0"
+keyring-core = "1.0.1"
 
 [dev-dependencies]
 tauri = { version = "2.13.0", features = ["test"] }
@@ -55,7 +55,7 @@ tauri = { version = "2.13.0", features = ["test"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The login-keychain implementation: `keychain` (legacy login keychain), NOT
 # `protected` (data-protection keychain — entitlements/access groups are III-5).
-apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 
 [profile.release]
 codegen-units = 1

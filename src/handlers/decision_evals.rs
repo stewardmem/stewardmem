@@ -108,7 +108,7 @@ pub(crate) async fn post_decision_eval(
     super::breaches::require_dpo_role(&principal, &pool)?;
     let body = parse_create_body(raw_body)?;
     let actor = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let receipt = tokio::task::spawn_blocking(move || {
         let mut connection = pool.get().map_err(HandlerError::db_down)?;
         decision_eval::create_evaluation(&mut connection, body, &actor, now)

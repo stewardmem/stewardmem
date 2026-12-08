@@ -7,7 +7,7 @@ description = "Governed-edge channel bridges (WhatsApp/Slack/Teams) for brain-se
 license = "Apache-2.0"
 
 [dependencies]
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "fs"], default-features = false }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "net", "time", "signal", "fs"], default-features = false }
 
 axum = { version = "0.8.9", features = ["macros", "json"] }
 
@@ -27,18 +27,18 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
 
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = "1.0.151"
 
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 
-anyhow = "1.0.105"
-uuid = { version = "1.29.3", features = ["v4"] }
-jiff = "1.1.0"
+anyhow = "1.0.104"
+uuid = { version = "1.27.0", features = ["v4"] }
+chrono = { version = "0.4.45" }
 base64 = "0.23.1"
 hmac = "0.13.0"
-sha2 = "0.11.3"
-clap = { version = "4.6.10", features = ["derive"] }
+sha2 = "0.11.0"
+clap = { version = "4.6.7", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

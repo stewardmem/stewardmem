@@ -246,7 +246,7 @@ const UNCLAIMED_PRODUCTION_KINDS: [&str; 6] = [
 async fn b1_unclaimed_kind_is_refused_not_promoted() {
     for kind in UNCLAIMED_PRODUCTION_KINDS {
         let srv = server();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let pid = {
             let conn = srv.state.pool.get().expect("conn");
             seed_proposal(
@@ -288,7 +288,7 @@ async fn b1_unclaimed_kind_is_refused_not_promoted() {
 #[tokio::test]
 async fn b1_governed_kind_still_promotes_through_the_same_fixture() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(
@@ -483,7 +483,7 @@ fn b2_no_governed_branch_kind_is_also_a_promote_kind() {
 #[tokio::test]
 async fn b3_a_refused_kind_writes_nothing_and_leaves_the_proposal_pending() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "case_merge_suggested", "duplicate open case", now)
@@ -585,7 +585,7 @@ fn b3_the_arm_precedes_the_promote_and_embed_path() {
 #[tokio::test]
 async fn b4_the_refusal_names_the_offending_kind() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "case_merge_suggested", "duplicate open case", now)
@@ -609,7 +609,7 @@ async fn b4_the_refusal_names_the_offending_kind() {
 async fn b4_the_refusal_names_each_kind_individually() {
     for kind in ["gdl_rca", "gdl_proposal"] {
         let srv = server();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let pid = {
             let conn = srv.state.pool.get().expect("conn");
             seed_proposal(&conn, kind, "capture body", now)
@@ -634,7 +634,7 @@ async fn b4_the_refusal_names_each_kind_individually() {
 #[tokio::test]
 async fn an_unauthenticated_caller_never_reaches_the_new_code() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "case_merge_suggested", "duplicate open case", now)
@@ -671,7 +671,7 @@ async fn an_unauthenticated_caller_never_reaches_the_new_code() {
 #[tokio::test]
 async fn a_digest_less_caller_gets_digest_required_not_the_new_code() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "case_merge_suggested", "duplicate open case", now)
@@ -691,7 +691,7 @@ async fn a_digest_less_caller_gets_digest_required_not_the_new_code() {
 #[tokio::test]
 async fn a_diverging_digest_is_a_conflict_not_the_new_code() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pid = {
         let conn = srv.state.pool.get().expect("conn");
         seed_proposal(&conn, "case_merge_suggested", "duplicate open case", now)
@@ -952,7 +952,7 @@ fn seed_proposal_in_domain(
 #[tokio::test]
 async fn promote_files_the_chunk_under_the_proposals_domain() {
     let srv = server();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let content = "blueberries carry anthocyanins and support cognition";
 
     // The global-domain copy: the identical content already promoted there.

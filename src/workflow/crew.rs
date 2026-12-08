@@ -255,7 +255,7 @@ pub(crate) fn touch_cranking(conn: &Connection, domain: &str, actor: &str, case_
         "cranking",
         case_ref,
         &[],
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     ) {
         tracing::warn!("presence touch failed: {e}");
     }

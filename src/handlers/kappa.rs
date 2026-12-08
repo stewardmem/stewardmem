@@ -152,7 +152,7 @@ pub async fn post_kappa_label(
         .map(|p| p.sub.clone())
         .unwrap_or_else(|| "loopback".into());
     let slot = slot_for_principal(&who);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let receipt = tokio::task::spawn_blocking(
         move || -> Result<crate::workflow::kappa::KappaLabelReceipt, HandlerError> {
             let mut conn = pool

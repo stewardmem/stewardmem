@@ -256,11 +256,11 @@ pub async fn post_rewind(
                     arr.push(serde_json::json!({
                         "from_event": to_event,
                         "reason": reason,
-                        "at": jiff::Timestamp::now().as_second(),
+                        "at": chrono::Utc::now().timestamp(),
                     }));
                 }
             }
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             let new_json = serde_json::to_string(&st)
                 .map_err(|e| RewindErr::Corrupt(format!("serialize: {e}")))?;
             crate::workflow::state::cas_update(tx.tx(), id, rev, &new_json, "active", now)
@@ -348,7 +348,7 @@ pub async fn get_handoff(
         let held: i64 = crate::workflow::state::active_legal_holds(&conn).unwrap_or(0);
         let st: serde_json::Value =
             serde_json::from_str(&state_json).unwrap_or(serde_json::Value::Null);
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         // SLA envelope: the recorded deadline when state carries one, else the
         // policy stamp over P3 at run-open time (documented default posture).
         let sla_deadline = st

@@ -682,7 +682,7 @@ pub(crate) fn acquire(conn: &Connection, run_id: i64, owner: &str) -> rusqlite::
         "control:claim",
         &payload,
         &key,
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )?;
     Ok(())
 }
@@ -782,7 +782,7 @@ pub(crate) fn begin_invocation(
         "control:invocation",
         owner,
         &key,
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )?;
     Ok(())
 }
@@ -823,7 +823,7 @@ pub(crate) fn finish_invocation(
         "control:invocation_done",
         owner,
         &format!("control:invocation:{token}:done"),
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )?;
     Ok(())
 }
@@ -864,7 +864,7 @@ pub(crate) fn admit_exchange(
         "control:exchange",
         fingerprint,
         &key,
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )
 }
 
@@ -882,7 +882,7 @@ pub(crate) fn release(conn: &Connection, run_id: i64, owner: &str) -> rusqlite::
         "control:release",
         &payload,
         &format!("control:release:{seq}"),
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )?;
     Ok(())
 }

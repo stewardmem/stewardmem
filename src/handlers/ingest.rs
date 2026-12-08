@@ -530,7 +530,7 @@ pub(crate) async fn ingest_one(
     req.expires_at = crate::service::ingest::ttl_days_to_expires(
         req.expires_at,
         req.ttl_days,
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     )
     .map_err(map_ingest_error)?;
 

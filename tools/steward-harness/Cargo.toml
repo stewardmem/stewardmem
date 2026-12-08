@@ -10,8 +10,8 @@ publish = false
 [dependencies]
 brain-engine-sdk = { path = "../../crates/brain-engine-sdk", features = ["harness-kernel"] }
 brain-troubleshoot-core = { path = "../../crates/brain-troubleshoot-core" }
-serde_json = "1.0.157"
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "time"] }
+serde_json = "1.0.151"
+tokio = { version = "1.53.2", features = ["rt", "rt-multi-thread", "macros", "time"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 
 [dev-dependencies]

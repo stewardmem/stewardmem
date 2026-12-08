@@ -2168,7 +2168,7 @@ fn run_trap_mode(brain: &str, out_dir: &std::path::Path) -> Result<(), String> {
             "near_miss_contamination_answer": ans,
             "verdict": verdict_name,
             "fixture_sha256": sha256_hex(&fixture_bytes),
-            "started_utc": epoch_utc(),
+            "started_utc": chrono_utc(),
         });
         writeln!(f, "{verdict_row}").map_err(|e| format!("records write: {e}"))?;
         let meta_row = json!({
@@ -2179,7 +2179,7 @@ fn run_trap_mode(brain: &str, out_dir: &std::path::Path) -> Result<(), String> {
             "determinism_witness": witness,
             "run_wall_s": started.elapsed().as_secs_f64(),
             "fixture_sha256": sha256_hex(&fixture_bytes),
-            "started_utc": epoch_utc(),
+            "started_utc": chrono_utc(),
         });
         writeln!(f, "{meta_row}").map_err(|e| format!("records write: {e}"))?;
     }
@@ -2495,7 +2495,7 @@ fn main() {
                 "fixture_sha256": sha256_hex(&fixture_bytes),
                 "qwen_label": qwen_label(),
                 "afm_path": afm_path,
-                "started_utc": epoch_utc(),
+                "started_utc": chrono_utc(),
             })
         );
     }
@@ -2651,7 +2651,7 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn epoch_utc() -> String {
+fn chrono_utc() -> String {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -31,7 +31,7 @@ pub(crate) const PUMP_CHANNEL_CAPACITY: usize = 64;
 /// ts>}`. Pure (clock read lives here, not hidden in the Event wrapper)
 /// so tests pin the shape byte-for-byte.
 pub(crate) fn termination_payload() -> String {
-    let at = jiff::Timestamp::now().as_second();
+    let at = chrono::Utc::now().timestamp();
     format!(r#"{{"revoked":true,"at":{at}}}"#)
 }
 

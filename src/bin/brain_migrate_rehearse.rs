@@ -1011,9 +1011,7 @@ fn read_schema_version(db_path: &Path) -> Result<Option<String>> {
 }
 
 fn now_iso() -> String {
-    jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-        .to_string()
+    chrono::Utc::now().to_rfc3339()
 }
 
 #[cfg(test)]

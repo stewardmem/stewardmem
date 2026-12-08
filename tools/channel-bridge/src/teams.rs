@@ -130,7 +130,7 @@ impl BfVerifier {
     }
 
     async fn keys(&self, force: bool) -> Result<Arc<JwkSet>> {
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         {
             // Scoped: the std MutexGuard must drop BEFORE any await (the
             // handler futures have to stay Send).
@@ -265,7 +265,7 @@ impl BfClient {
     }
 
     async fn cached_token(&self, slot: &Mutex<Option<CachedToken>>, scope: &str) -> Result<String> {
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         // Scoped: the std MutexGuard must drop BEFORE any await (the
         // handler futures have to stay Send).
         {

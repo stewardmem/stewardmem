@@ -13,7 +13,7 @@ use crate::search::graph_ppr::graph_retrieve;
 use crate::search::quality::{HeuristicEstimator, Recommendation, RetrievalQualityEstimator};
 use crate::search::query::LegFilter;
 use anyhow::{Context, Result};
-
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use rusqlite::{Connection, ToSql};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -224,7 +224,14 @@ pub struct Evidence {
 /// ceiling — the knob CAPS work, so an operator value cannot unbound the call
 /// (the consumption-limit law: fail toward the RRF order's fixed cost, never
 /// toward an unbounded scoring pass).
-pub const RERANK_TOP_N_DEFAULT: usize = 50;
+/// 10, not 50: the cross-encoder's cost is linear in docs × tokens, and the
+/// 2026-12-08 incident measured the recall budget blowing past its 8 s cap on
+/// rerank alone (`rerank_ms` ≈ 1.7 s per call even at k=3 through the bge
+/// fallback). The fused top-10 is the quality frontier — RRF scores fall off
+/// steeply past it — and chat's own windows are 12 (grounding), 5 (carry)
+/// and 32 (deep), so the default caps the deep path's scoring by 3×.
+/// Override with `BRAIN_RERANK_TOP_N`; the ceiling still clamps.
+pub const RERANK_TOP_N_DEFAULT: usize = 10;
 pub const RERANK_TOP_N_CEILING: usize = 200;
 
 /// Pure parse for `BRAIN_RERANK_TOP_N`: `None`/garbage/blank →
@@ -966,20 +973,22 @@ impl Default for SearchFilters {
 /// comparison of the fixed-width format; we do not honor arbitrary timezone
 /// offsets beyond RFC3339 parsing (offsets are converted to UTC).
 pub fn normalize_since(since: &str) -> Result<String> {
-    if let Ok(dt) = since.parse::<jiff::Timestamp>() {
-        return Ok(dt.strftime("%Y-%m-%d %H:%M:%S").to_string());
+    if let Ok(dt) = DateTime::parse_from_rfc3339(since) {
+        return Ok(dt
+            .with_timezone(&Utc)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string());
     }
-    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", since) {
-        return Ok(dt.strftime("%Y-%m-%d %H:%M:%S").to_string());
+    if let Ok(dt) = NaiveDateTime::parse_from_str(since, "%Y-%m-%d %H:%M:%S") {
+        return Ok(dt.format("%Y-%m-%d %H:%M:%S").to_string());
     }
     // bare date `YYYY-MM-DD` → midnight. Valid ISO-8601 date form.
-    if let Ok(d) = jiff::civil::Date::strptime("%Y-%m-%d", since) {
-        return Ok(
-            jiff::civil::DateTime::new(d.year(), d.month(), d.day(), 0, 0, 0, 0)
-                .expect("midnight is always valid")
-                .strftime("%Y-%m-%d %H:%M:%S")
-                .to_string(),
-        );
+    if let Ok(d) = NaiveDate::parse_from_str(since, "%Y-%m-%d") {
+        return Ok(d
+            .and_hms_opt(0, 0, 0)
+            .expect("midnight is always valid")
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string());
     }
     anyhow::bail!(
         "invalid 'since' timestamp {:?}; expected ISO-8601 (RFC3339), 'YYYY-MM-DD HH:MM:SS', or 'YYYY-MM-DD'",
@@ -2484,13 +2493,11 @@ fn cmp_observed(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
 
 fn parse_obs(s: Option<&str>) -> i64 {
     let Some(s) = s else { return 0 };
-    if let Ok(dt) = s.parse::<jiff::Timestamp>() {
-        return dt.as_second();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return dt.timestamp();
     }
-    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", s)
-        && let Ok(zoned) = dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
-    {
-        return zoned.timestamp().as_second();
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return dt.and_utc().timestamp();
     }
     0
 }

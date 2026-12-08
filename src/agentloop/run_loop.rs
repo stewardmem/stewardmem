@@ -340,7 +340,7 @@ impl TurnSettlement {
                     "control:settlement_failed",
                     &payload,
                     &key,
-                    jiff::Timestamp::now().as_second(),
+                    chrono::Utc::now().timestamp(),
                 )
                 .ok()?;
                 tx.commit().ok()?;
@@ -1108,7 +1108,7 @@ impl LoopDriver {
                     "control:compaction_quota_exhausted",
                     &payload,
                     &key,
-                    jiff::Timestamp::now().as_second(),
+                    chrono::Utc::now().timestamp(),
                 )
                 .map_err(persist)?;
                 tx.commit().map_err(persist)?;
@@ -1248,7 +1248,7 @@ impl LoopDriver {
                 "control:compaction_probe",
                 &probe_payload,
                 &probe_key,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(persist)?;
             if let Some(row) = degraded_row {
@@ -1258,7 +1258,7 @@ impl LoopDriver {
                     "control:compaction_degraded",
                     &row,
                     &degraded_key,
-                    jiff::Timestamp::now().as_second(),
+                    chrono::Utc::now().timestamp(),
                 )
                 .map_err(persist)?;
             }
@@ -1306,7 +1306,7 @@ impl LoopDriver {
                 &kind,
                 &payload,
                 &key,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(persist)?;
             #[cfg(test)]
@@ -1838,7 +1838,7 @@ impl LoopDriver {
                     &kind,
                     &payload,
                     &key,
-                    jiff::Timestamp::now().as_second(),
+                    chrono::Utc::now().timestamp(),
                 )
                 .map_err(persist)?;
             }
@@ -1885,7 +1885,7 @@ pub(crate) async fn append_session_events_owned(
                 &kind,
                 &payload,
                 &key,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(persist)?;
         }

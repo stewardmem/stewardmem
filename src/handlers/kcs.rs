@@ -54,7 +54,7 @@ pub(crate) async fn post_kcs_translate(
             .map_err(|e| rusqlite::Error::InvalidParameterName(format!("pool: {e}")))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
             .map_err(|e| rusqlite::Error::InvalidParameterName(format!("tx: {e}")))?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let id = crate::workflow::kcs::propose_translation(tx.tx(), &draft, now)?;
         crate::audit::record_tenant(
             tx.tx(),
@@ -109,7 +109,7 @@ pub async fn post_kcs_article_approve(
                 serde_json::json!([]),
             ));
         }
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let n = crate::workflow::kcs::approve_article(&conn, id, now + KCS_FRESHNESS_SECS)
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
         if n == 0 {
@@ -176,7 +176,7 @@ pub async fn get_kcs_articles(
         ) else {
             return vec![];
         };
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let mut out = Vec::new();
         for (id, title, content, kcs_state, fresh_due, domain, flags, pii_flag) in rows {
             if !super::can_read_domain(&principal, &domain) {
@@ -333,7 +333,7 @@ pub async fn post_kcs_article_publish(
             "public_slug": body.public_slug,
             "action": action,
         });
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let pid = crate::workflow::kcs::file_publish_proposal(&conn, &payload.to_string(), now)
             .map_err(HandlerError::internal)?;
         crate::audit::record_tenant(

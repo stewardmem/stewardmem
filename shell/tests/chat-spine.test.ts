@@ -1170,18 +1170,7 @@ describe('the envelope law', () => {
 		// progress, the receipt with the diff, approve / discard), and 22
 		// keys ×5 locales → 1_819_498 gzipped (+4,865). Named act, midpoint
 		// moves, the round's evidence file carries it.
-		// AND AGAIN (2026-12-07, the dep-refresh round): the mermaid hold
-		// LIFTED by the operator's explicit latest-everything instruction
-		// (the named act the 2026-12-02 hold was waiting for) — mermaid
-		// 12.3.0 → 12.4.1 (+~72 KB gzipped on the lazy diagram chunk,
-		// re-measured here as part of the total) — plus the in-range bumps
-		// (Svelte 5.60, SvelteKit 3.5, Vite 8.4.1, @lucide/svelte 1.88,
-		// mermaid's own deps) and paraglide-js 2.29 → 3.5 (major; generated
-		// runtime re-emitted, build green) → 1_897_577 gzipped (+78,079).
-		// No surface change: the growth is dependency payload, bisected by
-		// the hold's own earlier measurement (~72 KB mermaid + ~6 KB the
-		// rest). Named act, midpoint moves, register carries it.
-		const R0_BASELINE = 1_897_577;
+		const R0_BASELINE = 1_819_498;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

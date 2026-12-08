@@ -326,7 +326,7 @@ pub fn purge_stale_dsar_ledger(conn: &Connection, retention_days: u32) -> i64 {
     if retention_days == 0 {
         return 0;
     }
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     // was `.unwrap_or(0)` — a silent failure hid the
     // prune; warn instead of pretending.
     match conn.execute(
@@ -524,7 +524,7 @@ pub fn build_export_bundle(
     }
     drop(note_stmt);
     Ok(serde_json::json!({
-        "exported_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+        "exported_at": chrono::Utc::now().to_rfc3339(),
         // the residency stamp on the DSAR bundle too.
         "region": crate::storage_layout::region(),
         "subject": subject,
@@ -1117,7 +1117,7 @@ mod tests {
     #[test]
     fn dsar_ledger_stores_hash_not_raw_bundle() {
         let conn = fresh_conn();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         conn.execute(
             "INSERT INTO dsar_requests(subject, action, status, export_bundle, created_at, completed_at)
              VALUES ('alice', 'both', 'completed', ?1, ?2, ?2)",
@@ -1136,7 +1136,7 @@ mod tests {
     #[test]
     fn purge_deletes_only_old_completed_rows() {
         let conn = fresh_conn();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let insert = |subject: &str, status: &str, completed: i64| {
             conn.execute(
                 "INSERT INTO dsar_requests(subject, action, status, export_bundle, created_at, completed_at)
@@ -1170,7 +1170,7 @@ mod tests {
     #[test]
     fn purge_zero_retention_is_a_noop() {
         let conn = fresh_conn();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         conn.execute(
             "INSERT INTO dsar_requests(subject, action, status, export_bundle, created_at, completed_at)
              VALUES ('x', 'purge', 'completed', NULL, 0, ?1)",
@@ -1188,7 +1188,7 @@ mod tests {
         // the moment the tx commits by simulating the handler's sequence.
         let mut conn = fresh_conn();
         let tx = conn.transaction().unwrap();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         tx.execute(
             "INSERT INTO dsar_requests(subject, action, status, export_bundle, certificate, created_at, completed_at)
              VALUES ('alice', 'both', 'completed', NULL, NULL, ?1, ?1)",
@@ -1494,7 +1494,7 @@ mod tests {
         };
         let global = mk_pool();
         let health = mk_pool();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let subject = "alice@example.com";
 
         for pool in [&global, &health] {
@@ -1650,7 +1650,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let mut conn2 = pool.get().unwrap();
         let run = run_pool(
             &mut conn2, "global", subject, "both", false, now, true, None, false,
@@ -1720,7 +1720,7 @@ mod tests {
         // Approve through the REAL promote seam (`promote_chunk_insert` +
         // `cas_proposal_approved`, as `handlers/gate.rs` runs it), so the
         // knowledge row is genuinely owner-stamped.
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let tx = conn.transaction().expect("tx");
         crate::service::gate::promote_chunk_insert(
             &tx,
@@ -2012,7 +2012,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let mut conn2 = pool.get().unwrap();
         let err = run_pool(
             &mut conn2, "global", subject, "both", false, now, true, None, false,

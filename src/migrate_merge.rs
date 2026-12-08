@@ -1749,9 +1749,7 @@ pub fn confirm_source_exists(source: &Path) -> Result<()> {
 }
 
 fn now_iso() -> String {
-    jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-        .to_string()
+    chrono::Utc::now().to_rfc3339()
 }
 
 fn import_batch_receipt_path(dest: &Path, batch_id: &str) -> PathBuf {

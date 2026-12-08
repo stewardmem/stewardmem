@@ -78,7 +78,7 @@ fn crew_touch(conn: &rusqlite::Connection, domain: &str, actor: &str, run_id: i6
         "cranking",
         Some(&format!("run:{run_id}")),
         &[],
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     ) {
         tracing::warn!(run = run_id, "presence touch failed: {e}");
     }
@@ -121,7 +121,7 @@ pub async fn post_notes(
     let screened = channel::screen_content(&body.content).map_err(channel_err)?;
     let actor = super::recall::principal_label(&principal);
     let mentions = channel::parse_mentions(&screened);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let screened_in_tx = screened.clone();
     let actor_in_tx = actor.clone();
 
@@ -202,7 +202,7 @@ pub async fn get_notes(
     };
     let limit = parse_num("limit")?.unwrap_or(200);
     let offset = parse_num("offset")?.unwrap_or(0);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
 
     // The SAME three-layer retention resolution as the decay path: kill-switch
     // off = nothing decays; a bound profile's block replaces the server-wide
@@ -282,7 +282,7 @@ pub async fn post_invite_accept(
             id,
             invite_id,
             &actor,
-            jiff::Timestamp::now().as_second(),
+            chrono::Utc::now().timestamp(),
         )
         .map_err(channel_err)?;
         if moved {
@@ -334,7 +334,7 @@ pub async fn post_user_map_proposal(
             &tx,
             &content,
             &actor,
-            jiff::Timestamp::now().as_second(),
+            chrono::Utc::now().timestamp(),
         )
         .map_err(|e| HandlerError::internal(e.to_string()))?;
         crate::audit::record_tenant(

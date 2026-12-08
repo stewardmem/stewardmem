@@ -246,7 +246,7 @@ pub async fn post_dsar(
     });
 
     let outcome = tokio::task::spawn_blocking(move || -> Result<DsarOutcome, HandlerError> {
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let dry_run = req.dry_run;
         let mut runs: Vec<crate::service::dsar::DsarRun> = Vec::with_capacity(pools.len());
 
@@ -342,7 +342,7 @@ pub async fn post_dsar(
             "dsar",
         );
         let chain_head = crate::audit::chain_head(&global_conn);
-        let certified_at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string();
+        let certified_at = chrono::Utc::now().to_rfc3339();
         let mut purged_ids = cross_ids;
         let mut found_count = 0;
         let mut held: Vec<serde_json::Value> = Vec::new();
@@ -569,9 +569,7 @@ pub(crate) async fn run_dsar_subject(
             );
             crate::audit::chain_head(&g)
         };
-        let certified_at = jiff::Timestamp::now()
-            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-            .to_string();
+        let certified_at = chrono::Utc::now().to_rfc3339();
         let certificate = certificate_json(
             &subject,
             &action,

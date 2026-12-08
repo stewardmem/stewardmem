@@ -52,9 +52,9 @@ pub async fn security_txt() -> Response {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let expires = jiff::Timestamp::now()
-        .checked_add(jiff::Span::new().days(365))
-        .map(|d| d.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string())
+    let expires = chrono::Utc::now()
+        .checked_add_signed(chrono::TimeDelta::days(365))
+        .map(|d| d.to_rfc3339())
         .unwrap_or_default();
     let canonical = std::env::var("BRAIN_PUBLIC_BASE_URL").ok().map(|b| {
         let base = b.trim_end_matches('/');

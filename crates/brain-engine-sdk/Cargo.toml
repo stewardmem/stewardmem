@@ -30,7 +30,7 @@ gold-sets = { path = "../gold-sets", optional = true }
 
 [dev-dependencies]
 # The executor vocabulary's roundtrip pins serialize through JSON.
-serde_json = "1.0.157"
+serde_json = "1.0.151"
 
 [lints.rust]
 unsafe_code = "forbid"

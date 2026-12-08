@@ -201,7 +201,7 @@ impl BrainClient {
         body: String,
     ) -> Result<reqwest::Response> {
         let id = uuid::Uuid::new_v4().to_string();
-        let ts = jiff::Timestamp::now().as_second().to_string();
+        let ts = chrono::Utc::now().timestamp().to_string();
         let url = format!("{}{}", self.base_url, path);
         self.http
             .post(&url)

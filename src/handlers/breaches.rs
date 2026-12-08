@@ -115,7 +115,7 @@ pub async fn post_breach(
         ));
     }
     let opened_by = actor_of(&principal.0);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let discovered_at = req.discovered_at.unwrap_or(now);
     // Bound the timestamp at the boundary: an unbounded `discovered_at` once
     // overflowed the deadline arithmetic (stored re-triggering abort). Reject
@@ -208,7 +208,7 @@ pub async fn post_breach_event(
         ));
     }
     let noted_by = actor_of(&principal.0);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pool_for = pool.clone();
     let body_for = req.body.clone();
     let by = noted_by.clone();
@@ -256,7 +256,7 @@ pub async fn close_breach(
     super::authorize(&principal.0, crate::auth::Action::Admin, "", "global")?;
     require_dpo_role(&principal.0, &pool)?;
     let closed_by = actor_of(&principal.0);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let pool_for = pool.clone();
     let by = closed_by.clone();
     let closed =

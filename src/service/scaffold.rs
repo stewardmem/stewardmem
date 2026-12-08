@@ -439,10 +439,9 @@ fn primary_run(runs: &[BenchRunRow], split: Split) -> Option<&BenchRunRow> {
 /// The ISO-8601 stamp a sign writes. Time enters as unix seconds so a test
 /// pins it (the service-layer convention).
 fn iso_stamp(now_unix: i64) -> String {
-    jiff::Timestamp::from_second(now_unix)
-        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
-        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+    chrono::DateTime::from_timestamp(now_unix, 0)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// Sign one proposal — the registry's only promotion path, in nine checks

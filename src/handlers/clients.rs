@@ -87,7 +87,7 @@ pub async fn register_client(
     // profile bind + the `clients` row are the core's in-tx story.
     // Composition only, no new logic.
     let st = state.clone();
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let name_for = req.name.clone();
     let domain_for = req.domain.clone();
     let jurisdiction_for = req.jurisdiction.clone();
@@ -261,7 +261,7 @@ pub async fn client_dsar(
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     let domain_pool = super::resolve_domain_pool(&state.registry, Some(&domain))?;
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let resp = crate::handlers::observe::run_dsar_subject(
         state,
         principal,
@@ -813,7 +813,7 @@ pub async fn client_end(
     } else {
         req.dataset.trim().to_string()
     };
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let domain_pool = super::resolve_domain_pool(&state.registry, Some(&domain))?;
 
     let state_for = state.clone();

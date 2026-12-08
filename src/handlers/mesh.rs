@@ -80,7 +80,7 @@ fn crew_touch(conn: &rusqlite::Connection, domain: &str, actor: &str, run_id: i6
         "cranking",
         Some(&format!("run:{run_id}")),
         &[],
-        jiff::Timestamp::now().as_second(),
+        chrono::Utc::now().timestamp(),
     ) {
         tracing::warn!(run = run_id, "presence touch failed: {e}");
     }
@@ -118,7 +118,7 @@ pub async fn post_card(
             "capabilities must be a JSON object",
         ));
     };
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let card = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let draft = mesh::CardDraft {
             domain: &body.domain,
@@ -211,7 +211,7 @@ pub async fn post_delegation(
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let screened = channel::screen_content(&body.task).map_err(super::channel::channel_err)?;
     let actor = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
 
     let outcome = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let pool = super::resolve_domain_pool(&state.registry, None)?;
@@ -328,7 +328,7 @@ pub async fn post_delegation_result(
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let screened = channel::screen_content(&body.result).map_err(super::channel::channel_err)?;
     let actor = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
 
     let event_id = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let pool = super::resolve_domain_pool(&state.registry, None)?;
@@ -388,7 +388,7 @@ pub async fn post_revoke(
     let reason = crate::workflow::channel::screen_content(&body.reason)
         .map_err(super::channel::channel_err)?;
     let actor = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let outcome = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let pool = super::resolve_domain_pool(&state.registry, None)?;
         let mut conn = pool
@@ -548,9 +548,7 @@ pub async fn get_bom(
     super::authorize(&principal, crate::auth::Action::Read, "", "global")?;
     let model_id = state.model.model_id().to_string();
     let domains = state.registry.known_domains();
-    let now = jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%SZ")
-        .to_string();
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let version = crate::config::SERVER_VERSION;
     let mut components = vec![
         serde_json::json!({

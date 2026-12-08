@@ -261,7 +261,7 @@ pub async fn get_suggestions(
         // simple FTS search; fallback to empty
         tokio::task::spawn_blocking(move || -> Vec<serde_json::Value> {
             let Ok(conn) = pool2.get() else { return vec![] };
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             // Read-seam parity with get_run/list_steps: suggestion output
             // feeds engine context, so title + snippet go through the
             // same PII-redact → markdown-ref → invisible-strip chain.
@@ -290,7 +290,7 @@ pub async fn get_suggestions(
             let pool3 = st.pool.clone();
             tokio::task::spawn_blocking(move || {
                 if let Ok(mut conn) = pool3.get() {
-                    let now = jiff::Timestamp::now().as_second();
+                    let now = chrono::Utc::now().timestamp();
                     // Never certify silence: a failed abstention record is
                     // announced, not swallowed (the silent-write sweep convention).
                     if let Err(e) = crate::workflow::kcs::record_abstention(&conn, id, now) {
@@ -329,7 +329,7 @@ pub async fn get_suggestions(
             let pool4 = st.pool.clone();
             tokio::task::spawn_blocking(move || {
                 if let Ok(conn) = pool4.get() {
-                    let now = jiff::Timestamp::now().as_second();
+                    let now = chrono::Utc::now().timestamp();
                     crate::workflow::kcs::record_sir_found(&conn, id, &cited, now);
                 }
             })
@@ -394,7 +394,7 @@ pub async fn get_scoreboard(
     let emitted = tokio::task::spawn_blocking(
         move || -> Result<(bool, crate::workflow::kcs::KcsMeasures), String> {
             let conn = pool_cal.get().map_err(|e| format!("{e}"))?;
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             // The Evolve loop's measures ride the weekly report: linkage,
             // reuse (SIR), and freshness, computed from the same tables the
             // scoreboard serves — the report and the board measure the same
@@ -439,7 +439,7 @@ pub async fn get_scoreboard(
     let pool_gw = super::resolve_domain_pool(&state.registry, None)?;
     let ledger = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let conn = pool_gw.get().map_err(|e| format!("{e}"))?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         crate::workflow::complaint::goodwill_ledger(&conn, now - 30 * 86400, now)
             .map_err(|e| format!("{e}"))
     })
@@ -488,7 +488,7 @@ pub async fn get_scoreboard(
             // the board 500s rather than serve a stale count.
             crate::workflow::gdl::escalate_overdue_return_contracts(
                 &mut conn,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(|e| format!("{e}"))?;
             Ok((
@@ -506,7 +506,7 @@ pub async fn get_scoreboard(
     let (risk, uniformity, ri_decisions) =
         tokio::task::spawn_blocking(move || -> Result<_, String> {
             let conn = pool_ri.get().map_err(|e| format!("{e}"))?;
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             let (risk, ratio, approved, rejected) =
                 crate::workflow::scoreboard::review_independence_measures(&conn, now)?;
             Ok((risk, ratio, approved + rejected))
@@ -672,7 +672,7 @@ pub async fn post_calibration_sign(
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         if crate::workflow::calibration::signature_blocked(&tx, now) {
             return Err(HandlerError::conflict_with(
                 "already_signed_this_month",
@@ -1029,7 +1029,7 @@ pub async fn post_run(
         let mut conn = pool.get().map_err(|e| format!("{e}"))?;
         let mut tx =
             crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(|e| format!("{e}"))?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let run_id = crate::workflow::state::open_run(tx.tx(), &domain, &kind, &state_json, now)
             .map_err(|e| format!("{e}"))?;
         crate::workflow::state::stamp_law_version(tx.tx(), run_id, &law_version_in_tx)
@@ -1268,7 +1268,7 @@ pub async fn put_run_state(
     let outcome: Result<i64, crate::workflow::state::CasError> = tokio::task::spawn_blocking(
         move || -> Result<Result<i64, crate::workflow::state::CasError>, String> {
             let conn = pool.get().map_err(|e| format!("{e}"))?;
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             Ok(crate::workflow::state::cas_update(
                 &conn,
                 id,
@@ -1292,7 +1292,7 @@ pub async fn put_run_state(
                 let state_json = flag_state;
                 tokio::task::spawn_blocking(move || {
                     if let Ok(mut conn) = pool_flag.get() {
-                        let now = jiff::Timestamp::now().as_second();
+                        let now = chrono::Utc::now().timestamp();
                         let parsed: serde_json::Value =
                             serde_json::from_str(&state_json).unwrap_or(serde_json::Value::Null);
                         let flagged = crate::workflow::kcs::flag_contradicted_articles(
@@ -1426,7 +1426,7 @@ pub async fn post_event(
                 .map_err(|e| crate::workflow::outbox::OutboxError::Database(e.to_string()))?;
             let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
                 .map_err(crate::workflow::outbox::OutboxError::from)?;
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             let outcome = crate::workflow::outbox::enqueue_child(
                 tx.tx(),
                 id,
@@ -1499,7 +1499,7 @@ pub async fn post_event(
         let pool_cap = super::resolve_domain_pool(&state.registry, None)?;
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             let mut conn = pool_cap.get().map_err(|e| format!("{e}"))?;
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             match crate::workflow::kcs::capture_on_case_close(&mut conn, id, now) {
                 Ok(outcome) => {
                     tracing::info!(?outcome, run = id, "kcs capture pass");
@@ -1605,13 +1605,13 @@ pub async fn post_answer(
             arr.push(serde_json::json!({
                 "answer": answer,
                 "question_digest": want,
-                "ts": jiff::Timestamp::now().as_second(),
+                "ts": chrono::Utc::now().timestamp(),
             }));
         }
         st.as_object_mut()
             .ok_or("corrupt state_json".to_string())?
             .remove("pending_question");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let new_json = serde_json::to_string(&st).map_err(|e| format!("{e}"))?;
         crate::workflow::state::cas_update(tx.tx(), id, rev, &new_json, "active", now)
             .map_err(|e| format!("{e:?}"))?;
@@ -1753,7 +1753,7 @@ pub async fn post_outreach_campaign(
     let result = tokio::task::spawn_blocking(move || -> Result<_, OErr> {
         let mut conn = pool.get().map_err(|e| OErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(OErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let draft = crate::workflow::outreach::CampaignDraft {
             domain: &body.domain,
             channel,
@@ -1802,7 +1802,7 @@ pub async fn get_outreach_campaign(
     // The read seam covers every operator-supplied text field, then the Art
     // 50(2) seal rides LAST — after the read-seam shaping — so the
     // signature covers the exact boundary bytes.
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     Ok(Json(seal_campaign_packet(packet, &principal, now)))
 }
 
@@ -1872,7 +1872,7 @@ pub async fn get_outreach_consent(
     let proof = tokio::task::spawn_blocking(move || -> Result<_, OErr> {
         let conn = pool.get().map_err(|e| OErr::Database(e.to_string()))?;
         let hash = crate::workflow::outreach::hash_subject(&q.subject);
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         Ok((
             hash.clone(),
             crate::workflow::outreach::consent_proof(&conn, &domain, &hash, channel, purpose, now)?,
@@ -1919,7 +1919,7 @@ pub async fn post_outreach_followup(
     let out = tokio::task::spawn_blocking(move || -> Result<_, OErr> {
         let mut conn = pool.get().map_err(|e| OErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(OErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let out = crate::workflow::outreach::schedule_followup(tx.tx(), id, &actor, now)?;
         tx.commit().map_err(OErr::from)?;
         Ok(out)
@@ -1972,7 +1972,7 @@ pub async fn post_status_ref(
     let out = tokio::task::spawn_blocking(move || -> Result<_, CSErr> {
         let mut conn = pool.get().map_err(|e| CSErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(CSErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         use crate::workflow::case_status as cs;
         let out = match action.as_str() {
             "mint" => serde_json::json!({"run_id": id, "action": "mint", "ref": cs::mint(tx.tx(), id, now)?}),
@@ -2026,7 +2026,7 @@ pub async fn post_complaint_lifecycle(
     let result = tokio::task::spawn_blocking(move || -> Result<_, CErr> {
         let mut conn = pool.get().map_err(|e| CErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(CErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let to = brain_engine_sdk::pure::complaint::ComplaintState::parse(&body.to)
             .ok_or_else(|| CErr::Invalid(format!("unknown lifecycle state '{}'", body.to)))?;
         let (from, to) = crate::workflow::complaint::transition(tx.tx(), id, to, &actor, now)?;
@@ -2092,7 +2092,7 @@ pub async fn post_complaint_remedy(
     let result = tokio::task::spawn_blocking(move || -> Result<_, CErr> {
         let mut conn = pool.get().map_err(|e| CErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(CErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let draft = crate::workflow::complaint::RemedyDraft {
             run_id: id,
             kind,
@@ -2108,7 +2108,7 @@ pub async fn post_complaint_remedy(
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?
     .map_err(complaint_err)?;
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     Ok(Json(remedy_response(&result, now)))
 }
 
@@ -2161,7 +2161,7 @@ pub async fn get_complaint_adr_packet(
     // The read seam covers every KB-sourced text field, then the Art 50(2)
     // seal rides LAST — after the read-seam shaping — so the signature
     // covers the exact boundary bytes.
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     Ok(Json(seal_adr_packet(packet, &principal, now)))
 }
 
@@ -2202,7 +2202,7 @@ pub async fn post_complaint_ack(
     let result = tokio::task::spawn_blocking(move || -> Result<_, CErr> {
         let mut conn = pool.get().map_err(|e| CErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(CErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let (from, to) = crate::workflow::complaint::acknowledge(tx.tx(), id, &actor, now)?;
         tx.commit().map_err(CErr::from)?;
         Ok((from.as_str().to_string(), to.as_str().to_string()))
@@ -2231,7 +2231,7 @@ pub async fn post_complaint_ack_sweep(
     let alerted = tokio::task::spawn_blocking(move || -> Result<Vec<i64>, CErr> {
         let mut conn = pool.get().map_err(|e| CErr::Database(e.to_string()))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(CErr::from)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let alerted = crate::workflow::complaint::ack_sweep(tx.tx(), now)?;
         tx.commit().map_err(CErr::from)?;
         Ok(alerted)

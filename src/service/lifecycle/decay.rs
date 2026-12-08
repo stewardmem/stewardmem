@@ -99,9 +99,9 @@ pub(crate) fn decayed_superset_sql(
             params.push(Box::new((*k).clone()));
         }
         let min_days = retention_days.values().copied().min().unwrap_or(0);
-        let cutoff = jiff::Timestamp::from_second(now - min_days * 86_400)
-            .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|_| "1970-01-01 00:00:00".to_string());
+        let cutoff = chrono::DateTime::from_timestamp(now - min_days * 86_400, 0)
+            .map(|t| t.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|| "1970-01-01 00:00:00".to_string());
         params.push(Box::new(cutoff));
     }
     // Shim-mode scope — the label narrows the superset to the
@@ -304,7 +304,7 @@ mod pins {
         // Two identical 400-day-old episodic rows, one in a call-center domain
         // (episodic: 90 — expired) and one in a domain bound to an empty map
         // (no decay — alive despite the server-wide episodic default).
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let created = now - 400 * 86_400;
         let rows: Vec<DecayedRow> = vec![
             (
@@ -356,10 +356,12 @@ mod pins {
     /// (Moved verbatim with the pair from the gate handler tests.)
     #[test]
     fn decayed_superset_sql_covers_every_rust_expired_row() {
-        let now = jiff::Timestamp::now().as_second();
-        let fmt = |t: jiff::Timestamp| t.strftime("%Y-%m-%d %H:%M:%S").to_string();
-        let old = fmt(jiff::Timestamp::from_second(now - 400 * 86_400).unwrap());
-        let fresh = fmt(jiff::Timestamp::from_second(now - 10 * 86_400).unwrap());
+        let now = chrono::Utc::now().timestamp();
+        let fmt = |t: chrono::DateTime<chrono::Utc>| {
+            t.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string()
+        };
+        let old = fmt(chrono::DateTime::from_timestamp(now - 400 * 86_400, 0).unwrap());
+        let fresh = fmt(chrono::DateTime::from_timestamp(now - 10 * 86_400, 0).unwrap());
 
         let conn = rusqlite::Connection::open_in_memory().expect("db");
         conn.execute(

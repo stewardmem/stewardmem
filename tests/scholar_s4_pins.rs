@@ -292,9 +292,7 @@ async fn the_adapters_run_the_live_dual_when_operator_gated() {
     clear_scholar_env();
     let transport = brain_server::scholar::ScholarTransport::live(1);
     let t = &transport;
-    let fetched_at = jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-        .to_string();
+    let fetched_at = chrono::Utc::now().to_rfc3339();
     let id =
         brain_server::scholar::SourceIdentifier::Doi("10.1016/S0140-6736(97)11096-0".to_string());
     let epmc = brain_server::scholar::fetch_epmc(t, &id, &fetched_at)

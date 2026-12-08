@@ -243,7 +243,7 @@ mod pins {
         let a1 = seed(&conn, "alice note one", "alice");
         let a2 = seed(&conn, "alice note two", "alice");
         let _b = seed(&conn, "bob note", "bob");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
 
         let purged = purge_targets(&mut conn, vec![], Some("alice"), now).expect("purge");
         assert_eq!(purged, 2, "both alice rows purged, bob untouched");
@@ -285,7 +285,7 @@ mod pins {
         let mut conn = fresh_conn();
         let held = seed(&conn, "litigation evidence", "alice");
         let free = seed(&conn, "free record", "alice");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         {
             let tx = conn.transaction().unwrap();
             crate::legal_hold::insert_holds(&tx, &[held], "case-42 litigation", Some("dpo"), now)
@@ -330,7 +330,7 @@ mod pins {
     fn lifecycle_purge_audits_inside_the_tx() {
         let mut conn = fresh_conn();
         let id = seed(&conn, "audited erasure", "alice");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         // A CHECK constraint makes the committed tombstone INSERT impossible
         // only on a tampered schema — instead, simulate the rollback window
         // directly: run the in-tx half, verify the audit row is present
@@ -384,7 +384,7 @@ mod pins {
     fn lifecycle_purge_evidence_and_trace_invalidation_ride_the_same_tx() {
         let mut conn = fresh_conn();
         let id = seed(&conn, "traced chunk", "alice");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         {
             let tx = conn.transaction().unwrap();
             crate::audit::record_read_event(
@@ -418,7 +418,7 @@ mod pins {
     #[test]
     fn purge_targets_reasserts_the_max_ids_fence() {
         let mut conn = fresh_conn();
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let oversized: Vec<i64> = (0..=crate::config::MAX_PURGE_IDS as i64).collect();
         let err = purge_targets(&mut conn, oversized, None, now).unwrap_err();
         assert!(

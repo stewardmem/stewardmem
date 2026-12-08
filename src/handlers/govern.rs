@@ -134,7 +134,7 @@ pub async fn retention_post(
     }
 
     let pool = super::resolve_domain_pool(&_state.registry, Some("global"))?;
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let to_set2 = to_set.clone();
     let n = tokio::task::spawn_blocking(move || -> Result<usize, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -202,7 +202,7 @@ pub async fn retention_report(
     } else {
         vec!["global".to_string()]
     };
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let body = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, HandlerError> {
         let mut rows: Vec<serde_json::Value> = Vec::new();
         for d in &domains {
@@ -223,7 +223,7 @@ pub async fn retention_report(
         }));
         Ok(serde_json::json!({
             "window_days": retention::REPORT_WINDOW_DAYS,
-            "generated_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+            "generated_at": chrono::Utc::now().to_rfc3339(),
             "rows": rows,
             "projection": "effective expiry = explicit expires_at, else created_at + ttl_days"
         }))
@@ -324,7 +324,7 @@ pub async fn art30(
         Ok(serde_json::json!({
             "art30": {
                 "register_name": "brain-server records of processing activities",
-                "generated_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+                "generated_at": chrono::Utc::now().to_rfc3339(),
                 "controller": crate::config::controller_name(),
                 "categories_of_data": categories,
                 "purpose": "deterministic memory storage, retrieval, and decision-path provenance for the operator's agents",

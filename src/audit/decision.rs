@@ -202,7 +202,7 @@ fn link_prehash(prev_hash: &str, r: &DecisionInput<'_>, ts: i64) -> Vec<u8> {
 /// never fail the primary action; a dropped row reads as a gap, never a fork.
 /// Returns the stored record on success.
 pub fn record_decision(conn: &Connection, input: &DecisionInput<'_>) -> Option<DecisionRecord> {
-    let ts = jiff::Timestamp::now().as_second();
+    let ts = chrono::Utc::now().timestamp();
     let autocommit = conn.is_autocommit();
     let (begin, end, rollback) = if autocommit {
         ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
@@ -492,7 +492,7 @@ pub fn render_pdf_labelled(labels: &[&str], records: &[&DecisionRecord], title: 
         format!(
             "BF1 / {} / generated {}",
             title,
-            jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            chrono::Utc::now().to_rfc3339()
         ),
     );
     for (i, r) in records.iter().enumerate() {

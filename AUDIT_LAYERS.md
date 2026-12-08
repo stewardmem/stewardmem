@@ -18,6 +18,14 @@ what to prove, which bug classes to hunt, and how.
 | `docs/trust/proof-map.md` | Control to live `curl` proof | Proves listed controls run. Proves nothing about unlisted surfaces. |
 
 **Stamp:** this map describes release **v1.29.52**, commit `ce6b89cd`
+(§7a surfaces audited first). **v1.29.53 note (2026-12-08):** the dependency
+refresh (`4ddaff9b`) ROLLED BACK to the v1.29.51 runtime stack — ort rc.13,
+fastembed 7.1.0, rusqlite 0.42.0, model2vec-rs 0.5.1, chrono in the search
+path — after rc.15's CoreML-default EP broke the recall budget on macOS
+(CHANGELOG §[1.29.53]). No surfaces moved: every route, handler and guard
+in this map stands; only the dependency layer under `search::rerank`,
+`screen::onnx`, `embed::neural` and the pool changed. The §7a audit order
+is unchanged.
 (2026-12-07). Every count below was derived at that commit by the commands in
 Appendix A; none is hand-typed. Counts are starting values only. Re-derive at
 audit start; if a count moved, the map is stale and the diff is the first

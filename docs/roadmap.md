@@ -11,7 +11,14 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.52, 2026-12-07: a
+**v1.29.x — the current server line (1.29.53, 2026-12-08: the
+v1.29.52 dependency refresh rolls back to the v1.29.51 runtime stack — ort
+rc.15's CoreML-default execution provider made the rerank cross-encoder
+pathological on macOS, timing out the recall budget behind chat's
+deterministic decline and ballooning the process to 8.7 GB; the rollback
+restores the golden embedder and the CPU execution provider, keeps every
+v1.29.52 feature, re-pins the shell's minimatch, and defaults the rerank
+window to 10. Before it, 1.29.52 — a
 conversation can start a coding run in a copy of a registered project
 and approve or discard its change before anything touches the checkout;
 the chat's support labels are earned, with the on-device tier as the

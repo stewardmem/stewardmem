@@ -4918,7 +4918,7 @@ fn cmd_census(args: &[String]) -> Result<(), String> {
         ));
     }
     let mut conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let report = brain_server::census::run(&mut conn, now).map_err(|e| e.to_string())?;
 
     println!(
@@ -10382,28 +10382,16 @@ fn parse_due_at(at: &str) -> Result<i64, String> {
     if let Ok(secs) = at.parse::<i64>() {
         return Ok(secs);
     }
-    if let Ok(t) = at.parse::<jiff::Timestamp>() {
-        return Ok(t.as_second());
+    use chrono::{Datelike, Local, TimeZone};
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(at) {
+        return Ok(t.timestamp());
     }
-    let now = jiff::ZonedDateTime::now();
-    let tz = now.time_zone().clone();
+    let now = Local::now();
     let today = |h: u32, m: u32| -> Option<i64> {
-        let dt = jiff::civil::DateTime::new(
-            now.year(),
-            now.month(),
-            now.day(),
-            i8::try_from(h).ok()?,
-            i8::try_from(m).ok()?,
-            0,
-            0,
-        )
-        .ok()?;
-        Some(
-            dt.to_zoned_datetime(tz.clone())
-                .ok()?
-                .timestamp()
-                .as_second(),
-        )
+        now.timezone()
+            .with_ymd_and_hms(now.year(), now.month(), now.day(), h, m, 0)
+            .single()
+            .map(|t| t.timestamp())
     };
     let parts: Vec<&str> = at.split(['-', ' ', ':']).collect();
     match parts.len() {
@@ -10418,30 +10406,18 @@ fn parse_due_at(at: &str) -> Result<i64, String> {
                 parts[3].parse::<u32>().map_err(|_| "bad time")?,
                 parts[4].parse::<u32>().map_err(|_| "bad time")?,
             );
-            // jiff's to_zoned_datetime uses compatible disambiguation where
-            // chrono's `.single()` refused ambiguous/nonexistent local
-            // times — a scheduling verb picks a side instead of refusing.
-            let dt = jiff::civil::DateTime::new(
-                i16::try_from(y).map_err(|_| "bad date")?,
-                i8::try_from(mo).map_err(|_| "bad date")?,
-                i8::try_from(d).map_err(|_| "bad date")?,
-                i8::try_from(h).map_err(|_| "bad time")?,
-                i8::try_from(mi).map_err(|_| "bad time")?,
-                0,
-                0,
-            )
-            .map_err(|_| "date out of range")?;
-            let zoned = dt
-                .to_zoned_datetime(tz.clone())
-                .map_err(|_| "date out of range")?;
-            Ok(zoned.timestamp().as_second())
+            now.timezone()
+                .with_ymd_and_hms(y, mo, d, h, mi, 0)
+                .single()
+                .map(|t| t.timestamp())
+                .ok_or_else(|| "date out of range".into())
         }
         // HH:MM
         2 => {
             let h = parts[0].parse::<u32>().map_err(|_| "bad time")?;
             let m = parts[1].parse::<u32>().map_err(|_| "bad time")?;
             let t = today(h, m).ok_or_else(|| "time out of range".to_string())?;
-            if t > now.timestamp().as_second() {
+            if t > now.timestamp() {
                 Ok(t)
             } else {
                 Ok(t + 86_400)
@@ -10589,9 +10565,7 @@ fn cmd_watch_add(args: &[String]) -> Result<(), String> {
         destination: destination.as_str(),
     };
     let conn = watch_open_db(args)?;
-    let created_at = jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-        .to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
     let id =
         brain_server::watch::create_lane(&conn, &spec, &created_at).map_err(|e| e.to_string())?;
     println!("watch lane created: id={id} name={name}");
@@ -10650,10 +10624,8 @@ fn cmd_watch_tick(args: &[String]) -> Result<(), String> {
         transport: &transport,
         lane,
         actor: "cli:watch".to_string(),
-        now_epoch: jiff::Timestamp::now().as_second(),
-        fetched_at: jiff::Timestamp::now()
-            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-            .to_string(),
+        now_epoch: chrono::Utc::now().timestamp(),
+        fetched_at: chrono::Utc::now().to_rfc3339(),
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

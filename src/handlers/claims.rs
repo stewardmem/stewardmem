@@ -182,7 +182,7 @@ pub(crate) async fn post_claim_schema(
     }
     let kind = principal_kind(&principal);
     let authored_by = principal_kind_string(kind);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let stored = tokio::task::spawn_blocking(move || {
         let mut connection = pool.get().map_err(HandlerError::db_down)?;
         // `WorkflowTx::begin` is the house's write seam: BEGIN IMMEDIATE, and
@@ -233,7 +233,7 @@ pub(crate) async fn post_claim(
     let kind = principal_kind(&principal);
     let created_by = principal_kind_string(kind);
     let actor = actor_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let response = tokio::task::spawn_blocking(move || {
         let mut connection = pool.get().map_err(HandlerError::db_down)?;
         // A claim cannot be stored without a ratified schema to type it. The

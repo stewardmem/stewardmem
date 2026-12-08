@@ -243,7 +243,7 @@ impl WorkflowHost for SqliteWorkflowHost {
         payload_json: &str,
         idempotency_key: &str,
     ) -> Result<(bool, i64), HostError> {
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         // `scoped_tx`, not `scoped`: the row and its audit row must share a
         // transaction so a crash cannot commit the row past the audit.
         match self.scoped_tx(|conn| {
@@ -264,7 +264,7 @@ impl WorkflowHost for SqliteWorkflowHost {
     }
 
     fn cas(&self, run_id: i64, expected_rev: i64, state_json: &str) -> Result<(), CasError> {
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         match self.scoped(|conn| {
             super::state::cas_update(conn, run_id, expected_rev, state_json, "active", now)
         }) {
@@ -446,7 +446,7 @@ impl WorkflowHost for SqliteWorkflowHost {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| HostError::SettlementRefused)?;
         let tenant = tenant_for_run(&tx, run_id)?;
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let (created, id) = match super::outbox::enqueue_child(
             &tx,
             run_id,

@@ -311,7 +311,7 @@ pub fn deliver_case(sink: &dyn BrainSink, db: &Connection, c: &CrmCase) -> Resul
         let payload = serde_json::json!({
             "source": "crm_merge",
             "detail_digest": digest,
-            "ts": jiff::Timestamp::now().as_second(),
+            "ts": chrono::Utc::now().timestamp(),
         })
         .to_string();
         let key = event_key(&target_ref, &c.updated_rev, TOPIC_REASK);

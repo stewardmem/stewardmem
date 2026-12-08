@@ -303,7 +303,7 @@ pub(crate) async fn create_proposal_as(
     // alert the console a candidate is awaiting review
     // (pending), and separately when the injection screen tripped (screen).
     // Payloads are signals, never content/PII.
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     crate::alert::publish(
         &state,
         crate::alert::ALERT_KIND_PENDING,
@@ -370,7 +370,7 @@ pub(crate) async fn file_appeal_proposal(
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     let (resp, screen_res) = filed;
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     crate::alert::publish(
         &state,
         crate::alert::ALERT_KIND_PENDING,
@@ -658,7 +658,7 @@ pub(crate) fn create_proposal_core(
         .entities
         .len();
     let salience = crate::gate::salience(&content_for_task, entity_count);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
 
     // Advisory lint for drafts: computed at creation, rides the proposal,
     // NEVER gates approval (the human outranks the linter).
@@ -1042,7 +1042,7 @@ pub async fn approve_proposal(
                 &conn,
                 id,
                 created_at,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(|e| HandlerError::internal(e.to_string()))?
         {
@@ -1134,7 +1134,7 @@ pub async fn approve_proposal(
                 &content,
                 &crate::config::coding_projects(),
                 &actor,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(|e| {
                 if let Some(detail) = e.detail() {
@@ -1175,7 +1175,7 @@ pub async fn approve_proposal(
         // channel): an appeal without a clock is a suggestion; this makes it
         // a commitment the chain can prove was kept or missed.
         if kind == PROP_KIND_APPEAL || kind == PROP_KIND_CUSTOMER_REQUEST {
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             // the core owns the SQL (the no-SQL-in-handlers gate): the
             // created_at read rides the review core's own fn.
             let appeal_created_at = crate::service::review::pending_created_at(&tx, id)
@@ -1287,7 +1287,7 @@ pub async fn approve_proposal(
             "reviewing",
             None,
             &principal.0.as_ref().map(|p| p.roles.clone()).unwrap_or_default(),
-            jiff::Timestamp::now().as_second(),
+            chrono::Utc::now().timestamp(),
         ) {
             tracing::warn!("presence touch failed on approve: {e}");
         }
@@ -1321,7 +1321,7 @@ pub async fn approve_proposal(
                     }
                     _ => HandlerError::internal("registry lifecycle approval failed"),
                 })?;
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let approver = principal_to_owner(&principal.0).unwrap_or_else(|| "api".into());
             let registry_status = crate::workflow::registry::apply_lifecycle(
                 &tx,
@@ -1405,7 +1405,7 @@ pub async fn approve_proposal(
                     "action must be publish or retract",
                 ));
             }
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             // publish demands + validates its slug (handler-shaped 400s);
             // retract carries none (the retract statement binds no slug).
             let kcs_res = if action == "publish" {
@@ -1533,7 +1533,7 @@ pub async fn approve_proposal(
             let payload: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
                 HandlerError::bad_request("remedy_packet_invalid", e.to_string())
             })?;
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let roles = principal
                 .0
                 .as_ref()
@@ -1591,7 +1591,7 @@ pub async fn approve_proposal(
             let payload: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
                 HandlerError::bad_request("consent_packet_invalid", e.to_string())
             })?;
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             crate::workflow::outreach::apply_consent_proposal(&tx, id, &payload, now_ts)
                 .map_err(|e| match e {
                     crate::workflow::outreach::OutreachError::Invalid(m) => {
@@ -1644,7 +1644,7 @@ pub async fn approve_proposal(
         if kind == crate::workflow::outreach::KIND_CAMPAIGN
             || kind == crate::workflow::outreach::KIND_FOLLOWUP
         {
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let n = crate::service::review::cas_proposal_approved(
                 &tx,
                 id,
@@ -1704,7 +1704,7 @@ pub async fn approve_proposal(
             let conversation_ref = field("conversation_ref")?;
             let template = field("template")?;
             let body = field("body")?;
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
 
             // Resolve WHICH bridge owns this tenant: a whatsapp config must
             // exist and be discoverable, or nothing here is lawful (the edge
@@ -1827,7 +1827,7 @@ pub async fn approve_proposal(
         // path — CAS on the pending proposal + the tags land in the SAME tx.
         // An internal act, so `approve` alone gates it (no extra verb).
         if matches!(kind.as_str(), crate::workflow::crew::KIND_SKILLS_UPDATE) {
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let n_applied = crate::workflow::crew::apply_proposal(&tx, id, "global", now_ts)
                 .map_err(crew_skills_err)?;
             crate::audit::record_tenant(
@@ -1855,7 +1855,7 @@ pub async fn approve_proposal(
         // identity is never auto-trusted: every change is proposed, approved
         // by a named principal, and audited per row.
         if kind == crate::workflow::channels::PROP_KIND_USER_MAP {
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let change = crate::workflow::channels::parse_user_map_change(&content)
                 .map_err(|m| HandlerError::bad_request("user_map_change_invalid", m))?;
             let approver_owned =
@@ -1892,7 +1892,7 @@ pub async fn approve_proposal(
         // revision AT approval time (`based_revision`). Nothing
         // auto-translates; nothing auto-publishes.
         if kind == crate::workflow::kcs::KIND_TRANSLATE {
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let tr_id = crate::workflow::kcs::apply_translation_approval(
                 &tx,
                 &content,
@@ -1941,7 +1941,7 @@ pub async fn approve_proposal(
                         "KCS proposal is missing its `kcs: case=` preamble",
                     )
                 })?;
-            let now_ts = jiff::Timestamp::now().as_second();
+            let now_ts = chrono::Utc::now().timestamp();
             let action: &str = if crate::workflow::kcs::KIND_NEW == kind {
                 "created"
             } else if matches!(kind.as_str(), crate::workflow::kcs::KIND_UPDATE) {
@@ -2088,7 +2088,7 @@ pub async fn approve_proposal(
             false,
             assertion,
         );
-        let now_utc = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string();
+        let now_utc = chrono::Utc::now().to_rfc3339();
 
         // the chunk inherits the screen verdict it WOULD
         // get if re-ingested now, so the quarantine taint label survives human
@@ -2175,7 +2175,7 @@ pub async fn approve_proposal(
         let n = crate::service::review::cas_proposal_approved(
             &tx,
             id,
-            jiff::Timestamp::now().as_second(),
+            chrono::Utc::now().timestamp(),
             &super::recall::principal_label(&principal.0),
         )
         .map_err(|e| HandlerError::internal(e.to_string()))?;
@@ -2541,7 +2541,7 @@ pub async fn reject_proposal(
                 &conn,
                 id,
                 created_at,
-                jiff::Timestamp::now().as_second(),
+                chrono::Utc::now().timestamp(),
             )
             .map_err(|e| HandlerError::internal(e.to_string()))?
         {
@@ -2552,7 +2552,7 @@ pub async fn reject_proposal(
         }
         // Crew presence rides the reviewer's own write transaction: the
         // rejection and its presence bump commit atomically or not at all.
-        let now_ts = jiff::Timestamp::now().as_second();
+        let now_ts = chrono::Utc::now().timestamp();
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
@@ -2734,7 +2734,7 @@ pub async fn edit_proposal(
                     &conn,
                     id,
                     ct,
-                    jiff::Timestamp::now().as_second(),
+                    chrono::Utc::now().timestamp(),
                 )
                 .map_err(|e| HandlerError::internal(e.to_string()))?
             {
@@ -2802,7 +2802,7 @@ pub async fn edit_proposal(
                 .len();
             let new_salience = crate::gate::salience(&content, entity_count);
 
-            let now = jiff::Timestamp::now().as_second();
+            let now = chrono::Utc::now().timestamp();
             let n = crate::service::review::apply_edit(
                 &tx,
                 id,
@@ -3023,7 +3023,7 @@ pub async fn list_decayed(
             .map(str::to_string)
     };
     let pool = super::resolve_domain_pool(&state.registry, domain.as_deref())?;
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     // bounded page; the Rust-side expiry filter runs BEFORE
     // the page split so a boundary never splits the "is it expired?" decision
     // (the clamp re-asserts in the core — the fence holds of the FUNCTION).
@@ -3141,7 +3141,7 @@ pub async fn purge(
     // instant; the tx + target resolution + hold preflight + primitive call
     // + evidence audit + remanence posture live in the lifecycle core (the
     // handler keeps parse/authz/the request-shape 400s only).
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let ids = req.ids;
     let owner = req.owner;
     let count = tokio::task::spawn_blocking(move || -> Result<i64, HandlerError> {
@@ -3337,7 +3337,7 @@ pub async fn export(
         }
         Ok(serde_json::json!({
             "export_format_version": 2,
-            "exported_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+            "exported_at": chrono::Utc::now().to_rfc3339(),
             // Boundary label: exported memory is untrusted retrieved content.
             // Content stays verbatim — portability is the point; the label
             // travels WITH it, never a sanitizer over it.

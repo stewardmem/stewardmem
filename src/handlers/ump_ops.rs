@@ -517,7 +517,7 @@ pub async fn recall(
     // `tools_allowed` is a role grant, not a description: this is the v1.24
     // promise, enforced beside the gates this entry point already runs.
     super::authorize_tool(&principal.0, &pool, "ump.recall")?;
-    let now_unix = jiff::Timestamp::now().as_second();
+    let now_unix = chrono::Utc::now().timestamp();
     let results = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, HandlerError> {
         let conn = pool.get().map_err(HandlerError::db_down)?;
         let mut out = Vec::with_capacity(outcome.tagged.len());
@@ -753,9 +753,7 @@ pub async fn revise(
             let tx = conn
                 .transaction()
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
-            let now_utc = jiff::Timestamp::now()
-                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
-                .to_string();
+            let now_utc = chrono::Utc::now().to_rfc3339();
             crate::consolidate::resolve_supersession(&tx, new_id, old_id, &now_utc)
                 .map_err(|e| HandlerError::internal(format!("supersession failed: {e}")))?;
             tx.commit()
@@ -830,7 +828,7 @@ pub async fn forget(
         if let Some((_, row_owner, row_scope)) = row_meta {
             authorize_target_row(&record_gate, row_owner.as_deref(), row_scope.as_deref(), id)?;
         }
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         if hard {
             // the hard path IS an erasure — the legal-hold
             // fence that guards `/purge`/DSAR/forget must guard it here too,
@@ -912,7 +910,7 @@ pub async fn feedback(
     // owner: the JWT principal's sub — the erasure join evidence,
     // the same capture the /suggest/feedback handler does. No principal → NULL.
     let owner = principal.0.as_ref().map(|p| p.sub.clone());
-    let ts = jiff::Timestamp::now().as_second();
+    let ts = chrono::Utc::now().timestamp();
     // Resolved outside the closure (may read the role store through the
     // pool; a held conn must not sit under a second pool.get).
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);

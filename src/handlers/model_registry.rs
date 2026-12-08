@@ -262,7 +262,7 @@ pub async fn post_register_model(
     let registration = registration_from_body(body)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     let actor = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let row = tokio::task::spawn_blocking(move || {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)

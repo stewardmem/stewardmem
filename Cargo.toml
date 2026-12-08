@@ -1,6 +1,6 @@
 [package]
 name = "brain-server"
-version = "1.29.52"
+version = "1.29.53"
 edition = "2024"
 rust-version = "1.98"
 description = "Local-first agent memory server: UMP 1.0 L3, zero-token embeddings, human-in-the-loop write gate, tamper-evident audit chain, DSAR/GDPR tooling."
@@ -62,7 +62,7 @@ injection-classifier = ["dep:ort", "dep:tokenizers"]
 # honoring the ROADMAP "no new heavy runtime" doctrine. The `enterprise` profile
 # activates them at boot via `embed::embedder_for_profile`. FastEmbed-rs pulls its
 # own `ort` — re-verify no version conflict with the `injection-classifier` ort at impl time.
-neural-embed = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls", "fastembed/onig"]
+neural-embed = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls"]
 # v1.28.60 "Loom": opt-in CPU parallelism for the plan's two named fan-out
 # sites (the batch-ingest embed stage; the consolidate near-dup scan's
 # pure-CPU preprocessing). OFF by default — the Jetson memory doctrine
@@ -76,7 +76,7 @@ neural-embed = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-d
 # `loom_preserves_fused_ranks`. Rayon 1.12.0 (current stable, verified on
 # crates.io 2026-09-06).
 loom = ["dep:rayon"]
-rerank-tier = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls", "fastembed/onig"]
+rerank-tier = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls"]
 # v1.20.7 "Telemetry" (M1): optional OTLP/HTTP OpenTelemetry trace export. OFF by
 # default so the default build stays byte-for-byte unchanged (zero new deps, no
 # network export on the Jetson envelope). When enabled, the four decision-critical
@@ -155,15 +155,8 @@ brain-coder-core = { path = "crates/brain-coder-core" }
 # 0.40.1 is already locked at this root, so this adds one [[package]] entry
 # and zero registry entries to the lockfile.
 brain-evolve-core = { path = "crates/brain-evolve-core" }
-# Core Embedding. 2026-12-07 (dep-refresh round): 0.5.1 → 0.6.0 (newest
-# stable) AND vendored (vendor/model2vec-rs — see the [patch.crates-io]
-# note at the end of this manifest): upstream 0.6.0 still pins
-# tokenizers ^0.21 (paste, RUSTSEC-2024-0436) and hf-hub ^0.4/ureq ^2
-# (indicatif 0.17 → number_prefix, RUSTSEC-2025-0119), so the vendored
-# copy carries tokenizers ^0.23.2 + hf-hub ^0.5 + ureq ^3 (one-line req
-# bumps + the ureq-3 error-shape fix in is_not_found). The golden pins
-# (static_embedder_matches_model2vec_golden) are the behavior guard.
-model2vec-rs = "0.6.0"
+# Core Embedding
+model2vec-rs = "0.5.1"
 # v1.28 "Caliber": the neural-tier runtime (BGE-M3 dense+sparse+colbert +
 # bge-reranker-v2-m3). Optional — only pulled by `neural-embed`/`rerank-tier`.
 # 2026-10-04 bump 6.0.2 → 7.1.0. The `ort` coupling that drove
@@ -184,21 +177,7 @@ model2vec-rs = "0.6.0"
 # CHANGELOG.md's "the ort link failure" entry. Re-check trigger: an
 # ort-sys release whose macOS artifact links again, or a fastembed release
 # that stops exact-pinning `ort`.
-#
-# 2026-12-07 (dep-refresh round): the trigger FIRED — fastembed 7.1.0 →
-# 7.8.0 (the newest stable) + ort rc.13 → rc.15 (fastembed 7.8.0 still
-# exact-pins `ort = =2.0.0-rc.15`, and rc.15 is ort's newest). MEASURED on
-# this deployment (macOS 27.2 SDK): `cargo build --features neural-embed`
-# LINKS — the `___isPlatformVersionAtLeast` failure no longer reproduces.
-# Two adaptations came with it: fastembed 7.8.0 moved `tokenizers/onig`
-# from its dep spec into its own default feature, so `fastembed/onig` is
-# now named in our neural-embed/rerank-tier features (default-features
-# stays off); and ort rc.15's `Session::builder(&Environment)` replaced
-# rc.13's implicit environment — screen.rs now holds the process-static
-# environment (fastembed's own pattern). Re-check trigger for the NEXT
-# move: an ort release past rc.15, or a fastembed release that stops
-# exact-pinning `ort`.
-fastembed = { version = "=7.8.0", optional = true, default-features = false }
+fastembed = { version = "=7.1.0", optional = true, default-features = false }
 
 # Database Stack. 2026-08-04 audit bump (v1.12.x "Harden"): rusqlite 0.38.0 →
 # 0.40.1 raises the bundled SQLite from 3.51.1 → 3.53.2 (security fixes:
@@ -230,15 +209,7 @@ fastembed = { version = "=7.8.0", optional = true, default-features = false }
 # ZERO new dependency lines (the count stays 59); the erasure law
 # (secure_delete + wal_checkpoint + VACUUM) was re-verified on 3.54.1 by
 # IMPROVE16's pins (SA-1..SA-4) and the engine is unchanged.
-# 2026-12-07 (dep-refresh round): rusqlite 0.42.0 → 0.43.0 + r2d2_sqlite
-# 0.37.2 → 0.38.0 — the re-check trigger above FIRED: r2d2_sqlite 0.38.0
-# requires rusqlite ^0.43, so the coherent set moves together (single
-# rusqlite 0.43.0 across both workspaces, verified in both locks).
-# rusqlite 0.43.0 still rides libsqlite3-sys ^0.40.0, which bundles SQLite
-# 3.54.1 (read from the registry source's sqlite3.h) — the security act's
-# engine is unchanged again. sysinfo 0.39.6 → 0.40.5 rode the same round
-# (System::new() is fallible in 0.40; the three call sites fail soft).
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.42.0", features = ["bundled"] }
 # Renamed in the dependency table (the crate name `sqlite-vec` imports as
 # `sqlite_vec`, which 1.100's unused-dependency lint counts by Rust path —
 # this workspace consumes the lib by LINKAGE (`-l sqlite_vec0` in
@@ -247,13 +218,13 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # the dependency honest to the lint while the link law stays byte-identical.
 sqlite_vec_rs = { package = "sqlite-vec", version = "0.1.9" }
 r2d2 = "0.8.10"
-r2d2_sqlite = "0.38.0"
+r2d2_sqlite = "0.37.2"
 
 # Async Stack - Axum 0.8.x Standard
 # `sse` feature: v1.17.3 "UMP" M2 `GET /ump/subscribe` (§3.8 change feed).
 axum = "0.8.9"
 tower-http = { version = "0.7", features = ["cors", "limit", "trace", "timeout", "catch-panic", "compression-full", "sensitive-headers", "request-id", "add-extension", "set-header", "fs" ] }
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.53.2", features = ["full"] }
 # Cancellation for the agent loop: every await point in a loop turn selects
 # on a CancellationToken, and the token propagates to child work (the .69
 # TimeoutLayer lesson: cancellation must DROP cleanly, never leak a task).
@@ -261,11 +232,11 @@ tokio-util = { version = "0.7", default-features = false }
 
 # Serialization - Latest Releases
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = "1.0.151"
 
 # Performance Utilities
-anyhow = "1.0.105"
-xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+anyhow = "1.0.104"
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 # Webhook HMAC-SHA256 verification (v0.9.7 "Guard"). Pure-Rust, no native deps.
 hmac = "0.13"
 sha2 = "0.11"
@@ -297,18 +268,11 @@ blake2 = "0.11.0"
 flate2 = "1"
 # Hex encoding for HMAC signature roundtrips in webhook verification + tests.
 hex = "0.4"
-# 2026-12-07 (dep-refresh round): chrono → jiff. chrono 0.4.45 is
-# UNMAINTAINED upstream (RUSTSEC-2026-0543, no fixed release; the advisory
-# recommends jiff/time). jiff 1.1.0 (BurntSushi) is the maintained
-# successor: Timestamp::now().as_second() replaces Utc::now().timestamp(),
-# RFC3339 parse/format via Timestamp FromStr + strftime ("%.f%:z" preserves
-# chrono's +00:00 wire shape). The deny.toml/audit.toml chrono waivers
-# leave with the root graph (see .cargo/audit.toml).
-jiff = "1.1.0"
+chrono = "0.4.45"
 dirs = "7.0.0"
-sysinfo = "0.40.5"
-zerocopy = { version = "0.8.66", features = ["derive"] }
-uuid = { version = "1.29.3", features = ["v4", "serde"] }
+sysinfo = "0.39.6"
+zerocopy = { version = "0.8.59", features = ["derive"] }
+uuid = { version = "1.27.0", features = ["v4", "serde"] }
 
 # Markdown parsing for structure-aware chunking (v0.9.4: closes the gap on
 # setext headings, indented code blocks, blockquotes, lists, tables, and other
@@ -342,9 +306,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # (`SdkTracerProvider::builder().with_batch_exporter(..)`, the `TracerProvider`
 # trait's `.tracer(..)`, `global::set_tracer_provider`) are all unchanged
 # since the 0.28 `TracerProvider` → `SdkTracerProvider` rename.
-opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"], optional = true }
-opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"], optional = true }
-opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"], optional = true }
+opentelemetry = { version = "0.33.0", default-features = false, features = ["trace"], optional = true }
+opentelemetry_sdk = { version = "0.33.0", default-features = false, features = ["trace"], optional = true }
+opentelemetry-otlp = { version = "0.33.0", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"], optional = true }
 tracing-opentelemetry = { version = "0.34.0", default-features = false, optional = true }
 
 
@@ -376,7 +340,7 @@ rsa = { version = "0.10" }
 # `Uuid::new_v4()` — the comment previously said UUIDv7, the code never used
 # it. Corrected in audit G5, v1.11.0).
 # `getrandom` feature is the only one needed; `serde`/`v4` already on `uuid`.
-rand = "0.10.4"
+rand = "0.10.3"
 # Base64 URL-safe encoding for JWK fields (v1.2.0 "AuthN" M4: `/.well-known/jwks.json`).
 # Tiny, stable, already a transitive dep; declared directly so the JWKS emitter
 # doesn't silently break if a transitive consumer swaps backends.
@@ -407,7 +371,7 @@ askama = { version = "0.16.1", default-features = false, features = ["derive", "
 # to the SSE stream for `subscribe` (§3.8); ed25519-dalek 2.2.0 signs/verifies
 # record integrity + capability tokens (§5.2) — already in Cargo.lock as a
 # transitive dep of jsonwebtoken, declared directly here.
-blake3 = "1.8.9"
+blake3 = "1.8.7"
 bs58 = "0.5.1"
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 ed25519-dalek = "3.0.0"
@@ -425,13 +389,9 @@ url = "2"
 # v1.28: bumped rc.12 → rc.13 to unify with `fastembed` 5.x's exact-pinned
 # `ort = =2.0.0-rc.13` (the neural/rerank tiers pull fastembed). The injection-
 # classifier's `Session` API is stable across rc.12/rc.13; re-verify on bump.
-# 2026-12-07 (dep-refresh round): rc.13 → rc.15 with fastembed 7.8.0 (see
-# the fastembed comment above — rc.15 links on this SDK, measured). The
-# Session API did NOT stay stable this time: rc.15's builder takes an
-# explicit `&Environment` (screen.rs holds the process static).
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = true }
-# 0.23 → 0.23.2: fastembed's floor is `^0.23.2` (7.1.0 and 7.8.0 alike), so
-# this floor moves with it rather than resolving two `tokenizers` in the graph.
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = true }
+# 0.23 → 0.23.2: fastembed 7.1.0's floor is `^0.23.2`, so this floor moves with
+# it rather than resolving two `tokenizers` in the graph.
 tokenizers = { version = "0.23.2", optional = true, default-features = true }
 # Loom's ordered fan-out engine (feature `loom`). Doc-comment on the feature
 # above carries the invariant + the version-verification date.
@@ -451,15 +411,10 @@ pdf-extract = "0.12.1"
 # cross-check in `src/ingest_document.rs`: pdf-extract's by-pages loop STOPS at
 # the first page that errors, so a hostile PDF could silently lose pages. The
 # cross-check compares the observed page count against the parsed tree and
-# refuses named instead of emitting a short document. 2026-12-07
-# (dep-refresh round): 0.42 → 0.48.0 with default features OFF — lopdf
-# 0.42 carried ttf-parser (RUSTSEC-2026-0192, unmaintained; 0.43+ moved
-# the font stack to skrifa, optional and off here) and pulled chrono via
-# its default `chrono-clock` feature. pdf-extract 0.12.1 (newest) still
-# requires lopdf ^0.42, so pdf-extract is VENDORED (vendor/pdf-extract,
-# one manifest line changed: the lopdf req) and the lock resolves ONE
-# lopdf (0.48.0 — still inside the RUSTSEC-2026-0187 patched band).
-lopdf = { version = "0.48.0", default-features = false }
+# refuses named instead of emitting a short document. Pinned to the same ^0.42
+# band pdf-extract requires, so the lock resolves ONE lopdf (0.42.0 — the
+# RUSTSEC-2026-0187 patched band).
+lopdf = "0.42"
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -469,7 +424,7 @@ tower = { version = "0.5", features = ["util"] }
 # Property-based testing (v1.3.0 Bedrock M6). Generates random inputs to test
 # invariants across input spaces. Used for chunker byte-range, RRF merge, and
 # validator idempotency properties. Benchmark score 91.11 (Context7-verified).
-proptest = "1.12.0"
+proptest = "1.11.0"
 
 [[bin]]
 name = "brain"
@@ -555,19 +510,8 @@ unsafe_op_in_unsafe_fn = "deny"
 missing_safety_doc = "deny"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.8"
+landlock = "0.4.7"
 
 [profile.release.package."*"]
 opt-level = 2
-
-# ── VENDORED PATCHES (2026-12-07 dep-refresh round) ─────────────────────────
-# Byte-identical upstream source with ONLY the manifest deltas listed in
-# vendor/README.md (the signal-gateway vendor/ precedent, root edition).
-# Each patch exists because an upstream pin blocks a security/maintenance
-# fix this tree needs; each carries its delete-when-upstream-moves trigger
-# in vendor/README.md. Read that file before touching.
-[patch.crates-io]
-pdf-extract = { path = "vendor/pdf-extract" }
-tokenizers = { path = "vendor/tokenizers" }
-model2vec-rs = { path = "vendor/model2vec-rs" }
 

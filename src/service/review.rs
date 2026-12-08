@@ -1057,7 +1057,7 @@ pub(crate) fn cas_translation_approved(
         )
         .map_err(|e| GateError::Database(format!("update failed: {e}")))?;
     if n > 0 {
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         record_hitl_decision(conn, id, "approve", actor, now, None)
             .map_err(|e| GateError::Database(format!("hitl event write failed: {e}")))?;
     }
@@ -1168,7 +1168,7 @@ mod tests {
         crate::register_sqlite_vec::register_sqlite_vec();
         let mut conn = rusqlite::Connection::open_in_memory().expect("db");
         crate::migration::run_migration(&mut conn, 1).expect("migration");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let owned: i64 = conn
             .query_row(
                 "INSERT INTO proposals(kind, content, novelty, salience, created_at, owner)
@@ -1227,7 +1227,7 @@ mod tests {
         crate::register_sqlite_vec::register_sqlite_vec();
         let mut conn = rusqlite::Connection::open_in_memory().expect("db");
         crate::migration::run_migration(&mut conn, 1).expect("migration");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
         let pending: i64 = conn
             .query_row(
                 "INSERT INTO proposals(kind, content, novelty, salience, created_at)
@@ -1351,7 +1351,7 @@ mod tests {
         crate::register_sqlite_vec::register_sqlite_vec();
         let mut conn = rusqlite::Connection::open_in_memory().expect("db");
         crate::migration::run_migration(&mut conn, 1).expect("migration");
-        let now = jiff::Timestamp::now().as_second();
+        let now = chrono::Utc::now().timestamp();
 
         // The creation insert stamps the caller's domain context + title.
         let acme: i64 = insert_proposal(

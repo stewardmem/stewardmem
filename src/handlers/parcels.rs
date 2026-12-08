@@ -73,7 +73,7 @@ pub async fn post_export(
     // a new capability verb would rewrite the role seeds and is not Parcels'
     // scope.
     let actor = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
 
     let bundle_domain = body.domain.clone();
     let bundle = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
@@ -159,7 +159,7 @@ pub async fn post_import(
         ));
     }
     let reviewer = super::recall::principal_label(&principal);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     let manifest_json = body.parcel.manifest.to_string();
     let import_domain = body.domain.clone();
 

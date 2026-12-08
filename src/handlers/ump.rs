@@ -83,7 +83,7 @@ pub fn record_id(domain: &str, id: i64, content_hash: Option<&str>) -> String {
 /// unchanged; null passes through null.
 fn to_rfc3339(v: Option<&str>) -> Option<String> {
     v.map(|s| {
-        if s.parse::<jiff::Timestamp>().is_ok() {
+        if chrono::DateTime::parse_from_rfc3339(s).is_ok() {
             s.to_string()
         } else {
             format!("{}Z", s.replace(' ', "T"))
@@ -94,11 +94,13 @@ fn to_rfc3339(v: Option<&str>) -> Option<String> {
 /// RFC 3339 → brain naive-UTC string; already-naive input passes through.
 fn from_rfc3339(v: Option<&Value>) -> Option<String> {
     let s = v?.as_str()?;
-    Some(
-        s.parse::<jiff::Timestamp>()
-            .map(|dt| dt.strftime("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|_| s.to_string()),
-    )
+    Some(match chrono::DateTime::parse_from_rfc3339(s) {
+        Ok(dt) => dt
+            .with_timezone(&chrono::Utc)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        Err(_) => s.to_string(),
+    })
 }
 
 /// Render one `/export` knowledge row as a UMP memory record. `domain` seeds
@@ -126,8 +128,8 @@ pub fn to_ump(row: &Value, domain: &str, entities: &Value, relations: &Value) ->
     });
     let created = row["created_at"]
         .as_i64()
-        .and_then(|ts| jiff::Timestamp::from_second(ts).ok())
-        .map(|d| d.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string());
+        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+        .map(|d| d.to_rfc3339());
     let mut rec = json!({
         "ump": "1.0",
         "id": record_id(domain, id, row["content_hash"].as_str()),
@@ -222,8 +224,8 @@ pub fn from_ump(record: &Value) -> Result<Value, String> {
         "valid_to": from_rfc3339(time.get("valid_to")),
         "content_hash": s["content_hash"].as_str().map(|x| x.to_string()),
         "created_at": time["created"].as_str()
-            .and_then(|c| c.parse::<jiff::Timestamp>().ok())
-            .map(|d| d.as_second()),
+            .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
+            .map(|d| d.timestamp()),
         "expires_at": lifecycle["decay"].as_i64(),
         "entities": s.get("entities").cloned().filter(|v| !v.is_null()).unwrap_or(json!([])),
         "relations": s.get("relations").cloned().filter(|v| !v.is_null()).unwrap_or(json!([])),

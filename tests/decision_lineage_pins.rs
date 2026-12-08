@@ -380,7 +380,7 @@ async fn case_decision_payload_carries_only_the_closed_key_set() {
     let tmp = tempfile::NamedTempFile::new().expect("temp file");
     let state = state(&tmp);
     let run_id = seed_run(&state);
-    let now = jiff::Timestamp::now().as_second();
+    let now = chrono::Utc::now().timestamp();
     // Two runs, three writers: the handoff and the back-referral release both
     // live on runs, and keeping them apart is what makes the per-writer
     // "exactly one row" assertion mean something instead of counting the
