@@ -139,15 +139,19 @@ fn task(workdir: &Path, envelope: CapabilityEnvelope) -> ExecutorTask {
     }
 }
 
+/// A fresh workspace per call. Named by pid and a counter, not a
+/// nanosecond clock: a 19-digit stamp that passes the Luhn check is
+/// redacted by `sanitize_read` as a card number wherever the path is
+/// echoed (`pwd`), which made the exec-in-workspace pin fail about one run
+/// in five.
 fn temp_workdir(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "coder-exec-ws-{tag}-{}-{:?}",
+        "coder-exec-ws-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
+        NEXT.fetch_add(1, Ordering::SeqCst)
     ));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("workdir");
     dir
 }
