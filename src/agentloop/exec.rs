@@ -85,12 +85,15 @@ pub(crate) fn coding_exec_tool(
     stop: Option<crate::workflow::sandbox::Stop>,
     deadline: Option<std::time::Instant>,
 ) -> ToolDef {
+    let timeout = crate::config::coder_exec_timeout();
     let ctx = crate::workflow::hostcalls::build_rooted(
         host,
         engine,
         crate::workflow::hostcalls::ExecRoot {
             cwd: root,
-            budget: crate::config::coder_exec_timeout(),
+            // A bad knob refuses each call below; this budget is then
+            // never used.
+            budget: timeout.clone().unwrap_or(std::time::Duration::from_secs(1)),
             stop,
             deadline,
         },
@@ -116,6 +119,10 @@ pub(crate) fn coding_exec_tool(
             // Hardening A1: a coding run never execs without an OS
             // boundary; the refusal names why, before anything is parsed.
             crate::workflow::sandbox::exec_boundary().map_err(EnvError::Denied)?;
+            // Hardening B7: a timeout knob that does not parse refuses.
+            if let Err(reason) = &timeout {
+                return Err(EnvError::Denied(reason.clone()));
+            }
             let body = argv_body(input)?;
             // gjc port 7: a command one of the coding tools serves is
             // refused with that tool's name, before anything runs.
@@ -149,6 +156,10 @@ pub(crate) fn coding_exec_commands(granted: bool) -> Option<Vec<String>> {
     }
     // Hardening A1: no OS boundary, no exec on offer.
     if let Err(reason) = crate::workflow::sandbox::exec_boundary() {
+        tracing::warn!(%reason, "coding exec not offered");
+        return None;
+    }
+    if let Err(reason) = crate::config::coder_exec_timeout() {
         tracing::warn!(%reason, "coding exec not offered");
         return None;
     }
@@ -384,6 +395,42 @@ mod tests {
             "the platform boundary offers it"
         );
         unsafe { std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST") };
+    }
+
+    /// Hardening B7: an exec timeout the operator wrote but that does not
+    /// parse refuses exec by name (it used to read as 300 s), and the
+    /// prompt does not offer the tool.
+    #[test]
+    fn an_unparseable_exec_timeout_refuses_by_name() {
+        let _g = crate::test_support::lock_env();
+        unsafe {
+            std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/echo");
+            std::env::set_var("BRAIN_CODER_EXEC_TIMEOUT_SECS", "5m");
+        }
+        let offered = coding_exec_commands(true);
+        register_sqlite_vec();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mgr = crate::pool::SqliteConnectionManager::file(tmp.path());
+        let pool: crate::Pool = r2d2::Pool::builder().max_size(2).build(mgr).unwrap();
+        run_migration(&mut pool.get().unwrap(), config::DB_MMAP_SIZE_MIB).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let def = coding_exec_tool(
+            Arc::new(SqliteWorkflowHost::new(pool)),
+            "agentloop",
+            dir.path().to_path_buf(),
+            None,
+            None,
+        );
+        let ran = def.execute(&parent_posture(), r#"{"argv":["/bin/echo","ran"]}"#);
+        unsafe {
+            std::env::remove_var("BRAIN_CODER_EXEC_TIMEOUT_SECS");
+            std::env::remove_var("BRAIN_ENGINE_EXEC_ALLOWLIST");
+        }
+        assert_eq!(offered, None, "no exec offered");
+        assert!(
+            matches!(&ran, Err(EnvError::Denied(m)) if m.contains("BRAIN_CODER_EXEC_TIMEOUT_SECS")),
+            "{ran:?}"
+        );
     }
 
     #[test]

@@ -4196,16 +4196,23 @@ pub(crate) mod tests {
 /// The time one `exec` call of a coding run may take, in seconds:
 /// `BRAIN_CODER_EXEC_TIMEOUT_SECS`, default 300, clamped to 1..=1800. A
 /// build and test run needs minutes, not the engine default's 25 s; the
-/// run's own wall cap still bounds the whole run. An unparseable value
-/// reads as the default.
-pub fn coder_exec_timeout() -> std::time::Duration {
+/// run's own wall cap still bounds the whole run. Unset or empty reads
+/// as the default; a value that is not a whole number of seconds is an
+/// error naming the knob (hardening B7: it used to read as the default,
+/// so `5m` silently meant 300 s), and a coding run then refuses exec.
+pub fn coder_exec_timeout() -> Result<std::time::Duration, String> {
     const DEFAULT: u64 = 300;
-    let secs = std::env::var("BRAIN_CODER_EXEC_TIMEOUT_SECS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT)
-        .clamp(1, 1800);
-    std::time::Duration::from_secs(secs)
+    let raw = std::env::var("BRAIN_CODER_EXEC_TIMEOUT_SECS").unwrap_or_default();
+    let raw = raw.trim();
+    let secs = if raw.is_empty() {
+        DEFAULT
+    } else {
+        raw.parse::<u64>().map_err(|_| {
+            "exec refused: BRAIN_CODER_EXEC_TIMEOUT_SECS is not a whole number of seconds"
+                .to_owned()
+        })?
+    };
+    Ok(std::time::Duration::from_secs(secs.clamp(1, 1800)))
 }
 
 /// Whether a chat coding run is offered the mediated `exec` tool:
@@ -4302,21 +4309,22 @@ mod coding_route_tests {
     }
 
     /// The coding exec budget: 300 s by default, clamped to 1..=1800, an
-    /// unparseable value reads as the default.
+    /// unparseable value an error naming the knob.
     #[test]
     fn the_coder_exec_timeout_defaults_and_clamps() {
         use std::time::Duration;
         let _g = crate::test_support::lock_env();
         let _a = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "");
-        assert_eq!(coder_exec_timeout(), Duration::from_secs(300));
+        assert_eq!(coder_exec_timeout(), Ok(Duration::from_secs(300)));
         let _b = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "90");
-        assert_eq!(coder_exec_timeout(), Duration::from_secs(90));
+        assert_eq!(coder_exec_timeout(), Ok(Duration::from_secs(90)));
         let _c = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "0");
-        assert_eq!(coder_exec_timeout(), Duration::from_secs(1));
+        assert_eq!(coder_exec_timeout(), Ok(Duration::from_secs(1)));
         let _d = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "99999");
-        assert_eq!(coder_exec_timeout(), Duration::from_secs(1800));
+        assert_eq!(coder_exec_timeout(), Ok(Duration::from_secs(1800)));
         let _e = set("BRAIN_CODER_EXEC_TIMEOUT_SECS", "soon");
-        assert_eq!(coder_exec_timeout(), Duration::from_secs(300));
+        let err = coder_exec_timeout().expect_err("not a number");
+        assert!(err.contains("BRAIN_CODER_EXEC_TIMEOUT_SECS"), "{err}");
     }
 
     /// Chat coding exec is off unless the operator writes exactly 1, and

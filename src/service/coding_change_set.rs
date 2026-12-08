@@ -92,12 +92,10 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn git_os(dir: &Path, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
-    let out = std::process::Command::new("git")
+    let out = crate::service::chat_coding::git_command()
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {

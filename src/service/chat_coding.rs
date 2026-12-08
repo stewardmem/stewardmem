@@ -69,6 +69,42 @@ pub fn resolve_project<'a>(
         })
 }
 
+/// The server variables a `git` child keeps; every other is cleared.
+/// Git needs a PATH for its own helpers, HOME for the user's config, and
+/// TMPDIR on macOS. No `GIT_*` passes: a stray `GIT_DIR`,
+/// `GIT_WORK_TREE` or `GIT_CONFIG_*` would redirect a run's git.
+const GIT_ENV_KEPT: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
+
+/// A `git` child for the coding path, with a cleared environment
+/// (hardening B7): before, it inherited the server's whole environment,
+/// credentials included.
+pub(crate) fn git_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.env_clear();
+    for key in GIT_ENV_KEPT {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
+/// Make the run's directory: new (a directory already at the name
+/// refuses the run, since the name is predictable and the parent is the
+/// shared temp dir) and private to the service user.
+fn make_run_dir(dir: &Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "the run's directory already exists; nothing was cut".to_owned()
+        } else {
+            format!("the run's directory could not be made: {}", e.kind())
+        }
+    })
+}
+
 /// The worktree for one run: a DETACHED `git worktree add` of the
 /// project's HEAD, under `parent`, named for the run. The checkout the
 /// user sees is untouched (worktree add writes `.git/worktrees`
@@ -76,7 +112,8 @@ pub fn resolve_project<'a>(
 /// receipts and stage C3's proposal can name it.
 pub fn create_worktree(root: &Path, parent: &Path, run_key: &str) -> Result<PathBuf, String> {
     let dir = parent.join(format!("coding-run-{run_key}"));
-    let out = std::process::Command::new("git")
+    make_run_dir(&dir)?;
+    let out = git_command()
         .args([
             "-C",
             &root.to_string_lossy(),
@@ -86,8 +123,15 @@ pub fn create_worktree(root: &Path, parent: &Path, run_key: &str) -> Result<Path
             &dir.to_string_lossy(),
         ])
         .output()
-        .map_err(|e| format!("git worktree: {e}"))?;
+        .map_err(|e| {
+            let _ = std::fs::remove_dir(&dir);
+            format!("git worktree: {e}")
+        })?;
     if !out.status.success() {
+        // The empty directory made above; git wrote nothing into it.
+        if let Err(e) = std::fs::remove_dir(&dir) {
+            tracing::warn!("the run's empty directory was not removed: {}", e.kind());
+        }
         // git's own words carry host paths; they go to the log, and the
         // user gets the cause without them.
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -112,7 +156,7 @@ pub fn create_worktree(root: &Path, parent: &Path, run_key: &str) -> Result<Path
 /// to log; a worktree that cannot be removed is left for `git worktree
 /// prune`, never a reason to fail a refusal.
 pub fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
-    std::process::Command::new("git")
+    git_command()
         .args([
             "-C",
             &root.to_string_lossy(),
@@ -407,6 +451,105 @@ mod tests {
             !err.contains(&dir.path().to_string_lossy().into_owned()),
             "the refusal names no host path: {err}"
         );
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+        ] {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .env_remove("GIT_DIR")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}");
+        }
+        dir
+    }
+
+    /// Hardening B7: a git child gets PATH, HOME and TMPDIR from the
+    /// server, nothing else. A planted variable does not reach it, so a
+    /// stray `GIT_DIR` or a credential in the server's environment cannot
+    /// redirect or ride a run's git. (A planted `GIT_DIR` itself is not
+    /// set here: it would break the raw git fixtures of tests running in
+    /// parallel. The `GIT_*` names in the dump are the ones git sets for
+    /// an alias; `__CF_*` is set by macOS in every child.)
+    #[test]
+    fn a_planted_env_var_does_not_reach_a_git_child() {
+        let _env = crate::test_support::lock_env();
+        let dir = repo();
+        // SAFETY: the crate-wide env lock is held.
+        unsafe {
+            std::env::set_var("BRAIN_PLANTED_FOR_GIT", "leaked");
+        }
+        let dumped = git_command()
+            .arg("-C")
+            .arg(dir.path())
+            .args(["-c", "alias.envdump=!env", "envdump"])
+            .output();
+        let parent = tempfile::TempDir::new().expect("tmp");
+        let cut = create_worktree(dir.path(), parent.path(), "env-1");
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("BRAIN_PLANTED_FOR_GIT");
+        }
+        let out = String::from_utf8_lossy(&dumped.expect("git ran").stdout).into_owned();
+        assert!(out.contains("PATH="), "the child has a PATH: {out}");
+        assert!(
+            !out.contains("BRAIN_PLANTED_FOR_GIT"),
+            "planted var leaked: {out}"
+        );
+        let names: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, _)| k)
+            .collect();
+        assert!(
+            names.iter().all(|k| GIT_ENV_KEPT.contains(k)
+                || k.starts_with("GIT_")
+                || k.starts_with("__CF_")
+                || *k == "PWD"
+                || *k == "OLDPWD"
+                || *k == "SHLVL"
+                || *k == "_"),
+            "only the kept variables, and what git and its shell set: {names:?}"
+        );
+        cut.expect("the worktree is cut with the cleared environment");
+    }
+
+    /// Hardening B7: the run's directory is made first, private, and a
+    /// directory already at that name refuses the run (the name is
+    /// predictable, and the parent is the shared temp dir).
+    #[test]
+    fn the_run_directory_is_new_and_private() {
+        let _env = crate::test_support::lock_env();
+        let dir = repo();
+        let parent = tempfile::TempDir::new().expect("tmp");
+        std::fs::create_dir(parent.path().join("coding-run-taken")).expect("plant");
+        let err = create_worktree(dir.path(), parent.path(), "taken").expect_err("exists");
+        assert!(err.contains("already exists"), "{err}");
+        let cut = create_worktree(dir.path(), parent.path(), "fresh").expect("cut");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cut).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        }
+        assert!(cut.join(".git").exists(), "the worktree landed in it");
     }
 
     /// A worktree git refuses to remove is an error, not a silent success.

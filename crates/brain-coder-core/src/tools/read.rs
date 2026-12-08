@@ -39,8 +39,13 @@ pub fn read_window(
     offset: usize,
     limit: usize,
 ) -> Result<String, ToolError> {
-    read_at(env, path, offset, limit, true)
+    read_at(env, path, offset, limit, true, 0)
 }
+
+/// How many times one read may resolve its path again, a line selector
+/// or a suffix match each counting one (hardening 4.1). A path of many
+/// selectors recursed once per segment; the cap stops it by name.
+const READ_RESOLVE_DEPTH: usize = 4;
 
 fn read_at(
     env: &ExecutionEnv,
@@ -48,18 +53,25 @@ fn read_at(
     offset: usize,
     limit: usize,
     resolve: bool,
+    depth: usize,
 ) -> Result<String, ToolError> {
     let _ = walker::guard(env, path)?;
     match env.fs.read(path) {
         Ok(raw) => Ok(render_window(&raw, offset, limit)),
         Err(EnvError::NotFound(m)) if resolve => {
             if let Some((base, sel_offset, sel_limit)) = split_selector(path)? {
-                return read_at(env, base, sel_offset, sel_limit, true);
+                if depth >= READ_RESOLVE_DEPTH {
+                    return Err(ToolError::Refused(format!(
+                        "read refused: more than {READ_RESOLVE_DEPTH} line selectors on one \
+                         path; name one range"
+                    )));
+                }
+                return read_at(env, base, sel_offset, sel_limit, true, depth + 1);
             }
             let shown = walker::display(env, path);
             match suffix_matches(env, path).as_slice() {
                 [found] => {
-                    let body = read_at(env, found, offset, limit, false)?;
+                    let body = read_at(env, found, offset, limit, false, depth + 1)?;
                     Ok(format!(
                         "[path {shown} not found; showing {found}, the one path that ends with \
                          it]\n{body}"
@@ -156,7 +168,7 @@ fn split_selector(path: &str) -> Result<Option<(&str, usize, usize)>, ToolError>
                 "read refused: {sel}: the end is before the start"
             )));
         }
-        Some(Ok(end)) => end - start + 1,
+        Some(Ok(end)) => (end - start).saturating_add(1),
         None => READ_DEFAULT_LIMIT,
     };
     Ok(Some((base, start, limit)))
@@ -185,7 +197,7 @@ fn parse_range(chunk: &str) -> Option<(usize, Option<Result<usize, ()>>)> {
     let n = num(b)?;
     Some(match sep {
         "+" if n == 0 => (start, Some(Err(()))),
-        "+" => (start, Some(Ok(start + n - 1))),
+        "+" => (start, Some(Ok(start.saturating_add(n - 1)))),
         _ if n < start => (start, Some(Err(()))),
         _ => (start, Some(Ok(n))),
     })
@@ -398,6 +410,28 @@ mod tests {
                 "{segments} segments: a selector chain is not a read"
             );
         }
+        // Step 10: the chain stops at the depth cap, by name, not at
+        // PATH_MAX.
+        let e = env(&t);
+        let err = call(
+            &e,
+            &serde_json::json!({ "path": "a:1:1:1:1:1:1" }).to_string(),
+        )
+        .expect_err("six selectors");
+        assert!(err.contains("line selectors"), "named: {err}");
+        let one = call(&e, r#"{"path":"a:2"}"#).expect("one selector reads");
+        assert!(one.starts_with("2\u{2192}l2\n"), "{one}");
+    }
+
+    /// Hardening B7: a `+` count near `usize::MAX` saturates instead of
+    /// overflowing (a test build panicked on it).
+    #[test]
+    fn a_huge_line_count_saturates() {
+        let t = TempTree::new("read-sel-huge");
+        t.write("a", &numbered(3));
+        let e = env(&t);
+        let out = call(&e, &format!(r#"{{"path":"a:2+{}"}}"#, usize::MAX)).expect("reads");
+        assert!(out.starts_with("2\u{2192}l2\n"), "{out}");
     }
 
     /// gjc's `path:sel` line selectors, its `sel` argument, and pi's

@@ -819,6 +819,31 @@ with one before.
   and the field; `schema.d.ts` regenerated; no shape moved, so
   `x-api-version` stays. Model-visible: no.
 
+- **Hygiene: the read chain, argument size, the run directory, git's
+  environment, the exec timeout** (B7 and 4.1).
+  - A read path of many line selectors (`a:1:1:...`) recursed once per
+    segment, bounded only by PATH_MAX. Reading it again for a selector or
+    a suffix match is now capped at 4, refused by name past that.
+  - One call's arguments are capped at 16 KiB, refused by name before the
+    probe, the hook or the tool runs. `write` and `edit` are exempt: their
+    content is a file, already bounded by the model's output cap, and a
+    16 KiB cap on them would refuse ordinary writes (the plan asked for
+    every call; this is the one deviation).
+  - A `+` line count near `usize::MAX` saturates; a test build panicked.
+  - The run's directory under the temp dir is made first, mode 0700, and
+    a directory already at that predictable name refuses the run; an
+    empty directory left by a failed cut is removed.
+  - Git children on the coding path (the worktree cut and removal, the
+    change set's reads) get PATH, HOME and TMPDIR from the server and
+    nothing else; they inherited the whole environment.
+  - `BRAIN_CODER_EXEC_TIMEOUT_SECS` that is not a whole number of seconds
+    refuses exec by name and the tool is not offered; it read as 300 s.
+    It is read per run, not once at boot.
+
+  Pins for each (each watched red first). **Model-visible: yes, only on
+  refusal** (two new refusal texts: the selector cap and the argument
+  cap); the tool surface and prompts are unchanged.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),

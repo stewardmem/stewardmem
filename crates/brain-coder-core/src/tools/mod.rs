@@ -25,6 +25,13 @@ use brain_engine_sdk::env::{EnvError, ExecutionEnv, ToolDef};
 
 /// The tool-output cap (16 KiB — the SDK's convention, pinned by test).
 pub const TOOL_OUTPUT_CAP: usize = 16 * 1024;
+/// The most bytes one call's arguments may hold (hardening 4.1), the
+/// same 16 KiB as the result the model sees. `write` and `edit` are
+/// exempt: their content is a file, bounded by the model's output cap.
+pub const TOOL_ARGS_CAP: usize = 16 * 1024;
+/// The tools whose arguments carry file content, exempt from
+/// [`TOOL_ARGS_CAP`].
+const CONTENT_TOOLS: [&str; 2] = ["write", "edit"];
 /// The bounded walker's row cap (pinned by test).
 pub const MAX_ROWS: usize = 500;
 /// The most entries one walk visits (rp8-replan P1.2): a full worktree
@@ -174,6 +181,14 @@ impl<'a> ToolRegistry<'a> {
         name: &str,
         args: &str,
     ) -> Result<String, ToolError> {
+        // The argument cap before anything reads them (hardening 4.1).
+        if args.len() > TOOL_ARGS_CAP && !CONTENT_TOOLS.contains(&name) {
+            return Err(ToolError::Refused(format!(
+                "{name} refused: the arguments are {} bytes, over the {TOOL_ARGS_CAP} bytes \
+                 one call may carry",
+                args.len()
+            )));
+        }
         // The probe first: a denial seam refuses EVERY tool before any
         // output exists (no partial results, no panic).
         let probe_path = format!("{}/{ACCESS_PROBE}", env.root.trim_end_matches('/'));
@@ -640,6 +655,40 @@ mod tests {
             0,
             "zero writes — read-only, and the hook ran first"
         );
+    }
+
+    /// Hardening 4.1: a call's arguments are capped at
+    /// [`TOOL_ARGS_CAP`] before the probe, the hook or the tool runs,
+    /// except `write` and `edit`, whose content the model's output cap
+    /// already bounds (a file past 16 KiB is an ordinary write).
+    #[test]
+    fn a_call_past_the_argument_cap_is_refused_before_any_tool() {
+        let tree = TempTree::new("argcap");
+        tree.write("x.txt", "content");
+        let seam = std::sync::Arc::new(TempSeam::new(tree.root.clone()));
+        let env = env_for(&tree, &seam);
+        let reg = ToolRegistry::tier1();
+        let long = "a".repeat(TOOL_ARGS_CAP);
+        let err = reg
+            .dispatch(&env, "read", &format!(r#"{{"path":"{long}"}}"#))
+            .expect_err("over the cap");
+        assert!(
+            matches!(err, ToolError::Refused(ref m) if m.contains("16384 bytes")),
+            "the cap is named: {err:?}"
+        );
+        let big = "b".repeat(2 * TOOL_ARGS_CAP);
+        // The test env is read-only: the write passes the cap and reaches
+        // the envelope, which is the refusal it gets.
+        let past = reg.dispatch(
+            &env,
+            "write",
+            &serde_json::json!({ "path": "big.txt", "content": big }).to_string(),
+        );
+        assert!(
+            !matches!(past, Err(ToolError::Refused(ref m)) if m.contains("bytes")),
+            "a write past 16 KiB is not refused by the cap: {past:?}"
+        );
+        assert_eq!(TOOL_ARGS_CAP, 16 * 1024);
     }
 
     /// Hardening B3: the hook is owned, so a registry built with the
