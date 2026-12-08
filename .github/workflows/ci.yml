@@ -165,7 +165,9 @@ jobs:
           # sandbox families (7 seatbelt tests = macOS-only, 2 landlock tests
           # = Linux-only) so the badge count measures the same test set on
           # every platform. Must stay in lockstep with scripts/badges.sh's
-          # test_count().
+          # test_count(). These skips touch the COUNT only: every skipped pin
+          # still runs in the `test (default)` step above (the landlock pair
+          # runs there on this Linux runner, the seatbelt family on macOS).
           # `--` IS LOAD-BEARING (fixed 2026-10-13): `--skip` is a libtest
           # harness flag, not a cargo flag. Without the separator cargo rejects
           # the invocation with `error: unexpected argument '--skip' found`,

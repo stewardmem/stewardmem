@@ -54,6 +54,8 @@ test_count()   {
   # test must join these skips or the badge drifts by design again. The gjc
   # confinement test (macOS only, v1.29.52) joined after CI run 47971930160
   # derived 4414 against a macOS badge of 4415.
+  # The skips change the COUNT only. CI's `test (default)` step runs every
+  # one of these pins on its own platform; none is skipped as a test.
   ( cd "$REPO" && cargo test --features bench,migrate -- \
       --skip handlers::case_run::conformance::gdl_conformance_pack_run \
       --skip workflow::sandbox::tests::realized_paths_law_pinned_against_symlinked_temp \
