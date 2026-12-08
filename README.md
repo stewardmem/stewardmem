@@ -8,7 +8,7 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 
 <p align="center">
   <a href="#"><img alt="Version 1.29.52" src="https://img.shields.io/badge/version-1.29.52-blue.svg"></a>
-  <a href="#proof-not-promises"><img alt="4414 tests passed" src="https://img.shields.io/badge/tests-4414%20passed-brightgreen.svg"></a>
+  <a href="#proof-not-promises"><img alt="4422 tests passed" src="https://img.shields.io/badge/tests-4422%20passed-brightgreen.svg"></a>
   <a href="openapi.yaml"><img alt="OpenAPI 1.29.52" src="https://img.shields.io/badge/OpenAPI-1.29.52-6b4bff.svg"></a>
   <a href="sbom/brain-server-1.29.52.cdx.json"><img alt="CycloneDX 1.5 SBOM" src="https://img.shields.io/badge/SBOM-CycloneDX%201.5-013243.svg"></a>
 </p>
