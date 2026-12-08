@@ -479,6 +479,10 @@ preregistered runs are unchanged.
 **Retries.** The coding preset retries a retryable provider fault three times,
 waiting 2 s, 4 s and 8 s (at most 30 s per wait); a cancel ends the wait at
 once. An overflow compaction and the invalid-prompt resend do not wait.
+When the server answers 429, or 503 with a hint, the wait is the longer
+of the backoff and the server's `Retry-After` (seconds or an HTTP-date)
+or `retry-after-ms`, still capped at 30 s. The hint is honored even in a
+config with no backoff.
 
 **Its limits** (from `crates/brain-coder-core/src/loop_/run_loop.rs` and
 `tools/mod.rs`):

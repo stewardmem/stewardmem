@@ -86,6 +86,15 @@ pub enum StreamError {
     Protocol(String),
     /// The transport died mid-stream.
     Transport(String),
+    /// The provider asked the client to slow down (HTTP 429, or 503 with
+    /// a hint): retryable, with the server's `Retry-After` when it sent
+    /// one (gjc port 10, [`crate::provider::retry_after_hint`]).
+    Throttled {
+        /// The failure label, for logs.
+        code: String,
+        /// How long the server asked the client to wait.
+        retry_after: Option<std::time::Duration>,
+    },
 }
 
 impl std::fmt::Display for StreamError {
@@ -94,6 +103,7 @@ impl std::fmt::Display for StreamError {
             StreamError::Upstream(_) => write!(f, "provider upstream error"),
             StreamError::Protocol(_) => write!(f, "provider protocol error"),
             StreamError::Transport(_) => write!(f, "provider transport error"),
+            StreamError::Throttled { .. } => write!(f, "provider rate limited"),
         }
     }
 }
@@ -104,6 +114,7 @@ impl From<StreamError> for CoderError {
             StreamError::Upstream(d) => CoderError::Provider(d),
             StreamError::Protocol(d) => CoderError::Protocol(d),
             StreamError::Transport(d) => CoderError::Provider(d),
+            StreamError::Throttled { code, .. } => CoderError::Provider(code),
         }
     }
 }

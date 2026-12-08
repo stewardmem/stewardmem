@@ -799,6 +799,20 @@ comparable with one before on tool surface alone.
   file (`path-utils.ts:148`), so a file named `notes:2` could not be
   read; here the path as written is tried first.
 
+- **A retry waits as long as the server asked** (port 10, from gjc
+  `session/agent-session.ts:31793-31840`). The coder wire reads
+  `Retry-After` (delay-seconds or any of RFC 9110's three HTTP-date
+  forms) and `retry-after-ms` on a 429, or on a 503 that sends one, and
+  the crate's new `StreamError::Throttled` carries it to the loop. The
+  retry waits the longer of its backoff and the hint, capped at 30 s,
+  cancel-aware, and honors the hint even with no backoff configured.
+  Fixed relative to gjc: gjc's pattern stops at the first space or
+  comma (`:31800`), so an HTTP-date became `Sun` and was never honored;
+  and gjc reads the hint out of the error message's prose, while here it
+  comes only from the response headers. gjc's `x-ratelimit-reset`
+  fallbacks are not ported: those headers name a window reset, in
+  units that differ by provider.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They
@@ -819,9 +833,8 @@ comparable with one before on tool surface alone.
 
 ### Left
 
-- **`exec` interceptor (7) and `Retry-After` (10)** wait for the rebase
-  onto main's loop-parity work, which changes the same files and is not
-  committed yet. This round was not rebased onto it.
+- **The `exec` interceptor (7)**, if it is not landed in this round, is
+  recorded in the inventory's port-status table with its reason.
 - **`todo_write` (9) and `checkpoint`/`rewind` (12)** add tools, which
   changes the tool list every bench arm sees; each should land with its
   own measurement.

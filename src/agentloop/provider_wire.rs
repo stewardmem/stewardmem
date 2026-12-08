@@ -367,6 +367,17 @@ async fn pump(
         }
     };
     let status = response.status();
+    // A 429, or a 503 with a hint, is the server asking the client to
+    // slow down: its `Retry-After` reaches the loop's retry wait (gjc
+    // port 10). Only the parsed duration crosses, never header text.
+    if let Err(failure) = status_failure(status)
+        && let Some(retry_after) = throttle_hint(status, response.headers())
+    {
+        let _ = tx
+            .send(Err(WireFailure::Throttled(failure, retry_after)))
+            .await;
+        return;
+    }
     if let Err(failure) = status_failure(status) {
         // A 4xx that names the context window is the overflow the loop
         // can compact on (rp8-replan P0.2). Only a bounded prefix of the
@@ -444,6 +455,31 @@ async fn pump(
 pub(crate) enum WireFailure {
     Provider(ProviderError),
     ContextOverflow,
+    /// A 429, or a 503 with a hint, and the server's `Retry-After`.
+    Throttled(ProviderError, Option<std::time::Duration>),
+}
+
+/// `Some(hint)` when the status is a throttle: 429 always (the hint may
+/// be absent), 503 only when the server sent a hint (RFC 9110 §15.6.4:
+/// a 503 may carry `Retry-After`; one without stays a transport fault).
+fn throttle_hint(
+    status: reqwest::StatusCode,
+    headers: &HeaderMap,
+) -> Option<Option<std::time::Duration>> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let hint = brain_coder_core::provider::retry_after_hint(
+        header("retry-after"),
+        header("retry-after-ms"),
+        now,
+    );
+    match status.as_u16() {
+        429 => Some(hint),
+        503 if hint.is_some() => Some(hint),
+        _ => None,
+    }
 }
 
 /// The most of a refusal's body the pump reads to classify it.
@@ -490,6 +526,12 @@ fn stream_error(failure: WireFailure) -> StreamError {
             return StreamError::Upstream("context_overflow".to_string());
         }
         WireFailure::Provider(failure) => failure,
+        WireFailure::Throttled(failure, retry_after) => {
+            return StreamError::Throttled {
+                code: failure.code().to_string(),
+                retry_after,
+            };
+        }
     };
     let code = failure.code().to_string();
     match failure {
@@ -1204,6 +1246,55 @@ mod tests {
         let transport = transport(&rt, &url, addr, fast_limits());
         let err = first_error(transport.open_source(HeaderMap::new(), b"{}".to_vec()));
         assert_eq!(err, Some(StreamError::Upstream("provider_refused".into())));
+    }
+
+    /// gjc port 10: a 429 reaches the crate as `Throttled` with the
+    /// server's `Retry-After` (seconds, or `retry-after-ms`); a 503 with
+    /// a hint does too, and a 503 without one stays a transport fault.
+    #[test]
+    fn a_throttle_carries_the_servers_retry_after() {
+        let rt = runtime();
+        let cases: [(&str, &str, Option<StreamError>); 4] = [
+            (
+                "429 Too Many Requests",
+                "retry-after: 7\r\n",
+                Some(StreamError::Throttled {
+                    code: "provider_refused".into(),
+                    retry_after: Some(std::time::Duration::from_secs(7)),
+                }),
+            ),
+            (
+                "429 Too Many Requests",
+                "retry-after: 7\r\nretry-after-ms: 1500\r\n",
+                Some(StreamError::Throttled {
+                    code: "provider_refused".into(),
+                    retry_after: Some(std::time::Duration::from_millis(1500)),
+                }),
+            ),
+            (
+                "429 Too Many Requests",
+                "",
+                Some(StreamError::Throttled {
+                    code: "provider_refused".into(),
+                    retry_after: None,
+                }),
+            ),
+            (
+                "503 Service Unavailable",
+                "retry-after: 2\r\n",
+                Some(StreamError::Throttled {
+                    code: "provider_unavailable".into(),
+                    retry_after: Some(std::time::Duration::from_secs(2)),
+                }),
+            ),
+        ];
+        for (status, extra, want) in cases {
+            let (addr, _log) = spawn_witness(&rt, vec![Reply::Whole(bare_reply(status, extra))]);
+            let url = format!("http://127.0.0.1:{}/v1/chat/completions", addr.port());
+            let transport = transport(&rt, &url, addr, fast_limits());
+            let err = first_error(transport.open_source(HeaderMap::new(), b"{}".to_vec()));
+            assert_eq!(err, want, "{status} {extra}");
+        }
     }
 
     /// The cancel law: dropping the byte source mid-body releases the

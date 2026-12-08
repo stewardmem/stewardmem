@@ -2054,6 +2054,56 @@ fn a_retryable_fault_waits_before_the_retry() {
     );
 }
 
+/// gjc port 10: a throttle's `Retry-After` sets the wait when it is
+/// longer than the backoff, and is honored with no backoff configured;
+/// both failure paths (refused, failed mid-stream) carry it.
+#[test]
+fn a_throttle_waits_for_the_servers_retry_after() {
+    use std::time::{Duration, Instant};
+    let throttled = || StreamError::Throttled {
+        code: "provider_refused".into(),
+        retry_after: Some(Duration::from_millis(150)),
+    };
+    let provider = ScriptedProvider::new(vec![
+        ScriptedRun::Refuses(throttled()),
+        ScriptedRun::Fails(throttled()),
+        ScriptedRun::Events(vec![text_delta("recovered"), done_completed()]),
+    ]);
+    let fx = fixture();
+    let reg = tool_registry(&fx);
+    let config = LoopConfig {
+        retry_backoff: None,
+        ..LoopConfig::default()
+    };
+    let started = Instant::now();
+    let (out, _e, _ctx) = run(&provider, &reg, &fx, &config);
+    assert_eq!(out.stop_reason, StopReason::Completed);
+    assert_eq!(provider.invocations(), 3);
+    assert!(
+        started.elapsed() >= Duration::from_millis(300),
+        "waited {:?}",
+        started.elapsed()
+    );
+}
+
+/// The wait rule: the longer of backoff and hint, capped at 30 s; no
+/// backoff and no hint is no wait.
+#[test]
+fn the_fault_wait_takes_the_longer_and_caps_it() {
+    use brain_coder_core::loop_::run_loop::{RETRY_BACKOFF_CAP, fault_wait};
+    use std::time::Duration;
+    let s = Duration::from_secs;
+    assert_eq!(fault_wait(None, 0, None), None);
+    assert_eq!(fault_wait(Some(s(2)), 1, None), Some(s(4)));
+    assert_eq!(fault_wait(Some(s(2)), 1, Some(s(1))), Some(s(4)));
+    assert_eq!(fault_wait(Some(s(2)), 1, Some(s(9))), Some(s(9)));
+    assert_eq!(
+        fault_wait(None, 0, Some(Duration::ZERO)),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(fault_wait(None, 0, Some(s(3600))), Some(RETRY_BACKOFF_CAP));
+}
+
 /// A cancel during the retry wait ends the run at once, cancelled.
 #[test]
 fn a_cancel_during_the_retry_wait_ends_the_run() {

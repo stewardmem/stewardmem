@@ -110,6 +110,27 @@ pub fn retry_delay(base: std::time::Duration, spent: usize) -> std::time::Durati
     base.saturating_mul(factor).min(RETRY_BACKOFF_CAP)
 }
 
+/// The wait before a retry after a provider fault (gjc port 10): the
+/// longer of the configured backoff and the server's `Retry-After`,
+/// capped at [`RETRY_BACKOFF_CAP`]. A server hint is honored even when
+/// the config has no backoff: retrying sooner than the server asked only
+/// spends a retry on another refusal. `None` means retry at once.
+pub fn fault_wait(
+    base: Option<std::time::Duration>,
+    spent: usize,
+    hint: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    let own = base.map(|b| retry_delay(b, spent));
+    match (own, hint) {
+        (None, None) => None,
+        (own, hint) => Some(
+            own.unwrap_or_default()
+                .max(hint.unwrap_or_default())
+                .min(RETRY_BACKOFF_CAP),
+        ),
+    }
+}
+
 /// Sleep `delay` in slices, returning early once `cancel` answers true.
 fn backoff_wait(delay: std::time::Duration, cancel: &dyn Fn() -> bool) {
     let until = std::time::Instant::now() + delay;
@@ -498,10 +519,10 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                     step @ (FailureStep::Retry | FailureStep::RetryAfterFault { .. }) => {
                         // A retry may follow a compaction: the old
                         // calibration point no longer holds.
-                        if let (FailureStep::RetryAfterFault { spent }, Some(base)) =
-                            (&step, config.retry_backoff)
+                        if let FailureStep::RetryAfterFault { spent, hint } = step
+                            && let Some(wait) = fault_wait(config.retry_backoff, spent, hint)
                         {
-                            backoff_wait(retry_delay(base, *spent), cancel);
+                            backoff_wait(wait, cancel);
                         }
                         engine_base = None;
                         turns -= 1;
@@ -545,10 +566,11 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
                             ) {
                                 step @ (FailureStep::Retry
                                 | FailureStep::RetryAfterFault { .. }) => {
-                                    if let (FailureStep::RetryAfterFault { spent }, Some(base)) =
-                                        (&step, config.retry_backoff)
+                                    if let FailureStep::RetryAfterFault { spent, hint } = step
+                                        && let Some(wait) =
+                                            fault_wait(config.retry_backoff, spent, hint)
                                     {
-                                        backoff_wait(retry_delay(base, *spent), cancel);
+                                        backoff_wait(wait, cancel);
                                     }
                                     engine_base = None;
                                     turns -= 1;
@@ -1279,7 +1301,11 @@ enum FailureStep {
     Retry,
     /// Re-invoke after the backoff wait for retry number `spent + 1`: a
     /// retryable provider fault.
-    RetryAfterFault { spent: usize },
+    RetryAfterFault {
+        spent: usize,
+        /// The server's own `Retry-After`, when it sent one (port 10).
+        hint: Option<std::time::Duration>,
+    },
     /// End the run with this reason and detail.
     Stop(StopReason, EndDetail),
 }
@@ -1318,7 +1344,11 @@ fn on_failure(
             if *retries_left > 0 {
                 let spent = config.max_retries - *retries_left;
                 *retries_left -= 1;
-                FailureStep::RetryAfterFault { spent }
+                let hint = match e {
+                    StreamError::Throttled { retry_after, .. } => *retry_after,
+                    _ => None,
+                };
+                FailureStep::RetryAfterFault { spent, hint }
             } else {
                 FailureStep::Stop(StopReason::Paused, EndDetail::RetriesExhausted)
             }

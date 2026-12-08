@@ -1139,6 +1139,7 @@ impl PiEventEncoder {
         let reason = match error {
             StreamError::Transport(_) => "the provider transport failed",
             StreamError::Upstream(_) => "the provider reported an error",
+            StreamError::Throttled { .. } => "the provider is rate limiting requests",
             _ => "the provider stream broke the wire protocol",
         };
         self.error_terminal(&mut frames, "error", reason);

@@ -20,6 +20,7 @@ mod ollama_chat;
 mod openai_compat;
 mod openai_responses;
 mod pi_native;
+mod retry_after;
 
 pub use anthropic::anthropic_stream;
 /// The request-side half of the Messages wire (rp8-replan W4).
@@ -44,13 +45,14 @@ pub use openai_compat::{
 /// `POST {base}/responses`, pure over the port's own words.
 pub use openai_responses::encode_request as encode_openai_responses_request;
 pub use openai_responses::openai_responses_stream;
-/// The pi-native wire (rp8-replan W4): gjc's model-proxy transport, both
-/// halves — the client (encoder + stream) and the server (request decode +
-/// event encoder). No tool execution on this wire.
 pub use pi_native::{
     PI_NATIVE_PATH, PiEventEncoder, PiNativeRequest, decode_request as decode_pi_native_request,
     encode_request as encode_pi_native_request, pi_native_stream,
 };
+/// The pi-native wire (rp8-replan W4): gjc's model-proxy transport, both
+/// halves — the client (encoder + stream) and the server (request decode +
+/// event encoder). No tool execution on this wire.
+pub use retry_after::{http_date, retry_after_hint};
 
 /// The one replay rule for a tool call's arguments, shared by every
 /// encoder (rp8-replan S6 prep, S2 §4c). Empty arguments replay as an
