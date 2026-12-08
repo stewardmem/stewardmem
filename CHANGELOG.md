@@ -739,6 +739,20 @@ comparable with one before on tool surface alone.
   the file on disk decides, not the text between the edits of one call
   (gjc `replace.ts:847`, which made the verdict depend on edit order).
 
+- **The context estimate counts CJK and Hangul text fairly** (port 4,
+  from gjc `packages/agent/src/compaction/compaction.ts:509-549`). The
+  clearing and compaction thresholds estimated tokens as UTF-8 bytes
+  over 4, which charges a Hangul syllable 0.75 tokens; gjc measured
+  spaceless Hangul at 0.96 and Han at 0.79 under an o200k-class
+  vocabulary. Each character in gjc's measured blocks now costs one
+  token, so a Korean or Chinese session clears and compacts before it
+  overflows rather than after. The estimate is `(bytes + dense) / 4`, so
+  ASCII text estimates exactly as before and an English run's
+  thresholds do not move. gjc's own bug is not carried over: gjc counts
+  UTF-16 units, so before its correction a CJK character cost 0.25;
+  the native estimate never had that bug. Blocks gjc did not measure
+  are not charged as dense.
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They

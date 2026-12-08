@@ -463,6 +463,7 @@ once. An overflow compaction and the invalid-prompt resend do not wait.
 | A tool's own output cap | 16 KiB |
 | Tool-call slots per message | 64 |
 | Tool-result clearing (coding preset) | starts at 52,000 tokens, keeps the last 4 results, re-arms after 8,000 tokens of growth |
+| Token estimate (clearing, compaction) | UTF-8 bytes over 4, with each CJK, Kana or Hangul character charged 1 token; ASCII text estimates as bytes over 4 exactly |
 | Repeat detector | warns at 3 identical calls, ends the run at 4 |
 | Calls to a tool that was not offered | the third ends the run |
 | Replies cut off at the output cap | recovered; three in a row end the run |

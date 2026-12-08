@@ -146,6 +146,19 @@ impl AppendOnlyContext {
     /// them: reasoning blocks are left out (the completions wire never
     /// sends them back), so stored reasoning does not inflate an estimate.
     pub fn sent_bytes_from(&self, from: usize) -> usize {
+        self.sent_measure_from(from).0
+    }
+
+    /// The script-aware token estimate of the messages from index `from`
+    /// on, as the engine reads them (gjc port 4): see
+    /// [`crate::loop_::compact::tokens_estimate_parts`].
+    pub fn sent_tokens_from(&self, from: usize) -> u64 {
+        let (bytes, dense) = self.sent_measure_from(from);
+        crate::loop_::compact::tokens_estimate_parts(bytes, dense)
+    }
+
+    /// `(bytes, dense characters)` of the messages from `from` on.
+    fn sent_measure_from(&self, from: usize) -> (usize, usize) {
         self.messages[from.min(self.messages.len())..]
             .iter()
             .map(|m| {
@@ -164,9 +177,10 @@ impl AppendOnlyContext {
                         .cloned()
                         .collect(),
                 };
-                context_bytes_of(&sent).len() + 1
+                let text = context_bytes_of(&sent);
+                (text.len() + 1, crate::loop_::compact::dense_chars(&text))
             })
-            .sum()
+            .fold((0, 0), |(b, d), (mb, md)| (b + mb, d + md))
     }
 
     /// How many leading messages are system messages.

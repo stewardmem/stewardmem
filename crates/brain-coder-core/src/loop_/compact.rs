@@ -54,6 +54,53 @@ pub fn tokens_estimate(bytes: usize) -> u64 {
     (bytes / 4) as u64
 }
 
+/// Whether one character is in a token-dense script block (gjc port 4,
+/// from gjc `packages/agent/src/compaction/compaction.ts:509-549`, MIT,
+/// Yeachan-Heo and Gajae Code Contributors). gjc measured these blocks
+/// under an o200k-class vocabulary at 0.60 to 0.96 tokens per character
+/// (Hangul prose 0.604, spaceless Hangul 0.964, Han 0.793, Kana 0.740)
+/// and charges each one token, an upper bound. The set is gjc's, kept
+/// to the measured blocks: rarer CJK blocks (Bopomofo, Hangul Jamo
+/// Extended, enclosed and compatibility forms) are not measured there
+/// and are not added here.
+pub fn dense_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF // Hangul Jamo
+            | 0x3000..=0x303F // CJK symbols and punctuation
+            | 0x3040..=0x30FF // Hiragana and Katakana
+            | 0x3130..=0x318F // Hangul compatibility Jamo
+            | 0x3400..=0x4DBF // CJK ideographs extension A
+            | 0x4E00..=0x9FFF // CJK unified ideographs
+            | 0xAC00..=0xD7AF // Hangul syllables
+            | 0xF900..=0xFAFF // CJK compatibility ideographs
+            | 0xFF00..=0xFFEF // half-width and full-width forms
+    )
+}
+
+/// How many token-dense characters `text` holds.
+pub fn dense_chars(text: &str) -> usize {
+    text.chars().filter(|c| dense_char(*c)).count()
+}
+
+/// The script-aware estimate over UTF-8 text: `(bytes + dense) / 4`.
+///
+/// gjc counts UTF-16 units over 4, which charged a CJK character 0.25
+/// tokens, and corrects that by charging dense characters 1. This
+/// estimate already counts UTF-8 bytes, so a dense character (3 bytes)
+/// costs 0.75; adding one per dense character brings it to gjc's 1. A
+/// supplementary character (4 bytes: emoji, rare ideographs) costs 1, as
+/// gjc's floor does. Text with no dense characters estimates exactly as
+/// [`tokens_estimate`] does, so an ASCII run's thresholds do not move.
+pub fn tokens_estimate_parts(bytes: usize, dense: usize) -> u64 {
+    tokens_estimate(bytes.saturating_add(dense))
+}
+
+/// [`tokens_estimate_parts`] over one text.
+pub fn text_tokens_estimate(text: &str) -> u64 {
+    tokens_estimate_parts(text.len(), dense_chars(text))
+}
+
 /// The compact prompt's fence: the dropped prefix is DATA inside a fixed
 /// instruction frame — never spliced into the instruction itself.
 fn compact_prompt(dropped: &str) -> String {
@@ -71,7 +118,10 @@ pub fn admission(
     arms: &CompactionArms,
     context: &AppendOnlyContext,
 ) -> brain_engine_sdk::harness::compaction::CompactionAdmissionDecision {
-    let tokens_before = tokens_estimate(context.assemble_bytes().len());
+    let assembled = context.assemble_bytes();
+    let tokens_before = std::str::from_utf8(&assembled)
+        .map(text_tokens_estimate)
+        .unwrap_or_else(|_| tokens_estimate(assembled.len()));
     admission_decision(
         &CompactionAdmissionState {
             pending: false,
@@ -125,7 +175,7 @@ pub fn maybe_compact(
     let mut split = messages.len().saturating_sub(1).max(lead);
     let mut acc = 0u64;
     for (i, m) in messages.iter().enumerate().skip(lead).rev() {
-        let t = tokens_estimate(crate::context::context_bytes_of(m).len());
+        let t = text_tokens_estimate(&crate::context::context_bytes_of(m));
         if acc + t > keep_verbatim_tokens as u64 && i > lead {
             split = i + 1;
             break;
@@ -230,6 +280,41 @@ mod tests {
                 text: text.to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn text_estimate_leaves_ascii_unchanged() {
+        for text in ["", "abc", "abcd", "fn main() {}\n", &"x".repeat(16_004)] {
+            assert_eq!(text_tokens_estimate(text), tokens_estimate(text.len()));
+        }
+    }
+
+    /// Ported from gjc's measured blocks: a dense character costs one
+    /// token (3 UTF-8 bytes plus 1, over 4); a supplementary character
+    /// (4 bytes) costs one, as gjc's floor does.
+    #[test]
+    fn text_estimate_charges_dense_scripts_one_token_per_char() {
+        assert_eq!(text_tokens_estimate("한국어"), 3); // Hangul syllables
+        assert_eq!(text_tokens_estimate("漢字"), 2); // Han
+        assert_eq!(text_tokens_estimate("ひらがなカタカナ"), 8); // Kana
+        assert_eq!(text_tokens_estimate("、。"), 2); // CJK punctuation
+        assert_eq!(text_tokens_estimate("ＡＢ"), 2); // full-width forms
+        assert_eq!(text_tokens_estimate("😀😀"), 2); // supplementary: 4 bytes each
+        // bytes/4 alone undercounts spaceless Hangul by a quarter.
+        let hangul = "가".repeat(100);
+        assert_eq!(tokens_estimate(hangul.len()), 75);
+        assert_eq!(text_tokens_estimate(&hangul), 100);
+        // Mixed text: dense chars at 1, the rest at bytes/4.
+        assert_eq!(text_tokens_estimate("abcd한"), 2);
+    }
+
+    /// Blocks gjc did not measure are not charged as dense (Cyrillic at
+    /// 2 bytes, Bopomofo at 3) and keep the plain byte estimate.
+    #[test]
+    fn text_estimate_keeps_unmeasured_scripts_at_bytes() {
+        assert!(!dense_char('ж'));
+        assert!(!dense_char('ㄅ'));
+        assert_eq!(text_tokens_estimate("жжжж"), 2);
     }
 
     #[test]

@@ -1074,20 +1074,21 @@ pub fn run_loop(deps: LoopDeps<'_>, context: &mut AppendOnlyContext) -> RunOutpu
     }
 }
 
-/// The clearing estimate, in tokens: bytes/4 of the context as the
-/// engine reads it (stored reasoning left out), or the engine's own
-/// prompt count at the last request plus bytes/4 of what came after,
+/// The clearing estimate, in tokens: the script-aware estimate (bytes/4,
+/// with a CJK or Hangul character charged one token; gjc port 4) of the
+/// context as the engine reads it (stored reasoning left out), or the
+/// engine's own prompt count at the last request plus the estimate of
+/// what came after,
 /// whichever is larger. The engine's count makes the threshold mean
 /// what it says; the byte estimate covers an engine that reports only
 /// the tokens it had to evaluate.
 fn context_estimate(context: &AppendOnlyContext, engine_base: Option<(u64, usize)>) -> u64 {
-    use crate::loop_::compact::tokens_estimate;
-    let bytes = tokens_estimate(context.sent_bytes_from(0));
+    let whole = context.sent_tokens_from(0);
     match engine_base {
         Some((tokens, at)) if at <= context.messages().len() => {
-            bytes.max(tokens + tokens_estimate(context.sent_bytes_from(at)))
+            whole.max(tokens + context.sent_tokens_from(at))
         }
-        _ => bytes,
+        _ => whole,
     }
 }
 
