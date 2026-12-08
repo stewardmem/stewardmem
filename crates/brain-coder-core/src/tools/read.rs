@@ -375,6 +375,31 @@ mod tests {
         (1..=n).map(|i| format!("l{i}\n")).collect()
     }
 
+    /// Hardening plan 4.1, the reproduction: a path of many line
+    /// selectors (`a:1:1:...:1`) on a spawned thread, whose default stack
+    /// (2 MiB) is the stack a coding run gets. Answer (2026-12-08, macOS):
+    /// no overflow. At 20,000 segments the seam refuses the over-long
+    /// path before the first recursion; under PATH_MAX (400 segments)
+    /// `read_at` recurses once per segment and returns. The depth is
+    /// bounded by PATH_MAX / 2, not by a cap of ours; step 10 adds one.
+    #[test]
+    fn many_line_selectors_do_not_overflow_the_run_stack() {
+        let t = TempTree::new("read-sel-deep");
+        t.write("a", &numbered(3));
+        for segments in [400, 20_000] {
+            let e = env(&t);
+            let args =
+                serde_json::json!({ "path": format!("a{}", ":1".repeat(segments)) }).to_string();
+            let out = std::thread::spawn(move || call(&e, &args))
+                .join()
+                .expect("the read thread returned");
+            assert!(
+                out.is_err(),
+                "{segments} segments: a selector chain is not a read"
+            );
+        }
+    }
+
     /// gjc's `path:sel` line selectors, its `sel` argument, and pi's
     /// `file_path` spelling.
     #[test]
