@@ -28,7 +28,11 @@ those paths audits or fails, and no loop can be panicked by its input.
 The port's bench harness grew its wires and preregistered addenda; its
 runs are recorded, not scored. Every dependency moved to its newest
 release, and four crates are vendored where an upstream pin blocked a
-security or maintenance fix.
+security or maintenance fix. Before the tag finally published, the native
+coding loop gained what gjc's coding agent has and it lacked: it can run
+allowlisted commands in its worktree under an OS sandbox, reads the
+project's `AGENTS.md`, waits before a retry, and its tools took nine
+features from gjc's source, each with gjc's bugs fixed.
 
 ### Release notes
 
@@ -48,6 +52,24 @@ security or maintenance fix.
   executes no tool (`6ea4ed04`).
 - **The case runner** (`POST /workflow/cases/{id}/gdl`) has its own budget, a
   wall cap and cancellation (`a1c7bc2a`).
+- **A coding run can check its work.** With `BRAIN_CODING_EXEC=1` and an
+  allowlist, the run's mediated `exec` tool runs commands in the run's
+  worktree (it ran in the server's directory before), for up to
+  `BRAIN_CODER_EXEC_TIMEOUT_SECS` per call; the prompt names the allowed
+  commands and the completion gate asks for the build and tests
+  (`25c6b9b9`, `764207ee`).
+- **The project's `AGENTS.md` or `CLAUDE.md` reaches the coding model**,
+  screened, fenced and carried as the repository's text (`25c6b9b9`,
+  `43966cb5`).
+- **The coding tools took nine features from gjc 0.22.3**, each with its
+  bugs fixed: regex `grep` (`7e22d1ff`), several replacements in one `edit`
+  (`7efe6454`), a refusal to edit generated files (`41022eeb`), a fair token
+  estimate for CJK and Hangul (`4e1c429b`), clearing that drops superseded
+  results first (`31664846`), merge-conflict reports in `read` (`f628c85e`),
+  directory listings, line selectors and path resolution in `read`
+  (`e200c9fb`), and `Retry-After` honoured on top of a 2/4/8 s backoff
+  (`25c6b9b9`, `b96cf943`). Tool refusals now carry their reason
+  (`6fe40ea5`).
 
 **Security fixes**
 
@@ -85,7 +107,27 @@ security or maintenance fix.
   -0650): a RawValue read from a map skipped JSON validation, and parsing
   untrusted input could overflow the stack (`969a8f7a`).
 
+- **Coding exec runs under an OS sandbox by default**: Seatbelt on macOS,
+  Landlock on Linux, which needs kernel ABI 6 and fails closed below it; a
+  coding run refuses exec with no sandbox. This default applies to every
+  engine's exec, not only coding runs. A running command can be cancelled, and its whole process group
+  is killed (`1eb480ec`, `a87b592e`). NixOS symlink-farm entries refuse by
+  name and the child's PATH finds the system profile (`5ccc2aa7`).
+- **An approval applies only what the reviewer saw.** A change set whose
+  preview was cut is refused with `409 coding_change_set_unseen`; a run
+  that stopped early files its change set marked unfinished (`b9707977`).
+- **A coding run cannot write CI configuration.** A policy rule refuses
+  writes under `.github/workflows/` or `.circleci/` and to `.gitlab-ci.yml`,
+  with `..` normalized first
+  (`a22f3e7b`, `8b2366c4`). Effect and exec audit rows name the tool, the
+  target and the argv (`3c2ad18a`). The read chain and one call's arguments
+  are capped, the run directory is private, git children get a clean
+  environment, and a malformed timeout knob refuses exec (`869a363b`).
+
 **Bug fixes**
+
+- **The cascade could panic** cutting an evidence hit inside a multi-byte
+  character; it now cuts on a char boundary (`72d8319e`).
 
 - **The chat's "Grounded" label was not earned.** An answer with no
   claims was labelled supported. It is now judged by its sentences, the
@@ -381,6 +423,30 @@ round. Bullets above cite the user-facing ones.
 - `bb4993cc` build: link clang's runtime on macOS for the ONNX Runtime features
 - `bc2f2df2` ci: cargo-machete skips the vendored crates
 - `d54881ce` docs-deploy: retry the Pages deploy around the artifact-listing race
+
+**The fourth tag push: loop parity, the gjc ports and their hardening (2026-12-08).** The tag at `c19cdfc3` failed CI's badge gate (a macOS-only test counted on Linux) and one flaky pin; nothing published. Before re-tagging, the operator added three rounds: the loop-parity first pass, nine ports from gjc 0.22.3's source (inventory `docs/coder/GJC_INVENTORY_2026-12-08.md`), and a hardening plan run over both. Bench runs after these commits are not comparable with earlier ones on tool surface and prompt wording; the preregistered seed and `CODING_SYSTEM_PROMPT` are unchanged.
+
+- `079afa7d` test: one stub script per call in the coding route pins
+- `25c6b9b9` loop parity, first pass: exec in the worktree, AGENTS.md in the prompt, retry backoff
+- `97ff1202` ci: the gjc confinement test joins the badge's platform skips
+- `51c58154` badges: the test count re-derived after the loop-parity round
+- `614a4a5a` docs(coder): the gjc 0.22.3 inventory and the native port order
+- `6fe40ea5` fix(coder): tool refusals carry their reason; the guard checks a component boundary
+- `7e22d1ff` `7efe6454` `41022eeb` `4e1c429b` `31664846` `f628c85e` `e200c9fb` `b96cf943` `764207ee` feat(coder): gjc ports 1 to 8 and 10
+- `8ece1fff` docs(coder): the port round's status, with items 9, 11 and 12 left and why
+- `4a1c4561` style(coder): cargo fmt over the loop-parity pass
+- `d896ffcc` test(coder): reproduce the read selector recursion (hardening step 2)
+- `84a6c3d4` ci: the badge skips touch the count only (step 2a)
+- `a87b592e` `1eb480ec` `5ccc2aa7` fix(exec): cancellable process groups, a sandbox by default, NixOS (steps 3, 4, 4a)
+- `43966cb5` fix(coder): screened project notes (step 5)
+- `72d8319e` fix(cascade): a char-boundary cut (step 6)
+- `a22f3e7b` `8b2366c4` feat/fix(coder): the policy hook's CI-path rule (step 7)
+- `3c2ad18a` fix(audit): richer effect and exec rows (step 8)
+- `feb1e897` test(coder): pin workspaces named by a counter
+- `b9707977` fix(coding): unseen previews refused, unfinished runs marked (step 9)
+- `869a363b` fix(coder): caps, a private run dir, a clean git env (step 10)
+- `a0ea8688` docs(security): the exec row, the Landlock ruling, audit-map rows (step 11)
+- `8d354abe` `2cc1153a` `a311eafb` `364c738e` style/docs/test: lipstyk, census, a test pin, the badge (step 12)
 
 **Docs and test-only commits in the loop hardening round and the re-cut.** These ship no behaviour. The docs pass re-checked every current page against the v1.29.52 source, and the audit layer map (`docs/AUDIT_LAYERS.md`) sorts every tracked surface by the layer that guards it. The test commits re-aim source scans and line pins that the dead-code pass moved.
 
