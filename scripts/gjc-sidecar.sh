@@ -106,16 +106,30 @@ toolchain_bin="$(dirname "$(rustup which --toolchain "$GJC_RUST_TOOLCHAIN" cargo
 		bun run ci:build:native
 	bun scripts/ci-release-build-binaries.ts --targets "$TARGET"
 )
-# The build stages and then resets its embedded artifacts. ONE tracked file
-# is rewritten by design: the native build records the addon's digest in
-# packages/natives/native/diagnostic-artifact.json (measured 2026-12-03).
-# It is restored to the pinned commit's bytes; any OTHER tracked change
+# The build stages and then resets its embedded artifacts. Two tracked files
+# may be rewritten by the build itself:
+#   - packages/natives/native/diagnostic-artifact.json: the native build
+#     records the addon's digest there (measured on macOS 2026-12-03).
+#   - packages/natives/native/index.d.ts: the napi typings. On Linux the
+#     native build regenerates them ("fixed 13 const enums in index.d.ts",
+#     the first Linux run, v1.29.52). A .d.ts holds declarations only and is
+#     never loaded at run time, so it cannot change the binary; index.js,
+#     which is, stays under the refusal below. Its diff is printed first so
+#     the run log keeps the evidence.
+# Both are restored to the pinned commit's bytes; any OTHER tracked change
 # means the record below would name the wrong source, so it refuses.
 DIAG_RECORD="packages/natives/native/diagnostic-artifact.json"
-moved="$(git -C "$SOURCE" status --porcelain --untracked-files=no | grep -v " $DIAG_RECORD\$" || true)"
+NAPI_TYPINGS="packages/natives/native/index.d.ts"
+moved="$(git -C "$SOURCE" status --porcelain --untracked-files=no |
+	grep -v -e " $DIAG_RECORD\$" -e " $NAPI_TYPINGS\$" || true)"
 [[ -z "$moved" ]] ||
-	die "the build left tracked changes in $SOURCE beyond $DIAG_RECORD — refusing to record a provenance for a tree that moved: $moved"
-git -C "$SOURCE" checkout -- "$DIAG_RECORD"
+	die "the build left tracked changes in $SOURCE beyond $DIAG_RECORD and $NAPI_TYPINGS — refusing to record a provenance for a tree that moved: $moved"
+if ! git -C "$SOURCE" diff --quiet -- "$NAPI_TYPINGS"; then
+	echo "gjc-sidecar: the build regenerated $NAPI_TYPINGS (declarations only; restored):" >&2
+	git -C "$SOURCE" diff --stat -- "$NAPI_TYPINGS" >&2
+	git -C "$SOURCE" diff -- "$NAPI_TYPINGS" | head -n 200 >&2 || true
+fi
+git -C "$SOURCE" checkout -- "$DIAG_RECORD" "$NAPI_TYPINGS"
 [[ -z "$(git -C "$SOURCE" status --porcelain --untracked-files=no)" ]] ||
 	die "the source tree is not back at the pinned commit after the build"
 built="$SOURCE/packages/coding-agent/binaries/gjc-$TARGET"
