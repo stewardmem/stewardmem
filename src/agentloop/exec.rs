@@ -108,6 +108,11 @@ pub(crate) fn coding_exec_tool(
                 ));
             }
             let body = argv_body(input)?;
+            // gjc port 7: a command one of the coding tools serves is
+            // refused with that tool's name, before anything runs.
+            if let Some(refusal) = brain_coder_core::tools::intercept::redirect(&argv_list(&body)) {
+                return Err(EnvError::Denied(refusal));
+            }
             if !env.allowed_commands.is_empty() {
                 let argv0 = argv_head(&body)?;
                 if !env.allowed_commands.iter().any(|c| c == &argv0) {
@@ -165,6 +170,21 @@ fn argv_head(body: &str) -> Result<String, EnvError> {
         .as_str()
         .map(str::to_string)
         .ok_or_else(malformed)
+}
+
+/// The string entries of a normalized exec body's argv (a non-string
+/// entry is left out; the mediation refuses such a body on its own).
+fn argv_list(body: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("argv").and_then(|a| a.as_array()).map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -269,6 +289,46 @@ mod tests {
             inert.contains("$(curl x)"),
             "literal args stay literal: {inert}"
         );
+    }
+
+    /// gjc port 7: the coding exec tool refuses a command a coding tool
+    /// serves, names the tool, and runs nothing, even when the operator
+    /// allowlists it; an unrelated allowlisted command still runs.
+    #[test]
+    fn coding_exec_redirects_to_the_coding_tools() {
+        let _g = crate::test_support::lock_env();
+        unsafe {
+            std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", "/bin/cat /bin/echo");
+        }
+        register_sqlite_vec();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mgr = crate::pool::SqliteConnectionManager::file(tmp.path());
+        let pool: crate::Pool = r2d2::Pool::builder().max_size(2).build(mgr).unwrap();
+        run_migration(&mut pool.get().unwrap(), config::DB_MMAP_SIZE_MIB).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "not shown").unwrap();
+        let def = coding_exec_tool(
+            Arc::new(SqliteWorkflowHost::new(pool)),
+            "agentloop",
+            dir.path().to_path_buf(),
+        );
+        let err = def
+            .execute(&parent_posture(), r#"{"argv":["/bin/cat","secret.txt"]}"#)
+            .unwrap_err();
+        match err {
+            EnvError::Denied(m) => {
+                assert!(
+                    m.starts_with("exec refused: `cat` does what the read tool does"),
+                    "{m}"
+                );
+                assert!(!m.contains("not shown"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let out = def
+            .execute(&parent_posture(), r#"{"argv":["/bin/echo","still-runs"]}"#)
+            .unwrap();
+        assert!(out.contains("still-runs"), "{out}");
     }
 
     #[test]

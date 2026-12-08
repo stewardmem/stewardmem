@@ -16,6 +16,7 @@ pub(crate) mod find;
 pub(crate) mod generated;
 pub(crate) mod glob;
 pub(crate) mod grep;
+pub mod intercept;
 pub(crate) mod read;
 pub(crate) mod walker;
 pub(crate) mod write;

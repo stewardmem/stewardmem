@@ -465,7 +465,12 @@ in the server's directory, for at most `BRAIN_CODER_EXEC_TIMEOUT_SECS`
 print`, the tool is offered only when it can run something: the envelope
 grants exec and the allowlist is not empty. The system prompt then names the
 allowed commands, and the completion gate asks the model to run the build and
-tests before it finishes. The chat route grants exec only with
+tests before it finishes. A command that one of the coding tools serves is refused
+before it runs, with the tool's name: `cat`, `head`, `tail`, `less` and
+`more` on a file go to `read`; `grep`, `rg`, `ag` and `ack` to `grep`;
+`find`, `fd` and `locate` with a name or type filter to `find`; and
+in-place `sed`, `perl` and `awk` to `edit`. The check reads `argv`, so
+`/usr/bin/cat` is `cat`. The chat route grants exec only with
 `BRAIN_CODING_EXEC=1`; `brain coder print` only with `--exec`. On the bare
 seam (`CoderExecutor` without the harness) the tool stays on the list and
 refuses at its first line unless the envelope grants exec.

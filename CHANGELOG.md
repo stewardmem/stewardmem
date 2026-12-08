@@ -813,6 +813,21 @@ comparable with one before on tool surface alone.
   fallbacks are not ported: those headers name a window reset, in
   units that differ by provider.
 
+- **`exec` points the model to the coding tools** (port 7, from gjc
+  `tools/bash-interceptor.ts` and its rules,
+  `config/settings-schema.ts:296-333`). In a coding run, `exec` refuses
+  `cat`/`head`/`tail`/`less`/`more` on a file, `grep`/`rg`/`ag`/`ack`,
+  `find`/`fd`/`locate` with a name or type filter, and in-place
+  `sed`/`perl`/`awk`, and names the tool to use; nothing runs. The tools
+  are bounded and take part in clearing; a `cat` through `exec` is not.
+  Fixed relative to gjc, which matches regexes over a shell line in
+  order: `cat <<EOF > out` hit the `cat` rule and was told to use
+  `read` (there is no shell here, so nothing to misread); `perl s.pl
+  --input x` was refused for the `-i` inside `--input` (here only perl's
+  own option clusters before the script count); and `sed -E -i` ran
+  because only the first argument was checked (here every sed option
+  is read, clusters such as `-Ei` included).
+
 ### Fixed
 
 - **`read`, `grep`, `glob` and `find` hid their refusal reasons.** They
@@ -833,8 +848,6 @@ comparable with one before on tool surface alone.
 
 ### Left
 
-- **The `exec` interceptor (7)**, if it is not landed in this round, is
-  recorded in the inventory's port-status table with its reason.
 - **`todo_write` (9) and `checkpoint`/`rewind` (12)** add tools, which
   changes the tool list every bench arm sees; each should land with its
   own measurement.

@@ -124,7 +124,7 @@ entry.
 | 4 | Script-aware token estimate | landed | `5ea8fd97`, as `(bytes + dense) / 4`; gjc's measured blocks only. The "missing CJK ranges" above were not added: gjc measured none of them, and the native byte count already charges them 0.75 |
 | 5 | Staleness-aware clearing | landed | `46993c63` |
 | 6 | Merge-conflict detection | landed | `a56e8d06` |
-| 7 | `exec` interceptor | left | it edits `src/agentloop/exec.rs`, which main's uncommitted loop-parity work also changes; it belongs after the rebase onto that work |
+| 7 | `exec` interceptor | landed | after the rebase onto main's loop parity; on argv, in the coding exec tool only |
 | 8 | `read` additions | landed | `5fe1ced8`; `ranges` became gjc's `path:N-M` selector and `sel` argument (one range per call) |
 | 9 | `todo_write` | left | a new tool changes the offered tool list, so it changes every bench arm, and its value for the local models the bench runs is unmeasured; it should land with its own measurement |
 | 10 | `Retry-After` | landed | after the rebase onto main's loop parity (`25c6b9b9`), whose backoff did not read the header |
