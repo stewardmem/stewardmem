@@ -2119,7 +2119,10 @@ paths:
         `run_ended`, which then carries `proposal_id` (null when the run
         changed nothing). Only that approval writes to the user's files; a
         rejection removes the run's copy. A run that fails, is cancelled,
-        or changes nothing files nothing and its copy is removed. The
+        or changes nothing files nothing and its copy is removed. A run
+        that ended early (turn, token or wall limit) still files what it
+        changed, titled as an unfinished change, and the stored content
+        carries `stopped` with the stop reason. The
         change set is screened at filing like any untrusted text: under
         `INJECTION_POLICY=reject` a set the screen refuses is never stored
         (`error` `coding_change_set_refused`); a quarantined set is stored
@@ -2878,7 +2881,10 @@ paths:
             coding_change_set_malformed · coding_project_unregistered ·
             coding_change_set_path_unknown · coding_change_set_not_text;
             409 coding_change_set_drift · coding_change_set_conflict ·
-            coding_change_set_workspace_gone). A write that fails restores
+            coding_change_set_workspace_gone · coding_change_set_unseen).
+            A set whose preview was cut (`diff_truncated`) is refused as
+            unseen: an approval applies only what the reviewer could read,
+            and the run's copy is kept. A write that fails restores
             every file already written.
           content:
             application/json:

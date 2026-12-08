@@ -1164,6 +1164,43 @@ async fn a_change_set_that_moved_after_it_was_shown_is_refused() {
     remove_run_worktrees(&root);
 }
 
+/// Hardening B5: a change larger than the review view shows cannot be
+/// approved. The preview says it was cut; the approval refuses by name
+/// (409 `coding_change_set_unseen`), nothing reaches the checkout, and
+/// the run's copy stays so the person can apply it by hand from git.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_change_set_larger_than_its_preview_cannot_be_approved() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let big: String = (0..2_000).map(|i| format!("line {i}\n")).collect();
+    let (_dir, root, state, events, _stub) =
+        run_once_with("b5-unseen", &[("CODING_STUB_CONTENT", &big)]).await;
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    assert_eq!(ready["diff_truncated"], true, "{ready}");
+    let (status, json) = post_json(
+        state,
+        &format!(
+            "/proposals/{}/approve?digest={}",
+            ready["proposal_id"],
+            ready["digest"].as_str().expect("digest")
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(code_of(&json), "coding_change_set_unseen", "{json}");
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "nothing written"
+    );
+    assert!(run_worktree(&root).is_some(), "the run's copy stays");
+    remove_run_worktrees(&root);
+}
+
 /// A CONFLICT IN THE CHECKOUT REFUSES: the user's own file at the same
 /// path is never overwritten by an approval of something they did not see.
 #[tokio::test]

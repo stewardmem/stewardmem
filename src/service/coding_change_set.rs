@@ -79,6 +79,11 @@ pub struct ChangeSetBody {
     pub diff_digest: String,
     pub diff: String,
     pub diff_truncated: bool,
+    /// The run's stop reason when it stopped before completing (wall cap,
+    /// turn budget, cancel): the change may be half made. Absent when the
+    /// run completed (hardening B5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -237,6 +242,7 @@ pub fn proposal_body(
     worktree: &Path,
     set: &ChangeSet,
     ceiling: usize,
+    stopped: Option<&str>,
 ) -> Result<String, String> {
     if set.files.len() > MAX_CHANGED_FILES {
         return Err(format!(
@@ -255,6 +261,7 @@ pub fn proposal_body(
             diff_digest: set.digest.clone(),
             diff_truncated: keep < set.diff.chars().count(),
             diff: preview,
+            stopped: stopped.map(str::to_owned),
         };
         let text = serde_json::to_string(&body).map_err(|e| e.to_string())?;
         if text.chars().count() <= ceiling {
@@ -267,9 +274,16 @@ pub fn proposal_body(
     }
 }
 
-/// A short title for the review queue.
-pub fn proposal_title(project: &str, files: usize) -> String {
-    format!("A change to {project}: {files} file(s), from a coding run")
+/// A short title for the review queue. A run that stopped early says so
+/// first, so the reviewer reads the change as unfinished (hardening B5).
+pub fn proposal_title(project: &str, files: usize, stopped: Option<&str>) -> String {
+    match stopped {
+        None => format!("A change to {project}: {files} file(s), from a coding run"),
+        Some(reason) => format!(
+            "An unfinished change to {project}: {files} file(s), from a coding run that \
+             stopped early ({reason})"
+        ),
+    }
 }
 
 /// File the change set as a pending proposal, its `proposal_pending` audit
@@ -285,7 +299,10 @@ pub fn file_change_set(
     files: usize,
     now: i64,
 ) -> Result<(i64, String), String> {
-    let title = proposal_title(project, files);
+    let stopped: Option<String> = serde_json::from_str::<ChangeSetBody>(body)
+        .ok()
+        .and_then(|b| b.stopped);
+    let title = proposal_title(project, files, stopped.as_deref());
     // The model wrote this diff: untrusted text, screened at write time like
     // every other. `Reject` is never stored; `Quarantine` is stored and the
     // review queue badges it at read time (the ingest law).
@@ -364,6 +381,9 @@ pub enum ApplyError {
     NotText(String),
     /// The proposal is no longer pending.
     NotPending,
+    /// The change is larger than the preview the reviewer was shown
+    /// (`diff_truncated`): approving it would apply what nobody saw.
+    Unseen,
     /// A write, a restore, the audit or the commit failed.
     Failed(String),
 }
@@ -380,6 +400,7 @@ impl ApplyError {
             Self::Conflict(_) => "coding_change_set_conflict",
             Self::NotText(_) => "coding_change_set_not_text",
             Self::NotPending => "proposal_not_pending",
+            Self::Unseen => "coding_change_set_unseen",
             Self::Failed(_) => "coding_change_set_apply_failed",
         }
     }
@@ -411,6 +432,10 @@ impl ApplyError {
                 format!("{path} is not a text file; nothing was written")
             }
             Self::NotPending => "the proposal is no longer pending".to_owned(),
+            Self::Unseen => "the change is larger than the review view shows; nothing was \
+                             written. The run's copy is kept, so it can be applied by hand \
+                             from git"
+                .to_owned(),
             Self::Failed(_) => {
                 "the change set was not applied; any file already written was restored".to_owned()
             }
@@ -429,7 +454,7 @@ impl ApplyError {
     pub fn is_conflict(&self) -> bool {
         matches!(
             self,
-            Self::WorkspaceGone | Self::Drift | Self::Conflict(_) | Self::NotPending
+            Self::WorkspaceGone | Self::Drift | Self::Conflict(_) | Self::NotPending | Self::Unseen
         )
     }
 }
@@ -522,6 +547,12 @@ pub fn apply_change_set(
         return Err(ApplyError::Malformed(
             "the change set names no file".to_owned(),
         ));
+    }
+    // Hardening B5: an approval applies only what the reviewer could see.
+    // A cut preview is refused before anything is read or written; the
+    // proposal stays pending and the run's copy stays.
+    if body.diff_truncated {
+        return Err(ApplyError::Unseen);
     }
     let project = crate::service::chat_coding::resolve_project(&body.project, projects)
         .map_err(|_| ApplyError::Unregistered(body.project.clone()))?;
@@ -738,8 +769,8 @@ mod tests {
             diff: "x".repeat(20_000),
             digest: "d".repeat(64),
         };
-        let body =
-            proposal_body("proj", Path::new("/tmp/coding-run-1"), &set, 10_000).expect("fits");
+        let body = proposal_body("proj", Path::new("/tmp/coding-run-1"), &set, 10_000, None)
+            .expect("fits");
         assert!(body.chars().count() <= 10_000);
         let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
         assert!(parsed.diff_truncated);
@@ -752,11 +783,49 @@ mod tests {
             diff: "tiny".into(),
             ..set
         };
-        let body =
-            proposal_body("proj", Path::new("/tmp/coding-run-1"), &small, 10_000).expect("fits");
+        let body = proposal_body("proj", Path::new("/tmp/coding-run-1"), &small, 10_000, None)
+            .expect("fits");
         let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
         assert!(!parsed.diff_truncated);
         assert_eq!(parsed.diff, "tiny");
+    }
+
+    /// Hardening B5: a change set from a run that stopped early (wall
+    /// cap, turn budget, cancel) says so in its body and in the title the
+    /// review queue shows; a completed run's does not.
+    #[test]
+    fn a_stopped_runs_change_set_says_it_is_unfinished() {
+        let set = ChangeSet {
+            base: "abc".into(),
+            files: vec![ChangedFile {
+                path: "a.txt".into(),
+                status: FileStatus::Added,
+            }],
+            diff: "tiny".into(),
+            digest: "d".repeat(64),
+        };
+        let body = proposal_body(
+            "proj",
+            Path::new("/tmp/coding-run-1"),
+            &set,
+            10_000,
+            Some("Paused"),
+        )
+        .expect("fits");
+        let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
+        assert_eq!(parsed.stopped.as_deref(), Some("Paused"));
+        let title = proposal_title("proj", 1, parsed.stopped.as_deref());
+        assert!(title.starts_with("An unfinished change to proj"), "{title}");
+        assert!(title.contains("stopped early (Paused)"), "{title}");
+        let done = proposal_body("proj", Path::new("/tmp/coding-run-1"), &set, 10_000, None)
+            .expect("fits");
+        let parsed: ChangeSetBody = serde_json::from_str(&done).expect("json");
+        assert_eq!(parsed.stopped, None);
+        assert!(!done.contains("stopped"), "no key when it finished: {done}");
+        assert_eq!(
+            proposal_title("proj", 1, None),
+            "A change to proj: 1 file(s), from a coding run"
+        );
     }
 
     /// A checkout file the kernel cannot read is an error, never "absent":

@@ -520,6 +520,9 @@ pub async fn coding_run(
         let filing_project = stream_project.clone();
         let filing_worktree = run_worktree.clone();
         let filing_root = std::path::PathBuf::from(&run_root);
+        // A run that stopped before completing files its change set marked
+        // unfinished (hardening B5): the copy may hold a half-made change.
+        let filing_stopped = (stop_reason != "Completed").then(|| stop_reason.clone());
         let filed = tokio::task::spawn_blocking(move || -> Result<Option<(i64, String, crate::service::coding_change_set::ChangeSetBody)>, String> {
             use crate::service::coding_change_set as cs;
             let set = cs::change_set(&filing_root, &filing_worktree)?;
@@ -531,6 +534,7 @@ pub async fn coding_run(
                 &filing_worktree,
                 &set,
                 crate::handlers::MAX_PROPOSAL_CONTENT,
+                filing_stopped.as_deref(),
             )?;
             let parsed: cs::ChangeSetBody =
                 serde_json::from_str(&body).map_err(|e| e.to_string())?;

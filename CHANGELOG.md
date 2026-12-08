@@ -804,6 +804,21 @@ with one before.
   transaction; the row is written after the effect succeeds, and a crash
   between the two leaves an effect with no row. Model-visible: no.
 
+- **An approval applies only what the reviewer saw, and an unfinished run
+  says so** (B5). A change set whose preview was cut at the proposal
+  ceiling (`diff_truncated`) could still be approved, writing lines no
+  reviewer had shown to them. Approve now refuses it with 409
+  `coding_change_set_unseen`, writes nothing and keeps the run's copy, so
+  the change can be applied by hand from git. A run that stopped early
+  (turn, token or wall limit) still files what it changed, but its title
+  reads "An unfinished change ... from a coding run that stopped early
+  (reason)" and the stored body carries `stopped`. The review view shows
+  the title; a separate badge in the shell is left for a UI round. Pins:
+  a 2,000-line change cannot be approved (red: 200 and applied), and a
+  stopped run's set says it is unfinished. `openapi.yaml` names the code
+  and the field; `schema.d.ts` regenerated; no shape moved, so
+  `x-api-version` stays. Model-visible: no.
+
 ## [Unreleased] — 2026-12-08 — gjc port round: the native coding loop takes gjc's proven tools, with gjc's bugs fixed
 
 Ports from gjc 0.22.3 (MIT, Yeachan-Heo and Gajae Code Contributors),
