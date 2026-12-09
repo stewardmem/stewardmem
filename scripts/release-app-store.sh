@@ -240,15 +240,29 @@ for f in "${NESTED_BINS[@]}"; do
   b="$(basename "$f")"
   [[ "$b" == "$MAIN_BIN" ]] && continue
   [[ -x "$f" ]] || continue
-  # NO directory skip here: mlx-swift_Cmlx.bundle (the metallib law, round
-  # 21) is a nested CODE bundle in MacOS — the parent's seal refuses it
-  # unsigned (measured, Posture L 2026-11-15), so the sweep signs it with
-  # the same reduced entitlements as the sidecars (codesign accepts
-  # entitlements on a resource bundle: measured exit 0).
-  codesign --force --options runtime --timestamp \
-    --entitlements shell/src-tauri/Entitlements-sidecar.plist \
-    --sign "$IDENTITY_NAME" "$f" \
-    || fail "the nested executable $b could not be re-signed with the reduced entitlements."
+  if [[ -d "$f" ]]; then
+    # NO directory skip here: mlx-swift_Cmlx.bundle (the metallib law, round
+    # 21) is a nested CODE bundle in MacOS — the parent's seal refuses it
+    # unsigned (measured, Posture L 2026-11-15). But the REDUCED
+    # ENTITLEMENTS ARE NOT PART OF ITS LAW: codesign ACCEPTS --entitlements
+    # on a resource-only bundle with exit 0 (round 21's measurement) yet
+    # SILENTLY DROPS them (measured 2026-12-09, Xcode 27.2: after the
+    # accepted signing pass, `-d --entitlements -` prints no block at all).
+    # They are void there anyway — no Mach-O, no process, no sandbox to
+    # grant, no application-identifier for ITMS-90885 to demand a profile
+    # for. Sign it plain (seal + runtime flag + timestamp), and refuse if
+    # it ever grows an executable — that Mach-O belongs to the sidecar law.
+    [[ ! -d "$f/Contents/MacOS" ]] \
+      || fail "the nested bundle $b carries Contents/MacOS — a resource-only bundle grew an executable; extend the sidecar law to it before shipping."
+    codesign --force --options runtime --timestamp \
+      --sign "$IDENTITY_NAME" "$f" \
+      || fail "the nested bundle $b could not be re-signed."
+  else
+    codesign --force --options runtime --timestamp \
+      --entitlements shell/src-tauri/Entitlements-sidecar.plist \
+      --sign "$IDENTITY_NAME" "$f" \
+      || fail "the nested executable $b could not be re-signed with the reduced entitlements."
+  fi
 done
 codesign --force --options runtime --timestamp \
   --entitlements shell/src-tauri/Entitlements.plist \
@@ -286,8 +300,16 @@ for f in "${NESTED_BINS[@]}"; do
   if codesign -d --entitlements - "$f" 2>/dev/null | grep 'application-identifier' >/dev/null; then
     fail "the nested executable $b carries an application-identifier — ITMS-90885 will refuse TestFlight."
   fi
-  codesign -d --entitlements - "$f" 2>/dev/null | grep 'app-sandbox' >/dev/null \
-    || fail "the nested executable $b lost its sandbox entitlement in the re-sign."
+  if [[ -d "$f" ]]; then
+    # A resource-only bundle has NO entitlement slot (codesign drops them
+    # silently, and they are void there — see the sweep). Its law: its own
+    # seal verifies, and that is the seal the parent embeds.
+    codesign --verify --strict "$f" 2>/dev/null \
+      || fail "the nested bundle $b fails its own seal — the parent's seal would refuse it, or ASC after."
+  else
+    codesign -d --entitlements - "$f" 2>/dev/null | grep 'app-sandbox' >/dev/null \
+      || fail "the nested executable $b lost its sandbox entitlement in the re-sign."
+  fi
 done
 # The excision, proven on the bytes: the updater's own strings (its source
 # paths and its error prose, measured in the direct binary) must not appear
