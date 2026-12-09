@@ -22,10 +22,14 @@ what to prove, which bug classes to hunt, and how.
 refresh (`4ddaff9b`) ROLLED BACK to the v1.29.51 runtime stack — ort rc.13,
 fastembed 7.1.0, rusqlite 0.42.0, model2vec-rs 0.5.1, chrono in the search
 path — after rc.15's CoreML-default EP broke the recall budget on macOS
-(CHANGELOG §[1.29.53]). No surfaces moved: every route, handler and guard
-in this map stands; only the dependency layer under `search::rerank`,
-`screen::onnx`, `embed::neural` and the pool changed. The §7a audit order
-is unchanged.
+(the rollback stayed local and never released). **Re-cut note (2026-12-09):**
+the full edge set re-lands WITH the answer — every ONNX session pinned
+`AutoDevicePolicy::PreferCPU`, the golden fixture anchored to the shipped
+embedder bytes, `scripts/ranker-canary.sh` gating any future lock movement,
+and a boot probe naming a store/binary space mismatch. No surfaces moved:
+every route, handler and guard in this map stands; only the dependency
+layer under `search::rerank`, `screen::onnx`, `embed::neural` and the pool
+changed, and the §7a audit order is unchanged.
 (2026-12-07). Every count below was derived at that commit by the commands in
 Appendix A; none is hand-typed. Counts are starting values only. Re-derive at
 audit start; if a count moved, the map is stale and the diff is the first

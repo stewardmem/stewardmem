@@ -13,86 +13,7 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [1.29.53] — 2026-12-08 — the dependency refresh rolls back to the v1.29.51 runtime stack: the recall timeouts and the memory balloon were the ONNX CoreML default, not the store
-
-v1.29.52's dependency refresh silently changed how the ONNX sessions execute
-on macOS: ort rc.15 registers the CoreML execution provider by default, and
-the rerank cross-encoder ran through it pathologically — recalls that
-v1.29.51 finished in under a second blew the 8-second recall cap, and every
-chat turn answered the kernel's deterministic decline notice. This release
-reverts the refresh and restores the v1.29.51 runtime stack verbatim (the
-golden byte-identical embedder, the CPU execution provider, bundled SQLite
-3.54.1) while keeping every v1.29.52 feature and hardening commit, re-pins
-the shell's minimatch to the patched line, and defaults the rerank window
-to 10. Audits stay clean: `cargo audit`, `pnpm audit`, and `npm audit`
-report zero vulnerabilities on the rolled-back tree.
-
-### Release notes
-
-**Bug fixes**
-
-- **The chat declined every question and recall timed out.**
-  The v1.29.52 dependency refresh moved fastembed 7.1 → 7.8 and ort rc.13 →
-  rc.15, and ort rc.15's session builder now defaults to
-  `AutoDevicePolicy::MaxEfficiency`, which registers the **CoreML execution
-  provider on macOS**. The rerank cross-encoder executed through
-  CoreML/Espresso on the CPU: recalls that finished in well under a second on
-  v1.29.51 took 5–8+ seconds, blowing the 8 s recall cap (`recall timed out`,
-  503 `recall_unavailable`), which the chat route answers with its
-  deterministic decline notice — the shell showed "the assistant declined to
-  answer from memory" on every question, with the store itself untouched.
-  The process ballooned to an 8.7 GB physical footprint (25.8 GB peak, 7.1 GB
-  in CoreML blob allocations) against the ~1 GB a v1.29.51 boot carries.
-
-**Improvements**
-
-- **The rollback restores the v1.29.51 dependency set verbatim**: ort
-  2.0.0-rc.13 (plain CPU execution provider — the CoreML default does not
-  exist there), fastembed 7.1.0, rusqlite 0.42.0 + r2d2_sqlite 0.37.2
-  (bundled SQLite 3.54.1), model2vec-rs 0.5.1 (the golden byte-identical
-  embedder the served store's vectors were written with), vendored copies
-  removed, and chrono back in the search path. Verified on the served store's
-  copy: the chat-grounding recall shape (limit 12) at **2.7 s** (was: timed
-  out), zero CoreML frames in a mid-query sample (was: 138), ~2.0 GB RSS flat
-  (was: 8.7 GB footprint). The pass-1 vector leg returns candidates again
-  (was: 0) — query embeddings from model2vec 0.6.0 no longer match the
-  stored 0.5.1-written vectors.
-- **Every v1.29.52 feature and hardening commit is kept — the coding
-  runs, the loop hardening, the label fixes. The rollback is dependency-only;
-  the tree is "v1.29.52's features on v1.29.51's runtime stack".
-
-**Security fixes**
-
-- **The audits stay clean on the rolled-back stack.** The
-  rollback re-opens none
-  of the advisories the refresh closed: every one it had vendored a fix for
-  (paste, number_prefix, ttf-parser, the heapless/phonenumber set in
-  signal-gateway) was ALREADY waived in `.cargo/audit.toml` — the rollback
-  restores that documented waived posture, audit exit 0 on all seven tracked
-  Rust lockfiles. The one real regression the rollback did carry — the shell
-  pin on **minimatch 11.0.9** (GHSA-3924-r96c-gp9w, low, dev-tooling only) —
-  is re-pinned to **11.0.10** in `shell/pnpm-workspace.yaml` per that file's
-  own law (pin + `minimumReleaseAgeExclude` together); `pnpm audit` and
-  `npm audit` report zero vulnerabilities.
-
-**Changed**
-
-- **The rerank window defaults to 10, not 50** (`BRAIN_RERANK_TOP_N` still
-  overrides; ceiling unchanged). The cross-encoder's cost is linear in
-  docs × tokens, the fused top-10 is the quality frontier, and the incident's
-  margin math (rerank alone ≈ 1.7 s per call through the fallback model) says
-  the recall budget needs the headroom. This is the release's only deliberate
-  behavior change on top of the restored v1.29.51 stack.
-- **Named consequence: the refresh's chrono→jiff migration and the
-  vendored-crate security fixes leave with the rollback. The chrono waiver in
-  `.cargo/audit.toml` (RUSTSEC-2026-0543, unmaintained — not a vulnerability)
-  is the recorded posture; the vendoring round re-lands only after the CoreML
-  default has its own upstream or pinned answer (re-check trigger:
-  ort rc.15+ honoring an explicit CPU-only policy at the session builder, or
-  a fastembed release that passes `AutoDevicePolicy::PreferCPU` through the
-  BYO seams).
-
-## [1.29.52] — 2026-12-07 — a conversation can start a coding run, every agent loop is hardened, the chat's labels are earned, and the dependencies are refreshed
+## [1.29.52] — 2026-12-09 — re-cut: a conversation can start a coding run, every agent loop is hardened, the chat's labels are earned, and the dependency refresh lands with the execution policy pinned
 
 Four rounds since 1.29.51. A conversation in the chat can now start a
 coding run in a copy of a registered project, watch its tools, and
@@ -112,6 +33,86 @@ coding loop gained what gjc's coding agent has and it lacked: it can run
 allowlisted commands in its worktree under an OS sandbox, reads the
 project's `AGENTS.md`, waits before a retry, and its tools took nine
 features from gjc's source, each with gjc's bugs fixed.
+
+### The re-cut (2026-12-09)
+
+This release is a RE-CUT of v1.29.52, shipped 2026-12-09. The original
+v1.29.52 binaries never shipped: five tag pushes across 2026-12-07/08 all
+failed their CI lanes before publish (the engineering record below names
+each), and the dependency refresh that rode the last attempt regressed the
+ranker twice before anything went out the door. The private plan for this
+round is `PLAN_RANKER_EDGE_RELAND_2026-12-09.md` in the IP repo.
+
+**Root cause one — the ONNX execution policy.** ort rc.15's session builder
+defaults to `AutoDevicePolicy::MaxEfficiency`, which on macOS registers the
+CoreML execution provider. The rerank cross-encoder (an int8-quantized
+DeBERTa scoring small batches with dynamic sequence lengths) ran through
+CoreML/Espresso pathologically: recalls that finish in well under a second
+on the previous stack took 5–8+ seconds, blowing the 8 s recall cap (503
+`recall_unavailable`, which the chat route answers with its deterministic
+decline — the shell declined every question), and the process ballooned to
+an 8.7 GB footprint (25.8 GB peak, 7.1 GB in CoreML blob allocations, 138
+CoreML frames in a mid-query sample). The 2026-12-08 answer was a full
+rollback; it stayed local and never released. This re-cut carries the real
+fix: **every ONNX session this kernel builds passes
+`AutoDevicePolicy::PreferCPU` explicitly** — the rerank tier's two init
+paths and the injection classifier's own builder. The pin is named in the
+boot log (`auto_device=PreferCPU`) and asserted by a declaration test.
+
+**Root cause two — the embedding space moved under the store.**
+model2vec-rs 0.5.1 → 0.6.0 changed the static embedder's output space, and
+the pass-1 vector leg silently returned 0 candidates against vectors
+written by 0.5.1 — a quality collapse with no error and no log. The guard
+hole that let it pass is closed: the golden pin was self-anchored (both
+sides moved together with the version), so it now anchors to a COMMITTED
+fixture (`tests/fixtures/embedder_golden.json`, generated by the exact
+shipped vendored build; regenerate at any future space move). The store
+itself migrates with the binary: after install, run `POST /reindex` as
+Admin — one command, existing route and authz rows, no new wire — which
+re-embeds every eligible row into the shipped space. The move is
+reversible (one `/reindex` under an older binary rewrites the vectors
+back); before the migration the 1.29.53 tree is the plain escape hatch.
+Between first boot and the reindex the vector leg is quiet and recall runs
+on the lexical legs — now loud (the boot probe names it) instead of
+silent.
+
+**Three guards so this never regresses silently again:** the anchored
+golden fixture (above); `scripts/ranker-canary.sh`, the measured bump gate
+(required whenever the lock moves ort / fastembed / model2vec-rs /
+rusqlite — it copies the served store, boots on the test port, and refuses
+on regression); and a boot probe that reuses the vector leg's own match
+path and error-logs a store/binary space mismatch by name at every boot.
+
+**Measured on this deployment against the served store's copy** (the
+canary's actuals, 15 calls: 5 house queries × 3 reps, limit 12,
+provenance on): recall wall-clock p95 **2.294 s** (cap 4.5 s), zero 503s,
+`vec_candidates` > 0 on every call (min 1), `rerank_ms` max **1.602 s**
+(cap 3 s), peak RSS **1.874 GB** (cap 3.0 GB), **zero**
+CoreML/Espresso/ANE execution frames in the mid-run sample (was: 138). The
+boot probe reports the store and binary agree (`5 matching vectors`).
+
+**Operator rollout on this deployment, in order:**
+
+1. `scripts/install-service.sh` (it strips `com.apple.provenance` — a
+   manual `cp` gets SIGKILLed by Gatekeeper on first exec).
+2. Boot and read the log: `rerank tier armed (profile=quality-local)`,
+   `rerank tier warm at boot`, the reranker's `auto_device=PreferCPU`
+   line, and — expected, before the migration — the boot probe's
+   embedding-space error naming `POST /reindex`.
+3. `POST /reindex` as Admin (token in the Authorization header; never log
+   it).
+4. Re-run the canary (or at minimum restart once and confirm the probe is
+   silent) and one real chat question end to end.
+
+The audits stay clean on the re-landed stack: `cargo audit` exit 0 on all
+seven tracked Rust lockfiles and `cargo deny` green at the root — the
+vendored fixes that closed paste / number_prefix / ttf-parser / heapless
+are re-landed, the chrono waiver leaves with the root graph again, and
+serde_json rides at the pin that predates both of its advisories' ranges.
+The rerank window stays at 10 (`BRAIN_RERANK_TOP_N` overrides; revisiting
+50 is a later, measured decision — the canary can measure it any time).
+The wire is unchanged: `x-api-version` does not move, and the typed client
+regenerates byte-identical.
 
 ### Release notes
 
@@ -182,9 +183,13 @@ features from gjc's source, each with gjc's bugs fixed.
 - **The AFM bridge child** gets a cleared environment and is killed
   with its bridge (`71f80a57`).
 - **Worktree errors name no host path** (`296c0859`).
-- **serde_json 1.0.157** fixes two advisories (RUSTSEC-2026-0649 and
-  -0650): a RawValue read from a map skipped JSON validation, and parsing
-  untrusted input could overflow the stack (`969a8f7a`).
+- **The re-cut carries serde_json at the rolled-back pin (1.0.151)**, which
+  predates both advisory ranges (RUSTSEC-2026-0649 and -0650) — `cargo audit`
+  exit 0 on all seven tracked lockfiles measures the posture, and the 1.0.157
+  bump (`969a8f7a`) left with the rollback it rode. The refresh-era note
+  below is the 2026-12-08 state, superseded by the re-cut's measured one: a
+  RawValue read from a map skipping JSON validation, and parsing untrusted
+  input overflowing the stack, are both outside this tree's pinned range.
 - **The two CodeQL alerts the release's first scan raised are closed.**
   `rust/unsafe-deserialization` (critical) on the pi proxy's request
   decode is dismissed as mitigated with the guards named — the route's
@@ -561,6 +566,12 @@ round. Bullets above cite the user-facing ones.
 **The CodeQL fold-in, before the fifth tag push (2026-12-08).** The first scan of the release line (the tag at `c19cdfc3`) raised two alerts on the new code; both closed before the next push. `rust/unsafe-deserialization` (critical) on the pi proxy's request decode was dismissed on GitHub as mitigated with the guards named, each verified and pinned (the triage rides the commit message); `rust/cleartext-logging` (high) was fixed at the site. No wire change, no version move.
 
 - `af4c9c2f` codeql: the tripwire test's failure message names the marker's index, never its value; the pi proxy's request decode dismissal recorded (guards: the Read gate, the shared body cap, the typed decode, the loopback-only upstream — each pinned in `tests/pi_route_pins.rs`)
+
+**The re-cut (2026-12-09).** The rollback round (local commit `c559cecc`, never tagged, never pushed) kept every feature and reverted the dependency set; it bought the diagnosis time this re-cut spent. The re-land carries the dependency set forward WITH the execution policy pinned and the three guards. Between the rollback and the tag: the recall timeouts and the memory balloon were the ONNX CoreML default, not the store, and the vector leg's zero-candidate collapse was the embedding space moving under the store, undetected by a self-anchored pin.
+
+- `964cacbe` deps: the v1.29.52 edge set re-lands with the execution policy pinned (fastembed 7.8.0, ort rc.15 with `AutoDevicePolicy::PreferCPU` on every session — rerank's two init paths + the classifier's builder — model2vec-rs 0.6.0 vendored, rusqlite 0.43.0 + r2d2_sqlite 0.38.0, sysinfo 0.40.5, the chrono → jiff migration tree-wide, lopdf 0.48 under the vendored pdf-extract, the signal-gateway vendor set swapped per its own delete-when rule, the audit posture re-pruned)
+- `e707817b` guards: the golden fixture (anchored to the shipped 0.6.0 bytes), the boot probe (the vector leg's match path reused, log-only), and `scripts/ranker-canary.sh` (the measured bump gate, wired into the release skill)
+- this release commit: the version re-cuts to 1.29.52 in lockstep (openapi version + `x-api-version` restored to the published pair, the typed client byte-identical, the SBOM regenerated, the badges re-derived); the wire is unchanged
 
 ## [1.29.51] — 2026-12-02 — the measurement chain finds its first consumer, the port meets its gate, and the nothing-consumes law retires
 

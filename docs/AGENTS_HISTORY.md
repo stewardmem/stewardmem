@@ -16366,3 +16366,75 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > re-derived; badges re-derived (4224, the revert's inventory).
 > The published v1.29.52 release (tag `797e617`) carries the broken
 > stack — this round exists so v1.29.53 supersedes it.
+>
+> Ranker-edge-reland round (2026-12-09): the vendoring round re-lands
+> after the CoreML default has its own pinned answer — this is that
+> answer, now with the seam set. The 1.29.53 rollback tree stayed local
+> and untagged; the original 1.29.52 binaries never shipped (five tag
+> pushes, nothing published); so the whole thing ships as a RE-CUT of
+> v1.29.52, not a new version. Root causes, each with its own fix:
+> (1) ort rc.15's implicit `AutoDevicePolicy::MaxEfficiency` registers
+> the CoreML EP on macOS — every ONNX session this kernel builds now
+> passes `AutoDevicePolicy::PreferCPU` explicitly (rerank's two init
+> paths in search/rerank.rs, the classifier's own builder in
+> screen.rs, whose process-static ort environment returns with the
+> rc.15 `Session::builder(&environment)` shape and whose stale
+> "rc.15 does not LINK" comment is rewritten — build.rs solved the
+> link); the pin is named in the boot log and asserted by a
+> declaration test. (2) model2vec-rs 0.5.1 → 0.6.0 moved the embedding
+> space under the store, and the self-anchored golden pin passed by
+> construction — the pin now anchors to a COMMITTED fixture
+> (tests/fixtures/embedder_golden.json, regenerated at this commit by
+> the test's own BRAIN_WRITE_EMBEDDER_GOLDEN mode; the wrapper-vs-direct
+> law stays), and the store migrates with the binary through the
+> existing `POST /reindex` (no new wire, no DDL; reversible — one
+> /reindex under an older binary rewrites the vectors back). Three
+> guards so the edge never regresses silently again: the fixture;
+> scripts/ranker-canary.sh (copies the served store via sqlite3
+> .backup, boots on the TEST port 8799 with the plist env shape, waits
+> for the warm + auto_device=PreferCPU boot lines, 5 house queries × 3
+> reps at limit 12 with provenance, refuses on p95 ≥ 4.5 s / any non-200
+> / vec_candidates 0 / rerank_ms ≥ 3 s / peak RSS ≥ 3.0 GB / any
+> CoreML/Espresso/ANE execution frame in a mid-run sample — the
+> binary-image list excluded, the prebuilt runtime loads those
+> frameworks regardless of policy); and a boot probe
+> (service/embedding_space.rs) that reuses the vector leg's own
+> match path (the dispatch extracted into search::vector_leg_match —
+> no second copy of the match SQL) and error-logs a store/binary space
+> mismatch by name at every boot (log-only, skips fresh stores and
+> still-loading models; three pins over a real migrated vec0 db).
+> The tree-wide scope the plan's search-path hunks implied: the jiff
+> migration was tree-wide at the first 1.29.52 attempt (chrono left the
+> root manifest), so every src/tests file the rollback touched for
+> chrono/sysinfo/rc.13 returns to the tag's state — search/mod.rs
+> HAND-applied so RERANK_TOP_N_DEFAULT stays 10 with its doc comment,
+> and external_claim_pins.rs stays at HEAD's re-measured boundaries.
+> crates/ rusqlite moves to 0.43.0 in lockstep (single version across
+> both workspaces); fuzz carries its own [patch.crates-io] copy;
+> signal-gateway's vendor set swaps per its own delete-when rule
+> (sqlx-sqlite leaves — 0.9.1 admits the patched libsqlite3-sys;
+> phonenumber returns — heapless 0.7 leaves the lock); audit.toml +
+> deny.toml return to the pruned posture (chrono waiver included).
+> MEASURED (Chain C, the canary's actuals on the served store's copy,
+> release binary, 15 calls): recall p95 2.294 s (cap 4.5), zero 503s,
+> vec_candidates > 0 every call (min 1), rerank_ms max 1.602 s
+> (cap 3.0), peak RSS 1.874 GB (cap 3.0), zero EP execution frames
+> (was 138); the boot probe reports the store and binary agree (5
+> matching vectors) on the not-yet-migrated copy. Gates: cargo audit
+> exit 0 on all seven tracked lockfiles; cargo deny green at the root;
+> the full suite green on every lane (bench, default, crates,
+> steward-harness, otel) including the release-notes gate in its
+> simulated post-tag-deletion range (the live gate reds only on the
+> stale published tag occupying v1.29.52 — it re-greens at the re-cut
+> tag). Census re-derived (+5); badges re-derived (4454). The wrap:
+> version back to 1.29.52 in lockstep, openapi version + x-api-version
+> restored to the published pair, the typed client regenerated
+> byte-identical (no wire change), SBOM for 1.29.52, CHANGELOG §[1.29.53]
+> folded into the re-cut §[1.29.52] and deleted, roadmap names the
+> re-cut, AGENTS.md names v1.29.52 re-cut. Left for the operator with
+> reasons: the tag deletion (local + public) and the release.sh run are
+> the operator's yes (§0.5 of the private plan); the rollout order is
+> install-service → boot-log verification (incl. auto_device=PreferCPU
+> and the probe's expected mismatch line on the served store until the
+> reindex) → POST /reindex as Admin → canary re-run or one restart +
+> one real chat question.

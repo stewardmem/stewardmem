@@ -1,6 +1,6 @@
 # brain-server — agent instructions
 
-**Release:** v1.29.53 (2026-12-08) · notes in `CHANGELOG.md` §[1.29.53].
+**Release:** v1.29.52 re-cut (2026-12-09) · notes in `CHANGELOG.md` §[1.29.52].
 Round history is `docs/AGENTS_HISTORY.md` (append-only, load on demand).
 New rounds are appended there — not here.
 
@@ -36,6 +36,9 @@ paths, guard inventory, stale-marker probe. Under a second.
   commit. `x-api-version` moves only when the wire shape moves.
 - Never hand-type a test count. `scripts/badges.sh --verify-count` derives it
   and refuses on drift.
+- A `Cargo.lock` movement on ort / fastembed / model2vec-rs / rusqlite runs
+  `scripts/ranker-canary.sh` before the tag; the boot probe's embedding-space
+  error means the store and the binary disagree — run `POST /reindex` as Admin.
 
 ## Before any push
 

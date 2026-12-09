@@ -11,14 +11,18 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.53, 2026-12-08: the
-v1.29.52 dependency refresh rolls back to the v1.29.51 runtime stack — ort
-rc.15's CoreML-default execution provider made the rerank cross-encoder
-pathological on macOS, timing out the recall budget behind chat's
-deterministic decline and ballooning the process to 8.7 GB; the rollback
-restores the golden embedder and the CPU execution provider, keeps every
-v1.29.52 feature, re-pins the shell's minimatch, and defaults the rerank
-window to 10. Before it, 1.29.52 — a
+**v1.29.x — the current server line (1.29.52 re-cut, 2026-12-09: the
+dependency refresh re-lands forward with the execution policy pinned —
+ort rc.15's CoreML-default execution provider made the rerank cross-encoder
+pathological on macOS (the 2026-12-08 incident: the recall budget timing out
+behind chat's deterministic decline, an 8.7 GB footprint), and the answer is
+the pin, not the rollback: every ONNX session passes
+`AutoDevicePolicy::PreferCPU`; the embedding space moves with the store via
+`POST /reindex`, anchored by a committed golden fixture, gated by
+`scripts/ranker-canary.sh`, and witnessed at every boot by the
+embedding-space probe. The original 1.29.52 binaries never shipped; the
+rollback tree that diagnosed the incident stayed local and untagged.
+Before it, 1.29.52 — a
 conversation can start a coding run in a copy of a registered project
 and approve or discard its change before anything touches the checkout;
 the chat's support labels are earned, with the on-device tier as the

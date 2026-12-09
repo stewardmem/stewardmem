@@ -34,6 +34,10 @@ cargo clippy --all-targets --features otel -- -D warnings
 cargo test --all-targets --features otel
 scripts/badges.sh --verify-count
 scripts/badges.sh --selfcheck
+# Required ONLY when this release's Cargo.lock moved ort / fastembed /
+# model2vec-rs / rusqlite (the ranker's edge set): the measured recall gate
+# against a copy of the served store, on the test port.
+scripts/ranker-canary.sh
 ```
 
 **Tag flow:** `scripts/release.sh vX.Y.Z` pushes the tag; the public matrix runs
@@ -42,4 +46,6 @@ re-derives `schema.d.ts` and refuses a mismatch (the 1f drill).
 
 **Known bites:** a dirty tree refuses the manifest; a stale tag-era client;
 `cargo test` stops at the first failing binary; the docling goldens flake under
-RAM contention (rerun solo).
+RAM contention (rerun solo); the ranker canary COPIES the served store and
+boots on port 8799 — never run it against the served port, and never run two
+copies at once.
