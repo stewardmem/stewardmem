@@ -4,7 +4,7 @@ Self-hosted AI agent memory. It runs on your own machine, shows where every answ
 
 One open-source Rust binary. One SQLite file. No cloud, no account, no subscription.
 
-Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewardmem.github.io/stewardmem](https://stewardmem.github.io/stewardmem/)
+Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewardmem.github.io/stewardmem](https://stewardmem.github.io/stewardmem/) · Mac app beta: [TestFlight](https://testflight.apple.com/join/m3JyRhbH)
 
 <p align="center">
   <a href="#"><img alt="Version 1.29.52" src="https://img.shields.io/badge/version-1.29.52-blue.svg"></a>

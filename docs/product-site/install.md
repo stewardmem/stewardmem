@@ -1,5 +1,15 @@
 # Install
 
+## The Mac app (beta)
+
+The easiest way to run StewardMem on a Mac: install the app from
+[TestFlight](https://testflight.apple.com/join/m3JyRhbH) (Apple's TestFlight
+app required, macOS 13 or later). The app bundles the kernel, the model
+bridge, and the on-device writer — no build, no service install. It is a
+beta: install it beside, not instead of, anything you rely on.
+
+## The self-hosted runtime
+
 StewardMem is one self-hosted runtime (the server binary, plus the `brain`
 CLI, `mcp`, and `bench` from the same workspace build). It runs on a
 4 GB ARM device up to a beefy server — the same build, the
