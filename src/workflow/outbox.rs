@@ -633,7 +633,7 @@ pub(crate) fn enqueue_steering_tx(
         )
         .map_err(|e| format!("{e}"))?;
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let key = format!("steering-{id}-{now}-{}", rand::random::<u32>());
     // Kernel writer (the `steering` topic is reserved vocabulary):
     // the approve-role gate + screen + bound live at the HTTP seam; this fn

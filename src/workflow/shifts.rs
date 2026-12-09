@@ -280,7 +280,7 @@ pub fn insert_shift(conn: &Connection, draft: &ShiftDraft<'_>) -> Result<i64, Sh
             end_epoch,
             overlap_minutes,
             roster_json,
-            chrono::Utc::now().timestamp()
+            jiff::Timestamp::now().as_second()
         ],
     )
     .map_err(db_err)?;

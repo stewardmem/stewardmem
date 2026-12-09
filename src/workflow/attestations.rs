@@ -1697,6 +1697,7 @@ mod tests {
             "std::net",
             "std::process",
             "chrono",
+            "jiff",
             "Utc",
             "env::",
             "AppState",

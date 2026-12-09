@@ -145,9 +145,9 @@ fn now_iso() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    chrono::DateTime::from_timestamp(secs as i64, 0)
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_else(|| secs.to_string())
+    jiff::Timestamp::from_second(secs as i64)
+        .map(|dt| dt.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string())
+        .unwrap_or_else(|_| secs.to_string())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1353,7 +1353,7 @@ fn reapply_holds_and_disclose_resurrections(
             "INSERT OR IGNORE INTO legal_holds (knowledge_id, reason, held_by, held_at) \
              SELECT ?1, ?2, ?3, ?4 \
              WHERE NOT EXISTS (SELECT 1 FROM legal_holds WHERE knowledge_id = ?1)",
-            rusqlite::params![kid, reason, held_by, chrono::Utc::now().timestamp()],
+            rusqlite::params![kid, reason, held_by, jiff::Timestamp::now().as_second()],
         ) {
             Ok(n) => reapplied += n,
             Err(e) => {

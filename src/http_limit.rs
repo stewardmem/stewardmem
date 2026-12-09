@@ -270,8 +270,12 @@ pub fn spawn_rss_watchdog() {
 /// Returns 0 if the lookup fails (fail-open: don't block writes on a
 /// measurement error).
 pub(crate) fn process_rss_mib() -> u64 {
-    let mut sys = System::new();
     let pid = sysinfo::Pid::from_u32(std::process::id());
+    // sysinfo 0.40: System::new() is fallible — fail open (0) per above.
+    let mut sys = match System::new() {
+        Ok(sys) => sys,
+        Err(_) => return 0,
+    };
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::Some(&[pid]),
         false,

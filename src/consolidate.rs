@@ -542,11 +542,13 @@ pub fn find_subject_conflicts(conn: &Connection) -> Result<Vec<ConflictPair>> {
 /// mapper (`knowledge_row_to_json`), which maps the TEXT `created_at` column.
 pub(crate) fn observed_secs(s: &Option<String>) -> i64 {
     let Some(s) = s else { return 0 };
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return dt.timestamp();
+    if let Ok(dt) = s.parse::<jiff::Timestamp>() {
+        return dt.as_second();
     }
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return dt.and_utc().timestamp();
+    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", s)
+        && let Ok(zoned) = dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+    {
+        return zoned.timestamp().as_second();
     }
     0
 }

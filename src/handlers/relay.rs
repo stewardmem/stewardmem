@@ -128,7 +128,7 @@ fn crew_touch(conn: &rusqlite::Connection, domain: &str, actor: &str, run_id: i6
         "cranking",
         None,
         &[],
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     ) {
         tracing::warn!(run = run_id, "presence touch failed: {e}");
     }
@@ -189,7 +189,7 @@ pub async fn post_handover_offer(
                 &parsed,
                 steps_exist,
                 created_at,
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             ))
         })
         .await
@@ -207,7 +207,7 @@ pub async fn post_handover_offer(
     let actor = super::recall::principal_label(&principal);
     let to_resp = to.clone();
     let sla_deadline = facts.sla_deadline.unwrap_or_else(|| {
-        chrono::Utc::now().timestamp() + brain_engine_sdk::policy::Priority::P3.ttl_secs()
+        jiff::Timestamp::now().as_second() + brain_engine_sdk::policy::Priority::P3.ttl_secs()
     });
     let outcome = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool
@@ -220,7 +220,7 @@ pub async fn post_handover_offer(
             to_principal: &to,
             overlap_minutes: overlap,
             sla_deadline,
-            now: chrono::Utc::now().timestamp(),
+            now: jiff::Timestamp::now().as_second(),
         };
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
@@ -301,7 +301,7 @@ async fn decide_route(
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let moved = relay::decide_offer(tx.tx(), id, offer_id, accept, reason.as_deref(), now)
             .map_err(offer_err)?;
         let mut reply = serde_json::json!({ "offer_id": offer_id, "run_id": id, "moved": moved });
@@ -412,7 +412,7 @@ pub async fn get_ops_handovers(
                 "now must be epoch seconds",
             ));
         }
-        None => chrono::Utc::now().timestamp(),
+        None => jiff::Timestamp::now().as_second(),
     };
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;

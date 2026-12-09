@@ -114,7 +114,7 @@ impl TierState {
             .map_err(|_| anyhow::anyhow!("tier state mutex poisoned"))?;
         g.tier = Some(new_tier.to_string());
         g.number_alias = Some(alias.to_string());
-        g.updated_at = Some(chrono::Utc::now().timestamp());
+        g.updated_at = Some(jiff::Timestamp::now().as_second());
         self.persist(&g)
     }
 
@@ -163,7 +163,7 @@ async fn post_kernel(
     body: Vec<u8>,
 ) -> Result<reqwest::Response> {
     let id = uuid::Uuid::new_v4().to_string();
-    let ts = chrono::Utc::now().timestamp().to_string();
+    let ts = jiff::Timestamp::now().as_second().to_string();
     let sig = sw_sign(secret, &id, &ts, &body);
     let resp = http
         .post(url)
@@ -302,7 +302,7 @@ pub(crate) async fn crank(app: &App) -> Result<()> {
         .cloned()
         .unwrap_or_default();
     for env in envelopes {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         if !state.send_allowed_now(now) {
             tracing::warn!(
                 interval_secs = min_send_interval_secs(state.current_tier().as_deref()),
@@ -313,7 +313,7 @@ pub(crate) async fn crank(app: &App) -> Result<()> {
         if let Err(e) = deliver_one(app, wa, &env).await {
             tracing::error!("deliver failed loudly: {e:#}");
         }
-        state.record_send_attempt(chrono::Utc::now().timestamp())?;
+        state.record_send_attempt(jiff::Timestamp::now().as_second())?;
     }
     Ok(())
 }

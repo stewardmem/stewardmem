@@ -13,7 +13,7 @@ use crate::search::graph_ppr::graph_retrieve;
 use crate::search::quality::{HeuristicEstimator, Recommendation, RetrievalQualityEstimator};
 use crate::search::query::LegFilter;
 use anyhow::{Context, Result};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+
 use rusqlite::{Connection, ToSql};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -973,22 +973,20 @@ impl Default for SearchFilters {
 /// comparison of the fixed-width format; we do not honor arbitrary timezone
 /// offsets beyond RFC3339 parsing (offsets are converted to UTC).
 pub fn normalize_since(since: &str) -> Result<String> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(since) {
-        return Ok(dt
-            .with_timezone(&Utc)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string());
+    if let Ok(dt) = since.parse::<jiff::Timestamp>() {
+        return Ok(dt.strftime("%Y-%m-%d %H:%M:%S").to_string());
     }
-    if let Ok(dt) = NaiveDateTime::parse_from_str(since, "%Y-%m-%d %H:%M:%S") {
-        return Ok(dt.format("%Y-%m-%d %H:%M:%S").to_string());
+    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", since) {
+        return Ok(dt.strftime("%Y-%m-%d %H:%M:%S").to_string());
     }
     // bare date `YYYY-MM-DD` → midnight. Valid ISO-8601 date form.
-    if let Ok(d) = NaiveDate::parse_from_str(since, "%Y-%m-%d") {
-        return Ok(d
-            .and_hms_opt(0, 0, 0)
-            .expect("midnight is always valid")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string());
+    if let Ok(d) = jiff::civil::Date::strptime("%Y-%m-%d", since) {
+        return Ok(
+            jiff::civil::DateTime::new(d.year(), d.month(), d.day(), 0, 0, 0, 0)
+                .expect("midnight is always valid")
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+        );
     }
     anyhow::bail!(
         "invalid 'since' timestamp {:?}; expected ISO-8601 (RFC3339), 'YYYY-MM-DD HH:MM:SS', or 'YYYY-MM-DD'",
@@ -1834,6 +1832,39 @@ pub fn vec0_knn(
     Ok(results)
 }
 
+/// The vector leg's match half, in ONE place: dispatch on the vec0 table's
+/// readiness (the in-process migration flag), run the KNN, and fall back to the
+/// legacy scan when the virtual table is absent. The recall path's scoped
+/// thread calls this; the boot probe (service::embedding_space) calls the same
+/// function — a second copy of the dispatch or the match SQL would be a drift
+/// trap (the no-duplicates law). The ENCODE half stays with each caller: the
+/// leg encodes the query before this runs; the probe encodes via the same
+/// `Embedder` trait method.
+pub(crate) fn vector_leg_match(
+    conn: &Connection,
+    query_vec: &[f32],
+    k: usize,
+    filters: &SearchFilters,
+) -> Result<Vec<SearchResult>> {
+    // the per-query `COUNT(*) FROM
+    // vec_knowledge` probe is replaced by the process-local flag the
+    // migration path stamps (every pooled conn's DB was migrated
+    // in-process). On the impossible "flag set, table absent" case
+    // (e.g. `migrate_down_0_9_0` rehearsal) the error falls back to
+    // the legacy scan and clears the flag.
+    if !crate::migration::VEC0_READY.load(std::sync::atomic::Ordering::Relaxed) {
+        return perform_search_legacy(conn, query_vec, k, filters);
+    }
+    match vec0_knn(conn, query_vec, k, filters) {
+        Ok(r) => Ok(r),
+        Err(e) if e.to_string().contains("no such table: vec_knowledge") => {
+            crate::migration::VEC0_READY.store(false, std::sync::atomic::Ordering::Relaxed);
+            perform_search_legacy(conn, query_vec, k, filters)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// FTS5 BM25 lexical search.
 fn fts_search(
     conn: &Connection,
@@ -2295,26 +2326,7 @@ pub fn perform_search_traced(
             let vh = scope.spawn(move || -> Result<(Vec<SearchResult>, f32)> {
                 let conn = vec_pool.get().context("DB connection failed (vector)")?;
                 let t_vec = Instant::now();
-                // the per-query `COUNT(*) FROM
-                // vec_knowledge` probe is replaced by the process-local flag the
-                // migration path stamps (every pooled conn's DB was migrated
-                // in-process). On the impossible "flag set, table absent" case
-                // (e.g. `migrate_down_0_9_0` rehearsal) the error falls back to
-                // the legacy scan and clears the flag.
-                let res =
-                    if !crate::migration::VEC0_READY.load(std::sync::atomic::Ordering::Relaxed) {
-                        perform_search_legacy(&conn, &vq, overfetch, &vfilters)
-                    } else {
-                        match vec0_knn(&conn, &vq, overfetch, &vfilters) {
-                            Ok(r) => Ok(r),
-                            Err(e) if e.to_string().contains("no such table: vec_knowledge") => {
-                                crate::migration::VEC0_READY
-                                    .store(false, std::sync::atomic::Ordering::Relaxed);
-                                perform_search_legacy(&conn, &vq, overfetch, &vfilters)
-                            }
-                            Err(e) => Err(e),
-                        }
-                    }?;
+                let res = vector_leg_match(&conn, &vq, overfetch, &vfilters)?;
                 Ok((res, t_vec.elapsed().as_secs_f32() * 1000.0))
             });
             let fh = scope.spawn(move || -> (Vec<SearchResult>, f32) {
@@ -2493,11 +2505,13 @@ fn cmp_observed(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
 
 fn parse_obs(s: Option<&str>) -> i64 {
     let Some(s) = s else { return 0 };
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return dt.timestamp();
+    if let Ok(dt) = s.parse::<jiff::Timestamp>() {
+        return dt.as_second();
     }
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return dt.and_utc().timestamp();
+    if let Ok(dt) = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", s)
+        && let Ok(zoned) = dt.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+    {
+        return zoned.timestamp().as_second();
     }
     0
 }

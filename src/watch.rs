@@ -797,9 +797,8 @@ pub fn is_stale(floor_secs: u64, last_fetch_epoch: Option<i64>, now_epoch: i64) 
 // a dozen), one-level entity decode (the five XML built-ins — decoded HTML
 // stays DATA, never instructions), CDATA passthrough, and the SECURITY
 // REFUSALS: `<!DOCTYPE` / `<!ENTITY` refused BY NAME before any parsing
-// (entities are never expanded — the XXE posture). Dates parse through the
-// ALREADY-LOCKED chrono (`parse_from_rfc2822` for RSS, `parse_from_rfc3339`
-// for Atom) — no new date code.
+// (entities are never expanded — the XXE posture). Dates parse through
+// jiff (see the date helpers below).
 //
 // Honest scope: the scanner reads the recorded grammars, not arbitrary XML.
 // It does not resolve namespaces, does not handle the extreme XML corners
@@ -1236,17 +1235,131 @@ fn decode_entities(s: &str) -> String {
 /// missing date is honest absent data, not a refusal.
 fn date_rfc3339(raw: Option<String>) -> Option<String> {
     let s = raw?;
-    chrono::DateTime::parse_from_rfc3339(s.trim())
-        .ok()
-        .map(|d| d.to_rfc3339())
+    let s = s.trim();
+    let ts = s.parse::<jiff::Timestamp>().ok()?;
+    // Preserve the publisher's offset (chrono's parse + to_rfc3339 did):
+    // recover it from the string's offset suffix and render the instant
+    // in that fixed-offset zone. Bare-`Z` inputs render +00:00, exactly
+    // as chrono did. (jiff's Zoned parser wants bracket annotations, so
+    // the offset is recovered textually instead.)
+    let offset = parse_rfc3339_offset_secs(s).unwrap_or(0);
+    let offset = jiff::tz::Offset::from_seconds(offset).ok()?;
+    let zoned = ts.to_zoned_datetime(jiff::tz::TimeZone::fixed(offset));
+    Some(zoned.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string())
+}
+
+/// The ±HH:MM[:SS] offset suffix of an RFC 3339 string, in seconds.
+/// None for `Z`-suffixed (or offset-less) input.
+fn parse_rfc3339_offset_secs(s: &str) -> Option<i32> {
+    let t_pos = s.find(['T', 't'])?;
+    let rest = &s[t_pos..];
+    let sign_pos = rest.find(['+', '-'])?;
+    let off = &rest[sign_pos..];
+    let (sign, digits) = match off.as_bytes().first()? {
+        b'+' => (1, &off[1..]),
+        b'-' => (-1, &off[1..]),
+        _ => return None,
+    };
+    let digits = digits.split('[').next()?;
+    let mut parts = digits.split(':');
+    let hh: i32 = parts.next()?.parse().ok()?;
+    let mm: i32 = parts.next().map_or(Some(0), |p| p.parse().ok())?;
+    let ss: i32 = parts.next().map_or(Some(0), |p| p.parse().ok())?;
+    Some(sign * (hh * 3600 + mm * 60 + ss))
 }
 
 /// RFC-822 → RFC-3339 for RSS pubDates (lobsters: `-0600` offsets).
 fn date_rfc2822(raw: Option<String>) -> Option<String> {
     let s = raw?;
-    chrono::DateTime::parse_from_rfc2822(s.trim())
-        .ok()
-        .map(|d| d.to_rfc3339())
+    parse_rfc2822(s.trim()).map(|d| d.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string())
+}
+
+/// Minimal RFC 2822 date-time parser for RSS pubDates (jiff has no
+/// RFC 2822 parser; chrono's left with the dep-refresh migration).
+/// Accepts `[Mon, ]02 Jan 2006 15:04:05 GMT|-0600|EST` shapes: optional
+/// weekday, 1–2 digit day, English month name, 4-digit (or obs 2-digit)
+/// year, HH:MM[:SS], and a zone of GMT/UT/Z, ±HHMM, a US named zone, or a
+/// single military letter (read as UTC, per RFC 2822 §4.3). Anything else
+/// is None — a missing date is honest absent data, not a refusal.
+pub(crate) fn parse_rfc2822(s: &str) -> Option<jiff::ZonedDateTime> {
+    let mut tokens = s.split_whitespace();
+    let mut first = tokens.next()?;
+    if first.ends_with(',') {
+        first = tokens.next()?;
+    }
+    let day: i8 = first.parse().ok()?;
+    let month: i8 = match tokens.next()?.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year_raw: i32 = tokens.next()?.parse().ok()?;
+    let year: i16 = i16::try_from(if year_raw < 100 {
+        // RFC 2822 obs-year: 00–49 → 2000s, 50–99 → 1900s.
+        if year_raw < 50 {
+            year_raw + 2000
+        } else {
+            year_raw + 1900
+        }
+    } else {
+        year_raw
+    })
+    .ok()?;
+    let time = tokens.next()?;
+    let mut time_parts = time.split(':');
+    let hour: i8 = time_parts.next()?.parse().ok()?;
+    let minute: i8 = time_parts.next()?.parse().ok()?;
+    let second: i8 = time_parts.next().map_or(Some(0), |p| p.parse().ok())?;
+    if time_parts.next().is_some() {
+        return None;
+    }
+    let offset = jiff::tz::Offset::from_seconds(rfc2822_zone_offset_secs(tokens.next()?)?).ok()?;
+    let dt = jiff::civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
+    dt.to_zoned_datetime(jiff::tz::TimeZone::fixed(offset)).ok()
+}
+
+fn rfc2822_zone_offset_secs(zone: &str) -> Option<i32> {
+    let upper = zone.to_ascii_uppercase();
+    match upper.as_str() {
+        "UT" | "GMT" | "Z" => Some(0),
+        "EST" => Some(-5 * 3600),
+        "EDT" => Some(-4 * 3600),
+        "CST" => Some(-6 * 3600),
+        "CDT" => Some(-5 * 3600),
+        "MST" => Some(-7 * 3600),
+        "MDT" => Some(-6 * 3600),
+        "PST" => Some(-8 * 3600),
+        "PDT" => Some(-7 * 3600),
+        _ => {
+            if upper.len() == 1 && upper.as_bytes()[0].is_ascii_alphabetic() {
+                // Military zone: RFC 2822 §4.3 reads it as -0000 (unknown
+                // local offset); the instant is taken as UTC.
+                return Some(0);
+            }
+            let sign: i32 = match upper.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let digits = &upper[1..];
+            if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let hh: i32 = digits[..2].parse().ok()?;
+            let mm: i32 = digits[2..].parse().ok()?;
+            Some(sign * (hh * 3600 + mm * 60))
+        }
+    }
 }
 
 // ── S2: the transport (replay/live, the SA-4 discipline inherited) ──────
@@ -1533,8 +1646,8 @@ pub async fn run_tick(ctx: TickContext<'_>) -> Result<TickReport, WatchError> {
         )
         .optional()
         .map_err(WatchError::from)?
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-        .map(|d| d.timestamp());
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        .map(|d| d.as_second());
     let floor = freshness_floor_secs(lane.source_kind, lane.cadence_secs, lane.ttl_secs);
     let stale = is_stale(floor, last_fetch_epoch, ctx.now_epoch);
 
@@ -1993,5 +2106,56 @@ mod synthesis_tests {
             extract_report_text(r#"{"unrelated":1}"#),
             r#""{"unrelated":1}""#.trim_matches('"')
         );
+    }
+
+    /// The RFC 2822 reader (jiff has none; chrono's left with the
+    /// dep-refresh migration): the shapes RSS pubDates actually carry.
+    /// Instants are asserted via the rendered RFC 3339 form, offset
+    /// preserved — the same contract date_rfc2822 always had.
+    #[test]
+    fn rfc2822_parser_covers_the_live_shapes() {
+        let render =
+            |s: &str| parse_rfc2822(s).map(|z| z.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string());
+        // Numeric offset (lobsters shape).
+        assert_eq!(
+            render("Sun, 08 Nov 2026 06:55:05 -0600").as_deref(),
+            Some("2026-11-08T06:55:05-06:00")
+        );
+        // GMT + no weekday + optional seconds.
+        assert_eq!(
+            render("08 Nov 2026 06:55:05 GMT").as_deref(),
+            Some("2026-11-08T06:55:05+00:00")
+        );
+        assert_eq!(
+            render("Sun, 08 Nov 2026 06:55 GMT").as_deref(),
+            Some("2026-11-08T06:55:00+00:00")
+        );
+        // Named US zone.
+        assert_eq!(
+            render("Sun, 08 Nov 2026 06:55:05 EST").as_deref(),
+            Some("2026-11-08T06:55:05-05:00")
+        );
+        // Obs 2-digit year (RFC 2822 §4.3: 00–49 → 2000s).
+        assert_eq!(
+            render("Sun, 08 Nov 26 06:55:05 GMT").as_deref(),
+            Some("2026-11-08T06:55:05+00:00")
+        );
+        // Garbage stays absent, never a guessed date.
+        assert_eq!(render("not a date"), None);
+        assert_eq!(render("Sun, 08 Foo 2026 06:55:05 GMT"), None);
+        assert_eq!(render("Sun, 08 Nov 2026 06:55:05 XYZ"), None);
+    }
+
+    #[test]
+    fn date_rfc3339_preserves_offsets_and_accepts_z() {
+        assert_eq!(
+            date_rfc3339(Some("2024-10-07T19:34:35Z".to_string())).as_deref(),
+            Some("2024-10-07T19:34:35+00:00")
+        );
+        assert_eq!(
+            date_rfc3339(Some("2024-10-07T19:34:35+05:30".to_string())).as_deref(),
+            Some("2024-10-07T19:34:35+05:30")
+        );
+        assert_eq!(date_rfc3339(Some("2024-10-07 19:34:35".to_string())), None);
     }
 }

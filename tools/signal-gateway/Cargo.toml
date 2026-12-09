@@ -31,10 +31,12 @@ license = "AGPL-3.0-only"
 # Metadata.timestamp → client_timestamp (chrono), and SyncMessage's optional
 # fields → the `content` oneof (SyncContent::Sent). 60 tests green.
 # MEASURED and NOT cleared by the bump: bincode 1.3.3 (libsignal's workspace
-# itself pins bincode 1.3.2 at v0.105.4 — same major), atomic-polyfill
-# (postcard 1.1.3, latest, still requires heapless ^0.7), proc-macro-error2
-# (libcrux 0.0.10, which libsignal v0.105.4 also still pins). All three
-# clear only with upstream libsignal/libsignal-service releases.
+# itself pins bincode 1.3.2 at v0.105.4 — same major), proc-macro-error2
+# (libcrux 0.0.10, which libsignal v0.105.4 also still pins). Both clear
+# only with upstream libsignal/libsignal-service releases. (atomic-polyfill
+# left this list 2026-12-07: it rode heapless 0.7 via phonenumber's
+# postcard defaults — cleared by the phonenumber vendor patch below, not
+# by an upstream move.)
 presage = { git = "https://github.com/whisperfish/presage", rev = "6f630791b2c7bf3d5b00c75f5a6c94131bf79c8c" }
 presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "6f630791b2c7bf3d5b00c75f5a6c94131bf79c8c" }
 
@@ -62,7 +64,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 
 anyhow = "1.0.104"
 uuid = { version = "1.27.0", features = ["v4", "serde"] }
-chrono = { version = "0.4.45", features = ["serde"] }
+jiff = "1.1.0"
 base64 = "0.23.1"
 hmac = "0.13.0"
 sha2 = "0.11.0"
@@ -76,18 +78,34 @@ futures-util = "0.3.34"
 tempfile = "3"
 
 # ── THE RUSTSEC-2026-0459 VENDOR PATCH (the C SQLite CVE-2026-119375 fix) ───
-# libsqlite3-sys must reach >=0.39.0 (patched); two crates cap it below that
-# and NEITHER can move upstream: sqlx-sqlite 0.9.0 (the newest of its line)
-# caps <0.38, and presage-store-sqlite pins "0.36.0" explicitly — upstream
-# presage MAIN still pins 0.36.0 (verified 2026-11-14), so moving the rev
-# does not lift the cap. Both crates are therefore vendored under vendor/
-# as byte-identical upstream source with exactly ONE manifest line changed
-# each (the libsqlite3-sys req; presage-store-sqlite's sibling path dep
-# redirected to this same rev). Read vendor/README.md before touching:
-# the deltas, the re-diff drift guard, and the delete-when-upstream-moves
-# rule. This is the fix, not a documented ceiling.
+# libsqlite3-sys must reach >=0.39.0 (patched). ONE crate still caps it
+# below that and cannot move upstream: presage-store-sqlite pins "0.36.0"
+# explicitly — upstream presage MAIN still pins 0.36.0 (verified 2026-11-14,
+# re-verified at the 2026-12-07 dep round), so moving the rev does not lift
+# the cap. It is therefore vendored under vendor/ as byte-identical upstream
+# source with exactly ONE manifest line changed (the libsqlite3-sys req;
+# its sibling path dep redirected to this same rev). Read vendor/README.md
+# before touching: the deltas, the re-diff drift guard, and the
+# delete-when-upstream-moves rule. This is the fix, not a documented ceiling.
+#
+# The sqlx-sqlite half of this patch LEFT at the 2026-12-07 dep round, per
+# the vendor README's own delete-when rule: sqlx-sqlite 0.9.1 (the lock's
+# new sqlx line) widened its libsqlite3-sys req to `>=0.30.1, <0.41.0`,
+# which admits the patched 0.40.0 — the vendored copy and its [patch]
+# entry were deleted and the graph resolves sqlx-sqlite from crates.io.
+# ── phonenumber/postcard heapless patch (2026-12-07 dep-refresh) ──────
+# phonenumber (via libsignal-service) depends on postcard with DEFAULT
+# features, which enable heapless 0.7 — nine unsound advisories
+# (RUSTSEC-2026-0574..0582, patched only in heapless >= 0.9.4) plus the
+# unmaintained atomic-polyfill it drags in. phonenumber's own code uses
+# postcard only for std-type (de)serialization (`to_io` in build.rs,
+# `from_bytes` in metadata/database.rs) — no heapless types anywhere —
+# so the vendored copy (vendor/phonenumber, byte-identical upstream
+# 0.3.10+9.0.33 + the two postcard manifest lines) sets
+# default-features = false (alloc / use-std+alloc) and heapless 0.7
+# leaves the lock. See vendor/README.md.
 [patch.crates-io]
-sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
+phonenumber = { path = "vendor/phonenumber" }
 
 [patch."https://github.com/whisperfish/presage"]
 presage-store-sqlite = { path = "vendor/presage-store-sqlite" }

@@ -75,6 +75,7 @@ pub mod domains_admin;
 pub mod drift_census;
 pub mod dsar;
 pub mod edge_gate;
+pub mod embedding_space;
 pub mod entity_collisions;
 pub mod forget;
 pub mod gate;

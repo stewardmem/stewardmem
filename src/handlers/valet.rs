@@ -40,7 +40,7 @@ pub async fn post_due(
     let actor = super::recall::principal_label(&principal);
     let now = body
         .and_then(|b| b.0.now)
-        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+        .unwrap_or_else(|| jiff::Timestamp::now().as_second());
     let pool = state.pool.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
         let mut conn = pool.get().map_err(|e| format!("{e}"))?;
@@ -108,7 +108,7 @@ pub async fn get_brief(
     super::authorize(&principal, crate::auth::Action::Read, "", "global")?;
     super::authorize_role(&principal, &state.pool, "workflow")?;
     let pool = state.pool.clone();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let brief = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
         let conn = pool.get().map_err(|e| format!("{e}"))?;
         let due: Vec<serde_json::Value> = core::due(&conn, now)
@@ -197,7 +197,7 @@ pub async fn put_consent(
     super::authorize(&principal, crate::auth::Action::Write, "", "global")?;
     super::authorize_role(&principal, &state.pool, "workflow")?;
     let pool = state.pool.clone();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let conn = pool.get().map_err(|e| format!("{e}"))?;
         let res = if body.granted {

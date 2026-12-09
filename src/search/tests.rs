@@ -1063,7 +1063,7 @@ fn bare_fts_query_syntax_errors_no_longer_silently_empty() {
 // ── AUDIT R2-05: bi-temporal `?at=` compares two INCOMPATIBLE string formats
 // ────────────────────────────────────────────────────────────────────────────
 //
-// The WRITE side stores `valid_from` raw from `chrono::Utc::now().to_rfc3339()`
+// The WRITE side stores `valid_from` raw from `jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()`
 // (`src/server/router/memory.rs:1296`, via `sources::stamp_evidence`,
 // `src/sources.rs:159-165` — which performs NO normalization):
 //
@@ -1225,10 +1225,7 @@ fn audit_bitemporal_stamp_normalization_is_idempotent_and_preserves_space_format
     let mut db = fts_db();
     let extracted = crate::temporal::extract_interval(
         "was CA AG from 2011 to 2017",
-        &chrono::NaiveDate::from_ymd_opt(2026, 7, 30)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap(),
+        &jiff::civil::DateTime::new(2026, 7, 30, 12, 0, 0, 0).unwrap(),
     );
     let temporal_valid_at = extracted.valid_at.expect("extract valid_at");
     assert_eq!(temporal_valid_at, "2011-01-01 00:00:00", "fixture");

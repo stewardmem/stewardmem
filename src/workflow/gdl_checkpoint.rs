@@ -54,7 +54,7 @@ impl Checkpoint {
             "control:gdl",
             &self.json()?,
             &self.key(),
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(persist_error)?;
         Ok(())
@@ -690,7 +690,7 @@ pub(super) fn admit(
             0,
             &serde_json::to_string(&cp.case).map_err(persist_error)?,
             "active",
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(persist_error)?;
         cp.store(tx.tx())?;
@@ -771,7 +771,7 @@ fn record_denial(conn: &mut Connection, old: &Checkpoint, owner: &str) -> Result
         })
         .to_string(),
         &format!("{}:denied:{owner}", old.key()),
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     )
     .map_err(persist_error)?;
     checked_audit(
@@ -865,7 +865,7 @@ fn advance_tx(
                 &domain,
                 "troubleshoot",
                 &child_json,
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .map_err(persist_error)?;
             ids.push(id);
@@ -923,7 +923,7 @@ fn advance_tx(
                     crate::workflow::hand_down::HAND_DOWN_MATCH_ROW_KIND,
                     &payload_json,
                     &format!("run{}:control:match:{}", old.run, mark.procedure_id),
-                    chrono::Utc::now().timestamp(),
+                    jiff::Timestamp::now().as_second(),
                 )
                 .map_err(persist_error)?;
                 crate::workflow::audit_write_checked(
@@ -999,7 +999,7 @@ fn advance_tx(
         })
         .map_err(persist_error)?,
         &format!("{}:gate", next.key()),
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     )
     .map_err(persist_error)?;
     state::cas_update(
@@ -1008,7 +1008,7 @@ fn advance_tx(
         old.revision,
         &serde_json::to_string(&next.case).map_err(persist_error)?,
         &next.status,
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     )
     .map_err(persist_error)?;
     if matches!(next.terminal, Some(GdlOutcome::Resolved { .. })) {
@@ -1016,7 +1016,7 @@ fn advance_tx(
             &mut tx,
             old.run,
             &next.case,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(persist_error)?;
         // The after-action reflection capture: retrospective-only, derives
@@ -1029,7 +1029,7 @@ fn advance_tx(
             old.run,
             &next.case,
             owner,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(persist_error)?;
     }
@@ -1115,7 +1115,7 @@ pub(super) fn pause(conn: &mut Connection, cp: &Checkpoint, owner: &str) -> Resu
         "control:gdl_pause",
         &cp.json()?,
         &format!("{}:pause", cp.key()),
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     )
     .map_err(persist_error)?;
     session_log::release(tx.tx(), cp.run, owner).map_err(persist_error)?;
@@ -1159,7 +1159,7 @@ fn write_phase(
             .map_err(persist_error)?;
         }
     }
-    let batch = super::typed_evidence_for(phase, artifact, chrono::Utc::now().timestamp());
+    let batch = super::typed_evidence_for(phase, artifact, jiff::Timestamp::now().as_second());
     if !batch.is_empty() {
         crate::workflow::evidence::record(conn, run, &batch, None)
             .map_err(|e| persist_error(format!("evidence: {e:?}")))?;

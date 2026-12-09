@@ -840,6 +840,22 @@ pub fn bootstrap() -> Result<BootOutcome> {
     )?;
     info!("Migration complete (embedding_dim = {})", model.store_dim());
 
+    // ── the embedding-space witness (log-only) ────────────────────────
+    // Immediately after the rerank warm block's boot window (still
+    // effectively single-threaded) and the idempotent boot migration — the
+    // earliest point the tables are guaranteed and the store can be judged.
+    // The schema stamp cannot see "same store, wrong space": a dependency
+    // bump that moves the static embedder's space leaves the stored vectors
+    // unmatchable, silently. The probe reuses the vector leg's own
+    // encode-and-match path and names the remediation (POST /reindex) in its
+    // error. A mismatch NEVER refuses the boot — the lexical legs still
+    // serve — but the operator sees it on every restart until the store is
+    // re-embedded.
+    if let Ok(conn) = pool.get() {
+        let verdict = crate::service::embedding_space::probe_embedding_space(&conn, model.as_ref());
+        crate::service::embedding_space::log_verdict(&verdict);
+    }
+
     // ── provision the validated authority bindings ──────────────────────
     // AFTER the migration (the table must exist) and from the profile boot
     // ALREADY VALIDATED, in one audited transaction per database. A binding
@@ -856,7 +872,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
         crate::workflow::delivery::provision_bindings(
             tx.tx(),
             profile,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(|e| anyhow::anyhow!("fatal delivery binding provisioning: {e}"))?;
         tx.commit()

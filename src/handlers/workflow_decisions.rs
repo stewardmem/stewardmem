@@ -155,7 +155,7 @@ pub async fn post_handoff_decision(
             transition,
             Some(&decision_ref),
             &detail,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(|e| HandlerError::internal(e.to_string()))?;
         tx.commit()
@@ -219,7 +219,7 @@ pub async fn post_back_referral_return(
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         crate::workflow::gdl::write_back_referral_return(
             tx.tx(),
             id,

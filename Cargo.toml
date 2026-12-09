@@ -1,6 +1,6 @@
 [package]
 name = "brain-server"
-version = "1.29.53"
+version = "1.29.52"
 edition = "2024"
 rust-version = "1.98"
 description = "Local-first agent memory server: UMP 1.0 L3, zero-token embeddings, human-in-the-loop write gate, tamper-evident audit chain, DSAR/GDPR tooling."
@@ -62,7 +62,7 @@ injection-classifier = ["dep:ort", "dep:tokenizers"]
 # honoring the ROADMAP "no new heavy runtime" doctrine. The `enterprise` profile
 # activates them at boot via `embed::embedder_for_profile`. FastEmbed-rs pulls its
 # own `ort` — re-verify no version conflict with the `injection-classifier` ort at impl time.
-neural-embed = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls"]
+neural-embed = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls", "fastembed/onig"]
 # v1.28.60 "Loom": opt-in CPU parallelism for the plan's two named fan-out
 # sites (the batch-ingest embed stage; the consolidate near-dup scan's
 # pure-CPU preprocessing). OFF by default — the Jetson memory doctrine
@@ -76,7 +76,7 @@ neural-embed = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-d
 # `loom_preserves_fused_ranks`. Rayon 1.12.0 (current stable, verified on
 # crates.io 2026-09-06).
 loom = ["dep:rayon"]
-rerank-tier = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls"]
+rerank-tier = ["dep:fastembed", "fastembed/hf-hub-native-tls", "fastembed/ort-download-binaries-native-tls", "fastembed/onig"]
 # v1.20.7 "Telemetry" (M1): optional OTLP/HTTP OpenTelemetry trace export. OFF by
 # default so the default build stays byte-for-byte unchanged (zero new deps, no
 # network export on the Jetson envelope). When enabled, the four decision-critical
@@ -155,8 +155,20 @@ brain-coder-core = { path = "crates/brain-coder-core" }
 # 0.40.1 is already locked at this root, so this adds one [[package]] entry
 # and zero registry entries to the lockfile.
 brain-evolve-core = { path = "crates/brain-evolve-core" }
-# Core Embedding
-model2vec-rs = "0.5.1"
+# Core Embedding. 2026-12-07 (dep-refresh round): 0.5.1 → 0.6.0 (newest
+# stable) AND vendored (vendor/model2vec-rs — see the [patch.crates-io]
+# note at the end of this manifest): upstream 0.6.0 still pins
+# tokenizers ^0.21 (paste, RUSTSEC-2024-0436) and hf-hub ^0.4/ureq ^2
+# (indicatif 0.17 → number_prefix, RUSTSEC-2025-0119), so the vendored
+# copy carries tokenizers ^0.23.2 + hf-hub ^0.5 + ureq ^3 (one-line req
+# bumps + the ureq-3 error-shape fix in is_not_found). The behavior guard
+# is the COMMITTED golden fixture (tests/fixtures/embedder_golden.json,
+# compared by static_embedder_matches_model2vec_golden) — it anchors the
+# embedding space to the exact shipped version, so a bump that moves the
+# space reds the test instead of drifting the store silently. The 2026-12-09
+# re-cut re-lands this bump WITH the fixture and the store migration
+# (POST /reindex) that moves the vectors to the new space.
+model2vec-rs = "0.6.0"
 # v1.28 "Caliber": the neural-tier runtime (BGE-M3 dense+sparse+colbert +
 # bge-reranker-v2-m3). Optional — only pulled by `neural-embed`/`rerank-tier`.
 # 2026-10-04 bump 6.0.2 → 7.1.0. The `ort` coupling that drove
@@ -171,13 +183,33 @@ model2vec-rs = "0.5.1"
 # `host_utils.mm.o`, which needs `___isPlatformVersionAtLeast`, a symbol no
 # macOS 27 SDK ships). The 2026-10-20 lockfile refresh took 7.1.0 → 7.1.2 and
 # broke `scripts/install-service.sh` at the link step; the pins were restored
-# to 7.1.0 / rc.13 and the build linked again. The forward path is a
-# DEPLOYMENT change (ort's load-dynamic strategy, or an ONNX Runtime built
-# without the CoreML provider), so it is the operator's call — see
-# CHANGELOG.md's "the ort link failure" entry. Re-check trigger: an
+# to 7.1.0 / rc.13 and the build linked again. Re-check trigger: an
 # ort-sys release whose macOS artifact links again, or a fastembed release
 # that stops exact-pinning `ort`.
-fastembed = { version = "=7.1.0", optional = true, default-features = false }
+#
+# 2026-12-07 (dep-refresh round): the trigger FIRED — fastembed 7.1.0 →
+# 7.8.0 (the newest stable) + ort rc.13 → rc.15 (fastembed 7.8.0 still
+# exact-pins `ort = =2.0.0-rc.15`, and rc.15 is ort's newest). MEASURED on
+# this deployment (macOS 27.2 SDK): `cargo build --features neural-embed`
+# LINKS — build.rs links `libclang_rt.osx.a`, so the
+# `___isPlatformVersionAtLeast` failure no longer reproduces. Two
+# adaptations came with it: fastembed 7.8.0 moved `tokenizers/onig`
+# from its dep spec into its own default feature, so `fastembed/onig` is
+# now named in our neural-embed/rerank-tier features (default-features
+# stays off); and ort rc.15's `Session::builder(&Environment)` replaced
+# rc.13's implicit environment — screen.rs holds the process-static
+# environment (fastembed's own pattern).
+#
+# 2026-12-09 (the re-cut): the refresh's first tag never shipped — the
+# binary ran the rerank cross-encoder through ort rc.15's implicit CoreML
+# default (recalls 5–8 s, an 8.7 GB footprint, the recall cap blown — see
+# CHANGELOG §[1.29.52]'s re-cut notes). The answer is the PIN, not the
+# rollback: every ONNX session this kernel builds (rerank + classifier)
+# passes `AutoDevicePolicy::PreferCPU` explicitly. The 2026-10-21 note
+# above is closed by this; the next re-check trigger is unchanged (an ort
+# release past rc.15, or a fastembed release that stops exact-pinning
+# `ort`).
+fastembed = { version = "=7.8.0", optional = true, default-features = false }
 
 # Database Stack. 2026-08-04 audit bump (v1.12.x "Harden"): rusqlite 0.38.0 →
 # 0.40.1 raises the bundled SQLite from 3.51.1 → 3.53.2 (security fixes:
@@ -209,7 +241,17 @@ fastembed = { version = "=7.1.0", optional = true, default-features = false }
 # ZERO new dependency lines (the count stays 59); the erasure law
 # (secure_delete + wal_checkpoint + VACUUM) was re-verified on 3.54.1 by
 # IMPROVE16's pins (SA-1..SA-4) and the engine is unchanged.
-rusqlite = { version = "0.42.0", features = ["bundled"] }
+# 2026-12-07 (dep-refresh round): rusqlite 0.42.0 → 0.43.0 + r2d2_sqlite
+# 0.37.2 → 0.38.0 — the re-check trigger above FIRED: r2d2_sqlite 0.38.0
+# requires rusqlite ^0.43, so the coherent set moves together (single
+# rusqlite 0.43.0 across both workspaces, verified in both locks).
+# rusqlite 0.43.0 still rides libsqlite3-sys ^0.40.0, which bundles SQLite
+# 3.54.1 (read from the registry source's sqlite3.h) — the security act's
+# engine is unchanged again. sysinfo 0.39.6 → 0.40.5 rode the same round
+# (System::new() is fallible in 0.40; the three call sites fail soft).
+# Re-landed by the 2026-12-09 re-cut: the engine was exonerated in the
+# CoreML incident — the same 3.54.1 ships under both pins.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 # Renamed in the dependency table (the crate name `sqlite-vec` imports as
 # `sqlite_vec`, which 1.100's unused-dependency lint counts by Rust path —
 # this workspace consumes the lib by LINKAGE (`-l sqlite_vec0` in
@@ -218,7 +260,7 @@ rusqlite = { version = "0.42.0", features = ["bundled"] }
 # the dependency honest to the lint while the link law stays byte-identical.
 sqlite_vec_rs = { package = "sqlite-vec", version = "0.1.9" }
 r2d2 = "0.8.10"
-r2d2_sqlite = "0.37.2"
+r2d2_sqlite = "0.38.0"
 
 # Async Stack - Axum 0.8.x Standard
 # `sse` feature: v1.17.3 "UMP" M2 `GET /ump/subscribe` (§3.8 change feed).
@@ -268,9 +310,17 @@ blake2 = "0.11.0"
 flate2 = "1"
 # Hex encoding for HMAC signature roundtrips in webhook verification + tests.
 hex = "0.4"
-chrono = "0.4.45"
+# 2026-12-07 (dep-refresh round): chrono → jiff. chrono 0.4.45 is
+# UNMAINTAINED upstream (RUSTSEC-2026-0543, no fixed release; the advisory
+# recommends jiff/time). jiff 1.1.0 (BurntSushi) is the maintained
+# successor: Timestamp::now().as_second() replaces Utc::now().timestamp(),
+# RFC3339 parse/format via Timestamp FromStr + strftime ("%.f%:z" preserves
+# chrono's +00:00 wire shape). The deny.toml/audit.toml chrono waivers
+# leave with the root graph (see .cargo/audit.toml). Re-landed by the
+# 2026-12-09 re-cut (the rollback had brought chrono back).
+jiff = "1.1.0"
 dirs = "7.0.0"
-sysinfo = "0.39.6"
+sysinfo = "0.40.5"
 zerocopy = { version = "0.8.59", features = ["derive"] }
 uuid = { version = "1.27.0", features = ["v4", "serde"] }
 
@@ -389,9 +439,21 @@ url = "2"
 # v1.28: bumped rc.12 → rc.13 to unify with `fastembed` 5.x's exact-pinned
 # `ort = =2.0.0-rc.13` (the neural/rerank tiers pull fastembed). The injection-
 # classifier's `Session` API is stable across rc.12/rc.13; re-verify on bump.
-ort = { version = "=2.0.0-rc.13", optional = true, default-features = true }
-# 0.23 → 0.23.2: fastembed 7.1.0's floor is `^0.23.2`, so this floor moves with
-# it rather than resolving two `tokenizers` in the graph.
+# 2026-12-07 (dep-refresh round): rc.13 → rc.15 with fastembed 7.8.0 (see
+# the fastembed comment above — rc.15 links on this SDK, the link solved
+# by build.rs). The Session API did NOT stay stable this time: rc.15's
+# builder takes an explicit `&Environment` (screen.rs holds the process
+# static). The EP default is solved by the PIN: every session this kernel
+# builds passes `AutoDevicePolicy::PreferCPU` — rc.15's implicit default
+# (`MaxEfficiency`) registers CoreML on macOS and was measured pathological
+# on the rerank cross-encoder (the 2026-12-09 re-cut; CHANGELOG
+# §[1.29.52]).
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = true }
+# 0.23 → 0.23.2: fastembed's floor is `^0.23.2` (7.1.0 and 7.8.0 alike), so
+# this floor moves with it rather than resolving two `tokenizers` in the graph.
+# Vendored (see [patch.crates-io] below): the vendored copy swaps paste →
+# pastey (RUSTSEC-2024-0436) and is shared by the kernel's direct dep and
+# the vendored model2vec-rs.
 tokenizers = { version = "0.23.2", optional = true, default-features = true }
 # Loom's ordered fan-out engine (feature `loom`). Doc-comment on the feature
 # above carries the invariant + the version-verification date.
@@ -411,10 +473,16 @@ pdf-extract = "0.12.1"
 # cross-check in `src/ingest_document.rs`: pdf-extract's by-pages loop STOPS at
 # the first page that errors, so a hostile PDF could silently lose pages. The
 # cross-check compares the observed page count against the parsed tree and
-# refuses named instead of emitting a short document. Pinned to the same ^0.42
-# band pdf-extract requires, so the lock resolves ONE lopdf (0.42.0 — the
-# RUSTSEC-2026-0187 patched band).
-lopdf = "0.42"
+# refuses named instead of emitting a short document. 2026-12-07
+# (dep-refresh round): 0.42 → 0.48.0 with default features OFF — lopdf
+# 0.42 carried ttf-parser (RUSTSEC-2026-0192, unmaintained; 0.43+ moved
+# the font stack to skrifa, optional and off here) and pulled chrono via
+# its default `chrono-clock` feature. pdf-extract 0.12.1 (newest) still
+# requires lopdf ^0.42, so pdf-extract is VENDORED (vendor/pdf-extract,
+# one manifest line changed: the lopdf req) and the lock resolves ONE
+# lopdf (0.48.0 — still inside the RUSTSEC-2026-0187 patched band).
+# Re-landed by the 2026-12-09 re-cut with the vendored pdf-extract.
+lopdf = { version = "0.48.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -514,4 +582,15 @@ landlock = "0.4.7"
 
 [profile.release.package."*"]
 opt-level = 2
+
+# ── VENDORED PATCHES (2026-12-07 dep-refresh round; re-landed 2026-12-09) ────
+# Byte-identical upstream source with ONLY the manifest deltas listed in
+# vendor/README.md (the signal-gateway vendor/ precedent, root edition).
+# Each patch exists because an upstream pin blocks a security/maintenance
+# fix this tree needs; each carries its delete-when-upstream-moves trigger
+# in vendor/README.md. Read that file before touching.
+[patch.crates-io]
+pdf-extract = { path = "vendor/pdf-extract" }
+tokenizers = { path = "vendor/tokenizers" }
+model2vec-rs = { path = "vendor/model2vec-rs" }
 

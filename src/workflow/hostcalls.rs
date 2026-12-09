@@ -972,7 +972,7 @@ fn run_knowledge_suggest(host: &SqliteWorkflowHost, body: &str) -> Result<String
                    AND k.content LIKE ?3 ESCAPE '\\' LIMIT 5",
             )
             .map_err(|e| e.to_string())?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let rows = stmt
             .query_map(rusqlite::params![domain, now, pattern], |r| {
                 Ok(serde_json::json!({

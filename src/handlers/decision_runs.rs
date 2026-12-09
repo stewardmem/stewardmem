@@ -315,7 +315,7 @@ pub async fn post_decision_run(
             run_id,
             mode: inputs.mode,
             role_scope: vec![],
-            created_at: chrono::Utc::now().timestamp(),
+            created_at: jiff::Timestamp::now().as_second(),
             request_id: inputs.request_id,
             question: inputs.question,
             question_ids: inputs.question_ids,
@@ -370,7 +370,7 @@ pub async fn post_decision_run(
                     tx,
                     &crate::service::review::NewDecisionRunProposal {
                         content: &content,
-                        created_at: chrono::Utc::now().timestamp(),
+                        created_at: jiff::Timestamp::now().as_second(),
                         owner: Some(&owner),
                         domain: "global",
                         decision_run_ref: &decision_run_ref,
@@ -399,7 +399,7 @@ pub async fn post_decision_run(
             &mut conn,
             &trace,
             &citation,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
             Some(&side),
         )
         .map_err(|e| HandlerError::internal(e.to_string()))?;
@@ -588,7 +588,7 @@ pub async fn post_decision_run_replay_diff(
             run_id,
             mode: inputs.mode,
             role_scope: vec![],
-            created_at: chrono::Utc::now().timestamp(),
+            created_at: jiff::Timestamp::now().as_second(),
             request_id: inputs.request_id,
             question: inputs.question,
             question_ids: inputs.question_ids,
@@ -800,7 +800,7 @@ mod tests {
     fn seed_run(state: &AppState, domain: &str) -> i64 {
         use crate::workflow::state::test_support::insert_fresh_troubleshoot_run;
         let conn = state.pool.get().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         insert_fresh_troubleshoot_run(&conn, domain, now).unwrap()
     }
 

@@ -2640,7 +2640,7 @@ pub(crate) async fn observe_authority(
             run_id,
             &reconcile_domain,
             &reconcile_observed,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(|_| BindingRefused::Store)?;
         tx.commit().map_err(|_| BindingRefused::Store)

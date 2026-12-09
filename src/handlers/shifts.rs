@@ -61,7 +61,7 @@ pub async fn get_ops_shifts(
                 "now must be epoch seconds",
             ));
         }
-        None => chrono::Utc::now().timestamp(),
+        None => jiff::Timestamp::now().as_second(),
     };
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;

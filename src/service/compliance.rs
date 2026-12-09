@@ -81,7 +81,7 @@ pub(crate) fn record_oversight(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             reviewer_id,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
             basis,
             outcome,
             authority,
@@ -134,7 +134,7 @@ pub(crate) fn evidence_counts(conn: &Connection) -> InventoryCounts {
     // demotion path uses (`scholar::scholar_meta_floor` — one definition;
     // the HITL `retraction_override` lift counts as the resolution, so a
     // lifted row is not a finding). No ML, no model: metadata arithmetic.
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     {
         let mut stmt = conn
             .prepare("SELECT scholar_meta, freshness_review_due FROM knowledge")

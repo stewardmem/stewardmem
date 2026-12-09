@@ -30,13 +30,22 @@
 //! RRF order untouched (provenance stays `rerank_score = None`) — a recall never
 //! panics or stalls on a reranker fault. This mirrors the `screen.rs` layer-2
 //! fail-soft posture.
+//!
+//! The CPU law: every ONNX session this module builds pins
+//! `AutoDevicePolicy::PreferCPU`. ort rc.15's implicit default
+//! (`MaxEfficiency`) registers the CoreML execution provider on macOS, and on
+//! the int8-quantized DeBERTa cross-encoder — dynamic sequence lengths, small
+//! batches — that was measured pathological (5–8 s recalls against the 8 s
+//! cap, an 8.7 GB footprint; the incident record is in CHANGELOG.md's newest
+//! section). CoreML may only be re-considered through a measured canary run
+//! (`scripts/ranker-canary.sh`) — never by silently dropping the pin.
 #![cfg(feature = "rerank-tier")]
 
 use std::sync::{LazyLock, Mutex};
 
 use fastembed::{
-    OnnxSource, RerankInitOptions, RerankInitOptionsUserDefined, RerankerModel, TextRerank,
-    TokenizerFiles, UserDefinedRerankingModel,
+    AutoDevicePolicy, OnnxSource, RerankInitOptions, RerankInitOptionsUserDefined, RerankerModel,
+    TextRerank, TokenizerFiles, UserDefinedRerankingModel,
 };
 
 use crate::search::{SearchResult, SearchTelemetry};
@@ -82,7 +91,10 @@ static RERANKER: LazyLock<Option<Reranker>> = LazyLock::new(|| {
     crate::search::rerank_health::RERANK_HEALTH.loading(top_n);
     match Reranker::new(top_n) {
         Ok(r) => {
-            tracing::info!("reranker loaded: {} (top_n={top_n})", r.model_id());
+            tracing::info!(
+                "reranker loaded: {} (top_n={top_n}, auto_device=PreferCPU)",
+                r.model_id()
+            );
             crate::search::rerank_health::RERANK_HEALTH.ready(r.model_id(), top_n);
             Some(r)
         }
@@ -224,6 +236,9 @@ impl Reranker {
                     "BYO rerank model unavailable ({e}); falling back to bge-reranker-v2-m3"
                 );
                 let options = RerankInitOptions::new(RerankerModel::BGERerankerV2M3)
+                    // The CPU law (see the module header): never let ort's
+                    // implicit default register CoreML.
+                    .with_auto_device(AutoDevicePolicy::PreferCPU)
                     .with_show_download_progress(true);
                 let inner = TextRerank::try_new(options)?;
                 Ok(Self {
@@ -258,7 +273,10 @@ impl Reranker {
                     .map_err(|e| anyhow::anyhow!("missing tokenizer_config.json: {e}"))?,
             },
         );
-        let options = RerankInitOptionsUserDefined::new();
+        let options = RerankInitOptionsUserDefined::new()
+            // The CPU law (see the module header). First builder call so every
+            // later setting composes on top of it.
+            .with_auto_device(AutoDevicePolicy::PreferCPU);
         TextRerank::try_new_from_user_defined(model, options)
             .map_err(|e| anyhow::anyhow!("fastembed rerank init failed: {e}"))
     }

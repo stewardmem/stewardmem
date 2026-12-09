@@ -355,12 +355,16 @@ mod onnx {
     /// `intra` is the only thread count this build controls: the runtime runs
     /// in SEQUENTIAL mode, so there is no inter-op parallelism to configure.
     /// `deterministic_compute` is the knob that actually governs reproducible
-    /// kernels. Both are named in one place so a future change to either is a
-    /// diff against a declared value rather than an invisible edit.
+    /// kernels. `auto_device_is_prefer_cpu` declares the execution-provider
+    /// posture: the builder chain passes `AutoDevicePolicy::PreferCPU`, so
+    /// ort's implicit default (MaxEfficiency → CoreML on macOS) never fires.
+    /// All three are named in one place so a future change to any is a diff
+    /// against a declared value rather than an invisible edit.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct SessionThreads {
         pub intra: usize,
         pub deterministic_compute: bool,
+        pub auto_device_is_prefer_cpu: bool,
     }
 
     impl SessionThreads {
@@ -368,6 +372,7 @@ mod onnx {
         pub const DECLARED: Self = Self {
             intra: 1,
             deterministic_compute: true,
+            auto_device_is_prefer_cpu: true,
         };
     }
 
@@ -394,25 +399,54 @@ mod onnx {
         }
     }
 
+    /// The process environment, created once (fastembed's pattern): ONNX
+    /// Runtime allows one environment per process, so it lives in a static
+    /// for the process lifetime — the scorer is a process singleton
+    /// (`OnceLock` in `try_load`), so the lifetimes agree.
+    fn default_environment() -> anyhow::Result<ort::environment::Environment> {
+        static DEFAULT: std::sync::Mutex<Option<ort::environment::Environment>> =
+            std::sync::Mutex::new(None);
+        let mut default = DEFAULT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(environment) = default.as_ref() {
+            return Ok(environment.clone());
+        }
+        let environment = ort::init()
+            .build()
+            .map_err(|e| anyhow::anyhow!("ort environment: {e:?}"))?;
+        *default = Some(environment.clone());
+        Ok(environment)
+    }
+
     impl OnnxScorer {
         pub fn load(model_path: &str, tokenizer_path: &str) -> anyhow::Result<OnnxScorer> {
             // ort::Error is !Send/!Sync (holds raw pointers + dyn Any), so it
             // can't flow through `?` into anyhow::Result — map to a string.
             //
-            // The IMPLICIT global environment, which is what the PINNED
-            // `ort = "=2.0.0-rc.13"` provides: `Session::builder()` takes no
-            // environment there, and the explicit `EnvironmentBuilder` API
-            // arrived in rc.15. The pin is not a preference — the manifest
-            // declares `ort = "=2.0.0-rc.13"` to unify with fastembed's own
-            // exact pin, and rc.15's ONNX Runtime macOS artifact no longer
-            // links (it references `isPlatformVersionAtLeast`, which the
-            // macOS 27 SDK does not ship), so rc.15 is not reachable here.
+            // ort rc.15 (the 2026-12-07 dep round moved the pin rc.13 →
+            // rc.15 with fastembed 7.8.0): `Session::builder` takes an
+            // explicit `&Environment`. The environment is the process static
+            // above (fastembed's pattern); the session itself holds an Arc to
+            // the shared inner, so no lifetime ties the scorer to the borrow.
             //
-            // The lifetime argument is unchanged either way: this scorer
-            // loads ONCE per process (the `OnceLock` in `try_load`), so the
-            // environment's lifetime is the session's whole lifetime.
-            let session = Session::builder()
+            // The macOS artifact LINKS on this SDK — the old
+            // `___isPlatformVersionAtLeast` failure no longer reproduces;
+            // build.rs links `libclang_rt.osx.a`. The session pins
+            // `AutoDevicePolicy::PreferCPU` for the same reason the reranker
+            // does (src/search/rerank.rs's CPU law): rc.15's implicit default
+            // (`MaxEfficiency`) registers the CoreML execution provider on
+            // macOS, and that default was measured pathological on the
+            // dependency-refresh incident — a reranker running through it took
+            // 5–8 s recalls and an 8.7 GB footprint (the incident record is in
+            // CHANGELOG.md's newest section). CoreML may only be re-considered
+            // through a measured canary run, never by silently dropping the
+            // pin.
+            let environment = default_environment()?;
+            let session = Session::builder(&environment)
                 .map_err(|e| anyhow::anyhow!("ort session builder: {e:?}"))?
+                .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+                .map_err(|e| anyhow::anyhow!("ort auto device: {e:?}"))?
                 .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
                 .map_err(|e| anyhow::anyhow!("ort opt level: {e:?}"))?
                 // Both settings are READ FROM `SessionThreads::DECLARED` rather
@@ -1748,10 +1782,16 @@ mod tests {
 
         /// The declared execution contract is the one this build pins.
         ///
-        /// `ort` 2.0.0-rc.13 exposes NO getter for either setting, so this
-        /// asserts the DECLARATION, not a value read back off a live session.
-        /// Saying so is the point: a pin that claimed to verify the effective
-        /// value would be a false claim, and `ort` does not make it available.
+        /// `ort` 2.0.0-rc.15 exposes NO getter for any of the three settings
+        /// (threads, deterministic compute, or the auto-device policy), so
+        /// this asserts the DECLARATION, not a value read back off a live
+        /// session. Saying so is the point: a pin that claimed to verify the
+        /// effective value would be a false claim, and `ort` does not make it
+        /// available. The auto-device declaration is the third leg: the
+        /// builder chain in `load` passes `AutoDevicePolicy::PreferCPU` and
+        /// nothing else — rc.15's implicit `MaxEfficiency` default registers
+        /// CoreML on macOS, and that default was measured pathological on the
+        /// rerank cross-encoder (the CPU law, src/search/rerank.rs).
         #[test]
         fn declared_execution_contract_is_the_pinned_one() {
             let d = onnx::SessionThreads::DECLARED;
@@ -1761,6 +1801,12 @@ mod tests {
                 "deterministic compute must be ON: the default kernels are documented as \
                  faster but 'may introduce slight variance', which is exactly the \
                  host-dependent output this round exists to pin"
+            );
+            assert!(
+                d.auto_device_is_prefer_cpu,
+                "the auto-device policy must be declared PreferCPU: rc.15's implicit \
+                 default (MaxEfficiency) registers CoreML on macOS, which was measured \
+                 pathological on this workload — the CPU law pins the declaration"
             );
         }
 

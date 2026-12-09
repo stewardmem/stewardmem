@@ -1996,7 +1996,7 @@ pub(crate) fn parse_kb_cite(s: &str) -> Option<i64> {
 /// ride the triage instruction and the gate, and the durable record is the
 /// artifact's server-stamped `confirmed_matches`.
 pub(crate) fn triage_knowledge_hits(conn: &Connection, domain: &str, ticket: &str) -> Vec<KbHit> {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     super::kcs::reuse_candidates(conn, domain, ticket, now)
         .into_iter()
         .map(|(id, title, _content, valid_from, valid_to)| KbHit {
@@ -5009,7 +5009,7 @@ fn soft_handoff_row_in_tx(
             .and_then(|v| v["justification"].as_str().map(|s| !s.trim().is_empty()))
             .unwrap_or(false)
     });
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     session_log::append(conn, run_id, "control:soft_handoff", &payload, &key, now)
         .map_err(checkpoint::persist_error)?;
     // The unjustified-revisit law: a fired evaluation on an
@@ -5086,7 +5086,7 @@ fn escalation_offer_in_tx(
         .chars()
         .take(crate::workflow::relay::MAX_PRINCIPAL_LEN)
         .collect::<String>();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let domain: String = conn
         .query_row(
             "SELECT domain FROM workflow_runs WHERE id = ?1",
@@ -5152,7 +5152,7 @@ fn handoff_handover_in_tx(
     phases_completed: u32,
     attempt: u32,
 ) -> Result<(), LoopError> {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
 
     // The case path as tree entries: one per completed phase,
     // chained oldest→newest. Idempotent keys make a re-record a
@@ -5359,7 +5359,7 @@ fn resolved_back_referral_row_in_tx(
         .as_ref()
         .map(|t| t.priority.clone())
         .unwrap_or_default();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     // Same completeness law as the handoff writer above, for the same
     // reason: a gate nothing calls is not a gate.
     let problems = contract.attachment_errors();
@@ -5390,7 +5390,7 @@ fn adversarial_row_in_tx(
         "control:adversarial_recheck",
         &payload,
         &key,
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     )
     .map_err(checkpoint::persist_error)?;
     Ok(())
@@ -5505,7 +5505,7 @@ impl Satellites {
             && let Some(t) = case.triage.as_ref()
             && let Some(window) = sla_seconds(&t.priority)
         {
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             sla_armed_row_in_tx(
                 conn,
                 self.run_id,
@@ -13416,7 +13416,7 @@ all VDs not; fw 2.10 flashed last week; tsr://node-042 sel://events";
     /// prior resolved troubleshoot runs in the same domain (one day old).
     /// Returns the census `now` the capture path will measure against.
     fn seed_repeater_priors(path: &std::path::Path, priors: usize) -> i64 {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let conn = Connection::open(path).unwrap();
         conn.execute(
             "UPDATE workflow_runs SET created_at = ?1 WHERE id = 1",

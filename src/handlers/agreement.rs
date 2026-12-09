@@ -163,7 +163,7 @@ pub async fn post_agreement_label(
         .map(|p| p.sub.clone())
         .unwrap_or_else(|| "loopback".into());
     let slot = crate::workflow::agreement::slot_for_principal(&who);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let run_id = body.run_id;
     let subject_id = body.subject_id.clone();
     let reviewer_id = who.clone();

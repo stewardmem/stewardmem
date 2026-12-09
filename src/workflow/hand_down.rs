@@ -500,7 +500,7 @@ pub(crate) fn hand_down_in_tx(
         ));
     }
     let key = format!("handdown:{}:{}", mark.procedure_id, mark.conformance.run_id);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let (inserted, _seq) = session_log::append(
         conn,
         procedure_id,

@@ -55,7 +55,7 @@ pub async fn post_delivery_run(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let who = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let CreateRunBody {
         domain,
         goal,
@@ -146,7 +146,7 @@ pub async fn post_delivery_advance(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let actor = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
 
     // The artifact is UNTRUSTED input at this boundary: it is executor-produced
     // and arrives from a client, so it is screened exactly as `/propose`
@@ -224,7 +224,7 @@ pub async fn post_delivery_answer(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let actor = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let answered = tokio::task::spawn_blocking(move || {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         delivery::answer(
@@ -268,7 +268,7 @@ pub async fn post_delivery_gates(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let actor = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let verdict = tokio::task::spawn_blocking(move || {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         delivery::gates(
@@ -323,7 +323,7 @@ pub async fn get_delivery_attestations(
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
 
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let read = tokio::task::spawn_blocking(move || {
         let conn = pool.get().map_err(HandlerError::db_down)?;
         crate::workflow::attestations::read_surface(&conn, id, now).map_err(|refusal| {
@@ -374,7 +374,7 @@ pub async fn get_delivery_replay_verify(
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
 
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let report = tokio::task::spawn_blocking(move || {
         let conn = pool.get().map_err(HandlerError::db_down)?;
         delivery::replay_verify(&conn, id, now).map_err(delivery_error)
@@ -407,7 +407,7 @@ pub async fn get_delivery_trace(
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
 
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let listing = tokio::task::spawn_blocking(move || {
         let conn = pool.get().map_err(HandlerError::db_down)?;
         delivery::trace_listing(&conn, id, now).map_err(delivery_error)
@@ -572,7 +572,7 @@ pub async fn post_delivery_release(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let who = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let created = tokio::task::spawn_blocking(move || {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         crate::workflow::releases::create_release(
@@ -628,7 +628,7 @@ pub async fn post_delivery_release_approve(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let who = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let scope = body.scope.unwrap_or_else(|| "promote".to_string());
     let approved = tokio::task::spawn_blocking(move || {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -680,7 +680,7 @@ pub async fn post_delivery_release_promote(
     super::authorize_role(&principal, &pool, "workflow")?;
 
     let who = super::recall::principal_label(&principal);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let confirm = body.confirm.unwrap_or(false);
     let verdict = tokio::task::spawn_blocking(move || {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -754,7 +754,9 @@ pub async fn post_delivery_due(
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
 
-    let now = body.now.unwrap_or_else(|| chrono::Utc::now().timestamp());
+    let now = body
+        .now
+        .unwrap_or_else(|| jiff::Timestamp::now().as_second());
     let who = super::recall::principal_label(&principal);
     // Absent config is a REFUSAL, not an empty scope: a crank whose secret
     // root cannot be resolved is one that cannot dispatch, and treating that
@@ -1078,7 +1080,7 @@ pub async fn get_delivery_outcomes(
     let pool = super::resolve_domain_pool(&state.registry, Some(&domain))?;
     super::authorize_role(&principal, &pool, "workflow")?;
 
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let outcomes = tokio::task::spawn_blocking(move || {
         let conn =
             pool.get()
