@@ -335,7 +335,7 @@ a queue-clearer.
 |---|---|---|
 | `BRAIN_PROPOSAL_TTL_SECS` | 7 days | How long a proposal can sit pending. Expiry auto-rejects with an audit row. |
 | Plugin `captureMode` | `proposal` | Whether auto-capture routes through the review queue (`proposal`) or writes directly (`direct`, still screen-gated). |
-| `BRAIN_INJECTION_THRESHOLD_HIGH/LOW` | `0.9` / `0.7` | Classifier banding thresholds: ≥ high → reject, ≥ low → quarantine. Flippable without restart. |
+| `BRAIN_INJECTION_THRESHOLD_HIGH/LOW` | `0.9` / `0.7` | Classifier banding thresholds: ≥ high → reject under `INJECTION_POLICY=reject` (quarantine under the default posture), ≥ low → quarantine. Flippable without restart. |
 | `INJECTION_POLICY` | `quarantine` | `reject` vs `quarantine` for screen hits. |
 | PII control | read-time | Deterministic output redaction for principals without `pii:read`; no write-time placeholder vault. |
 | `BRAIN_WRITE_POSTURE` | `open` | When set to `review`, six agent-facing write surfaces convert into proposals — agents propose, operators dispose. Unknown values refuse boot. |

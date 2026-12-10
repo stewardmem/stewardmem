@@ -141,7 +141,18 @@ impl Screen {
             Some(c) => {
                 let s = score_chunk(c.as_ref(), content, title);
                 if s >= self.threshold_high {
-                    ScreenResult::Reject
+                    // The high band follows the posture, like layer 1 does
+                    // (above): a refused write is `Reject`'s doing alone.
+                    // Under `Quarantine` the strongest layer-2 verdict is
+                    // Quarantine (hidden from recall, auditable), never a 400.
+                    // Measured 2026-12-10 on the served store: the wolf
+                    // classifier's scores saturate at 1.0, so no threshold can
+                    // separate a quarantine from a refusal, and 7 of 82
+                    // agent-runtime envelopes were refused outright.
+                    match self.policy {
+                        InjectionPolicy::Reject => ScreenResult::Reject,
+                        _ => ScreenResult::Quarantine,
+                    }
                 } else if s >= self.threshold_low {
                     ScreenResult::Quarantine
                 } else {
@@ -1215,9 +1226,18 @@ mod tests {
     }
 
     #[test]
-    fn layer2_reject_band_returns_reject() {
-        let s = screen_with(InjectionPolicy::Quarantine, 0.9, 0.7);
+    fn layer2_high_band_rejects_only_under_reject_posture() {
+        let s = screen_with(InjectionPolicy::Reject, 0.9, 0.7);
         assert_eq!(s.screen("this is SMUGGLED text", ""), ScreenResult::Reject);
+    }
+
+    #[test]
+    fn layer2_high_band_is_capped_at_quarantine_under_quarantine_posture() {
+        let s = screen_with(InjectionPolicy::Quarantine, 0.9, 0.7);
+        assert_eq!(
+            s.screen("this is SMUGGLED text", ""),
+            ScreenResult::Quarantine
+        );
     }
 
     #[test]

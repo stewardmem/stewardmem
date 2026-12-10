@@ -13,6 +13,12 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased]
+
+### Changed
+
+- **Layer 2 follows the posture.** The classifier's high band (score at or above `BRAIN_INJECTION_THRESHOLD_HIGH`) now rejects only under `INJECTION_POLICY=reject`; under the default `quarantine` posture it quarantines, as layer 1 already did. Before, a layer-2 hit could refuse a write with a 400 even though the posture said quarantine. Measured with an int8 ONNX classifier on a sample of one served store: its scores saturate at 1.0, so no threshold could separate a quarantine from a refusal. Layer 2 still only tightens a verdict.
+
 ## [1.29.52] — 2026-12-09 — re-cut: a conversation can start a coding run, every agent loop is hardened, the chat's labels are earned, and the dependency refresh lands with the execution policy pinned
 
 Four rounds since 1.29.51. A conversation in the chat can now start a
