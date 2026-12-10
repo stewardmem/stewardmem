@@ -59,6 +59,28 @@ pack follows the two-door rule (explicit `GDL_R10_PACK_DIR` = fail-closed
 operator request; plain absence on CI = named skip —
 `src/handlers/case_run.rs`).
 
+## The App Store edition's second half (operator-side)
+
+`scripts/release-app-store.sh` builds, signs and uploads the pkg and records
+the uploaded build number in `target/StewardMem-MAS.build-number`. Then, on
+the same machine:
+
+```sh
+scripts/release-app-store-submit.py --api-issuer <issuer> --api-key <keyid> \
+    --notes-from <X.Y.Z> --dry-run     # reads only; prints every write
+scripts/release-app-store-submit.py --api-issuer <issuer> --api-key <keyid> \
+    --notes-from <X.Y.Z>               # prepares the version, stops before review
+scripts/release-app-store-submit.py ... --notes-from <X.Y.Z> --submit
+```
+
+It waits for the build to process, finds or creates the macOS version (the
+shell's marketing version, release type MANUAL), sets What's New from that
+CHANGELOG section's `### Release notes`, and attaches the build. Submission
+for review happens only with `--submit`. The privacy label, age rating,
+screenshots and review notes stay the operator's acts in App Store Connect.
+`--self-test` checks the offline parts. Never run it in public CI: the API
+key stays on the operator's machine.
+
 ## Badges are facts, not hand-typed claims
 
 `scripts/badges.sh` derives the version from `Cargo.toml` and the test count

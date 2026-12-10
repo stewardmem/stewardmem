@@ -337,6 +337,9 @@ fi
 iTMSTransporter -m upload -assetFile "$PKG" \
   -apiIssuer "$API_ISSUER" -apiKey "$API_KEY" \
   || fail "the Transporter submission failed — inspect the ASC record; this lane does not retry."
+# Record the uploaded build number so the second half of the lane
+# (scripts/release-app-store-submit.py) attaches exactly this build.
+printf %s "$BUILD_NUMBER" > target/StewardMem-MAS.build-number
 echo ">> submitted. The ASC record, the 'Data Not Collected' privacy label, and the"
 echo "   TestFlight Test Information are OPERATOR acts (§5) — code cannot do them."
 echo "   Test Information says: on-device generation only in this build; a named"
