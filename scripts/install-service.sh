@@ -534,6 +534,49 @@ else
 	ok "BRAIN_RERANK_MODEL_DIR=$CLS_RERANK_DIR installed (absolute dir; CWD-relative is refused by the server)"
 fi
 
+# 2g.1. The rerank window + the pack's relevance weights (the 2026-12-09
+#     operator round, measured on the served store). Both are GUARDED
+#     inserts — provisioned when absent, operator-set values untouched
+#     (the same law the write posture's guarded insert pins):
+#
+#     BRAIN_RERANK_TOP_N=20: the compiled default is 10, which leaves
+#     grounding candidates unscored and starves the evidence pack (the
+#     measured live case: the nattokinase FAQ chunk fell out of the
+#     chat fence). 50 was measured FAILING on CPU — two of three
+#     limit-32 recalls blew the kernel's 8s budget (503) and RSS
+#     ballooned 2.9-3.6 GB; 20 measured GREEN — 3x 200s at 2.9-3.9s.
+#     MUST be a plist STRING: launchd silently drops integer entries,
+#     and the env read falls back to the compiled default (a silent
+#     20 -> 10 regression shaped exactly like the starvation above).
+#     PACKING_WEIGHTS=0.7,0.1,0.1,0.1: relevance-dominant packing —
+#     the paper-default balance (0.4/0.2/0.2/0.2) admitted off-topic
+#     rows into the chat fence while on-topic chunks fell out.
+CURRENT_TOP_N="$(plutil -extract EnvironmentVariables.BRAIN_RERANK_TOP_N raw "$PLIST" 2>/dev/null || true)"
+if [[ -z "$CURRENT_TOP_N" ]]; then
+	plutil -insert EnvironmentVariables.BRAIN_RERANK_TOP_N -string "20" "$PLIST"
+	ok "BRAIN_RERANK_TOP_N=20 installed (string; measured desktop pick — 10 starves the pack, 50 blows the 8s budget)"
+else
+	# Repair the launchd trap: an integer-typed entry is silently DROPPED
+	# from the job env, so the value must be normalized to a string. The
+	# xml1 shape is stable: <key>NAME</key> then the type line directly
+	# after it — collapse whitespace and match the flattened pair.
+	PLIST_XML="$(plutil -convert xml1 -o - "$PLIST" | tr -d '[:space:]')"
+	if [[ "$PLIST_XML" == *'<key>BRAIN_RERANK_TOP_N</key><integer>'* ]]; then
+		plutil -remove EnvironmentVariables.BRAIN_RERANK_TOP_N "$PLIST"
+		plutil -insert EnvironmentVariables.BRAIN_RERANK_TOP_N -string "$CURRENT_TOP_N" "$PLIST"
+		ok "BRAIN_RERANK_TOP_N=$CURRENT_TOP_N normalized to string (integer entries are dropped by launchd)"
+	else
+		ok "BRAIN_RERANK_TOP_N=$CURRENT_TOP_N kept (operator-set; untouched)"
+	fi
+fi
+CURRENT_WEIGHTS="$(plutil -extract EnvironmentVariables.PACKING_WEIGHTS raw "$PLIST" 2>/dev/null || true)"
+if [[ -z "$CURRENT_WEIGHTS" ]]; then
+	plutil -insert EnvironmentVariables.PACKING_WEIGHTS -string "0.7,0.1,0.1,0.1" "$PLIST"
+	ok "PACKING_WEIGHTS=0.7,0.1,0.1,0.1 installed (relevance-dominant evidence packing)"
+else
+	ok "PACKING_WEIGHTS=$CURRENT_WEIGHTS kept (operator-set; untouched)"
+fi
+
 # 2h. The /app seat's dist (plan 19 S1): pin the shell build as an absolute
 #     BRAIN_CLIENT_DIST in the launchd plist, replacing any prior value —
 #     the Dioxus-era key pointed at client/dist, which the decommission

@@ -15513,6 +15513,48 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 
 # END — historical agent execution log
 
+# Agent Execution Log — StewardMem
+
+## The operator-config durability round (2026-12-09, session post-v1.29.52-re-cut)
+
+> **Scope: installer + docs only — no kernel code, no wire change, no schema
+> move.** The session diagnosed the served chat's "short answers" class on the
+> 16 GB M1 deployment and landed its fixes as operator config; this round makes
+> them durable. THE DIAGNOSIS CHAIN (all measured on the served store): (1) the
+> seated kernel was the PRE-re-cut 1.29.52 (the DMG-era seat, Dec 8 19:30; the
+> version string was reused by the re-cut so "up to date" lied) — its reranker
+> ran on ort rc.15's implicit CoreML execution provider and every recall blew
+> the 8s budget (503 recall timed out → chat grounding degraded → the
+> deterministic abstain). Fixed by installing the re-cut build
+> (scripts/install-service.sh, PreferCPU pin verified in the boot log). (2)
+> rerank window 10 starved the chat evidence pack: the nattokinase FAQ chunk
+> (knowledge 10489) fell out of the fence and the writer truthfully answered
+> from the thinner evidence ("does not list specific items"). Measured: 50 →
+> 2/3 limit-32 recalls 503 + RSS 2.9–3.6 GB; 10 → green but starving; **20 →
+> green (3× 2.9–3.9s)**. (3) the paper-default packing balance admitted
+> off-topic rows (a skill-cluster stub) while on-topic chunks fell out;
+> PACKING_WEIGHTS=0.7,0.1,0.1,0.1 landed. THE DURABILITY (this round):
+> scripts/install-service.sh provisions both values as GUARDED inserts
+> (absent → insert; operator-set → untouched) and REPAIRS the launchd trap
+> where an integer-typed BRAIN_RERANK_TOP_N entry is silently dropped from the
+> job env (normalizes to string — the exact failure this deployment hit via
+> PlistBuddy's integer Add). The repair path was executed against a plist COPY
+> (fixture: integer 10 + absent weights → repaired '10' str + weights
+> inserted); bash -n green. docs/configuration.md's two rows now carry the
+> measured defaults, the string-type warning, and the installer's provisioned
+> values. THE VERIFICATION STATE (live, post-config): every turn mlx_native,
+> support verdicts supported with quoted-verbatim claims, zero recall timeouts
+> since the re-cut seat, kernel RSS 1.65 GB + bridge 200 MB. LEFT FOR THE
+> OPERATOR (unchanged): the store's content ceiling (knowledge frozen at Oct 9;
+> 5,977 proposals pending under the review posture), the openclaw gateway
+> crash-loop (missing dist/index.js — no workspace ingestion), and the
+> compiled fence constants (EVIDENCE_MAX_HITS=6, EVIDENCE_HIT_CAP_CHARS=1000,
+> EVIDENCE_TOTAL_CAP_CHARS=4000 in cascade.rs) whose widening is a code round
+> with its pins, not config. The 1,024-token writer budget is NOT a richness
+> lever: it is the child's own clamp (provider_afm mirror pin) and the served
+> turns use ≤ 46% of it — answers stop on evidence exhaustion, which is the
+> design.
+
 > **RELEASE v1.29.50 — THE SCAFFOLD REGISTRY'S FOUNDATION + THE DOCS TRUTH
 > PASS (2026-11-28, the release wrap per docs/release-checklist.md):** the
 > session ran three arcs and the wrap folds them. (1) SI0 S0–S2 (the plans
