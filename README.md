@@ -7,10 +7,10 @@ One open-source Rust binary. One SQLite file. No cloud, no account, no subscript
 Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewardmem.github.io/stewardmem](https://stewardmem.github.io/stewardmem/) · Mac app beta: [TestFlight](https://testflight.apple.com/join/m3JyRhbH)
 
 <p align="center">
-  <a href="#"><img alt="Version 1.29.52" src="https://img.shields.io/badge/version-1.29.52-blue.svg"></a>
+  <a href="#"><img alt="Version 1.29.53" src="https://img.shields.io/badge/version-1.29.53-blue.svg"></a>
   <a href="#proof-not-promises"><img alt="4455 tests passed" src="https://img.shields.io/badge/tests-4455%20passed-brightgreen.svg"></a>
-  <a href="openapi.yaml"><img alt="OpenAPI 1.29.52" src="https://img.shields.io/badge/OpenAPI-1.29.52-6b4bff.svg"></a>
-  <a href="sbom/brain-server-1.29.52.cdx.json"><img alt="CycloneDX 1.5 SBOM" src="https://img.shields.io/badge/SBOM-CycloneDX%201.5-013243.svg"></a>
+  <a href="openapi.yaml"><img alt="OpenAPI 1.29.53" src="https://img.shields.io/badge/OpenAPI-1.29.53-6b4bff.svg"></a>
+  <a href="sbom/brain-server-1.29.53.cdx.json"><img alt="CycloneDX 1.5 SBOM" src="https://img.shields.io/badge/SBOM-CycloneDX%201.5-013243.svg"></a>
 </p>
 
 *The test count comes from the build, never from a hand (`scripts/badges.sh --verify-count`; not selfcheck-verified, the cheap check cannot count tests, the CI badge-drift gate does that on every release tag).*

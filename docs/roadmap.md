@@ -11,7 +11,11 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.52 re-cut, 2026-12-09: the
+**v1.29.x — the current server line (1.29.53, 2026-12-10: the optional
+layer-2 injection classifier's high band follows the posture — a hit
+quarantines unless `INJECTION_POLICY=reject` — the installer provisions
+the measured rerank window and packing weights, and the App Store lane's
+bundle law is corrected; the wire is unchanged. Before it, the 1.29.52 re-cut, 2026-12-09: the
 dependency refresh re-lands forward with the execution policy pinned —
 ort rc.15's CoreML-default execution provider made the rerank cross-encoder
 pathological on macOS (the 2026-12-08 incident: the recall budget timing out

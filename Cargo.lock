@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "brain-server"
-version = "1.29.52"
+version = "1.29.53"
 dependencies = [
  "aes-gcm",
  "aho-corasick",

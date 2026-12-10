@@ -13,11 +13,60 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [Unreleased]
+## [1.29.53] — 2026-12-10 — the injection classifier's high band follows the posture, the installer provisions the rerank window, and the App Store lane's bundle law is corrected
 
-### Changed
+A small release. The optional layer-2 injection classifier can no longer
+refuse a write when the posture says quarantine: its strongest verdict is
+now quarantine unless `INJECTION_POLICY=reject`. The installer provisions
+the measured rerank window and relevance-dominant packing weights on a
+desktop install. The App Store lane's bundle checks are corrected for the
+sidecar and the resource-only metallib bundle. The wire is unchanged.
 
-- **Layer 2 follows the posture.** The classifier's high band (score at or above `BRAIN_INJECTION_THRESHOLD_HIGH`) now rejects only under `INJECTION_POLICY=reject`; under the default `quarantine` posture it quarantines, as layer 1 already did. Before, a layer-2 hit could refuse a write with a 400 even though the posture said quarantine. Measured with an int8 ONNX classifier on a sample of one served store: its scores saturate at 1.0, so no threshold could separate a quarantine from a refusal. Layer 2 still only tightens a verdict.
+### Release notes
+
+**Changed**
+
+- **Layer 2 follows the posture.** A classifier score at or above
+  `BRAIN_INJECTION_THRESHOLD_HIGH` now rejects only under
+  `INJECTION_POLICY=reject`; under the default `quarantine` posture it
+  quarantines, as layer 1 already did. Before, a layer-2 hit could refuse
+  a write with a 400 while the posture said quarantine. Layer 2 still only
+  tightens a verdict, and the classifier remains an optional artifact the
+  operator supplies (`dc3e9322`).
+
+**Improvements**
+
+- **The installer provisions the rerank window and the packing weights.**
+  `BRAIN_RERANK_TOP_N=20` and `PACKING_WEIGHTS=0.7,0.1,0.1,0.1` are
+  inserted when absent; operator-set values are untouched, and an
+  integer-typed top-N entry is repaired to a string (launchd drops
+  integers) (`f0c30d13`).
+- **The App Store overlay carries the OCR sidecar, and the metallib
+  bundle is sealed, not entitled.** The MAS merge chain now stages and
+  bundles the sidecar the direct lane already carried, and a
+  resource-only bundle is signed plain and verified against its own
+  seal (`9b8a192d`, `100d7ea4`).
+- **The README and install page point at the Mac app beta** and the
+  zero-build install path (`03d21e68`).
+
+### Engineering record
+
+Range `v1.29.52..v1.29.53`: `9b8a192d`, `100d7ea4`, `03d21e68`,
+`dc3e9322`, `f0c30d13`, and this release commit.
+
+- Measured on one served store with the bench `fpr` harness and an int8
+  two-class ONNX head: the classifier's scores saturate at 1.0 for
+  confident hits, and the config clamps thresholds to 1.0, so no
+  threshold separated a quarantine from a refusal (identical counts from
+  0.9/0.7 through 1.0/1.0). The high band therefore follows the posture
+  instead of a retune. Layer-1-only and classifier-on false-positive
+  rates on the benign corpus were 5/516 and 5/516 for the 58 MB edge
+  model, and 5/516 and 238/516 for the 268 MB model, which was not
+  adopted.
+- The kernel in the desktop app is built without `injection-classifier`,
+  so layer 2 is absent there; this change is inert in the app.
+- The test census and the README badge are re-derived (4455).
+- No wire change: `openapi.yaml` `version` and `x-api-version` move with the release stamp (the self-check pins the pair to `Cargo.toml`); no path or schema moved.
 
 ## [1.29.52] — 2026-12-09 — re-cut: a conversation can start a coding run, every agent loop is hardened, the chat's labels are earned, and the dependency refresh lands with the execution policy pinned
 

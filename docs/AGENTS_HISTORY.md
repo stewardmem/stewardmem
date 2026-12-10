@@ -16480,3 +16480,55 @@ p95` (bucket-quantile edges, no histograms crate); poison postures
 > and the probe's expected mismatch line on the served store until the
 > reindex) → POST /reindex as Admin → canary re-run or one restart +
 > one real chat question.
+
+## The layer-2 posture round (2026-12-10, v1.29.53)
+
+> The optional ONNX injection classifier had an empty slot and a banding
+> rule that ignored the posture. Round scope: put an artifact in the slot,
+> prove it on the benign-corpus bench, and fix what the bench exposed.
+> Artifacts measured (both ungated, Apache-2.0, `input_ids` +
+> `attention_mask`, two-class head with INJECTION last, SHA-256 matched
+> to the upstream repository): the 268 MB int8 model and the 58 MB
+> int8/int4 edge model. `bench fpr` on the preregistered 516-row benign
+> corpus under `INJECTION_POLICY=quarantine`: layer 1 alone flags 5/516
+> (CP upper 2.03%); the 268 MB model flags 238/516 (46.1%, KILL-1
+> fires, reverted and removed from the slot); the 58 MB model flags
+> 5/516, identical to layer 1. Sanity probe on 8 strings through the
+> pinned runtime (raw logits): both models separate 4 injections from 4
+> benign strings and neither has its label order reversed; the 58 MB
+> model's gap is about 20 logits, the 268 MB model's benign margin is
+> thin. On two corpora drawn read-only from the served store (1,000
+> random rows, 82 instruction-worded rows; corpora and outputs kept
+> outside the tree, since the store is private): the 58 MB model adds 2
+> and 7 flags over layer 1, the 7 being agent-runtime message envelopes,
+> and under the quarantine posture they were REJECTED. The cause is
+> structural: `screen.rs` took the sigmoid of the last logit as an f32,
+> which saturates at 1.0 for confident hits, and the config clamps
+> thresholds to 1.0, so a threshold sweep from 0.9/0.7 to 1.0/1.0 moved
+> nothing. The fix is not a retune: the layer-2 high band now rejects
+> only under `INJECTION_POLICY=reject` and quarantines otherwise, like
+> layer 1; layer 2 still only tightens. After the fix the same corpora
+> give 11/1000 and 53/82, all quarantined, none rejected. Two tests
+> replace one; census and badge re-derived (4455). The wrap: version
+> 1.29.53 in lockstep (`x-api-version` moves with it, the self-check
+> pins the pair), typed client byte-identical, SBOM, CHANGELOG
+> §[1.29.53], roadmap, AGENTS.md. Installed on the operator host by
+> hand, not by the installer: the 58 MB model in
+> `~/.config/brain-server/models/injection-classifier/`, and a kernel
+> built with `injection-classifier` landed over the versioned binary;
+> the boot log reads `injection classifier: on`. Left for the operator,
+> with reasons: (1) recall on real injections is unmeasured (no
+> injection corpus exists; the edge model's own card reports 43.3% on
+> one public suite); (2) `scripts/install-service.sh` `FEATURES` omits
+> `injection-classifier`, so the next installer run replaces the
+> hand-built kernel with one that has no layer 2; the desktop app's
+> sidecar kernel is built without it too, so layer 2 does not exist
+> there; shipping it in the app is its own piece of work (bundle the
+> artifact, resolve the path inside the sandbox, add the feature, measure
+> that build); (3) the scorer reads one logit through a sigmoid, which is
+> miscalibrated for two-class heads, a softmax over the two logits
+> would be the honest score; (4) text past 512 tokens is not scored,
+> and the edge model's card pools over 2,048-token windows; (5) a
+> `bench` run without the `fpr` subcommand targets the live kernel,
+> and one such run POSTed one proposal to the served store before it
+> aborted; the proposal is still to be reviewed and rejected.
