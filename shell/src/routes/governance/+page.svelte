@@ -24,6 +24,7 @@
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Card } from '#lib/components/ui/card/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
 	let domains = $state<GovernanceRead<readonly DomainRow[]> | null>(null);
 	let roles = $state<GovernanceRead<readonly RoleRow[]> | null>(null);
@@ -74,7 +75,14 @@
 	<section class="grid gap-3" aria-labelledby="governance-domains">
 		<h2 id="governance-domains" class="text-base font-semibold">{m['governance.domains']()}</h2>
 		{#if domains === null}
-			<p aria-busy="true" class="text-sm text-muted-foreground">{m['governance.loading']()}</p>
+			<div aria-busy="true" data-testid="governance-loading">
+				<span class="sr-only" role="status">{m['governance.loading']()}</span>
+				<div class="space-y-2" aria-hidden="true">
+					<Skeleton class="h-14 w-full rounded-xl" />
+					<Skeleton class="h-14 w-full rounded-xl" />
+					<Skeleton class="h-14 w-full rounded-xl" />
+				</div>
+			</div>
 		{:else if domains.kind === 'ok'}
 			{#if domains.value.length === 0}
 				<p class="text-sm text-muted-foreground" data-testid="governance-domains-empty">
@@ -111,7 +119,14 @@
 	<section class="grid gap-3" aria-labelledby="governance-roles">
 		<h2 id="governance-roles" class="text-base font-semibold">{m['governance.roles']()}</h2>
 		{#if roles === null}
-			<p aria-busy="true" class="text-sm text-muted-foreground">{m['governance.loading']()}</p>
+			<div aria-busy="true" data-testid="governance-loading">
+				<span class="sr-only" role="status">{m['governance.loading']()}</span>
+				<div class="space-y-2" aria-hidden="true">
+					<Skeleton class="h-14 w-full rounded-xl" />
+					<Skeleton class="h-14 w-full rounded-xl" />
+					<Skeleton class="h-14 w-full rounded-xl" />
+				</div>
+			</div>
 		{:else if roles.kind === 'ok'}
 			{#if roles.value.length === 0}
 				<p class="text-sm text-muted-foreground" data-testid="governance-roles-empty">
@@ -166,7 +181,14 @@
 	<section class="grid gap-3" aria-labelledby="governance-retention">
 		<h2 id="governance-retention" class="text-base font-semibold">{m['governance.retention']()}</h2>
 		{#if retention === null}
-			<p aria-busy="true" class="text-sm text-muted-foreground">{m['governance.loading']()}</p>
+			<div aria-busy="true" data-testid="governance-loading">
+				<span class="sr-only" role="status">{m['governance.loading']()}</span>
+				<div class="space-y-2" aria-hidden="true">
+					<Skeleton class="h-14 w-full rounded-xl" />
+					<Skeleton class="h-14 w-full rounded-xl" />
+					<Skeleton class="h-14 w-full rounded-xl" />
+				</div>
+			</div>
 		{:else if retention.kind === 'ok'}
 			<Card class="grid gap-2 rounded-xl p-4" data-testid="governance-retention-card" data-enabled={retention.value.enabled}>
 				<p class="text-sm">

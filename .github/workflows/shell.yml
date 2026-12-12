@@ -162,6 +162,10 @@ jobs:
         working-directory: .
         run: cargo fetch --locked
 
+      - name: Fetch the shell registry (populates it for the offline Tauri test)
+        working-directory: .
+        run: cargo fetch --locked --manifest-path shell/src-tauri/Cargo.toml
+
       - name: Build root brain-server for dedicated-port e2e (offline, locked)
         working-directory: .
         run: cargo build --offline --locked --bin brain-server

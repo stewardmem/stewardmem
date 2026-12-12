@@ -115,6 +115,8 @@ pub use verify::{
 };
 
 use tauri::Manager;
+use tauri::webview::PageLoadEvent;
+use tauri_plugin_window_state::{Builder as WindowStateBuilder, StateFlags};
 
 /// Build the NATIVE macOS application menu (the operator's UX call, 2026-10-30:
 /// "make the settings as native macOS as possible"). The HIG structure, in
@@ -556,6 +558,34 @@ struct SignalGatewayStatus {
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(sidecar::KernelState::default())
+        .plugin(
+            WindowStateBuilder::default()
+                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .build(),
+        )
+        // The window starts hidden (both configs). Revealing only on a
+        // finished page load means no half-painted frame and no white
+        // flash on the transparent macOS window. The plugin above never
+        // shows it: VISIBLE is excluded from its state flags, so this hook
+        // is the only reveal path in release.
+        .on_page_load(|webview, payload| {
+            if payload.event() != PageLoadEvent::Finished {
+                return;
+            }
+            let window = webview.window();
+            match window.is_visible() {
+                Ok(true) => {}
+                _ => {
+                    if let Err(err) = window.show() {
+                        eprintln!("shell: show after page load failed: {err}");
+                        return;
+                    }
+                    if let Err(err) = window.set_focus() {
+                        eprintln!("shell: focus after page load failed: {err}");
+                    }
+                }
+            }
+        })
         .setup(|app| {
             // The native menu (HIG structure above) + the settings event:
             // the ⌘, selection crosses to the webview, where the frame owns
@@ -571,6 +601,16 @@ pub fn run() {
                     }
                 }
             });
+            // Dev safety net: a dev server that never finishes loading must
+            // not leave an invisible window. Release still reveals only
+            // from the finished page load hook above.
+            #[cfg(debug_assertions)]
+            if let Some(window) = app.get_webview_window("main")
+                && !window.is_visible().unwrap_or(false)
+                && let Err(err) = window.show()
+            {
+                eprintln!("shell: debug show failed: {err}");
+            }
             Ok(())
         });
     // III-4 — the updater plugin, and NOTHING of it to the webview: the

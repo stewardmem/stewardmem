@@ -38,6 +38,7 @@
 	import { Alert } from '#lib/components/ui/alert/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
 	type View =
 		| { kind: 'idle' }
@@ -192,7 +193,14 @@
 	{#if view.kind === 'idle'}
 		<p role="status" data-testid="journey-idle">{m['journey.idle']()}</p>
 	{:else if view.kind === 'loading'}
-		<p aria-busy="true" data-testid="journey-loading">{m['journey.loading']()}</p>
+		<div aria-busy="true" data-testid="journey-loading">
+			<span class="sr-only" role="status">{m['journey.loading']()}</span>
+			<div class="space-y-3" aria-hidden="true">
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+			</div>
+		</div>
 	{:else if view.kind === 'refused'}
 		<Alert variant="destructive" role="alert" data-testid="journey-refused">
 			<p class="font-medium">{m['journey.refused.title']()}</p>

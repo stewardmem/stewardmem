@@ -451,13 +451,11 @@ fn the_first_wire_safe_token_refuses_control_characters() {
 // ── the harness ─────────────────────────────────────────────────────────
 
 fn tempfile_dir() -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "heal-pin-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("mkdir");
     dir

@@ -377,3 +377,70 @@ test('A10 an empty since input applied clears the bound from the URL', async () 
 	await waitFor(() => expect(gotoMock).toHaveBeenCalledTimes(1));
 	expect(gotoMock.mock.calls[0]?.[0]).toBe('/audit');
 });
+
+// ═══ THE SHOWCASE ARM (the shell-polish round) ═════════════════════════════
+// The row above the chain badge shows the per-domain verdicts the verify read
+// already returned, plus the newest loaded event's moment. It reads only what
+// the two reads said: a domain the kernel did not verify says "not verified",
+// never "broken" (the chain verdict owns that word), and an unreachable or
+// malformed verify prints no credential text at all.
+
+test('A11 the showcase names each domain verdict and the newest loaded event', async () => {
+	serveEvents(
+		[auditEvent(9, 'recall'), auditEvent(8, 'ingest')],
+		{ ok: true, domains: { memories: true, keys: false } }
+	);
+	await renderAudit();
+	await waitFor(() => expect(screen.getAllByTestId('audit-domain')).toHaveLength(2));
+
+	const chips = screen.getAllByTestId('audit-domain');
+	expect(chips[0]!.getAttribute('data-domain')).toBe('memories');
+	expect(chips[0]!.getAttribute('data-verified')).toBe('true');
+	expect(chips[0]!.textContent).toContain('memories');
+	expect(chips[0]!.textContent).toContain('verified');
+	expect(chips[1]!.getAttribute('data-domain')).toBe('keys');
+	expect(chips[1]!.getAttribute('data-verified')).toBe('false');
+	expect(chips[1]!.textContent).toContain('not verified');
+	// "broken" is the chain verdict's word, and the chain is verified here.
+	expect(screen.getByTestId('audit-showcase').textContent).not.toContain('broken');
+	expect(screen.getByTestId('audit-chain').getAttribute('data-chain')).toBe('verified');
+
+	// The moment is the newest loaded event (the list is newest first), and
+	// it is a receipt, not a new claim: the same timestamp the first row shows.
+	const latest = screen.getByTestId('audit-showcase-latest');
+	const expected = new Date(Date.parse(auditEvent(9).ts as string)).toLocaleString();
+	expect(latest.textContent).toContain(expected);
+});
+
+test('A12 a refused verify names the Admin credential; an offline one prints no claim', async () => {
+	// ── refused: the kernel spoke, and the reason is named ──
+	serveEvents([auditEvent(7)], { error: 'forbidden' }, 403);
+	await renderAudit();
+	await waitFor(() =>
+		expect(screen.getByTestId('audit-chain').getAttribute('data-chain')).toBe('unverified')
+	);
+	expect(screen.getByTestId('audit-showcase').textContent).toContain('Admin');
+	expect(screen.queryAllByTestId('audit-domain')).toHaveLength(0);
+	cleanup();
+
+	// ── offline: the verify read never reached the kernel, so the page
+	// cannot say a credential was refused. No chips, no credential text;
+	// the chain row still says "not verified", which is the true fact.
+	responder = async (url, _init, method) => {
+		const path = new URL(url).pathname;
+		if (method === 'GET' && path === '/audit') {
+			return jsonResponse({ events: [auditEvent(7)] });
+		}
+		if (method === 'GET' && path === '/audit/verify') {
+			throw new TypeError('Failed to fetch');
+		}
+		return new Response('not found', { status: 404 });
+	};
+	await renderAudit();
+	await waitFor(() =>
+		expect(screen.getByTestId('audit-chain').getAttribute('data-chain')).toBe('unverified')
+	);
+	expect(screen.queryAllByTestId('audit-domain')).toHaveLength(0);
+	expect(screen.getByTestId('audit-showcase').textContent).not.toContain('Admin');
+	expect(screen.getByTestId('audit-showcase').textContent).not.toContain('broken');
+});

@@ -16,6 +16,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
 	type ListState =
 		| 'loading'
@@ -176,7 +177,14 @@
 	</form>
 
 	{#if viewState === 'loading'}
-		<p aria-busy="true" data-testid="decision-list-loading">{m["decisions.list.loading"]()}</p>
+		<div aria-busy="true" data-testid="decision-list-loading">
+			<span class="sr-only" role="status">{m["decisions.list.loading"]()}</span>
+			<div class="space-y-2" aria-hidden="true">
+				<Skeleton class="h-9 w-full rounded-lg" />
+				<Skeleton class="h-9 w-full rounded-lg" />
+				<Skeleton class="h-9 w-full rounded-lg" />
+			</div>
+		</div>
 	{:else if viewState === 'empty'}
 		<p role="status" data-testid="decision-list-empty">{m["decisions.list.empty"]()}</p>
 	{:else if viewState === 'malformed'}
@@ -226,8 +234,12 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each rows as row (row.id)}
-						<tr class="border-b last:border-b-0" data-testid="decision-list-row">
+					{#each rows as row, i (row.id)}
+						<tr
+							class="row-enter border-b last:border-b-0"
+							style="--row: {Math.min(i, 8)}"
+							data-testid="decision-list-row"
+						>
 							<td class="px-3 py-2 font-mono tabular-nums">
 								<a href={resolve('/decisions/[id]', { id: String(row.id) })} data-testid="decision-list-link">
 									{row.id}

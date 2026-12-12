@@ -48,6 +48,7 @@
 	import { Alert } from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
 	type View =
 		| { kind: 'loading' }
@@ -312,7 +313,14 @@
 	</p>
 
 	{#if view.kind === 'loading'}
-		<p aria-busy="true" data-testid="review-loading">{m['review.loading']()}</p>
+		<div aria-busy="true" data-testid="review-loading">
+			<span class="sr-only" role="status">{m['review.loading']()}</span>
+			<div class="space-y-3" aria-hidden="true">
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+			</div>
+		</div>
 	{:else if view.kind === 'refused'}
 		<Alert variant="destructive" role="alert" data-testid="review-refused">
 			<p class="font-medium">{m['review.refused.title']()}</p>

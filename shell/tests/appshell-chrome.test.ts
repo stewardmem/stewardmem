@@ -209,12 +209,13 @@ test('the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_the_
 	expect(dot.getAttribute('data-wire')).toBe('healthy');
 	expect(dot.getAttribute('title')).toContain(m['shell.status.healthy']());
 
-	// The brand is the RAIL'S S-MARK now (zero chrome text — the Codex
-	// shape): the mark's presence is the assertion, and the accessible
-	// brand name lives on the aside. THE PALETTE IS KEYBOARD-ONLY (the
-	// operator's call: the ⌘K glyph read as text) — the button is GONE and
-	// the shortcut still opens it (asserted below in the palette pin).
-	expect(screen.getByTestId('shell-brand').textContent).toBe('S');
+	// The rail carries NO brand mark (operator call, 2026-12-10): the app
+	// needs no logo inside itself, so the S tile is gone and the rail's
+	// accessible name lives on the aside. THE PALETTE IS KEYBOARD-ONLY
+	// (the operator's call: the ⌘K glyph read as text) — the button is
+	// GONE and the shortcut still opens it (asserted below in the palette
+	// pin).
+	expect(screen.queryByTestId('shell-brand')).toBeNull();
 	expect(
 		screen.queryByTestId('shell-palette'),
 		'the palette button is gone — the ⌘K shortcut is the only door'

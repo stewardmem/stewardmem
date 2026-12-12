@@ -30,6 +30,7 @@
 	import { Alert } from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
 	type View =
 		| { kind: 'loading' }
@@ -43,6 +44,17 @@
 	let chain = $state<ChainRead | null>(null);
 	let loadingMore = $state(false);
 	let generation = 0;
+
+	// The showcase row reads ONLY what the two reads already returned: the
+	// per-domain verdicts and the newest loaded event's moment. A domain the
+	// kernel did not verify says "not verified", never "broken" — the chain
+	// verdict owns the broken word, and only the kernel's `ok: false` says it.
+	const domains = $derived(
+		chain !== null && chain.kind === 'ok' ? Object.entries(chain.domains) : []
+	);
+	const latestTs = $derived(
+		view.kind === 'live' && view.events.length > 0 ? (view.events[0]?.ts ?? null) : null
+	);
 
 	// The principal filter (M3-g, plan 27): the URL is the source, so a link
 	// from the governance surface (or a bookmark) lands on the principal's
@@ -163,7 +175,37 @@
 		<p class="text-muted-foreground">{m['audit.subtitle']()}</p>
 	</div>
 
-	<div class="flex flex-wrap items-center gap-3 text-sm" data-testid="audit-chain" data-chain={chain === null ? 'unread' : chain.kind === 'ok' ? (chain.verified ? 'verified' : 'broken') : 'unverified'}>
+	{#if chain !== null}
+		<div class="verdict-enter flex flex-wrap items-center gap-3 text-sm" data-testid="audit-showcase">
+			{#if chain.kind === 'ok'}
+				<span class="font-mono text-xs text-muted-foreground">{m['audit.showcase.domains']()}</span>
+				{#each domains as [domain, verified] (domain)}
+					<Badge
+						variant="outline"
+						class="rounded-full px-2.5 py-1 font-mono text-xs {verified
+							? 'border-brand/60 text-brand'
+							: 'border-border text-muted-foreground'}"
+						data-testid="audit-domain"
+						data-domain={domain}
+						data-verified={verified ? 'true' : 'false'}
+					>
+						{domain} · {verified
+							? m['audit.showcase.domain_verified']()
+							: m['audit.showcase.domain_unverified']()}
+					</Badge>
+				{/each}
+			{:else if chain.kind === 'refused'}
+				<span class="text-xs text-muted-foreground">{m['audit.chain.refused']()}</span>
+			{/if}
+			{#if latestTs !== null}
+				<span class="text-xs text-muted-foreground" data-testid="audit-showcase-latest">
+					{m['audit.showcase.latest']({ ts: timeLabel(latestTs) })}
+				</span>
+			{/if}
+		</div>
+	{/if}
+
+	<div class="verdict-enter flex flex-wrap items-center gap-3 text-sm" data-testid="audit-chain" data-chain={chain === null ? 'unread' : chain.kind === 'ok' ? (chain.verified ? 'verified' : 'broken') : 'unverified'}>
 		{#if chain !== null && chain.kind === 'ok' && chain.verified}
 			<Badge variant="outline" class="rounded-full border-brand/60 px-2.5 py-1 text-brand">
 				{m['audit.chain.verified']()} ✓
@@ -178,9 +220,6 @@
 			<span class="text-xs text-muted-foreground" data-testid="audit-count">
 				{m['audit.events.loaded']({ count: view.events.length })}
 			</span>
-		{/if}
-		{#if chain !== null && chain.kind === 'refused'}
-			<span class="text-xs text-muted-foreground">{m['audit.chain.refused']()}</span>
 		{/if}
 	</div>
 
@@ -234,7 +273,14 @@
 	</div>
 
 	{#if view.kind === 'loading'}
-		<p aria-busy="true" data-testid="audit-loading">{m['audit.loading']()}</p>
+		<div aria-busy="true" data-testid="audit-loading">
+			<span class="sr-only" role="status">{m['audit.loading']()}</span>
+			<div class="space-y-2" aria-hidden="true">
+				<Skeleton class="h-9 w-full rounded-lg" />
+				<Skeleton class="h-9 w-full rounded-lg" />
+				<Skeleton class="h-9 w-full rounded-lg" />
+			</div>
+		</div>
 	{:else if view.kind === 'refused'}
 		<Alert variant="destructive" role="alert" data-testid="audit-refused">
 			<p class="font-semibold">{m['audit.refused.title']()}</p>
@@ -273,8 +319,13 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each view.events as event (`${event.domain}:${event.id}`)}
-						<tr class="border-t border-border" data-testid="audit-row" data-status={event.status}>
+					{#each view.events as event, i (`${event.domain}:${event.id}`)}
+						<tr
+							class="row-enter border-t border-border"
+							style="--row: {Math.min(i, 8)}"
+							data-testid="audit-row"
+							data-status={event.status}
+						>
 							<td class="px-3 py-2 whitespace-nowrap font-mono text-xs tabular-nums">{timeLabel(event.ts)}</td>
 							<td class="px-3 py-2 font-mono text-xs">{event.kind}</td>
 							<td class="max-w-40 truncate px-3 py-2 text-xs">{event.actor}</td>

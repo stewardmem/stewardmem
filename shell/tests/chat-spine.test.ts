@@ -1170,7 +1170,16 @@ describe('the envelope law', () => {
 		// progress, the receipt with the diff, approve / discard), and 22
 		// keys ×5 locales → 1_819_498 gzipped (+4,865). Named act, midpoint
 		// moves, the round's evidence file carries it.
-		const R0_BASELINE = 1_819_498;
+		// AND AGAIN (2026-12-12, the shell-polish round A–G): NEW SURFACE and
+		// a REFACTOR, named: the skeleton primitive behind seven loading
+		// surfaces (one `common.loading` key ×5 locales), the motion layer
+		// (the keyed page-enter wrapper, row-enter with its capped stagger,
+		// verdict-enter, and their reduced-motion guard), the audit showcase
+		// row (per-domain verdict chips + the newest loaded event + 4 keys ×5
+		// locales), and the window-launch/titlebar/icon work (config and
+		// asset bytes, not JS) → 1_821_354 gzipped (+1,856): named act,
+		// midpoint moves, the plan and its gate record carry it.
+		const R0_BASELINE = 1_821_354;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

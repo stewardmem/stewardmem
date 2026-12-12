@@ -20,6 +20,7 @@
 	import { sanitizeTemplateText } from '#lib/sanitize.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Alert } from '#lib/components/ui/alert/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
 	let view = $state<RecallTraceView | null>(null);
 	let rawText = $state<string | null>(null);
@@ -106,7 +107,14 @@
 	</div>
 
 	{#if loading}
-		<p aria-busy="true">…</p>
+		<div aria-busy="true" data-testid="trace-loading">
+			<span class="sr-only" role="status">{m["common.loading"]()}</span>
+			<div class="space-y-3" aria-hidden="true">
+				<Skeleton class="h-4 w-1/3" />
+				<Skeleton class="h-4 w-2/3" />
+				<Skeleton class="h-4 w-1/2" />
+			</div>
+		</div>
 	{:else if notFound}
 		<Alert role="status" data-testid="trace-not-found">{m["recall.trace.not_found"]()}</Alert>
 	{:else if failed}

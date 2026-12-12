@@ -528,25 +528,18 @@
 			 (right-click). -->
 	<aside
 		data-slot="sidebar"
-		class="flex min-h-0 flex-col items-center border-r border-sidebar-border bg-sidebar pt-14 pb-2"
+		class="relative flex min-h-0 flex-col items-center border-r border-sidebar-border bg-sidebar pt-[calc(var(--titlebar-inset)+0.75rem)] pb-2"
 		aria-label={m['shell.sidebar']()}
 	>
-		<!-- pt-14 clears the traffic lights (the overlay titlebar's buttons
-		     sit at the window's top-left — exactly this rail's x). The strip
-					 below stays the drag region. -->
+		<!-- The traffic lights sit over this rail at the window's top-left.
+		     The padding below clears them; this strip is drag only. No brand
+		     mark lives in the app (operator call, 2026-12-10). -->
 		<div
-			class="flex w-full shrink-0 items-center justify-center"
-			style="min-height: var(--titlebar-inset)"
+			class="absolute inset-x-0 top-0"
+			style="height: var(--titlebar-inset)"
 			data-tauri-drag-region
-		>
-			<span
-				class="grid size-9 shrink-0 place-items-center rounded-xl bg-[#1d2b3a] text-base font-extrabold text-white"
-				aria-hidden="true"
-				data-testid="shell-brand"
-			>
-				S
-			</span>
-		</div>
+			aria-hidden="true"
+		></div>
 
 		<div class="grid justify-items-center gap-1 py-2">
 			<Button
@@ -845,9 +838,11 @@
 			onpointerenter={mainScroll.enter}
 			onpointerleave={mainScroll.leave}
 		>
-			<div class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 pt-2 pb-6">
-				{@render children()}
-			</div>
+			{#key page.url.pathname}
+				<div class="page-enter mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 pt-2 pb-6">
+					{@render children()}
+				</div>
+			{/key}
 		</main>
 		<!-- UI1 S5 — THE NAMED ACT: the footer DIED. Every fact re-homed with
 		     its law: the wire state → the rail dot's `data-wire` (the fault

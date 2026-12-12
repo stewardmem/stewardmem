@@ -6,7 +6,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::detect::{
     NOT_FOUND_SENTENCE, detect_all, detect_existing_install, detect_kernel_on_port,
@@ -69,13 +69,14 @@ impl FixtureHome {
     }
 
     fn empty() -> Self {
+        // A process-wide counter, not the clock: parallel pins can start on
+        // the same nanosecond tick and would then share a temp home (the
+        // 2026-12-12 flake). pid + monotonic seq is collision-free.
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "detect-pins-{}-{:?}",
+            "detect-pins-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&dir).expect("temp home");
         Self {

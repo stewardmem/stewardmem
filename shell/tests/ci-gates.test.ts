@@ -206,8 +206,13 @@ test('the_keychain_dependencies_are_target_gated_and_use_keyring_core', () => {
 	expect(cargoLock).toContain('\nname = "apple-native-keyring-store"\n');
 	expect(cargoLock).not.toContain('\nname = "keyring"\n');
 
-	// The offline test step is unchanged: the online clippy step is what
-	// populates the registry first (C10 — no fetch step was added).
+	// C10, amended by the launch round (2026-12-10): the shell lane now
+	// fetches its own registry explicitly, before the offline test. The
+	// fetch populates the cache the offline test resolves from; clippy
+	// stays online and the test stays `--locked --offline`.
+	expect(workflow).toContain(
+		'cargo fetch --locked --manifest-path shell/src-tauri/Cargo.toml'
+	);
 	expect(workflow).toContain(
 		'cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings'
 	);

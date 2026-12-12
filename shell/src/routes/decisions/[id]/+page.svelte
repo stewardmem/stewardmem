@@ -23,6 +23,7 @@
 	import { Card } from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
 
 	type DetailState =
@@ -461,7 +462,14 @@
 	</div>
 
 	{#if viewState === 'loading'}
-		<p aria-busy="true" data-testid="decision-detail-loading">{m["decisions.detail.loading"]()}</p>
+		<div aria-busy="true" data-testid="decision-detail-loading">
+			<span class="sr-only" role="status">{m["decisions.detail.loading"]()}</span>
+			<div class="space-y-3" aria-hidden="true">
+				<Skeleton class="h-24 w-full rounded-xl" />
+				<Skeleton class="h-24 w-full rounded-xl" />
+				<Skeleton class="h-24 w-full rounded-xl" />
+			</div>
+		</div>
 	{:else if viewState === 'invalid'}
 		<Alert role="status" data-testid="decision-detail-invalid">{m["decisions.detail.invalid"]()}</Alert>
 	{:else if viewState === 'not_found'}
@@ -691,7 +699,14 @@
 				</form>
 
 				{#if replayState === 'loading'}
-					<p aria-busy="true" data-testid="replay-loading">{m["decisions.replay.loading"]()}</p>
+					<div aria-busy="true" data-testid="replay-loading">
+						<span class="sr-only" role="status">{m["decisions.replay.loading"]()}</span>
+						<div class="space-y-3" aria-hidden="true">
+							<Skeleton class="h-4 w-1/3" />
+							<Skeleton class="h-4 w-2/3" />
+							<Skeleton class="h-4 w-1/2" />
+						</div>
+					</div>
 				{:else if replayState === 'network'}
 					<Alert variant="destructive" role="alert" data-testid="replay-network">{m["decisions.replay.network"]()}</Alert>
 				{:else if replayState === 'malformed'}

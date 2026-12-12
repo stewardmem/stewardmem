@@ -661,7 +661,11 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	// common.*
 	'common.back': 'label',
 	'common.cancel': 'label',
-	'common.retry': 'label'
+	'common.retry': 'label',
+	// (2026-12-12 shell polish, D) the one loading sentence every skeleton
+	// carries in its sr-only status region; like its settings counterparts
+	// it is a HINT, not a verdict.
+	'common.loading': 'hint'
 };
 
 /** Function words that do not count toward a LABEL's two content words. */
