@@ -92,6 +92,11 @@ pub(crate) struct SweepReport {
     /// footprint stays honest); this named counter is what a certificate
     /// census carries when the wire takes one.
     pub chat_rows: usize,
+    /// Work entries erased with the subject (DS-01 §7): rows whose `text`
+    /// or the person's own `ref` matched the subject pattern. ALSO counted
+    /// under `dependent_rows` (the same discipline); this named counter is
+    /// what a certificate census carries when the wire takes one.
+    pub work_entries_deleted: usize,
 }
 
 /// Sweep every workflow table in this pool for rows carrying `subject`,
@@ -273,6 +278,21 @@ pub(crate) fn sweep_subject(
         )?;
         report.dependent_rows += report.chat_rows;
     }
+    // ── Work entries (DS-01 §7): an entry is a person's own record about a
+    // subject — its `text` and its `ref` are the free-text fields, so both
+    // arms match the subject pattern the workflow_runs sweep uses. Erasure
+    // is DELETE (the decisions record, 2026-12-13: Art. 17 erasure is
+    // deletion; the hash-only audit chain is the record that it happened).
+    // Entry rows hang off no workflow run, so the hold gate does not apply.
+    // Counted under `work_entries_deleted` AND folded into `dependent_rows`
+    // (the .76 discipline, as chat_rows).
+    let work_pattern = pattern.clone();
+    let work_deleted = tx.execute(
+        "DELETE FROM work_entries WHERE text LIKE ?1 ESCAPE '\\' OR ref LIKE ?2 ESCAPE '\\'",
+        rusqlite::params![work_pattern, work_pattern],
+    )?;
+    report.work_entries_deleted += work_deleted;
+    report.dependent_rows += work_deleted;
     // Channel sweep: a note or invite carries the subject's personal data
     // BOTH as authorship/addressee ids AND possibly in content — the exact-
     // principal arms cover rows on ANY run (over-match, erasure-safe
@@ -422,6 +442,110 @@ mod tests {
         sid
     }
 
+    /// DS-01 §7: an entry naming the subject dies with the erasure — its
+    /// `text` AND its person-owned `ref` are match keys (row 1 matches by
+    /// text only, row 2 by ref only, row 3 matches nothing). An unrelated
+    /// entry survives, and the named counter folds into the honest
+    /// footprint.
+    #[test]
+    fn erasure_reaches_every_entry_that_names_the_subject() {
+        let (pool, _tmp) = db();
+        let mut conn = pool.get().unwrap();
+        for (seq, text, ref_) in [
+            (1, "Ada Example sent the invoice", "INC-100"),
+            (2, "called the customer back", "Ada Example ref 9"),
+            (3, "unrelated note about nothing", "INC-200"),
+        ] {
+            conn.execute(
+                "INSERT INTO work_entries(owner, day, kind, text, client, ref, created_at, updated_at, seq)
+                 VALUES ('loopback', '2026-12-14', 'ticket', ?1, 'acme', ?2, 1, 1, ?3)",
+                rusqlite::params![text, ref_, seq],
+            )
+            .unwrap();
+        }
+        let tx = conn.transaction().unwrap();
+        let rep = sweep_subject(&tx, "Ada Example").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(rep.work_entries_deleted, 2, "text match + ref match");
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM work_entries"),
+            1,
+            "only the unrelated entry survives"
+        );
+    }
+
+    /// The §7b erasure drill, entry arm (DS-01): the erasure leaves no
+    /// canary in the DB, the WAL, or a fresh backup. Same drill shape as the
+    /// chat pin that landed on day 1 — strict profile bound, the real
+    /// `run_pool`, raw bytes of all three artifacts.
+    #[test]
+    fn the_entry_drill_leaves_no_canary_in_the_db_the_wal_or_a_fresh_backup() {
+        let (pool, tmp) = db();
+        let subject = "ada@example.invalid";
+        let canary = "ada-example-canary-7391";
+        {
+            let conn = pool.get().unwrap();
+            let strict = crate::profile::presets()
+                .into_iter()
+                .find(|p| p.pii_strict())
+                .expect("a strict preset exists");
+            crate::profile::upsert(&conn, &strict).unwrap();
+            crate::profile::bind(&conn, "global", Some(&strict.name)).unwrap();
+            conn.execute(
+                "INSERT INTO work_entries(owner, day, kind, text, client, ref, created_at, updated_at, seq)
+                 VALUES ('loopback', '2026-12-14', 'ticket', ?1, 'acme', ?2, 1, 1, 1)",
+                rusqlite::params![
+                    format!("{subject} sent the invoice; ref {canary}"),
+                    "INC-4821"
+                ],
+            )
+            .unwrap();
+        }
+        let mut conn = pool.get().unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let run = crate::service::dsar::run_pool(
+            &mut conn, "global", subject, "purge", false, now, false, None, false, "loopback",
+        )
+        .unwrap();
+        assert_eq!(
+            run.workflow_rows, 1,
+            "the entry footprint is the honest number"
+        );
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM work_entries"), 0);
+
+        let db_bytes = std::fs::read(tmp.path()).unwrap();
+        let wal_bytes =
+            std::fs::read(format!("{}-wal", tmp.path().display())).unwrap_or_default();
+        let backup_path = std::env::temp_dir().join(format!(
+            "dsar-entry-drill-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        crate::backup::vacuum_into(&conn, &backup_path).expect("fresh backup");
+        let backup_bytes = std::fs::read(&backup_path).unwrap();
+        let _ = std::fs::remove_file(&backup_path);
+
+        for (what, bytes) in [
+            ("the db", db_bytes),
+            ("the wal", wal_bytes),
+            ("the fresh backup", backup_bytes),
+        ] {
+            assert!(
+                !bytes
+                    .windows(subject.len())
+                    .any(|w| w == subject.as_bytes()),
+                "{what} carries the subject"
+            );
+            assert!(
+                !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                "{what} carries the canary"
+            );
+        }
+    }
+
     /// DS day 1 (P2): chat_sessions and chat_turns were in NO erasure path —
     /// the audit's finding. The transcript sweeps with its subject: a turn
     /// whose content names the subject takes its session, and the session's
@@ -561,6 +685,12 @@ mod tests {
             "jane@example.com session",
             &["context for jane@example.com"],
         );
+        conn.execute(
+            "INSERT INTO work_entries(owner, day, kind, text, client, ref, created_at, updated_at, seq)
+             VALUES ('loopback', '2026-12-14', 'ticket', 'handled the escalation for jane@example.com', 'acme', 'INC-4821', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
         let tx = conn.transaction().unwrap();
         let rep = sweep_subject(&tx, "jane@example.com").unwrap();
         tx.commit().unwrap();
@@ -578,6 +708,7 @@ mod tests {
             "delegations",
             "chat_sessions",
             "chat_turns",
+            "work_entries",
         ] {
             assert_eq!(
                 count(&conn, &format!("SELECT COUNT(*) FROM {table}")),
