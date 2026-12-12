@@ -472,7 +472,13 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (234): rp8-replan W5's POST /v1/pi/stream (2026-12-03) - the
     // pi-native model proxy (no tool execution); openapi.yaml + docs/api.md
     // + gen:api in the same commit. A named act, not drift.
-    const OPEN_ROUTES: usize = 235;
+    // +2 rows (237): the day sheet (plan 01, 2026-12-13) — /work/entries and
+    // /work/entries/{id}. The PLAN's day-2 exit wrote 239 assuming four rows
+    // (one per method); the table's convention is PATHS, not methods — the
+    // chat store's four methods were three rows. Derived, not hand-typed;
+    // the deviation from the plan's arithmetic is named here. openapi.yaml +
+    // the guard tables + gen:api in the same commit. A named act, not drift.
+    const OPEN_ROUTES: usize = 237;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -501,7 +507,14 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (223): rp8-replan W5's POST /v1/pi/stream (2026-12-03) - Read
     // on global, the /chat/turns posture (a model call, no store read or
     // write). A named act, not drift.
-    const OPEN_GATES: usize = 224;
+    // +3 rows (227): the day sheet (plan 01, 2026-12-13) — the listing's
+    // Read row first on the shared path, then Write; the {id} pair carries
+    // PATCH (Write, the per-method truth) and DELETE (registered last, its
+    // method's row this one). The plan's 228 assumed one gate row per
+    // method on four routes; the DELETE reuses the {id} Write row's path —
+    // the (path, action) convention. Derived, not hand-typed. A named act,
+    // not drift.
+    const OPEN_GATES: usize = 227;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {

@@ -473,6 +473,11 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/chat/sessions/{session}",
     "/chat/sessions/{session}/turns",
     "/chat/coding/runs",
+    // The day sheet (plan 01): the person's own record of what they handled.
+    // The listing leads on the shared path (the Read row first), the {id}
+    // pair carries PATCH before DELETE — the plan's registration order.
+    "/work/entries",
+    "/work/entries/{id}",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -923,4 +928,13 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/chat/sessions/{session}/turns", "Read"),
     ("/chat/sessions/{session}", "Read"),
     ("/chat/sessions/{session}", "Write"),
+    // The day sheet (plan 01): the person's own work record. The listing is
+    // the Read row and it comes FIRST on the shared path — it is the row
+    // the RBAC middleware and the authz matrix read for the path (the
+    // chat-sessions convention). The {id} pair: PATCH's Write is the
+    // method's row (the per-method truth is the handler's authorize; the
+    // forward coverage scan reads this row), DELETE registers last.
+    ("/work/entries", "Read"),
+    ("/work/entries", "Write"),
+    ("/work/entries/{id}", "Write"),
 ];

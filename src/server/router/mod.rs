@@ -13,6 +13,7 @@ pub mod memory;
 pub(crate) mod pi;
 pub(crate) mod ump;
 pub(crate) mod workflow;
+pub(crate) mod work;
 // the route-coverage + route-authz guard tables (the wire's data): re-homed
 // beside the registrations they table at the Capstone flip; content
 // unchanged. `spire_inventory` floors their row counts.
@@ -213,7 +214,8 @@ pub fn app(state: Arc<AppState>) -> Router {
         .merge(workflow::router())
         .merge(compliance::router())
         .merge(auth::router())
-        .merge(pi::router());
+        .merge(pi::router())
+        .merge(work::router());
     // the shared 1 MiB body limit FIRST, then the 1 GiB import dial merged
     // AFTER it (tower-http eager-application pitfall: an outer limit can
     // never be raised by an inner one — see memory::import_router).

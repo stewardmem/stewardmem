@@ -10699,6 +10699,147 @@ paths:
         "401": { description: Not authenticated }
         "403": { description: Not authorized (Write on global plus `workflow`) }
         "404": { description: claim not found }
+  /work/entries:
+    get:
+      summary: >
+        List the caller's own work entries (the day sheet, plan 01 — a
+        person's record of what they handled). Owner-scoped: a JWT principal
+        reads its own rows (the review-queue fence); loopback/opaque and
+        Admin read all. With `day`, the one day's page; without it, the
+        recent history newest first.
+      operationId: listWorkEntries
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: day
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' }
+          description: The filer's local day (YYYY-MM-DD); omit for recent history.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50 }
+          description: "Page size, capped at 50; default 20."
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: The page, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, total]
+                additionalProperties: false
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkEntry"
+                  total: { type: integer }
+        "400":
+          description: A bad day or an out-of-bounds page, by name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+    post:
+      summary: >
+        File one work entry (the day sheet, plan 01). The text is screened
+        at write; caps are counted in BYTES (text 480, client 64, ref 128);
+        minutes are optional, 1..=1440; the day must be a real calendar day.
+        The write and its audit row commit together.
+      operationId: createWorkEntry
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [day, kind, text]
+              additionalProperties: false
+              properties:
+                day: { type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' }
+                kind:
+                  type: string
+                  enum: [ticket, call, chat, email, meeting, admin, task, other]
+                text: { type: string, maxLength: 480 }
+                client: { type: string, maxLength: 64, default: "" }
+                ref: { type: string, maxLength: 128, default: "" }
+                minutes: { type: integer, minimum: 1, maximum: 1440, nullable: true }
+      responses:
+        "201":
+          description: The stored row.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkEntry"
+        "400":
+          description: A cap or the day or the kind refused, by name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+  /work/entries/{id}:
+    patch:
+      summary: >
+        Correct one entry (the day sheet, plan 01): text, client, ref,
+        minutes, kind — each field optional. The same answer for an unknown
+        id and another person's id.
+      operationId: updateWorkEntry
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                text: { type: string, maxLength: 480 }
+                client: { type: string, maxLength: 64 }
+                ref: { type: string, maxLength: 128 }
+                minutes: { type: integer, minimum: 1, maximum: 1440, nullable: true }
+                kind:
+                  type: string
+                  enum: [ticket, call, chat, email, meeting, admin, task, other]
+      responses:
+        "200":
+          description: The corrected row.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkEntry"
+        "400":
+          description: A cap refused, by name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "404": { description: work_entry_not_found (unknown id AND foreign id) }
+    delete:
+      summary: >
+        Remove one entry (the day sheet, plan 01): hard delete, one audit
+        row in the same transaction. The same answer for an unknown id and
+        another person's id.
+      operationId: deleteWorkEntry
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The removal receipt.
+        "401": { description: The bearer was refused. }
+        "404": { description: work_entry_not_found (unknown id AND foreign id) }
 components:
   securitySchemes:
     bearerAuth:
@@ -10772,6 +10913,28 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ApiError" }
   schemas:
+    WorkEntry:
+      type: object
+      description: >
+        One work entry (the day sheet, plan 01): the person's record of what
+        they handled, keyed to their local day. `text`, `client` and `ref`
+        are stored caller text, emitted through the read seam.
+      additionalProperties: false
+      required: [id, day, kind, text, client, ref, minutes, source, seq, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        day: { type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' }
+        kind:
+          type: string
+          enum: [ticket, call, chat, email, meeting, admin, task, other]
+        text: { type: string }
+        client: { type: string }
+        ref: { type: string }
+        minutes: { type: integer, minimum: 1, maximum: 1440, nullable: true }
+        source: { type: string, enum: [manual, linked] }
+        seq: { type: integer, minimum: 1 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
     DeliveryRunCreated:
       type: object
       additionalProperties: false

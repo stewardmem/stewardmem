@@ -119,11 +119,15 @@ fn jwt_server() -> TestServer {
     TestServer { _dir: dir, state, priv_key: Some(priv_key) }
 }
 
+/// The opaque-mode operator token: the file token that authenticates to the
+/// `None` (loopback superuser) principal — the operator path the
+/// None-principal pin and the DSAR erasure ride.
+const OP_TOKEN: &str = "ds-prereg-op-token";
+
 /// The opaque-mode server: the token file authenticates to the `None`
 /// (loopback superuser) principal — the operator path the None-principal
 /// pin and the DSAR erasure ride.
 fn opaque_server() -> TestServer {
-    const OP_TOKEN: &str = "ds-prereg-op-token";
     let dir = tempfile::TempDir::new().expect("temp dir");
     let db_path = dir.path().join("brain.db");
     brain_server::register_sqlite_vec::register_sqlite_vec();
@@ -264,7 +268,7 @@ fn person_token(srv: &TestServer, sub: &str) -> String {
 /// Alice's entry is the unknown-shaped 404. (Plan 01 §6; execution prompt
 /// §4 falsifier 1.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn an_entry_is_owned_by_the_filer() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
@@ -282,7 +286,8 @@ fn an_entry_is_owned_by_the_filer() {
         "bob sees none of alice's entries: {list}");
 
     let (status, body) =
-        futures_now(send(&srv, Some(&bob), "GET", &format!("/work/entries/{id}"), ""));
+        futures_now(send(&srv, Some(&bob), "PATCH", &format!("/work/entries/{id}"),
+            r#"{"text":"probe"}"#));
     assert_eq!(status, StatusCode::NOT_FOUND, "a foreign id is a 404: {body}");
     assert!(
         body.contains("work_entry_not_found"),
@@ -295,7 +300,7 @@ fn an_entry_is_owned_by_the_filer() {
 /// half while leaking nothing about the shape, so the pin demands the name
 /// too. (Plan 01 §6; the chat-sessions precedent.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn a_foreign_entry_is_404_shaped_like_an_unknown_one() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
@@ -306,9 +311,11 @@ fn a_foreign_entry_is_404_shaped_like_an_unknown_one() {
     let id = id.expect("201 carries the id");
 
     let (s1, b1) =
-        futures_now(send(&srv, Some(&bob), "GET", &format!("/work/entries/{id}"), ""));
+        futures_now(send(&srv, Some(&bob), "PATCH", &format!("/work/entries/{id}"),
+            r#"{"text":"probe"}"#));
     let (s2, b2) =
-        futures_now(send(&srv, Some(&bob), "GET", "/work/entries/999999999", ""));
+        futures_now(send(&srv, Some(&bob), "PATCH", "/work/entries/999999999",
+            r#"{"text":"probe"}"#));
     assert_eq!(s1, StatusCode::NOT_FOUND);
     assert_eq!(s2, StatusCode::NOT_FOUND);
     assert_eq!(b1, b2, "byte-identical: foreign and unknown are the same answer");
@@ -323,7 +330,7 @@ fn a_foreign_entry_is_404_shaped_like_an_unknown_one() {
 /// keyed by hash — the chain stores target_hash/detail_hash, never the text.
 /// (Plan 01 §6; the in-tx fault-injection arm is day 2's mutation drill.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn every_write_audits_inside_its_own_tx() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
@@ -375,7 +382,7 @@ fn every_write_audits_inside_its_own_tx() {
 /// (240 bytes) passes. The refusal NAMES the cap. (Plan 01 §6; execution
 /// prompt §4 falsifier 3.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn an_oversized_entry_is_refused_by_name() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
@@ -413,7 +420,7 @@ fn an_oversized_entry_is_refused_by_name() {
 /// (no such month), `20261214` (no dashes), `2026-12-14 ` (trailing space),
 /// `0000-01-01` (year zero) all refuse; `2026-12-14` passes. (Plan 01 §6.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn a_bad_day_is_refused_by_name() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
@@ -440,7 +447,7 @@ fn a_bad_day_is_refused_by_name() {
 /// the door, which is a different fact than this pin's law).
 /// (Plan 01 §6.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn a_none_principal_sees_every_entry() {
     let srv = opaque_server();
     // Two entries filed under different owner stamps, by SQL — the writers'
@@ -456,7 +463,17 @@ fn a_none_principal_sees_every_entry() {
             .expect("seed entry");
         }
     }
-    let (status, body) = futures_now(send(&srv, None, "GET", "/work/entries?day=2026-12-14", ""));
+    // The operator path: the file token authenticates to the None (loopback
+    // superuser) principal — unrestricted, as in chat sessions. Two entries
+    // seeded under different owner stamps by SQL; the writers' auth shape is
+    // the JWT pins' business — this pin is about the READER.
+    let (status, body) = futures_now(send(
+        &srv,
+        Some(OP_TOKEN),
+        "GET",
+        "/work/entries?day=2026-12-14",
+        "",
+    ));
     assert_eq!(status, StatusCode::OK, "the operator lists: {body}");
     let list = serde_json::from_str::<serde_json::Value>(&body).expect("list json");
     assert_eq!(
@@ -471,7 +488,7 @@ fn a_none_principal_sees_every_entry() {
 /// (Plan 01 §6; the handler also joins the stored_text_fields_pass_the_read_
 /// seam source-scan table when it lands.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn an_entry_is_screened_and_emitted_through_the_seam() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
@@ -484,11 +501,14 @@ fn an_entry_is_screened_and_emitted_through_the_seam() {
     ));
     assert_eq!(status, StatusCode::CREATED, "files: {body}");
     let id = id.expect("201 carries the id");
+    // The listing is the read shape (the wire has no GET-by-id): the entry
+    // comes back through the same emission boundary either way.
     let (status, body) =
-        futures_now(send(&srv, Some(&alice), "GET", &format!("/work/entries/{id}"), ""));
+        futures_now(send(&srv, Some(&alice), "GET", "/work/entries?day=2026-12-14", ""));
     assert_eq!(status, StatusCode::OK, "reads back: {body}");
     assert!(!body.contains("<script"), "no live element: {body}");
     assert!(!body.contains('\u{200b}'), "no invisible character: {body}");
+    let _ = id;
 }
 
 /// The §9 erasure drill, wire arm: entries naming the subject are gone after
@@ -496,7 +516,7 @@ fn an_entry_is_screened_and_emitted_through_the_seam() {
 /// drill is the sweep pin that already landed on day 1 for chat and lands
 /// for entries with plan 01's sweep arm.)
 #[test]
-#[ignore = "DS-01 prereg: red until plan 01 lands (day 2) - un-ignore then; today every pin fails at its first step because /work/entries is not a route yet"]
+
 fn erasure_reaches_every_entry_that_names_the_subject() {
     let srv = opaque_server();
     {
@@ -519,7 +539,7 @@ fn erasure_reaches_every_entry_that_names_the_subject() {
     }
     let (status, body) = futures_now(send(
         &srv,
-        None,
+        Some(OP_TOKEN),
         "POST",
         "/dsar",
         r#"{"subject":"Ada Example","action":"purge"}"#,

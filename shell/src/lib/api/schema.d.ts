@@ -4793,10 +4793,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/work/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's own work entries (the day sheet, plan 01 — a person's record of what they handled). Owner-scoped: a JWT principal reads its own rows (the review-queue fence); loopback/opaque and Admin read all. With `day`, the one day's page; without it, the recent history newest first. */
+        get: operations["listWorkEntries"];
+        put?: never;
+        /** File one work entry (the day sheet, plan 01). The text is screened at write; caps are counted in BYTES (text 480, client 64, ref 128); minutes are optional, 1..=1440; the day must be a real calendar day. The write and its audit row commit together. */
+        post: operations["createWorkEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/entries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove one entry (the day sheet, plan 01): hard delete, one audit row in the same transaction. The same answer for an unknown id and another person's id. */
+        delete: operations["deleteWorkEntry"];
+        options?: never;
+        head?: never;
+        /** Correct one entry (the day sheet, plan 01): text, client, ref, minutes, kind — each field optional. The same answer for an unknown id and another person's id. */
+        patch: operations["updateWorkEntry"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One work entry (the day sheet, plan 01): the person's record of what they handled, keyed to their local day. `text`, `client` and `ref` are stored caller text, emitted through the read seam. */
+        WorkEntry: {
+            /** Format: int64 */
+            id: number;
+            day: string;
+            /** @enum {string} */
+            kind: "ticket" | "call" | "chat" | "email" | "meeting" | "admin" | "task" | "other";
+            text: string;
+            client: string;
+            ref: string;
+            minutes: number | null;
+            /** @enum {string} */
+            source: "manual" | "linked";
+            seq: number;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
         DeliveryRunCreated: {
             /** Format: int64 */
             run_id: number;
@@ -18230,6 +18285,191 @@ export interface operations {
                 content?: never;
             };
             /** @description claim not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listWorkEntries: {
+        parameters: {
+            query?: {
+                /** @description The filer's local day (YYYY-MM-DD); omit for recent history. */
+                day?: string;
+                /** @description Page size, capped at 50; default 20. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["WorkEntry"][];
+                        total: number;
+                    };
+                };
+            };
+            /** @description A bad day or an out-of-bounds page, by name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createWorkEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    day: string;
+                    /** @enum {string} */
+                    kind: "ticket" | "call" | "chat" | "email" | "meeting" | "admin" | "task" | "other";
+                    text: string;
+                    /** @default  */
+                    client?: string;
+                    /** @default  */
+                    ref?: string;
+                    minutes?: number | null;
+                };
+            };
+        };
+        responses: {
+            /** @description The stored row. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkEntry"];
+                };
+            };
+            /** @description A cap or the day or the kind refused, by name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteWorkEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The removal receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description work_entry_not_found (unknown id AND foreign id) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateWorkEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    text?: string;
+                    client?: string;
+                    ref?: string;
+                    minutes?: number | null;
+                    /** @enum {string} */
+                    kind?: "ticket" | "call" | "chat" | "email" | "meeting" | "admin" | "task" | "other";
+                };
+            };
+        };
+        responses: {
+            /** @description The corrected row. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkEntry"];
+                };
+            };
+            /** @description A cap refused, by name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description work_entry_not_found (unknown id AND foreign id) */
             404: {
                 headers: {
                     [name: string]: unknown;
