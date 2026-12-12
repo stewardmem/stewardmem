@@ -86,6 +86,12 @@ pub(crate) struct SweepReport {
     /// for erased runs, REVOKED (page goes dark, evidence stays) for runs a
     /// legal hold defers.
     pub status_refs: usize,
+    /// Chat rows erased with the subject (DS day 1, P2): sessions whose label
+    /// or transcript named the subject, with every turn of such a session.
+    /// ALSO counted under `dependent_rows` (the .76 discipline — the workflow
+    /// footprint stays honest); this named counter is what a certificate
+    /// census carries when the wire takes one.
+    pub chat_rows: usize,
 }
 
 /// Sweep every workflow table in this pool for rows carrying `subject`,
@@ -233,6 +239,40 @@ pub(crate) fn sweep_subject(
     )?;
     report.feedback_rows += feedback;
     report.dependent_rows += feedback;
+    // ── Chat sweep (DS day 1, P2): chat_sessions and chat_turns were in NO
+    // erasure path (the 2026-12-12 audit finding). A turn's `content` is the
+    // transcript's free text; a session's `label` is its only text column.
+    // A session whose transcript carried the subject dies WITH all of its
+    // turns — siblings included, the erasure-safe direction, the same
+    // posture as the case_notes content arm. Chat rows hang off no workflow
+    // run, so the hold gate does not apply here: a legal hold freezes RUNS
+    // (knowledge_id = -run_id), and this store keeps no run link.
+    // Counted under `chat_rows` (the named counter) AND folded into
+    // `dependent_rows` so the certificate footprint stays honest (the .76
+    // discipline, as feedback_rows).
+    let mut stmt = tx.prepare(
+        "SELECT id FROM chat_sessions WHERE label LIKE ?1 ESCAPE '\\'
+         UNION SELECT DISTINCT session_id FROM chat_turns WHERE content LIKE ?1 ESCAPE '\\'",
+    )?;
+    let chat_sessions: Vec<i64> = stmt
+        .query_map(rusqlite::params![pattern], |r| r.get(0))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    if !chat_sessions.is_empty() {
+        let ins = std::iter::repeat_n("?", chat_sessions.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        report.chat_rows += tx.execute(
+            &format!("DELETE FROM chat_turns WHERE session_id IN ({ins})"),
+            rusqlite::params_from_iter(chat_sessions.iter()),
+        )?;
+        report.chat_rows += tx.execute(
+            &format!("DELETE FROM chat_sessions WHERE id IN ({ins})"),
+            rusqlite::params_from_iter(chat_sessions.iter()),
+        )?;
+        report.dependent_rows += report.chat_rows;
+    }
     // Channel sweep: a note or invite carries the subject's personal data
     // BOTH as authorship/addressee ids AND possibly in content — the exact-
     // principal arms cover rows on ANY run (over-match, erasure-safe
@@ -360,6 +400,136 @@ mod tests {
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
+    /// One chat session with its turns (DS day 1, P2). Sessions are created
+    /// by the FIRST TURN that names their key — the store's own law — so the
+    /// seed always carries at least one turn.
+    fn seed_chat(conn: &rusqlite::Connection, label: &str, turns: &[&str]) -> i64 {
+        conn.execute(
+            "INSERT INTO chat_sessions(session_key, owner, label, created_at, last_turn_at, turn_count)
+             VALUES (?1, 'loopback', ?2, 1, 1, ?3)",
+            rusqlite::params![format!("seed-sk-{label}"), label, turns.len() as i64],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+        for (i, t) in turns.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO chat_turns(session_id, seq, role, content, created_at)
+                 VALUES (?1, ?2, 'user', ?3, 1)",
+                rusqlite::params![sid, (i + 1) as i64, t],
+            )
+            .unwrap();
+        }
+        sid
+    }
+
+    /// DS day 1 (P2): chat_sessions and chat_turns were in NO erasure path —
+    /// the audit's finding. The transcript sweeps with its subject: a turn
+    /// whose content names the subject takes its session, and the session's
+    /// sibling turns go with it (the erasure-safe direction). A session
+    /// carrying nothing of the subject's survives.
+    #[test]
+    fn the_chat_transcript_sweeps_with_its_subject() {
+        let (pool, _tmp) = db();
+        let mut conn = pool.get().unwrap();
+        seed_chat(
+            &conn,
+            "acme wrap-up",
+            &[
+                "jane@example.com asked about the invoice",
+                "reminded them of the deadline",
+            ],
+        );
+        seed_chat(&conn, "other chat", &["nothing to do with anyone"]);
+        let tx = conn.transaction().unwrap();
+        let rep = sweep_subject(&tx, "jane@example.com").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(rep.chat_rows, 3, "one session + both of its turns");
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM chat_sessions WHERE label = 'other chat'"),
+            1,
+            "the session that carries nothing of the subject survives"
+        );
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM chat_turns"),
+            1,
+            "only the untouched session's turn survives"
+        );
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM workflow_runs"),
+            0,
+            "no workflow row existed; only chat was seeded"
+        );
+    }
+
+    /// The §7b erasure drill (DS day 1, P2): the erasure leaves no canary in
+    /// the DB, the WAL, or a fresh backup. Drives the REAL `run_pool` with a
+    /// strict profile bound — the deployment posture that promises byte
+    /// absence (secure_delete=ON + the TRUNCATE checkpoint) — then greps the
+    /// raw bytes of all three artifacts. `write_ledger=false` keeps the
+    /// subject out of the dsar_requests ledger, so the only place it ever
+    /// lived is the transcript this erasure exists to remove.
+    #[test]
+    fn the_erasure_drill_leaves_no_canary_in_the_db_the_wal_or_a_fresh_backup() {
+        let (pool, tmp) = db();
+        let subject = "jane@example.com";
+        let canary = "ada-example-canary-7391";
+        {
+            let conn = pool.get().unwrap();
+            let strict = crate::profile::presets()
+                .into_iter()
+                .find(|p| p.pii_strict())
+                .expect("a strict preset exists");
+            crate::profile::upsert(&conn, &strict).unwrap();
+            crate::profile::bind(&conn, "global", Some(&strict.name)).unwrap();
+            seed_chat(
+                &conn,
+                "support thread",
+                &[&format!("{subject} sent the invoice; ref {canary}"), "closing the thread"],
+            );
+        }
+        let mut conn = pool.get().unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let run = crate::service::dsar::run_pool(
+            &mut conn, "global", subject, "purge", false, now, false, None, false,
+        )
+        .unwrap();
+        assert_eq!(run.workflow_rows, 3, "the chat footprint is the honest number");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM chat_turns"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM chat_sessions"), 0);
+
+        let db_bytes = std::fs::read(tmp.path()).unwrap();
+        let wal_bytes =
+            std::fs::read(format!("{}-wal", tmp.path().display())).unwrap_or_default();
+        let backup_path = std::env::temp_dir().join(format!(
+            "dsar-drill-backup-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        crate::backup::vacuum_into(&conn, &backup_path).expect("fresh backup");
+        let backup_bytes = std::fs::read(&backup_path).unwrap();
+        let _ = std::fs::remove_file(&backup_path);
+
+        for (what, bytes) in [
+            ("the db", db_bytes),
+            ("the wal", wal_bytes),
+            ("the fresh backup", backup_bytes),
+        ] {
+            assert!(
+                !bytes
+                    .windows(subject.len())
+                    .any(|w| w == subject.as_bytes()),
+                "{what} carries the subject"
+            );
+            assert!(
+                !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                "{what} carries the canary"
+            );
+        }
+    }
+
     #[test]
     fn dsar_sweep_covers_all_subject_tables() {
         // Inventory pin: one subject run carrying a row in EVERY swept
@@ -386,6 +556,11 @@ mod tests {
             rusqlite::params![run],
         )
         .unwrap();
+        seed_chat(
+            &conn,
+            "jane@example.com session",
+            &["context for jane@example.com"],
+        );
         let tx = conn.transaction().unwrap();
         let rep = sweep_subject(&tx, "jane@example.com").unwrap();
         tx.commit().unwrap();
@@ -401,6 +576,8 @@ mod tests {
             "handover_offers",
             "case_notes",
             "delegations",
+            "chat_sessions",
+            "chat_turns",
         ] {
             assert_eq!(
                 count(&conn, &format!("SELECT COUNT(*) FROM {table}")),
