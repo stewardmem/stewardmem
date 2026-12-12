@@ -1158,7 +1158,7 @@ fn r45_0_correction_leaves_the_audit_chain_module_byte_untouched() {
 // (keyed hash, tamper controls, genesis + head pins) is untouched and
 // still green.
 const CHAIN_MODULE_SHA256: &str =
-    "25d3862d3acd8273a9542001214f6586f62eb0fc4e6b47dc3bd71a666fd07b24";
+    "44165222fe0fcb358ae5a04c30d983b94b89a40c956b4a740fddfb0151d16368";
 // (Movement history, each its own round with its own red-first battery, the
 // R45-0 pin's own law: IMPROVE16 added `AuditKind::DocCorrection` — the
 // per-call accounting kind, no verdict/key/epoch/link/scheme/check/row-write
@@ -1170,7 +1170,16 @@ const CHAIN_MODULE_SHA256: &str =
 // sqlite_vec_rs dependency rename + the inference comment, the 1.100
 // unused-dep lint's own remedy — no chain shape moved; the hash was
 // re-derived by plan 19 S6's battery, the drift the never-run 18 verify-after
-// would have caught.)
+// would have caught. The day-sheet round (plan 01, 2026-12-13) added
+// `AuditKind::Work` — the work-entry store's per-write accounting kind, the
+// DocCorrection/Cascade precedent verbatim (no verdict/key/epoch/link/scheme/
+// check/row-write shape moved; the entry's writes audit in their own tx
+// through the CHECKED form, and no entry text ever rides a row — the chain
+// hashes target and detail). Red-first battery: the day-one P4 pins already
+// held the checked-in-tx law for the DSAR/hold writes; the work-entry
+// battery is `every_write_audits_inside_its_own_tx` in
+// tests/work_entries.rs — written RED on day 1 against a nonexistent
+// feature, green the commit the store landed.)
 
 /// E8's second half: the correction adds no key material and no audit row.
 #[test]

@@ -147,6 +147,16 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
         "service",
         "display",
     ),
+    // The day sheet's work-entry core (plan 01). `service` category: the
+    // Display names the cap, the day's shape, or the closed kind list —
+    // fixed strings, never stored entry text (the ChatSessionError
+    // precedent); the handler maps NotFound onto the probe-blind 404.
+    (
+        "WorkEntryError",
+        "service/work_entries.rs",
+        "service",
+        "display",
+    ),
     ("WfmError", "bin_common/wfm_import.rs", "service", "display"),
     // IMPROVE04's extraction core. `service` category: the extraction
     // service's failure contract. Both render fixed-prefix strings — the
