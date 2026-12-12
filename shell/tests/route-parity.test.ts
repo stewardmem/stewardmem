@@ -957,7 +957,12 @@ test('the_authz_table_is_derived_from_the_wire_the_routes_call', () => {
 		join(shellRoot, 'src', 'lib', 'components', 'settings', 'model-section.svelte'),
 		// CG-12: the rerank section joins the walk with the model section —
 		// same dialog, same read module (`kernel-facts.ts`'s rerank echo).
-		join(shellRoot, 'src', 'lib', 'components', 'settings', 'rerank-section.svelte')
+		join(shellRoot, 'src', 'lib', 'components', 'settings', 'rerank-section.svelte'),
+		// The ingest section joins the walk (2026-12-12, the ingest GUI
+		// round): the same dialog, and its three doors ride the typed
+		// contract `ingest.ts` — reachable the same way the model section's
+		// facts read is.
+		join(shellRoot, 'src', 'lib', 'components', 'settings', 'ingest-section.svelte')
 	];
 	for (const file of apiModules) {
 		const bySymbol = apiModuleSymbolPaths(readFileSync(file, 'utf8'));

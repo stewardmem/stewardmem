@@ -1179,7 +1179,14 @@ describe('the envelope law', () => {
 		// locales), and the window-launch/titlebar/icon work (config and
 		// asset bytes, not JS) → 1_821_354 gzipped (+1,856): named act,
 		// midpoint moves, the plan and its gate record carry it.
-		const R0_BASELINE = 1_821_354;
+		// AND AGAIN (2026-12-12, the shell-polish round B): NEW SURFACE and
+		// the audit's fixes, named: the ingest GUI (the typed contract
+		// `ingest.ts` + the settings section + 34 keys ×5 locales), the
+		// keyboard sidebar resizer, the native View menu bridge and its
+		// visibility-filter law, the contrast tokens, and the copy fixes →
+		// 1_827_890 gzipped (+6,536). Named act, midpoint moves, the round's
+		// handoff carries it.
+		const R0_BASELINE = 1_827_890;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

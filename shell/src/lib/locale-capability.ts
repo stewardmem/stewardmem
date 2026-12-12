@@ -137,5 +137,5 @@ export function mayGenerate(locale: string): boolean {
  */
 export const RETRIEVAL_ONLY_NOTICE_DE =
 	'Diese Ansicht antwortet nur aus dem Speicher. Die Berechnung auf dem Gerät ' +
-	'unterstützt Deutsch nicht, daher wird hier nichts erzeugt — die übrigen ' +
+	'unterstützt Deutsch nicht, daher wird hier nichts erzeugt. Die übrigen ' +
 	'Sprachen sind abrufbar und erzeugbar.';

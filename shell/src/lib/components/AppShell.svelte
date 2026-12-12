@@ -22,9 +22,9 @@
 	// the sidebar's integrity line says "not verified" until the chain read
 	// answered, and the status bar's model is the one the kernel reported.
 	import { m } from '$paraglide/messages.js';
-	import { sidebarLayout } from '#lib/shell/sidebar-layout.svelte.js';
+	import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, sidebarLayout } from '#lib/shell/sidebar-layout.svelte.js';
 	import { sidebarVisibility, type SurfaceVisibility } from '#lib/shell/sidebar-visibility.svelte.js';
-	import { nativeMenusAvailable, popupNativeContextMenu, SURFACES } from '#lib/shell/sidebar-context-menu.js';
+	import { nativeMenusAvailable, popupNativeContextMenu, SURFACES, syncNativeSurfaceMenu } from '#lib/shell/sidebar-context-menu.js';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -303,12 +303,22 @@
 			{
 				heading: m['palette.navigate'](),
 				items: [
-					...navEntries.map((item) => ({
-						value: item.route,
-						label: m[item.labelKey](),
-						Icon: item.Icon,
-						onSelect: () => runItem(() => goto(resolve(item.route)))
-					})),
+					// The palette lists the surfaces the sidebar shows (the
+					// chat is always there); a hidden proof surface is not
+					// offered as a destination it would not render. The
+					// operator entries below stay reachable either way.
+					...navEntries
+						.filter(
+							(item) =>
+								item.id === 'chat' ||
+								sidebarVisibility[item.id as keyof SurfaceVisibility]
+						)
+						.map((item) => ({
+							value: item.route,
+							label: m[item.labelKey](),
+							Icon: item.Icon,
+							onSelect: () => runItem(() => goto(resolve(item.route)))
+						})),
 					{
 						// The frame's own operator entry: `/decisions` is reachable
 						// from the palette BY DESIGN while never being a nav entry.
@@ -358,16 +368,31 @@
 
 	// Reached from the foot, the native ⌘,/menu event, and the palette —
 	// all three NAVIGATE (the settings is a PAGE now, the ChatGPT-desktop
-	// shape; the operator's call, 2026-10-30).
+	// shape; the operator's call, 2026-10-30). The View menu's surface
+	// toggles arrive on the same bridge: the store moves, then answers with
+	// the whole map so the menu's checkmarks and the sidebar never disagree.
 	$effect(() => {
 		if (!(typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)) return;
 		let unlisten: (() => void) | undefined;
 		void (async () => {
 			const { listen } = await import('@tauri-apps/api/event');
-			const un = await listen('settings://open', () => {
+			const unSettings = await listen('settings://open', () => {
 				goto(resolve('/settings'));
 			});
-			unlisten = un;
+			const unSurfaces = await listen<{ surface: string; visible: boolean }>(
+				'surfaces://toggle',
+				(event) => {
+					const key = event.payload?.surface;
+					const known = SURFACES.some((surface) => surface.key === key);
+					if (!known) return;
+					sidebarVisibility.set(key as keyof SurfaceVisibility, Boolean(event.payload.visible));
+					void syncNativeSurfaceMenu();
+				}
+			);
+			unlisten = () => {
+				unSettings();
+				unSurfaces();
+			};
 		})();
 		return () => {
 			unlisten?.();
@@ -793,10 +818,19 @@
 	     alive; text selection is suppressed while dragging. Collapsed hides
 	     the divider (a 60px rail has nothing to resize). -->
 	{#if !collapsed}
+		<!-- A focusable separator that reports a value is the ARIA
+		     window-splitter pattern (APG); Svelte's rule does not model it,
+		     and the tabindex + key handling are the point. -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div
 			role="separator"
+			tabindex="0"
 			aria-orientation="vertical"
 			aria-label={m['shell.sidebar.resize']()}
+			aria-valuenow={layout.width}
+			aria-valuemin={SIDEBAR_MIN}
+			aria-valuemax={SIDEBAR_MAX}
+			aria-valuetext={m['shell.sidebar.resize.value']({ width: layout.width })}
 			data-testid="sidebar-resizer"
 			class="sidebar-resizer relative z-10 cursor-col-resize"
 			onpointerdown={(event) => {
@@ -815,9 +849,22 @@
 				layout.endDrag();
 			}}
 			onlostpointercapture={() => layout.endDrag()}
+			onkeydown={(event) => {
+				// The keyboard path (WCAG 2.1.1): arrows move the divider in
+				// the same 16px steps a fine drag lands on; Home restores the
+				// default. The dblclick reset stays the pointer's shortcut.
+				if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+					event.preventDefault();
+					const step = event.key === 'ArrowLeft' ? 16 : -16;
+					layout.resizeTo(layout.width + step);
+				} else if (event.key === 'Home') {
+					event.preventDefault();
+					layout.reset();
+				}
+			}}
 			ondblclick={() => {
 				layout.startDrag();
-				layout.dragBy(layout.width - 260);
+				layout.dragBy(layout.width - SIDEBAR_DEFAULT);
 				layout.endDrag();
 			}}
 		></div>
@@ -918,6 +965,7 @@
 					class="flex w-full items-center justify-between gap-6 rounded-md px-2 py-1.5 text-left text-sm hover:bg-sidebar-hover"
 					onclick={() => {
 						sidebarVisibility.toggle(surface.key);
+						void syncNativeSurfaceMenu();
 						browserMenu = null;
 					}}
 				>

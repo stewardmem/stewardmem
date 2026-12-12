@@ -60,11 +60,28 @@ class SidebarLayout {
 
 	endDrag(): void {
 		this.dragging = false;
+		this.persist();
+	}
+
+	/** The keyboard's resize (the separator's arrow keys): a direct set,
+	 * clamped and persisted exactly like a completed drag. */
+	resizeTo(px: number): void {
+		this.width = clamp(px);
+		this.persist();
+	}
+
+	/** The keyboard's reset (Home on the separator): the default width. */
+	reset(): void {
+		this.width = SIDEBAR_DEFAULT;
+		this.persist();
+	}
+
+	persist(): void {
 		try {
 			window.localStorage.setItem(KEY, String(this.width));
 		} catch {
 			// A storage-refusing context (private mode) keeps the width for
-			// the session only — the drag still worked.
+			// the session only — the gesture still worked.
 		}
 	}
 

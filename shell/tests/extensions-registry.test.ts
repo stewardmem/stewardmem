@@ -223,6 +223,9 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 	// 2026-11-02 (the workspace-import round): "Import" joins General after
 	// runmode — the D3 card's "import later from Settings" promise, as a
 	// section whose every act is named and reversible (direct channel only).
+	// 2026-12-12 (the ingest round): "ingest" joins General after import —
+	// the kernel's own three doors (text, markdown, PDF), review-safe by
+	// the server's posture, not the form's.
 	expect(settingsSections.map((section) => section.id)).toEqual([
 		'model',
 		// 2026-11-06 (CG-12): the rerank tier's fact surface joins the model
@@ -232,6 +235,7 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		'locale',
 		'runmode',
 		'import',
+		'ingest',
 		'update',
 		'signal',
 		'advanced'

@@ -28,6 +28,23 @@ export function nativeMenusAvailable(): boolean {
 	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/**
+ * Push the whole visibility map to the native View menu's checkmarks. The
+ * store is the one truth; the menu is a view of it. The Rust side owns the
+ * items (the View menu carries the SAME toggles for the keyboard), so every
+ * change from the popup, the fallback menu, or the View menu itself lands
+ * here after the store moves.
+ */
+export async function syncNativeSurfaceMenu(): Promise<void> {
+	if (!nativeMenusAvailable()) return;
+	try {
+		const { emit } = await import('@tauri-apps/api/event');
+		await emit('surfaces://sync', sidebarVisibility.snapshot());
+	} catch {
+		// A runtime without the event API keeps the store as the truth.
+	}
+}
+
 /** The native popup (Tauri only). Resolves when the menu is dismissed. */
 export async function popupNativeContextMenu(x: number, y: number): Promise<void> {
 	const [{ Menu, CheckMenuItem }, { PhysicalPosition }] = await Promise.all([
@@ -41,7 +58,10 @@ export async function popupNativeContextMenu(x: number, y: number): Promise<void
 				id: key,
 				text: m[labelKey as 'nav.memory'](),
 				checked: sidebarVisibility[key],
-				action: () => sidebarVisibility.toggle(key)
+				action: () => {
+					sidebarVisibility.toggle(key);
+					void syncNativeSurfaceMenu();
+				}
 			});
 		})
 	);

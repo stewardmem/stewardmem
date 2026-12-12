@@ -119,11 +119,14 @@
 	   --focus, both schemes) to an OWN oklch blue — never the dsh literal. */
 	--accent: #1f7f6c;
 	--warn-bg: #fff8e1;
-	--warn-border: #b58a00;
+	--warn-border: #b08600;
 	--focus: #1f7f6c;
-	--ring: rgba(31, 127, 108, 0.35);
-	--input-border: #d2d9e4;
-	--input-border-hover: #b7c1d0;
+	/* WCAG 2.2 1.4.11: the ring and the field boundary are UI cues, so
+	   both are SOLID accent/grey, not low-alpha washes. Ring: 4.87:1 on
+	   the page; field border: 3.6/3.4/3.1 on surface/page/surface-2. */
+	--ring: #1f7f6c;
+	--input-border: #7b8798;
+	--input-border-hover: #6d7a8c;
 	--shadow-xs: 0 1px 2px rgba(10, 14, 26, 0.06);
 	--radius: 8px;
 	--radius-lg: 12px;
@@ -273,9 +276,9 @@
 		--warn-bg: #2b230c;
 		--warn-border: #d9a514;
 		--focus: #5fc1a8;
-		--ring: rgba(95, 193, 168, 0.4);
-		--input-border: #262d37;
-		--input-border-hover: #39434f;
+		--ring: #5fc1a8;
+		--input-border: #657182;
+		--input-border-hover: #77839a;
 		/* the shadcn aliases need NO dark overrides — each points at a
 		   token above, so they flip with the platform blocks here. The one
 		   exception is the primary button's text: teal on navy wants dark
@@ -381,11 +384,11 @@ textarea {
 	animation: shell-enter 160ms ease-out;
 }
 .row-enter {
-	animation: shell-enter 140ms ease-out both;
+	animation: shell-enter 160ms ease-out both;
 	animation-delay: calc(var(--row) * 18ms);
 }
 .verdict-enter {
-	animation: shell-enter 120ms ease-out;
+	animation: shell-enter 160ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -446,7 +449,7 @@ textarea {
 	border: none;
 	background: var(--surface-2);
 	box-shadow: inset 0 0 0 1px var(--border);
-	transition: background 160ms ease;
+	transition: background 160ms ease-out;
 	flex: none;
 }
 
@@ -465,7 +468,7 @@ textarea {
 	border-radius: 50%;
 	background: var(--surface);
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-	transition: left 160ms ease;
+	transition: left 160ms ease-out;
 }
 
 .switch.on {
@@ -507,7 +510,7 @@ textarea {
 	background: var(--surface);
 	cursor: pointer;
 	text-align: center;
-	transition: background 120ms ease;
+	transition: background 160ms ease-out;
 }
 
 .segment:hover {
@@ -543,12 +546,9 @@ textarea {
 	color: var(--text-muted);
 }
 
-.segment.checked .segment-desc {
-	color: rgba(255, 255, 255, 0.85);
-}
-
+.segment.checked .segment-desc,
 .segment:has(input:checked) .segment-desc {
-	color: rgba(255, 255, 255, 0.85);
+	color: #ffffff;
 }
 
 .sr-only {

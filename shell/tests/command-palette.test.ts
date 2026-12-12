@@ -67,6 +67,7 @@ vi.mock('#lib/shell/sessions.svelte.js', () => ({
 	noteFinal: vi.fn()
 }));
 import { activate as activateSession } from '#lib/shell/sessions.svelte.js';
+import { sidebarVisibility } from '#lib/shell/sidebar-visibility.svelte.js';
 import { goto } from '$app/navigation';
 import AppShellHost from './AppShellHost.svelte';
 
@@ -97,15 +98,24 @@ test('command_palette_opens_and_navigates', async () => {
 	const input = screen.getByPlaceholderText(PALETTE_PLACEHOLDER);
 	expect(input).toBeTruthy();
 
-	// Selecting the Memory item navigates (goto over resolve) and closes
-	// the palette. The sidebar speaks the same label, so the query is
-	// scoped to the dialog.
+	// THE VISIBILITY LAW (2026-12-12, the View-menu round): the palette's
+	// navigate group speaks WITH the sidebar — a hidden proof surface has
+	// NO item here. Memory is hidden on first run, so typing its name
+	// finds nothing to click.
 	await user.type(input, 'Memory');
-	await user.click(within(dialog as HTMLElement).getByText('Memory'));
+	expect(within(dialog as HTMLElement).queryByText('Memory')).toBeNull();
+
+	// Revealing the surface (the context menu's act, driven here through
+	// the same store the native menu syncs) makes the item appear, and
+	// selecting it navigates (goto over resolve) and closes the palette.
+	sidebarVisibility.set('memory', true);
+	await user.click(await within(dialog as HTMLElement).findByText('Memory'));
 	await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledWith('/recall'));
 	await waitFor(() =>
 		expect(screen.queryByPlaceholderText(PALETTE_PLACEHOLDER)).toBeNull()
 	);
+	// The store is module state: leave it as found.
+	sidebarVisibility.set('memory', false);
 
 	// ⌘K reopens the palette; the Settings entry NAVIGATES (2026-10-30:
 	// the settings is a PAGE — the ChatGPT-desktop shape). The sidebar's

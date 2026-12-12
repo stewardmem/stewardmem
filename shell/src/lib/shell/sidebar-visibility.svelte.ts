@@ -65,18 +65,30 @@ class SidebarVisibility {
 	}
 
 	toggle(surface: keyof SurfaceVisibility): void {
-		this[surface] = !this[surface];
+		this.set(surface, !this[surface]);
+	}
+
+	/** Apply an explicit state (the native View menu's click) and persist. */
+	set(surface: keyof SurfaceVisibility, visible: boolean): void {
+		if (this[surface] === visible) return;
+		this[surface] = visible;
+		this.persist();
+	}
+
+	/** The whole map, for the native menu's checkmark sync. */
+	snapshot(): SurfaceVisibility {
+		return {
+			memory: this.memory,
+			review: this.review,
+			audit: this.audit,
+			governance: this.governance,
+			journey: this.journey
+		};
+	}
+
+	private persist(): void {
 		try {
-			window.localStorage.setItem(
-				KEY,
-				JSON.stringify({
-					memory: this.memory,
-					review: this.review,
-					audit: this.audit,
-					governance: this.governance,
-					journey: this.journey
-				})
-			);
+			window.localStorage.setItem(KEY, JSON.stringify(this.snapshot()));
 		} catch {
 			// A storage-refusing context keeps the choice for the session only.
 		}

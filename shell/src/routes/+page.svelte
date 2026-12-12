@@ -988,7 +988,7 @@
 												)}
 										>
 											{m['chat.correct.open']()}
-											<span class="sr-only"> — {m['chat.correct.claim.label']()}</span>
+											<span class="sr-only">. {m['chat.correct.claim.label']()}</span>
 										</Button>
 										<Button
 											type="button"
@@ -999,7 +999,7 @@
 											disabled={action.forget === 'busy'}
 										>
 											{m['chat.forget.open']()}
-											<span class="sr-only"> — {m['chat.forget.submit']()}</span>
+											<span class="sr-only">. {m['chat.forget.submit']()}</span>
 										</Button>
 									</div>
 
@@ -1166,7 +1166,7 @@
 										count: citedClaims.length,
 										titles: citedTitleSet(turn.id).join(', ')
 									})}
-									<span class="sr-only"> — {m['chat.claims.expand']()}</span>
+									<span class="sr-only">. {m['chat.claims.expand']()}</span>
 								{/if}
 							</Button>
 							{#if claimsRecordIsOpen(turn.id)}
@@ -1348,7 +1348,7 @@
 			type="button"
 			variant="ghost"
 			size="sm"
-			class="h-auto w-fit gap-1 px-1.5 py-0 text-[11px] leading-none"
+			class="h-auto min-h-6 w-fit gap-1 px-1.5 py-0 text-[11px] leading-none"
 			data-testid="chat-evidence"
 			aria-expanded={evidenceIsOpen(turnId)}
 			aria-controls="chat-evidence-list-{turnId}"
@@ -1358,7 +1358,7 @@
 				{m['chat.evidence.collapse']()}
 			{:else}
 				{m['chat.evidence.count']({ count })}
-				<span class="sr-only"> — {m['chat.evidence.expand']()}</span>
+				<span class="sr-only">. {m['chat.evidence.expand']()}</span>
 			{/if}
 		</Button>
 	{/snippet}

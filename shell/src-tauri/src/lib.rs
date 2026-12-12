@@ -159,7 +159,39 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .select_all()
         .build()?;
 
-    let view_submenu = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+    // The proof surfaces' toggles: the View menu mirrors the sidebar's
+    // right-click menu, so every surface has a keyboard-reachable path
+    // (WCAG 2.1.1) even when the sidebar is hidden. The webview owns the
+    // state: a click emits `surfaces://toggle` with the post-click check
+    // state (muda toggles on macOS before the event fires), and every
+    // change comes back through `surfaces://sync` so the checkmarks never
+    // disagree with the store.
+    let memory_item = CheckMenuItemBuilder::with_id("surface:memory", "Memory")
+        .checked(false)
+        .build(app)?;
+    let review_item = CheckMenuItemBuilder::with_id("surface:review", "Review")
+        .checked(false)
+        .build(app)?;
+    let audit_item = CheckMenuItemBuilder::with_id("surface:audit", "Audit")
+        .checked(false)
+        .build(app)?;
+    let governance_item =
+        CheckMenuItemBuilder::with_id("surface:governance", "Governance")
+            .checked(false)
+            .build(app)?;
+    let journey_item = CheckMenuItemBuilder::with_id("surface:journey", "Journey")
+        .checked(false)
+        .build(app)?;
+
+    let view_submenu = SubmenuBuilder::new(app, "View")
+        .item(&memory_item)
+        .item(&review_item)
+        .item(&audit_item)
+        .item(&governance_item)
+        .item(&journey_item)
+        .separator()
+        .fullscreen()
+        .build()?;
 
     let window_submenu = SubmenuBuilder::new(app, "Window")
         .minimize()
@@ -592,12 +624,52 @@ pub fn run() {
             // the preferences surface.
             let handle = app.handle().clone();
             let menu = build_native_menu(&handle)?;
-            app.set_menu(menu)?;
+            app.set_menu(menu.clone())?;
+            // The View menu's surface toggles arrive here; muda has already
+            // flipped the item on macOS, so `is_checked()` is the click's
+            // new state. The webview applies it and answers with
+            // `surfaces://sync` (the whole map), keeping the menu's
+            // checkmarks true to the store.
+            let menu_events = menu.clone();
             app.on_menu_event(move |_app, event| {
                 if event.id().0 == "settings" {
                     use tauri::Emitter;
                     if let Err(error) = _app.emit("settings://open", ()) {
                         eprintln!("settings menu event could not reach the webview: {error}");
+                    }
+                    return;
+                }
+                if let Some(surface) = event.id().0.strip_prefix("surface:") {
+                    use tauri::Emitter;
+                    let visible = menu_events
+                        .get(event.id().0.as_str())
+                        .and_then(|item| item.as_check_menuitem().map(|check| check.is_checked()))
+                        .and_then(Result::ok)
+                        .unwrap_or(false);
+                    if let Err(error) = _app.emit(
+                        "surfaces://toggle",
+                        serde_json::json!({ "surface": surface, "visible": visible }),
+                    ) {
+                        eprintln!("surface menu event could not reach the webview: {error}");
+                    }
+                }
+            });
+            // The webview owns the surfaces' visibility; every change (the
+            // View menu, the right-click menu, the palette) comes back here
+            // and sets the matching checkmarks.
+            use tauri::Listener;
+            let menu_sync = menu;
+            app.listen("surfaces://sync", move |event| {
+                let Ok(map) = serde_json::from_str::<serde_json::Value>(event.payload()) else {
+                    return;
+                };
+                for key in ["memory", "review", "audit", "governance", "journey"] {
+                    let visible = map.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+                    if let Some(item) = menu_sync.get(format!("surface:{key}").as_str())
+                        && let Some(check) = item.as_check_menuitem()
+                        && let Err(error) = check.set_checked(visible)
+                    {
+                        eprintln!("surface menu checkmark for {key} not synced: {error}");
                     }
                 }
             });

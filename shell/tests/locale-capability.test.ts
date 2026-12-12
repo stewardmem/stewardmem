@@ -44,6 +44,10 @@ function catalog(locale: string): Record<string, string> {
  * drifts quietly as the catalog grows.
  */
 const GERMAN_LOANWORDS = new Set([
+	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
+	// reading — digits, a space, the unit symbol — identical in every
+	// locale by design, not an untranslated string.
+	'shell.sidebar.resize.value',
 	'nav.chat',
 	// UI2 S12: the palette's Chats group heading — "Chats" is the German
 	// plural of the established loanword "Chat".
@@ -78,6 +82,10 @@ const GERMAN_LOANWORDS = new Set([
  * untranslated string wearing a locale label.
  */
 const FRENCH_LOANWORDS = new Set([
+	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
+	// reading — digits, a space, the unit symbol — identical in every
+	// locale by design, not an untranslated string.
+	'shell.sidebar.resize.value',
 	// UI2 S13: the About pane's ONE version line ("StewardMem {app}.
 	// Kernel {kernel}.") — the brand and the technical term "Kernel" carry
 	// over verbatim; the sentence around them is placeholders.
@@ -112,6 +120,10 @@ const FRENCH_LOANWORDS = new Set([
 ]);
 
 const SPANISH_LOANWORDS = new Set([
+	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
+	// reading — digits, a space, the unit symbol — identical in every
+	// locale by design, not an untranslated string.
+	'shell.sidebar.resize.value',
 	// "Chat", "Pipeline" and "Kernel" are established Spanish loanwords;
 	// "Actor" and "RRF k" are the same terms of art.
 	'nav.chat',
@@ -132,6 +144,10 @@ const SPANISH_LOANWORDS = new Set([
 ]);
 
 const DUTCH_LOANWORDS = new Set([
+	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
+	// reading — digits, a space, the unit symbol — identical in every
+	// locale by design, not an untranslated string.
+	'shell.sidebar.resize.value',
 	// "Chat", "Pipeline" and "Kernel" are established Dutch loanwords;
 	// "Actor", "Model" and "Scores" are same-spelling cognates; "conflict"
 	// and "Conflict" are Dutch words in their own right. UI2 S13: the About

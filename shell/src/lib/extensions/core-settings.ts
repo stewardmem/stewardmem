@@ -15,11 +15,12 @@ import RerankSection from '#lib/components/settings/rerank-section.svelte';
 import SignalSection from '#lib/components/settings/signal-section.svelte';
 import RunModeSection from '#lib/components/settings/run-mode-section.svelte';
 import ImportSection from '#lib/components/settings/import-section.svelte';
+import IngestSection from '#lib/components/settings/ingest-section.svelte';
 import type { ExtensionManifest } from './types.js';
 
 export const coreSettings: ExtensionManifest = {
 	id: 'coreSettings',
-	version: '0.1.1',
+	version: '0.1.2',
 	contributes: {
 		settingsSections: [
 			// UI2 S13 — the model and rerank STATUS surfaces fold into ADVANCED
@@ -45,6 +46,13 @@ export const coreSettings: ExtensionManifest = {
 			// reversible act. Direct channel only (the mas build compiles
 			// the commands out; the section renders inert there).
 			{ id: 'import', component: ImportSection, category: 'general' },
+			// The knowledge ingest doors (2026-12-12): pasted text, markdown,
+			// and PDF through the kernel's own `/ingest/*` routes. The write
+			// posture is enforced SERVER-SIDE (the kernel answers 202 with
+			// proposals under review), so this section bypasses no human gate
+			// and is HTTP-honest in both channels. It sits with the import
+			// section's family: the store's content, arriving by name.
+			{ id: 'ingest', component: IngestSection, category: 'general' },
 			// UI2 S13: the update surface folds into ABOUT (the version facts'
 			// own pane; the 'updates' category retired). The verdict copy —
 			// refusals naming both versions — is unchanged.
