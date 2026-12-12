@@ -158,6 +158,14 @@ pub enum AuditKind {
     /// the chain stores hashes of target + detail, so no session key and no
     /// turn text rides the chain raw.
     Chat,
+    /// the work-entry store (the day sheet, plan 01): a person's record of
+    /// what they handled — create, update, delete, one row per write through
+    /// the CHECKED in-tx form. A dedicated kind (the `Chat` precedent) so
+    /// kind-filtered audit consumers can find entry writes without
+    /// detail-hash mining; identifiers only, never entry text — the chain
+    /// hashes target and detail, and the entry's text/client/ref never ride
+    /// a row raw.
+    Work,
 
     /// the workspace import (the migrate tool's merge mode): one row per
     /// committed batch and one per revert. A dedicated kind (the
@@ -234,6 +242,7 @@ impl AuditKind {
             AuditKind::Forget => "forget",
             AuditKind::Procedure => "procedure",
             AuditKind::Chat => "chat",
+            AuditKind::Work => "work",
             AuditKind::Import => "import",
             AuditKind::Rules => "rules",
             AuditKind::Plugin => "plugin",

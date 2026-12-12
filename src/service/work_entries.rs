@@ -1,0 +1,526 @@
+//! The work-entry store's core (the day sheet, plan 01): a person's record
+//! of what they handled. One line a person files — what they handled, for
+//! which client label, optionally how long — keyed to their local day.
+//!
+//! ## The laws this core holds
+//!
+//! - **Owner-scoped, the chat-session shape.** Reads and writes move through
+//!   [`OwnerScope`] (re-exported from the chat store — the same resolved
+//!   record-gate owner set). A foreign id and an unknown id are the SAME
+//!   refusal ([`WorkEntryError::NotFound`], deliberately unindexed).
+//! - **The audit is the checked variant, inside the write's own tx.** Every
+//!   write appends exactly one [`crate::audit::AuditKind::Work`] row through
+//!   `record_tenant_checked` before its commit — never `record`, never
+//!   `let _ =`. An audit failure fails the write: no entry can exist
+//!   unaudited. The chain stores hashes of target + detail, so no entry
+//!   text, no client label and no ref ever rides the chain raw.
+//! - **Caps are Rust-side pure arbiters**, pinned by tests — SQL never
+//!   decides a row's fate. The caps follow `MAX_LABEL_BYTES`' shape: bytes,
+//!   never characters (240 CJK chars are 720 bytes; a byte cap refuses them,
+//!   a character cap would not).
+//! - **The day is a real calendar day.** `YYYY-MM-DD` exactly (no dashes
+//!   missing, no trailing space), a real date (no month 13), year ≥ 1 (no
+//!   year zero). The filer's local day — the kernel computes nothing; the
+//!   caller names the day (the shell's `localMidnightUnix()` is day 5's
+//!   business).
+//! - **Screening at write.** Entry text passes the read-seam pipeline ONCE
+//!   at write (`screened` — the chat store's law verbatim), so the stored
+//!   form is exactly what the read seam would emit.
+//! - **`seq` orders a person's day.** Assigned as MAX(seq)+1 per
+//!   (owner, day) inside the write's tx; the unique index is the last line
+//!   of defence.
+//!
+//! Wall-clock time enters as an argument (`now_unix`), so a pin can hold
+//! the timestamps to a known second.
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use crate::audit::AuditStatus;
+pub use crate::service::chat_sessions::OwnerScope;
+
+/// The text ceiling, in BYTES (a character cap would pass 240 CJK chars).
+pub const MAX_ENTRY_TEXT_BYTES: usize = 480;
+/// The client label's ceiling, in bytes.
+pub const MAX_ENTRY_CLIENT_BYTES: usize = 64;
+/// The person's own reference's ceiling, in bytes.
+pub const MAX_ENTRY_REF_BYTES: usize = 128;
+/// The minutes floor (a workday is 1440 minutes; an entry is at least one).
+pub const MIN_ENTRY_MINUTES: i64 = 1;
+/// The minutes ceiling.
+pub const MAX_ENTRY_MINUTES: i64 = 1440;
+/// The listing page's ceiling (the bounds law: every list surface capped).
+pub const MAX_PAGE_LIMIT: i64 = 50;
+/// The listing's default page.
+pub const DEFAULT_LIST_LIMIT: i64 = 20;
+
+/// The closed kinds (the decisions record, 2026-12-13): the client-work
+/// shapes and the two universal internal categories, decided before the
+/// CHECK landed because a CHECK cannot change without a table rebuild.
+pub const ENTRY_KINDS: [&str; 8] = ["ticket", "call", "chat", "email", "meeting", "admin", "task", "other"];
+
+/// Typed service error (the ServiceError convention: one enum per module).
+/// `NotFound` is the ONLY per-row refusal and it is deliberately unindexed —
+/// unknown and foreign ids carry no distinguishing payload.
+#[derive(Debug)]
+pub enum WorkEntryError {
+    /// Unknown id AND foreign id — identical by design.
+    NotFound,
+    /// The text is empty or over the byte ceiling. Carries the byte count.
+    TextInvalid(usize),
+    /// The client label is over the byte ceiling. Carries the byte count.
+    ClientInvalid(usize),
+    /// The ref is over the byte ceiling. Carries the byte count.
+    RefInvalid(usize),
+    /// The minutes are outside 1..=1440.
+    MinutesInvalid(i64),
+    /// The day is not a real `YYYY-MM-DD` calendar day (year ≥ 1).
+    DayInvalid(String),
+    /// The page is outside the bounds law (limit over the cap, negative).
+    PageInvalid,
+    /// The kind is not in the closed list. Carries the offending value.
+    KindInvalid(String),
+    /// A query or write failed; the rusqlite text travels unchanged.
+    Storage(String),
+    /// The audit write failed; the tx rolls back — the write never lands
+    /// unaudited.
+    Audit(crate::audit::AuditWriteError),
+}
+
+impl std::fmt::Display for WorkEntryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkEntryError::NotFound => write!(f, "work_entry_not_found"),
+            WorkEntryError::TextInvalid(len) => write!(
+                f,
+                "the text is {len} bytes; the ceiling is {MAX_ENTRY_TEXT_BYTES}"
+            ),
+            WorkEntryError::ClientInvalid(len) => write!(
+                f,
+                "the client label is {len} bytes; the ceiling is {MAX_ENTRY_CLIENT_BYTES}"
+            ),
+            WorkEntryError::RefInvalid(len) => write!(
+                f,
+                "the ref is {len} bytes; the ceiling is {MAX_ENTRY_REF_BYTES}"
+            ),
+            WorkEntryError::MinutesInvalid(m) => write!(
+                f,
+                "the minutes are {m}; the range is {MIN_ENTRY_MINUTES}..={MAX_ENTRY_MINUTES}"
+            ),
+            WorkEntryError::DayInvalid(day) => write!(
+                f,
+                "the day is {day:?}; the shape is YYYY-MM-DD, a real calendar day, year >= 1"
+            ),
+            WorkEntryError::PageInvalid => write!(f, "the page is out of bounds"),
+            WorkEntryError::KindInvalid(kind) => write!(
+                f,
+                "the kind is {kind:?}; the closed list is {:?}",
+                ENTRY_KINDS
+            ),
+            WorkEntryError::Storage(e) => write!(f, "database error: {e}"),
+            WorkEntryError::Audit(e) => write!(f, "audit row failed: {e}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for WorkEntryError {
+    fn from(e: rusqlite::Error) -> Self {
+        WorkEntryError::Storage(e.to_string())
+    }
+}
+
+impl From<crate::audit::AuditWriteError> for WorkEntryError {
+    fn from(e: crate::audit::AuditWriteError) -> Self {
+        WorkEntryError::Audit(e)
+    }
+}
+
+/// One entry as stored. `text` is the SCREENED form; readers still pass it
+/// through the read seam (idempotent — the emission boundary is where the
+/// seam belongs).
+#[derive(Debug, Clone)]
+pub struct EntryRow {
+    pub id: i64,
+    pub owner: String,
+    pub day: String,
+    pub kind: String,
+    pub text: String,
+    pub client: String,
+    pub ref_: String,
+    pub minutes: Option<i64>,
+    pub source: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub seq: i64,
+}
+
+/// What the filer offers at create time. `client`/`ref`/`minutes` are
+/// optional; empty client/ref store as `''` (the column default's shape).
+#[derive(Debug, Clone)]
+pub struct EntryDraft<'a> {
+    pub day: &'a str,
+    pub kind: &'a str,
+    pub text: &'a str,
+    pub client: &'a str,
+    pub ref_: &'a str,
+    pub minutes: Option<i64>,
+}
+
+/// What a correction may touch (plan 01 §4: text, client, ref, minutes,
+/// kind). `None` = leave unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct EntryPatch<'a> {
+    pub text: Option<&'a str>,
+    pub client: Option<&'a str>,
+    pub ref_: Option<&'a str>,
+    pub minutes: Option<i64>,
+    pub kind: Option<&'a str>,
+}
+
+/// The write-time screen (the chat store's law verbatim): the stored form is
+/// the read-seam pipeline's output, computed ONCE here so the screen judges
+/// exactly the bytes that will be persisted.
+fn screened(content: &str) -> String {
+    crate::gate::sanitize_read(content, false, &None)
+}
+
+/// The day's fence: `YYYY-MM-DD` exactly, a real calendar day, year ≥ 1.
+/// The kernel computes nothing about the filer's local day — the caller
+/// names it — but storage never sees a day the wire would have refused.
+pub fn valid_day(day: &str) -> bool {
+    let b = day.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b[..4].iter().all(|c| c.is_ascii_digit())
+        || !b[5..7].iter().all(|c| c.is_ascii_digit())
+        || !b[8..].iter().all(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i16 = day[..4].parse().unwrap_or(0);
+    let month: i8 = day[5..7].parse().unwrap_or(0);
+    let day_of_month: i8 = day[8..].parse().unwrap_or(0);
+    if year < 1 {
+        return false;
+    }
+    jiff::civil::Date::new(year, month, day_of_month).is_ok()
+}
+
+/// The kind's fence: the closed list the CHECK enforces at the storage
+/// layer, re-asserted here as the pure arbiter (SQL never decides a row's
+/// fate — the arbiter refuses first, by name).
+fn valid_kind(kind: &str) -> bool {
+    ENTRY_KINDS.contains(&kind)
+}
+
+/// The text's fence: non-empty after trim, at most [`MAX_ENTRY_TEXT_BYTES`]
+/// BYTES. Returns the screened form.
+fn bounded_text(text: &str) -> Result<String, WorkEntryError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(WorkEntryError::TextInvalid(0));
+    }
+    if trimmed.len() > MAX_ENTRY_TEXT_BYTES {
+        return Err(WorkEntryError::TextInvalid(trimmed.len()));
+    }
+    Ok(screened(trimmed))
+}
+
+/// A label-ish field's fence (client, ref): optional, byte-capped, trimmed.
+fn bounded_label_field(value: &str, cap: usize) -> Result<String, WorkEntryError> {
+    let trimmed = value.trim();
+    if trimmed.len() > cap {
+        return Err(WorkEntryError::ClientInvalid(trimmed.len()));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// The minutes' fence: `None` stays `None` (optional — the decisions
+/// record's law); a value outside 1..=1440 refuses by name.
+fn bounded_minutes(minutes: Option<i64>) -> Result<Option<i64>, WorkEntryError> {
+    match minutes {
+        None => Ok(None),
+        Some(m) if (MIN_ENTRY_MINUTES..=MAX_ENTRY_MINUTES).contains(&m) => Ok(Some(m)),
+        Some(m) => Err(WorkEntryError::MinutesInvalid(m)),
+    }
+}
+
+/// The page's fence (the bounds law): limit 0 means "the default", a limit
+/// over the cap or a negative offset refuses.
+pub fn bounded_page(limit: i64, offset: i64) -> Result<(i64, i64), WorkEntryError> {
+    if offset < 0 || limit < 0 || limit > MAX_PAGE_LIMIT {
+        return Err(WorkEntryError::PageInvalid);
+    }
+    let limit = if limit == 0 { DEFAULT_LIST_LIMIT } else { limit };
+    Ok((limit, offset))
+}
+
+fn entry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryRow> {
+    Ok(EntryRow {
+        id: r.get(0)?,
+        owner: r.get(1)?,
+        day: r.get(2)?,
+        kind: r.get(3)?,
+        text: r.get(4)?,
+        client: r.get(5)?,
+        ref_: r.get(6)?,
+        minutes: r.get(7)?,
+        source: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+        seq: r.get(11)?,
+    })
+}
+
+const ENTRY_COLS: &str = "id, owner, day, kind, text, client, ref, minutes, source, created_at, updated_at, seq";
+
+/// File one entry: the write's own tx, the row, then the checked audit row,
+/// then the commit. The audit failure rolls the write back — no entry can
+/// exist unaudited. `owner` is the filer's owner stamp (the principal's sub
+/// or the loopback label — always attributable, the DSAR lesson).
+pub fn insert_entry(
+    conn: &mut Connection,
+    _scope: &OwnerScope,
+    owner: &str,
+    draft: &EntryDraft<'_>,
+    now_unix: i64,
+) -> Result<EntryRow, WorkEntryError> {
+    if !valid_day(draft.day) {
+        return Err(WorkEntryError::DayInvalid(draft.day.to_owned()));
+    }
+    if !valid_kind(draft.kind) {
+        // The wire validates the kind against the same closed list first;
+        // this arbiter is the storage boundary's own refusal (SQL never
+        // decides a row's fate — and the CHECK is the last line, not the
+        // first).
+        return Err(WorkEntryError::KindInvalid(draft.kind.to_owned()));
+    }
+    let text = bounded_text(draft.text)?;
+    let client = bounded_label_field(draft.client, MAX_ENTRY_CLIENT_BYTES)?;
+    let ref_ = bounded_label_field(draft.ref_, MAX_ENTRY_REF_BYTES)?;
+    let minutes = bounded_minutes(draft.minutes)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // seq: MAX+1 for this (owner, day), inside the tx — the unique index is
+    // the last line of defence, the arbiter is the assignment.
+    tx.execute(
+        "INSERT INTO work_entries(owner, day, kind, text, client, ref, minutes, source, link_json, created_at, updated_at, seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual', NULL, ?8, ?8,
+             COALESCE((SELECT MAX(seq) FROM work_entries WHERE owner = ?1 AND day = ?2), 0) + 1)",
+        params![owner, draft.day, draft.kind, text, client, ref_, minutes, now_unix],
+    )?;
+    let id = tx.last_insert_rowid();
+    crate::audit::record_tenant_checked(
+        &tx,
+        crate::audit::AuditKind::Work,
+        owner,
+        &format!("work_entry:{id}"),
+        AuditStatus::Ok,
+        "work_entry_create",
+        crate::audit::DEFAULT_TENANT,
+    )?;
+    let row = tx
+        .query_row(
+            &format!("SELECT {ENTRY_COLS} FROM work_entries WHERE id = ?1"),
+            params![id],
+            entry_row,
+        )
+        .map_err(WorkEntryError::from)?;
+    tx.commit()?;
+    Ok(row)
+}
+
+/// The caller's own page for a day (or the newest first without one),
+/// oldest-newest by (day DESC, seq DESC) — the day sheet reads one day;
+/// without a day the recent history reads newest first. Returns the page
+/// and the total within the same scope+day filter.
+pub fn list_entries(
+    conn: &Connection,
+    scope: &OwnerScope,
+    day: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<EntryRow>, i64), WorkEntryError> {
+    let (limit, offset) = bounded_page(limit, offset)?;
+    if let Some(d) = day
+        && !valid_day(d)
+    {
+        return Err(WorkEntryError::DayInvalid(d.to_owned()));
+    }
+    // Bind order: the scope's owners first (placeholders ?1..), then the
+    // day, then the page — every fragment knows its offset.
+    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    let (owner_sql, owners) = scope_clause(scope);
+    for o in &owners {
+        binds.push(Box::new(o.clone()));
+    }
+    let day_sql = if let Some(d) = day {
+        binds.push(Box::new(d.to_owned()));
+        format!(" AND day = ?{}", binds.len())
+    } else {
+        String::new()
+    };
+    let where_sql = format!("{owner_sql}{day_sql}");
+    let total: i64 = bind_and_query_one(
+        conn,
+        &format!("SELECT COUNT(*) FROM work_entries WHERE {where_sql}"),
+        &binds,
+    )?;
+    let limit_index = binds.len() + 1;
+    let offset_index = binds.len() + 2;
+    let query_sql = format!(
+        "SELECT {ENTRY_COLS} FROM work_entries WHERE {where_sql} \
+         ORDER BY day DESC, seq DESC, id DESC \
+         LIMIT ?{limit_index} OFFSET ?{offset_index}"
+    );
+    let mut stmt = conn.prepare(&query_sql)?;
+    binds.push(Box::new(limit));
+    binds.push(Box::new(offset));
+    let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
+    let rows = stmt.query_map(refs.as_slice(), entry_row)?.flatten().collect();
+    Ok((rows, total))
+}
+
+/// A tiny binder: one query returning one i64, with boxed params.
+fn bind_and_query_one(
+    conn: &Connection,
+    sql: &str,
+    binds: &[Box<dyn rusqlite::ToSql>],
+) -> Result<i64, WorkEntryError> {
+    let mut stmt = conn.prepare(sql)?;
+    let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
+    Ok(stmt.query_row(refs.as_slice(), |r| r.get(0))?)
+}
+
+/// The scope as (WHERE fragment, owners) — the chat store's clause shape,
+/// kept local because the chat store's `clause` is private to it.
+fn scope_clause(scope: &OwnerScope) -> (String, Vec<String>) {
+    match &scope.owner_in {
+        None => ("1=1".to_owned(), Vec::new()),
+        Some(owners) if owners.is_empty() => ("1=0".to_owned(), Vec::new()),
+        Some(owners) => {
+            let placeholders = owners
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("?{}", i + 1))
+                .collect::<Vec<_>>()
+                .join(",");
+            (format!("owner IN ({placeholders})"), owners.clone())
+        }
+    }
+}
+
+/// The one-row read for PATCH/DELETE, WITH the scope's owner predicate in
+/// the same statement — the check-then-act closure is one unit (the
+/// quarantine core's law). `None` = unknown AND foreign, identical.
+fn owned_entry_row(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    scope: &OwnerScope,
+) -> Result<Option<EntryRow>, WorkEntryError> {
+    let (where_sql, owners) = scope_clause(scope);
+    let sql = format!(
+        "SELECT {ENTRY_COLS} FROM work_entries WHERE id = ?1 AND {where_sql}"
+    );
+    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(id)];
+    for o in &owners {
+        binds.push(Box::new(o.clone()));
+    }
+    let mut stmt = tx.prepare(&sql)?;
+    let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
+    Ok(stmt.query_row(refs.as_slice(), entry_row).optional()?)
+}
+
+/// Correct one entry. The patch's fences run first (by name), the write and
+/// its audit row share one tx, and the foreign/unknown answer is `NotFound`.
+pub fn update_entry(
+    conn: &mut Connection,
+    scope: &OwnerScope,
+    id: i64,
+    patch: &EntryPatch<'_>,
+    actor: &str,
+    now_unix: i64,
+) -> Result<EntryRow, WorkEntryError> {
+    // The arbiters run BEFORE the tx opens: a refusal by name costs the
+    // caller nothing and the store nothing.
+    let new_text = match patch.text {
+        Some(t) => Some(bounded_text(t)?),
+        None => None,
+    };
+    let new_client = match patch.client {
+        Some(c) => Some(bounded_label_field(c, MAX_ENTRY_CLIENT_BYTES)?),
+        None => None,
+    };
+    let new_ref = match patch.ref_ {
+        Some(r) => Some(bounded_label_field(r, MAX_ENTRY_REF_BYTES)?),
+        None => None,
+    };
+    let new_minutes = match patch.minutes {
+        None => None,
+        Some(m) => Some(bounded_minutes(Some(m))?),
+    };
+    if let Some(k) = patch.kind {
+        if !valid_kind(k) {
+            return Err(WorkEntryError::KindInvalid(k.to_owned()));
+        }
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(_row) = owned_entry_row(&tx, id, scope)? else {
+        return Err(WorkEntryError::NotFound);
+    };
+    tx.execute(
+        "UPDATE work_entries SET
+            text = COALESCE(?2, text),
+            client = COALESCE(?3, client),
+            ref = COALESCE(?4, ref),
+            minutes = COALESCE(?5, minutes),
+            kind = COALESCE(?6, kind),
+            updated_at = ?7
+         WHERE id = ?1",
+        params![id, new_text, new_client, new_ref, new_minutes, patch.kind, now_unix],
+    )?;
+    crate::audit::record_tenant_checked(
+        &tx,
+        crate::audit::AuditKind::Work,
+        actor,
+        &format!("work_entry:{id}"),
+        AuditStatus::Ok,
+        "work_entry_update",
+        crate::audit::DEFAULT_TENANT,
+    )?;
+    let row = tx
+        .query_row(
+            &format!("SELECT {ENTRY_COLS} FROM work_entries WHERE id = ?1"),
+            params![id],
+            entry_row,
+        )
+        .map_err(WorkEntryError::from)?;
+    tx.commit()?;
+    Ok(row)
+}
+
+/// Remove one entry — hard delete, one `Work` audit row in the same tx. No
+/// legal hold applies: the entry is the filer's own note, not case evidence
+/// (plan 01 §7). The foreign/unknown answer is `NotFound`.
+pub fn delete_entry(
+    conn: &mut Connection,
+    scope: &OwnerScope,
+    id: i64,
+    actor: &str,
+) -> Result<(), WorkEntryError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(_row) = owned_entry_row(&tx, id, scope)? else {
+        return Err(WorkEntryError::NotFound);
+    };
+    tx.execute("DELETE FROM work_entries WHERE id = ?1", params![id])?;
+    crate::audit::record_tenant_checked(
+        &tx,
+        crate::audit::AuditKind::Work,
+        actor,
+        &format!("work_entry:{id}"),
+        AuditStatus::Ok,
+        "work_entry_delete",
+        crate::audit::DEFAULT_TENANT,
+    )?;
+    tx.commit()?;
+    Ok(())
+}
