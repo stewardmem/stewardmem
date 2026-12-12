@@ -148,7 +148,7 @@ fn has_phone(text: &str) -> bool {
 /// Windows are taken LONGEST first and accepted only when they do not overlap
 /// an already-accepted span, so two adjacent PANs are both masked and a card
 /// is never covered twice.
-fn card_candidate_runs(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn card_candidate_runs(text: &str) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
     let sep = |c: u8| matches!(c, b' ' | b'-' | b'.' | b'\t' | b'\n' | b'\r');
     let mut out = Vec::new();

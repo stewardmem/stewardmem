@@ -108,30 +108,18 @@ pub fn luhn_ok(digits: &[u8]) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// Mask Luhn-valid 13–19 digit runs (Visa/Mastercard/Amex/Discover).
+/// Mask Luhn-valid 13–19 digit runs (Visa/Mastercard/Amex/Discover) —
+/// contiguous OR the printed grouped forms (`4111 1111 1111 1111`,
+/// `4111-1111-1111-1111`, `4111.1111.1111.1111`). The scanner is THE crate's
+/// one card scanner (`gate::card_candidate_runs`): this masker and the
+/// deny-list detector below ask it "where?" and "any?" — a detector and a
+/// masker that disagree are a leak in whichever direction they differ. This
+/// used to walk contiguous digit runs only, so every grouped form passed
+/// through the public-KB seam (`kb::sanitize_public`) and the
+/// span-attribute seam (`otel::sanitize_span_attribute`) unmasked — the DS
+/// day-1 audit finding (P1).
 pub fn mask_card(out: &mut String) {
-    let bytes = out.as_bytes();
-    let mut i = 0;
-    let mut ranges_to_mask: Vec<(usize, usize)> = Vec::new();
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let start = i;
-            let mut digit_run: Vec<u8> = Vec::new();
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                digit_run.push(bytes[i]);
-                i += 1;
-            }
-            // Only runs in card range (13–19) that pass Luhn are cards.
-            if (13..=19).contains(&digit_run.len()) && luhn_ok(&digit_run) {
-                ranges_to_mask.push((start, i));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    if ranges_to_mask.is_empty() {
-        return;
-    }
+    let ranges_to_mask = crate::gate::card_candidate_runs(out);
     // Rebuild left-to-right, splicing the placeholder in for each card run.
     let mut final_out = String::with_capacity(out.len());
     let mut cursor = 0usize;
@@ -164,27 +152,18 @@ pub fn redact_unconditional(s: &str) -> String {
 /// arm runs BEFORE any masking (masked content can never match, and a
 /// refusal must name the class it refused).
 ///
-/// A Luhn-valid 13–19 digit run: the exact class `mask_card` masks. The
+/// A Luhn-valid 13–19 digit card run in ANY printed form — contiguous, or
+/// grouped with single separators (`4111 1111 1111 1111`,
+/// `4111-1111-1111-1111`): the exact class `mask_card` masks and the finance
+/// profile's `pan` arm (`service::ingest`) refuses. ONE scanner with the
+/// masker (`crate::gate::card_candidate_runs`, separator-folding + windowed
+/// Luhn), so the refusal and the mask can never disagree about what a card
+/// is. This used to read contiguous digit runs only, so the printed form
+/// reached the deny-list and passed — the DS day-1 audit finding (P1). The
 /// false-positive arm is the pin: a digit string that fails Luhn (an order
 /// number, a phone run) is NOT this class and passes.
 pub fn has_luhn_valid_card(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let mut digit_run: Vec<u8> = Vec::new();
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                digit_run.push(bytes[i]);
-                i += 1;
-            }
-            if (13..=19).contains(&digit_run.len()) && luhn_ok(&digit_run) {
-                return true;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    false
+    !crate::gate::card_candidate_runs(s).is_empty()
 }
 
 /// IBAN-shaped (ISO 13616): after folding single separating spaces, 2
@@ -258,13 +237,49 @@ mod tests {
         assert!(!luhn_ok(b"4111111111111112"));
     }
 
+    /// The DS day-1 audit gap (P1): the masker walked CONTIGUOUS digit runs,
+    /// so every printed form of a card — the form people actually paste —
+    /// emitted verbatim through `redact_unconditional` (the public-KB seam
+    /// and the span-attribute seam), and the finance profile's pan arm
+    /// refused only the contiguous form. Pins first; both were watched red
+    /// before the scanner folded separators.
+    #[test]
+    fn a_spaced_card_is_masked() {
+        for card in [
+            "pay 4111 1111 1111 1111 today",
+            "pay 4111-1111-1111-1111 today",
+            "pay 4111.1111.1111.1111 today",
+        ] {
+            let out = redact_unconditional(card);
+            assert!(
+                out.contains("[redacted:card]"),
+                "grouped card masked: {card} -> {out:?}"
+            );
+            assert!(!out.contains("4111"), "no card group survives: {out:?}");
+        }
+        // A card followed by an unrelated tail: the card masks, the tail is
+        // not the card's to take.
+        let out = redact_unconditional("card 4111 1111 1111 1111 ref 1234");
+        assert!(out.contains("[redacted:card]"), "card masked: {out:?}");
+        assert!(out.contains("ref 1234"), "the tail survives: {out:?}");
+    }
+
+    #[test]
+    fn a_spaced_card_is_refused_by_the_finance_list() {
+        assert!(
+            has_luhn_valid_card("invoice 4111 1111 1111 1111"),
+            "the printed form is the PAN class too"
+        );
+        assert!(has_luhn_valid_card("invoice 4111-1111-1111-1111"));
+        // The false-positive arm holds: a Luhn-failing grouped run is not a
+        // PAN, and a short grouped run is not one either.
+        assert!(!has_luhn_valid_card("order 4111 1111 1111 1112"));
+        assert!(!has_luhn_valid_card("see 12 34 56 ref"));
+    }
+
     #[test]
     fn deny_list_pan_matches_only_luhn_valid_runs() {
         assert!(has_luhn_valid_card("pay 4111111111111111 today"));
-        assert!(
-            !has_luhn_valid_card("pay 4111 1111 1111 1111"),
-            "spaced card runs are the masker's business, not the deny-list's — the refusal names what it can prove"
-        );
         assert!(
             !has_luhn_valid_card("order 4111111111111112"),
             "the false-positive arm: a Luhn-failing digit string is not a PAN"
