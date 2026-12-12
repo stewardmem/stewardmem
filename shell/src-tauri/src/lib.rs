@@ -175,10 +175,9 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
     let audit_item = CheckMenuItemBuilder::with_id("surface:audit", "Audit")
         .checked(false)
         .build(app)?;
-    let governance_item =
-        CheckMenuItemBuilder::with_id("surface:governance", "Governance")
-            .checked(false)
-            .build(app)?;
+    let governance_item = CheckMenuItemBuilder::with_id("surface:governance", "Governance")
+        .checked(false)
+        .build(app)?;
     let journey_item = CheckMenuItemBuilder::with_id("surface:journey", "Journey")
         .checked(false)
         .build(app)?;
