@@ -11,7 +11,12 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.53, 2026-12-10: the optional
+**v1.29.x — the current server line (1.29.54, 2026-12-12: the shell's
+polish round lands — launch reveal, motion, skeletons, the audit
+showcase row, and the app icon — the signed-off contrast and copy audit
+lands, the sidebar gains a keyboard resizer and a native View menu, and
+Settings gains the knowledge ingest GUI over the kernel's three doors;
+the wire is unchanged. Before it, 1.29.53, 2026-12-10: the optional
 layer-2 injection classifier's high band follows the posture — a hit
 quarantines unless `INJECTION_POLICY=reject` — the installer provisions
 the measured rerank window and packing weights, and the App Store lane's

@@ -13,6 +13,78 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.54] — 2026-12-12 — the shell's polish round and the audit fixes land, and the knowledge ingest GUI joins Settings
+
+A shell release; the kernel's wire is unchanged. The desktop app gets its
+launch, motion, and loading polish, the signed-off contrast and copy fixes,
+a keyboard-resizable sidebar with a native View menu, and a Settings surface
+for the kernel's three ingest doors. The write posture stays the kernel's:
+under review, the GUI files proposals and never calls one stored.
+
+### Release notes
+
+**New**
+
+- **Add knowledge from Settings.** A new section takes pasted text, a
+  markdown document, or a PDF file through the kernel's own ingest doors
+  (`/ingest/memory`, `/ingest/markdown`, `/ingest/document`). The outcome
+  is named honestly: stored, filed for review, refused (with the kernel's
+  reason), offline, or unreadable. Over-cap input is refused before any
+  request is made, and a proposal is never worded as stored (`9c15ef43`).
+
+**Changed**
+
+- **The window launches revealed, not blank.** 1280x800, minimum 960x640,
+  centered, hidden until the first page is ready; the geometry restores
+  across launches. The app icon is the navy M seal on every platform,
+  including Windows (`8c675871`).
+- **Contrast and copy follow the signed-off audit.** Focus rings, input
+  borders, and warn borders read at 3:1 in both themes; the checked
+  segment description at 4.5:1. Status copy says what the kernel did, not
+  what a "model" thought. The two hash-chain alarms keep their uppercase
+  (`integrity BROKEN`, `chain BROKEN`) — they are the safety law
+  (`9c15ef43`).
+- **The sidebar resizes by keyboard and the proof surfaces get a native
+  View menu.** Arrow keys resize in 16px steps, Home restores the default.
+  The menu's check items, the sidebar's right-click menu, and the command
+  palette all speak the same visibility state (`9c15ef43`).
+
+**Improvements**
+
+- **Loading reads as loading.** One skeleton primitive replaces seven
+  hand-rolled text states, each keeping its screen-reader sentence. Page
+  and row entrances are 160ms ease-out with a reduced-motion guard
+  (`8c675871`).
+- **The audit page leads with a verdict row**: which domains the chain
+  covers, each one's verified or not-verified state, and the newest
+  event — rendered only when the chain is verified (`8c675871`).
+
+### Engineering record
+
+Range `v1.29.53..v1.29.54`: `29ddde4a`, `c2e5a669`, `8c675871`, `9c15ef43`,
+and this release commit. `29ddde4a` ships no release note: it is
+operator-side App Store submission tooling (the opt-in `--submit` second
+half, the checklist step, and the build-number record); nothing in the
+shipped app changes. `c2e5a669` is the plans commit that carried the
+polish plan into the repo. The wire shape is unchanged; `x-api-version`
+moves in lockstep.
+
+- The polish round's gates: `pnpm test` 473 passed / 2 skipped,
+  svelte-check 0/0, eslint clean, cargo fmt/clippy (-D warnings)/test
+  clean (134 passed, 2 ignored); the gzip baseline moved to 1,821,354
+  as a named act (`8c675871`).
+- The audit-and-ingest round's gates: svelte-check 0/0, eslint clean,
+  vitest 502 passed / 2 skipped (19 wire tests pinning the kernel's own
+  handler shapes, 10 surface tests over the real catalogs); the gzip
+  baseline re-derived to 1,827,890 for the named act (`9c15ef43`).
+- The ingest doors are pinned against the kernel's handlers, not a
+  mock's idea of them: the two success arms are distinct (200 landed vs
+  202 proposed), legacy 200 `{success:false}` envelopes are refusals,
+  and non-2xx bodies are read from openapi-fetch's error slot. A live
+  kernel round trip from the GUI is still owed (`9c15ef43`).
+- Not verified: the Dock icon on an installed build (needs this
+  release's build + install).
+
 ## [1.29.53] — 2026-12-10 — the injection classifier's high band follows the posture, the installer provisions the rerank window, and the App Store lane's bundle law is corrected
 
 A small release. The optional layer-2 injection classifier can no longer
