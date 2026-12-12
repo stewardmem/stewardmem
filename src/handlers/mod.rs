@@ -479,6 +479,32 @@ impl HandlerError {
 /// guard fails OPEN (allows the write) — a transient DB error must not turn the
 /// brain read-only. Callers: every ingest path (`/add`, `/ingest`,
 /// `/ingest/memory`, `/ingest/markdown`). Read routes do NOT call this.
+/// The owner stamp every owner-scoped write carries: the principal's `sub`,
+/// or the loopback operator's label. Always attributable — the DSAR lesson.
+/// ONE definition at the handlers root (dup_guard's law): the chat-session
+/// store's writes and the work-entry store's writes stamp the same way.
+pub(crate) fn owner_stamp(principal: &crate::handlers::auth::OptPrincipal) -> String {
+    crate::handlers::gate::content_owner_stamp(&principal.0)
+        .unwrap_or_else(|| "loopback".to_owned())
+}
+
+/// The fence owner-scoped READS and WRITES move through: the record gate's
+/// resolved owner set. Re-resolved per request — the queue's own posture.
+/// ONE definition at the handlers root; `OwnerScope` is the chat store's
+/// type, re-exported by the work-entry store.
+pub(crate) fn owner_scope(
+    principal: &crate::handlers::auth::OptPrincipal,
+    pool: &crate::Pool,
+) -> Result<crate::service::chat_sessions::OwnerScope, HandlerError> {
+    let gate = crate::handlers::gate::record_read_gate(&principal.0, pool);
+    Ok(gate
+        .owner_in
+        .map_or_else(
+            crate::service::chat_sessions::OwnerScope::unrestricted,
+            crate::service::chat_sessions::OwnerScope::narrowed,
+        ))
+}
+
 pub fn guard_capacity(state: &crate::AppState) -> Result<(), HandlerError> {
     use crate::capacity::{CapacityEnvelope, capacity_target};
     // Cheap short-circuit: pool state never blocks writes here; we only need a

@@ -14,10 +14,8 @@ use std::sync::Arc;
 
 use crate::handlers::auth::OptPrincipal;
 use crate::handlers::HandlerError;
-use crate::service::chat_sessions::OwnerScope;
-use crate::service::work_entries::{
-    self, EntryDraft, EntryPatch, WorkEntryError,
-};
+use crate::service::work_entries::{self, EntryDraft, EntryPatch, WorkEntryError};
+use crate::AppState;
 
 /// The wire's bounded query (the bounds law: every input bounded, the
 /// Rust-side arbiter decides — never SQL). `day` is optional; without it
@@ -57,21 +55,14 @@ pub struct PatchEntryRequest {
 }
 
 /// The owner stamp every entry write carries: the principal's `sub`, or the
-/// loopback operator's label. Always attributable — the DSAR lesson (the
-/// chat store's `owner_stamp` shape verbatim).
-fn owner_stamp(principal: &OptPrincipal) -> String {
-    crate::handlers::gate::content_owner_stamp(&principal.0)
-        .unwrap_or_else(|| "loopback".to_owned())
-}
-
-/// The fence the reads and writes move through: the record gate's resolved
-/// owner set, re-resolved per request (the queue's own posture).
-fn owner_scope(principal: &OptPrincipal, pool: &crate::Pool) -> Result<OwnerScope, HandlerError> {
-    let gate = crate::handlers::gate::record_read_gate(&principal.0, pool);
-    Ok(gate
-        .owner_in
-        .map_or_else(OwnerScope::unrestricted, OwnerScope::narrowed))
-}
+/// loopback operator's label — `super::owner_stamp` (ONE definition, the
+/// chat store's derivation, hoisted to the handlers root when the work
+/// store needed the same stamp).
+use super::owner_stamp;
+/// The fence the reads and writes move through — `super::owner_scope`, the
+/// same one definition (the record gate's resolved owner set, re-resolved
+/// per request).
+use super::owner_scope;
 
 /// The route's frozen vocabulary: one refusal code per arbiter, the 404
 /// unindexed (foreign = unknown). Statuses follow the house shape — a
@@ -107,14 +98,10 @@ fn map_entry_err(e: WorkEntryError) -> HandlerError {
     }
 }
 
-use crate::AppState;
-
-/// The kind's wire fence — the same closed list the storage arbiter
-/// enforces, refused here first so the wire names the refusal before the
-/// store is opened.
-fn valid_kind(kind: &str) -> bool {
-    work_entries::ENTRY_KINDS.contains(&kind)
-}
+/// The kind's wire fence IS the storage arbiter (`valid_entry_kind`) — the
+/// wire and the store name one vocabulary; refused here first so the wire
+/// names the refusal before the store is opened.
+use crate::service::work_entries::valid_entry_kind as valid_kind;
 
 /// One row's wire shape. The text is the caller-typed stored text: it passes
 /// the read seam HERE, at the emission boundary (the chat store's law —
@@ -136,13 +123,25 @@ fn entry_json(row: &work_entries::EntryRow, principal: &OptPrincipal) -> serde_j
     })
 }
 
-/// `POST /work/entries` — file one entry. 201 with the row.
+/// `POST /work/entries` — file one entry. 201 with the row. The gate runs
+/// BEFORE the body parses (the authz matrix's law: a cross-tenant probe
+/// gets its 403 whatever the body says; a malformed body after the gate is
+/// a 400, never a 422 the extractor would answer before the gate).
 pub async fn create_entry(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
-    Json(req): Json<CreateEntryRequest>,
+    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
+    let Ok(Json(value)) = req else {
+        return Err(HandlerError::bad_request(
+            "work_entry_invalid",
+            "the body must be a JSON object naming day, kind and text",
+        ));
+    };
+    let req: CreateEntryRequest = serde_json::from_value(value).map_err(|e| {
+        HandlerError::bad_request("work_entry_invalid", format!("the body is not an entry: {e}"))
+    })?;
     if !valid_kind(&req.kind) {
         return Err(HandlerError::bad_request(
             "work_entry_kind_invalid",
@@ -207,14 +206,24 @@ pub async fn list_entries(
 }
 
 /// `PATCH /work/entries/{id}` — correct text, client, ref, minutes, kind.
-/// The foreign id and the unknown id are the same 404.
+/// The gate runs BEFORE the body parses (the create route's law). The
+/// foreign id and the unknown id are the same 404.
 pub async fn update_entry(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
     Path(id): Path<i64>,
-    Json(req): Json<PatchEntryRequest>,
+    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
+    let Ok(Json(value)) = req else {
+        return Err(HandlerError::bad_request(
+            "work_entry_invalid",
+            "the body must be a JSON object of the fields to correct",
+        ));
+    };
+    let req: PatchEntryRequest = serde_json::from_value(value).map_err(|e| {
+        HandlerError::bad_request("work_entry_invalid", format!("the body is not a patch: {e}"))
+    })?;
     if let Some(kind) = &req.kind
         && !valid_kind(kind)
     {

@@ -173,8 +173,10 @@ fn bounded_label(label: &str) -> Result<String, ChatSessionError> {
 
 /// The write-time screen (the sanitizing half — see the module doc): the
 /// stored form is the read-seam pipeline's output, computed ONCE here so the
-/// screen judges exactly the bytes that will be persisted.
-fn screened(content: &str) -> String {
+/// screen judges exactly the bytes that will be persisted. ONE definition
+/// for every store that screens at write (the work-entry store reuses it —
+/// dup_guard's law).
+pub(crate) fn screened(content: &str) -> String {
     crate::gate::sanitize_read(content, false, &None)
 }
 

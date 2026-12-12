@@ -28,7 +28,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
-use crate::service::chat_sessions::{self, ChatSessionError, OwnerScope, SessionRow, TurnRow};
+use crate::service::chat_sessions::{self, ChatSessionError, SessionRow, TurnRow};
 
 /// The wire's bounded query (the bounds law: every input bounded, the
 /// Rust-side arbiter decides — never SQL).
@@ -42,21 +42,14 @@ fn page_params(q: &PageQuery) -> (i64, i64) {
     (q.limit.unwrap_or(0), q.offset.unwrap_or(0))
 }
 
-/// The owner stamp every chat write carries: the principal's `sub`, or the
-/// loopback operator's label. Always attributable — the DSAR lesson.
-fn owner_stamp(principal: &OptPrincipal) -> String {
-    crate::handlers::gate::content_owner_stamp(&principal.0)
-        .unwrap_or_else(|| "loopback".to_owned())
-}
+/// The owner stamp every chat write carries — `super::owner_stamp`, the
+/// handlers-root ONE definition (the work-entry store stamps the same way).
+use super::owner_stamp;
 
-/// The fence the READS move through: the record gate's resolved owner set.
-/// Re-resolved per request — the queue's own posture.
-fn owner_scope(principal: &OptPrincipal, pool: &crate::Pool) -> Result<OwnerScope, HandlerError> {
-    let gate = crate::handlers::gate::record_read_gate(&principal.0, pool);
-    Ok(gate
-        .owner_in
-        .map_or_else(OwnerScope::unrestricted, OwnerScope::narrowed))
-}
+/// The fence the READS move through — `super::owner_scope`, the handlers-
+/// root ONE definition (the record gate's resolved owner set, re-resolved
+/// per request — the queue's own posture).
+use super::owner_scope;
 
 fn map_session_err(e: ChatSessionError) -> HandlerError {
     match e {

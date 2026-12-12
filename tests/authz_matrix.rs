@@ -229,6 +229,7 @@ fn registered_methods() -> std::collections::HashMap<&'static str, Vec<(&'static
         include_str!("../src/server/router/workflow.rs"),
         include_str!("../src/server/router/auth.rs"),
         include_str!("../src/server/router/pi.rs"),
+        include_str!("../src/server/router/work.rs"),
     );
     let flat: &'static str = Box::leak(
         chain
@@ -563,6 +564,10 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             ),
             // the gate row pins the GET side; POST is handler-source-pinned.
             "/ops/agents/cards" => ("GET", ""),
+            // the day sheet's listing: same shape — the gate row pins the
+            // GET side; POST's Write is the handler's authorize (the
+            // route_guards table's Write row) plus the source-scan pins.
+            "/work/entries" => ("GET", ""),
             // the kill-switch carries a typed body — the matrix probe names
             // a throwaway principal so the pass cell exercises the real
             // revocation path (isolated test app).
@@ -789,6 +794,7 @@ const EMPTY_SAFE_200: &[&str] = &[
     "/ops/workload",
     "/ops/coverage",
     "/ops/agents/cards",
+    "/work/entries",
     "/ops/agents/bom",
     "/parcels",
     "/kcs/articles",

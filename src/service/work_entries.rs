@@ -48,10 +48,9 @@ pub const MAX_ENTRY_REF_BYTES: usize = 128;
 pub const MIN_ENTRY_MINUTES: i64 = 1;
 /// The minutes ceiling.
 pub const MAX_ENTRY_MINUTES: i64 = 1440;
-/// The listing page's ceiling (the bounds law: every list surface capped).
-pub const MAX_PAGE_LIMIT: i64 = 50;
-/// The listing's default page.
-pub const DEFAULT_LIST_LIMIT: i64 = 20;
+/// The bounds law's two page knobs — ONE definition, the chat store's
+/// (dup_guard's law: the caps are the house's, not per-store copies).
+pub use crate::service::chat_sessions::{DEFAULT_LIST_LIMIT, MAX_PAGE_LIMIT};
 
 /// The closed kinds (the decisions record, 2026-12-13): the client-work
 /// shapes and the two universal internal categories, decided before the
@@ -176,12 +175,9 @@ pub struct EntryPatch<'a> {
     pub kind: Option<&'a str>,
 }
 
-/// The write-time screen (the chat store's law verbatim): the stored form is
-/// the read-seam pipeline's output, computed ONCE here so the screen judges
-/// exactly the bytes that will be persisted.
-fn screened(content: &str) -> String {
-    crate::gate::sanitize_read(content, false, &None)
-}
+/// The write-time screen — the chat store's ONE definition, reused (the
+/// stored form is the read-seam pipeline's output, computed ONCE at write).
+use crate::service::chat_sessions::screened;
 
 /// The day's fence: `YYYY-MM-DD` exactly, a real calendar day, year ≥ 1.
 /// The kernel computes nothing about the filer's local day — the caller
@@ -208,8 +204,9 @@ pub fn valid_day(day: &str) -> bool {
 
 /// The kind's fence: the closed list the CHECK enforces at the storage
 /// layer, re-asserted here as the pure arbiter (SQL never decides a row's
-/// fate — the arbiter refuses first, by name).
-fn valid_kind(kind: &str) -> bool {
+/// fate — the arbiter refuses first, by name). The handler refuses through
+/// this same arbiter, so the wire and the store name one vocabulary.
+pub(crate) fn valid_entry_kind(kind: &str) -> bool {
     ENTRY_KINDS.contains(&kind)
 }
 
@@ -288,7 +285,7 @@ pub fn insert_entry(
     if !valid_day(draft.day) {
         return Err(WorkEntryError::DayInvalid(draft.day.to_owned()));
     }
-    if !valid_kind(draft.kind) {
+    if !valid_entry_kind(draft.kind) {
         // The wire validates the kind against the same closed list first;
         // this arbiter is the storage boundary's own refusal (SQL never
         // decides a row's fate — and the CHECK is the last line, not the
@@ -349,7 +346,7 @@ pub fn list_entries(
     // Bind order: the scope's owners first (placeholders ?1..), then the
     // day, then the page — every fragment knows its offset.
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-    let (owner_sql, owners) = scope_clause(scope);
+    let (owner_sql, owners) = scope_clause(scope, 0);
     for o in &owners {
         binds.push(Box::new(o.clone()));
     }
@@ -391,9 +388,11 @@ fn bind_and_query_one(
     Ok(stmt.query_row(refs.as_slice(), |r| r.get(0))?)
 }
 
-/// The scope as (WHERE fragment, owners) — the chat store's clause shape,
-/// kept local because the chat store's `clause` is private to it.
-fn scope_clause(scope: &OwnerScope) -> (String, Vec<String>) {
+/// The scope as (WHERE fragment, owners) — the chat store's clause shape
+/// with its offset law: the IN-list's placeholders start AFTER `offset`
+/// bound parameters, so a caller's own `?1..` predicates (the row id) cannot
+/// collide with the scope's.
+fn scope_clause(scope: &OwnerScope, offset: usize) -> (String, Vec<String>) {
     match &scope.owner_in {
         None => ("1=1".to_owned(), Vec::new()),
         Some(owners) if owners.is_empty() => ("1=0".to_owned(), Vec::new()),
@@ -401,7 +400,7 @@ fn scope_clause(scope: &OwnerScope) -> (String, Vec<String>) {
             let placeholders = owners
                 .iter()
                 .enumerate()
-                .map(|(i, _)| format!("?{}", i + 1))
+                .map(|(i, _)| format!("?{}", i + offset + 1))
                 .collect::<Vec<_>>()
                 .join(",");
             (format!("owner IN ({placeholders})"), owners.clone())
@@ -417,7 +416,7 @@ fn owned_entry_row(
     id: i64,
     scope: &OwnerScope,
 ) -> Result<Option<EntryRow>, WorkEntryError> {
-    let (where_sql, owners) = scope_clause(scope);
+    let (where_sql, owners) = scope_clause(scope, 1);
     let sql = format!(
         "SELECT {ENTRY_COLS} FROM work_entries WHERE id = ?1 AND {where_sql}"
     );
@@ -459,7 +458,7 @@ pub fn update_entry(
         Some(m) => Some(bounded_minutes(Some(m))?),
     };
     if let Some(k) = patch.kind {
-        if !valid_kind(k) {
+        if !valid_entry_kind(k) {
             return Err(WorkEntryError::KindInvalid(k.to_owned()));
         }
     }
