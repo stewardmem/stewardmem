@@ -3536,8 +3536,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.37')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.37';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.38')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.38';",
         [],
     )?;
 
@@ -3751,6 +3751,69 @@ pub fn run_migration_with_store_dim(
             );
         }
     }
+
+    // ── the work-entry store (a person's record of what they handled) ──
+    // Three ADDITIVE tables, no FK — the chat-session posture (foreign rows
+    // are the writer's refusal, not the schema's). One schema version for the
+    // whole store family: the lockstep set (47 pin literals in 9 test files)
+    // is paid once, not per table — the 1.32.32 precedent. `work_targets` and
+    // `work_target_checkins` belong to plan 02 (targets); their CHECK lists
+    // are that plan's decisions, confirmed before THIS stamp moved (the
+    // decisions record: DECISIONS_DAY_SHEET_2026-12-13.md) because a CHECK
+    // cannot change afterwards without a table rebuild. The kinds list is the
+    // industry's billable/internal split made at logging time: the client-work
+    // shapes (ticket, call, chat, email) plus the two universal internal
+    // categories (meeting, admin), task and other. `text` is screened at
+    // write; `seq` orders a person's day stably. Entry rows carry NO
+    // governance hash — that tuple is the KNOWLEDGE row's governance state; a
+    // work entry is not a knowledge row. The integrity story is the
+    // hash-chained audit row per write, the chat tables' answer verbatim.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS work_entries(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner TEXT NOT NULL,
+            day TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('ticket','call','chat','email','meeting','admin','task','other')),
+            text TEXT NOT NULL,
+            client TEXT NOT NULL DEFAULT '',
+            ref TEXT NOT NULL DEFAULT '',
+            minutes INTEGER,
+            source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual','linked')),
+            link_json TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            seq INTEGER NOT NULL
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_work_entries_owner_day_seq
+             ON work_entries(owner, day, seq);
+         CREATE INDEX IF NOT EXISTS idx_work_entries_owner_day
+             ON work_entries(owner, day);
+         CREATE TABLE IF NOT EXISTS work_targets(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             owner TEXT NOT NULL,
+             kind TEXT NOT NULL CHECK(kind IN ('count','flag')),
+             label TEXT NOT NULL,
+             due_day TEXT NOT NULL,
+             count_target INTEGER,
+             entry_kind TEXT NOT NULL DEFAULT '',
+             entry_client TEXT NOT NULL DEFAULT '',
+             state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','done','abandoned')),
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_work_targets_owner_due
+             ON work_targets(owner, due_day);
+         CREATE TABLE IF NOT EXISTS work_target_checkins(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             target_id INTEGER NOT NULL,
+             owner TEXT NOT NULL,
+             done INTEGER NOT NULL CHECK(done IN (0,1)),
+             note TEXT NOT NULL DEFAULT '',
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_work_target_checkins_target
+             ON work_target_checkins(target_id, id);",
+    )?;
 
     // ── the chat session store (the chat spine's durability) ───────────
     // Two ADDITIVE tables, no FK — the decision_run_traces posture (foreign
