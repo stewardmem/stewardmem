@@ -734,6 +734,7 @@ pub fn run_pool(
     write_ledger: bool,
     aggregate_bundle_hash: Option<&str>,
     subject_exact: bool,
+    actor: &str,
 ) -> Result<DsarRun, DsarError> {
     // a strict-posture domain erases with
     // `secure_delete=ON` (freed page images overwritten) + a WAL TRUNCATE
@@ -999,6 +1000,31 @@ pub fn run_pool(
     //    happened, not to keep a copy of the erasure payload.
     let mut ledger_id: Option<i64> = None;
     if write_ledger {
+        // The audited write is one tx (DS day 1, P4): the audit row and the
+        // ledger row commit together or not at all, through the CHECKED
+        // variant — a failure propagates and the whole erasure rolls back,
+        // so no certificate can ever stand over an unaudited purge. This
+        // used to be a best-effort `record` on a fresh connection AFTER the
+        // commit, actor "api". The actor comes from the caller's principal
+        // (the loopback stamp when there is none) — the same stamp the hold
+        // rows carry. The in-tx row lands only on the global pool: the hash
+        // chain is the server's single registry of record, and a per-domain
+        // run keeps its own global anchor at the handler
+        // (`run_dsar_subject`), which cannot ride a foreign pool's tx.
+        if domain == "global" {
+            crate::audit::record_tenant_checked(
+                &tx,
+                crate::audit::AuditKind::Reconcile,
+                actor,
+                &format!("dsar:{subject}"),
+                crate::audit::AuditStatus::Ok,
+                "dsar",
+                crate::audit::DEFAULT_TENANT,
+            )
+            .map_err(|e| {
+                DsarError::Database(format!("audit row failed; erasure not certified: {e}"))
+            })?;
+        }
         let bundle_hash = aggregate_bundle_hash
             .map(str::to_string)
             .or_else(|| export_bundle.as_deref().map(crate::audit::hash));
@@ -1529,6 +1555,7 @@ mod tests {
             false,
             None,
             false,
+            "loopback",
         )
         .unwrap();
         assert!(!health_run.purged_ids.is_empty(), "health pool erased");
@@ -1549,6 +1576,7 @@ mod tests {
             true,
             Some(&aggregate),
             false,
+            "loopback",
         )
         .unwrap();
         assert!(!global_run.purged_ids.is_empty(), "global pool erased");
@@ -1591,6 +1619,58 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM dsar_requests", [], |r| r.get(0))
             .unwrap_or(0);
         assert_eq!(health_led, 0, "non-global pool has no ledger rows");
+    }
+
+    /// DS day 1 (P4): the DSAR purge audits INSIDE its write transaction,
+    /// through the checked variant, with the actor taken from the principal.
+    /// The audit row and the ledger row commit together or not at all — it
+    /// used to be a best-effort `record` on a fresh connection AFTER the
+    /// commit, actor "api", so an audit failure certified an erasure whose
+    /// registry row was missing, and no principal ever appeared. Watched red
+    /// before the move.
+    #[test]
+    fn the_dsar_purge_audits_inside_its_write_tx() {
+        use crate::pool::SqliteConnectionManager;
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mgr = SqliteConnectionManager::memory();
+        let pool: crate::Pool = r2d2::Pool::builder().max_size(1).build(mgr).expect("pool");
+        let mut conn = pool.get().unwrap();
+        crate::migration::run_migration(&mut conn, 1).expect("migration");
+        let subject = "alice@example.com";
+        conn.execute(
+            "INSERT INTO knowledge(id, content, content_hash, owner)
+             VALUES (1, 'alice root', 'h1', ?1)",
+            rusqlite::params![subject],
+        )
+        .unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let run = run_pool(
+            &mut conn,
+            "global",
+            subject,
+            "purge",
+            false,
+            now,
+            true,
+            None,
+            false,
+            "dpo-alice",
+        )
+        .unwrap();
+        assert!(run.ledger_id.is_some(), "the ledger row was written");
+        let (rows, actor): (i64, String) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(actor), '') FROM audit_events
+                 WHERE target_hash = ?1",
+                rusqlite::params![crate::audit::hash(&format!("dsar:{subject}"))],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "exactly one audit row for the erasure");
+        assert_eq!(
+            actor, "dpo-alice",
+            "the actor is the principal, never a literal"
+        );
     }
 
     /// a DSAR purge must erase the review-queue residue and the graph
@@ -1653,7 +1733,7 @@ mod tests {
         let now = jiff::Timestamp::now().as_second();
         let mut conn2 = pool.get().unwrap();
         let run = run_pool(
-            &mut conn2, "global", subject, "both", false, now, true, None, false,
+            &mut conn2, "global", subject, "both", false, now, true, None, false, "loopback",
         )
         .unwrap();
         assert!(!run.purged_ids.is_empty(), "subject root erased");
@@ -1768,7 +1848,7 @@ mod tests {
 
         let mut conn2 = pool.get().unwrap();
         let run = run_pool(
-            &mut conn2, "global", subject, "both", false, now, true, None, false,
+            &mut conn2, "global", subject, "both", false, now, true, None, false, "loopback",
         )
         .unwrap();
         drop(conn2);
@@ -2015,7 +2095,7 @@ mod tests {
         let now = jiff::Timestamp::now().as_second();
         let mut conn2 = pool.get().unwrap();
         let err = run_pool(
-            &mut conn2, "global", subject, "both", false, now, true, None, false,
+            &mut conn2, "global", subject, "both", false, now, true, None, false, "loopback",
         );
         assert!(
             err.is_err(),

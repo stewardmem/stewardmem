@@ -490,7 +490,7 @@ mod tests {
         let mut conn = pool.get().unwrap();
         let now = jiff::Timestamp::now().as_second();
         let run = crate::service::dsar::run_pool(
-            &mut conn, "global", subject, "purge", false, now, false, None, false,
+            &mut conn, "global", subject, "purge", false, now, false, None, false, "loopback",
         )
         .unwrap();
         assert_eq!(run.workflow_rows, 3, "the chat footprint is the honest number");
@@ -1132,7 +1132,7 @@ mod tests {
         .unwrap();
 
         let run = crate::service::dsar::run_pool(
-            &mut conn, "global", "jane", "purge", false, 100, false, None, false,
+            &mut conn, "global", "jane", "purge", false, 100, false, None, false, "loopback",
         )
         .unwrap();
         assert!(

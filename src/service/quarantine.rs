@@ -41,6 +41,19 @@
 //! structural backstop is a property of the FUNCTION and not of today's
 //! call-site discipline — the same reasoning that put the legal-hold fence
 //! inside `service::purge`.
+//!
+//! ## THE DELETE GOES THROUGH THE SHARED PURGE (DS day 1, P3)
+//!
+//! `delete_flagged` hand-rolled two DELETEs — vec0 row, knowledge row — and
+//! that left every other residue family a purge removes: relationships
+//! (whose entity names can themselves be PII), evidence links, proposal
+//! references, suggestion feedback, recall traces, and the tombstone the
+//! deletion registry carries. On the enforced-FK store the hand-rolled
+//! order was worse than residue: an evidence link (NO ACTION) failed the
+//! knowledge delete outright. The delete now delegates to
+//! `purge_chunk_ids` inside the same IMMEDIATE tx — one purge primitive,
+//! every erasure surface — with `target_meta`'s `flagged = 1` read in that
+//! tx keeping the never-purge-a-live-row law.
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -225,18 +238,33 @@ pub fn delete_flagged(
             e.inner.code, e.inner.message
         )));
     }
-    // Not `let _ =`: a lingering vec0 row would surface a deleted chunk's
-    // vector in retrieval.
-    tx.execute(
-        "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",
-        params![id],
-    )?;
-    // Only if still flagged, so this endpoint can never purge a live row.
-    let n = tx.execute(
-        "DELETE FROM knowledge WHERE id = ?1 AND flagged = 1",
-        params![id],
-    )?;
-    if n > 0 {
+    // The SHARED purge primitive (DS day 1, P3). The hand-rolled delete took
+    // the vec0 row and the knowledge row and left what a purge removes —
+    // relationships (whose entity names can themselves be PII), evidence
+    // links, proposal references, suggestion feedback, recall traces — and
+    // wrote no tombstone, so the deletion registry never carried a
+    // quarantine erasure. On the enforced-FK store it was worse than residue:
+    // an evidence link (NO ACTION) made the knowledge delete itself fail
+    // loudly. purge_chunk_ids orders those deletes correctly, sweeps the
+    // orphan entities, tombstones the row, and keeps its legal-hold fence as
+    // the backstop beside refuse_if_held above — all inside THIS tx, with a
+    // residue failure propagating (`?`), never `let _ =`. target_meta
+    // resolved `flagged = 1` in this same tx, so the endpoint still can
+    // never purge a live row.
+    let purged = crate::service::purge::purge_chunk_ids(
+        &tx,
+        &[id],
+        jiff::Timestamp::now().as_second(),
+        "quarantine",
+        None,
+    )
+    .map_err(|e| QuarantineError::Storage(e.to_string()))?;
+    let purged = purged as usize;
+    if purged > 0 {
+        // Provenance: record the operator erasure (hash-only). Best-effort by
+        // contract — an audit-log failure must not fail the erasure, which is
+        // already committed and whose absence would be a worse lie than a
+        // missing row.
         let _ = crate::audit::record(
             &tx,
             crate::audit::AuditKind::Ingest,
@@ -247,34 +275,35 @@ pub fn delete_flagged(
         );
     }
     tx.commit()?;
-    Ok(n)
+    Ok(purged)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn db() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE knowledge(id INTEGER PRIMARY KEY, domain TEXT NOT NULL DEFAULT 'global',
-                owner TEXT, access_scope TEXT NOT NULL DEFAULT 'private', flagged INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE vec_knowledge(knowledge_id INTEGER PRIMARY KEY);",
-        )
-        .unwrap();
-        c
+    /// The REAL migrated store (DS day 1, P3): the delete arms run against
+    /// every residue family `purge_chunk_ids` touches, so the stub schema
+    /// this module's tests once used cannot exercise them.
+    fn db() -> (Connection, tempfile::TempDir) {
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("brain.db");
+        let mut c = Connection::open(&path).unwrap();
+        crate::migration::run_migration(&mut c, crate::config::DB_MMAP_SIZE_MIB)
+            .expect("migration");
+        (c, dir)
+    }
+
+    fn count(c: &Connection, sql: &str) -> i64 {
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
     fn seed(c: &Connection, id: i64, owner: &str, domain: &str, flagged: i64) {
         c.execute(
-            "INSERT INTO knowledge(id, domain, owner, access_scope, flagged)
-             VALUES(?1, ?2, ?3, 'private', ?4)",
-            params![id, domain, owner, flagged],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO vec_knowledge(knowledge_id) VALUES(?1)",
-            params![id],
+            "INSERT INTO knowledge(id, title, content, content_hash, domain, owner, access_scope, flagged)
+             VALUES(?1, 'quarantine seed', 'seed body', ?2, ?3, ?4, 'private', ?5)",
+            params![id, format!("h-{id}"), domain, owner, flagged],
         )
         .unwrap();
     }
@@ -296,7 +325,7 @@ mod tests {
     /// mode; the domain predicate is what separates them, and it was absent.
     #[test]
     fn a_domain_scope_cannot_reach_another_domains_quarantine() {
-        let mut c = db();
+        let (mut c, _dir) = db();
         seed(&c, 1, "alice", "acme", 1);
         seed(&c, 2, "bob", "other", 1);
 
@@ -324,7 +353,7 @@ mod tests {
     /// THE RECORD GATE ARM. Same domain, different owner.
     #[test]
     fn the_record_gate_narrows_both_arms() {
-        let mut c = db();
+        let (mut c, _dir) = db();
         seed(&c, 1, "alice", "global", 1);
         seed(&c, 2, "bob", "global", 1);
 
@@ -349,7 +378,7 @@ mod tests {
     /// here. The refusal is role-shaped, not row-shaped.
     #[test]
     fn delete_refuses_without_the_purge_role_before_reading_the_row() {
-        let mut c = db();
+        let (mut c, _dir) = db();
         seed(&c, 1, "alice", "global", 1);
         let err = delete_flagged(&mut c, 1, &scoped(None, None, false), "sup").unwrap_err();
         assert!(
@@ -366,7 +395,7 @@ mod tests {
     /// never had.
     #[test]
     fn release_needs_no_purge_role_but_does_need_the_gate() {
-        let mut c = db();
+        let (mut c, _dir) = db();
         seed(&c, 1, "alice", "global", 1);
         assert_eq!(
             release_flagged(&mut c, 1, &scoped(None, Some(&["alice"]), false), "op").unwrap(),
@@ -377,7 +406,7 @@ mod tests {
     /// A live (unflagged) row is not reachable by the delete endpoint at all.
     #[test]
     fn delete_never_touches_a_live_row() {
-        let mut c = db();
+        let (mut c, _dir) = db();
         seed(&c, 1, "alice", "global", 0);
         assert_eq!(
             delete_flagged(&mut c, 1, &scoped(None, None, true), "op").unwrap(),
@@ -386,6 +415,74 @@ mod tests {
         assert!(
             c.query_row("SELECT 1 FROM knowledge WHERE id = 1", [], |_| Ok(()))
                 .is_ok()
+        );
+    }
+
+    /// DS day 1 (P3): the quarantine delete took the vec0 row and the
+    /// knowledge row and left what the shared purge primitive removes —
+    /// relationships (whose entity names can themselves be PII), evidence
+    /// links, suggestion feedback, recall traces — and wrote no tombstone, so
+    /// the deletion registry never carried a quarantine erasure. The delete
+    /// now goes through `purge_chunk_ids`, and this pin watches every residue
+    /// family die with the row. Watched red before the swap.
+    #[test]
+    fn a_quarantine_delete_leaves_no_residue_the_shared_purge_reaches() {
+        let (mut c, _dir) = db();
+        seed(&c, 1, "alice", "acme", 1);
+        c.execute(
+            "INSERT INTO entities(id, name, entity_type) VALUES (10, 'alice-acme', 'person'),
+             (11, 'bob-acme', 'person')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO relationships(from_entity_id, to_entity_id, relation_type, knowledge_id)
+             VALUES (10, 11, 'knows', 1)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO evidence_links(from_chunk, to_chunk, kind) VALUES (1, 1, 'derived')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO suggest_feedback(id, chunk_id, feedback, ts) VALUES (1, 1, 'bad', 1)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO recall_traces(audit_id, trace_json) VALUES (1, ?1)",
+            [r#"{"hits":[{"id":1,"score":0.9}]}"#],
+        )
+        .unwrap();
+
+        let deleted = delete_flagged(&mut c, 1, &scoped(Some("acme"), None, true), "op").unwrap();
+        assert_eq!(deleted, 1, "the flagged row is deleted");
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM knowledge WHERE id = 1"),
+            0,
+            "the row itself is gone"
+        );
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM relationships"),
+            0,
+            "the PII-bearing relationship graph dies with the chunk"
+        );
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM entities"),
+            0,
+            "orphaned entities go with their last relationship"
+        );
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM evidence_links"), 0);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM suggest_feedback"), 0);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM recall_traces"), 0);
+        assert_eq!(
+            count(&c,
+                "SELECT COUNT(*) FROM tombstones WHERE knowledge_id = 1 AND reason = 'quarantine'",
+            ),
+            1,
+            "the deletion registry carries the quarantine erasure"
         );
     }
 }

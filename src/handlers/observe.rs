@@ -245,6 +245,17 @@ pub async fn post_dsar(
         _ => std::cmp::Ordering::Equal,
     });
 
+    // The actor the audit chain carries: the principal's sub, or the loopback
+    // stamp when there is none — the same derivation the hold rows use. The
+    // DSAR purge used to audit as the literal "api" AFTER the commit (DS day
+    // 1, P4); the audit row now lands inside the global run's write tx, so
+    // the ledger row and its audit row commit together or not at all.
+    let actor = principal
+        .0
+        .as_ref()
+        .map(|p| p.sub.clone())
+        .unwrap_or_else(|| "loopback".to_string());
+    let actor_for = actor;
     let outcome = tokio::task::spawn_blocking(move || -> Result<DsarOutcome, HandlerError> {
         let now = jiff::Timestamp::now().as_second();
         let dry_run = req.dry_run;
@@ -273,6 +284,7 @@ pub async fn post_dsar(
                 false,
                 None,
                 req.subject_exact,
+                &actor_for,
             )?;
             if !dry_run {
                 cross_ids.extend(run.purged_ids.iter().copied());
@@ -306,6 +318,7 @@ pub async fn post_dsar(
             true,
             aggregate_hash.as_deref(),
             req.subject_exact,
+            &actor_for,
         )?;
         runs.push(global_run);
 
@@ -330,17 +343,10 @@ pub async fn post_dsar(
             return Ok(DsarOutcome::Footprint(fp));
         }
 
-        // 6. Post-commit: audit + certificate on the global pool (the audit
-        //    chain is the registry of record), then backfill the ledger row.
+        // 6. Post-commit: certificate on the global pool. The audit moved
+        //    INSIDE the global run's write tx (DS day 1, P4) — the chain head
+        //    below therefore already carries it.
         let global_conn = pools[global_idx].1.get().map_err(HandlerError::db_down)?;
-        crate::audit::record(
-            &global_conn,
-            crate::audit::AuditKind::Reconcile,
-            "api",
-            &format!("dsar:{subject}"),
-            crate::audit::AuditStatus::Ok,
-            "dsar",
-        );
         let chain_head = crate::audit::chain_head(&global_conn);
         let certified_at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string();
         let mut purged_ids = cross_ids;
@@ -510,6 +516,11 @@ pub(crate) async fn run_dsar_subject(
     let mech_for_cert = mechanism.map(|m| m.trim().to_string());
     let domain_for = domain.to_string();
     let state_for = state.clone();
+    let actor = principal
+        .0
+        .as_ref()
+        .map(|p| p.sub.clone())
+        .unwrap_or_else(|| "loopback".to_string());
     tokio::task::spawn_blocking(move || -> Result<DsarResponse, HandlerError> {
         let subject = normalize_dsar_subject(&subject, &action)?;
         super::authorize_role(&principal.0, &pool, "dsar_export")?;
@@ -528,6 +539,7 @@ pub(crate) async fn run_dsar_subject(
             true,
             None,
             subject_exact,
+            &actor,
         )?;
         if dry_run {
             return Ok(DsarResponse {
@@ -817,6 +829,7 @@ fn run_dsar_pool(
     write_ledger: bool,
     aggregate_bundle_hash: Option<&str>,
     subject_exact: bool,
+    actor: &str,
 ) -> Result<crate::service::dsar::DsarRun, HandlerError> {
     let mut conn = pool.get().map_err(HandlerError::db_down)?;
     crate::service::dsar::run_pool(
@@ -829,6 +842,7 @@ fn run_dsar_pool(
         write_ledger,
         aggregate_bundle_hash,
         subject_exact,
+        actor,
     )
     .map_err(HandlerError::from)
 }

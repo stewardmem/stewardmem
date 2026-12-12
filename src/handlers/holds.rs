@@ -88,6 +88,24 @@ pub(crate) async fn post_legal_hold_for_domain(
             let now = jiff::Timestamp::now().as_second();
             let created =
                 crate::legal_hold::insert_holds(&tx, &ids, &reason_for, Some(&held_by), now)?;
+            // The audited write is one tx (DS day 1, P4): the hold rows and
+            // the audit row commit together or not at all, through the
+            // CHECKED variant — a failure propagates, so no hold can ever
+            // exist unaudited. This used to be a best-effort `record` on a
+            // fresh connection AFTER the commit, actor "api". The actor is
+            // the principal (held_by, the same stamp the hold rows carry).
+            crate::audit::record_tenant_checked(
+                &tx,
+                crate::audit::AuditKind::Reconcile,
+                &held_by,
+                &format!("legal_hold:{}", created.len()),
+                crate::audit::AuditStatus::Ok,
+                &reason_for,
+                crate::audit::DEFAULT_TENANT,
+            )
+            .map_err(|e| {
+                HandlerError::internal(format!("legal-hold audit failed; hold not placed: {e}"))
+            })?;
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
             Ok((created.len(), created))
@@ -95,16 +113,6 @@ pub(crate) async fn post_legal_hold_for_domain(
         .await
         .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
 
-    if let Ok(conn) = pool.get() {
-        crate::audit::record(
-            &conn,
-            crate::audit::AuditKind::Reconcile,
-            "api",
-            &format!("legal_hold:{held}"),
-            crate::audit::AuditStatus::Ok,
-            &reason,
-        );
-    }
     Ok(Json(HoldResponse { held, hold_ids }))
 }
 
@@ -124,6 +132,13 @@ pub async fn release_legal_hold(
     // litigation — the same DPO/admin dual gate a breach close carries.
     super::breaches::require_dpo_role(&principal.0, &pool)?;
     let pool_for = pool.clone();
+    // The actor the audit chain carries: the principal's sub, or the loopback
+    // stamp when there is none — the same derivation the hold rows use.
+    let actor = principal
+        .0
+        .as_ref()
+        .map(|p| p.sub.clone())
+        .unwrap_or_else(|| "loopback".to_string());
     let released = tokio::task::spawn_blocking(
         move || -> Result<Option<crate::legal_hold::LegalHoldRow>, HandlerError> {
             let mut conn = pool_for.get().map_err(HandlerError::db_down)?;
@@ -132,6 +147,26 @@ pub async fn release_legal_hold(
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
             let now = jiff::Timestamp::now().as_second();
             let hold = crate::legal_hold::release(&tx, id, now)?;
+            if let Some(h) = &hold {
+                // The audited write is one tx (DS day 1, P4): the release
+                // and its audit row commit together, through the CHECKED
+                // variant. Used to be a best-effort post-commit append with
+                // actor "api". A 404 (no hold) writes nothing.
+                crate::audit::record_tenant_checked(
+                    &tx,
+                    crate::audit::AuditKind::Reconcile,
+                    &actor,
+                    &format!("legal_hold_release:{id}"),
+                    crate::audit::AuditStatus::Ok,
+                    &h.reason,
+                    crate::audit::DEFAULT_TENANT,
+                )
+                .map_err(|e| {
+                    HandlerError::internal(format!(
+                        "legal-hold audit failed; release not committed: {e}"
+                    ))
+                })?;
+            }
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
             Ok(hold)
@@ -141,16 +176,6 @@ pub async fn release_legal_hold(
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
 
     let hold = released.ok_or_else(|| HandlerError::not_found("no legal hold with this id"))?;
-    if let Ok(conn) = pool.get() {
-        crate::audit::record(
-            &conn,
-            crate::audit::AuditKind::Reconcile,
-            "api",
-            &format!("legal_hold_release:{id}"),
-            crate::audit::AuditStatus::Ok,
-            &hold.reason,
-        );
-    }
     Ok(Json(serde_json::json!({
         "released": true,
         "hold": hold,
