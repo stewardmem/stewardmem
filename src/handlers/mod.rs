@@ -64,6 +64,7 @@ pub mod shifts;
 pub mod sources;
 pub mod suggest;
 pub mod transfers;
+pub mod work_entries;
 pub mod ump;
 pub mod ump_ops;
 pub mod valet;

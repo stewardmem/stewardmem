@@ -7570,6 +7570,10 @@ Final paragraph after the rule.";
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/chat_sessions.rs"
                             )),
+                            "work_entries" => include_str!(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/src/handlers/work_entries.rs"
+                            )),
                             "scaffold" => include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/scaffold.rs"
@@ -8498,6 +8502,10 @@ Final paragraph after the rule.";
             env!("CARGO_MANIFEST_DIR"),
             "/src/workflow/channels.rs"
         ));
+        let work_entries_src = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/handlers/work_entries.rs"
+        ));
         let audit_src = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/server/router/core.rs"
@@ -8630,6 +8638,11 @@ Final paragraph after the rule.";
             // bytes must be the digest-bound (canonical) form, so the row
             // requires the seam in the emission loop itself.
             (channels_src, "console_pending", "sanitize_read"),
+            // The day sheet (plan 01): every entry row's text/client/ref are
+            // stored caller text; all three pass the seam at the emission
+            // boundary (`entry_json`), the chat-session store's law — chat
+            // sessions never joined this table; the work-entries store does.
+            (work_entries_src, "entry_json", "sanitize_read"),
         ];
         for (src, name, seam) in sites {
             let body = handler_body(src, name)
