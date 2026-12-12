@@ -7316,6 +7316,10 @@ Final paragraph after the rule.";
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/pi.rs"
             )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/work.rs"
+            )),
         );
         let mut handlers_for: std::collections::HashMap<(String, String), Vec<String>> =
             std::collections::HashMap::new();
@@ -7691,6 +7695,10 @@ Final paragraph after the rule.";
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/pi.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/work.rs"
             )),
         );
         let pairs = collect_registrations(chain_src);
