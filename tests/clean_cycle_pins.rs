@@ -478,7 +478,10 @@ fn r48_the_route_tables_are_unchanged() {
     // chat store's four methods were three rows. Derived, not hand-typed;
     // the deviation from the plan's arithmetic is named here. openapi.yaml +
     // the guard tables + gen:api in the same commit. A named act, not drift.
-    const OPEN_ROUTES: usize = 237;
+    // +3 rows (240): the targets (plan 02, 2026-12-13) — /work/targets,
+    // /work/targets/{id}, /work/targets/{id}/check-in. Same convention, same
+    // commit shape. A named act, not drift.
+    const OPEN_ROUTES: usize = 240;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -514,7 +517,11 @@ fn r48_the_route_tables_are_unchanged() {
     // method on four routes; the DELETE reuses the {id} Write row's path —
     // the (path, action) convention. Derived, not hand-typed. A named act,
     // not drift.
-    const OPEN_GATES: usize = 227;
+    // +4 rows (231): the targets (plan 02, 2026-12-13) — the listing's Read
+    // + the create's Write on /work/targets; the {id} Write (check-in and
+    // abandon share the path, no Read method exists there); the check-in
+    // sub-path's own Write. A named act, not drift.
+    const OPEN_GATES: usize = 231;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {

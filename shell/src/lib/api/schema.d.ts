@@ -4829,10 +4829,86 @@ export interface paths {
         patch: operations["updateWorkEntry"];
         trace?: never;
     };
+    "/work/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's own targets (the day sheet, plan 02), each with its computed progress — computed AT READ from the person's own rows, so a corrected entry changes it on the next read. `measured_from` names where the progress came from (entries|checkin). */
+        get: operations["listWorkTargets"];
+        put?: never;
+        /** Set one target (the day sheet, plan 02). A count target NEEDS a count (1..=10_000); a flag target must not carry one. The write and its audit row commit together. */
+        post: operations["createWorkTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/targets/{id}/check-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record one check-in (done or not, with an optional note ≤ 240 bytes). The LATEST check-in decides a flag target. An abandoned target refuses; set a new one. */
+        post: operations["checkInWorkTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/targets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Abandon one target (the day sheet, plan 02): the state moves to `abandoned`, the row and its check-ins STAY for the audit. The same answer for an unknown id and another person's id. */
+        delete: operations["abandonWorkTarget"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One target (the day sheet, plan 02): the person's own statement of what a good day looks like, with its progress computed at read. */
+        WorkTarget: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "count" | "flag";
+            label: string;
+            due_day: string;
+            /** @enum {string} */
+            state: "open" | "done" | "abandoned";
+            entry_kind: string;
+            entry_client: string;
+            progress: {
+                current: number;
+                target: number;
+                reached: boolean;
+                /** @enum {string} */
+                measured_from: "entries" | "checkin";
+            };
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
         /** @description One work entry (the day sheet, plan 01): the person's record of what they handled, keyed to their local day. `text`, `client` and `ref` are stored caller text, emitted through the read seam. */
         WorkEntry: {
             /** Format: int64 */
@@ -18470,6 +18546,183 @@ export interface operations {
                 content?: never;
             };
             /** @description work_entry_not_found (unknown id AND foreign id) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listWorkTargets: {
+        parameters: {
+            query?: {
+                /** @description Narrow to targets due that day or later. */
+                due_on?: string;
+                state?: "open" | "done" | "abandoned";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's targets, due day ascending. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        targets: components["schemas"]["WorkTarget"][];
+                    };
+                };
+            };
+            /** @description A bad day or an unknown state, by name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createWorkTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    kind: "count" | "flag";
+                    label: string;
+                    due_day: string;
+                    count_target?: number;
+                    /** @default  */
+                    entry_kind?: string;
+                    /** @default  */
+                    entry_client?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The stored row with its starting progress. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkTarget"];
+                };
+            };
+            /** @description The shape refused by name (work_target_invalid and kin) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    checkInWorkTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    done: boolean;
+                    /** @default  */
+                    note?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The stored check-in. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A note over the ceiling, or an abandoned target, by name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description work_target_not_found (unknown id AND foreign id) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    abandonWorkTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The abandon receipt (the abandoned row's id and state). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description work_target_not_found (unknown id AND foreign id) */
             404: {
                 headers: {
                     [name: string]: unknown;

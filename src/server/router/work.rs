@@ -35,4 +35,23 @@ pub fn router() -> Router<Arc<AppState>> {
             "/work/entries/{id}",
             delete(crate::handlers::work_entries::delete_entry),
         )
+        // The targets (plan 02): the listing first (the Read row leads the
+        // shared path), then the create; the {id} pair carries check-in and
+        // abandon — one registration PER METHOD.
+        .route(
+            "/work/targets",
+            get(crate::handlers::work_targets::list_targets),
+        )
+        .route(
+            "/work/targets",
+            post(crate::handlers::work_targets::create_target),
+        )
+        .route(
+            "/work/targets/{id}/check-in",
+            post(crate::handlers::work_targets::check_in),
+        )
+        .route(
+            "/work/targets/{id}",
+            delete(crate::handlers::work_targets::abandon_target),
+        )
 }

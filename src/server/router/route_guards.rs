@@ -474,10 +474,16 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/chat/sessions/{session}/turns",
     "/chat/coding/runs",
     // The day sheet (plan 01): the person's own record of what they handled.
+    // The day sheet (plan 01): the person's own work record.
     // The listing leads on the shared path (the Read row first), the {id}
     // pair carries PATCH before DELETE — the plan's registration order.
     "/work/entries",
     "/work/entries/{id}",
+    // The targets (plan 02): three paths over four methods — the listing,
+    // the {id} pair, and the check-in sub-path.
+    "/work/targets",
+    "/work/targets/{id}",
+    "/work/targets/{id}/check-in",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -937,4 +943,13 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/work/entries", "Read"),
     ("/work/entries", "Write"),
     ("/work/entries/{id}", "Write"),
+    // The targets (plan 02): the listing's Read row first on the shared
+    // path, then the create's Write; the {id} path carries check-in and
+    // abandon, both Write (a person only ever touches its own targets —
+    // there is no read method on the {id} path, so no Read row exists
+    // there), and {id}/check-in is its own path with its own Write row.
+    ("/work/targets", "Read"),
+    ("/work/targets", "Write"),
+    ("/work/targets/{id}", "Write"),
+    ("/work/targets/{id}/check-in", "Write"),
 ];
