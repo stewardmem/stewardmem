@@ -1186,7 +1186,16 @@ describe('the envelope law', () => {
 		// visibility-filter law, the contrast tokens, and the copy fixes →
 		// 1_827_890 gzipped (+6,536). Named act, midpoint moves, the round's
 		// handoff carries it.
-		const R0_BASELINE = 1_827_890;
+		// AND AGAIN (2026-12-13, the day sheet round, plan 04, DS-04): NEW
+		// SURFACE, named: the Today page (the person's own work record: the
+		// composer, the inline correct/remove pair, the targets' progress
+		// bars, the share's confirmation dialog), its typed wire
+		// (`lib/api/work.ts`), the day helpers (`today-day.ts`), the
+		// coreWork extension + the hidden-by-default sidebar surface, the
+		// census's method-qualified derivation, and 57 message keys × five
+		// locales → 1_836_497 gzipped (+8,607). Named act, midpoint moves,
+		// the round's ledger carries it.
+		const R0_BASELINE = 1_836_497;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
