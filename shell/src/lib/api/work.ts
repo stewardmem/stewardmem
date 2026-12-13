@@ -50,9 +50,30 @@ export const ENTRY_KINDS = [
 ] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 
-/** One entry AS THE SHEET FOLDS IT (plan 03's read model): the seven fields
- * the sheet's to_json emits — NOT the full WorkEntry row (the entries listing
- * route's shape, which the day sheet deliberately does not re-serve). */
+/** A capture link to SET on an entry (plan 05): one of the filer's own
+ * chat sessions, or a knowledge article. The kernel verifies the target AT
+ * FILING (exists, the filer's own, not flagged) and refuses by name
+ * otherwise; case links land with the connector work and refuse there. */
+export type EntryLink =
+	| { readonly type: 'chat'; readonly session_key: string }
+	| { readonly type: 'article'; readonly knowledge_id: number };
+
+/** The resolved capture link as the reads return it (plan 05 §5): the
+ * title when the target still exists; an erased target reads resolved
+ * false with no title — the page renders "removed", never failing the
+ * sheet (the entry is still the person's true statement). */
+export interface ResolvedLink {
+	readonly type: 'chat' | 'article';
+	readonly session_key?: string;
+	readonly knowledge_id?: number;
+	readonly title: string | null;
+	readonly resolved: boolean;
+}
+
+/** One entry AS THE SHEET FOLDS IT (plan 03's read model): the seven
+ * fields the sheet's to_json emits — NOT the full WorkEntry row (the
+ * entries listing route's shape, which the day sheet deliberately does not
+ * re-serve) — plus the resolved capture link (plan 05). */
 export interface SheetEntry {
 	readonly id: number;
 	readonly kind: string;
@@ -61,6 +82,7 @@ export interface SheetEntry {
 	readonly ref: string;
 	readonly minutes: number | null;
 	readonly source: string;
+	readonly link: ResolvedLink | null;
 }
 
 /** One entry, exactly as the kernel rendered it (WorkEntry; the read seam
@@ -74,6 +96,7 @@ export interface WorkEntry {
 	readonly ref: string;
 	readonly minutes: number | null;
 	readonly source: string;
+	readonly link: ResolvedLink | null;
 	readonly seq: number;
 	readonly created_at: number;
 	readonly updated_at: number;
@@ -113,7 +136,7 @@ export interface WorkDaySheet {
 }
 
 /** What filing one entry may take: text, client label, reference, minutes,
- * and the day (the caller's local day string). */
+ * the day (the caller's local day string), and the capture link (plan 05). */
 export interface EntryInput {
 	readonly day: string;
 	readonly kind: EntryKind;
@@ -121,15 +144,18 @@ export interface EntryInput {
 	readonly client?: string;
 	readonly ref?: string;
 	readonly minutes?: number;
+	readonly link?: EntryLink;
 }
 
-/** What correcting one entry may touch; a `null` clears minutes. */
+/** What correcting one entry may touch; a `null` clears minutes, and the
+ * link's three states are leave (absent) / clear (null) / set (object). */
 export interface EntryPatchInput {
 	readonly text?: string;
 	readonly client?: string;
 	readonly ref?: string;
 	readonly minutes?: number | null;
 	readonly kind?: EntryKind;
+	readonly link?: EntryLink | null;
 }
 
 /** The outcome unions, one per act (the ApproveOutcome discipline: the
@@ -165,6 +191,15 @@ export type ShareOutcome =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null;
 
+const isResolvedLink = (value: unknown): value is ResolvedLink => {
+	if (!isRecord(value)) return false;
+	return (
+		(value['type'] === 'chat' || value['type'] === 'article') &&
+		(value['title'] === null || typeof value['title'] === 'string') &&
+		typeof value['resolved'] === 'boolean'
+	);
+};
+
 const isEntry = (value: unknown): value is WorkEntry => {
 	if (!isRecord(value)) return false;
 	return (
@@ -176,6 +211,7 @@ const isEntry = (value: unknown): value is WorkEntry => {
 		typeof value['ref'] === 'string' &&
 		(value['minutes'] === null || typeof value['minutes'] === 'number') &&
 		typeof value['source'] === 'string' &&
+		(value['link'] === null || value['link'] === undefined || isResolvedLink(value['link'])) &&
 		typeof value['seq'] === 'number' &&
 		typeof value['created_at'] === 'number' &&
 		typeof value['updated_at'] === 'number'
@@ -222,7 +258,8 @@ const isSheetEntry = (value: unknown): value is SheetEntry => {
 		typeof value['client'] === 'string' &&
 		typeof value['ref'] === 'string' &&
 		(value['minutes'] === null || typeof value['minutes'] === 'number') &&
-		typeof value['source'] === 'string'
+		typeof value['source'] === 'string' &&
+		(value['link'] === null || value['link'] === undefined || isResolvedLink(value['link']))
 	);
 };
 
@@ -265,7 +302,8 @@ export async function createEntry(input: EntryInput): Promise<EntryWrite> {
 				text: input.text,
 				...(input.client !== undefined ? { client: input.client } : {}),
 				...(input.ref !== undefined ? { ref: input.ref } : {}),
-				...(input.minutes !== undefined ? { minutes: input.minutes } : {})
+				...(input.minutes !== undefined ? { minutes: input.minutes } : {}),
+				...(input.link !== undefined ? { link: input.link } : {})
 			}
 		});
 		if (result.response.status === 201) {
@@ -294,7 +332,8 @@ export async function updateEntry(id: number, patch: EntryPatchInput): Promise<E
 				...(patch.client !== undefined ? { client: patch.client } : {}),
 				...(patch.ref !== undefined ? { ref: patch.ref } : {}),
 				...(patch.minutes !== undefined ? { minutes: patch.minutes } : {}),
-				...(patch.kind !== undefined ? { kind: patch.kind } : {})
+				...(patch.kind !== undefined ? { kind: patch.kind } : {}),
+				...(patch.link !== undefined ? { link: patch.link } : {})
 			}
 		});
 		if (result.response.status === 200) {
