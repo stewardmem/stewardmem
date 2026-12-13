@@ -23,14 +23,14 @@ afterAll(() => {
 });
 
 test('the_day_string_is_the_local_day', async () => {
-	const { todayDayString, minutesLabel, localMidnight } = await import(
+	const { dayString, minutesLabel, localMidnight } = await import(
 		'../src/lib/shell/today-day.js'
 	);
 	// The same instant lands on different local days across the Date line.
 	process.env.TZ = 'Pacific/Kiritimati'; // UTC+14
-	const east = todayDayString(1_766_000_000);
+	const east = dayString(1_766_000_000);
 	process.env.TZ = 'Pacific/Midway'; // UTC-11
-	const west = todayDayString(1_766_000_000);
+	const west = dayString(1_766_000_000);
 	expect(east, 'east of the line').not.toEqual(west);
 	expect(east).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 	expect(west).toMatch(/^\d{4}-\d{2}-\d{2}$/);

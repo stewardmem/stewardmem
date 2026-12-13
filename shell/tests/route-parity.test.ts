@@ -762,7 +762,6 @@ function kernelTables(): KernelTables {
  * matrix's convention (a shared path is probed with its write-most method,
  * the Read row leading the table for the GET the middleware reads). A method
  * with no row on a multi-row path still throws — fail-closed. */
-function kernelScopeFor(path: string, tables: KernelTables, context: string): KernelScope;
 function kernelScopeFor(
 	path: string,
 	tables: KernelTables,

@@ -234,7 +234,9 @@
 		addFault =
 			outcome.kind === 'offline'
 				? m['today.offline']()
-				: m['today.filed_failed']({ status: String(outcome.status ?? 0) });
+				: outcome.kind === 'refused'
+					? m['today.filed_failed']({ status: String(outcome.status ?? 0) })
+					: m['today.malformed']();
 	}
 
 	async function remove(entry: WorkEntry): Promise<void> {
@@ -246,7 +248,9 @@
 		addFault =
 			outcome.kind === 'offline'
 				? m['today.offline']()
-				: m['today.filed_failed']({ status: String(outcome.status ?? 0) });
+				: outcome.kind === 'refused'
+					? m['today.filed_failed']({ status: String(outcome.status ?? 0) })
+					: m['today.malformed']();
 	}
 
 	// ── the flag target's one act ────────────────────────────────────────
@@ -259,7 +263,9 @@
 		addFault =
 			outcome.kind === 'offline'
 				? m['today.offline']()
-				: m['today.filed_failed']({ status: String(outcome.status ?? 0) });
+				: outcome.kind === 'refused'
+					? m['today.filed_failed']({ status: String(outcome.status ?? 0) })
+					: m['today.malformed']();
 	}
 
 	// ── the share: the dialog confirms BEFORE anything leaves the page ──
@@ -299,6 +305,22 @@
 		} catch {
 			shareFault = m['today.share.failed']();
 		}
+	}
+	// The kind's sentence, resolved against the closed list the compiler
+	// checks: each kind maps to its catalog key, and an unknown kind (the
+	// list is closed kernel-side, so unreachable) renders the raw value.
+	const KIND_KEYS: Record<EntryKind, () => string> = {
+		ticket: () => m['today.kind.ticket'](),
+		call: () => m['today.kind.call'](),
+		chat: () => m['today.kind.chat'](),
+		email: () => m['today.kind.email'](),
+		meeting: () => m['today.kind.meeting'](),
+		admin: () => m['today.kind.admin'](),
+		task: () => m['today.kind.task'](),
+		other: () => m['today.kind.other']()
+	};
+	function kindSentence(kind: string): string {
+		return KIND_KEYS[kind as EntryKind]?.() ?? kind;
 	}
 </script>
 
@@ -344,7 +366,7 @@
 					class="h-8 rounded-md border border-input bg-background px-2 text-sm"
 				>
 					{#each kindOptions as kind (kind)}
-						<option value={kind}>{m[`today.kind.${kind}`]()}</option>
+						<option value={kind}>{KIND_KEYS[kind]()}</option>
 					{/each}
 				</select>
 			</label>
@@ -454,7 +476,7 @@
 							{#if entry.minutes !== null}
 								<span class="text-xs text-muted-foreground" data-testid="today-entry-minutes">{entry.minutes} min</span>
 							{/if}
-							<span class="text-xs text-muted-foreground" data-testid="today-entry-kind">{m[`today.kind.${entry.kind}`]()}</span>
+							<span class="text-xs text-muted-foreground" data-testid="today-entry-kind">{kindSentence(entry.kind)}</span>
 						</div>
 						<div class="flex gap-1">
 							<Button type="button" size="sm" variant="ghost" onclick={() => startEdit(entry)} data-testid="today-entry-correct">
