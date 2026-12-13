@@ -81,6 +81,9 @@
 	// The add's failure line: the composer keeps its text and the page names
 	// the fault (role="alert").
 	let addFault = $state<string | null>(null);
+	// The draft handoff's announcement: names where the prefilled text came
+	// from, once, through role="status" (the design law: the screen says it).
+	let draftedNote = $state(false);
 
 	// ── the inline correction ────────────────────────────────────────────
 	let editingId = $state<number | null>(null);
@@ -145,8 +148,43 @@
 		title = todayTitle(seconds, getLocale());
 	}
 
+	/** THE ONE-SHOT DRAFT HANDOFF (plan 05, decision 9): the chat page's
+	 * "Add from this chat" act writes the conversation's first message here;
+	 * the Today page reads it ONCE at mount into the composer — editable,
+	 * never auto-submitted — and clears it. sessionStorage: session-scoped
+	 * like the sidebar's posture, never a persistent setting. */
+	const DRAFT_KEY = 'stewardmem.today.draft';
+
+	function readDraft(): string {
+		if (typeof window === 'undefined') return '';
+		try {
+			return window.sessionStorage.getItem(DRAFT_KEY) ?? '';
+		} catch {
+			return '';
+		}
+	}
+
+	function clearDraft(): void {
+		try {
+			window.sessionStorage.removeItem(DRAFT_KEY);
+		} catch {
+			// private mode: nothing stored, nothing to clear
+		}
+	}
+
 	onMount(() => {
 		stampDay();
+		// The draft handoff (plan 05): prefill the composer, NAME the
+		// prefill (the person knows where the text came from), clear the
+		// handoff. NOTHING IS FILED — the draft waits for the person's own
+		// submit, exactly the decision's law (editable, never auto-submitted).
+		const draft = readDraft();
+		if (draft.length > 0) {
+			composer = draft;
+			composerKind = 'chat';
+			draftedNote = true;
+			clearDraft();
+		}
 		void load();
 		return () => {
 			generation += 1;
@@ -386,6 +424,9 @@
 				{m['today.add']()}
 			</Button>
 		</div>
+		{#if draftedNote}
+			<p role="status" data-testid="today-drafted">{m['today.drafted_from_chat']()}</p>
+		{/if}
 		{#if addFault !== null}
 			<p role="alert" data-testid="today-add-fault">{addFault}</p>
 		{/if}

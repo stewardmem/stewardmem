@@ -78,7 +78,10 @@
 	import { fetchTurns } from '#lib/shell/sessions.svelte.js';
 	import { replayTurns } from '#lib/chat/replay.js';
 	import { getLocale } from '$paraglide/runtime.js';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import SquareIcon from '@lucide/svelte/icons/square';
+	import CalendarCheckIcon from '@lucide/svelte/icons/calendar-check';
 
 		interface Turn {
 			id: number;
@@ -801,6 +804,27 @@
 			void send();
 		}
 	}
+
+	// ── plan 05: ADD FROM THIS CHAT ──────────────────────────────────
+	//
+	// The person's explicit act (the capture law: the kernel never creates
+	// an entry on its own, and a link is a shortcut for filing one, not a
+	// substitute for the act). The conversation's FIRST message is the
+	// topic anchor — the same text the session's own label names. The draft
+	// rides sessionStorage to the Today page, which prefills its composer
+	// (editable, never auto-submitted — decision 9); nothing is filed here.
+	function addToToday(): void {
+		const first = turns.find((turn) => turn.rendering.query.length > 0);
+		const text = (first?.rendering.query ?? composer).trim();
+		if (text.length === 0) return;
+		try {
+			window.sessionStorage.setItem('stewardmem.today.draft', text);
+		} catch {
+			// private mode: the handoff is lost, the act stays honest (the
+			// Today page opens empty rather than pretending to carry a draft)
+		}
+		void goto(resolve('/today'));
+	}
 </script>
 
 <div class="flex min-h-full flex-1 flex-col gap-4" data-testid="chat-surface">
@@ -1520,4 +1544,27 @@
 			     catalogs, the row dies. -->
 		<span id="composer-hint" class="sr-only">{m['chat.composer.hint']()}</span>
 	</form>
+
+	<!-- plan 05 — ADD FROM THIS CHAT: the session footer's one act. It
+	     appears only when a conversation exists (nothing to file from an
+	     empty one), rides the composer's own quiet row, and files NOTHING:
+	     the first message rides the draft handoff to the Today page, whose
+	     composer opens prefilled, editable, never auto-submitted
+	     (decision 9). The icon is the Today surface's own mark; the sentence
+	     names the destination, not the mechanism. -->
+	{#if turns.length > 0 && streamPhase === 'idle'}
+		<div class="flex justify-start pb-2">
+			<Button
+				type="button"
+				size="sm"
+				variant="ghost"
+				class="text-muted-foreground"
+				onclick={addToToday}
+				data-testid="chat-add-to-today"
+			>
+				<CalendarCheckIcon aria-hidden="true" class="mr-1 size-3.5" />
+				{m['today.add_from_chat']()}
+			</Button>
+		</div>
+	{/if}
 </div>

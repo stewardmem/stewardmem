@@ -360,6 +360,59 @@ test('a_missing_key_in_one_locale_is_red', async () => {
 	expect(() => expectSameKeySet(en, 'nl', nl)).not.toThrowError();
 });
 
+// T9 — ADD FROM THIS CHAT (plan 05, decision 9): the chat page's act
+// writes the draft handoff; the Today page's composer opens with the text,
+// NAMED as a draft, and NOTHING is filed until the person submits.
+test('add_from_chat_prefills_and_lets_the_person_edit', async () => {
+	// The handoff the chat page's act wrote (the act itself is the chat
+	// page's addToToday; this pin drives the SAME key).
+	sessionStorage.setItem('stewardmem.today.draft', 'What is the gate law?');
+	responder = async (url) => {
+		let posts = 0;
+		const path = new URL(url).pathname;
+		if (path === '/work/day-sheet') {
+			return jsonResponse(sheetBody([], null));
+		}
+		if (path === '/work/entries') {
+			posts += 1;
+			return jsonResponse({ error: 'unexpected' }, 500);
+		}
+		void posts;
+		return jsonResponse({ error: 'unexpected' }, 404);
+	};
+	vi.stubGlobal('fetch', fetchMock);
+	await renderRoute();
+	await waitFor(
+		() => expect(screen.queryByTestId('today-drafted')).not.toBeNull(),
+		{ timeout: 3000 }
+	);
+	// THE COMPOSER OPENS WITH THE TEXT, the kind names the source, and the
+	// handoff is consumed (one-shot).
+	expect((screen.getByTestId('today-text-input') as HTMLInputElement).value).toBe(
+		'What is the gate law?'
+	);
+	expect((screen.getByTestId('today-kind-select') as HTMLSelectElement).value).toBe('chat');
+	expect(sessionStorage.getItem('stewardmem.today.draft')).toBeNull();
+	// NOTHING WAS FILED: no POST left this page until the person submits
+	// (the responder would answer any POST loudly; the day stays empty once
+	// the sheet read lands).
+	await waitFor(
+		() => expect(screen.queryByTestId('today-empty')).not.toBeNull(),
+		{ timeout: 3000 }
+	);
+	expect(screen.queryByTestId('today-entries')).toBeNull();
+	// The drafted line is a STATUS (named, not silent), and the composer is
+	// editable: the person changes the text before filing, the field holds
+	// THEIR text.
+	expect(screen.getByTestId('today-drafted').getAttribute('role')).toBe('status');
+	await fireEvent.input(screen.getByTestId('today-text-input'), {
+		target: { value: 'Answered the support channel' }
+	});
+	expect((screen.getByTestId('today-text-input') as HTMLInputElement).value).toBe(
+		'Answered the support channel'
+	);
+});
+
 // And the structural arm: the page renders NO raw HTML ({@html} is banned
 // by eslint.config.js; this pin reads the page's own source with its
 // comments stripped, so the law's mention in a comment is not a hit).
