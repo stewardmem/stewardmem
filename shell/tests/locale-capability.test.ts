@@ -52,6 +52,12 @@ const GERMAN_LOANWORDS = new Set([
 	// UI2 S12: the palette's Chats group heading — "Chats" is the German
 	// plural of the established loanword "Chat".
 	'palette.chats',
+	// The day sheet's kinds (2026-12-13): "Ticket" and "Chat" are the
+	// established German service-desk loanwords — the words the person
+	// actually says (the de generation decision's own posture: the labels
+	// name the day's work in the trade's own vocabulary).
+	'today.kind.ticket',
+	'today.kind.chat',
 	'decisions.list.pipeline',
 	'decisions.detail.model_version',
 	'decisions.detail.limit',
@@ -116,7 +122,12 @@ const FRENCH_LOANWORDS = new Set([
 	'governance.domain.relations',
 	// The session region (2026-10-26): "Conversation" is a French word of
 	// identical spelling — the unlabelled row's noun, a cognate not a copy.
-	'chat.sessions.unlabelled'
+	'chat.sessions.unlabelled',
+	// The day sheet (2026-12-13): "Ticket" is the French service-desk word
+	// of identical spelling (cognate, not a copy); "Minutes" is the French
+	// word for minutes — a cognate, not a copy.
+	'today.kind.ticket',
+	'today.minutes'
 ]);
 
 const SPANISH_LOANWORDS = new Set([
@@ -140,7 +151,11 @@ const SPANISH_LOANWORDS = new Set([
 	// of identical spelling; "Steward" is the product name.
 	'shell.brand',
 	'audit.col.actor',
-	'governance.roles'
+	'governance.roles',
+	// The day sheet (2026-12-13): "Ticket" and "Chat" are the established
+	// Spanish service-desk loanwords — the words the trade uses.
+	'today.kind.ticket',
+	'today.kind.chat'
 ]);
 
 const DUTCH_LOANWORDS = new Set([
@@ -182,7 +197,11 @@ const DUTCH_LOANWORDS = new Set([
 	'governance.title',
 	// The streaming composer (2026-10-26): "Stop" is the Dutch imperative of
 	// "stoppen" — the genuine word for the button, spelled as English.
-	'chat.stop'
+	'chat.stop',
+	// The day sheet (2026-12-13): "Ticket" and "Chat" are the established
+	// Dutch service-desk loanwords — the words the trade uses.
+	'today.kind.ticket',
+	'today.kind.chat'
 ]);
 
 const LOANWORD_LISTS: Readonly<Record<string, ReadonlySet<string>>> = {
