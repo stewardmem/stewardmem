@@ -607,6 +607,7 @@
   "review.provenance.ref": "Referencia del productor: {ref}",
   "review.provenance.batch": "Lote de {n} presentaciones con una misma referencia de productor: léelas en conjunto.",
   "nav.journey": "Historial",
+  "nav.today": "Hoy",
   "journey.title": "El historial del cliente",
   "journey.subtitle": "La lectura de transparencia proyectada de la cadena: el recibo ahora mira al cliente.",
   "journey.disclaimer": "Cada evento abajo se proyecta de la cadena de auditoría: mismo estado de cadena, mismo historial. Roles, no nombres; recibos, no puntuaciones.",

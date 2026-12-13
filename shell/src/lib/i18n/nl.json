@@ -607,6 +607,7 @@
   "review.provenance.ref": "Producentreferentie: {ref}",
   "review.provenance.batch": "Batch van {n} inzendingen met dezelfde producentreferentie: lees ze samen.",
   "nav.journey": "Traject",
+  "nav.today": "Vandaag",
   "journey.title": "Het klanttraject",
   "journey.subtitle": "De vanuit de chain geprojecteerde transparantie: het ontvangstbewijs ligt nu bij de klant.",
   "journey.disclaimer": "Elke gebeurtenis hieronder is geprojecteerd uit de audit-chain: zelfde chain-staat, zelfde traject. Rollen, geen namen; ontvangsten, geen scores.",

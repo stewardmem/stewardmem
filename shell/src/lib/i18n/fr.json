@@ -607,6 +607,7 @@
   "review.provenance.ref": "Référence du producteur : {ref}",
   "review.provenance.batch": "Lot de {n} dépôts partageant une même référence de producteur : à lire ensemble.",
   "nav.journey": "Parcours",
+  "nav.today": "Aujourd'hui",
   "journey.title": "Le parcours client",
   "journey.subtitle": "La lecture de transparence projetée depuis la chaîne : le reçu fait maintenant face au client.",
   "journey.disclaimer": "Chaque événement ci-dessous est projeté depuis la chaîne d'audit : même état de chaîne, même parcours. Des rôles, pas des noms ; des reçus, pas des scores.",

@@ -49,6 +49,10 @@ export type ExtensionId =
 	| 'coreAudit'
 	| 'coreGovernance'
 	| 'coreJourney'
+	// The day sheet's Today surface (the day sheet round, plan 04): the
+	// person's own work record — a daily destination, shipped hidden by
+	// default (decision 7: the person reveals it, never a decree).
+	| 'coreWork'
 	| 'coreSettings'
 	/** The support vertical's adopted pack manifest (C2 G-5): the ONE
 	 * translation of a pack's ui/manifest.json into the compiled registry —
@@ -63,7 +67,16 @@ export type ExtensionId =
  * the decision-run listing is an operator surface reached from the palette
  * and from Governance, not a daily destination.
  */
-export type NavRoute = '/' | '/recall' | '/review' | '/audit' | '/governance' | '/journey';
+export type NavRoute =
+	| '/'
+	| '/recall'
+	| '/review'
+	| '/audit'
+	| '/governance'
+	| '/journey'
+	// The Today surface (plan 04): censused in `route-census.ts`, listed in
+	// the registry, hidden in the sidebar until the person reveals it.
+	| '/today';
 
 /** One sidebar entry. The sidebar renders `{#each navEntries}` in `order`. */
 export interface NavEntry {

@@ -5,7 +5,8 @@
  * manifest — the structural pin scans `lib/extensions/**` for all three.
  *
  * Five nav contributors plus `coreSettings` (the settings dialog's four
- * sections). The frame renders the registry's arrays and owns none of the
+ * sections) and `coreWork` (the day sheet's Today surface, plan 04). The
+ * frame renders the registry's arrays and owns none of the
  * surface literals anymore: NAV, the palette's navigate group, the chat
  * page's empty chips, the settings dialog's sections, and the status bar's
  * context chain all read from here — ONE source, the M3-a law.
@@ -17,6 +18,7 @@ import { coreReview } from './core-review.js';
 import { coreAudit } from './core-audit.js';
 import { coreGovernance } from './core-governance.js';
 import { coreJourney } from './core-journey.js';
+import { coreWork } from './core-work.js';
 import { coreSettings } from './core-settings.js';
 import { supportPack } from './support-pack.js';
 import type {
@@ -36,6 +38,7 @@ export const EXTENSIONS = [
 	coreAudit,
 	coreGovernance,
 	coreJourney,
+	coreWork,
 	coreSettings,
 	supportPack
 ] as const;

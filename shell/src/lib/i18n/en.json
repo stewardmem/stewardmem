@@ -607,6 +607,7 @@
   "review.provenance.ref": "Producer reference: {ref}",
   "review.provenance.batch": "Batch of {n} filings sharing one producer reference: read them together.",
   "nav.journey": "Journey",
+  "nav.today": "Today",
   "journey.title": "The customer journey",
   "journey.subtitle": "The chain-projected transparency read: the receipt now faces the customer.",
   "journey.disclaimer": "Every event below is projected from the audit chain: same chain state, same journey. Roles, not names; receipts, not scores.",

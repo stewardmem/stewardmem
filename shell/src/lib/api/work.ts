@@ -144,7 +144,8 @@ export type SheetRead =
 export type ShareOutcome =
 	| { readonly kind: 'ok'; readonly text: string }
 	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
-	| { readonly kind: 'offline'; readonly fault: WireFault };
+	| { readonly kind: 'offline'; readonly fault: WireFault }
+	| { readonly kind: 'malformed' };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null;

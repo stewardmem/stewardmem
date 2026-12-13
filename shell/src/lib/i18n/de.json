@@ -607,6 +607,7 @@
   "review.provenance.ref": "Produzenten-Referenz: {ref}",
   "review.provenance.batch": "Stapel von {n} Einreichungen mit gemeinsamer Produzenten-Referenz: gemeinsam lesen.",
   "nav.journey": "Verlauf",
+  "nav.today": "Heute",
   "journey.title": "Der Kundenverlauf",
   "journey.subtitle": "Die aus der Chain projizierte Transparenz: der Beleg liegt nun beim Kunden.",
   "journey.disclaimer": "Jedes Ereignis unten ist aus der Audit-Chain projiziert: gleicher Chain-Zustand, gleicher Verlauf. Rollen, keine Namen; Belege, keine Werte.",
