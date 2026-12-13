@@ -50,6 +50,19 @@ export const ENTRY_KINDS = [
 ] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 
+/** One entry AS THE SHEET FOLDS IT (plan 03's read model): the seven fields
+ * the sheet's to_json emits — NOT the full WorkEntry row (the entries listing
+ * route's shape, which the day sheet deliberately does not re-serve). */
+export interface SheetEntry {
+	readonly id: number;
+	readonly kind: string;
+	readonly text: string;
+	readonly client: string;
+	readonly ref: string;
+	readonly minutes: number | null;
+	readonly source: string;
+}
+
 /** One entry, exactly as the kernel rendered it (WorkEntry; the read seam
  * already passed at emission). `unknown` leaves it `null` — never guessed. */
 export interface WorkEntry {
@@ -85,11 +98,12 @@ export interface WorkTarget {
 	readonly updated_at: number;
 }
 
-/** The folded day (WorkDaySheet): entries oldest seq first, totals with the
- * null-not-zero law, and the open targets due on or after the day. */
+/** The folded day (WorkDaySheet): the sheet's own entry shape (the seven
+ * fields the fold emits), totals with the null-not-zero law, and the open
+ * targets due on or after the day. */
 export interface WorkDaySheet {
 	readonly day: string;
-	readonly entries: readonly WorkEntry[];
+	readonly entries: readonly SheetEntry[];
 	readonly totals: {
 		readonly entries: number;
 		readonly minutes: number | null;
@@ -199,6 +213,19 @@ const isByKind = (value: unknown): value is Record<string, number> => {
 	return Object.values(value).every((count) => typeof count === 'number');
 };
 
+const isSheetEntry = (value: unknown): value is SheetEntry => {
+	if (!isRecord(value)) return false;
+	return (
+		typeof value['id'] === 'number' &&
+		typeof value['kind'] === 'string' &&
+		typeof value['text'] === 'string' &&
+		typeof value['client'] === 'string' &&
+		typeof value['ref'] === 'string' &&
+		(value['minutes'] === null || typeof value['minutes'] === 'number') &&
+		typeof value['source'] === 'string'
+	);
+};
+
 const isSheet = (value: unknown): value is WorkDaySheet => {
 	if (!isRecord(value)) return false;
 	const totals = value['totals'];
@@ -206,7 +233,7 @@ const isSheet = (value: unknown): value is WorkDaySheet => {
 	return (
 		typeof value['day'] === 'string' &&
 		Array.isArray(value['entries']) &&
-		value['entries'].every(isEntry) &&
+		value['entries'].every(isSheetEntry) &&
 		typeof totals['entries'] === 'number' &&
 		(totals['minutes'] === null || typeof totals['minutes'] === 'number') &&
 		isByKind(totals['by_kind']) &&

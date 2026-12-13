@@ -43,7 +43,7 @@
 		shareDaySheet,
 		updateEntry,
 		type EntryKind,
-		type WorkEntry,
+		type SheetEntry,
 		type WorkTarget
 	} from '#lib/api/work.js';
 	import { minutesLabel, todayDayString, todayTitle } from '#lib/shell/today-day.js';
@@ -56,7 +56,7 @@
 		| { kind: 'loading' }
 		| {
 			kind: 'live';
-			entries: readonly WorkEntry[];
+			entries: readonly SheetEntry[];
 			minutes: number | null;
 			count: number;
 			targets: readonly WorkTarget[];
@@ -202,7 +202,7 @@
 	}
 
 	// ── inline correct (decision 8) ──────────────────────────────────────
-	function startEdit(entry: WorkEntry): void {
+	function startEdit(entry: SheetEntry): void {
 		editingId = entry.id;
 		editDraft = entry.text;
 		editMinutes = entry.minutes === null ? '' : String(entry.minutes);
@@ -239,7 +239,7 @@
 					: m['today.malformed']();
 	}
 
-	async function remove(entry: WorkEntry): Promise<void> {
+	async function remove(entry: SheetEntry): Promise<void> {
 		const outcome = await deleteEntry(entry.id);
 		if (outcome.kind === 'ok') {
 			await load();

@@ -24,7 +24,7 @@ test('today_files_one_entry_over_the_real_kernel_and_offline_keeps_the_text', as
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 
-	await page.goto('/today');
+	await page.goto('/app/today');
 
 	// The composer is the first thing on the surface (the plan's shape:
 	// three controls and a list, nothing explaining itself).
