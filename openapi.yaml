@@ -11,8 +11,8 @@ info:
     UMP capability tokens (v1.17.3 M5, spec §5.2) are accepted as
     `Authorization: Bearer` on `/ump/*` + `/export` (signature/expiry at the
     middleware, verbs × scope per handler; `audit` surfaces deny tokens).
-  version: 1.29.54
-  x-api-version: "1.29.54"
+  version: 1.29.55
+  x-api-version: "1.29.55"
 servers:
   - url: http://127.0.0.1:8765
     description: Default local server (override BIND_HOST/BIND_PORT)
@@ -10768,6 +10768,20 @@ paths:
                 client: { type: string, maxLength: 64, default: "" }
                 ref: { type: string, maxLength: 128, default: "" }
                 minutes: { type: integer, minimum: 1, maximum: 1440, nullable: true }
+                link:
+                  description: >
+                    The capture link (plan 05): the entry points at a thing
+                    that already exists instead of re-describing it. The
+                    reference is checked AT FILING (the chat must exist and
+                    be the filer's own; the article must exist and not be
+                    flagged) and stored as given; reads resolve the title
+                    and never re-verify. The closed types are chat and
+                    article; case lands with the connector work and refuses
+                    by name (`work_entry_link_invalid`). A present link
+                    marks the entry `source: linked`.
+                  oneOf:
+                    - $ref: "#/components/schemas/WorkLinkChat"
+                    - $ref: "#/components/schemas/WorkLinkArticle"
       responses:
         "201":
           description: The stored row.
@@ -10809,6 +10823,15 @@ paths:
                 kind:
                   type: string
                   enum: [ticket, call, chat, email, meeting, admin, task, other]
+                link:
+                  description: >-
+                    Set (an object, verified like the create), clear (an
+                    explicit null — the source reverts to `manual`), or
+                    absent (leave unchanged).
+                  oneOf:
+                    - $ref: "#/components/schemas/WorkLinkChat"
+                    - $ref: "#/components/schemas/WorkLinkArticle"
+                    - type: "null"
       responses:
         "200":
           description: The corrected row.
@@ -11123,7 +11146,7 @@ components:
         entries:
           type: array
           items:
-            $ref: "#/components/schemas/WorkEntry"
+            $ref: "#/components/schemas/WorkSheetEntry"
         totals:
           type: object
           required: [entries, minutes, by_kind]
@@ -11164,6 +11187,62 @@ components:
             measured_from: { type: string, enum: [entries, checkin] }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
+    WorkSheetEntry:
+      type: object
+      description: >
+        One entry AS THE SHEET FOLDS IT (plan 03): the seven fields the
+        sheet's own read model emits, plus the resolved capture link (plan
+        05). This is deliberately NOT the full WorkEntry row — the sheet is
+        one day's fold, not the store's listing.
+      additionalProperties: false
+      required: [id, kind, text, client, ref, minutes, source, link]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        kind:
+          type: string
+          enum: [ticket, call, chat, email, meeting, admin, task, other]
+        text: { type: string }
+        client: { type: string }
+        ref: { type: string }
+        minutes: { type: integer, minimum: 1, maximum: 1440, nullable: true }
+        source: { type: string, enum: [manual, linked] }
+        link:
+          description: The resolved capture link; null when the entry is unlinked.
+          oneOf:
+            - $ref: "#/components/schemas/WorkLinkResolved"
+            - type: "null"
+    WorkLinkChat:
+      type: object
+      description: A link to one of the filer's own chat sessions.
+      additionalProperties: false
+      required: [type, session_key]
+      properties:
+        type: { type: string, enum: [chat] }
+        session_key: { type: string, maxLength: 64 }
+    WorkLinkArticle:
+      type: object
+      description: A link to a knowledge article (present, not quarantined).
+      additionalProperties: false
+      required: [type, knowledge_id]
+      properties:
+        type: { type: string, enum: [article] }
+        knowledge_id: { type: integer, format: int64, minimum: 1 }
+    WorkLinkResolved:
+      type: object
+      description: >
+        A stored capture link with its read-time resolution: the title (the
+        session's label or first-prompt head; the article's title) when the
+        target still exists, and the resolved flag. An unresolvable link —
+        the target was erased — reads `resolved: false` with no title: the
+        entry is still the person's true statement.
+      additionalProperties: false
+      required: [type, title, resolved]
+      properties:
+        type: { type: string, enum: [chat, article] }
+        session_key: { type: string }
+        knowledge_id: { type: integer, format: int64 }
+        title: { type: string, nullable: true }
+        resolved: { type: boolean }
     WorkEntry:
       type: object
       description: >
@@ -11183,6 +11262,11 @@ components:
         ref: { type: string }
         minutes: { type: integer, minimum: 1, maximum: 1440, nullable: true }
         source: { type: string, enum: [manual, linked] }
+        link:
+          description: The resolved capture link (plan 05); null when the entry is unlinked.
+          oneOf:
+            - $ref: "#/components/schemas/WorkLinkResolved"
+            - type: "null"
         seq: { type: integer, minimum: 1 }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }

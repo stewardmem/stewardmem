@@ -11,7 +11,7 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.54, 2026-12-12: the shell's
+**v1.29.x — the current server line (1.29.55, 2026-12-13: the shell's
 polish round lands — launch reveal, motion, skeletons, the audit
 showcase row, and the app icon — the signed-off contrast and copy audit
 lands, the sidebar gains a keyboard resizer and a native View menu, and

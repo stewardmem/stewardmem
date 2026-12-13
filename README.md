@@ -7,9 +7,9 @@ One open-source Rust binary. One SQLite file. No cloud, no account, no subscript
 Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewardmem.github.io/stewardmem](https://stewardmem.github.io/stewardmem/) · Mac app beta: [TestFlight](https://testflight.apple.com/join/m3JyRhbH)
 
 <p align="center">
-  <a href="#"><img alt="Version 1.29.54" src="https://img.shields.io/badge/version-1.29.54-blue.svg"></a>
+  <a href="#"><img alt="Version 1.29.55" src="https://img.shields.io/badge/version-1.29.55-blue.svg"></a>
   <a href="#proof-not-promises"><img alt="4497 tests passed" src="https://img.shields.io/badge/tests-4497%20passed-brightgreen.svg"></a>
-  <a href="openapi.yaml"><img alt="OpenAPI 1.29.54" src="https://img.shields.io/badge/OpenAPI-1.29.54-6b4bff.svg"></a>
+  <a href="openapi.yaml"><img alt="OpenAPI 1.29.55" src="https://img.shields.io/badge/OpenAPI-1.29.55-6b4bff.svg"></a>
   <a href="sbom/brain-server-1.29.54.cdx.json"><img alt="CycloneDX 1.5 SBOM" src="https://img.shields.io/badge/SBOM-CycloneDX%201.5-013243.svg"></a>
 </p>
 

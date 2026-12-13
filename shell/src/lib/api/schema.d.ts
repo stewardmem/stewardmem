@@ -4922,7 +4922,7 @@ export interface components {
         /** @description One person's day, folded (plan 03): the entries, the totals, the targets due with their progress. `totals.minutes` is null when no entry carries minutes — a zero would claim no time was logged. */
         WorkDaySheet: {
             day: string;
-            entries: components["schemas"]["WorkEntry"][];
+            entries: components["schemas"]["WorkSheetEntry"][];
             totals: {
                 entries: number;
                 minutes: number | null;
@@ -4956,6 +4956,44 @@ export interface components {
             /** Format: int64 */
             updated_at: number;
         };
+        /** @description One entry AS THE SHEET FOLDS IT (plan 03): the seven fields the sheet's own read model emits, plus the resolved capture link (plan 05). This is deliberately NOT the full WorkEntry row — the sheet is one day's fold, not the store's listing. */
+        WorkSheetEntry: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "ticket" | "call" | "chat" | "email" | "meeting" | "admin" | "task" | "other";
+            text: string;
+            client: string;
+            ref: string;
+            minutes: number | null;
+            /** @enum {string} */
+            source: "manual" | "linked";
+            /** @description The resolved capture link; null when the entry is unlinked. */
+            link: components["schemas"]["WorkLinkResolved"] | null;
+        };
+        /** @description A link to one of the filer's own chat sessions. */
+        WorkLinkChat: {
+            /** @enum {string} */
+            type: "chat";
+            session_key: string;
+        };
+        /** @description A link to a knowledge article (present, not quarantined). */
+        WorkLinkArticle: {
+            /** @enum {string} */
+            type: "article";
+            /** Format: int64 */
+            knowledge_id: number;
+        };
+        /** @description A stored capture link with its read-time resolution: the title (the session's label or first-prompt head; the article's title) when the target still exists, and the resolved flag. An unresolvable link — the target was erased — reads `resolved: false` with no title: the entry is still the person's true statement. */
+        WorkLinkResolved: {
+            /** @enum {string} */
+            type: "chat" | "article";
+            session_key?: string;
+            /** Format: int64 */
+            knowledge_id?: number;
+            title: string | null;
+            resolved: boolean;
+        };
         /** @description One work entry (the day sheet, plan 01): the person's record of what they handled, keyed to their local day. `text`, `client` and `ref` are stored caller text, emitted through the read seam. */
         WorkEntry: {
             /** Format: int64 */
@@ -4969,6 +5007,8 @@ export interface components {
             minutes: number | null;
             /** @enum {string} */
             source: "manual" | "linked";
+            /** @description The resolved capture link (plan 05); null when the entry is unlinked. */
+            link?: components["schemas"]["WorkLinkResolved"] | null;
             seq: number;
             /** Format: int64 */
             created_at: number;
@@ -18480,6 +18520,8 @@ export interface operations {
                     /** @default  */
                     ref?: string;
                     minutes?: number | null;
+                    /** @description The capture link (plan 05): the entry points at a thing that already exists instead of re-describing it. The reference is checked AT FILING (the chat must exist and be the filer's own; the article must exist and not be flagged) and stored as given; reads resolve the title and never re-verify. The closed types are chat and article; case lands with the connector work and refuses by name (`work_entry_link_invalid`). A present link marks the entry `source: linked`. */
+                    link?: components["schemas"]["WorkLinkChat"] | components["schemas"]["WorkLinkArticle"];
                 };
             };
         };
@@ -18563,6 +18605,8 @@ export interface operations {
                     minutes?: number | null;
                     /** @enum {string} */
                     kind?: "ticket" | "call" | "chat" | "email" | "meeting" | "admin" | "task" | "other";
+                    /** @description Set (an object, verified like the create), clear (an explicit null — the source reverts to `manual`), or absent (leave unchanged). */
+                    link?: components["schemas"]["WorkLinkChat"] | components["schemas"]["WorkLinkArticle"] | null;
                 };
             };
         };

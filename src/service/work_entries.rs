@@ -181,15 +181,18 @@ pub struct EntryDraft<'a> {
 /// What a correction may touch (plan 01 §4: text, client, ref, minutes,
 /// kind; plan 05 adds the link). `None` = leave unchanged;
 /// `Some(None)` = CLEAR the link; `Some(Some(link))` = set it. The source
-/// follows the link: linked when present, manual when cleared.
+/// follows the link: linked when present, manual when cleared. The link is
+/// OWNED (the patch moves into the spawn_blocking task; the draft borrows
+/// because the create handler's request outlives it — different lifetimes,
+/// one shape each).
 #[derive(Debug, Clone, Default)]
-pub struct EntryPatch<'a> {
-    pub text: Option<&'a str>,
-    pub client: Option<&'a str>,
-    pub ref_: Option<&'a str>,
+pub struct EntryPatch {
+    pub text: Option<String>,
+    pub client: Option<String>,
+    pub ref_: Option<String>,
     pub minutes: Option<i64>,
-    pub kind: Option<&'a str>,
-    pub link: Option<Option<&'a WorkLink>>,
+    pub kind: Option<String>,
+    pub link: Option<Option<WorkLink>>,
 }
 
 /// The write-time screen — the chat store's ONE definition, reused (the
@@ -755,21 +758,21 @@ pub fn update_entry(
     conn: &mut Connection,
     scope: &OwnerScope,
     id: i64,
-    patch: &EntryPatch<'_>,
+    patch: &EntryPatch,
     actor: &str,
     now_unix: i64,
 ) -> Result<EntryRow, WorkEntryError> {
     // The arbiters run BEFORE the tx opens: a refusal by name costs the
     // caller nothing and the store nothing.
-    let new_text = match patch.text {
+    let new_text = match &patch.text {
         Some(t) => Some(bounded_text(t)?),
         None => None,
     };
-    let new_client = match patch.client {
+    let new_client = match &patch.client {
         Some(c) => Some(bounded_label_field(c, MAX_ENTRY_CLIENT_BYTES)?),
         None => None,
     };
-    let new_ref = match patch.ref_ {
+    let new_ref = match &patch.ref_ {
         Some(r) => Some(bounded_label_field(r, MAX_ENTRY_REF_BYTES)?),
         None => None,
     };
@@ -777,7 +780,7 @@ pub fn update_entry(
         None => None,
         Some(m) => Some(bounded_minutes(Some(m))?),
     };
-    if let Some(k) = patch.kind {
+    if let Some(k) = &patch.kind {
         if !valid_entry_kind(k) {
             return Err(WorkEntryError::KindInvalid(k.to_owned()));
         }
@@ -785,7 +788,7 @@ pub fn update_entry(
     // The patch's link, three states (plan 05): None leaves it, Some(None)
     // clears it, Some(Some(link)) sets it — the set/clear arm is verified
     // inside the tx (the create's law). The source follows the link.
-    let new_link_json = match patch.link {
+    let new_link_json = match &patch.link {
         None => None,
         Some(None) => Some(None),
         Some(Some(link)) => {
@@ -793,7 +796,7 @@ pub fn update_entry(
             Some(Some(link.to_json()))
         }
     };
-    let link_now_linked = match patch.link {
+    let link_now_linked = match &patch.link {
         None => None,
         Some(None) => Some(false),
         Some(Some(_)) => Some(true),

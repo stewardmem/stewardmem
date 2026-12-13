@@ -1,6 +1,6 @@
 # brain-server — agent instructions
 
-**Release:** v1.29.54 (2026-12-12) · notes in `CHANGELOG.md` §[1.29.54].
+**Release:** v1.29.55 (2026-12-13) · notes in `CHANGELOG.md` §[1.29.55].
 Round history is `docs/AGENTS_HISTORY.md` (append-only, load on demand).
 New rounds are appended there — not here.
 

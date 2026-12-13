@@ -13,7 +13,7 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [Unreleased] — the day sheet's round: the work-entry store family lands (plans 01–03)
+## [1.29.55] — 2026-12-13 — the day sheet's round: the work-entry store family lands, the Today page ships, capture links ride the wire
 
 **Engineering record** (the two-layers note above). A person files entries
 about what they handled, sets targets, and shares one honest day sheet. The
@@ -61,6 +61,22 @@ substrate is the kernel's; the shell's Today page is plan 04, later.
   recall traces, the tombstone — inside the caller's transaction), and the
   DSAR-purge and legal-hold place/release audits moved inside their write
   transactions through the CHECKED form, actor from the principal.
+- **Capture links** (plan 05): an entry can point at a thing that already
+  exists instead of re-describing it — one of the filer's OWN chat sessions,
+  or a knowledge article. The closed shape is `{type: chat, session_key}` /
+  `{type: article, knowledge_id}`; unknown keys and types refuse by name
+  (`work_entry_link_invalid`); `case` lands with the connector work and
+  refuses with that posture named. The link is checked AT FILING (the chat
+  must exist and carry the filer's own owner stamp; the article must exist
+  and not be flagged) and stored as given; reads resolve the title (the
+  session's label or first-prompt head; the article's title) and never
+  re-verify — an erased target reads `resolved: false`, the entry survives,
+  the sheet renders. A present link marks the entry `source: linked`;
+  clearing it reverts to `manual`. `POST` and `PATCH /work/entries` accept
+  `link` (null clears); the entries page, the day sheet and the json share
+  return the resolved link. The kernel never creates an entry on its own:
+  a source-scan pin holds `insert_entry` to exactly ONE production caller
+  (the create handler).
 
 ### Changed
 
@@ -80,6 +96,12 @@ substrate is the kernel's; the shell's Today page is plan 04, later.
 - The erasure byte-drills (chat and entries) grep the raw bytes of the DB,
   the WAL and a fresh `VACUUM INTO` backup after a strict-posture purge: the
   canary is absent everywhere.
+- Plan 05's ten pins (`tests/work_links.rs`) were written RED against the
+  pre-link wire — nine failed for the preregistered reason (no link
+  vocabulary), the structural scan held green — and flipped green with the
+  handlers. The plan's shell-side pin
+  (`add_from_chat_prefills_and_lets_the_person_edit`) runs in the shell's
+  own suite, where the chat page lives.
 
 ## [1.29.54] — 2026-12-12 — the shell's polish round and the audit fixes land, and the knowledge ingest GUI joins Settings
 
