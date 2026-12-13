@@ -64,18 +64,35 @@ pub async fn get_day_sheet(
         let conn = pool.get().map_err(HandlerError::db_down)?;
         // The two existing reads, composed: the day's entries (oldest seq
         // first — a sheet reads top to bottom, not newest first) and the
-        // open targets due on or after the day.
+        // open targets due on or after the day. The link resolution rides
+        // the same task — the entries' links carry their titles and the
+        // resolved flag (plan 05: the sheet folds the day WITH its links).
         let (mut entries, _total) =
             work_entries::list_entries(&conn, &scope, Some(&day), 50, 0)
                 .map_err(crate::handlers::work_entries::map_entry_err)?;
         entries.reverse();
         let targets = crate::service::work_targets::list_targets(&conn, &scope, Some(&day), Some("open"))
             .map_err(crate::handlers::work_targets::map_target_err)?;
-        Ok(work_sheet::day_sheet(entries, targets, &day))
+        let sheet = work_sheet::day_sheet(entries, targets, &day);
+        let mut wire = sheet.to_json(&principal.0);
+        if let Some(obj) = wire.as_object_mut()
+            && let Some(rows) = obj.get_mut("entries").and_then(|e| e.as_array_mut())
+        {
+            for (i, row) in rows.iter_mut().enumerate() {
+                let link = sheet
+                    .entries
+                    .get(i)
+                    .and_then(|e| work_entries::link_wire(&conn, e.link_json.as_deref()));
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("link".to_owned(), link.unwrap_or(serde_json::Value::Null));
+                }
+            }
+        }
+        Ok(wire)
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    Ok(Json(sheet.to_json(&principal.0)))
+    Ok(Json(sheet))
 }
 
 /// `POST /work/day-sheet/share` — the explicit act. 200 with the redacted
@@ -137,9 +154,23 @@ pub async fn share_day_sheet(
         let text = match fmt.as_str() {
             "json" => {
                 let mut v = sheet.to_json(&principal.0);
-                // The json share is the read model AFTER the same
-                // redaction: every text leaf re-passes the unconditional
-                // pass (the markdown renderer's law, applied to the tree).
+                // The sheet's own links ride the json share RESOLVED (the
+                // read model's shape, plan 05 §5) — every text leaf then
+                // re-passes the unconditional redaction (the markdown
+                // renderer's law, applied to the tree).
+                if let Some(obj) = v.as_object_mut()
+                    && let Some(rows) = obj.get_mut("entries").and_then(|e| e.as_array_mut())
+                {
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        let link = sheet
+                            .entries
+                            .get(i)
+                            .and_then(|e| work_entries::link_wire(&tx, e.link_json.as_deref()));
+                        if let Some(obj) = row.as_object_mut() {
+                            obj.insert("link".to_owned(), link.unwrap_or(serde_json::Value::Null));
+                        }
+                    }
+                }
                 crate::handlers::sanitize_value_strings(&mut v);
                 serde_json::to_string(&v)
                     .map_err(|e| HandlerError::internal(format!("share render failed: {e}")))?

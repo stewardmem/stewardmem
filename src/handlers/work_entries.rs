@@ -14,7 +14,17 @@ use std::sync::Arc;
 
 use crate::handlers::auth::OptPrincipal;
 use crate::handlers::HandlerError;
-use crate::service::work_entries::{self, EntryDraft, EntryPatch, WorkEntryError};
+use crate::service::work_entries::{self, EntryDraft, EntryPatch, WorkEntryError, WorkLink};
+
+/// The wire's link value for a request: parse through the service's pure
+/// fence (the closed shape; a malformed link refuses BEFORE the store
+/// opens), so the create/patch carry a parsed `WorkLink` or a clear.
+fn parse_request_link(value: Option<&serde_json::Value>) -> Result<Option<WorkLink>, HandlerError> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(v) => work_entries::parse_link(v).map_err(|e| map_entry_err(e)),
+    }
+}
 use crate::AppState;
 
 /// The wire's bounded query (the bounds law: every input bounded, the
@@ -38,6 +48,21 @@ pub struct CreateEntryRequest {
     r#ref: String,
     #[serde(default)]
     minutes: Option<i64>,
+    /// The capture link (plan 05): absent = unlinked; null = unlinked (the
+    /// same stored shape); an object = the closed link shape, parsed through
+    /// the service's pure fence and verified against its target at filing.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    link: Option<serde_json::Value>,
+}
+
+/// The missing-vs-null distinction serde cannot express on Option without
+/// help: missing deserializes to `None` (the field's default), an explicit
+/// null to `Some(None)` — the PATCH's clear arm needs the difference.
+fn deserialize_double_option<'de, D>(de: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +77,10 @@ pub struct PatchEntryRequest {
     minutes: Option<i64>,
     #[serde(default)]
     kind: Option<String>,
+    /// Leave (absent) / clear (null) / set (object) — the three states the
+    /// service patch carries.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    link: Option<serde_json::Value>,
 }
 
 /// The owner stamp every entry write carries: the principal's `sub`, or the
@@ -111,8 +140,14 @@ use crate::service::work_entries::valid_entry_kind as valid_kind;
 /// One row's wire shape. The text is the caller-typed stored text: it passes
 /// the read seam HERE, at the emission boundary (the chat store's law —
 /// stored text never emits raw, even though the write already screened it;
-/// the seam is idempotent and the boundary is where the law lives).
-fn entry_json(row: &work_entries::EntryRow, principal: &OptPrincipal) -> serde_json::Value {
+/// the seam is idempotent and the boundary is where the law lives). `link`
+/// is the RESOLVED wire object (the service's `link_wire` ran inside the
+/// blocking task, where the connection lives); null for an unlinked entry.
+fn entry_json(
+    row: &work_entries::EntryRow,
+    link: Option<serde_json::Value>,
+    principal: &OptPrincipal,
+) -> serde_json::Value {
     json!({
         "id": row.id,
         "day": row.day,
@@ -122,6 +157,7 @@ fn entry_json(row: &work_entries::EntryRow, principal: &OptPrincipal) -> serde_j
         "ref": crate::gate::sanitize_read(&row.ref_, false, &principal.0),
         "minutes": row.minutes,
         "source": row.source,
+        "link": link,
         "seq": row.seq,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
@@ -161,8 +197,10 @@ pub async fn create_entry(
     let actor = owner_stamp(&principal);
     let now = jiff::Timestamp::now().as_second();
     let pool = state.pool.clone();
+    let link = parse_request_link(req.link.as_ref())?;
     // The service takes &str fields, so the request moves into the blocking
-    // task and the draft borrows inside it.
+    // task and the draft borrows inside it. The resolution rides the SAME
+    // task — the connection lives there (the sheet's law).
     let row = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let draft = EntryDraft {
@@ -172,16 +210,17 @@ pub async fn create_entry(
             client: &req.client,
             ref_: &req.r#ref,
             minutes: req.minutes,
-            // The link rides commit 3 (the wire's parse + acceptance); the
-            // service core's fence and storage land first.
-            link: None,
+            link: link.as_ref(),
         };
-        work_entries::insert_entry(&mut conn, &scope, &actor, &draft, now)
-            .map_err(map_entry_err)
+        let row = work_entries::insert_entry(&mut conn, &scope, &actor, &draft, now)
+            .map_err(map_entry_err)?;
+        let link = work_entries::link_wire(&conn, row.link_json.as_deref());
+        Ok((row, link))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    Ok((StatusCode::CREATED, Json(entry_json(&row, &principal))))
+    let (row, link) = row;
+    Ok((StatusCode::CREATED, Json(entry_json(&row, link, &principal))))
 }
 
 /// `GET /work/entries?day=YYYY-MM-DD&limit&offset` — the caller's own page.
@@ -195,20 +234,30 @@ pub async fn list_entries(
     let pool = state.pool.clone();
     let (rows, total) = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let conn = pool.get().map_err(HandlerError::db_down)?;
-        work_entries::list_entries(
+        let (rows, total) = work_entries::list_entries(
             &conn,
             &scope,
             q.day.as_deref(),
             q.limit.unwrap_or(0),
             q.offset.unwrap_or(0),
         )
-        .map_err(map_entry_err)
+        .map_err(map_entry_err)?;
+        // The resolution rides the task: every row's link carries its title
+        // and resolved flag (the sheet's law — the connection lives here).
+        let shaped: Vec<(work_entries::EntryRow, Option<serde_json::Value>)> = rows
+            .into_iter()
+            .map(|row| {
+                let link = work_entries::link_wire(&conn, row.link_json.as_deref());
+                (row, link)
+            })
+            .collect();
+        Ok((shaped, total))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     let shaped: Vec<serde_json::Value> = rows
         .iter()
-        .map(|row| entry_json(row, &principal))
+        .map(|(row, link)| entry_json(row, link.clone(), &principal))
         .collect();
     Ok(Json(json!({ "entries": shaped, "total": total })))
 }
@@ -244,23 +293,30 @@ pub async fn update_entry(
     let actor = owner_stamp(&principal);
     let now = jiff::Timestamp::now().as_second();
     let pool = state.pool.clone();
+    // The patch's link, three states: absent (leave), null (clear), object
+    // (set — parsed through the fence here, verified in the tx). The patch
+    // is OWNED: it moves into the blocking task.
+    let parsed_link = parse_request_link(req.link.as_ref())?;
+    let patch_link = req.link.is_some().then_some(parsed_link);
     let row = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let patch = EntryPatch {
-            text: req.text.as_deref(),
-            client: req.client.as_deref(),
-            ref_: req.r#ref.as_deref(),
+            text: req.text,
+            client: req.client,
+            ref_: req.r#ref,
             minutes: req.minutes,
-            kind: req.kind.as_deref(),
-            // The link rides commit 3 (the wire's parse + acceptance).
-            link: None,
+            kind: req.kind,
+            link: patch_link,
         };
-        work_entries::update_entry(&mut conn, &scope, id, &patch, &actor, now)
-            .map_err(map_entry_err)
+        let row = work_entries::update_entry(&mut conn, &scope, id, &patch, &actor, now)
+            .map_err(map_entry_err)?;
+        let link = work_entries::link_wire(&conn, row.link_json.as_deref());
+        Ok((row, link))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    Ok(Json(entry_json(&row, &principal)))
+    let (row, link) = row;
+    Ok(Json(entry_json(&row, link, &principal)))
 }
 
 /// `DELETE /work/entries/{id}` — remove one. Hard delete, one `Work` audit

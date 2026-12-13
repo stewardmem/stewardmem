@@ -176,7 +176,7 @@ fn rt<T>(fut: impl std::future::Future<Output = T>) -> T {
 
 /// One chat turn as alice, so a real session row exists to link to (the
 /// lazy law: a turn names the key; the store's row is the link's target).
-async fn have_chat_session(srv: &TestServer, key: &str, first_message: &str) {
+async fn have_chat_session(srv: &TestServer, owner: &str, key: &str, first_message: &str) {
     // The drill needs a REAL session row, so the store's own lazy create
     // runs the way the kernel runs it: `persist_turn_pair` on the test's
     // pool connection (the handler path would need the AFM bridge).
@@ -185,7 +185,7 @@ async fn have_chat_session(srv: &TestServer, key: &str, first_message: &str) {
     brain_server::service::chat_sessions::persist_turn_pair(
         &mut conn,
         key,
-        "alice",
+        owner,
         first_message,
         "the stored answer of record",
         None,
@@ -246,7 +246,7 @@ fn a_link_to_another_owners_chat_is_refused() {
     let srv = build_server();
     let alice = mint(&srv, "wl-a2", "alice", &["read:global/*", "write:global/*"], &[]);
     let bob = mint(&srv, "wl-b", "bob", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "s-bobsession01", "Bob's own question"));
+    rt(have_chat_session(&srv, "bob", "s-bobsession01", "Bob's own question"));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-bobsession01" });
     let (status, body, _) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -282,7 +282,7 @@ fn a_link_to_an_unreadable_case_is_refused() {
 fn a_linked_entry_reads_back_with_its_title_and_resolved_true() {
     let srv = build_server();
     let alice = mint(&srv, "wl-a5", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "s-alicesess001", "What is the gate law?"));
+    rt(have_chat_session(&srv, "alice", "s-alicesess001", "What is the gate law?"));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-alicesess001" });
     let (status, body, id) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -322,7 +322,7 @@ fn a_linked_entry_reads_back_with_its_title_and_resolved_true() {
 fn an_erased_link_target_reads_as_removed() {
     let srv = build_server();
     let alice = mint(&srv, "wl-a6", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "s-doomedsess01", "The doomed question"));
+    rt(have_chat_session(&srv, "alice", "s-doomedsess01", "The doomed question"));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-doomedsess01" });
     let (status, _, id) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::CREATED);
@@ -362,11 +362,23 @@ fn an_erased_link_target_reads_as_removed() {
 #[test]
 fn a_session_key_carries_no_subject_text() {
     let srv = build_server();
+    // Byte absence needs the strict posture (drill 3's law: secure_delete +
+    // the checkpoint are what make the raw-byte grep mean something).
+    {
+        let conn = srv.state.pool.get().expect("conn");
+        let strict = brain_server::profile::presets()
+            .into_iter()
+            .find(|pr| pr.pii_strict())
+            .expect("a strict preset exists");
+        brain_server::profile::upsert(&conn, &strict).expect("upsert");
+        brain_server::profile::bind(&conn, "global", Some(&strict.name)).expect("bind");
+    }
     let alice = mint(&srv, "wl-a7", "alice", &["read:global/*", "write:global/*"], &[]);
     let canary = "wl-canary-9541";
     let subject = "Ada Example <ada@example.invalid>";
     rt(have_chat_session(
         &srv,
+        "alice",
         "s-canarysess001",
         &format!("{subject} asked {canary}"),
     ));
@@ -402,7 +414,11 @@ fn a_session_key_carries_no_subject_text() {
     assert!(stored.contains("s-canarysess001"), "{stored}");
     assert!(!stored.contains(canary), "the canary rode the link: {stored}");
     assert!(!stored.contains(subject), "the subject rode the link: {stored}");
-    // And the whole-store byte check: the session erasure swept the turns.
+    // And the whole-store byte check: the session erasure swept the turns,
+    // and the strict posture's secure_delete + checkpoint make the raw
+    // bytes honest (the DSAR route's own strict arm ran with the purge).
+    let conn = srv.state.pool.get().expect("conn");
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     let db_bytes =
         std::fs::read(srv.dir.path().join("brain.db")).expect("db bytes");
     assert!(
@@ -463,7 +479,7 @@ fn the_kernel_never_creates_an_entry_on_its_own() {
 fn the_source_is_linked_when_a_link_is_present() {
     let srv = build_server();
     let alice = mint(&srv, "wl-a8", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "s-sourcecheck1", "The source question"));
+    rt(have_chat_session(&srv, "alice", "s-sourcecheck1", "The source question"));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-sourcecheck1" });
     let (status, body, id) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -492,7 +508,7 @@ fn the_source_is_linked_when_a_link_is_present() {
 fn a_patch_can_clear_the_link() {
     let srv = build_server();
     let alice = mint(&srv, "wl-a9", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "s-patchlink01", "The patch question"));
+    rt(have_chat_session(&srv, "alice", "s-patchlink01", "The patch question"));
     let (status, body, id) = rt(file_entry(&srv, &alice, entry_body(None)));
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let row = serde_json::from_str::<serde_json::Value>(&body).expect("json");
