@@ -20,7 +20,10 @@ const SURFACES: ReadonlyArray<{ key: keyof SurfaceVisibility; labelKey: string }
 	{ key: 'review', labelKey: 'nav.review' },
 	{ key: 'audit', labelKey: 'nav.audit' },
 	{ key: 'governance', labelKey: 'nav.governance' },
-	{ key: 'journey', labelKey: 'nav.journey' }
+	{ key: 'journey', labelKey: 'nav.journey' },
+	// The Today surface (2026-12-13, decision 7): shipped hidden — this
+	// toggle IS the person's act of revealing it.
+	{ key: 'today', labelKey: 'nav.today' }
 ];
 
 /** Whether this runtime carries the native menu API. */

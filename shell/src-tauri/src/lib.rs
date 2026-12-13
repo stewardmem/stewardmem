@@ -181,6 +181,11 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
     let journey_item = CheckMenuItemBuilder::with_id("surface:journey", "Journey")
         .checked(false)
         .build(app)?;
+    // The Today surface (2026-12-13, decision 7): shipped hidden, like the
+    // proof surfaces — the View menu carries the keyboard-reachable reveal.
+    let today_item = CheckMenuItemBuilder::with_id("surface:today", "Today")
+        .checked(false)
+        .build(app)?;
 
     let view_submenu = SubmenuBuilder::new(app, "View")
         .item(&memory_item)
@@ -188,6 +193,7 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .item(&audit_item)
         .item(&governance_item)
         .item(&journey_item)
+        .item(&today_item)
         .separator()
         .fullscreen()
         .build()?;
@@ -662,7 +668,7 @@ pub fn run() {
                 let Ok(map) = serde_json::from_str::<serde_json::Value>(event.payload()) else {
                     return;
                 };
-                for key in ["memory", "review", "audit", "governance", "journey"] {
+                for key in ["memory", "review", "audit", "governance", "journey", "today"] {
                     let visible = map.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
                     if let Some(item) = menu_sync.get(format!("surface:{key}").as_str())
                         && let Some(check) = item.as_check_menuitem()

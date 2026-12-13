@@ -19,15 +19,21 @@ export interface SurfaceVisibility {
 	readonly audit: boolean;
 	readonly governance: boolean;
 	readonly journey: boolean;
+	// The day sheet's Today surface (2026-12-13, decision 7): a daily
+	// destination shipped HIDDEN — the person reveals it, never a decree.
+	readonly today: boolean;
 }
 
-/** The first-run posture: the conversation, nothing else. */
+/** The first-run posture: the conversation, nothing else. Today ships
+ * hidden with the proof surfaces (decision 7) — the route exists, the
+ * reveal is the person's act. */
 const DEFAULTS: SurfaceVisibility = {
 	memory: false,
 	review: false,
 	audit: false,
 	governance: false,
-	journey: false
+	journey: false,
+	today: false
 };
 
 function restore(): SurfaceVisibility {
@@ -41,7 +47,8 @@ function restore(): SurfaceVisibility {
 			review: parsed.review === true,
 			audit: parsed.audit === true,
 			governance: parsed.governance === true,
-			journey: parsed.journey === true
+			journey: parsed.journey === true,
+			today: parsed.today === true
 		};
 	} catch {
 		return { ...DEFAULTS };
@@ -54,6 +61,7 @@ class SidebarVisibility {
 	audit = $state(DEFAULTS.audit);
 	governance = $state(DEFAULTS.governance);
 	journey = $state(DEFAULTS.journey);
+	today = $state(DEFAULTS.today);
 
 	constructor() {
 		const restored = restore();
@@ -62,6 +70,7 @@ class SidebarVisibility {
 		this.audit = restored.audit;
 		this.governance = restored.governance;
 		this.journey = restored.journey;
+		this.today = restored.today;
 	}
 
 	toggle(surface: keyof SurfaceVisibility): void {
@@ -82,7 +91,8 @@ class SidebarVisibility {
 			review: this.review,
 			audit: this.audit,
 			governance: this.governance,
-			journey: this.journey
+			journey: this.journey,
+			today: this.today
 		};
 	}
 

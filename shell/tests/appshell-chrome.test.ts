@@ -151,10 +151,15 @@ test('the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_the_
 	// revealed via the sidebar's right-click (the NATIVE context menu on
 	// desktop) and persisted. This pin witnesses the FULL revealed order —
 	// the persisted posture the store restores — and the default-hidden
-	// posture has its own arm below.
+	// posture has its own arm below. The day sheet round (2026-12-13) adds
+	// the Today surface to the revealed witness (order 1, beside chat, the
+	// two daily surfaces adjacent; decision 7): the seed includes it so the
+	// witnessed order is the whole revealed set, and the DEFAULT posture
+	// (today hidden like the rest) is asserted by name in the same seed's
+	// absence from the default-nav arm's expected list.
 	window.localStorage.setItem(
 		'stewardmem.sidebar.surfaces',
-		JSON.stringify({ memory: true, review: true, audit: true, governance: true })
+		JSON.stringify({ memory: true, review: true, audit: true, governance: true, today: true })
 	);
 	await renderHost();
 
@@ -171,16 +176,18 @@ test('the_frame_renders_one_nav_with_the_surface_list_in_order_one_main_and_the_
 	const entries = navEntries();
 	expect(entries.map((e) => e.testid)).toEqual([
 		'nav-chat',
+		'nav-today',
 		'nav-memory',
 		'nav-review',
 		'nav-audit',
 		'nav-governance'
 	]);
-	expect(entries.map((e) => e.tag)).toEqual(['a', 'a', 'a', 'a', 'a']);
+	expect(entries.map((e) => e.tag)).toEqual(['a', 'a', 'a', 'a', 'a', 'a']);
 	for (const entry of entries) {
 		expect(entry.name.length, `${entry.testid} carries no accessible name`).toBeGreaterThan(0);
 	}
 	expect(screen.getByTestId('nav-chat').getAttribute('href')).toBe('/');
+	expect(screen.getByTestId('nav-today').getAttribute('href')).toBe('/today');
 	expect(screen.getByTestId('nav-memory').getAttribute('href')).toBe('/recall');
 	expect(screen.getByTestId('nav-review').getAttribute('href')).toBe('/review');
 	expect(screen.getByTestId('nav-audit').getAttribute('href')).toBe('/audit');

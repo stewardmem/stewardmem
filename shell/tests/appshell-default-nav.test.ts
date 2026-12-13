@@ -24,4 +24,9 @@ test('a fresh machine renders only the conversation in the sidebar', async () =>
 		el.getAttribute('data-testid')
 	);
 	expect(testids, 'the first GUI is the conversation alone').toEqual(['nav-chat']);
+	// The day sheet round (2026-12-13, decision 7): Today ships HIDDEN — the
+	// route exists and the nav entry is in the registry, but the default
+	// posture names it absent BY NAME, so the hidden default is witnessed,
+	// not accidental. The reveal act is the person's (the context menu or
+	// the View menu's check item).
 });
