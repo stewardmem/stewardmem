@@ -157,6 +157,16 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
         "service",
         "display",
     ),
+    // The day sheet's targets core (plan 02). `service` category: the
+    // Display names the closed kind/state lists, the byte ceilings, or the
+    // day's shape — fixed strings, never a target label (the same
+    // precedent); the handler maps NotFound onto the probe-blind 404.
+    (
+        "WorkTargetError",
+        "service/work_targets.rs",
+        "service",
+        "display",
+    ),
     ("WfmError", "bin_common/wfm_import.rs", "service", "display"),
     // IMPROVE04's extraction core. `service` category: the extraction
     // service's failure contract. Both render fixed-prefix strings — the

@@ -391,8 +391,9 @@ fn bind_and_query_one(
 /// The scope as (WHERE fragment, owners) — the chat store's clause shape
 /// with its offset law: the IN-list's placeholders start AFTER `offset`
 /// bound parameters, so a caller's own `?1..` predicates (the row id) cannot
-/// collide with the scope's.
-fn scope_clause(scope: &OwnerScope, offset: usize) -> (String, Vec<String>) {
+/// collide with the scope's. pub(crate): the targets store reuses it (one
+/// definition — dup_guard's law).
+pub(crate) fn scope_clause(scope: &OwnerScope, offset: usize) -> (String, Vec<String>) {
     match &scope.owner_in {
         None => ("1=1".to_owned(), Vec::new()),
         Some(owners) if owners.is_empty() => ("1=0".to_owned(), Vec::new()),

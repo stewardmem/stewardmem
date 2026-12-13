@@ -188,8 +188,11 @@ fn valid_target_kind(kind: &str) -> bool {
     kind == "count" || kind == "flag"
 }
 
-/// The label's fence: non-empty after trim, byte-capped.
-fn bounded_label(label: &str) -> Result<String, WorkTargetError> {
+/// The label's fence: non-empty after trim, byte-capped at the TARGET
+/// ceiling (the chat store's `bounded_label` caps the SESSION label at its
+/// own ceiling — a different law, so a domain-named fence, not a shared
+/// name).
+fn bounded_target_label(label: &str) -> Result<String, WorkTargetError> {
     let trimmed = label.trim();
     if trimmed.is_empty() {
         return Err(WorkTargetError::LabelInvalid(0));
@@ -213,7 +216,7 @@ fn validate_create(
             "the kind is {kind:?}; the closed list is [count, flag]"
         )));
     }
-    let _ = bounded_label(label)?;
+    let _ = bounded_target_label(label)?;
     if !valid_day(due_day) {
         return Err(WorkTargetError::DayInvalid(due_day.to_owned()));
     }
@@ -288,7 +291,7 @@ pub fn create_target(
     // filter fields are free labels the person typed: byte-capped, trimmed,
     // never a join key.
     validate_create(kind, label, due_day, count_target)?;
-    let label = bounded_label(label)?;
+    let label = bounded_target_label(label)?;
     let entry_kind = entry_kind.trim().to_owned();
     let entry_client = entry_client.trim().to_owned();
     let _ = scope; // the fence decides whose rows the reader sees; the writer stamps owner
@@ -320,23 +323,10 @@ pub fn create_target(
     Ok(row)
 }
 
-/// The scope's owner predicate as (fragment, owners) — the entries store's
-/// clause shape with its OFFSET LAW: placeholders start AFTER `offset`.
-fn scope_clause(scope: &OwnerScope, offset: usize) -> (String, Vec<String>) {
-    match &scope.owner_in {
-        None => ("1=1".to_owned(), Vec::new()),
-        Some(owners) if owners.is_empty() => ("1=0".to_owned(), Vec::new()),
-        Some(owners) => {
-            let placeholders = owners
-                .iter()
-                .enumerate()
-                .map(|(i, _)| format!("?{}", i + offset + 1))
-                .collect::<Vec<_>>()
-                .join(",");
-            (format!("owner IN ({placeholders})"), owners.clone())
-        }
-    }
-}
+/// The scope's owner predicate as (fragment, owners) — ONE definition: the
+/// entries store's clause (with its OFFSET LAW — placeholders start AFTER
+/// `offset`), reused here. dup_guard's law.
+use crate::service::work_entries::scope_clause;
 
 /// The caller's own targets, newest first, each with its computed progress.
 /// `due_on` narrows to targets whose due day is that day or later;

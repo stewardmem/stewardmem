@@ -568,6 +568,8 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             // GET side; POST's Write is the handler's authorize (the
             // route_guards table's Write row) plus the source-scan pins.
             "/work/entries" => ("GET", ""),
+            // the targets listing: the same shape.
+            "/work/targets" => ("GET", ""),
             // the kill-switch carries a typed body — the matrix probe names
             // a throwaway principal so the pass cell exercises the real
             // revocation path (isolated test app).

@@ -411,5 +411,8 @@ fn a_share_is_deterministic() {
         r#"{"day":"2026-12-14","format":"json"}"#,
     ));
     assert_eq!(status, StatusCode::OK, "{j}");
-    assert!(j.contains("\"totals\""), "the json share is the read model: {j}");
+    let v = serde_json::from_str::<serde_json::Value>(&j).expect("envelope json");
+    let inner = serde_json::from_str::<serde_json::Value>(v["text"].as_str().expect("text"))
+        .expect("the read model");
+    assert!(inner["totals"].is_object(), "the json share is the read model: {inner}");
 }
