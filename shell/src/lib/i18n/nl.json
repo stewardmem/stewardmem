@@ -684,5 +684,6 @@
   "today.share.copied": "Gekopieerd. Plak het waar het heen moet.",
   "today.share.failed": "Het kopiëren is niet gelukt. Probeer het opnieuw.",
   "today.add_from_chat": "Toevoegen aan Vandaag",
-  "today.drafted_from_chat": "Overgenomen uit uw chat. Bewerk het en voeg toe."
+  "today.drafted_from_chat": "Overgenomen uit uw chat. Bewerk het en voeg toe.",
+  "today.link.removed": "Verwijderd"
 }

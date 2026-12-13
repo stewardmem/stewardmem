@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+import { m } from '$paraglide/messages.js';
 import { shellRoot } from './fixtures';
 
 /**
@@ -411,6 +412,52 @@ test('add_from_chat_prefills_and_lets_the_person_edit', async () => {
 	expect((screen.getByTestId('today-text-input') as HTMLInputElement).value).toBe(
 		'Answered the support channel'
 	);
+});
+
+// T10 — THE LINKED ENTRY'S RENDER (plan 05 §3): a resolved link shows its
+// title beside the entry; an erased target shows "removed" — the sheet
+// renders either way, never failing on a dangling link.
+test('a_linked_entry_renders_its_title_and_an_erased_target_renders_removed', async () => {
+	const linked = {
+		id: 7,
+		kind: 'chat',
+		text: 'Answered the support channel',
+		client: 'acme',
+		ref: '',
+		minutes: null,
+		source: 'linked',
+		link: { type: 'chat', session_key: 's-alive0001', title: 'What is the gate law?', resolved: true }
+	};
+	const dangling = {
+		id: 8,
+		kind: 'chat',
+		text: 'Answered the billing question',
+		client: 'acme',
+		ref: '',
+		minutes: null,
+		source: 'linked',
+		link: { type: 'chat', session_key: 's-erased0001', title: null, resolved: false }
+	};
+	responder = async (url) => {
+		if (new URL(url).pathname === '/work/day-sheet') {
+			return jsonResponse(sheetBody([linked, dangling], null));
+		}
+		return jsonResponse({ error: 'unexpected' }, 404);
+	};
+	vi.stubGlobal('fetch', fetchMock);
+	await renderRoute();
+	await waitFor(() => expect(screen.queryByTestId('today-entries')).not.toBeNull(), {
+		timeout: 3000
+	});
+	const links = screen.getAllByTestId('today-entry-link');
+	expect(links.length).toBe(2);
+	// The resolved link names its target.
+	expect(links[0]!.getAttribute('data-resolved')).toBe('true');
+	expect(links[0]!.textContent).toContain('What is the gate law?');
+	// The erased target reads "removed": the entry survives, the sheet
+	// renders, the truth stays.
+	expect(links[1]!.getAttribute('data-resolved')).toBe('false');
+	expect(links[1]!.textContent).toContain(m['today.link.removed']());
 });
 
 // And the structural arm: the page renders NO raw HTML ({@html} is banned

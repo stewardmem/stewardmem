@@ -684,5 +684,6 @@
   "today.share.copied": "Copied. Paste it where it needs to go.",
   "today.share.failed": "The copy did not land. Try again.",
   "today.add_from_chat": "Add to Today",
-  "today.drafted_from_chat": "Drafted from your chat. Edit it, then add."
+  "today.drafted_from_chat": "Drafted from your chat. Edit it, then add.",
+  "today.link.removed": "Removed"
 }

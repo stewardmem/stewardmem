@@ -684,5 +684,6 @@
   "today.share.copied": "Copié. Collez-le où il doit aller.",
   "today.share.failed": "La copie n'a pas abouti. Essayez à nouveau.",
   "today.add_from_chat": "Ajouter à Aujourd’hui",
-  "today.drafted_from_chat": "Repris de votre discussion. Modifiez-le, puis ajoutez."
+  "today.drafted_from_chat": "Repris de votre discussion. Modifiez-le, puis ajoutez.",
+  "today.link.removed": "Retiré"
 }

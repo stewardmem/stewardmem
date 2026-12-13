@@ -684,5 +684,6 @@
   "today.share.copied": "Kopiert. Fügen Sie es dort ein, wo es gebraucht wird.",
   "today.share.failed": "Das Kopieren ist nicht gelungen. Versuchen Sie es erneut.",
   "today.add_from_chat": "Zu Heute hinzufügen",
-  "today.drafted_from_chat": "Aus Ihrem Chat übernommen. Bearbeiten Sie es, dann fügen Sie hinzu."
+  "today.drafted_from_chat": "Aus Ihrem Chat übernommen. Bearbeiten Sie es, dann fügen Sie hinzu.",
+  "today.link.removed": "Entfernt"
 }

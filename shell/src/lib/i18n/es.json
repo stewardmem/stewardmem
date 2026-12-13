@@ -684,5 +684,6 @@
   "today.share.copied": "Copiado. Péguelo donde deba ir.",
   "today.share.failed": "La copia no se realizó. Inténtelo de nuevo.",
   "today.add_from_chat": "Añadir a Hoy",
-  "today.drafted_from_chat": "Tomado de su conversación. Edítelo y luego añada."
+  "today.drafted_from_chat": "Tomado de su conversación. Edítelo y luego añada.",
+  "today.link.removed": "Quitado"
 }

@@ -51,6 +51,9 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import MessageSquareIcon from '@lucide/svelte/icons/message-square';
+	import FileTextIcon from '@lucide/svelte/icons/file-text';
+	import Link2OffIcon from '@lucide/svelte/icons/link-2-off';
 
 	type View =
 		| { kind: 'loading' }
@@ -360,6 +363,16 @@
 	function kindSentence(kind: string): string {
 		return KIND_KEYS[kind as EntryKind]?.() ?? kind;
 	}
+	// The linked entry's title line (plan 05 §3): the target's own title
+	// when it still resolves; "removed" when it does not — the entry is
+	// still the person's true statement, and the sheet never fails on a
+	// dangling link. The icon names the link's TYPE (decoration, aria-hidden;
+	// the sentence carries the meaning).
+	function linkSentence(entry: SheetEntry): string {
+		if (entry.link === null) return '';
+		if (!entry.link.resolved) return m['today.link.removed']();
+		return entry.link.title ?? '';
+	}
 </script>
 
 <div class="grid gap-5" data-testid="today-surface">
@@ -516,6 +529,23 @@
 							{/if}
 							{#if entry.minutes !== null}
 								<span class="text-xs text-muted-foreground" data-testid="today-entry-minutes">{entry.minutes} min</span>
+							{/if}
+							{#if entry.link}
+								<!-- The link's title line (plan 05): the target's own
+								     title, or "removed" for an erased target. The
+								     icon is decoration; the sentence carries it. -->
+								<span class="flex items-center gap-1 text-xs text-muted-foreground" data-testid="today-entry-link" data-resolved={entry.link.resolved}>
+									{#if entry.link.resolved}
+										{#if entry.link.type === 'chat'}
+											<MessageSquareIcon aria-hidden="true" class="size-3" />
+										{:else}
+											<FileTextIcon aria-hidden="true" class="size-3" />
+										{/if}
+									{:else}
+										<Link2OffIcon aria-hidden="true" class="size-3" />
+									{/if}
+									<span>{linkSentence(entry)}</span>
+								</span>
 							{/if}
 							<span class="text-xs text-muted-foreground" data-testid="today-entry-kind">{kindSentence(entry.kind)}</span>
 						</div>
