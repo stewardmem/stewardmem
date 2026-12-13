@@ -97,6 +97,11 @@ pub(crate) struct SweepReport {
     /// under `dependent_rows` (the same discipline); this named counter is
     /// what a certificate census carries when the wire takes one.
     pub work_entries_deleted: usize,
+    /// Targets and check-ins erased with the subject (DS-02 §7): targets
+    /// whose label matched, with ALL their check-ins, plus check-ins whose
+    /// note matched (which take their target). ALSO counted under
+    /// `dependent_rows`.
+    pub work_targets_deleted: usize,
 }
 
 /// Sweep every workflow table in this pool for rows carrying `subject`,
@@ -293,6 +298,35 @@ pub(crate) fn sweep_subject(
     )?;
     report.work_entries_deleted += work_deleted;
     report.dependent_rows += work_deleted;
+    // ── Targets + check-ins (DS-02 §7): a target normally names no subject,
+    // but a label or a check-in note CAN. A target whose label matched dies
+    // WITH its check-ins (the entries store's go-with-the-session rule, the
+    // erasure-safe direction); a check-in whose note matched takes its
+    // target too. Both named counters fold into dependent_rows (the .76
+    // discipline). No hold gate: targets hang off no workflow run.
+    let mut stmt = tx.prepare(
+        "SELECT id FROM work_targets WHERE label LIKE ?1 ESCAPE '\\'
+         UNION SELECT DISTINCT target_id FROM work_target_checkins WHERE note LIKE ?1 ESCAPE '\\'",
+    )?;
+    let doomed_targets: Vec<i64> = stmt
+        .query_map(rusqlite::params![pattern], |r| r.get(0))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    if !doomed_targets.is_empty() {
+        let ins = std::iter::repeat_n("?", doomed_targets.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        report.work_targets_deleted += tx.execute(
+            &format!("DELETE FROM work_target_checkins WHERE target_id IN ({ins})"),
+            rusqlite::params_from_iter(doomed_targets.iter()),
+        )?;
+        report.work_targets_deleted += tx.execute(
+            &format!("DELETE FROM work_targets WHERE id IN ({ins})"),
+            rusqlite::params_from_iter(doomed_targets.iter()),
+        )?;
+        report.dependent_rows += report.work_targets_deleted;
+    }
     // Channel sweep: a note or invite carries the subject's personal data
     // BOTH as authorship/addressee ids AND possibly in content — the exact-
     // principal arms cover rows on ANY run (over-match, erasure-safe
