@@ -118,11 +118,13 @@ pub async fn share_day_sheet(
     let out = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let day = day_for_closure;
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
-        // The compose + the audit are ONE tx: a share whose audit row fails
-        // never returns a copy (the audited-write law; the sheet text never
-        // rides the chain — the chain hashes target and detail).
+        // The compose + the audit are ONE tx (BEGIN IMMEDIATE — the
+        // single-writer law the write-discipline pin enforces; the entries
+        // store's shape verbatim): a share whose audit row fails never
+        // returns a copy, and the sheet text never rides the chain — the
+        // chain hashes target and detail.
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("transaction failed: {e}")))?;
         let (mut entries, _total) =
             work_entries::list_entries(&tx, &scope, Some(&day), 50, 0)
