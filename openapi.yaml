@@ -10966,6 +10966,77 @@ paths:
           description: The abandon receipt (the abandoned row's id and state).
         "401": { description: The bearer was refused. }
         "404": { description: work_target_not_found (unknown id AND foreign id) }
+  /work/day-sheet:
+    get:
+      summary: >
+        One person's day, folded (the day sheet, plan 03): the entries, the
+        time total (`null` when nothing was recorded — never `0`), the
+        by-kind counts, and the open targets due on or after the day, each
+        with its progress. Composed from the entries and targets reads; no
+        table, no write.
+      operationId: getWorkDaySheet
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: day
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' }
+          description: The filer's local day.
+      responses:
+        "200":
+          description: The folded day.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkDaySheet"
+        "400":
+          description: An absent or bad day, by name (work_day_invalid)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+  /work/day-sheet/share:
+    post:
+      summary: >
+        The explicit act that produces a redacted copy of the day sheet
+        (plan 03): unconditional PII redaction, client labels kept, ticket
+        references dropped unless asked, deterministic output. One `Work`
+        audit row in a transaction that writes nothing else; the sheet text
+        never rides the chain. NOT a delivery — the kernel posts nothing;
+        the person copies it.
+      operationId: shareWorkDaySheet
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [day]
+              additionalProperties: false
+              properties:
+                day: { type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' }
+                format: { type: string, enum: [markdown, json], default: markdown }
+                include_refs: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The redacted copy (`text` carries it; the person copies it).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [day, format, text]
+                additionalProperties: false
+                properties:
+                  day: { type: string }
+                  format: { type: string, enum: [markdown, json] }
+                  text: { type: string }
+        "400":
+          description: A bad day or an unknown format, by name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
 components:
   securitySchemes:
     bearerAuth:
@@ -11039,6 +11110,34 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ApiError" }
   schemas:
+    WorkDaySheet:
+      type: object
+      description: >
+        One person's day, folded (plan 03): the entries, the totals, the
+        targets due with their progress. `totals.minutes` is null when no
+        entry carries minutes — a zero would claim no time was logged.
+      additionalProperties: false
+      required: [day, entries, totals, targets]
+      properties:
+        day: { type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' }
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkEntry"
+        totals:
+          type: object
+          required: [entries, minutes, by_kind]
+          additionalProperties: false
+          properties:
+            entries: { type: integer, minimum: 0 }
+            minutes: { type: integer, minimum: 1, nullable: true }
+            by_kind:
+              type: object
+              additionalProperties: { type: integer }
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkTarget"
     WorkTarget:
       type: object
       description: >

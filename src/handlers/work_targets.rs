@@ -50,7 +50,7 @@ pub struct CheckinRequest {
 /// The route's frozen vocabulary: the 404 unindexed (foreign = unknown),
 /// the body refusals by name. The label and note ceilings map onto their
 /// own codes.
-fn map_target_err(e: WorkTargetError) -> HandlerError {
+pub(crate) fn map_target_err(e: WorkTargetError) -> HandlerError {
     if matches!(e, WorkTargetError::Storage(_) | WorkTargetError::Audit(_)) {
         // The internal arms keep the rusqlite/audit text for the logs; the
         // wire renders the frozen internal-error body.

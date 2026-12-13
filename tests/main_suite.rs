@@ -7582,6 +7582,10 @@ Final paragraph after the rule.";
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/work_targets.rs"
                             )),
+                            "work_sheet" => include_str!(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/src/handlers/work_sheet.rs"
+                            )),
                             "scaffold" => include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/scaffold.rs"

@@ -4881,10 +4881,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/work/day-sheet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One person's day, folded (the day sheet, plan 03): the entries, the time total (`null` when nothing was recorded — never `0`), the by-kind counts, and the open targets due on or after the day, each with its progress. Composed from the entries and targets reads; no table, no write. */
+        get: operations["getWorkDaySheet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/day-sheet/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The explicit act that produces a redacted copy of the day sheet (plan 03): unconditional PII redaction, client labels kept, ticket references dropped unless asked, deterministic output. One `Work` audit row in a transaction that writes nothing else; the sheet text never rides the chain. NOT a delivery — the kernel posts nothing; the person copies it. */
+        post: operations["shareWorkDaySheet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One person's day, folded (plan 03): the entries, the totals, the targets due with their progress. `totals.minutes` is null when no entry carries minutes — a zero would claim no time was logged. */
+        WorkDaySheet: {
+            day: string;
+            entries: components["schemas"]["WorkEntry"][];
+            totals: {
+                entries: number;
+                minutes: number | null;
+                by_kind: {
+                    [key: string]: number;
+                };
+            };
+            targets: components["schemas"]["WorkTarget"][];
+        };
         /** @description One target (the day sheet, plan 02): the person's own statement of what a good day looks like, with its progress computed at read. */
         WorkTarget: {
             /** Format: int64 */
@@ -18724,6 +18771,99 @@ export interface operations {
             };
             /** @description work_target_not_found (unknown id AND foreign id) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getWorkDaySheet: {
+        parameters: {
+            query: {
+                /** @description The filer's local day. */
+                day: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The folded day. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkDaySheet"];
+                };
+            };
+            /** @description An absent or bad day, by name (work_day_invalid) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    shareWorkDaySheet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    day: string;
+                    /**
+                     * @default markdown
+                     * @enum {string}
+                     */
+                    format?: "markdown" | "json";
+                    /** @default false */
+                    include_refs?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The redacted copy (`text` carries it; the person copies it). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        day: string;
+                        /** @enum {string} */
+                        format: "markdown" | "json";
+                        text: string;
+                    };
+                };
+            };
+            /** @description A bad day or an unknown format, by name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -67,7 +67,7 @@ use super::owner_scope;
 /// The route's frozen vocabulary: one refusal code per arbiter, the 404
 /// unindexed (foreign = unknown). Statuses follow the house shape — a
 /// by-name arbiter refusal is a 400 naming the cap.
-fn map_entry_err(e: WorkEntryError) -> HandlerError {
+pub(crate) fn map_entry_err(e: WorkEntryError) -> HandlerError {
     match e {
         WorkEntryError::NotFound => HandlerError::not_found("work_entry_not_found"),
         WorkEntryError::TextInvalid(_) => {

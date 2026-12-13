@@ -54,4 +54,14 @@ pub fn router() -> Router<Arc<AppState>> {
             "/work/targets/{id}",
             delete(crate::handlers::work_targets::abandon_target),
         )
+        // The day sheet (plan 03): the folded read and the explicit share.
+        // Two distinct paths, no shared-path ordering question.
+        .route(
+            "/work/day-sheet",
+            get(crate::handlers::work_sheet::get_day_sheet),
+        )
+        .route(
+            "/work/day-sheet/share",
+            post(crate::handlers::work_sheet::share_day_sheet),
+        )
 }

@@ -484,6 +484,10 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/work/targets",
     "/work/targets/{id}",
     "/work/targets/{id}/check-in",
+    // The day sheet (plan 03): the folded read and the explicit share —
+    // two distinct paths.
+    "/work/day-sheet",
+    "/work/day-sheet/share",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -952,4 +956,9 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/work/targets", "Write"),
     ("/work/targets/{id}", "Write"),
     ("/work/targets/{id}/check-in", "Write"),
+    // The day sheet (plan 03): the read is Read; the share is the explicit
+    // act — Write (it produces a document that leaves the person's screen
+    // and it audits).
+    ("/work/day-sheet", "Read"),
+    ("/work/day-sheet/share", "Write"),
 ];

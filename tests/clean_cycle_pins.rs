@@ -481,7 +481,10 @@ fn r48_the_route_tables_are_unchanged() {
     // +3 rows (240): the targets (plan 02, 2026-12-13) — /work/targets,
     // /work/targets/{id}, /work/targets/{id}/check-in. Same convention, same
     // commit shape. A named act, not drift.
-    const OPEN_ROUTES: usize = 240;
+    // +2 rows (242): the day sheet (plan 03, 2026-12-13) — /work/day-sheet
+    // (the folded read) and /work/day-sheet/share (the explicit act). Same
+    // commit shape. A named act, not drift.
+    const OPEN_ROUTES: usize = 242;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -521,7 +524,10 @@ fn r48_the_route_tables_are_unchanged() {
     // + the create's Write on /work/targets; the {id} Write (check-in and
     // abandon share the path, no Read method exists there); the check-in
     // sub-path's own Write. A named act, not drift.
-    const OPEN_GATES: usize = 231;
+    // +2 rows (233): the day sheet (plan 03, 2026-12-13) — the read is
+    // Read; the share is Write (it produces a document that leaves the
+    // person's screen, and it audits). A named act, not drift.
+    const OPEN_GATES: usize = 233;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
