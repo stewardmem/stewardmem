@@ -13,6 +13,74 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — the day sheet's round: the work-entry store family lands (plans 01–03)
+
+**Engineering record** (the two-layers note above). A person files entries
+about what they handled, sets targets, and shares one honest day sheet. The
+substrate is the kernel's; the shell's Today page is plan 04, later.
+
+### Added
+
+- **The work-entry store family** (schema `1.32.38`, one version for three
+  tables): `work_entries` (a person's record of what they handled —
+  owner-scoped, day-keyed, CHECK-closed kinds `ticket|call|chat|email|meeting|
+  admin|task|other`, screened at write, `seq`-ordered per person-day),
+  `work_targets` + `work_target_checkins` (targets; the CHECK lists confirmed
+  on research before the stamp moved — the decisions record lives in the
+  private plan set).
+- **`/work/entries`** (GET list by day, POST file one) and
+  **`/work/entries/{id}`** (PATCH correct, DELETE remove). Caps counted in
+  BYTES (text 480, client 64, ref 128); minutes optional 1..=1440; the day a
+  real calendar day; every refusal by name (`work_entry_text_invalid` and
+  kin). Every write carries one `Work` audit row in its own transaction
+  through the CHECKED form; foreign and unknown ids answer the same
+  unindexed 404.
+- **`/work/targets`** (GET with live progress, POST set one),
+  **`/work/targets/{id}/check-in`** (POST), **`/work/targets/{id}`** (DELETE
+  abandons; rows stay). Progress is computed at read from the person's own
+  entries — no cache survives a correction — and names where it came from
+  (`measured_from: entries|checkin`).
+- **`/work/day-sheet?day=`** — the per-day read model: the entries, the time
+  total (`null` when nothing was recorded, never `0`), the by-kind counts,
+  and the targets due with their progress.
+- **`POST /work/day-sheet/share`** — the explicit act that produces a
+  redacted copy: unconditional PII redaction (the public-KB seam's
+  `redact_unconditional`), client labels kept, ticket references dropped
+  unless asked, one `Work` audit row (`work_sheet_share`) in a tx that
+  writes nothing else. Deterministic output.
+- **Erasure**: a subject sweep now reaches work entries (text or the
+  person's own ref), targets (label) and check-ins (note) — delete, the
+  Art-17 answer; the audit chain is the record that it happened. Chat
+  sessions and turns joined the same sweep in this round's first fix.
+- **The finance deny-list and the public-KB seam now catch the grouped card
+  form** (`4111 1111 1111 1111` and its dash/dot siblings): one scanner
+  (`card_candidate_runs`) serves the read seam, the deny-list's pan arm,
+  the KB seam and the span-attribute seam.
+- **The quarantine hard-delete goes through the shared purge primitive**
+  (relationships, evidence links, proposal references, suggestion feedback,
+  recall traces, the tombstone — inside the caller's transaction), and the
+  DSAR-purge and legal-hold place/release audits moved inside their write
+  transactions through the CHECKED form, actor from the principal.
+
+### Changed
+
+- `OPEN_ROUTES` 235 → 242 (paths), `OPEN_GATES` 224 → 231 (path/action
+  rows) — derived, not hand-typed; the tables count paths, not methods.
+- The schema stamp moves to `1.32.38` and every lockstep literal with it;
+  the refuse-newer probe sits at `1.32.39`.
+- `AuditKind::Work` joins the chain's vocabulary (identifiers only — the
+  chain hashes target and detail, never entry text).
+
+### Pins
+
+- Plan 01's eight preregistered pins (`tests/work_entries.rs`) were written
+  RED on day 1 against a nonexistent feature and flipped green with the wire.
+- Plan 02's seven and plan 03's seven likewise (`tests/work_targets.rs`,
+  `tests/work_sheet.rs`) — red first, each.
+- The erasure byte-drills (chat and entries) grep the raw bytes of the DB,
+  the WAL and a fresh `VACUUM INTO` backup after a strict-posture purge: the
+  canary is absent everywhere.
+
 ## [1.29.54] — 2026-12-12 — the shell's polish round and the audit fixes land, and the knowledge ingest GUI joins Settings
 
 A shell release; the kernel's wire is unchanged. The desktop app gets its

@@ -109,6 +109,15 @@ const PARITY_TABLES: &[&str] = &[
     "valet_consents",
     "workflow_runs",
     "workflow_steps",
+    // the day-sheet store family (v1.32.38, the day-sheet round's three
+    // tables) and the chat spine's two — named here so the rehearsal's
+    // row-count parity walk covers every person-scoped store, not only the
+    // knowledge graph (plan 02 §3's companion note).
+    "work_entries",
+    "work_targets",
+    "work_target_checkins",
+    "chat_sessions",
+    "chat_turns",
     "outbox",
     "findings",
     "contradictions",
