@@ -398,7 +398,7 @@ pub fn parse_link(
 /// encoding); the linked article must exist and not be flagged. A link is
 /// checked WHEN THE ENTRY IS FILED and stored as given; reads never
 /// re-verify (the §4 law).
-pub fn verify_link(
+pub fn verify_entry_link(
     conn: &Connection,
     owner: &str,
     link: &WorkLink,
@@ -603,7 +603,7 @@ pub fn insert_entry(
     let source = if draft.link.is_some() { "linked" } else { "manual" };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(link) = draft.link {
-        verify_link(&tx, owner, link)?;
+        verify_entry_link(&tx, owner, link)?;
     }
     // seq: MAX+1 for this (owner, day), inside the tx — the unique index is
     // the last line of defence, the arbiter is the assignment.
@@ -789,7 +789,7 @@ pub fn update_entry(
         None => None,
         Some(None) => Some(None),
         Some(Some(link)) => {
-            verify_link(conn, actor, link)?;
+            verify_entry_link(conn, actor, link)?;
             Some(Some(link.to_json()))
         }
     };
