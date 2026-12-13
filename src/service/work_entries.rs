@@ -78,6 +78,13 @@ pub enum WorkEntryError {
     PageInvalid,
     /// The kind is not in the closed list. Carries the offending value.
     KindInvalid(String),
+    /// The link is not the closed shape (unknown key, unknown type, a bad
+    /// session key, a non-positive knowledge id), the linked chat does not
+    /// exist or belongs to another person, or the linked article is absent
+    /// or quarantined. Carries the reason, fixed-string by the Display law.
+    /// Case links carry the connector posture: they land with the connector
+    /// work (the decision record's default).
+    LinkInvalid(String),
     /// A query or write failed; the rusqlite text travels unchanged.
     Storage(String),
     /// The audit write failed; the tx rolls back — the write never lands
@@ -115,6 +122,7 @@ impl std::fmt::Display for WorkEntryError {
                 "the kind is {kind:?}; the closed list is {:?}",
                 ENTRY_KINDS
             ),
+            WorkEntryError::LinkInvalid(why) => write!(f, "the link is refused: {why}"),
             WorkEntryError::Storage(e) => write!(f, "database error: {e}"),
             WorkEntryError::Audit(e) => write!(f, "audit row failed: {e}"),
         }
@@ -135,7 +143,9 @@ impl From<crate::audit::AuditWriteError> for WorkEntryError {
 
 /// One entry as stored. `text` is the SCREENED form; readers still pass it
 /// through the read seam (idempotent — the emission boundary is where the
-/// seam belongs).
+/// seam belongs). `link_json` is the closed capture link's stored form
+/// (NULL when the entry is unlinked — the column's reserved shape from
+/// plan 01).
 #[derive(Debug, Clone)]
 pub struct EntryRow {
     pub id: i64,
@@ -147,6 +157,7 @@ pub struct EntryRow {
     pub ref_: String,
     pub minutes: Option<i64>,
     pub source: String,
+    pub link_json: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub seq: i64,
@@ -154,6 +165,8 @@ pub struct EntryRow {
 
 /// What the filer offers at create time. `client`/`ref`/`minutes` are
 /// optional; empty client/ref store as `''` (the column default's shape).
+/// `link` is the parsed capture link (plan 05): present means the entry is
+/// checked against its target at filing and stored `source: 'linked'`.
 #[derive(Debug, Clone)]
 pub struct EntryDraft<'a> {
     pub day: &'a str,
@@ -162,10 +175,13 @@ pub struct EntryDraft<'a> {
     pub client: &'a str,
     pub ref_: &'a str,
     pub minutes: Option<i64>,
+    pub link: Option<&'a WorkLink>,
 }
 
 /// What a correction may touch (plan 01 §4: text, client, ref, minutes,
-/// kind). `None` = leave unchanged.
+/// kind; plan 05 adds the link). `None` = leave unchanged;
+/// `Some(None)` = CLEAR the link; `Some(Some(link))` = set it. The source
+/// follows the link: linked when present, manual when cleared.
 #[derive(Debug, Clone, Default)]
 pub struct EntryPatch<'a> {
     pub text: Option<&'a str>,
@@ -173,6 +189,7 @@ pub struct EntryPatch<'a> {
     pub ref_: Option<&'a str>,
     pub minutes: Option<i64>,
     pub kind: Option<&'a str>,
+    pub link: Option<Option<&'a WorkLink>>,
 }
 
 /// The write-time screen — the chat store's ONE definition, reused (the
@@ -242,6 +259,286 @@ fn bounded_minutes(minutes: Option<i64>) -> Result<Option<i64>, WorkEntryError> 
     }
 }
 
+/// The link's ceiling: the session key rides the chat store's fence, the
+/// article id a rowid — the JSON's own bytes are bounded by the request
+/// body's 1 MiB cap before this fence sees it.
+pub use crate::service::chat_sessions::MAX_SESSION_KEY_BYTES;
+
+/// One parsed capture link (plan 05 §3): the entry points at a thing that
+/// already exists instead of re-describing it. The reference is STORED AS
+/// GIVEN and checked at filing; it is never re-verified on read (the target
+/// may later be erased, and the entry is still the person's true
+/// statement). Two types ship: `chat` and `article`. `case` is a KNOWN type
+/// that waits for the connector work (the decision record's default) and
+/// refuses by name until then.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkLink {
+    /// A chat session the person just had. The stored reference is the
+    /// session key — a random identifier, never subject text (the §4 pin).
+    Chat { session_key: String },
+    /// A knowledge article.
+    Article { knowledge_id: i64 },
+}
+
+impl WorkLink {
+    /// The stored form: the closed JSON the CHECK-era schema names.
+    pub fn to_json(&self) -> String {
+        match self {
+            WorkLink::Chat { session_key } => serde_json::json!({
+                "type": "chat",
+                "session_key": session_key,
+            })
+            .to_string(),
+            WorkLink::Article { knowledge_id } => serde_json::json!({
+                "type": "article",
+                "knowledge_id": knowledge_id,
+            })
+            .to_string(),
+        }
+    }
+
+    /// The stored form parsed back (the read side).
+    fn from_json(raw: &str) -> Option<WorkLink> {
+        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+        parse_link(&value).ok().flatten()
+    }
+}
+
+/// The link's pure fence (plan 05 §3): the closed shape, unknown keys and
+/// unknown types refused BY NAME. `None` (absent or explicit null) is the
+/// unlinked entry. The fence is the SERVICE's, so every future caller
+/// inherits it — SQL never decides a row's fate.
+pub fn parse_link(
+    value: &serde_json::Value,
+) -> Result<Option<WorkLink>, WorkEntryError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let obj = value.as_object().ok_or_else(|| {
+        WorkEntryError::LinkInvalid("the link must be a JSON object".to_owned())
+    })?;
+    let type_ = obj
+        .get("type")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| {
+            WorkEntryError::LinkInvalid("the link names no type".to_owned())
+        })?;
+    for key in obj.keys() {
+        let known = matches!(key.as_str(), "type" | "session_key" | "knowledge_id");
+        if !known {
+            return Err(WorkEntryError::LinkInvalid(format!(
+                "{key:?} is not a link key; the closed keys are type, session_key, knowledge_id"
+            )));
+        }
+    }
+    match type_ {
+        "chat" => {
+            if obj.contains_key("knowledge_id") {
+                return Err(WorkEntryError::LinkInvalid(
+                    "a chat link carries session_key, not knowledge_id".to_owned(),
+                ));
+            }
+            let key = obj
+                .get("session_key")
+                .and_then(|k| k.as_str())
+                .ok_or_else(|| {
+                    WorkEntryError::LinkInvalid(
+                        "a chat link carries the session key".to_owned(),
+                    )
+                })?;
+            if key.is_empty() || key.len() > MAX_SESSION_KEY_BYTES {
+                return Err(WorkEntryError::LinkInvalid(format!(
+                    "the session key is {} bytes; the ceiling is {MAX_SESSION_KEY_BYTES}",
+                    key.len()
+                )));
+            }
+            if key.split_whitespace().count() != 1 {
+                return Err(WorkEntryError::LinkInvalid(
+                    "the session key must be a single token".to_owned(),
+                ));
+            }
+            Ok(Some(WorkLink::Chat {
+                session_key: key.to_owned(),
+            }))
+        }
+        "article" => {
+            if obj.contains_key("session_key") {
+                return Err(WorkEntryError::LinkInvalid(
+                    "an article link carries knowledge_id, not session_key".to_owned(),
+                ));
+            }
+            let id = obj
+                .get("knowledge_id")
+                .and_then(|k| k.as_i64())
+                .ok_or_else(|| {
+                    WorkEntryError::LinkInvalid(
+                        "an article link carries the knowledge id".to_owned(),
+                    )
+                })?;
+            if id < 1 {
+                return Err(WorkEntryError::LinkInvalid(
+                    "the knowledge id is a positive rowid".to_owned(),
+                ));
+            }
+            Ok(Some(WorkLink::Article { knowledge_id: id }))
+        }
+        "case" => Err(WorkEntryError::LinkInvalid(
+            "case links land with the connector work; the closed types that ship are chat and article"
+                .to_owned(),
+        )),
+        other => Err(WorkEntryError::LinkInvalid(format!(
+            "the link type is {other:?}; the closed types are chat and article (case lands with the connector work)"
+        ))),
+    }
+}
+
+/// The filing-time check (plan 05 §3's owner fence): the linked chat must
+/// EXIST and be the FILER'S OWN (the stored session owner matches the
+/// entry's owner stamp — both come from `content_owner_stamp`, the same
+/// encoding); the linked article must exist and not be flagged. A link is
+/// checked WHEN THE ENTRY IS FILED and stored as given; reads never
+/// re-verify (the §4 law).
+pub fn verify_link(
+    conn: &Connection,
+    owner: &str,
+    link: &WorkLink,
+) -> Result<(), WorkEntryError> {
+    match link {
+        WorkLink::Chat { session_key } => {
+            let stored_owner: Option<String> = conn
+                .query_row(
+                    "SELECT owner FROM chat_sessions WHERE session_key = ?1",
+                    params![session_key],
+                    |r| r.get(0),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    other => Err(WorkEntryError::from(other)),
+                })?;
+            let Some(stored) = stored_owner else {
+                return Err(WorkEntryError::LinkInvalid(
+                    "the linked chat does not exist".to_owned(),
+                ));
+            };
+            if stored != owner {
+                return Err(WorkEntryError::LinkInvalid(
+                    "the linked chat belongs to another person".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+        WorkLink::Article { knowledge_id } => {
+            let flagged: Option<i64> = conn
+                .query_row(
+                    "SELECT flagged FROM knowledge WHERE id = ?1",
+                    params![knowledge_id],
+                    |r| r.get(0),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    other => Err(WorkEntryError::from(other)),
+                })?;
+            let Some(flagged) = flagged else {
+                return Err(WorkEntryError::LinkInvalid(
+                    "the linked article does not exist".to_owned(),
+                ));
+            };
+            if flagged != 0 {
+                return Err(WorkEntryError::LinkInvalid(
+                    "the linked article is quarantined".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The link's title at read (plan 05 §3): a chat link resolves to the
+/// session's label — which the store already names from the first prompt's
+/// head — or the first 40 characters of its first user turn when the label
+/// was never given; an article link resolves to the knowledge title. The
+/// resolution is EXISTENCE-ONLY: a target that no longer resolves reads as
+/// `resolved: false` and carries no title (the sheet renders "removed"),
+/// never a failure of the sheet.
+fn resolve_title(conn: &Connection, link: &WorkLink) -> Option<String> {
+    match link {
+        WorkLink::Chat { session_key } => {
+            let id: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM chat_sessions WHERE session_key = ?1",
+                    params![session_key],
+                    |r| r.get(0),
+                )
+                .map(Some)
+                .unwrap_or(None);
+            let id = id?;
+            let label: String = conn
+                .query_row(
+                    "SELECT label FROM chat_sessions WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+            // The label-less session: the first user turn's head, the same
+            // 40-character shape the store's own naming uses.
+            let first: String = conn
+                .query_row(
+                    "SELECT content FROM chat_turns
+                     WHERE session_id = ?1 AND role = 'user'
+                     ORDER BY seq ASC LIMIT 1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            let stripped = crate::strip_invisible::strip_invisible(&first);
+            let head: String = stripped.trim().chars().take(40).collect();
+            if head.is_empty() {
+                None
+            } else {
+                Some(head)
+            }
+        }
+        WorkLink::Article { knowledge_id } => {
+            conn.query_row(
+                "SELECT title FROM knowledge WHERE id = ?1",
+                params![knowledge_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .filter(|t| !t.trim().is_empty())
+        }
+    }
+}
+
+/// The wire's link object for one stored `link_json`: `{type, ...reference,
+/// title, resolved}` — the resolved title present only when the target
+/// still exists (§5: the entries and sheet reads return `link` with a
+/// resolved title and a resolved flag). `None` for an unlinked entry.
+pub fn link_wire(conn: &Connection, link_json: Option<&str>) -> Option<serde_json::Value> {
+    let raw = link_json?;
+    let link = WorkLink::from_json(raw)?;
+    let mut wire = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let obj = wire.as_object_mut()?;
+    match resolve_title(conn, &link) {
+        Some(title) => {
+            obj.insert("title".to_owned(), serde_json::json!(title));
+            obj.insert("resolved".to_owned(), serde_json::json!(true));
+        }
+        None => {
+            obj.insert("title".to_owned(), serde_json::Value::Null);
+            obj.insert("resolved".to_owned(), serde_json::json!(false));
+        }
+    }
+    Some(wire)
+}
+
 /// The page's fence (the bounds law): limit 0 means "the default", a limit
 /// over the cap or a negative offset refuses.
 pub fn bounded_page(limit: i64, offset: i64) -> Result<(i64, i64), WorkEntryError> {
@@ -263,13 +560,14 @@ fn entry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryRow> {
         ref_: r.get(6)?,
         minutes: r.get(7)?,
         source: r.get(8)?,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
-        seq: r.get(11)?,
+        link_json: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+        seq: r.get(12)?,
     })
 }
 
-const ENTRY_COLS: &str = "id, owner, day, kind, text, client, ref, minutes, source, created_at, updated_at, seq";
+const ENTRY_COLS: &str = "id, owner, day, kind, text, client, ref, minutes, source, link_json, created_at, updated_at, seq";
 
 /// File one entry: the write's own tx, the row, then the checked audit row,
 /// then the commit. The audit failure rolls the write back — no entry can
@@ -296,14 +594,35 @@ pub fn insert_entry(
     let client = bounded_label_field(draft.client, MAX_ENTRY_CLIENT_BYTES)?;
     let ref_ = bounded_label_field(draft.ref_, MAX_ENTRY_REF_BYTES)?;
     let minutes = bounded_minutes(draft.minutes)?;
+    // The link's fence and filing-time check (plan 05): parsed by the
+    // CALLER (the handler parses the wire value through `parse_link` so a
+    // malformed shape refuses before the store opens), verified against its
+    // target HERE — inside the write's own tx so the check and the row
+    // commit together (a session erased mid-write refuses cleanly).
+    let link_json = draft.link.map(WorkLink::to_json);
+    let source = if draft.link.is_some() { "linked" } else { "manual" };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(link) = draft.link {
+        verify_link(&tx, owner, link)?;
+    }
     // seq: MAX+1 for this (owner, day), inside the tx — the unique index is
     // the last line of defence, the arbiter is the assignment.
     tx.execute(
         "INSERT INTO work_entries(owner, day, kind, text, client, ref, minutes, source, link_json, created_at, updated_at, seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual', NULL, ?8, ?8,
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10,
              COALESCE((SELECT MAX(seq) FROM work_entries WHERE owner = ?1 AND day = ?2), 0) + 1)",
-        params![owner, draft.day, draft.kind, text, client, ref_, minutes, now_unix],
+        params![
+            owner,
+            draft.day,
+            draft.kind,
+            text,
+            client,
+            ref_,
+            minutes,
+            source,
+            link_json,
+            now_unix
+        ],
     )?;
     let id = tx.last_insert_rowid();
     crate::audit::record_tenant_checked(
@@ -463,6 +782,22 @@ pub fn update_entry(
             return Err(WorkEntryError::KindInvalid(k.to_owned()));
         }
     }
+    // The patch's link, three states (plan 05): None leaves it, Some(None)
+    // clears it, Some(Some(link)) sets it — the set/clear arm is verified
+    // inside the tx (the create's law). The source follows the link.
+    let new_link_json = match patch.link {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(link)) => {
+            verify_link(conn, actor, link)?;
+            Some(Some(link.to_json()))
+        }
+    };
+    let link_now_linked = match patch.link {
+        None => None,
+        Some(None) => Some(false),
+        Some(Some(_)) => Some(true),
+    };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(_row) = owned_entry_row(&tx, id, scope)? else {
         return Err(WorkEntryError::NotFound);
@@ -474,9 +809,22 @@ pub fn update_entry(
             ref = COALESCE(?4, ref),
             minutes = COALESCE(?5, minutes),
             kind = COALESCE(?6, kind),
-            updated_at = ?7
+            link_json = CASE WHEN ?7 = 1 THEN ?8 ELSE link_json END,
+            source = CASE WHEN ?7 = 1 THEN (CASE WHEN ?9 = 1 THEN 'linked' ELSE 'manual' END) ELSE source END,
+            updated_at = ?10
          WHERE id = ?1",
-        params![id, new_text, new_client, new_ref, new_minutes, patch.kind, now_unix],
+        params![
+            id,
+            new_text,
+            new_client,
+            new_ref,
+            new_minutes,
+            patch.kind,
+            patch.link.is_some(),
+            new_link_json.flatten(),
+            link_now_linked,
+            now_unix
+        ],
     )?;
     crate::audit::record_tenant_checked(
         &tx,

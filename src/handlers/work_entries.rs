@@ -91,6 +91,11 @@ pub(crate) fn map_entry_err(e: WorkEntryError) -> HandlerError {
         WorkEntryError::KindInvalid(_) => {
             HandlerError::bad_request("work_entry_kind_invalid", e.to_string())
         }
+        // The link's refusal carries its reason (the closed shape, the
+        // owner fence, the connector posture) — one code, the plan's own.
+        WorkEntryError::LinkInvalid(_) => {
+            HandlerError::bad_request("work_entry_link_invalid", e.to_string())
+        }
         WorkEntryError::Storage(msg) => HandlerError::internal(msg),
         WorkEntryError::Audit(err) => HandlerError::internal(format!(
             "the entry's audit row failed; the write was rolled back: {err}"
@@ -167,6 +172,9 @@ pub async fn create_entry(
             client: &req.client,
             ref_: &req.r#ref,
             minutes: req.minutes,
+            // The link rides commit 3 (the wire's parse + acceptance); the
+            // service core's fence and storage land first.
+            link: None,
         };
         work_entries::insert_entry(&mut conn, &scope, &actor, &draft, now)
             .map_err(map_entry_err)
@@ -244,6 +252,8 @@ pub async fn update_entry(
             ref_: req.r#ref.as_deref(),
             minutes: req.minutes,
             kind: req.kind.as_deref(),
+            // The link rides commit 3 (the wire's parse + acceptance).
+            link: None,
         };
         work_entries::update_entry(&mut conn, &scope, id, &patch, &actor, now)
             .map_err(map_entry_err)
