@@ -1195,7 +1195,13 @@ describe('the envelope law', () => {
 		// census's method-qualified derivation, and 57 message keys × five
 		// locales → 1_836_497 gzipped (+8,607). Named act, midpoint moves,
 		// the round's ledger carries it.
-		const R0_BASELINE = 1_836_497;
+		// AND AGAIN (2026-12-13, the day sheet round's plan 05, DS-05):
+		// NEW SURFACE, named: the capture links — the typed wire's link
+		// shapes, the chat footer's Add-to-Today affordance, the Today
+		// page's link title line (type icon + title / removed), the draft
+		// handoff, and 5 message keys × five locales → 1_838_330 gzipped
+		// (+1,833). Named act, midpoint moves, the round's ledger carries it.
+		const R0_BASELINE = 1_838_330;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
