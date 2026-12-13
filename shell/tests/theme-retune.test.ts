@@ -502,6 +502,9 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'nav.governance': 'label',
 	// the journey surface (2026-11-12): a sidebar label.
 	'nav.journey': 'label',
+	// the Today surface (the day sheet round, plan 04): a sidebar label,
+	// hidden by default (decision 7) — the label is still chrome text.
+	'nav.today': 'label',
 	'nav.recall': 'label',
 	'nav.decisions': 'label',
 	'nav.settings': 'label',
