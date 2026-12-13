@@ -18,7 +18,7 @@
  * exact-set assertion and the sweep's coverage assertion until both artifacts
  * are given the route — growth is fail-closed on both.
  */
-export const ROUTE_FLOOR = 10;
+export const ROUTE_FLOOR = 11;
 
 /**
  * The measured census. M3-a (2026-10-22, plan `21_CHAT_FIRST_IA`) made the
@@ -36,6 +36,8 @@ export const ROUTE_FLOOR = 10;
  * Nine (2026-10-30, the dsh-UX round): `/settings` — the app's preferences
  * as a full PAGE (the ChatGPT-desktop shape; the operator's call), reached
  * from the sidebar foot and the native StewardMem → Settings… ⌘, item.
+ * Eleven (2026-12-13, the day sheet round, plan 04): `/today` — the
+ * person's own work record (the day sheet's one read-and-file surface).
  */
 export const CENSUS_ROUTES = [
 	'/',
@@ -47,7 +49,8 @@ export const CENSUS_ROUTES = [
 	'/recall',
 	'/recall/[trace_id]/trace',
 	'/review',
-	'/settings'
+	'/settings',
+	'/today'
 ] as const;
 
 export type CensusRoute = (typeof CENSUS_ROUTES)[number];

@@ -353,6 +353,51 @@ shared_pending_count: 1,
 		prepare: () => {},
 		load: () => import('../src/routes/journey/+page.svelte'),
 		proof: { kind: 'testid', value: 'journey-form' }
+	},
+	// The Today surface (the day sheet round, plan 04): the sheet read is
+	// SERVED (one entry + one count target), so the sweep sees the composer,
+	// the entry row and the target's progress bar. The composer is the
+	// proof: the surface's whole point is filing without being told how.
+	'/today': {
+		prepare: () => {
+			serveJsonByPath({
+				'/work/day-sheet': {
+					day: '2026-12-13',
+					entries: [
+						{
+							id: 7,
+							day: '2026-12-13',
+							kind: 'ticket',
+							text: 'Password reset for a locked account',
+							client: 'acme',
+							ref: 'INC-4821',
+							minutes: 12,
+							source: 'manual',
+							seq: 1,
+							created_at: 1_765_700_000,
+							updated_at: 1_765_700_000
+						}
+					],
+					totals: { entries: 1, minutes: 12, by_kind: { ticket: 1 } },
+					targets: [
+						{
+							id: 3,
+							kind: 'count',
+							label: 'Handle 20 tickets',
+							due_day: '2026-12-18',
+							state: 'open',
+							entry_kind: 'ticket',
+							entry_client: 'acme',
+							progress: { current: 13, target: 20, reached: false, measured_from: 'entries' },
+							created_at: 1_765_700_000,
+							updated_at: 1_765_700_000
+						}
+					]
+				}
+			});
+		},
+		load: () => import('../src/routes/today/+page.svelte'),
+		proof: { kind: 'testid', value: 'today-text-input' }
 	}
 };
 

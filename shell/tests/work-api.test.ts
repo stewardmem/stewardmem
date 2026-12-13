@@ -138,29 +138,6 @@ describe('the entry write (POST /work/entries)', () => {
 	});
 });
 
-describe('the entry page (GET /work/entries?day=)', () => {
-	test('the_day_page_returns_the_rows_the_kernel_served', async () => {
-		const api = await fresh(async (input) => {
-			const request = requestOf(input);
-			expect(new URL(request.url).pathname).toBe('/work/entries');
-			expect(new URL(request.url).searchParams.get('day')).toBe('2026-12-14');
-			return jsonResponse({ entries: [ENTRY_BODY], total: 1 }, 200);
-		});
-		const outcome = await api.listEntries('2026-12-14');
-		expect(outcome.kind).toBe('ok');
-		if (outcome.kind === 'ok') {
-			expect(outcome.entries.length).toBe(1);
-			expect(outcome.entries[0]!.text).toBe('Password reset for a locked account');
-		}
-	});
-
-	test('a_malformed_page_is_malformed', async () => {
-		const api = await fresh(async () => jsonResponse({ entries: 'many' }, 200));
-		const outcome = await api.listEntries('2026-12-14');
-		expect(outcome.kind).toBe('malformed');
-	});
-});
-
 describe('the entry correction and removal (PATCH/DELETE /work/entries/{id})', () => {
 	test('a_patch_sends_only_the_named_fields_and_returns_the_corrected_row', async () => {
 		let sentBody = '';
@@ -212,44 +189,7 @@ describe('the entry correction and removal (PATCH/DELETE /work/entries/{id})', (
 	});
 });
 
-describe('the targets read and the check-in', () => {
-	test('the_open_targets_return_with_their_computed_progress', async () => {
-		const api = await fresh(async (input) => {
-			const url = new URL(requestOf(input).url);
-			expect(url.pathname).toBe('/work/targets');
-			expect(url.searchParams.get('state')).toBe('open');
-			return jsonResponse(
-				{
-					targets: [
-						{
-							id: 3,
-							kind: 'count',
-							label: 'Handle 20 tickets',
-							due_day: '2026-12-18',
-							state: 'open',
-							entry_kind: 'ticket',
-							entry_client: 'acme',
-							progress: { current: 13, target: 20, reached: false, measured_from: 'entries' },
-							created_at: 1_765_700_000,
-							updated_at: 1_765_700_000
-						}
-					]
-				},
-				200
-			);
-		});
-		const outcome = await api.listTargets();
-		expect(outcome.kind).toBe('ok');
-		if (outcome.kind === 'ok') {
-			expect(outcome.targets[0]!.progress).toEqual({
-				current: 13,
-				target: 20,
-				reached: false,
-				measured_from: 'entries'
-			});
-		}
-	});
-
+describe('the check-in', () => {
 	test('a_check_in_sends_done_and_returns_ok_on_the_201', async () => {
 		let sentBody = '';
 		const api = await fresh(async (input) => {

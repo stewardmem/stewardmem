@@ -400,6 +400,49 @@ const ROUTE_ROWS: readonly RouteRow[] = [
 				act: 'approves the displayed row into memory — the call carries the row\'s DISPLAYED content_digest, the kernel re-derives it and refuses on drift (409), and the decision is audited under the acting principal\'s name'
 			}
 		}
+	},
+	{
+		route: '/today',
+		because:
+			'the person\'s own work record (the day sheet round, plan 04): one text field, the day\'s entries, the targets as progress, and the one act that copies the sheet for someone else. Hidden by default (decision 7, 2026-12-13): the nav entry renders only when the person\'s visibility store says so — the route and the reveal act both exist, the first screen still shows only the conversation. The retired Dioxus side had no surface for it: nothing to retire, a new census row.',
+		authz: {
+			// The day sheet's calls ride #lib/api/work.js. The day's ONE read
+			// is the sheet fold (GET /work/day-sheet — entries, totals, and
+			// the open targets with their progress arrive together, plan 03's
+			// read model): the shared entries/targets listing paths carry
+			// Read AND Write rows in the kernel's own table, and this
+			// path-keyed census cannot state one scope for them
+			// (kernelScopeFor's own refusal) — a second day-shaped read would
+			// be a second source with the same fold to drift. The four
+			// writes are the person's own acts (file, correct+remove,
+			// check-in) plus the share — the explicit act that produces a
+			// redacted copy (audited kernel-side; it writes nothing else).
+			kernel: {
+				'/work/day-sheet': 'Read',
+				'/work/day-sheet/share': 'Write',
+				'/work/entries': 'Write',
+				'/work/entries/{id}': 'Write',
+				'/work/targets/{id}/check-in': 'Write'
+			},
+			mutates: [
+				{
+					path: '/work/entries',
+					act: "files one entry — the person's own record of what they handled; the kernel audits the write in its own transaction"
+				},
+				{
+					path: '/work/entries/{id}',
+					act: "corrects or removes one of the person's own entries (decision 8: inline, both acts) — a foreign id and an unknown id are the same 404"
+				},
+				{
+					path: '/work/targets/{id}/check-in',
+					act: "checks in on one of the person's own flag targets (done or not, an optional note) — the latest check-in decides the flag"
+				},
+				{
+					path: '/work/day-sheet/share',
+					act: 'produces the redacted copy the person pastes onward — the ONE act whose output leaves the screen; the dialog confirms before the call, and the kernel audits the share in a transaction that writes nothing else'
+				}
+			]
+		}
 	}
 ];
 
@@ -706,11 +749,26 @@ function kernelTables(): KernelTables {
 	return { gates, publicPaths };
 }
 
-/** The scope a path demands — or a THROW naming why the census cannot state
+/** The scope a call demands — or a THROW naming why the census cannot state
  * one. Both throw cases are load-bearing: an ungated path is a call the kernel
- * would refuse at runtime, and a duplicate-scoped path needs a method-qualified
- * fact this path-keyed table does not carry. */
-function kernelScopeFor(path: string, tables: KernelTables, context: string): KernelScope {
+ * would refuse at runtime, and a duplicate-scoped path whose METHOD is also
+ * ambiguous cannot be resolved from this table.
+ *
+ * The METHOD qualifier (the day-sheet round, plan 04): a shared path carries
+ * one row per handler in AUTHZ_GATES (the chat-sessions shape — the Read row
+ * first), and `/today` files through POST /work/entries on a path that also
+ * serves a GET. The method picks the row: the call's own verb names the
+ * handler whose gate it must clear, which is exactly the kernel authz
+ * matrix's convention (a shared path is probed with its write-most method,
+ * the Read row leading the table for the GET the middleware reads). A method
+ * with no row on a multi-row path still throws — fail-closed. */
+function kernelScopeFor(path: string, tables: KernelTables, context: string): KernelScope;
+function kernelScopeFor(
+	path: string,
+	tables: KernelTables,
+	context: string,
+	method?: string
+): KernelScope {
 	if (tables.publicPaths.has(path)) return 'public';
 	const rows = tables.gates.get(path);
 	if (rows === undefined) {
@@ -719,6 +777,18 @@ function kernelScopeFor(path: string, tables: KernelTables, context: string): Ke
 		);
 	}
 	if (rows.length !== 1) {
+		const upper = method?.toUpperCase();
+		if (upper !== undefined) {
+			// The per-handler rows carry the ACTION the gate demands ('Read' /
+			// 'Write' / 'Admin'), not the HTTP verb; the verb maps to the
+			// action the kernel's handlers carry (GET reads; the mutating
+			// verbs write — the house convention the authz matrix's write-most
+			// probe names).
+			const wanted: KernelScope = upper === 'GET' ? 'Read' : 'Write';
+			if (rows.includes(wanted) && rows.every((r) => r === 'Read' || r === 'Write')) {
+				return wanted;
+			}
+		}
 		throw new Error(
 			`${context}: ${path} carries ${rows.length} AUTHZ_GATES rows (${rows.join(' / ')}) — a shared ` +
 				"path's scope is per-handler, and this census cannot state one from a path-keyed table"
@@ -733,9 +803,19 @@ function kernelScopeFor(path: string, tables: KernelTables, context: string): Ke
  * cost is bounded: a comment can only ADD a path, which the row equality then
  * refuses until someone resolves it. */
 function clientCallPaths(source: string): string[] {
-	return [...source.matchAll(/client\.(?:GET|POST|PUT|DELETE|PATCH)\(\s*'([^']+)'/g)].map(
-		(m) => m[1]!
-	);
+	return clientCallsWithMethod(source).map((call) => call.path);
+}
+
+/** The same scan, method-qualified: (method, path) per call site. A repeated
+ * path keeps the FIRST method seen in source order — one path carries one
+ * handler call per module symbol (a second verb on the same path through the
+ * same symbol would be two acts in one function, the shape the api modules
+ * do not have). */
+function clientCallsWithMethod(source: string): Array<{ method: string; path: string }> {
+	return [...source.matchAll(/client\.(GET|POST|PUT|DELETE|PATCH)\(\s*'([^']+)'/g)].map((m) => ({
+		method: m[1]!,
+		path: m[2]!
+	}));
 }
 
 /** HTTP-method calls on the client whose argument is NOT a quoted path — the
@@ -761,19 +841,33 @@ function unreadableClientCalls(source: string): string[] {
  * declaration; a call with none lands on the '' key, which the closure test
  * asserts is never present (fail-closed attribution). */
 function apiModuleSymbolPaths(source: string): Map<string, string[]> {
+	const bySymbol = new Map<string, string[]>();
+	for (const [symbol, calls] of apiModuleSymbolCalls(source)) {
+		bySymbol.set(symbol, calls.map((call) => call.path));
+	}
+	return bySymbol;
+}
+
+/** The method-qualified form the derivation consumes: `export` symbol → the
+ * (method, path) pairs its body calls, same nearest-preceding-export
+ * attribution. */
+function apiModuleSymbolCalls(
+	source: string
+): Map<string, Array<{ method: string; path: string }>> {
 	const declarations: Array<{ name: string; at: number }> = [];
 	for (const m of source.matchAll(
 		/export\s+(?:async\s+)?(?:function\*?|const)\s+([A-Za-z_$][\w$]*)/g
 	)) {
 		declarations.push({ name: m[1]!, at: m.index! });
 	}
-	const bySymbol = new Map<string, string[]>();
-	for (const m of source.matchAll(/client\.(?:GET|POST|PUT|DELETE|PATCH)\(\s*'([^']+)'/g)) {
+	const bySymbol = new Map<string, Array<{ method: string; path: string }>>();
+	for (const m of source.matchAll(/client\.(GET|POST|PUT|DELETE|PATCH)\(\s*'([^']+)'/g)) {
 		let owner = '';
 		for (const decl of declarations) {
 			if (decl.at < m.index!) owner = decl.name;
 		}
-		bySymbol.set(owner, [...(bySymbol.get(owner) ?? []), m[1]!]);
+		const call = { method: m[1]!, path: m[2]! };
+		bySymbol.set(owner, [...(bySymbol.get(owner) ?? []), call]);
 	}
 	return bySymbol;
 }
@@ -808,22 +902,42 @@ function apiImportsOf(source: string): Map<string, string[]> {
 	return imports;
 }
 
-/** One route's kernel paths, DERIVED: the page's own call sites plus the calls
- * of the `#lib/api/*` symbols it imports. */
-function derivedKernelPaths(entry: RouteEntry): string[] {
+/** One route's kernel calls, DERIVED as (path, method) pairs: the page's own
+ * call sites plus the calls of the `#lib/api/*` symbols it imports. The
+ * METHOD rides the pair because a shared path's scope is per-HANDLER (the
+ * kernel's AUTHZ_GATES carries one row per method on the path), and the
+ * day-sheet round made that real: `/today` files through POST /work/entries
+ * on a path that also serves a GET. Path-keyed derivation could not state
+ * that scope; method-qualified derivation can (the kernel authz matrix's own
+ * convention: a shared path is probed with its write-most method, the
+ * registration order law). */
+function derivedKernelCalls(entry: RouteEntry): Array<{ path: string; method: string }> {
 	const source = readFileSync(entry.file, 'utf8');
-	const paths = new Set<string>(clientCallPaths(source));
+	const calls = new Map<string, string>();
+	for (const call of clientCallsWithMethod(source)) {
+		calls.set(call.path, call.method);
+	}
 	for (const [file, symbols] of apiImportsOf(source)) {
 		expect(
 			existsSync(file),
 			`${entry.route} imports ${file}, which does not exist — the #lib alias or the module moved`
 		).toBe(true);
-		const bySymbol = apiModuleSymbolPaths(readFileSync(file, 'utf8'));
+		const bySymbol = apiModuleSymbolCalls(readFileSync(file, 'utf8'));
 		for (const symbol of symbols) {
-			for (const path of bySymbol.get(symbol) ?? []) paths.add(path);
+			for (const call of bySymbol.get(symbol) ?? []) {
+				calls.set(call.path, call.method);
+			}
 		}
 	}
-	return [...paths].sort();
+	return [...calls.entries()]
+		.map(([path, method]) => ({ path, method }))
+		.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** The path-only view, for the closure tests that predate the method
+ * qualifier (and any caller that does not need the method). */
+function derivedKernelPaths(entry: RouteEntry): string[] {
+	return derivedKernelCalls(entry).map((call) => call.path);
 }
 
 test('every_user_reachable_shell_route_carries_its_kernels_own_authz_verdict', () => {
@@ -860,11 +974,11 @@ test('every_user_reachable_shell_route_carries_its_kernels_own_authz_verdict', (
 				'a route that changed its calls, or a table written from openapi.yaml prose, fails here'
 		).toEqual(derived);
 
-		for (const path of derived) {
-			const scope = kernelScopeFor(path, tables, entry.route);
+		for (const call of derivedKernelCalls(entry)) {
+			const scope = kernelScopeFor(call.path, tables, entry.route, call.method);
 			expect(
-				declared[path],
-				`${entry.route}: ${path} is declared ${String(declared[path])} but the kernel's own table says ${scope}`
+				declared[call.path],
+				`${entry.route}: ${call.path} is declared ${String(declared[call.path])} but the kernel's own table says ${scope}`
 			).toBe(scope);
 		}
 		derivedTotal += derived.length;
@@ -1033,8 +1147,10 @@ test('every_mutating_reach_is_enumerated_and_the_forget_affordance_is_soft_only_
 	// ---- EXHAUSTIVE over the Write-scoped wire the census reaches ----
 	const writePaths = new Set<string>();
 	for (const entry of entries) {
-		for (const path of derivedKernelPaths(entry)) {
-			if (kernelScopeFor(path, tables, entry.route) === 'Write') writePaths.add(path);
+		for (const call of derivedKernelCalls(entry)) {
+			if (kernelScopeFor(call.path, tables, entry.route, call.method) === 'Write') {
+				writePaths.add(call.path);
+			}
 		}
 	}
 	expect(
@@ -1046,6 +1162,12 @@ test('every_mutating_reach_is_enumerated_and_the_forget_affordance_is_soft_only_
 		'/proposals/{id}/approve',
 		'/proposals/{id}/reject',
 		'/ump/forget',
+		// The day sheet round (plan 04): four paths — the person's own file,
+		// the inline correct/remove pair, the flag check-in, and the share.
+		'/work/day-sheet/share',
+		'/work/entries',
+		'/work/entries/{id}',
+		'/work/targets/{id}/check-in',
 		'/workflow/decision-runs/{id}/replay-diff'
 	]);
 
@@ -1084,8 +1206,9 @@ test('every_mutating_reach_is_enumerated_and_the_forget_affordance_is_soft_only_
 	expect(
 		mutatingRows.map((r) => r.route).sort(),
 		'the set of mutating routes is exhaustive: `/` via the tombstone, `/recall` via the proposal, ' +
-			'and `/review` via the III-6 amendment\'s digest-bound approve — the amendment is an act, named here'
-	).toEqual(['/', '/recall', '/review']);
+			'`/review` via the III-6 amendment\'s digest-bound approve, and `/today` via the day sheet\'s own ' +
+			'file/correct/remove/check-in/share acts — each is an act, named in its row'
+	).toEqual(['/', '/recall', '/review', '/today']);
 
 	// ---- AND the [add memory] reach is a PROPOSAL at the route level ----
 	//

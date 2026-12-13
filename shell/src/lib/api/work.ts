@@ -3,13 +3,20 @@
  *
  * ## THE LAW THIS MODULE IS BUILT FOR
  *
- * **The list is the kernel's fact.** Every read here is a typed call the
- * caller re-issues after any write; the module adds no local state, no
+ * **The sheet read is the day's ONE read.** `GET /work/day-sheet` returns the
+ * entries, the totals and the open targets with their progress — plan 03's
+ * fold — so the page reads the whole day through it. The module carries no
+ * second day-shaped read: `/work/entries` GET and `/work/targets` GET are
+ * shared paths the shell census cannot state one scope for, and a duplicate
+ * read would be a second source with the same fold to drift.
+ *
+ * **The list is the kernel's fact.** Every write here is followed by the
+ * caller's re-read of the sheet; the module adds no local state, no
  * optimistic row, no merge. An entry appears when the kernel answers 201 and
  * the page re-reads — the review page's rule (`approve.ts`'s shape).
  *
  * **The person's day is the caller's own.** The caller names the day string
- * (`localMidnightUnix()`'s client, `#lib/shell/local-day.js`); the kernel
+ * (`localMidnightUnix()`'s client, `#lib/shell/today-day.js`); the kernel
  * stores and folds exactly that day. The module never derives a date.
  *
  * **A copy leaves only through the share.** `shareDaySheet` is the one act
@@ -123,12 +130,6 @@ export type DeleteOutcome =
 	| { readonly kind: 'ok' }
 	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
 	| { readonly kind: 'offline'; readonly fault: WireFault };
-
-export type TargetsRead =
-	| { readonly kind: 'ok'; readonly targets: readonly WorkTarget[] }
-	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
-	| { readonly kind: 'offline'; readonly fault: WireFault }
-	| { readonly kind: 'malformed' };
 
 export type CheckinOutcome =
 	| { readonly kind: 'ok' }
@@ -253,41 +254,6 @@ export async function createEntry(input: EntryInput): Promise<EntryWrite> {
 }
 
 /**
- * The caller's own page of entries (`GET /work/entries`). With `day`, the one
- * day's page (newest seq first); without it, the recent history. The page
- * reads ONE day: the day sheet read is the caller's fold.
- */
-export async function listEntries(
-	day: string
-): Promise<
-	| { readonly kind: 'ok'; readonly entries: readonly WorkEntry[] }
-	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
-	| { readonly kind: 'offline'; readonly fault: WireFault }
-	| { readonly kind: 'malformed' }
-> {
-	try {
-		const result = await client.GET('/work/entries', { params: { query: { day } } });
-		if (result.response.status !== 200) {
-			return { kind: 'refused', status: result.response.status, fault: 'unknown' };
-		}
-		const data: unknown = result.data;
-		if (
-			!isRecord(data) ||
-			typeof data['total'] !== 'number' ||
-			!Array.isArray(data['entries']) ||
-			!data['entries'].every(isEntry)
-		) {
-			return { kind: 'malformed' };
-		}
-		return { kind: 'ok', entries: data['entries'] };
-	} catch (error) {
-		const thrown = thrownRefusal(error);
-		if (thrown.fault === 'unreachable') return { kind: 'offline', fault: thrown.fault };
-		return { kind: 'refused', ...thrown };
-	}
-}
-
-/**
  * Correct one entry (`PATCH /work/entries/{id}`). An unknown id and another
  * person's id are the same 404 — the kernel's probe-blind law, surfaced as a
  * refused outcome with the status.
@@ -325,31 +291,6 @@ export async function deleteEntry(id: number): Promise<DeleteOutcome> {
 		const result = await client.DELETE('/work/entries/{id}', { params: { path: { id } } });
 		if (result.response.status === 200) return { kind: 'ok' };
 		return { kind: 'refused', status: result.response.status, fault: 'unknown' };
-	} catch (error) {
-		const thrown = thrownRefusal(error);
-		if (thrown.fault === 'unreachable') return { kind: 'offline', fault: thrown.fault };
-		return { kind: 'refused', ...thrown };
-	}
-}
-
-/**
- * The caller's own targets with their computed progress (`GET /work/targets`).
- * The page reads them open; the kernel computes progress AT READ, so a
- * corrected entry moves it on the next read with no cache anywhere.
- */
-export async function listTargets(): Promise<TargetsRead> {
-	try {
-		const result = await client.GET('/work/targets', {
-			params: { query: { state: 'open' } }
-		});
-		if (result.response.status !== 200) {
-			return { kind: 'refused', status: result.response.status, fault: 'unknown' };
-		}
-		const data: unknown = result.data;
-		if (!isRecord(data) || !Array.isArray(data['targets']) || !data['targets'].every(isTarget)) {
-			return { kind: 'malformed' };
-		}
-		return { kind: 'ok', targets: data['targets'] };
 	} catch (error) {
 		const thrown = thrownRefusal(error);
 		if (thrown.fault === 'unreachable') return { kind: 'offline', fault: thrown.fault };

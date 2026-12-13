@@ -39,7 +39,6 @@
 		checkIn,
 		createEntry,
 		deleteEntry,
-		listTargets,
 		readDaySheet,
 		shareDaySheet,
 		updateEntry,
@@ -104,7 +103,10 @@
 	async function load(): Promise<void> {
 		const current = ++generation;
 		const day = todayDayString();
-		const [sheet, targets] = await Promise.all([readDaySheet(day), listTargets()]);
+		// THE SHEET IS THE DAY'S ONE READ: entries, totals and the open targets
+		// with their progress arrive folded (plan 03's read model). No second
+		// day-shaped read exists on this page.
+		const sheet = await readDaySheet(day);
 		if (current !== generation) return;
 		if (sheet.kind === 'ok') {
 			if (sheet.sheet.entries.length === 0) {
@@ -116,7 +118,7 @@
 				entries: sheet.sheet.entries,
 				minutes: sheet.sheet.totals.minutes,
 				count: sheet.sheet.totals.entries,
-				targets: targets.kind === 'ok' ? targets.targets : []
+				targets: sheet.sheet.targets
 			};
 			return;
 		}
