@@ -1648,10 +1648,13 @@ pub fn status(app: &AppHandle) -> StatusDto {
     };
     let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
-        Preflight::Attach { version } => match attach_refusal() {
-            Some(error) => StatusDto::refused(error, Some(&paths), consent),
-            None => StatusDto::ready(&version, &paths, consent),
-        },
+        Preflight::Attach { version } => {
+            if let Some(error) = attach_refusal() {
+                StatusDto::refused(error, Some(&paths), consent)
+            } else {
+                StatusDto::ready(&version, &paths, consent)
+            }
+        }
         Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
         Preflight::Refuse(error) => StatusDto::refused(error, Some(&paths), consent),
     }
