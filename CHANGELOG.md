@@ -150,7 +150,10 @@ section and the README SBOM link moved — docs only, ships no change of its
 own), `89ed297f` (the pre-tag suite's first lane caught a077de90 unnamed —
 the completeness gate ranges to HEAD, so the fold could only go red after
 it landed; this fix is a CHANGELOG-only edit and ships no change of its
-own), and this release commit. Every user-facing shape is named in the Release notes
+own), `7eeaf32d` `697bb901` (the pre-tag suite's clippy and lipstyk
+lanes' findings in the round's new code — nine lints folded into a
+TargetDraft and simpler patch-fence forms, no behavior change; a CHANGELOG-only
+edit after them names them and ships nothing itself), and this release commit. Every user-facing shape is named in the Release notes
 above; the rest are the pins, the census re-derivations, the gates'
 aftermath, and the evidence trail the rounds keep.
 
