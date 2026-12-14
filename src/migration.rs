@@ -1468,6 +1468,21 @@ pub fn run_migration_with_store_dim(
             rusqlite::params![name, json],
         )?;
     }
+    // INSERT OR IGNORE alone froze every preset at the grant of the store's
+    // first boot (the agent lane read nothing on an upgraded store,
+    // 2026-12-14). A stored preset still on a superseded SHIPPED grant moves
+    // to the current one, audited; an operator edit is kept and named.
+    let reconciled = crate::role::reconcile_presets(db)
+        .map_err(|e| anyhow::anyhow!("role preset reconcile: {e}"))?;
+    if !reconciled.upgraded.is_empty() {
+        info!(presets = ?reconciled.upgraded, "role presets moved to the current shipped grant");
+    }
+    if !reconciled.kept_edited.is_empty() {
+        warn!(
+            presets = ?reconciled.kept_edited,
+            "role presets differ from every shipped grant: kept as operator edits"
+        );
+    }
 
     // ── the domain router's routing prototypes ───────────────
     // `domain_route_prototypes` holds the per-domain k-means cluster means

@@ -54,6 +54,12 @@ What you need to run it:
    `BRAIN_MCP_IDENTITY=operator` to mean the single token, or install the
    two-lane token file. No installer artifact sets the identity — `agent` is
    the default, `operator` is a per-host operator choice.
+   On the agent lane, recall serves the shared pool the `agent` preset reads:
+   every owner's `private`/`domain`/`team` rows in the agent's domains, not
+   `public`-scoped rows and not the review queue. Writes are proposals and
+   appear in recall only once an operator approves them. A store first seeded
+   before the preset gained `shared_pool` returned no recall hits on this lane
+   until the boot-time preset reconcile (`docs/authz.md`) moves it.
 5. **Scope (optional, v1.28.67 "Pin").** `BRAIN_MCP_SCOPE` ∈ `read` | `full`
     (default `full`). Under `read`, seven tools refuse at dispatch with
    `tool_out_of_scope` and `tools/list` annotates them
