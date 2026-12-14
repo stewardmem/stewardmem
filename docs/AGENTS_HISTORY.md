@@ -16591,3 +16591,115 @@ bench, clippy ×3, fmt, lipstyk, all-targets, crates, harness, otel
 operator: the Dock icon on an INSTALLED build (this release's build +
 install names it); the live kernel round trip of the three ingest
 doors from the GUI; the mas lane's first look at the ingest section.
+
+## 2026-12-13 — v1.29.55: the day sheet's round — the work-entry store family, the Today page, capture links
+
+The round ran as four plans over calendar days 1–7, in three sessions,
+one commit per code-map row, every pin written RED against the
+nonexistent feature before the code that flips it. What shipped: a
+person files short entries about what they handled, sets targets for
+the day, and copies one honest, redacted sheet for someone else; the
+shell gains the Today page (hidden until revealed); an entry can link
+to one of the filer's own conversations or an article instead of
+re-describing it. The engineering record in CHANGELOG §[1.29.55] names
+the full commit chain; this record is the session-level shape.
+
+Day 1 was the groundwork the round rode: one scanner for the grouped
+card form (`36d6d89d` — the masker and the finance deny-list can no
+longer disagree), `chat_sessions`/`chat_turns` joining the subject
+sweep (`45caee0b`), the quarantine hard-delete through the shared purge
+primitive with the DSAR-purge and legal-hold audits moved inside their
+write txs (`b7e15548`), the eight plan-01 preregs written and watched
+failing (`2436dc97`), and the census re-derivation 4,533 → 4,549
+(`87d7a537`).
+
+Day 2 landed plan 01 in nine commits: the schema — three tables, one
+version `1.32.38` (`f3c005d7`), the service core with byte-counting
+caps and the checked `AuditKind::Work` row in every write's own tx
+(`33e5db88`), the four handlers with the read seam at emission
+(`23aad04c`), the erasure arm (`45f7c0f0`), the wire as ONE commit —
+openapi + route guards + schema.d.ts together or not at all
+(`eb590c43`; the preregs flip), and five gates'-aftermath commits
+(`76d48dc8` … `bf03dc8a`). The census moved 235 → 237 paths / 224 →
+227 gate rows — paths, not methods, the plan's arithmetic corrected
+and named in the pin; the badge re-derived to 4,473.
+
+Days 3–4 landed plans 02 and 03: the targets core, wire (240/231) and
+erasure (`0d14b458` `01927191` `afa28ff7`), the day-sheet read model
+and the share (`b301b165` `0c92d6f7`; 242/233 — unmoved since), the
+§3 drills as an ignored wire harness (`d2cc29c2`), the census 4,571
+and the evidence file (`bbf97e82` `23931e42`). The bench,migrate lane
+caught four findings the bench-only gate could not (`ab84b4bd`
+`e386e086`) — the round's lesson: run bench,migrate before any wrap.
+The §4 falsifiers ran as observed mutation runs, each red then
+reverted.
+
+Day 5 landed plan 04, the Today page: the typed wire and its 19
+handler-shape pins (`73b0a5f5` `744aa7fc`), the manifest/registry
+(`a8a9f20e`), the page with its six view states (`a6502f99`), five
+locales (`3feb8856`), the census row (`43829b13`) with TWO findings
+fixed at the root — the sheet-fold call set (the GET listings are
+shared paths the shell census cannot state one scope for, so the page
+reads the whole day through the sheet fold) and the method-qualified
+derivation (derivedKernelPaths → derivedKernelCalls, (path, METHOD)
+pairs, a method with no row still throws, fail-closed) — the page
+pins with the plain-language copy scrub (`42290b40`), HIDDEN by
+default (`ea4a5fab`), the gzip baseline re-derived 1,827,890 →
+1,836,497 (`3a0204e8`), the e2e drill green with its two root fixes
+(`ae8cdc83` `46689d08` — the sheet validating its own seven-field
+fold, the spec visiting the seat base), and the exit-gate pass
+(`15975d73`). The mas build finished green; the GUI launch witness
+rides the operator's next GUI session.
+
+Day 6 landed plan 05, capture links: ten pins RED first — nine for
+the preregistered reason (`3f37c059`; census 4,571 → 4,581, badge
+4,487 → 4,497) — the service fence (`36e10517`; the dup guard forced
+the domain-named `verify_entry_link`, `ac80e279`), the wire with the
+resolved reads (`c81947cc`), THE ROUND'S ONE WIRE-VERSION MOVE
+(`3f9e2beb`: openapi, x-api-version, Cargo, README badges, SBOM,
+schema.d.ts in one commit), the shell's typed link (`bf9c7ec8`),
+add-from-chat (`fb5ece3a`), the link rendering with its removed arm
+(`1b0e7aa7`), and the bundle baseline 1,836,497 → 1,838,330
+(`9841fa3f`).
+
+Day 7 wrapped: drills 1–5 re-run at v1.29.55, ALL PASS; falsifiers
+8–11 executed as observed mutation runs — the composer's clear-on-
+submit red naming the exact loss, the locale-parity red naming `nl`,
+the em-dash red on the plain-language law, the census-row red with
+its preregistered words plus the sweep arm red twice (light and
+dark), and falsifier 11's planted second production caller named at
+BOTH sites — each reverted, green. The published section and the
+evidence file took their final form (`a077de90` `ef74c795`). Drill 6
+— the watched use — was ASKED; the answer at the wrap was not this
+week, so it stays open. The closest witness that ran is the e2e
+drill: a non-builder-shaped browser drove the real page against the
+real kernel and filed an entry unaided — a browser, not a person,
+and the round does not claim it is one.
+
+The decisions were answered by delegation, research-grounded, the
+record in the private plan set: the closed kinds took the industry's
+internal-time categories (`meeting`, `admin` join the six), the
+Today page ships HIDDEN (decision 7), entries correct and remove
+inline (decision 8), add-from-chat never auto-submits (decision 9);
+everything else confirmed the plans' defaults.
+
+The release prep (2026-12-14, this session): the §0 gate green at
+`ef74c795` (HEAD on main, tree clean, version 1.29.55, x-api-version
+count 1, 242/233 at their pins, census OK at 4,581, the bundle pin
+in band). The pre-tag suite found four things, each fixed at the
+root in its own commit: the release-notes completeness gate caught
+`a077de90` unnamed — the gate ranges v1.29.54..HEAD while the cut is
+untagged, so a commit cannot pre-name itself; the fold went red only
+after it landed (`89ed297f`, named in the section by `f6668d89`);
+the bench clippy lane's nine lints in the round's new code, the
+create_target fold into a TargetDraft the entries store's EntryDraft
+shape (`7eeaf32d`); the fmt lane's first run this round, format-only
+(`40f63d8f`); and lipstyk's four verbose matches in the patch fence,
+rewritten as map/transpose forms (`697bb901`). Every gate lane then
+green on the final tree — bench 4,480 passed / 0 failed, clippy ×3,
+fmt, lipstyk, all-targets 4,491, crates 690, harness 44, otel 4,496,
+badges verify-count 4,497 + selfcheck — and the completeness gate
+stable at 41 candidates named. The ranker canary was ANSWERED, not
+assumed: the v1.29.54..HEAD Cargo.lock diff is the brain-server
+version line only, so the canary is not owed. The cut sits on main,
+untagged, unpushed; the tag is the operator's say-so.
