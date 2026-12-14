@@ -153,7 +153,11 @@ it landed; this fix is a CHANGELOG-only edit and ships no change of its
 own), `7eeaf32d` `697bb901` (the pre-tag suite's clippy and lipstyk
 lanes' findings in the round's new code — nine lints folded into a
 TargetDraft and simpler patch-fence forms, no behavior change; a CHANGELOG-only
-edit after them names them and ships nothing itself), and this release commit. Every user-facing shape is named in the Release notes
+edit after them names them and ships nothing itself), `506d539b` (the
+public matrix's Tauri fmt lane refused the first tag — day 5's
+visibility array in the shell's tauri crate crossed rustfmt's width;
+the one lane the round's local suite did not carry; format-only),
+and this release commit. Every user-facing shape is named in the Release notes
 above; the rest are the pins, the census re-derivations, the gates'
 aftermath, and the evidence trail the rounds keep.
 
