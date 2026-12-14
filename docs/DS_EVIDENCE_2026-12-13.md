@@ -84,12 +84,15 @@ drill left.
   builder.
 - **A live deployment drill** (the watched instance's real store, not a
   scratch file) — rides the watched use.
-- **The mas-variant GUI launch** — the mas binary BUILT green (day 5, the
+- **The mas-variant GUI launch — PARTIALLY WITNESSED (2026-12-14, the
+  release-prep session).** The mas binary was BUILT green day 5 (the
   row-11 check: `cargo check --features mas`, then the full
-  `tauri build --features mas --no-bundle`, Finished release in 1m13s);
-  the rendered page's launch witness on the built app rides the operator's
-  next GUI session (the e2e proof covers the same web assets against a
-  real kernel).
+  `tauri build --features mas --no-bundle`, Finished release in 1m13s).
+  The operator launched the built mas app and witnessed the first half:
+  the Today page is available on the built app. Still open: the share's
+  copy-or-visible-fallback on the built app — not witnessed yet (the e2e
+  proof covers both assets against a real kernel; the web layer is the
+  same the mas variant ships).
 
 ## Where the evidence lives
 
