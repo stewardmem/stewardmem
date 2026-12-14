@@ -16703,3 +16703,31 @@ stable at 41 candidates named. The ranker canary was ANSWERED, not
 assumed: the v1.29.54..HEAD Cargo.lock diff is the brain-server
 version line only, so the canary is not owed. The cut sits on main,
 untagged, unpushed; the tag is the operator's say-so.
+
+The release (2026-12-14, same session): the say-so arrived; the first
+tag push triggered the public matrix and the shell lane refused at
+`Tauri fmt` — day 5's visibility array in the shell's tauri crate
+crossed rustfmt's width (`506d539b`, format-only; the one lane the
+round's local suite did not carry). The failed tag was deleted per the
+house re-tag flow and v1.29.55 re-cut at `ad07ca92`: the tag matrix
+green (23 jobs), the release workflow green (eight cross-builds, gjc
+on four platforms, docs, the macOS proof bundle), and the release
+PUBLISHED with the signed updater chain — the signing lane built,
+signed (keynum C27C1E11196062D5, the login keychain's passphrase),
+sealed gjc and the metallib bundle, wrote the migration table, and
+uploaded the artifact + signature + manifest + the stapled first-
+install DMG. The lane's 90-minute window ended mid-Tools-step, so the
+Tools DMG and the page's regenerated SHA256SUMS landed on the idempotent
+`--tools-only` re-run once the operator's in-flight mas work cleared
+the tree. Main's two other reds were fixed at the root: the vitest
+timing flake (passed on rerun) and the palette e2e — REAL, reproduced
+locally: since the v1.29.54 chrome round the palette lists only
+visible surfaces (the unit lane's law), and the browser spec predated
+the law, typing "memory" into a palette that correctly offered none;
+the spec now reveals Memory through the store's persisted key
+(`ccc4aefc`), and the shell lane went green on CI. The pre-push
+lipstyk gate caught one verbose-match in the operator's store-edition
+commit (`8c9443bf`, mechanics identical). The mas-variant GUI witness
+completed the same day: the Today page and the share both witnessed on
+the built app (the evidence file carries it). Drill 6 — the watched
+use — stays open: the operator is asking a watcher; no verdict yet.
