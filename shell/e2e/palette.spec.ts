@@ -20,6 +20,17 @@ test('palette_opens_filters_and_lands_on_the_top_result', async ({ page }) => {
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 
+	// The palette lists what the sidebar shows (the chrome's own law, pinned
+	// in command-palette.test.ts): a hidden proof surface has NO item here.
+	// Memory is hidden on first run, so this spec reveals it first — the
+	// store's persisted key, set before any page script runs.
+	await page.addInitScript(() => {
+		window.localStorage.setItem(
+			'stewardmem.sidebar.surfaces',
+			JSON.stringify({ memory: true })
+		);
+	});
+
 	await page.goto('/');
 	// The home route renders the conversation, composer first (the chat-first
 	// law) — and exactly one nav landmark: the sidebar's surface list.
