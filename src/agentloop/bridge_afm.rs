@@ -168,7 +168,7 @@ impl std::error::Error for BridgeError {}
 pub struct AfmBridge {
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
-    pending: Arc<Mutex<HashMap<String, mpsc::Sender<BridgeEvent>>>>,
+    pending: Pending,
     capabilities: OnceLock<Arc<BridgeCapabilities>>,
 }
 
@@ -202,8 +202,7 @@ impl AfmBridge {
             .take()
             .ok_or_else(|| BridgeError::Protocol("no stdout".into()))?;
 
-        let pending: Arc<Mutex<HashMap<String, mpsc::Sender<BridgeEvent>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let reader_pending = Arc::clone(&pending);
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -243,7 +242,7 @@ impl AfmBridge {
         let id = uuid::Uuid::new_v4().to_string();
         {
             let mut pending = self.pending.lock().expect("bridge pending lock");
-            pending.insert(id.clone(), tx);
+            pending.insert(id.clone(), Route::new(tx));
         }
         self.write_line(&json!({ "id": id, "op": "capabilities" }))?;
         // Deltas never precede a capabilities reply, but the reader speaks
@@ -289,7 +288,7 @@ impl AfmBridge {
         self.pending
             .lock()
             .expect("bridge pending lock")
-            .insert(id.clone(), tx);
+            .insert(id.clone(), Route::new(tx));
         let mut body = json!({
             "id": id,
             "op": "turn",
@@ -351,7 +350,7 @@ impl AfmBridge {
         self.pending
             .lock()
             .expect("bridge pending lock")
-            .insert(id.clone(), tx);
+            .insert(id.clone(), Route::new(tx));
         let mut body = json!({
             "id": id,
             "op": "prewarm",
@@ -463,11 +462,7 @@ impl Drop for AfmBridge {
 
 /// Route one parsed stdout line to its pending sender (or cache capabilities
 /// in-flight via a synthetic Final — see `capabilities()`).
-fn route_line(
-    pending: &Arc<Mutex<HashMap<String, mpsc::Sender<BridgeEvent>>>>,
-    id: Option<String>,
-    value: serde_json::Value,
-) {
+fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) {
     // The bridge's capabilities reply carries the payload as top-level keys,
     // not as a Final event — normalize it here so `capabilities()` can treat
     // one event shape.
@@ -546,25 +541,149 @@ fn route_line(
         }
     };
 
-    let terminal = !matches!(event, BridgeEvent::Delta { .. });
     let Some(id) = id else { return };
     let mut pending = pending.lock().expect("bridge pending lock");
-    if let Some(tx) = pending.get(&id) {
-        let _ = tx.try_send(event);
-    }
-    if terminal {
-        pending.remove(&id);
+    let Some(route) = pending.get_mut(&id) else {
+        return;
+    };
+    match event {
+        BridgeEvent::Delta { text, replace } => {
+            if route.deliver_delta(&text, replace) == Delivery::Gone {
+                pending.remove(&id);
+            }
+        }
+        terminal => {
+            if let Some(route) = pending.remove(&id) {
+                route.deliver_terminal(terminal);
+            }
+        }
     }
 }
 
-fn fail_all_pending(
-    pending: &Arc<Mutex<HashMap<String, mpsc::Sender<BridgeEvent>>>>,
-    code: &str,
-    message: &str,
-) {
+/// The in-flight requests, by bridge id.
+type Pending = Arc<Mutex<HashMap<String, Route>>>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Delivery {
+    Sent,
+    Lagged,
+    Gone,
+}
+
+/// One request's route from the reader thread to its consumer.
+///
+/// ## WHY A ROUTE AND NOT A BARE SENDER (the backpressure drop, 2026-12-14)
+///
+/// The reader is one thread serving every turn, so it must never block on a
+/// slow consumer, and it used to `try_send` and DROP what did not fit. The
+/// bridge streams SUFFIX deltas (`main.swift`: "emit only the suffix"), so a
+/// dropped delta was a silent hole in the answer on screen, and a dropped
+/// final ended the stream as a false `bridge_exited` with nothing persisted.
+///
+/// Now the route keeps the text streamed so far. A delta that does not fit
+/// marks the turn lagged; the next delivery that fits is ONE `replace` delta
+/// with the whole text, which is the bridge's own revision shape, so every
+/// reader already handles it. A terminal event is never dropped: when the
+/// channel is full it is handed to a short-lived thread that waits for room
+/// (or for the consumer to go away), so the reader keeps serving other turns.
+struct Route {
+    tx: mpsc::Sender<BridgeEvent>,
+    text: String,
+    lagged: bool,
+}
+
+impl Route {
+    fn new(tx: mpsc::Sender<BridgeEvent>) -> Self {
+        Self {
+            tx,
+            text: String::new(),
+            lagged: false,
+        }
+    }
+
+    fn deliver_delta(&mut self, text: &str, replace: bool) -> Delivery {
+        if replace {
+            self.text.clear();
+        }
+        self.text.push_str(text);
+        let event = if self.lagged {
+            BridgeEvent::Delta {
+                text: self.text.clone(),
+                replace: true,
+            }
+        } else {
+            BridgeEvent::Delta {
+                text: text.to_owned(),
+                replace,
+            }
+        };
+        match self.tx.try_send(event) {
+            Ok(()) => {
+                self.lagged = false;
+                Delivery::Sent
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.lagged = true;
+                Delivery::Lagged
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Delivery::Gone,
+        }
+    }
+
+    fn deliver_terminal(self, event: BridgeEvent) {
+        // A lagged turn gets its resync BEFORE the terminal event, whatever
+        // that event is: a reader that renders deltas must not depend on
+        // also replacing its text with the final's. One hand-off thread
+        // carries both, in order.
+        if self.lagged {
+            let resync = BridgeEvent::Delta {
+                text: self.text,
+                replace: true,
+            };
+            hand_off_all(self.tx, vec![resync, event]);
+        } else {
+            hand_off_all(self.tx, vec![event]);
+        }
+    }
+}
+
+/// Deliver in order without blocking the reader: what fits goes now; from
+/// the first event that does not fit, the rest go on a short-lived thread
+/// that waits for room. A consumer that is gone ends the wait at once
+/// (`blocking_send` errors on a closed channel).
+fn hand_off_all(tx: mpsc::Sender<BridgeEvent>, events: Vec<BridgeEvent>) {
+    let mut rest = events.into_iter();
+    while let Some(event) = rest.next() {
+        match tx.try_send(event) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
+            Err(mpsc::error::TrySendError::Full(event)) => {
+                let queued: Vec<BridgeEvent> = std::iter::once(event).chain(rest).collect();
+                let spawned = std::thread::Builder::new()
+                    .name("afm-bridge-handoff".into())
+                    .spawn(move || {
+                        for event in queued {
+                            if tx.blocking_send(event).is_err() {
+                                tracing::debug!(
+                                    "afm bridge: consumer left before its terminal event"
+                                );
+                                return;
+                            }
+                        }
+                    });
+                if let Err(e) = spawned {
+                    tracing::warn!(error = %e, "afm bridge: terminal hand-off thread failed to start");
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn fail_all_pending(pending: &Pending, code: &str, message: &str) {
     let mut pending = pending.lock().expect("bridge pending lock");
-    for (_, tx) in pending.drain() {
-        let _ = tx.try_send(BridgeEvent::Failed {
+    for (_, route) in pending.drain() {
+        route.deliver_terminal(BridgeEvent::Failed {
             code: code.to_owned(),
             message: Some(message.to_owned()),
             shortfall_tokens: None,
@@ -986,7 +1105,7 @@ mod tests {
             .pending
             .lock()
             .expect("bridge pending lock")
-            .insert(id.clone(), tx);
+            .insert(id.clone(), Route::new(tx));
         bridge
             .write_line(&json!({ "id": id, "op": "frobnicate" }))
             .expect("write the unknown op");
@@ -1030,7 +1149,7 @@ mod tests {
             .pending
             .lock()
             .expect("bridge pending lock")
-            .insert(id.clone(), tx);
+            .insert(id.clone(), Route::new(tx));
         bridge
             .write_line(&json!({
                 "id": id,
@@ -1081,15 +1200,14 @@ mod tests {
 
     /// One `event: final` JSON line through the real parser path.
     fn parse_final_line(value: serde_json::Value) -> BridgeEvent {
-        let pending: Arc<Mutex<HashMap<String, mpsc::Sender<BridgeEvent>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending = new_pending();
         let (tx, mut rx) = mpsc::channel::<BridgeEvent>(4);
         let id = value
             .get("id")
             .and_then(|v| v.as_str())
             .unwrap_or("t")
             .to_owned();
-        pending.lock().expect("pending lock").insert(id.clone(), tx);
+        register(&pending, &id, tx);
         route_line(&pending, Some(id), value);
         match rx.try_recv() {
             Ok(event) => event,
@@ -1139,5 +1257,153 @@ mod tests {
             "an old bridge carries no marker — additive default"
         );
         assert_eq!(shortfall_tokens, Some(1234));
+    }
+
+    fn new_pending() -> Pending {
+        Arc::new(Mutex::new(HashMap::new()))
+    }
+
+    fn register(pending: &Pending, id: &str, tx: mpsc::Sender<BridgeEvent>) {
+        pending
+            .lock()
+            .expect("pending lock")
+            .insert(id.to_owned(), Route::new(tx));
+    }
+
+    /// Drain everything already queued, without waiting.
+    fn drain(rx: &mut mpsc::Receiver<BridgeEvent>) -> Vec<BridgeEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// Rebuild the text a reader sees from the deltas it received.
+    fn reconstruct(events: &[BridgeEvent]) -> String {
+        let mut text = String::new();
+        for ev in events {
+            if let BridgeEvent::Delta { text: t, replace } = ev {
+                if *replace {
+                    text.clear();
+                }
+                text.push_str(t);
+            }
+        }
+        text
+    }
+
+    /// THE BACKPRESSURE DROP (found 2026-12-14): a consumer that falls
+    /// behind filled the turn's channel and `route_line` `try_send`-dropped
+    /// what did not fit. The bridge streams SUFFIX deltas, so a lost delta is
+    /// a silent hole in the answer, and a lost final ended the stream as a
+    /// false `bridge_exited` with nothing persisted. The final must arrive,
+    /// and what the reader reconstructs must equal what the bridge sent.
+    #[test]
+    fn a_slow_reader_loses_neither_text_nor_the_final() {
+        let pending = new_pending();
+        let (tx, mut rx) = mpsc::channel::<BridgeEvent>(2);
+        register(&pending, "t", tx);
+        let words = ["one ", "two ", "three ", "four ", "five"];
+        for w in words {
+            route_line(
+                &pending,
+                Some("t".into()),
+                serde_json::json!({"id": "t", "event": "delta", "text": w}),
+            );
+        }
+        // The reader wakes up and drains what fit.
+        let mut seen = drain(&mut rx);
+        route_line(
+            &pending,
+            Some("t".into()),
+            serde_json::json!({"id": "t", "event": "final", "text": "one two three four five"}),
+        );
+        // The final may wait for room; give a blocked hand-off its moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !seen.iter().any(|e| matches!(e, BridgeEvent::Final { .. }))
+            && std::time::Instant::now() < deadline
+        {
+            seen.extend(drain(&mut rx));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            seen.iter().any(|e| matches!(e, BridgeEvent::Final { .. })),
+            "the final was dropped on a full channel"
+        );
+        assert_eq!(
+            reconstruct(&seen),
+            "one two three four five",
+            "a dropped delta left a hole in the streamed answer"
+        );
+    }
+
+    /// A lagged turn catches up with ONE replace delta carrying the whole
+    /// text so far, as soon as the reader makes room; it does not wait for
+    /// the final to fix the screen.
+    #[test]
+    fn a_lagged_turn_resyncs_with_the_whole_text_when_room_returns() {
+        let pending = new_pending();
+        let (tx, mut rx) = mpsc::channel::<BridgeEvent>(1);
+        register(&pending, "t", tx);
+        for w in ["a", "b", "c"] {
+            route_line(
+                &pending,
+                Some("t".into()),
+                serde_json::json!({"id": "t", "event": "delta", "text": w}),
+            );
+        }
+        let first = drain(&mut rx);
+        assert_eq!(reconstruct(&first), "a");
+        route_line(
+            &pending,
+            Some("t".into()),
+            serde_json::json!({"id": "t", "event": "delta", "text": "d"}),
+        );
+        let mut all = first;
+        all.extend(drain(&mut rx));
+        assert_eq!(
+            reconstruct(&all),
+            "abcd",
+            "the resync must carry the whole text"
+        );
+    }
+
+    /// Control: a reader that keeps up sees the bridge's own suffix deltas,
+    /// unchanged and unmarked — the resync path stays off.
+    #[test]
+    fn control_a_reader_that_keeps_up_sees_plain_suffix_deltas() {
+        let pending = new_pending();
+        let (tx, mut rx) = mpsc::channel::<BridgeEvent>(8);
+        register(&pending, "t", tx);
+        for w in ["x", "y"] {
+            route_line(
+                &pending,
+                Some("t".into()),
+                serde_json::json!({"id": "t", "event": "delta", "text": w}),
+            );
+        }
+        let seen = drain(&mut rx);
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen.iter()
+                .all(|e| matches!(e, BridgeEvent::Delta { replace: false, .. }))
+        );
+    }
+
+    /// A consumer that is gone frees its route at once; a later line for the
+    /// id is ignored, and a final for a gone consumer never blocks.
+    #[test]
+    fn a_gone_reader_frees_its_route() {
+        let pending = new_pending();
+        let (tx, rx) = mpsc::channel::<BridgeEvent>(1);
+        register(&pending, "t", tx);
+        drop(rx);
+        route_line(
+            &pending,
+            Some("t".into()),
+            serde_json::json!({"id": "t", "event": "delta", "text": "x"}),
+        );
+        assert!(pending.lock().expect("pending lock").is_empty());
     }
 }
