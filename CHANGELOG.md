@@ -144,8 +144,10 @@ and 03, the drills harness, the census and the evidence file), `73b0a5f5`
 its wire, its pins, its census row, its e2e proof), `3f37c059` `36e10517`
 `ac80e279` `c81947cc` `3f9e2beb` `bf9c7ec8` `fb5ece3a` `1b0e7aa7` `9841fa3f`
 (day 6: plan 05, the capture links, red pins first), `ab84b4bd` `e386e086`
-(day 4's bench,migrate findings), `dcb77b93` (the badge re-derivation), and
-this release commit. Every user-facing shape is named in the Release notes
+(day 4's bench,migrate findings), `dcb77b93` (the badge re-derivation),
+`a077de90` (day 7: the release-notes gate's findings folded into this very
+section and the README SBOM link moved — docs only, ships no change of its
+own), and this release commit. Every user-facing shape is named in the Release notes
 above; the rest are the pins, the census re-derivations, the gates'
 aftermath, and the evidence trail the rounds keep.
 
