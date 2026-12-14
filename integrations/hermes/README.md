@@ -46,9 +46,11 @@ proposal.
 **Known issue up to v1.29.55:** on a store whose `agent` role row was seeded
 before the role gained its shared-pool read, recall on the agent lane is
 empty. The kernel never updated stored role presets, so the old grant stays.
-A fix that brings stored presets up to the shipped grant at boot (with an
-audit row) is in progress and not yet released. Until then, capture works and
-recall returns nothing on the agent lane.
+The fix is on main after v1.29.55 (merge `83cfc0d2`) and ships in the next
+release: at its first start, the kernel moves stored presets still on an
+earlier shipped grant to the current one, with one `reconcile` audit row
+each. Until your kernel runs a build with it, capture works and recall
+returns nothing on the agent lane.
 
 To give Hermes your whole memory, choose it explicitly: set
 `"identity": "operator"` in `stewardmem.json`. Hermes then reads and writes
