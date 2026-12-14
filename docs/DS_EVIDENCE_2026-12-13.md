@@ -8,6 +8,13 @@ harness is `tests/work_drills.rs` (`--ignored`, run explicitly with
 observed RED, then reverted, then green again (nothing mutated survives in
 the tree; `git status` clean at every wrap).
 
+**Day-7 update (the shell's round landed, plans 04 and 05 executed):** the
+drills re-ran green against the link-enabled kernel (v1.29.55), the shell
+falsifiers 8–10 ran as observed mutation runs, falsifier 11 ran kernel-side,
+and the e2e drill drove the REAL page against the REAL kernel — filing one
+entry through the composer and holding the offline arm's text. The watched
+use (drill 6) is ASKED; the operator's answer is recorded in the ledger.
+
 ## §3 · The drills
 
 | # | Drill | Command | Observed | Verdict |
@@ -17,7 +24,7 @@ the tree; `git status` clean at every wrap).
 | 3 | Erasure end to end | `cargo test --test work_drills drill_3 -- --ignored --nocapture` | Three entries + one target naming `Ada Example <ada@example.invalid>` (token `drill3-canary-4471`), strict profile bound BEFORE the seed, the real `POST /dsar` purge, then raw-byte greps: the canary and the subject are absent from the DB, the WAL, and the fresh `VACUUM INTO` backup. | PASS |
 | 4 | A share leaves nothing sensitive | `cargo test --test work_drills drill_4 -- --ignored --nocapture` | One entry carrying `sam@example.invalid`, spaced card `4111 1111 1111 1111`, `555 123 4567`, and ref `INC-INTERNAL-99`: the share carries `[redacted:email]`, `[redacted:card]`, `[redacted:phone]`, none of the raw values, the ref is dropped, the client label `acme` is kept. | PASS |
 | 5 | The owner fence | `cargo test --test work_drills drill_5 -- --ignored --nocapture` | Two principals: B's sheet and targets lists are empty; B's PATCH/DELETE of A's ids are `404`, byte-identical to the unknown-id 404, on both stores. | PASS |
-| 6 | The watched use | — | **NOT RUN — cannot be.** The drill is one person who did not build it using the Today page for one working day. The Today page is plan 04 (the shell); the watcher is a human. Rides the plan-04 session and the operator. | OWED |
+| 6 | The watched use | — | **ASKED (day 7).** The drill is one person who did not build it using the Today page for one working day. The bar: "they filed entries without being told how, and the sheet was accurate." Needs the operator and a human watcher; the answer rides the round ledger (`plans/day-sheet/DAY_SHEET_ROUND_LEDGER_2026-12-13.md`) — recorded even when it is "not this week". | ASKED |
 
 ## §4 · The falsifiers (mutation runs: observe RED, revert, confirm green)
 
@@ -33,21 +40,56 @@ the tree; `git status` clean at every wrap).
 | 8–10 | Shell pins | — | **NOT RUN** — the Today page is plan 04 (the shell); the pins land with it. | OWED (plan 04) |
 | 11 | Links: a second production caller | — | **NOT RUN** — capture links are plan 05. | OWED (plan 05) |
 
+## §4 · The shell falsifiers (executed day 7, after plans 04 and 05 landed)
+
+Each: the mutation observed RED with its own words, then reverted, then
+green. Nothing mutated survives in the tree.
+
+| # | Falsifier | Mutation | Observed red | Verdict |
+|---|---|---|---|---|
+| 8 | Composer offline | `today/+page.svelte`: the composer clears EVEN ON FAILURE (the mutation moved `composer = ''` above the ok-arm). | `the_composer_keeps_its_text_when_the_kernel_is_offline` reded naming the exact loss: `expected '' to be 'Password reset for a locked account'`. Reverted; green. The e2e drill carries the same posture in the browser (the offline arm keeps the text). | RED AS PREREGISTERED |
+| 9a | Locale parity | `today.targets` DELETED from `nl.json`. | `i18n_catalog_keys_are_parity_complete_en_de_fr_es_nl` reded naming the locale: `locale nl diverges from en — paraglide would silently serve English`. Restored; green. | RED AS PREREGISTERED |
+| 9b | Plain language | An em-dash planted in `en:today.targets`. | `ui2_the_plain_language_law_holds_in_all_five_catalogs` reded: `en:today.targets carries an em/en dash — rework with periods, commas, colons or parentheses (the plain-language law, 2026-11-20)`. Restored; green. | RED AS PREREGISTERED |
+| 10a | Nav census (the row) | The `/today` ROUTE_ROWS entry deleted outright. | `every_user_reachable_shell_route_carries_a_census_row` reded with the preregistered words: `/today has no census row. Every user-reachable shell route needs one.` (the authz-derivation and mutating-reach tests reded with it — the census is one fabric). Restored; green (30/30). | RED AS PREREGISTERED |
+| 10b | Nav census (the sweep arm) | The `/today` a11y recipe removed from RECIPES. | The light sweep AND the forced-dark sweep both reded: `no sweep arm for /today: expected undefined to be defined` — twice, as the census demands. Restored; green. | RED AS PREREGISTERED |
+| 11 | Links: a second production caller | A plausible auto-capture arm planted in `handlers/work_sheet.rs` (the share path filing a reminder entry through `insert_entry`). | `the_kernel_never_creates_an_entry_on_its_own` reded naming BOTH call sites: `insert_entry has 2 production call sites … ["/src/handlers/work_sheet.rs:145", "/src/handlers/work_entries.rs:215"]`. Reverted; green. The kernel never creates an entry on its own. | RED AS PREREGISTERED |
+
+### The e2e drill (the shell's §3 witness, day 5)
+
+`pnpm exec playwright test e2e/today.spec.ts --project=chromium` against the
+harness's own kernel (127.0.0.1:8799, scratch db): one entry FILED through
+the page's composer, the row rendered from the re-read, the kernel's own
+sheet naming the row on the wire, the offline arm refusing every `/work`
+request at the browser boundary — and the composer KEEPING its text while
+the fault line names the failure. Green (606 ms). The run also caught two
+defects before they shipped: the sheet validating the WRONG entry shape
+(the seven-field fold, not the full row) and the spec visiting outside the
+seat base — fixed at the root, each named in its own commit.
+
+### The drill re-run (day 7, the link-enabled kernel)
+
+`cargo test --test work_drills -- --ignored --nocapture` at v1.29.55:
+drills 1–5 PASS (the totals, the null-not-zero, the erasure bytes, the
+share's redactions, the owner fence) and falsifier 6's live correction
+reads `current: 3` then `current: 2` — no cache survives. The links ride
+the same sheet: the pins (10) hold, and the watched use below is the one
+drill left.
+
 ## The honest not-run list
 
-- **Drill 6 (the watched use)** — a human, using the Today page (plan 04's
-  shell surface) for one working day. The round's own bar: "they filed
-  entries without being told how, and the sheet was accurate". Not
-  simulatable, not attested by the builder.
-- **Drill 2's repeat, plan 04's composer-offline falsifier (§4.8), the
-  locale-parity falsifier (§4.9), the ROUT_ROWS/a11y falsifier (§4.10)** —
-  the shell's round.
-- **Falsifier 11** — plan 05's capture links.
-- **The gzip midpoint movement** — the shell's round measures it (no shell
-  work landed here; the kernel wire is unchanged since plan 03's additive
-  paths).
+- **Drill 6 (the watched use)** — a human, using the Today page for one
+  working day. The round's own bar: "they filed entries without being told
+  how, and the sheet was accurate". ASKED day 7; the operator's answer is
+  recorded in the round ledger. Not simulatable, not attested by the
+  builder.
 - **A live deployment drill** (the watched instance's real store, not a
-  scratch file) — rides the plan-04/05 sessions.
+  scratch file) — rides the watched use.
+- **The mas-variant GUI launch** — the mas binary BUILT green (day 5, the
+  row-11 check: `cargo check --features mas`, then the full
+  `tauri build --features mas --no-bundle`, Finished release in 1m13s);
+  the rendered page's launch witness on the built app rides the operator's
+  next GUI session (the e2e proof covers the same web assets against a
+  real kernel).
 
 ## Where the evidence lives
 
@@ -55,6 +97,9 @@ the tree; `git status` clean at every wrap).
   `--ignored`; run with `cargo test --test work_drills -- --ignored
   --nocapture`).
 - The pins: `tests/work_entries.rs` (8), `tests/work_targets.rs` (7),
-  `tests/work_sheet.rs` (7) — all green in the default suite.
+  `tests/work_sheet.rs` (7), `tests/work_links.rs` (10) — all green in the
+  default suite; the shell's `today-page.test.ts` (10), `today-day.test.ts`
+  (1), `work-api.test.ts` (16) in the vitest suite.
+- The e2e: `shell/e2e/today.spec.ts` (chromium, the live-kernel drill).
 - The ledger: `plans/day-sheet/DAY_SHEET_ROUND_LEDGER_2026-12-13.md`
   (private).
