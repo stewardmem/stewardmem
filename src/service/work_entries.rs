@@ -766,22 +766,18 @@ pub fn update_entry(
 ) -> Result<EntryRow, WorkEntryError> {
     // The arbiters run BEFORE the tx opens: a refusal by name costs the
     // caller nothing and the store nothing.
-    let new_text = match &patch.text {
-        Some(t) => Some(bounded_text(t)?),
-        None => None,
-    };
-    let new_client = match &patch.client {
-        Some(c) => Some(bounded_label_field(c, MAX_ENTRY_CLIENT_BYTES)?),
-        None => None,
-    };
-    let new_ref = match &patch.ref_ {
-        Some(r) => Some(bounded_label_field(r, MAX_ENTRY_REF_BYTES)?),
-        None => None,
-    };
-    let new_minutes = match patch.minutes {
-        None => None,
-        Some(m) => Some(bounded_minutes(Some(m))?),
-    };
+    let new_text = patch.text.as_deref().map(bounded_text).transpose()?;
+    let new_client = patch
+        .client
+        .as_deref()
+        .map(|c| bounded_label_field(c, MAX_ENTRY_CLIENT_BYTES))
+        .transpose()?;
+    let new_ref = patch
+        .ref_
+        .as_deref()
+        .map(|r| bounded_label_field(r, MAX_ENTRY_REF_BYTES))
+        .transpose()?;
+    let new_minutes = bounded_minutes(patch.minutes)?;
     if let Some(k) = &patch.kind
         && !valid_entry_kind(k)
     {
