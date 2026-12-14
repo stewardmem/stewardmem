@@ -13,6 +13,51 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-14 — the agent lane reads again: stored role presets follow the shipped grant
+
+**Measured on the live kernel (v1.29.55):** `POST /recall` on the operator
+lane returned 3 hits for "memory" and for "launchd service port 8765"; the
+agent lane returned 0 for both. Every agent-token client (the Hermes
+provider, the `mcp` bridge in its default identity, an OpenClaw gateway on the
+agent token) had write-only memory.
+
+**Cause.** `agent@loopback` carries the `agent` role, so the role arm of
+`record_read_gate` decides its reads (not the role-less arm). The roles
+migration seeded presets `INSERT OR IGNORE`, so the served store still held
+the `agent` grant it was first seeded with in 2026-10:
+`can:["read","write","reject"]`, no `shared_pool`. Without `shared_pool`,
+`owner_filter:"all"` narrows to the caller's own subject, and no row is owned
+by `agent@loopback` (agent writes are proposals; approval stamps the
+approver). The same stale row still granted `reject`, which the shipped preset
+removed on 2026-10-12. Eight of seventeen stored presets differed from the
+shipped grants; the stored `controller` likewise lacked its shared-pool read.
+
+**Decision.** The agent class's read posture is the one already shipped and
+documented: the shared pool (every owner's `private`/`domain`/`team` rows in
+its domains), no Admin, no approve, no reject. No new grant, knob or route.
+
+**Fix.** `role::reconcile_presets` runs after the seed on every boot. A stored
+preset whose grant (every field but `description`) equals one an earlier tree
+shipped (`role::PRESET_GRANT_HISTORY`, 18 grants from `git log -- src/role.rs`)
+moves to the current grant, one transaction and one `reconcile` audit row
+(actor `migration`) per preset. Any other stored grant is an operator edit:
+kept byte-identical, named in a boot warn. A label-only edit of the current
+grant is kept. An audit failure fails the migration.
+
+**Pins (red first).** `tests/agent_lane_recall_pins.rs`: the upgraded store's
+agent gate has no owner predicate and admits NULL-owner and `loopback` rows,
+the stale `reject` is gone (red before the fix: `owner_in` was
+`["agent@loopback"]`); one audit row per upgrade, none on the next boot (red
+before: 0); an operator edit and a label-only edit survive. In `src/role.rs`:
+every history grant reconciles to the current one;
+`a_preset_grant_change_records_the_superseded_grant` pins a digest of the
+current grants so a grant change cannot land without its history row.
+
+**Not done here.** Profiles (`src/profile.rs`) seed the same way and can drift
+the same way. `public`-scoped rows are outside every role's scope set, the
+agent's included. The live store moves at the next kernel restart; the kernel
+was not restarted in this round.
+
 ## [1.29.55] — 2026-12-13 — the day sheet's round: the work-entry store family lands, the Today page ships, capture links ride the wire
 
 The day sheet ships: a person files short entries about what they handled,

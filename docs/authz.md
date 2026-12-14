@@ -136,8 +136,20 @@ claimed otherwise and were wrong.
 
 ## The seventeen fixed presets (`src/role.rs::PRESETS_RAW`)
 
-Seeded `INSERT OR IGNORE` at migration (operator edits survive a re-migration),
-parse-validated by `all_presets_parse_and_validate`:
+Seeded `INSERT OR IGNORE` at migration, parse-validated by
+`all_presets_parse_and_validate`, then reconciled on every boot
+(`role::reconcile_presets`): a stored preset whose grant (every field but
+`description`) equals a grant an earlier release shipped
+(`PRESET_GRANT_HISTORY`) moves to the current grant, with one `reconcile`
+audit row (actor `migration`). A grant no release shipped is an operator edit
+and is kept byte-identical; the boot log names it. Seeding alone froze every
+preset at the grant of the store's first boot: on a store first migrated in
+2026-10 the `agent` row had no `shared_pool`, so the agent lane recalled
+nothing, and it still held `reject`. The one edit the reconcile cannot tell
+apart is an operator who set a preset back to an exact earlier shipped grant;
+put a deliberate non-current posture under a new role name.
+`a_preset_grant_change_records_the_superseded_grant` fails on any grant
+change until the old grant is appended to the history.
 
 | Preset | Shape |
 |---|---|

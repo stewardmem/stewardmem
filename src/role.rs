@@ -540,6 +540,209 @@ pub const PRESETS_RAW: &[(&str, &str)] = &[
     ),
 ];
 
+/// The audit actor of a boot-time preset reconcile (no principal acts).
+pub const PRESET_RECONCILE_ACTOR: &str = "migration";
+
+/// Every grant a ship-with preset ever carried in an earlier tree, other than
+/// its current one: the evidence [`reconcile_presets`] uses to tell a stale
+/// seed from an operator edit.
+///
+/// The roles migration seeds presets with `INSERT OR IGNORE`, so a store first
+/// migrated before a preset moved kept the old grant on every later boot. On
+/// the served store (2026-12-14) eight of seventeen presets had drifted; the
+/// `agent` row still held the 2026-10-07 grant, without `shared_pool`, so the
+/// agent lane read only rows owned by `agent@loopback` (none exist) and every
+/// agent-token client recalled nothing. The same row still held `reject`,
+/// which the shipped preset had removed.
+///
+/// A grant is every field except `description` (display only, never
+/// interpreted). Entries are the verbatim shipped JSON, one per distinct
+/// grant, generated from `git log -- src/role.rs`. When a preset in
+/// [`PRESETS_RAW`] changes its grant, its previous JSON is appended here in
+/// the same commit: `a_preset_grant_change_records_the_superseded_grant` pins a
+/// digest of the current grants and fails on any grant change until the
+/// digest is moved, and its message says to append the old JSON here first.
+pub const PRESET_GRANT_HISTORY: &[(&str, &str)] = &[
+    // last in tree at fde40e33 (2026-10-10)
+    (
+        "admin",
+        r#"{"name":"admin","description":"Full control: every scope, every panel, every action","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","admin"],"panels_default":null,"panels_hidden":null,"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "admin",
+        r#"{"name":"admin","description":"Full control: every scope, every panel, every action","scopes":["private","domain","team"],"owner_filter":"all","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","admin"],"panels_default":null,"panels_hidden":null,"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at dea28e1b (2026-10-19)
+    (
+        "admin",
+        r#"{"name":"admin","description":"Full control: every scope, every panel, every action","scopes":["private","domain","team"],"owner_filter":"all","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","admin","shared_pool"],"panels_default":null,"panels_hidden":null,"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at 23cc1167 (2026-09-25)
+    (
+        "agent",
+        r#"{"name":"agent","description":"Front-line worker: sees only their own private memory, can write + decide their own drafts","scopes":["private"],"owner_filter":"self","can":["read","write","reject"],"panels_default":["overview","ingest","recall","health"],"panels_hidden":["audit","subjects"],"tools_allowed":["ump.recall","ump.get","ump.feedback"]}"#,
+    ),
+    // last in tree at 707e8a04 (2026-10-10)
+    (
+        "agent",
+        r#"{"name":"agent","description":"Front-line worker: reads and writes across the shared memory pool (no Admin, no approve), the gateway's standing identity","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","reject"],"panels_default":["overview","ingest","recall","health"],"panels_hidden":["audit","subjects"],"tools_allowed":["ump.recall","ump.get","ump.feedback"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "agent",
+        r#"{"name":"agent","description":"Front-line worker: reads and writes across the shared memory pool (no Admin, no approve, no reject — the review queue is not the agent's to prune), the gateway's standing identity","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write"],"panels_default":["overview","ingest","recall","health"],"panels_hidden":["audit","subjects"],"tools_allowed":["ump.recall","ump.get","ump.feedback"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "bpo-ops",
+        r#"{"name":"bpo-ops","description":"BPO operations: read-only capacity/connector/queue/breach board across all clients","scopes":["private","domain","team"],"owner_filter":"all","can":["read"],"panels_default":["overview","health"],"panels_hidden":["subjects"],"tools_allowed":["ump.recall"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "client-auditor",
+        r#"{"name":"client-auditor","description":"A client's compliance team: read-only view of exactly one client domain","scopes":["private","domain","team"],"owner_filter":"all","can":["read"],"panels_default":["overview","health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get"]}"#,
+    ),
+    // last in tree at fde40e33 (2026-10-10)
+    (
+        "controller",
+        r#"{"name":"controller","description":"Data Controller: daily operational control, broad actions, retention enforcement","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge"],"panels_default":null,"panels_hidden":["security"],"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "controller",
+        r#"{"name":"controller","description":"Data Controller: daily operational control, broad actions, retention enforcement","scopes":["private","domain","team"],"owner_filter":"all","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge"],"panels_default":null,"panels_hidden":["security"],"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at dea28e1b (2026-10-19)
+    (
+        "controller",
+        r#"{"name":"controller","description":"Data Controller: daily operational control, broad actions, retention enforcement","scopes":["private","domain","team"],"owner_filter":"all","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","shared_pool"],"panels_default":null,"panels_hidden":["security"],"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "dpo",
+        r#"{"name":"dpo","description":"Data Protection Officer: runs DSARs, no routine write, read + export + calibrate","scopes":["private","domain","team"],"owner_filter":"all","can":["read","dsar_export","calibrate"],"panels_default":["overview","recall","data","subjects","audit","health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.feedback"]}"#,
+    ),
+    // last in tree at dea28e1b (2026-10-19)
+    (
+        "dpo",
+        r#"{"name":"dpo","description":"Data Protection Officer: runs DSARs, no routine write, read + export + calibrate","scopes":["private","domain","team"],"owner_filter":"self","can":["read","dsar_export","calibrate"],"panels_default":["overview","recall","data","subjects","audit","health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.feedback"]}"#,
+    ),
+    // last in tree at fde40e33 (2026-10-10)
+    (
+        "solo",
+        r#"{"name":"solo","description":"SMB owner: all panels, all actions, unrestricted data (the simplest default)","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","admin"],"panels_default":["overview","ingest","recall","search","graph","review","procedures","connectors","security","audit","data","subjects","health","system"],"panels_hidden":null,"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at a24c122c (2026-10-12)
+    (
+        "solo",
+        r#"{"name":"solo","description":"SMB owner: all panels, all actions, unrestricted data (the simplest default)","scopes":["private","domain","team"],"owner_filter":"all","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","admin"],"panels_default":["overview","ingest","recall","search","graph","review","procedures","connectors","security","audit","data","subjects","health","system"],"panels_hidden":null,"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at dea28e1b (2026-10-19)
+    (
+        "solo",
+        r#"{"name":"solo","description":"SMB owner: all panels, all actions, unrestricted data (the simplest default)","scopes":["private","domain","team"],"owner_filter":"all","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export","purge","admin","shared_pool"],"panels_default":["overview","ingest","recall","search","graph","review","procedures","connectors","security","audit","data","subjects","health","system"],"panels_hidden":null,"tools_allowed":["*"]}"#,
+    ),
+    // last in tree at fde40e33 (2026-10-10)
+    (
+        "supervisor",
+        r#"{"name":"supervisor","description":"Call-center lead: sees only their agents' rows (manages claim), approves/rejects their queue","scopes":["private","domain","team"],"owner_filter":"reports","can":["read","write","approve","reject","calibrate","release_quarantine","dsar_export"],"panels_default":["overview","review","recall","security","audit","data","health"],"panels_hidden":["subjects"],"tools_allowed":["ump.recall","ump.get","ump.revise","ump.feedback","ump.remember"]}"#,
+    ),
+    // last in tree at dea28e1b (2026-10-19)
+    (
+        "supervisor",
+        r#"{"name":"supervisor","description":"Call-center lead: sees only their agents' rows (manages claim), approves/rejects their queue","scopes":["private","domain","team"],"owner_filter":"reports","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export"],"panels_default":["overview","review","recall","security","audit","data","health"],"panels_hidden":["subjects"],"tools_allowed":["ump.recall","ump.get","ump.revise","ump.feedback","ump.remember"]}"#,
+    ),
+];
+
+/// The authority half of a role: everything but the display label.
+fn grant_of(name: &str, json: &str) -> Option<Role> {
+    let mut r: Role = serde_json::from_str(json).ok()?;
+    r.name = name.to_string();
+    r.description = None;
+    Some(r)
+}
+
+/// What one boot's [`reconcile_presets`] did.
+#[derive(Debug, Default, PartialEq)]
+pub struct PresetReconcile {
+    /// Presets moved from a superseded shipped grant to the current one.
+    pub upgraded: Vec<String>,
+    /// Presets whose stored grant no release shipped: operator edits, kept.
+    pub kept_edited: Vec<String>,
+}
+
+/// Move every stored preset that still carries a SUPERSEDED SHIPPED grant
+/// (one in [`PRESET_GRANT_HISTORY`]) to its current grant in
+/// [`PRESETS_RAW`], one transaction and one `reconcile` audit row per preset.
+///
+/// A stored grant that equals the current one is left alone, label included.
+/// A stored grant that no release shipped is an operator edit: it is left
+/// byte-identical and reported in `kept_edited` (the boot log names it), so
+/// an operator posture is never overwritten. The one edit this cannot tell
+/// apart is an operator who set a preset back to an exact earlier shipped
+/// grant; a deliberate non-current posture belongs under a new role name.
+///
+/// Errors (storage, audit) propagate: a reconcile that cannot audit does not
+/// write.
+pub fn reconcile_presets(conn: &mut Connection) -> Result<PresetReconcile, String> {
+    let mut out = PresetReconcile::default();
+    for (name, current_json) in PRESETS_RAW {
+        let current = grant_of(name, current_json)
+            .ok_or_else(|| format!("shipped preset '{name}' does not parse"))?;
+        let stored_json: String =
+            match conn.query_row("SELECT json FROM roles WHERE name = ?1", [name], |r| {
+                r.get(0)
+            }) {
+                Ok(j) => j,
+                Err(rusqlite::Error::QueryReturnedNoRows) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+        let Some(stored) = grant_of(name, &stored_json) else {
+            // Unreadable: `load` already fails closed on it. Not ours to fix.
+            out.kept_edited.push((*name).to_string());
+            continue;
+        };
+        if stored == current {
+            continue;
+        }
+        let shipped_before = PRESET_GRANT_HISTORY
+            .iter()
+            .filter(|(n, _)| n == name)
+            .any(|(n, j)| grant_of(n, j).as_ref() == Some(&stored));
+        if !shipped_before {
+            out.kept_edited.push((*name).to_string());
+            continue;
+        }
+        // IMMEDIATE (the write-discipline law); the UPDATE also re-checks the
+        // stored JSON, so a concurrent edit since the read is never overwritten.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let moved = tx
+            .execute(
+                "UPDATE roles SET json = ?2 WHERE name = ?1 AND json = ?3",
+                rusqlite::params![name, current_json, stored_json],
+            )
+            .map_err(|e| e.to_string())?;
+        if moved == 1 {
+            crate::audit::record_tenant_checked(
+                &tx,
+                crate::audit::AuditKind::Reconcile,
+                PRESET_RECONCILE_ACTOR,
+                &format!("role:{name}"),
+                crate::audit::AuditStatus::Ok,
+                "role_preset_reconciled",
+                crate::audit::DEFAULT_TENANT,
+            )
+            .map_err(|e| format!("preset '{name}' reconcile not audited: {e}"))?;
+            tx.commit().map_err(|e| e.to_string())?;
+            out.upgraded.push((*name).to_string());
+        }
+    }
+    Ok(out)
+}
+
 /// The parsed view of the ship-with roles (`PRESETS_RAW`), used by tests. A
 /// preset that fails to parse is skipped; `all_presets_parse_and_validate`
 /// pins `presets().len() == PRESETS_RAW.len()`, so a malformed preset fails
@@ -571,6 +774,90 @@ mod tests {
 
     fn manages(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The digest of every current preset GRANT (description excluded).
+    fn current_grant_digest() -> String {
+        let mut grants: Vec<String> = PRESETS_RAW
+            .iter()
+            .map(|(n, j)| serde_json::to_string(&grant_of(n, j).expect("preset parses")).unwrap())
+            .collect();
+        grants.sort();
+        format!(
+            "{:016x}",
+            xxhash_rust::xxh3::xxh3_64(grants.join("\n").as_bytes())
+        )
+    }
+
+    /// A shipped preset's grant moved: a store seeded before the move keeps
+    /// the old grant unless the reconcile can recognise it. This digest moves
+    /// with any grant change (labels excluded), so the change cannot land
+    /// without someone reading this message.
+    #[test]
+    fn a_preset_grant_change_records_the_superseded_grant() {
+        assert_eq!(
+            current_grant_digest(),
+            "cf9f62d0665d1735",
+            "a ship-with preset's grant changed. Append its PREVIOUS shipped JSON \
+             to PRESET_GRANT_HISTORY (so `reconcile_presets` upgrades stores \
+             seeded with it), then set this digest to the value on the left."
+        );
+    }
+
+    #[test]
+    fn the_grant_history_is_well_formed() {
+        let names: Vec<&str> = PRESETS_RAW.iter().map(|(n, _)| *n).collect();
+        let mut seen: Vec<Role> = Vec::new();
+        for (name, json) in PRESET_GRANT_HISTORY {
+            assert!(
+                names.contains(name),
+                "history names a ship-with preset: {name}"
+            );
+            let g = grant_of(name, json).unwrap_or_else(|| panic!("history row for {name} parses"));
+            validate(&g).unwrap_or_else(|e| panic!("history row for {name} is a valid role: {e}"));
+            let current = PRESETS_RAW.iter().find(|(n, _)| n == name).unwrap().1;
+            assert_ne!(
+                Some(&g),
+                grant_of(name, current).as_ref(),
+                "a history row for {name} equals the current grant: it would be a no-op"
+            );
+            assert!(!seen.contains(&g), "duplicate history grant for {name}");
+            seen.push(g);
+        }
+    }
+
+    /// Unit view of the boot reconcile on the bare `roles` table (the
+    /// end-to-end pins, through the real migration and gate, are
+    /// `tests/agent_lane_recall_pins.rs`). Every superseded shipped grant
+    /// upgrades; nothing else moves.
+    #[test]
+    fn every_superseded_shipped_grant_reconciles_to_the_current_one() {
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = Connection::open_in_memory().expect("db");
+        crate::migration::run_migration(&mut conn, crate::config::DB_MMAP_SIZE_MIB)
+            .expect("migration");
+        for (name, json) in PRESET_GRANT_HISTORY {
+            conn.execute(
+                "INSERT INTO roles(name, json) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET json = excluded.json",
+                rusqlite::params![name, json],
+            )
+            .unwrap();
+            let r = reconcile_presets(&mut conn).expect("reconcile");
+            assert_eq!(r.upgraded, vec![name.to_string()], "{name}: {json}");
+            assert!(r.kept_edited.is_empty());
+            let current = PRESETS_RAW.iter().find(|(n, _)| n == name).unwrap().1;
+            let stored: String = conn
+                .query_row("SELECT json FROM roles WHERE name = ?1", [name], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(stored, *current);
+        }
+        assert_eq!(
+            reconcile_presets(&mut conn).unwrap(),
+            PresetReconcile::default()
+        );
     }
 
     #[test]
