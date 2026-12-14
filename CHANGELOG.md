@@ -15,9 +15,31 @@ were when the round landed — not because the work is still unreleased.
 
 ## [1.29.55] — 2026-12-13 — the day sheet's round: the work-entry store family lands, the Today page ships, capture links ride the wire
 
-**Engineering record** (the two-layers note above). A person files entries
-about what they handled, sets targets, and shares one honest day sheet. The
-substrate is the kernel's; the shell's Today page is plan 04, later.
+The day sheet ships: a person files short entries about what they handled,
+sets targets for the day, and copies one honest, redacted sheet for someone
+else. The shell gains the Today page (hidden until you reveal it), and an
+entry can link to one of your own conversations or an article instead of
+re-describing it.
+
+### Release notes
+
+**New**
+
+- **Today, a person's own work record.** A quiet surface where you file one
+  line about what you handled, watch the day's entries accumulate, see your
+  targets as progress, and copy one honest day sheet for someone else —
+  redacted before it leaves the window, references left out. Entries can be
+  corrected and removed inline. The page ships hidden: right-click the
+  sidebar (or the View menu) to reveal it.
+- **Add from this chat.** A conversation can hand its first message to the
+  Today page as a draft — you edit it, then file it. Nothing is filed for
+  you.
+- **Capture links.** An entry can point at one of your own chat sessions or
+  a knowledge article instead of re-describing it. The link is checked when
+  you file and resolved when you read; if the target is later erased, the
+  entry stays and the link simply reads as removed.
+
+### Engineering record
 
 ### Added
 
@@ -93,15 +115,39 @@ substrate is the kernel's; the shell's Today page is plan 04, later.
   RED on day 1 against a nonexistent feature and flipped green with the wire.
 - Plan 02's seven and plan 03's seven likewise (`tests/work_targets.rs`,
   `tests/work_sheet.rs`) — red first, each.
-- The erasure byte-drills (chat and entries) grep the raw bytes of the DB,
-  the WAL and a fresh `VACUUM INTO` backup after a strict-posture purge: the
-  canary is absent everywhere.
 - Plan 05's ten pins (`tests/work_links.rs`) were written RED against the
   pre-link wire — nine failed for the preregistered reason (no link
   vocabulary), the structural scan held green — and flipped green with the
   handlers. The plan's shell-side pin
   (`add_from_chat_prefills_and_lets_the_person_edit`) runs in the shell's
   own suite, where the chat page lives.
+- The erasure byte-drills (chat and entries) grep the raw bytes of the DB,
+  the WAL and a fresh `VACUUM INTO` backup after a strict-posture purge: the
+  canary is absent everywhere.
+
+### Engineering record
+
+Range `v1.29.54..1.29.55` (the cut is untagged; HEAD at the wrap). The
+day-sheet round landed in three sessions on the calendar days 1–7; the
+commit map is each plan's own code map, one commit per row. The full chain:
+`93e499e4` (the other session's landing the round rode), `36d6d89d` `45caee0b`
+`b7e15548` (day 1: the card scanner, the chat erasure, the quarantine purge
++ the audits in tx), `2436dc97` `87d7a537` (day 1: the plan-01 preregs and
+the census re-derivation), `f3c005d7` `33e5db88` `23aad04c` `45f7c0f0`
+`eb590c43` `76d48dc8` `5d4c836f` `6ebf2e55` `c81b8c5b` `bf03dc8a` (day 2:
+plan 01's store family — schema, core, handlers, erasure, wire, and the
+gates' aftermath), `50e67a0b` `0d14b458` `01927191` `afa28ff7` `b301b165`
+`0c92d6f7` `d13c7222` `d2cc29c2` `bbf97e82` `23931e42` (days 3–4: plans 02
+and 03, the drills harness, the census and the evidence file), `73b0a5f5`
+`744aa7fc` `a8a9f20e` `a6502f99` `3feb8856` `43829b13` `42290b40` `ea4a5fab`
+`3a0204e8` `15975d73` `ae8cdc83` `46689d08` (day 5: plan 04, the Today page,
+its wire, its pins, its census row, its e2e proof), `3f37c059` `36e10517`
+`ac80e279` `c81947cc` `3f9e2beb` `bf9c7ec8` `fb5ece3a` `1b0e7aa7` `9841fa3f`
+(day 6: plan 05, the capture links, red pins first), `ab84b4bd` `e386e086`
+(day 4's bench,migrate findings), `dcb77b93` (the badge re-derivation), and
+this release commit. Every user-facing shape is named in the Release notes
+above; the rest are the pins, the census re-derivations, the gates'
+aftermath, and the evidence trail the rounds keep.
 
 ## [1.29.54] — 2026-12-12 — the shell's polish round and the audit fixes land, and the knowledge ingest GUI joins Settings
 
