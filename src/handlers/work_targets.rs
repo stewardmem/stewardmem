@@ -154,12 +154,14 @@ pub async fn create_target(
             &mut conn,
             &scope,
             &actor,
-            &req.kind,
-            &req.label,
-            &req.due_day,
-            req.count_target,
-            &req.entry_kind,
-            &req.entry_client,
+            &work_targets::TargetDraft {
+                kind: &req.kind,
+                label: &req.label,
+                due_day: &req.due_day,
+                count_target: req.count_target,
+                entry_kind: &req.entry_kind,
+                entry_client: &req.entry_client,
+            },
             now,
         )
         .map_err(map_target_err)?;

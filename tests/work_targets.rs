@@ -282,7 +282,7 @@ fn progress_follows_a_corrected_entry() {
         &srv,
         Some(&alice),
         "GET",
-        &format!("/work/targets"),
+        "/work/targets",
         "",
     ));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("list json");

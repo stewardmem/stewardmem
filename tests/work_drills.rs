@@ -332,7 +332,7 @@ fn drill_3_erasure_end_to_end() {
     // run on the live store.
     let conn = srv.state.pool.get().expect("conn");
     let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    let db_bytes = std::fs::read(&srv.dir.path().join("brain.db")).expect("db bytes");
+    let db_bytes = std::fs::read(srv.dir.path().join("brain.db")).expect("db bytes");
     let wal_bytes = std::fs::read(srv.dir.path().join("brain.db-wal")).unwrap_or_default();
     let backup_path = srv.dir.path().join("drill3-backup.db");
     brain_server::backup::vacuum_into(&conn, &backup_path).expect("backup");

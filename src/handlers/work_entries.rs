@@ -22,7 +22,7 @@ use crate::service::work_entries::{self, EntryDraft, EntryPatch, WorkEntryError,
 fn parse_request_link(value: Option<&serde_json::Value>) -> Result<Option<WorkLink>, HandlerError> {
     match value {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(v) => work_entries::parse_link(v).map_err(|e| map_entry_err(e)),
+        Some(v) => work_entries::parse_link(v).map_err(map_entry_err),
     }
 }
 use crate::AppState;

@@ -545,7 +545,7 @@ pub fn link_wire(conn: &Connection, link_json: Option<&str>) -> Option<serde_jso
 /// The page's fence (the bounds law): limit 0 means "the default", a limit
 /// over the cap or a negative offset refuses.
 pub fn bounded_page(limit: i64, offset: i64) -> Result<(i64, i64), WorkEntryError> {
-    if offset < 0 || limit < 0 || limit > MAX_PAGE_LIMIT {
+    if offset < 0 || !(0..=MAX_PAGE_LIMIT).contains(&limit) {
         return Err(WorkEntryError::PageInvalid);
     }
     let limit = if limit == 0 { DEFAULT_LIST_LIMIT } else { limit };
@@ -780,10 +780,10 @@ pub fn update_entry(
         None => None,
         Some(m) => Some(bounded_minutes(Some(m))?),
     };
-    if let Some(k) = &patch.kind {
-        if !valid_entry_kind(k) {
-            return Err(WorkEntryError::KindInvalid(k.to_owned()));
-        }
+    if let Some(k) = &patch.kind
+        && !valid_entry_kind(k)
+    {
+        return Err(WorkEntryError::KindInvalid(k.to_owned()));
     }
     // The patch's link, three states (plan 05): None leaves it, Some(None)
     // clears it, Some(Some(link)) sets it — the set/clear arm is verified

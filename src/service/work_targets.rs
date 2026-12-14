@@ -274,33 +274,39 @@ fn checkin_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CheckinRow> {
     })
 }
 
+/// The create request's free-label fields, folded the entries store's way
+/// (`EntryDraft`): the wire hands the struct, the store holds the laws.
+pub struct TargetDraft<'a> {
+    pub kind: &'a str,
+    pub label: &'a str,
+    pub due_day: &'a str,
+    pub count_target: Option<i64>,
+    pub entry_kind: &'a str,
+    pub entry_client: &'a str,
+}
+
 /// Set one target. The write and its audit row share one IMMEDIATE tx.
 pub fn create_target(
     conn: &mut Connection,
     scope: &OwnerScope,
     owner: &str,
-    kind: &str,
-    label: &str,
-    due_day: &str,
-    count_target: Option<i64>,
-    entry_kind: &str,
-    entry_client: &str,
+    draft: &TargetDraft<'_>,
     now_unix: i64,
 ) -> Result<TargetRow, WorkTargetError> {
     // The arbiters run before the tx opens (the entries store's law). The
     // filter fields are free labels the person typed: byte-capped, trimmed,
     // never a join key.
-    validate_create(kind, label, due_day, count_target)?;
-    let label = bounded_target_label(label)?;
-    let entry_kind = entry_kind.trim().to_owned();
-    let entry_client = entry_client.trim().to_owned();
+    validate_create(draft.kind, draft.label, draft.due_day, draft.count_target)?;
+    let label = bounded_target_label(draft.label)?;
+    let entry_kind = draft.entry_kind.trim().to_owned();
+    let entry_client = draft.entry_client.trim().to_owned();
     let _ = scope; // the fence decides whose rows the reader sees; the writer stamps owner
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT INTO work_targets(owner, kind, label, due_day, count_target, entry_kind, entry_client, state, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, ?8)",
-        params![owner, kind, label, due_day, count_target, entry_kind, entry_client, now_unix],
+        params![owner, draft.kind, label, draft.due_day, draft.count_target, entry_kind, entry_client, now_unix],
     )?;
     let id = tx.last_insert_rowid();
     crate::audit::record_tenant_checked(

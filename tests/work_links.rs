@@ -245,7 +245,6 @@ fn an_unknown_link_key_is_refused_by_name() {
 fn a_link_to_another_owners_chat_is_refused() {
     let srv = build_server();
     let alice = mint(&srv, "wl-a2", "alice", &["read:global/*", "write:global/*"], &[]);
-    let bob = mint(&srv, "wl-b", "bob", &["read:global/*", "write:global/*"], &[]);
     rt(have_chat_session(&srv, "bob", "s-bobsession01", "Bob's own question"));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-bobsession01" });
     let (status, body, _) = rt(file_entry(&srv, &alice, entry_body(Some(link))));

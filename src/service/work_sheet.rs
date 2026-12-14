@@ -86,9 +86,9 @@ impl DaySheet {
                 json!({
                     "id": e.id,
                     "kind": e.kind,
-                    "text": crate::gate::sanitize_read(&e.text, false, &principal),
-                    "client": crate::gate::sanitize_read(&e.client, false, &principal),
-                    "ref": crate::gate::sanitize_read(&e.ref_, false, &principal),
+                    "text": crate::gate::sanitize_read(&e.text, false, principal),
+                    "client": crate::gate::sanitize_read(&e.client, false, principal),
+                    "ref": crate::gate::sanitize_read(&e.ref_, false, principal),
                     "minutes": e.minutes,
                     "source": e.source,
                 })
@@ -101,7 +101,7 @@ impl DaySheet {
                 json!({
                     "id": t.id,
                     "kind": t.kind,
-                    "label": crate::gate::sanitize_read(&t.label, false, &principal),
+                    "label": crate::gate::sanitize_read(&t.label, false, principal),
                     "due_day": t.due_day,
                     "state": t.state,
                     "progress": {
