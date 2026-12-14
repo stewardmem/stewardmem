@@ -1,0 +1,9 @@
+name: stewardmem
+version: 0.1.0
+description: "StewardMem long-term memory: recall before each model call, review-queue capture after each turn, and three memory tools. Talks to a local brain-server kernel over HTTP."
+hooks:
+  - system_prompt_block
+  - prefetch
+  - sync_turn
+  - on_memory_write
+  - shutdown

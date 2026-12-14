@@ -195,6 +195,9 @@ type FixtureConsumer = {
 	lane: { workflow: string; command: string } | null;
 	/** The evidence that the consumer actually READS this fixture. */
 	reads: string;
+	/** Where that evidence lives when it is not the consumer itself: a module
+	 * that carries the predicate is held to the fixture by its TEST. */
+	witness?: string;
 };
 
 const invisibleFixture = JSON.parse(
@@ -224,7 +227,18 @@ const consumers: FixtureConsumer[] = [
 		path: 'shell/src/lib/sanitize.ts',
 		tree: 'this repo',
 		lane: { workflow: '.github/workflows/shell.yml', command: 'pnpm test' },
-		reads: 'shell/tests/sanitize.test.ts reads the fixture and holds the vendored predicate to it'
+		reads: 'shell/tests/sanitize.test.ts reads the fixture and holds the vendored predicate to it',
+		witness: 'shell/tests/sanitize.test.ts'
+	},
+	{
+		path: 'integrations/hermes/stewardmem/sanitize.py',
+		tree: 'this repo',
+		lane: {
+			workflow: '.github/workflows/plugin.yml',
+			command: 'python3 -m unittest discover -s integrations/hermes/tests'
+		},
+		reads: 'plugin/fixtures/invisible-classes.json',
+		witness: 'integrations/hermes/tests/test_stewardmem.py'
 	}
 ];
 
@@ -263,13 +277,12 @@ describe('the invisible-set drift alarm has live trees', () => {
 			} catch {
 				source = '';
 			}
-			// The plugin's consumer IS the fixture's own reader; the shell's
-			// consumer is its TEST (the module carries the predicate, the test
-			// holds it to the fixture).
-			const witness =
-				consumer.path === 'shell/src/lib/sanitize.ts'
-					? readFileSync(join(repoRoot, 'shell/tests/sanitize.test.ts'), 'utf8')
-					: source;
+			// The plugin's consumer IS the fixture's own reader; the shell's and
+			// the Hermes provider's consumers are their TESTS (the module carries
+			// the predicate, the test holds it to the fixture).
+			const witness = consumer.witness
+				? readFileSync(join(repoRoot, consumer.witness), 'utf8')
+				: source;
 			expect(
 				witness.includes(consumer.reads) || witness.includes('invisible-classes.json'),
 				`${consumer.path} no longer reads plugin/fixtures/invisible-classes.json`

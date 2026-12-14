@@ -53,3 +53,18 @@ jobs:
 
       - name: The plugin's suite
         run: npm test
+
+  # The Hermes Agent memory provider (integrations/hermes/). Standard library
+  # Python only, so the runner's own python3 is enough: no install step, no
+  # lockfile. The suite reads the shared fixtures above (invisible set,
+  # hostile elements), the kernel's fence markers and the MCP bridge's token
+  # lanes, so it rides the same every-push trigger as the plugin's lane.
+  hermes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The Hermes provider's suite
+        run: python3 -m unittest discover -s integrations/hermes/tests -v
