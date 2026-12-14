@@ -873,6 +873,22 @@ test('no other sidecar uses the gjc entitlements', () => {
 	expect(masConf).not.toContain('gjc');
 });
 
+/**
+ * The App Store helpers inherit the app's sandbox: exactly app-sandbox +
+ * inherit. Any other sandbox key (network, files) or an identity key makes
+ * the system abort the child, or ITMS-90885 refuse the upload. Measured
+ * 2026-12-14: without inherit the kernel died at launch with SIGTRAP.
+ */
+test('the mas sidecar entitlements are exactly app-sandbox + inherit', () => {
+	const plist = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements-sidecar.plist'), 'utf8');
+	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
+	const keys = [...body.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
+	expect(keys).toEqual(['com.apple.security.app-sandbox', 'com.apple.security.inherit']);
+	expect(body).not.toContain('<false');
+	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+	expect(mas).toContain("grep 'com.apple.security.inherit'");
+});
+
 /** Both CI app lanes seal gjc BEFORE the metallib placement and the verify walk. */
 test('the CI app lanes seal gjc before the verify walk', () => {
 	for (const workflow of ['release.yml', 'shell.yml']) {

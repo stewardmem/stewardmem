@@ -219,7 +219,7 @@ scripts/stage-metallib-bundle.sh "$APP" --staged shell/src-tauri/binaries
 # executable carrying an application-identifier but no provisioning profile
 # of its own is REFUSED for TestFlight (nested helpers never carry
 # profiles; the profile embeds in the main bundle alone). The fix: re-sign
-# the sidecars with the REDUCED entitlements (sandbox + network, NO
+# the sidecars with the REDUCED entitlements (app-sandbox + inherit only, NO
 # identity keys), then re-sign the parent — nested-binary changes require
 # re-sealing the bundle.
 IDENTITY_NAME="${IDENTITY_LINE#*\"}"
@@ -268,7 +268,7 @@ codesign --force --options runtime --timestamp \
   --entitlements shell/src-tauri/Entitlements.plist \
   --sign "$IDENTITY_NAME" "$APP" \
   || fail "the bundle could not be re-sealed after the nested re-sign."
-echo ">> nested executables re-signed: sandbox + network, NO application-identifier (ITMS-90885)"
+echo ">> nested executables re-signed: app-sandbox + inherit, NO application-identifier (ITMS-90885)"
 
 # ── 5. The verification: the store's shape, ON the bytes ──────────────────
 echo ">> verifying the MAS edition's shape…"
@@ -309,6 +309,10 @@ for f in "${NESTED_BINS[@]}"; do
   else
     codesign -d --entitlements - "$f" 2>/dev/null | grep 'app-sandbox' >/dev/null \
       || fail "the nested executable $b lost its sandbox entitlement in the re-sign."
+    # Without inherit the sandboxed kernel dies at launch (SIGTRAP in
+    # _libsecinit_appsandbox, measured 2026-12-14).
+    codesign -d --entitlements - "$f" 2>/dev/null | grep 'com.apple.security.inherit' >/dev/null \
+      || fail "the nested executable $b lacks com.apple.security.inherit — a helper a sandboxed app launches dies at launch without it."
   fi
 done
 # The excision, proven on the bytes: the updater's own strings (its source
