@@ -548,8 +548,7 @@ mod tests {
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM work_entries"), 0);
 
         let db_bytes = std::fs::read(tmp.path()).unwrap();
-        let wal_bytes =
-            std::fs::read(format!("{}-wal", tmp.path().display())).unwrap_or_default();
+        let wal_bytes = std::fs::read(format!("{}-wal", tmp.path().display())).unwrap_or_default();
         let backup_path = std::env::temp_dir().join(format!(
             "dsar-entry-drill-{}-{}.db",
             std::process::id(),
@@ -603,7 +602,10 @@ mod tests {
         tx.commit().unwrap();
         assert_eq!(rep.chat_rows, 3, "one session + both of its turns");
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM chat_sessions WHERE label = 'other chat'"),
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM chat_sessions WHERE label = 'other chat'"
+            ),
             1,
             "the session that carries nothing of the subject survives"
         );
@@ -642,7 +644,10 @@ mod tests {
             seed_chat(
                 &conn,
                 "support thread",
-                &[&format!("{subject} sent the invoice; ref {canary}"), "closing the thread"],
+                &[
+                    &format!("{subject} sent the invoice; ref {canary}"),
+                    "closing the thread",
+                ],
             );
         }
         let mut conn = pool.get().unwrap();
@@ -651,13 +656,15 @@ mod tests {
             &mut conn, "global", subject, "purge", false, now, false, None, false, "loopback",
         )
         .unwrap();
-        assert_eq!(run.workflow_rows, 3, "the chat footprint is the honest number");
+        assert_eq!(
+            run.workflow_rows, 3,
+            "the chat footprint is the honest number"
+        );
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM chat_turns"), 0);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM chat_sessions"), 0);
 
         let db_bytes = std::fs::read(tmp.path()).unwrap();
-        let wal_bytes =
-            std::fs::read(format!("{}-wal", tmp.path().display())).unwrap_or_default();
+        let wal_bytes = std::fs::read(format!("{}-wal", tmp.path().display())).unwrap_or_default();
         let backup_path = std::env::temp_dir().join(format!(
             "dsar-drill-backup-{}-{}.db",
             std::process::id(),

@@ -6,17 +6,17 @@
 //! `work_sheet_share`, and the chain hashes target and detail, so the
 //! sheet text never rides the chain.
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-use crate::handlers::auth::OptPrincipal;
+use crate::AppState;
 use crate::handlers::HandlerError;
+use crate::handlers::auth::OptPrincipal;
 use crate::service::chat_sessions::OwnerScope;
 use crate::service::{work_entries, work_sheet};
-use crate::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct SheetQuery {
@@ -67,12 +67,12 @@ pub async fn get_day_sheet(
         // open targets due on or after the day. The link resolution rides
         // the same task — the entries' links carry their titles and the
         // resolved flag (plan 05: the sheet folds the day WITH its links).
-        let (mut entries, _total) =
-            work_entries::list_entries(&conn, &scope, Some(&day), 50, 0)
-                .map_err(crate::handlers::work_entries::map_entry_err)?;
+        let (mut entries, _total) = work_entries::list_entries(&conn, &scope, Some(&day), 50, 0)
+            .map_err(crate::handlers::work_entries::map_entry_err)?;
         entries.reverse();
-        let targets = crate::service::work_targets::list_targets(&conn, &scope, Some(&day), Some("open"))
-            .map_err(crate::handlers::work_targets::map_target_err)?;
+        let targets =
+            crate::service::work_targets::list_targets(&conn, &scope, Some(&day), Some("open"))
+                .map_err(crate::handlers::work_targets::map_target_err)?;
         let sheet = work_sheet::day_sheet(entries, targets, &day);
         let mut wire = sheet.to_json(&principal.0);
         if let Some(obj) = wire.as_object_mut()
@@ -110,12 +110,18 @@ pub async fn share_day_sheet(
         ));
     };
     let req: ShareRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request("work_share_invalid", format!("the body is not a share: {e}"))
+        HandlerError::bad_request(
+            "work_share_invalid",
+            format!("the body is not a share: {e}"),
+        )
     })?;
     if !valid_sheet_day(&req.day) {
         return Err(HandlerError::bad_request(
             "work_day_invalid",
-            format!("the day is {:?}; the shape is YYYY-MM-DD, a real calendar day", req.day),
+            format!(
+                "the day is {:?}; the shape is YYYY-MM-DD, a real calendar day",
+                req.day
+            ),
         ));
     }
     let format = req.format.as_deref().unwrap_or("markdown");
@@ -143,9 +149,8 @@ pub async fn share_day_sheet(
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("transaction failed: {e}")))?;
-        let (mut entries, _total) =
-            work_entries::list_entries(&tx, &scope, Some(&day), 50, 0)
-                .map_err(crate::handlers::work_entries::map_entry_err)?;
+        let (mut entries, _total) = work_entries::list_entries(&tx, &scope, Some(&day), 50, 0)
+            .map_err(crate::handlers::work_entries::map_entry_err)?;
         entries.reverse();
         let targets =
             crate::service::work_targets::list_targets(&tx, &scope, Some(&day), Some("open"))

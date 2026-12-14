@@ -48,7 +48,10 @@ fn build_server() -> TestServer {
     std::fs::create_dir_all(&key_dir).expect("key dir");
     std::fs::write(
         key_dir.join("matrix-kid.pem"),
-        pub_key.to_public_key_pem(LineEnding::LF).unwrap().as_bytes(),
+        pub_key
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap()
+            .as_bytes(),
     )
     .expect("pub pem");
     let key_path = key_dir.join("matrix-kid.key");
@@ -100,7 +103,11 @@ fn build_server() -> TestServer {
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
     });
-    TestServer { _dir: dir, state, priv_key }
+    TestServer {
+        _dir: dir,
+        state,
+        priv_key,
+    }
 }
 
 fn mint(srv: &TestServer, jti: &str, sub: &str, scopes: &[&str], roles: &[&str]) -> String {
@@ -149,12 +156,20 @@ async fn send(
     let req = builder.body(Body::from(body.to_owned())).unwrap();
     let resp = app(srv.state.clone()).oneshot(req).await.expect("oneshot");
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn person_token(srv: &TestServer, sub: &str) -> String {
-    mint(srv, &format!("{sub}-jti"), sub, &["read:global/*", "write:global/*"], &[])
+    mint(
+        srv,
+        &format!("{sub}-jti"),
+        sub,
+        &["read:global/*", "write:global/*"],
+        &[],
+    )
 }
 
 /// File one entry as `token`; returns the id.
@@ -166,8 +181,7 @@ async fn file_entry(srv: &TestServer, token: &str, day: &str, kind: &str, client
     .to_string();
     let (status, body) = send(srv, Some(token), "POST", "/work/entries", &body).await;
     assert_eq!(status, StatusCode::CREATED, "entry files: {body}");
-    serde_json::from_str::<serde_json::Value>(&body)
-        .expect("row json")["id"]
+    serde_json::from_str::<serde_json::Value>(&body).expect("row json")["id"]
         .as_i64()
         .expect("id")
 }
@@ -217,7 +231,13 @@ fn a_count_target_counts_only_the_window_and_the_filters() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
     let (_, body, _) = futures_now(set_target(
-        &srv, &alice, "count", Some(3), "ticket", "acme", "2026-12-18",
+        &srv,
+        &alice,
+        "count",
+        Some(3),
+        "ticket",
+        "acme",
+        "2026-12-18",
     ));
     assert!(body.contains("\"id\""), "set must succeed: {body}");
     // Two matching entries (inside the window, right kind, right client).
@@ -225,15 +245,29 @@ fn a_count_target_counts_only_the_window_and_the_filters() {
     futures_now(file_entry(&srv, &alice, "2026-12-16", "ticket", "acme"));
     // Three non-matching: wrong kind, wrong client, outside the window.
     futures_now(file_entry(&srv, &alice, "2026-12-15", "call", "acme"));
-    futures_now(file_entry(&srv, &alice, "2026-12-15", "ticket", "other-client"));
+    futures_now(file_entry(
+        &srv,
+        &alice,
+        "2026-12-15",
+        "ticket",
+        "other-client",
+    ));
     futures_now(file_entry(&srv, &alice, "2026-12-20", "ticket", "acme"));
 
-    let (status, body) =
-        futures_now(send(&srv, Some(&alice), "GET", "/work/targets?due_on=2026-12-18", ""));
+    let (status, body) = futures_now(send(
+        &srv,
+        Some(&alice),
+        "GET",
+        "/work/targets?due_on=2026-12-18",
+        "",
+    ));
     assert_eq!(status, StatusCode::OK, "list: {body}");
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("list json");
     let progress = &v["targets"][0]["progress"];
-    assert_eq!(progress["current"], 2, "only the matching entries count: {v}");
+    assert_eq!(
+        progress["current"], 2,
+        "only the matching entries count: {v}"
+    );
     assert_eq!(progress["target"], 3);
     assert_eq!(progress["reached"], false);
     assert_eq!(progress["measured_from"], "entries");
@@ -247,14 +281,19 @@ fn progress_follows_a_corrected_entry() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
     let (_, _, id) = futures_now(set_target(
-        &srv, &alice, "count", Some(5), "ticket", "acme", "2026-12-18",
+        &srv,
+        &alice,
+        "count",
+        Some(5),
+        "ticket",
+        "acme",
+        "2026-12-18",
     ));
     let id = id.expect("created");
     for _ in 0..3 {
         futures_now(file_entry(&srv, &alice, "2026-12-15", "ticket", "acme"));
     }
-    let (_, body) =
-        futures_now(send(&srv, Some(&alice), "GET", "/work/targets", ""));
+    let (_, body) = futures_now(send(&srv, Some(&alice), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("list json");
     assert_eq!(v["targets"][0]["progress"]["current"], 3, "{v}");
 
@@ -278,13 +317,7 @@ fn progress_follows_a_corrected_entry() {
     ));
     assert_eq!(status, StatusCode::OK, "correct: {body}");
 
-    let (_, body) = futures_now(send(
-        &srv,
-        Some(&alice),
-        "GET",
-        "/work/targets",
-        "",
-    ));
+    let (_, body) = futures_now(send(&srv, Some(&alice), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("list json");
     assert_eq!(
         v["targets"][0]["progress"]["current"], 2,
@@ -337,7 +370,15 @@ fn a_flag_target_reads_the_latest_checkin() {
 fn progress_names_where_it_came_from() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
-    futures_now(set_target(&srv, &alice, "count", Some(5), "ticket", "", "2026-12-18"));
+    futures_now(set_target(
+        &srv,
+        &alice,
+        "count",
+        Some(5),
+        "ticket",
+        "",
+        "2026-12-18",
+    ));
     futures_now(set_target(&srv, &alice, "flag", None, "", "", "2026-12-18"));
     let (_, body) = futures_now(send(&srv, Some(&alice), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
@@ -360,13 +401,25 @@ fn a_target_is_owned_by_the_filer() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
     let bob = person_token(&srv, "bob");
-    let (_, body, id) = futures_now(set_target(&srv, &alice, "count", Some(5), "ticket", "", "2026-12-18"));
+    let (_, body, id) = futures_now(set_target(
+        &srv,
+        &alice,
+        "count",
+        Some(5),
+        "ticket",
+        "",
+        "2026-12-18",
+    ));
     assert!(body.contains("\"id\""), "set: {body}");
     let id = id.expect("created");
 
     let (_, body) = futures_now(send(&srv, Some(&bob), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
-    assert_eq!(v["targets"].as_array().map(Vec::len), Some(0), "bob sees none: {v}");
+    assert_eq!(
+        v["targets"].as_array().map(Vec::len),
+        Some(0),
+        "bob sees none: {v}"
+    );
 
     let (s1, b1) = futures_now(send(
         &srv,
@@ -375,7 +428,13 @@ fn a_target_is_owned_by_the_filer() {
         &format!("/work/targets/{id}"),
         "",
     ));
-    let (s2, b2) = futures_now(send(&srv, Some(&bob), "DELETE", "/work/targets/999999999", ""));
+    let (s2, b2) = futures_now(send(
+        &srv,
+        Some(&bob),
+        "DELETE",
+        "/work/targets/999999999",
+        "",
+    ));
     assert_eq!(s1, StatusCode::NOT_FOUND, "{b1}");
     assert_eq!(s2, StatusCode::NOT_FOUND, "{b2}");
     assert_eq!(b1, b2, "foreign and unknown: byte-identical");
@@ -388,10 +447,26 @@ fn a_target_is_owned_by_the_filer() {
 fn a_count_target_without_a_count_is_refused_by_name() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
-    let (status, body, _) = futures_now(set_target(&srv, &alice, "count", None, "ticket", "", "2026-12-18"));
+    let (status, body, _) = futures_now(set_target(
+        &srv,
+        &alice,
+        "count",
+        None,
+        "ticket",
+        "",
+        "2026-12-18",
+    ));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("work_target_invalid"), "{body}");
-    let (status, body, _) = futures_now(set_target(&srv, &alice, "count", Some(0), "ticket", "", "2026-12-18"));
+    let (status, body, _) = futures_now(set_target(
+        &srv,
+        &alice,
+        "count",
+        Some(0),
+        "ticket",
+        "",
+        "2026-12-18",
+    ));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("work_target_invalid"), "{body}");
 }

@@ -55,7 +55,10 @@ fn build_server() -> DrillServer {
     std::fs::create_dir_all(&key_dir).expect("key dir");
     std::fs::write(
         key_dir.join("matrix-kid.pem"),
-        pub_key.to_public_key_pem(LineEnding::LF).unwrap().as_bytes(),
+        pub_key
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap()
+            .as_bytes(),
     )
     .expect("pub pem");
     let key_path = key_dir.join("matrix-kid.key");
@@ -107,7 +110,11 @@ fn build_server() -> DrillServer {
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
     });
-    DrillServer { dir, state, priv_key }
+    DrillServer {
+        dir,
+        state,
+        priv_key,
+    }
 }
 
 fn mint(srv: &DrillServer, jti: &str, sub: &str, scopes: &[&str], roles: &[&str]) -> String {
@@ -156,7 +163,9 @@ async fn send(
     let req = builder.body(Body::from(body.to_owned())).unwrap();
     let resp = app(srv.state.clone()).oneshot(req).await.expect("oneshot");
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -178,30 +187,67 @@ const DAY: &str = "2026-12-14";
 #[ignore = "drill: run explicitly with --ignored --nocapture"]
 fn drill_1_a_real_day() {
     let srv = build_server();
-    let p = mint(&srv, "d1", "person-one", &["read:global/*", "write:global/*"], &[]);
+    let p = mint(
+        &srv,
+        "d1",
+        "person-one",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let entries = [
-        ("ticket", "Password reset for a locked account", "acme", Some(45)),
-        ("ticket", "Printer queue unclogged on floor 3", "acme", Some(25)),
+        (
+            "ticket",
+            "Password reset for a locked account",
+            "acme",
+            Some(45),
+        ),
+        (
+            "ticket",
+            "Printer queue unclogged on floor 3",
+            "acme",
+            Some(25),
+        ),
         ("ticket", "VPN certificate renewed", "acme", None),
-        ("call", "Called the user back about the reset", "acme", Some(15)),
+        (
+            "call",
+            "Called the user back about the reset",
+            "acme",
+            Some(15),
+        ),
         ("call", "Escalation call with the vendor", "acme", None),
         ("chat", "Answered the support channel", "acme", None),
         ("email", "Wrote the incident summary", "acme", None),
         ("meeting", "Standup", "acme", None),
     ];
     for (kind, text, client, minutes) in entries {
-        let mut body = serde_json::json!({ "day": DAY, "kind": kind, "text": text, "client": client });
+        let mut body =
+            serde_json::json!({ "day": DAY, "kind": kind, "text": text, "client": client });
         if let Some(m) = minutes {
             body["minutes"] = serde_json::json!(m);
         }
-        let (st, b) = rt(send(&srv, Some(&p), "POST", "/work/entries", &body.to_string()));
+        let (st, b) = rt(send(
+            &srv,
+            Some(&p),
+            "POST",
+            "/work/entries",
+            &body.to_string(),
+        ));
         assert_eq!(st, StatusCode::CREATED, "{b}");
     }
-    let (_, body) = rt(send(&srv, Some(&p), "GET", &format!("/work/day-sheet?day={DAY}"), ""));
+    let (_, body) = rt(send(
+        &srv,
+        Some(&p),
+        "GET",
+        &format!("/work/day-sheet?day={DAY}"),
+        "",
+    ));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     println!("DRILL1 sheet: {v:#}");
     assert_eq!(v["totals"]["entries"], 8);
-    assert_eq!(v["totals"]["minutes"], 85, "the sum of the three (45+25+15)");
+    assert_eq!(
+        v["totals"]["minutes"], 85,
+        "the sum of the three (45+25+15)"
+    );
     assert_eq!(v["totals"]["by_kind"]["ticket"], 3);
     assert_eq!(v["totals"]["by_kind"]["call"], 2);
     assert_eq!(v["totals"]["by_kind"]["chat"], 1);
@@ -213,17 +259,30 @@ fn drill_1_a_real_day() {
         Some(&p),
         "POST",
         "/work/day-sheet/share",
-        &r#"{"format":"markdown"}"#.replace(r#"{"format""#, &format!(r#"{{"day":"{DAY}","format""#)),
+        &r#"{"format":"markdown"}"#
+            .replace(r#"{"format""#, &format!(r#"{{"day":"{DAY}","format""#)),
     ));
-    println!("DRILL1 share:\n{}", serde_json::from_str::<serde_json::Value>(&s).expect("s")["text"]);
-    assert!(s.contains("1 h 25 min recorded"), "the renderer's h/min shape: {s}");
+    println!(
+        "DRILL1 share:\n{}",
+        serde_json::from_str::<serde_json::Value>(&s).expect("s")["text"]
+    );
+    assert!(
+        s.contains("1 h 25 min recorded"),
+        "the renderer's h/min shape: {s}"
+    );
 
     // The no-time day: a fresh day with entries but no minutes.
     for i in 0..2 {
         let b = serde_json::json!({"day":"2026-12-15","kind":"task","text":format!("task {i}"),"client":"acme"}).to_string();
         rt(send(&srv, Some(&p), "POST", "/work/entries", &b));
     }
-    let (_, body) = rt(send(&srv, Some(&p), "GET", "/work/day-sheet?day=2026-12-15", ""));
+    let (_, body) = rt(send(
+        &srv,
+        Some(&p),
+        "GET",
+        "/work/day-sheet?day=2026-12-15",
+        "",
+    ));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     assert!(v["totals"]["minutes"].is_null(), "null, never 0: {v}");
     let (_, s) = rt(send(
@@ -244,7 +303,13 @@ fn drill_1_a_real_day() {
 #[ignore = "drill: run explicitly with --ignored --nocapture"]
 fn drill_2_a_target_reached_and_one_missed() {
     let srv = build_server();
-    let p = mint(&srv, "d2", "person-two", &["read:global/*", "write:global/*"], &[]);
+    let p = mint(
+        &srv,
+        "d2",
+        "person-two",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let (_, body) = rt(send(
         &srv,
         Some(&p),
@@ -267,8 +332,18 @@ fn drill_2_a_target_reached_and_one_missed() {
     let (_, body) = rt(send(&srv, Some(&p), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     println!("DRILL2 targets: {v:#}");
-    let count = v["targets"].as_array().expect("t").iter().find(|t| t["kind"] == "count").expect("count");
-    let flag = v["targets"].as_array().expect("t").iter().find(|t| t["kind"] == "flag").expect("flag");
+    let count = v["targets"]
+        .as_array()
+        .expect("t")
+        .iter()
+        .find(|t| t["kind"] == "count")
+        .expect("count");
+    let flag = v["targets"]
+        .as_array()
+        .expect("t")
+        .iter()
+        .find(|t| t["kind"] == "flag")
+        .expect("flag");
     assert_eq!(count["progress"]["current"], 5, "capped at the target");
     assert_eq!(count["progress"]["reached"], true);
     assert_eq!(flag["progress"]["reached"], false);
@@ -284,7 +359,13 @@ fn drill_2_a_target_reached_and_one_missed() {
 #[ignore = "drill: run explicitly with --ignored --nocapture"]
 fn drill_3_erasure_end_to_end() {
     let srv = build_server();
-    let p = mint(&srv, "d3", "person-three", &["read:global/*", "write:global/*"], &[]);
+    let p = mint(
+        &srv,
+        "d3",
+        "person-three",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let subject = "Ada Example <ada@example.invalid>";
     let canary = "drill3-canary-4471";
     // The deployment that promises byte absence binds a strict profile —
@@ -304,7 +385,8 @@ fn drill_3_erasure_end_to_end() {
             "day": DAY, "kind": "ticket",
             "text": format!("{subject} sent request {i}; token {canary}"),
             "client": "acme", "ref": format!("ADA-{i}"),
-        }).to_string();
+        })
+        .to_string();
         rt(send(&srv, Some(&p), "POST", "/work/entries", &b));
     }
     rt(send(
@@ -315,10 +397,17 @@ fn drill_3_erasure_end_to_end() {
         &serde_json::json!({
             "kind":"flag","label":format!("Close {subject}'s escalation {canary}"),
             "due_day":"2026-12-18"
-        }).to_string(),
+        })
+        .to_string(),
     ));
     // The erasure: the real DSAR route for the subject.
-    let admin = mint(&srv, "d3-admin", "dpo-three", &["admin:*/*"], &["admin", "dpo"]);
+    let admin = mint(
+        &srv,
+        "d3-admin",
+        "dpo-three",
+        &["admin:*/*"],
+        &["admin", "dpo"],
+    );
     let (st, body) = rt(send(
         &srv,
         Some(&admin),
@@ -347,7 +436,9 @@ fn drill_3_erasure_end_to_end() {
             "{what} carries the canary"
         );
         assert!(
-            !bytes.windows(subject.len()).any(|w| w == subject.as_bytes()),
+            !bytes
+                .windows(subject.len())
+                .any(|w| w == subject.as_bytes()),
             "{what} carries the subject"
         );
     }
@@ -361,7 +452,13 @@ fn drill_3_erasure_end_to_end() {
 #[ignore = "drill: run explicitly with --ignored --nocapture"]
 fn drill_4_a_share_leaves_nothing_sensitive() {
     let srv = build_server();
-    let p = mint(&srv, "d4", "person-four", &["read:global/*", "write:global/*"], &[]);
+    let p = mint(
+        &srv,
+        "d4",
+        "person-four",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let b = serde_json::json!({
         "day": DAY, "kind": "email",
         "text": "receipt sent to sam@example.invalid; charged card 4111 1111 1111 1111; call back on 555 123 4567",
@@ -376,8 +473,16 @@ fn drill_4_a_share_leaves_nothing_sensitive() {
         r#"{"day":"2026-12-14","format":"markdown"}"#,
     ));
     assert_eq!(st, StatusCode::OK, "{body}");
-    println!("DRILL4 share:\n{}", serde_json::from_str::<serde_json::Value>(&body).expect("s")["text"]);
-    for leak in ["sam@example.invalid", "4111", "555 123 4567", "INC-INTERNAL-99"] {
+    println!(
+        "DRILL4 share:\n{}",
+        serde_json::from_str::<serde_json::Value>(&body).expect("s")["text"]
+    );
+    for leak in [
+        "sam@example.invalid",
+        "4111",
+        "555 123 4567",
+        "INC-INTERNAL-99",
+    ] {
         assert!(!body.contains(leak), "{leak} left the sheet: {body}");
     }
     for placeholder in ["[redacted:email]", "[redacted:card]", "[redacted:phone]"] {
@@ -394,12 +499,27 @@ fn drill_4_a_share_leaves_nothing_sensitive() {
 #[ignore = "drill: run explicitly with --ignored --nocapture"]
 fn drill_5_the_owner_fence() {
     let srv = build_server();
-    let a = mint(&srv, "d5a", "owner-a", &["read:global/*", "write:global/*"], &[]);
-    let b = mint(&srv, "d5b", "owner-b", &["read:global/*", "write:global/*"], &[]);
-    let b1 = serde_json::json!({"day":DAY,"kind":"ticket","text":"A's entry","client":"acme"}).to_string();
+    let a = mint(
+        &srv,
+        "d5a",
+        "owner-a",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    let b = mint(
+        &srv,
+        "d5b",
+        "owner-b",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    let b1 = serde_json::json!({"day":DAY,"kind":"ticket","text":"A's entry","client":"acme"})
+        .to_string();
     let (st, body) = rt(send(&srv, Some(&a), "POST", "/work/entries", &b1));
     assert_eq!(st, StatusCode::CREATED, "{body}");
-    let entry_id = serde_json::from_str::<serde_json::Value>(&body).expect("j")["id"].as_i64().unwrap();
+    let entry_id = serde_json::from_str::<serde_json::Value>(&body).expect("j")["id"]
+        .as_i64()
+        .unwrap();
     let (_, body) = rt(send(
         &srv,
         Some(&a),
@@ -407,25 +527,65 @@ fn drill_5_the_owner_fence() {
         "/work/targets",
         r#"{"kind":"flag","label":"A's target","due_day":"2026-12-18"}"#,
     ));
-    let target_id = serde_json::from_str::<serde_json::Value>(&body).expect("j")["id"].as_i64().unwrap();
+    let target_id = serde_json::from_str::<serde_json::Value>(&body).expect("j")["id"]
+        .as_i64()
+        .unwrap();
 
     // B's views are empty.
-    let (_, body) = rt(send(&srv, Some(&b), "GET", &format!("/work/day-sheet?day={DAY}"), ""));
+    let (_, body) = rt(send(
+        &srv,
+        Some(&b),
+        "GET",
+        &format!("/work/day-sheet?day={DAY}"),
+        "",
+    ));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("j");
-    assert_eq!(v["entries"].as_array().map(Vec::len), Some(0), "B sees no entries: {v}");
-    assert_eq!(v["targets"].as_array().map(Vec::len), Some(0), "B sees no targets: {v}");
+    assert_eq!(
+        v["entries"].as_array().map(Vec::len),
+        Some(0),
+        "B sees no entries: {v}"
+    );
+    assert_eq!(
+        v["targets"].as_array().map(Vec::len),
+        Some(0),
+        "B sees no targets: {v}"
+    );
     let (_, body) = rt(send(&srv, Some(&b), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("j");
     assert_eq!(v["targets"].as_array().map(Vec::len), Some(0));
 
     // B's mutations on A's ids are the unknown-shaped 404, byte-identical.
-    let (s1, b1) = rt(send(&srv, Some(&b), "PATCH", &format!("/work/entries/{entry_id}"), r#"{"text":"x"}"#));
-    let (s2, b2) = rt(send(&srv, Some(&b), "PATCH", "/work/entries/999999999", r#"{"text":"x"}"#));
+    let (s1, b1) = rt(send(
+        &srv,
+        Some(&b),
+        "PATCH",
+        &format!("/work/entries/{entry_id}"),
+        r#"{"text":"x"}"#,
+    ));
+    let (s2, b2) = rt(send(
+        &srv,
+        Some(&b),
+        "PATCH",
+        "/work/entries/999999999",
+        r#"{"text":"x"}"#,
+    ));
     assert_eq!(s1, StatusCode::NOT_FOUND);
     assert_eq!(s2, StatusCode::NOT_FOUND);
     assert_eq!(b1, b2, "entries: foreign and unknown byte-identical");
-    let (s1, b1) = rt(send(&srv, Some(&b), "DELETE", &format!("/work/targets/{target_id}"), ""));
-    let (s2, b2) = rt(send(&srv, Some(&b), "DELETE", "/work/targets/999999999", ""));
+    let (s1, b1) = rt(send(
+        &srv,
+        Some(&b),
+        "DELETE",
+        &format!("/work/targets/{target_id}"),
+        "",
+    ));
+    let (s2, b2) = rt(send(
+        &srv,
+        Some(&b),
+        "DELETE",
+        "/work/targets/999999999",
+        "",
+    ));
     assert_eq!(s1, StatusCode::NOT_FOUND);
     assert_eq!(s2, StatusCode::NOT_FOUND);
     assert_eq!(b1, b2, "targets: foreign and unknown byte-identical");
@@ -440,7 +600,13 @@ fn drill_5_the_owner_fence() {
 #[ignore = "falsifier: run explicitly with --ignored --nocapture"]
 fn falsifier_6_progress_follows_a_correction() {
     let srv = build_server();
-    let p = mint(&srv, "f6", "person-six", &["read:global/*", "write:global/*"], &[]);
+    let p = mint(
+        &srv,
+        "f6",
+        "person-six",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     rt(send(
         &srv,
         Some(&p),
@@ -449,21 +615,44 @@ fn falsifier_6_progress_follows_a_correction() {
         r#"{"kind":"count","label":"Three tickets","due_day":"2026-12-18","count_target":3,"entry_kind":"ticket"}"#,
     ));
     for i in 0..3 {
-        let b = serde_json::json!({"day":DAY,"kind":"ticket","text":format!("t{i}"),"client":"acme"}).to_string();
+        let b =
+            serde_json::json!({"day":DAY,"kind":"ticket","text":format!("t{i}"),"client":"acme"})
+                .to_string();
         rt(send(&srv, Some(&p), "POST", "/work/entries", &b));
     }
     let (_, body) = rt(send(&srv, Some(&p), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("j");
-    println!("FALSIFIER6 before correction: current = {}", v["targets"][0]["progress"]["current"]);
+    println!(
+        "FALSIFIER6 before correction: current = {}",
+        v["targets"][0]["progress"]["current"]
+    );
     assert_eq!(v["targets"][0]["progress"]["current"], 3);
-    let (_, eb) = rt(send(&srv, Some(&p), "GET", &format!("/work/entries?day={DAY}"), ""));
+    let (_, eb) = rt(send(
+        &srv,
+        Some(&p),
+        "GET",
+        &format!("/work/entries?day={DAY}"),
+        "",
+    ));
     let eid = serde_json::from_str::<serde_json::Value>(&eb).expect("j")["entries"][0]["id"]
         .as_i64()
         .unwrap();
-    rt(send(&srv, Some(&p), "PATCH", &format!("/work/entries/{eid}"), r#"{"kind":"call"}"#));
+    rt(send(
+        &srv,
+        Some(&p),
+        "PATCH",
+        &format!("/work/entries/{eid}"),
+        r#"{"kind":"call"}"#,
+    ));
     let (_, body) = rt(send(&srv, Some(&p), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("j");
-    println!("FALSIFIER6 after correction:  current = {}", v["targets"][0]["progress"]["current"]);
-    assert_eq!(v["targets"][0]["progress"]["current"], 2, "no cache survives");
+    println!(
+        "FALSIFIER6 after correction:  current = {}",
+        v["targets"][0]["progress"]["current"]
+    );
+    assert_eq!(
+        v["targets"][0]["progress"]["current"], 2,
+        "no cache survives"
+    );
     println!("FALSIFIER6 PASS: the correction is live on the next read");
 }

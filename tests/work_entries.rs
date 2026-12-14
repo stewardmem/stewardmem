@@ -63,7 +63,10 @@ fn jwt_server() -> TestServer {
     std::fs::create_dir_all(&key_dir).expect("key dir");
     std::fs::write(
         key_dir.join("matrix-kid.pem"),
-        pub_key.to_public_key_pem(LineEnding::LF).unwrap().as_bytes(),
+        pub_key
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap()
+            .as_bytes(),
     )
     .expect("pub pem");
     let key_path = key_dir.join("matrix-kid.key");
@@ -116,7 +119,11 @@ fn jwt_server() -> TestServer {
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
     });
-    TestServer { _dir: dir, state, priv_key: Some(priv_key) }
+    TestServer {
+        _dir: dir,
+        state,
+        priv_key: Some(priv_key),
+    }
 }
 
 /// The opaque-mode operator token: the file token that authenticates to the
@@ -177,7 +184,11 @@ fn opaque_server() -> TestServer {
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
     });
-    TestServer { _dir: dir, state, priv_key: None }
+    TestServer {
+        _dir: dir,
+        state,
+        priv_key: None,
+    }
 }
 
 /// Mint a correctly-signed token for `sub` with the given scopes/roles.
@@ -228,7 +239,9 @@ async fn send(
     let req = builder.body(Body::from(body.to_owned())).unwrap();
     let resp = app(srv.state.clone()).oneshot(req).await.expect("oneshot");
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -261,7 +274,13 @@ async fn file_entry(
 }
 
 fn person_token(srv: &TestServer, sub: &str) -> String {
-    mint(srv, &format!("{sub}-jti-1"), sub, &["read:global/*", "write:global/*"], &[])
+    mint(
+        srv,
+        &format!("{sub}-jti-1"),
+        sub,
+        &["read:global/*", "write:global/*"],
+        &[],
+    )
 }
 
 /// THE OWNER FENCE. Alice files; Bob's list is empty and Bob's read of
@@ -273,22 +292,43 @@ fn an_entry_is_owned_by_the_filer() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
     let bob = person_token(&srv, "bob");
-    let (status, body, id) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", "Password reset for a locked account"));
+    let (status, body, id) = futures_now(file_entry(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        "Password reset for a locked account",
+    ));
     assert_eq!(status, StatusCode::CREATED, "alice files: {body}");
     let id = id.expect("201 carries the id");
 
-    let (status, body) =
-        futures_now(send(&srv, Some(&bob), "GET", "/work/entries?day=2026-12-14", ""));
+    let (status, body) = futures_now(send(
+        &srv,
+        Some(&bob),
+        "GET",
+        "/work/entries?day=2026-12-14",
+        "",
+    ));
     assert_eq!(status, StatusCode::OK, "bob lists: {body}");
     let list = serde_json::from_str::<serde_json::Value>(&body).expect("list json");
-    assert_eq!(list["entries"].as_array().map(Vec::len), Some(0),
-        "bob sees none of alice's entries: {list}");
+    assert_eq!(
+        list["entries"].as_array().map(Vec::len),
+        Some(0),
+        "bob sees none of alice's entries: {list}"
+    );
 
-    let (status, body) =
-        futures_now(send(&srv, Some(&bob), "PATCH", &format!("/work/entries/{id}"),
-            r#"{"text":"probe"}"#));
-    assert_eq!(status, StatusCode::NOT_FOUND, "a foreign id is a 404: {body}");
+    let (status, body) = futures_now(send(
+        &srv,
+        Some(&bob),
+        "PATCH",
+        &format!("/work/entries/{id}"),
+        r#"{"text":"probe"}"#,
+    ));
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a foreign id is a 404: {body}"
+    );
     assert!(
         body.contains("work_entry_not_found"),
         "the 404 names the entry shape, not a bare router miss: {body}"
@@ -305,20 +345,36 @@ fn a_foreign_entry_is_404_shaped_like_an_unknown_one() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
     let bob = person_token(&srv, "bob");
-    let (status, body, id) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", "Password reset for a locked account"));
+    let (status, body, id) = futures_now(file_entry(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        "Password reset for a locked account",
+    ));
     assert_eq!(status, StatusCode::CREATED, "alice files: {body}");
     let id = id.expect("201 carries the id");
 
-    let (s1, b1) =
-        futures_now(send(&srv, Some(&bob), "PATCH", &format!("/work/entries/{id}"),
-            r#"{"text":"probe"}"#));
-    let (s2, b2) =
-        futures_now(send(&srv, Some(&bob), "PATCH", "/work/entries/999999999",
-            r#"{"text":"probe"}"#));
+    let (s1, b1) = futures_now(send(
+        &srv,
+        Some(&bob),
+        "PATCH",
+        &format!("/work/entries/{id}"),
+        r#"{"text":"probe"}"#,
+    ));
+    let (s2, b2) = futures_now(send(
+        &srv,
+        Some(&bob),
+        "PATCH",
+        "/work/entries/999999999",
+        r#"{"text":"probe"}"#,
+    ));
     assert_eq!(s1, StatusCode::NOT_FOUND);
     assert_eq!(s2, StatusCode::NOT_FOUND);
-    assert_eq!(b1, b2, "byte-identical: foreign and unknown are the same answer");
+    assert_eq!(
+        b1, b2,
+        "byte-identical: foreign and unknown are the same answer"
+    );
     assert!(
         b1.contains("work_entry_not_found"),
         "both name the entry shape: {b1}"
@@ -334,8 +390,13 @@ fn a_foreign_entry_is_404_shaped_like_an_unknown_one() {
 fn every_write_audits_inside_its_own_tx() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
-    let (status, body, id) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", "Password reset for a locked account"));
+    let (status, body, id) = futures_now(file_entry(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        "Password reset for a locked account",
+    ));
     assert_eq!(status, StatusCode::CREATED, "alice files: {body}");
     let id = id.expect("201 carries the id");
 
@@ -366,8 +427,16 @@ fn every_write_audits_inside_its_own_tx() {
         .expect("query")
         .flatten()
         .collect();
-    assert_eq!(details.len(), 3, "exactly one audit row per write: {details:?}");
-    for action in ["work_entry_create", "work_entry_update", "work_entry_delete"] {
+    assert_eq!(
+        details.len(),
+        3,
+        "exactly one audit row per write: {details:?}"
+    );
+    for action in [
+        "work_entry_create",
+        "work_entry_update",
+        "work_entry_delete",
+    ] {
         let h = brain_server::audit::hash(action);
         assert_eq!(
             details.iter().filter(|d| **d == h).count(),
@@ -387,8 +456,13 @@ fn an_oversized_entry_is_refused_by_name() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
 
-    let (status, body, _) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", &"a".repeat(481)));
+    let (status, body, _) = futures_now(file_entry(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        &"a".repeat(481),
+    ));
     assert!(
         status.is_client_error(),
         "481 bytes refuse: {status} {body}"
@@ -399,8 +473,7 @@ fn an_oversized_entry_is_refused_by_name() {
     );
 
     let cjk: String = std::iter::repeat_n('会', 240).collect();
-    let (status, body, _) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", &cjk));
+    let (status, body, _) = futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", &cjk));
     assert!(
         status.is_client_error(),
         "240 CJK chars are 720 bytes and refuse: {status} {body}"
@@ -411,8 +484,7 @@ fn an_oversized_entry_is_refused_by_name() {
     );
 
     let ascii = "a".repeat(240);
-    let (status, body, _) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", &ascii));
+    let (status, body, _) = futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", &ascii));
     assert_eq!(status, StatusCode::CREATED, "240 ASCII bytes pass: {body}");
 }
 
@@ -425,19 +497,14 @@ fn a_bad_day_is_refused_by_name() {
     let srv = jwt_server();
     let alice = person_token(&srv, "alice");
     for day in ["2026-13-01", "20261214", "2026-12-14 ", "0000-01-01"] {
-        let (status, body, _) =
-            futures_now(file_entry(&srv, &alice, day, "ticket", "fine"));
-        assert!(
-            status.is_client_error(),
-            "{day:?} refuses: {status} {body}"
-        );
+        let (status, body, _) = futures_now(file_entry(&srv, &alice, day, "ticket", "fine"));
+        assert!(status.is_client_error(), "{day:?} refuses: {status} {body}");
         assert!(
             body.contains("work_entry_day_invalid"),
             "{day:?} is refused by name: {body}"
         );
     }
-    let (status, body, _) =
-        futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", "fine"));
+    let (status, body, _) = futures_now(file_entry(&srv, &alice, "2026-12-14", "ticket", "fine"));
     assert_eq!(status, StatusCode::CREATED, "a real day passes: {body}");
 }
 
@@ -503,8 +570,13 @@ fn an_entry_is_screened_and_emitted_through_the_seam() {
     let id = id.expect("201 carries the id");
     // The listing is the read shape (the wire has no GET-by-id): the entry
     // comes back through the same emission boundary either way.
-    let (status, body) =
-        futures_now(send(&srv, Some(&alice), "GET", "/work/entries?day=2026-12-14", ""));
+    let (status, body) = futures_now(send(
+        &srv,
+        Some(&alice),
+        "GET",
+        "/work/entries?day=2026-12-14",
+        "",
+    ));
     assert_eq!(status, StatusCode::OK, "reads back: {body}");
     assert!(!body.contains("<script"), "no live element: {body}");
     assert!(!body.contains('\u{200b}'), "no invisible character: {body}");
@@ -544,10 +616,7 @@ fn erasure_reaches_every_entry_that_names_the_subject() {
         "/dsar",
         r#"{"subject":"Ada Example","action":"purge"}"#,
     ));
-    assert!(
-        status.is_success(),
-        "the DSAR completes: {status} {body}"
-    );
+    assert!(status.is_success(), "the DSAR completes: {status} {body}");
     let conn = srv.state.pool.get().expect("conn");
     let left: i64 = conn
         .query_row(

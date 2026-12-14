@@ -68,9 +68,6 @@ pub mod chat_route;
 pub mod chat_sessions;
 pub mod chat_support;
 pub mod coding_change_set;
-pub mod work_entries;
-pub mod work_targets;
-pub mod work_sheet;
 #[cfg(feature = "compliance-pack")]
 pub mod compliance;
 pub mod create;
@@ -105,6 +102,9 @@ pub mod snapshot_probe;
 pub mod suggest;
 pub mod ump_ops;
 pub mod webhook_ingest;
+pub mod work_entries;
+pub mod work_sheet;
+pub mod work_targets;
 pub mod write_deadline;
 #[cfg(test)]
 mod pins {

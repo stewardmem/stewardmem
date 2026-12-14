@@ -48,7 +48,10 @@ fn build_server() -> TestServer {
     std::fs::create_dir_all(&key_dir).expect("key dir");
     std::fs::write(
         key_dir.join("matrix-kid.pem"),
-        pub_key.to_public_key_pem(LineEnding::LF).unwrap().as_bytes(),
+        pub_key
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap()
+            .as_bytes(),
     )
     .expect("pub pem");
     let key_path = key_dir.join("matrix-kid.key");
@@ -100,7 +103,11 @@ fn build_server() -> TestServer {
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
     });
-    TestServer { _dir: dir, state, priv_key }
+    TestServer {
+        _dir: dir,
+        state,
+        priv_key,
+    }
 }
 
 fn mint(srv: &TestServer, jti: &str, sub: &str, scopes: &[&str], roles: &[&str]) -> String {
@@ -149,12 +156,20 @@ async fn send(
     let req = builder.body(Body::from(body.to_owned())).unwrap();
     let resp = app(srv.state.clone()).oneshot(req).await.expect("oneshot");
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn person_token(srv: &TestServer, sub: &str) -> String {
-    mint(srv, &format!("{sub}-jti"), sub, &["read:global/*", "write:global/*"], &[])
+    mint(
+        srv,
+        &format!("{sub}-jti"),
+        sub,
+        &["read:global/*", "write:global/*"],
+        &[],
+    )
 }
 
 async fn file_entry(
@@ -204,17 +219,35 @@ fn a_day_without_minutes_reports_null_not_zero() {
     let alice = person_token(&srv, "alice");
     file_entry_sync(&srv, &alice, "2026-12-14", "ticket", "one", "acme", None);
     file_entry_sync(&srv, &alice, "2026-12-14", "call", "two", "acme", None);
-    let (status, body) =
-        futures_now(send(&srv, Some(&alice), "GET", "/work/day-sheet?day=2026-12-14", ""));
+    let (status, body) = futures_now(send(
+        &srv,
+        Some(&alice),
+        "GET",
+        "/work/day-sheet?day=2026-12-14",
+        "",
+    ));
     assert_eq!(status, StatusCode::OK, "{body}");
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     assert!(v["totals"]["minutes"].is_null(), "null, never 0: {v}");
     assert_eq!(v["totals"]["entries"], 2);
 
     // One entry with minutes: the sum of what exists.
-    file_entry_sync(&srv, &alice, "2026-12-14", "email", "three", "acme", Some(45));
-    let (_, body) =
-        futures_now(send(&srv, Some(&alice), "GET", "/work/day-sheet?day=2026-12-14", ""));
+    file_entry_sync(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "email",
+        "three",
+        "acme",
+        Some(45),
+    );
+    let (_, body) = futures_now(send(
+        &srv,
+        Some(&alice),
+        "GET",
+        "/work/day-sheet?day=2026-12-14",
+        "",
+    ));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     assert_eq!(v["totals"]["minutes"], 45, "{v}");
 }
@@ -226,10 +259,23 @@ fn a_sheet_lists_only_the_callers_entries() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
     let bob = person_token(&srv, "bob");
-    file_entry_sync(&srv, &alice, "2026-12-14", "ticket", "alice's", "acme", None);
+    file_entry_sync(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        "alice's",
+        "acme",
+        None,
+    );
     file_entry_sync(&srv, &bob, "2026-12-14", "ticket", "bob's", "acme", None);
-    let (_, body) =
-        futures_now(send(&srv, Some(&alice), "GET", "/work/day-sheet?day=2026-12-14", ""));
+    let (_, body) = futures_now(send(
+        &srv,
+        Some(&alice),
+        "GET",
+        "/work/day-sheet?day=2026-12-14",
+        "",
+    ));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     let texts: Vec<&str> = v["entries"]
         .as_array()
@@ -238,7 +284,10 @@ fn a_sheet_lists_only_the_callers_entries() {
         .map(|e| e["text"].as_str().expect("text"))
         .collect();
     assert!(texts.contains(&"alice's"), "{v}");
-    assert!(!texts.contains(&"bob's"), "bob's entry is absent from alice's sheet: {v}");
+    assert!(
+        !texts.contains(&"bob's"),
+        "bob's entry is absent from alice's sheet: {v}"
+    );
 }
 
 /// The share is redacted by default: an entry carrying an email and a phone
@@ -311,8 +360,7 @@ fn a_share_drops_references_unless_asked() {
         "ref": "INC-SECRET-4821", "minutes": 12,
     })
     .to_string();
-    let (status, body) =
-        futures_now(send(&srv, Some(&alice), "POST", "/work/entries", &body));
+    let (status, body) = futures_now(send(&srv, Some(&alice), "POST", "/work/entries", &body));
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
     let (_, share) = futures_now(send(
@@ -323,7 +371,10 @@ fn a_share_drops_references_unless_asked() {
         r#"{"day":"2026-12-14","format":"markdown"}"#,
     ));
     assert!(share.contains("acme"), "the client label is kept: {share}");
-    assert!(!share.contains("INC-SECRET-4821"), "the ref is dropped: {share}");
+    assert!(
+        !share.contains("INC-SECRET-4821"),
+        "the ref is dropped: {share}"
+    );
 
     let (_, share) = futures_now(send(
         &srv,
@@ -332,7 +383,10 @@ fn a_share_drops_references_unless_asked() {
         "/work/day-sheet/share",
         r#"{"day":"2026-12-14","format":"markdown","include_refs":true}"#,
     ));
-    assert!(share.contains("INC-SECRET-4821"), "asked: the ref is kept: {share}");
+    assert!(
+        share.contains("INC-SECRET-4821"),
+        "asked: the ref is kept: {share}"
+    );
 }
 
 /// The share is audited once: one `Work` row, detail `work_sheet_share`,
@@ -342,7 +396,15 @@ fn a_share_drops_references_unless_asked() {
 fn a_share_is_audited_once() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
-    file_entry_sync(&srv, &alice, "2026-12-14", "ticket", "the work", "acme", None);
+    file_entry_sync(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        "the work",
+        "acme",
+        None,
+    );
     let (status, _) = futures_now(send(
         &srv,
         Some(&alice),
@@ -385,7 +447,15 @@ fn a_share_is_audited_once() {
 fn a_share_is_deterministic() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
-    file_entry_sync(&srv, &alice, "2026-12-14", "ticket", "one", "acme", Some(10));
+    file_entry_sync(
+        &srv,
+        &alice,
+        "2026-12-14",
+        "ticket",
+        "one",
+        "acme",
+        Some(10),
+    );
     file_entry_sync(&srv, &alice, "2026-12-14", "call", "two", "acme", None);
     let (_, s1) = futures_now(send(
         &srv,
@@ -414,5 +484,8 @@ fn a_share_is_deterministic() {
     let v = serde_json::from_str::<serde_json::Value>(&j).expect("envelope json");
     let inner = serde_json::from_str::<serde_json::Value>(v["text"].as_str().expect("text"))
         .expect("the read model");
-    assert!(inner["totals"].is_object(), "the json share is the read model: {inner}");
+    assert!(
+        inner["totals"].is_object(),
+        "the json share is the read model: {inner}"
+    );
 }

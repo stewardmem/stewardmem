@@ -5,15 +5,15 @@
 //! SQL, no caps, no FK ordering here — the core holds the laws; this module
 //! holds the wire.
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-use crate::handlers::auth::OptPrincipal;
 use crate::handlers::HandlerError;
+use crate::handlers::auth::OptPrincipal;
 use crate::service::work_entries::{self, EntryDraft, EntryPatch, WorkEntryError, WorkLink};
 
 /// The wire's link value for a request: parse through the service's pure
@@ -83,15 +83,15 @@ pub struct PatchEntryRequest {
     link: Option<serde_json::Value>,
 }
 
+/// The fence the reads and writes move through — `super::owner_scope`, the
+/// same one definition (the record gate's resolved owner set, re-resolved
+/// per request).
+use super::owner_scope;
 /// The owner stamp every entry write carries: the principal's `sub`, or the
 /// loopback operator's label — `super::owner_stamp` (ONE definition, the
 /// chat store's derivation, hoisted to the handlers root when the work
 /// store needed the same stamp).
 use super::owner_stamp;
-/// The fence the reads and writes move through — `super::owner_scope`, the
-/// same one definition (the record gate's resolved owner set, re-resolved
-/// per request).
-use super::owner_scope;
 
 /// The route's frozen vocabulary: one refusal code per arbiter, the 404
 /// unindexed (foreign = unknown). Statuses follow the house shape — a
@@ -181,7 +181,10 @@ pub async fn create_entry(
         ));
     };
     let req: CreateEntryRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request("work_entry_invalid", format!("the body is not an entry: {e}"))
+        HandlerError::bad_request(
+            "work_entry_invalid",
+            format!("the body is not an entry: {e}"),
+        )
     })?;
     if !valid_kind(&req.kind) {
         return Err(HandlerError::bad_request(
@@ -220,7 +223,10 @@ pub async fn create_entry(
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     let (row, link) = row;
-    Ok((StatusCode::CREATED, Json(entry_json(&row, link, &principal))))
+    Ok((
+        StatusCode::CREATED,
+        Json(entry_json(&row, link, &principal)),
+    ))
 }
 
 /// `GET /work/entries?day=YYYY-MM-DD&limit&offset` — the caller's own page.
@@ -279,14 +285,20 @@ pub async fn update_entry(
         ));
     };
     let req: PatchEntryRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request("work_entry_invalid", format!("the body is not a patch: {e}"))
+        HandlerError::bad_request(
+            "work_entry_invalid",
+            format!("the body is not a patch: {e}"),
+        )
     })?;
     if let Some(kind) = &req.kind
         && !valid_kind(kind)
     {
         return Err(HandlerError::bad_request(
             "work_entry_kind_invalid",
-            format!("the kind is {kind:?}; the closed list is {:?}", work_entries::ENTRY_KINDS),
+            format!(
+                "the kind is {kind:?}; the closed list is {:?}",
+                work_entries::ENTRY_KINDS
+            ),
         ));
     }
     let scope = owner_scope(&principal, &state.pool)?;

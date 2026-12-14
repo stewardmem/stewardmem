@@ -61,7 +61,10 @@ fn build_server() -> TestServer {
     std::fs::create_dir_all(&key_dir).expect("key dir");
     std::fs::write(
         key_dir.join("matrix-kid.pem"),
-        pub_key.to_public_key_pem(LineEnding::LF).unwrap().as_bytes(),
+        pub_key
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap()
+            .as_bytes(),
     )
     .expect("pub pem");
     let key_path = key_dir.join("matrix-kid.key");
@@ -113,7 +116,11 @@ fn build_server() -> TestServer {
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
     });
-    TestServer { dir, state, priv_key }
+    TestServer {
+        dir,
+        state,
+        priv_key,
+    }
 }
 
 fn mint(srv: &TestServer, jti: &str, sub: &str, scopes: &[&str], roles: &[&str]) -> String {
@@ -162,7 +169,9 @@ async fn send(
     let req = builder.body(Body::from(body.to_owned())).unwrap();
     let resp = app(srv.state.clone()).oneshot(req).await.expect("oneshot");
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -231,7 +240,13 @@ fn entry_body(link: Option<serde_json::Value>) -> serde_json::Value {
 #[test]
 fn an_unknown_link_key_is_refused_by_name() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a", "alice", &["read:global/*", "write:global/*"], &[]);
+    let alice = mint(
+        &srv,
+        "wl-a",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let link = serde_json::json!({ "type": "chat", "session_key": "s-abc12345", "extra": 1 });
     let (status, body, _) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -244,8 +259,19 @@ fn an_unknown_link_key_is_refused_by_name() {
 #[test]
 fn a_link_to_another_owners_chat_is_refused() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a2", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "bob", "s-bobsession01", "Bob's own question"));
+    let alice = mint(
+        &srv,
+        "wl-a2",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    rt(have_chat_session(
+        &srv,
+        "bob",
+        "s-bobsession01",
+        "Bob's own question",
+    ));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-bobsession01" });
     let (status, body, _) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -256,7 +282,13 @@ fn a_link_to_another_owners_chat_is_refused() {
 #[test]
 fn a_link_to_an_unknown_chat_is_refused() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a3", "alice", &["read:global/*", "write:global/*"], &[]);
+    let alice = mint(
+        &srv,
+        "wl-a3",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let link = serde_json::json!({ "type": "chat", "session_key": "s-nothere999" });
     let (status, body, _) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -268,7 +300,13 @@ fn a_link_to_an_unknown_chat_is_refused() {
 #[test]
 fn a_link_to_an_unreadable_case_is_refused() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a4", "alice", &["read:global/*", "write:global/*"], &[]);
+    let alice = mint(
+        &srv,
+        "wl-a4",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let link = serde_json::json!({ "type": "case", "run_id": 1837 });
     let (status, body, _) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -280,8 +318,19 @@ fn a_link_to_an_unreadable_case_is_refused() {
 #[test]
 fn a_linked_entry_reads_back_with_its_title_and_resolved_true() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a5", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "alice", "s-alicesess001", "What is the gate law?"));
+    let alice = mint(
+        &srv,
+        "wl-a5",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    rt(have_chat_session(
+        &srv,
+        "alice",
+        "s-alicesess001",
+        "What is the gate law?",
+    ));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-alicesess001" });
     let (status, body, id) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -311,7 +360,10 @@ fn a_linked_entry_reads_back_with_its_title_and_resolved_true() {
     ));
     let sheet = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     assert_eq!(sheet["entries"][0]["link"]["resolved"], true);
-    assert_eq!(sheet["entries"][0]["link"]["title"], "What is the gate law?");
+    assert_eq!(
+        sheet["entries"][0]["link"]["title"],
+        "What is the gate law?"
+    );
 }
 
 /// The §4 erasure interaction: erasing the linked session does NOT erase
@@ -320,8 +372,19 @@ fn a_linked_entry_reads_back_with_its_title_and_resolved_true() {
 #[test]
 fn an_erased_link_target_reads_as_removed() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a6", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "alice", "s-doomedsess01", "The doomed question"));
+    let alice = mint(
+        &srv,
+        "wl-a6",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    rt(have_chat_session(
+        &srv,
+        "alice",
+        "s-doomedsess01",
+        "The doomed question",
+    ));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-doomedsess01" });
     let (status, _, id) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::CREATED);
@@ -372,7 +435,13 @@ fn a_session_key_carries_no_subject_text() {
         brain_server::profile::upsert(&conn, &strict).expect("upsert");
         brain_server::profile::bind(&conn, "global", Some(&strict.name)).expect("bind");
     }
-    let alice = mint(&srv, "wl-a7", "alice", &["read:global/*", "write:global/*"], &[]);
+    let alice = mint(
+        &srv,
+        "wl-a7",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
     let canary = "wl-canary-9541";
     let subject = "Ada Example <ada@example.invalid>";
     rt(have_chat_session(
@@ -390,7 +459,13 @@ fn a_session_key_carries_no_subject_text() {
     let (status, _, _) = rt(file_entry(&srv, &alice, body));
     assert_eq!(status, StatusCode::CREATED);
     // The subject erasure takes the session (its first turn names her).
-    let admin = mint(&srv, "wl-admin", "dpo-links", &["admin:*/*"], &["admin", "dpo"]);
+    let admin = mint(
+        &srv,
+        "wl-admin",
+        "dpo-links",
+        &["admin:*/*"],
+        &["admin", "dpo"],
+    );
     let (status, body) = rt(send(
         &srv,
         Some(&admin),
@@ -411,17 +486,24 @@ fn a_session_key_carries_no_subject_text() {
         .expect("the entry's link_json");
     let stored = stored.expect("the entry kept its link");
     assert!(stored.contains("s-canarysess001"), "{stored}");
-    assert!(!stored.contains(canary), "the canary rode the link: {stored}");
-    assert!(!stored.contains(subject), "the subject rode the link: {stored}");
+    assert!(
+        !stored.contains(canary),
+        "the canary rode the link: {stored}"
+    );
+    assert!(
+        !stored.contains(subject),
+        "the subject rode the link: {stored}"
+    );
     // And the whole-store byte check: the session erasure swept the turns,
     // and the strict posture's secure_delete + checkpoint make the raw
     // bytes honest (the DSAR route's own strict arm ran with the purge).
     let conn = srv.state.pool.get().expect("conn");
     let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    let db_bytes =
-        std::fs::read(srv.dir.path().join("brain.db")).expect("db bytes");
+    let db_bytes = std::fs::read(srv.dir.path().join("brain.db")).expect("db bytes");
     assert!(
-        !db_bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+        !db_bytes
+            .windows(canary.len())
+            .any(|w| w == canary.as_bytes()),
         "the canary survived the session erasure somewhere in the db"
     );
 }
@@ -450,7 +532,11 @@ fn the_kernel_never_creates_an_entry_on_its_own() {
             let source = std::fs::read_to_string(&path).expect("read");
             for (line_no, line) in source.lines().enumerate() {
                 if line.contains("insert_entry") && !line.contains("pub fn insert_entry") {
-                    callers.push(format!("{}:{}", name.replace(manifest.to_str().unwrap(), ""), line_no + 1));
+                    callers.push(format!(
+                        "{}:{}",
+                        name.replace(manifest.to_str().unwrap(), ""),
+                        line_no + 1
+                    ));
                 }
             }
         }
@@ -477,8 +563,19 @@ fn the_kernel_never_creates_an_entry_on_its_own() {
 #[test]
 fn the_source_is_linked_when_a_link_is_present() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a8", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "alice", "s-sourcecheck1", "The source question"));
+    let alice = mint(
+        &srv,
+        "wl-a8",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    rt(have_chat_session(
+        &srv,
+        "alice",
+        "s-sourcecheck1",
+        "The source question",
+    ));
     let link = serde_json::json!({ "type": "chat", "session_key": "s-sourcecheck1" });
     let (status, body, id) = rt(file_entry(&srv, &alice, entry_body(Some(link))));
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -499,15 +596,29 @@ fn the_source_is_linked_when_a_link_is_present() {
         row["link"].is_null(),
         "the cleared link reads as absent: {row}"
     );
-    assert_eq!(row["source"], "manual", "the entry is unlinked again: {row}");
+    assert_eq!(
+        row["source"], "manual",
+        "the entry is unlinked again: {row}"
+    );
 }
 
 /// The correction surface: PATCH can SET a link on an unlinked entry.
 #[test]
 fn a_patch_can_clear_the_link() {
     let srv = build_server();
-    let alice = mint(&srv, "wl-a9", "alice", &["read:global/*", "write:global/*"], &[]);
-    rt(have_chat_session(&srv, "alice", "s-patchlink01", "The patch question"));
+    let alice = mint(
+        &srv,
+        "wl-a9",
+        "alice",
+        &["read:global/*", "write:global/*"],
+        &[],
+    );
+    rt(have_chat_session(
+        &srv,
+        "alice",
+        "s-patchlink01",
+        "The patch question",
+    ));
     let (status, body, id) = rt(file_entry(&srv, &alice, entry_body(None)));
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let row = serde_json::from_str::<serde_json::Value>(&body).expect("json");

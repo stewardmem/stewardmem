@@ -55,7 +55,9 @@ pub use crate::service::chat_sessions::{DEFAULT_LIST_LIMIT, MAX_PAGE_LIMIT};
 /// The closed kinds (the decisions record, 2026-12-13): the client-work
 /// shapes and the two universal internal categories, decided before the
 /// CHECK landed because a CHECK cannot change without a table rebuild.
-pub const ENTRY_KINDS: [&str; 8] = ["ticket", "call", "chat", "email", "meeting", "admin", "task", "other"];
+pub const ENTRY_KINDS: [&str; 8] = [
+    "ticket", "call", "chat", "email", "meeting", "admin", "task", "other",
+];
 
 /// Typed service error (the ServiceError convention: one enum per module).
 /// `NotFound` is the ONLY per-row refusal and it is deliberately unindexed —
@@ -311,21 +313,17 @@ impl WorkLink {
 /// unknown types refused BY NAME. `None` (absent or explicit null) is the
 /// unlinked entry. The fence is the SERVICE's, so every future caller
 /// inherits it — SQL never decides a row's fate.
-pub fn parse_link(
-    value: &serde_json::Value,
-) -> Result<Option<WorkLink>, WorkEntryError> {
+pub fn parse_link(value: &serde_json::Value) -> Result<Option<WorkLink>, WorkEntryError> {
     if value.is_null() {
         return Ok(None);
     }
-    let obj = value.as_object().ok_or_else(|| {
-        WorkEntryError::LinkInvalid("the link must be a JSON object".to_owned())
-    })?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| WorkEntryError::LinkInvalid("the link must be a JSON object".to_owned()))?;
     let type_ = obj
         .get("type")
         .and_then(|t| t.as_str())
-        .ok_or_else(|| {
-            WorkEntryError::LinkInvalid("the link names no type".to_owned())
-        })?;
+        .ok_or_else(|| WorkEntryError::LinkInvalid("the link names no type".to_owned()))?;
     for key in obj.keys() {
         let known = matches!(key.as_str(), "type" | "session_key" | "knowledge_id");
         if !known {
@@ -501,22 +499,17 @@ fn resolve_title(conn: &Connection, link: &WorkLink) -> Option<String> {
                 .unwrap_or_default();
             let stripped = crate::strip_invisible::strip_invisible(&first);
             let head: String = stripped.trim().chars().take(40).collect();
-            if head.is_empty() {
-                None
-            } else {
-                Some(head)
-            }
+            if head.is_empty() { None } else { Some(head) }
         }
-        WorkLink::Article { knowledge_id } => {
-            conn.query_row(
+        WorkLink::Article { knowledge_id } => conn
+            .query_row(
                 "SELECT title FROM knowledge WHERE id = ?1",
                 params![knowledge_id],
                 |r| r.get::<_, Option<String>>(0),
             )
             .ok()
             .flatten()
-            .filter(|t| !t.trim().is_empty())
-        }
+            .filter(|t| !t.trim().is_empty()),
     }
 }
 
@@ -548,7 +541,11 @@ pub fn bounded_page(limit: i64, offset: i64) -> Result<(i64, i64), WorkEntryErro
     if offset < 0 || !(0..=MAX_PAGE_LIMIT).contains(&limit) {
         return Err(WorkEntryError::PageInvalid);
     }
-    let limit = if limit == 0 { DEFAULT_LIST_LIMIT } else { limit };
+    let limit = if limit == 0 {
+        DEFAULT_LIST_LIMIT
+    } else {
+        limit
+    };
     Ok((limit, offset))
 }
 
@@ -603,7 +600,11 @@ pub fn insert_entry(
     // target HERE — inside the write's own tx so the check and the row
     // commit together (a session erased mid-write refuses cleanly).
     let link_json = draft.link.map(WorkLink::to_json);
-    let source = if draft.link.is_some() { "linked" } else { "manual" };
+    let source = if draft.link.is_some() {
+        "linked"
+    } else {
+        "manual"
+    };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(link) = draft.link {
         verify_entry_link(&tx, owner, link)?;
@@ -695,7 +696,10 @@ pub fn list_entries(
     binds.push(Box::new(limit));
     binds.push(Box::new(offset));
     let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
-    let rows = stmt.query_map(refs.as_slice(), entry_row)?.flatten().collect();
+    let rows = stmt
+        .query_map(refs.as_slice(), entry_row)?
+        .flatten()
+        .collect();
     Ok((rows, total))
 }
 
@@ -740,9 +744,7 @@ fn owned_entry_row(
     scope: &OwnerScope,
 ) -> Result<Option<EntryRow>, WorkEntryError> {
     let (where_sql, owners) = scope_clause(scope, 1);
-    let sql = format!(
-        "SELECT {ENTRY_COLS} FROM work_entries WHERE id = ?1 AND {where_sql}"
-    );
+    let sql = format!("SELECT {ENTRY_COLS} FROM work_entries WHERE id = ?1 AND {where_sql}");
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(id)];
     for o in &owners {
         binds.push(Box::new(o.clone()));

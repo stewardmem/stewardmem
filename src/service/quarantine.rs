@@ -478,7 +478,8 @@ mod tests {
         assert_eq!(count(&c, "SELECT COUNT(*) FROM suggest_feedback"), 0);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM recall_traces"), 0);
         assert_eq!(
-            count(&c,
+            count(
+                &c,
                 "SELECT COUNT(*) FROM tombstones WHERE knowledge_id = 1 AND reason = 'quarantine'",
             ),
             1,

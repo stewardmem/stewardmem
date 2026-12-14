@@ -64,9 +64,6 @@ pub mod shifts;
 pub mod sources;
 pub mod suggest;
 pub mod transfers;
-pub mod work_entries;
-pub mod work_targets;
-pub mod work_sheet;
 pub mod ump;
 pub mod ump_ops;
 pub mod valet;
@@ -74,6 +71,9 @@ pub mod verify;
 pub mod webhooks;
 pub mod well_known;
 pub mod wizard;
+pub mod work_entries;
+pub mod work_sheet;
+pub mod work_targets;
 pub mod workflow;
 pub mod workflow_decisions;
 pub mod workflow_lineage;
@@ -499,12 +499,10 @@ pub(crate) fn owner_scope(
     pool: &crate::Pool,
 ) -> Result<crate::service::chat_sessions::OwnerScope, HandlerError> {
     let gate = crate::handlers::gate::record_read_gate(&principal.0, pool);
-    Ok(gate
-        .owner_in
-        .map_or_else(
-            crate::service::chat_sessions::OwnerScope::unrestricted,
-            crate::service::chat_sessions::OwnerScope::narrowed,
-        ))
+    Ok(gate.owner_in.map_or_else(
+        crate::service::chat_sessions::OwnerScope::unrestricted,
+        crate::service::chat_sessions::OwnerScope::narrowed,
+    ))
 }
 
 pub fn guard_capacity(state: &crate::AppState) -> Result<(), HandlerError> {

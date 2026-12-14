@@ -7,17 +7,17 @@
 //! work-entries store's law: a cross-tenant probe gets its 403 whatever the
 //! body says).
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-use crate::handlers::auth::OptPrincipal;
-use crate::handlers::HandlerError;
-use crate::service::work_targets::{self, WorkTargetError};
 use crate::AppState;
+use crate::handlers::HandlerError;
+use crate::handlers::auth::OptPrincipal;
+use crate::service::work_targets::{self, WorkTargetError};
 
 #[derive(Debug, Deserialize)]
 pub struct ListTargetsQuery {
@@ -142,7 +142,10 @@ pub async fn create_target(
         ));
     };
     let req: CreateTargetRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request("work_target_invalid", format!("the body is not a target: {e}"))
+        HandlerError::bad_request(
+            "work_target_invalid",
+            format!("the body is not a target: {e}"),
+        )
     })?;
     let scope = owner_scope(&principal, &state.pool)?;
     let actor = owner_stamp(&principal);
@@ -179,7 +182,10 @@ pub async fn create_target(
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     let (row, progress) = row;
-    Ok((StatusCode::CREATED, Json(target_json(&row, &progress, &principal))))
+    Ok((
+        StatusCode::CREATED,
+        Json(target_json(&row, &progress, &principal)),
+    ))
 }
 
 /// `POST /work/targets/{id}/check-in` — record done/not-done. 201 with the
@@ -198,7 +204,10 @@ pub async fn check_in(
         ));
     };
     let req: CheckinRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request("work_target_invalid", format!("the body is not a check-in: {e}"))
+        HandlerError::bad_request(
+            "work_target_invalid",
+            format!("the body is not a check-in: {e}"),
+        )
     })?;
     let scope = owner_scope(&principal, &state.pool)?;
     let actor = owner_stamp(&principal);
@@ -248,8 +257,8 @@ pub async fn abandon_target(
     })))
 }
 
+/// The fence the reads and writes move through — `super::owner_scope`.
+use super::owner_scope;
 /// The owner stamp — the handlers-root ONE definition (the entries store's
 /// import, reused).
 use super::owner_stamp;
-/// The fence the reads and writes move through — `super::owner_scope`.
-use super::owner_scope;

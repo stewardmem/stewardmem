@@ -144,10 +144,25 @@ impl DaySheet {
             && let Ok(d) = jiff::civil::Date::new(year, month, day)
         {
             const MONTHS: [&str; 12] = [
-                "January", "February", "March", "April", "May", "June", "July", "August",
-                "September", "October", "November", "December",
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
             ];
-            format!("{} {} {}", d.day(), MONTHS[(d.month() - 1) as usize], d.year())
+            format!(
+                "{} {} {}",
+                d.day(),
+                MONTHS[(d.month() - 1) as usize],
+                d.year()
+            )
         } else {
             self.day.clone()
         }
@@ -197,11 +212,7 @@ pub fn render_markdown(sheet: &DaySheet, include_refs: bool) -> String {
             label
         };
         out.push_str(&format!("## {plural} ({entries_of_kind})\n"));
-        for e in sheet
-            .entries
-            .iter()
-            .filter(|e| e.kind == kind)
-        {
+        for e in sheet.entries.iter().filter(|e| e.kind == kind) {
             let mut line = format!("- {}", redact(&e.text));
             if !e.client.is_empty() {
                 line.push_str(&format!(" · {}", redact(&e.client)));

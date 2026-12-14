@@ -71,7 +71,10 @@ impl std::fmt::Display for WorkTargetError {
                 "the note is {len} bytes; the ceiling is {MAX_CHECKIN_NOTE_BYTES}"
             ),
             WorkTargetError::DayInvalid(day) => {
-                write!(f, "the due day is {day:?}; the shape is YYYY-MM-DD, a real calendar day")
+                write!(
+                    f,
+                    "the due day is {day:?}; the shape is YYYY-MM-DD, a real calendar day"
+                )
             }
             WorkTargetError::Storage(e) => write!(f, "database error: {e}"),
             WorkTargetError::Audit(e) => write!(f, "audit row failed: {e}"),
@@ -142,11 +145,7 @@ pub struct Progress {
 /// inclusive; an entry counts when its day is in the window and its kind
 /// and client match the target's filters (`""` matches all). `current`
 /// never displays above the target; `reached` is the raw comparison.
-pub fn count_progress(
-    target: &TargetRow,
-    created_day: &str,
-    entries: &[EntryCount],
-) -> Progress {
+pub fn count_progress(target: &TargetRow, created_day: &str, entries: &[EntryCount]) -> Progress {
     let target_n = target.count_target.unwrap_or(0);
     let raw = entries
         .iter()
@@ -244,8 +243,7 @@ fn validate_create(
     }
 }
 
-const TARGET_COLS: &str =
-    "id, owner, kind, label, due_day, count_target, entry_kind, entry_client, state, created_at, updated_at";
+const TARGET_COLS: &str = "id, owner, kind, label, due_day, count_target, entry_kind, entry_client, state, created_at, updated_at";
 
 fn target_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TargetRow> {
     Ok(TargetRow {
@@ -377,7 +375,10 @@ pub fn list_targets(
     );
     let mut stmt = conn.prepare(&query)?;
     let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
-    let targets: Vec<TargetRow> = stmt.query_map(refs.as_slice(), target_row)?.flatten().collect();
+    let targets: Vec<TargetRow> = stmt
+        .query_map(refs.as_slice(), target_row)?
+        .flatten()
+        .collect();
 
     // The person's own entries feed the count targets; the latest check-in
     // per flag target feeds those. Both reads are inside this one call —
@@ -468,9 +469,7 @@ pub fn check_in(
     };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (owner_sql, owners) = scope_clause(scope, 1);
-    let sql = format!(
-        "SELECT {TARGET_COLS} FROM work_targets WHERE id = ?1 AND {owner_sql}"
-    );
+    let sql = format!("SELECT {TARGET_COLS} FROM work_targets WHERE id = ?1 AND {owner_sql}");
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(id)];
     for o in &owners {
         binds.push(Box::new(o.clone()));
@@ -526,9 +525,7 @@ pub fn abandon_target(
 ) -> Result<TargetRow, WorkTargetError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (owner_sql, owners) = scope_clause(scope, 1);
-    let sql = format!(
-        "SELECT {TARGET_COLS} FROM work_targets WHERE id = ?1 AND {owner_sql}"
-    );
+    let sql = format!("SELECT {TARGET_COLS} FROM work_targets WHERE id = ?1 AND {owner_sql}");
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(id)];
     for o in &owners {
         binds.push(Box::new(o.clone()));
