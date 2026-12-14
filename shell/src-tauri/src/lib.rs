@@ -668,7 +668,14 @@ pub fn run() {
                 let Ok(map) = serde_json::from_str::<serde_json::Value>(event.payload()) else {
                     return;
                 };
-                for key in ["memory", "review", "audit", "governance", "journey", "today"] {
+                for key in [
+                    "memory",
+                    "review",
+                    "audit",
+                    "governance",
+                    "journey",
+                    "today",
+                ] {
                     let visible = map.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
                     if let Some(item) = menu_sync.get(format!("surface:{key}").as_str())
                         && let Some(check) = item.as_check_menuitem()
