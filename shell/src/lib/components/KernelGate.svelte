@@ -88,6 +88,8 @@
 				return m['gate.refused.mismatch']();
 			case 'foreign':
 				return m['gate.refused.foreign']();
+			case 'notOwnKernel':
+				return m['gate.refused.notOwnKernel']();
 			case 'inconsistent':
 				return m['gate.refused.inconsistent']();
 			case 'missingSidecar':

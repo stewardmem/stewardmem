@@ -226,3 +226,13 @@ fn the_test_suite_never_constructs_the_platform_keychain() {
         );
     }
 }
+
+/// Each edition keeps its own keychain entry: the store app must never read
+/// a token the direct edition adopted from an operator kernel.
+#[test]
+fn each_edition_keeps_its_own_keychain_entry() {
+    #[cfg(feature = "mas")]
+    assert_eq!(SERVICE, "com.stewardmem.shell.mas/token");
+    #[cfg(not(feature = "mas"))]
+    assert_eq!(SERVICE, "com.stewardmem.shell/token");
+}

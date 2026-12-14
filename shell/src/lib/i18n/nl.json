@@ -239,6 +239,7 @@
   "gate.refused.heading": "Het lokale kernel kon niet worden gebruikt",
   "gate.refused.mismatch": "De draaiende kernel is niet de versie waarmee deze app is gebouwd.",
   "gate.refused.foreign": "Poort 127.0.0.1:8765 is in gebruik door een ander programma dat zich niet als Brain-kernel gedraagt. Het is niet gestopt.",
+  "gate.refused.notOwnKernel": "Er draait al een andere StewardMem- of Brain-kernel op 127.0.0.1:8765. Deze app gebruikt alleen de kernel die hij zelf start, dus hij heeft daar geen verbinding mee gemaakt en de gegevens niet gelezen. Sluit de andere app of dienst en probeer het opnieuw.",
   "gate.refused.inconsistent": "Het antwoord van de kernel spreekt zichzelf tegen: de header en de body noemen verschillende versies.",
   "gate.refused.missingSidecar": "De meegeleverde kernel ontbreekt. Installeer de app opnieuw.",
   "gate.refused.missingProvenance": "Het herkomstbewijs van de meegeleverde kernel ontbreekt of is onleesbaar. Installeer de app opnieuw.",

@@ -201,6 +201,11 @@ pub enum ContractError {
     ForeignListener {
         port: u16,
     },
+    /// The store edition found a Brain kernel it did not start (it does not
+    /// accept this app's bearer). Never attached, never stopped.
+    NotOwnKernel {
+        port: u16,
+    },
     InconsistentVersions {
         header: String,
         body: String,
@@ -233,6 +238,7 @@ impl ContractError {
             Self::InsecureAuthFile { .. } => "insecureAuthFile",
             Self::Filesystem { .. } => "filesystem",
             Self::ForeignListener { .. } => "foreign",
+            Self::NotOwnKernel { .. } => "notOwnKernel",
             Self::InconsistentVersions { .. } => "inconsistent",
             Self::VersionMismatch { .. } => "mismatch",
             Self::StartTimeout { .. } => "startTimeout",
@@ -270,6 +276,10 @@ impl std::fmt::Display for ContractError {
             Self::ForeignListener { port } => write!(
                 f,
                 "the listener on {BIND}:{port} is not a Brain kernel; it was not stopped"
+            ),
+            Self::NotOwnKernel { port } => write!(
+                f,
+                "the kernel on {BIND}:{port} was not started by this app; it was not used and not stopped"
             ),
             Self::InconsistentVersions { header, body } => write!(
                 f,
@@ -437,7 +447,8 @@ impl StatusDto {
             }
             ContractError::ConsentRefused
             | ContractError::TokenUnavailable
-            | ContractError::ForeignListener { .. } => {}
+            | ContractError::ForeignListener { .. }
+            | ContractError::NotOwnKernel { .. } => {}
         }
         dto
     }
@@ -777,6 +788,39 @@ pub fn probe_wire(port: u16, timeout: Duration, origin: &str, bearer: Option<&st
         Some(401) | Some(403) => WireOutcome::Unauthorized,
         other => WireOutcome::Unexpected { status: other },
     }
+}
+
+/// Whether the kernel on `port` accepts `bearer` on an authenticated route.
+/// The store edition's ownership proof: only a kernel this app started was
+/// handed this app's token (its own keychain entry, its own auth file in the
+/// container), so acceptance means "ours", including a kernel left running
+/// by a crash of this app. No bearer is never ours.
+pub fn kernel_accepts_bearer(port: u16, timeout: Duration, bearer: Option<&str>) -> bool {
+    let Some(bearer) = bearer else {
+        return false;
+    };
+    let Some(stats) = raw_get(port, timeout, "/stats", APP_ORIGIN, Some(bearer)) else {
+        return false;
+    };
+    matches!(response_status(&stats), Some(code) if (200..300).contains(&code))
+}
+
+/// The store edition's attach law: a kernel that does not accept this app's
+/// bearer is refused by name, never adopted. The direct edition attaches as
+/// before (its posture screen and self-heal own that decision).
+fn attach_refusal() -> Option<ContractError> {
+    #[cfg(feature = "mas")]
+    {
+        let bearer = token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
+        if !kernel_accepts_bearer(
+            PORT,
+            Duration::from_millis(PROBE_TIMEOUT_MS),
+            bearer.as_deref(),
+        ) {
+            return Some(ContractError::NotOwnKernel { port: PORT });
+        }
+    }
+    None
 }
 
 /// The wire diagnosis, read from the live kernel. Read-only: it never
@@ -1604,7 +1648,10 @@ pub fn status(app: &AppHandle) -> StatusDto {
     };
     let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
-        Preflight::Attach { version } => StatusDto::ready(&version, &paths, consent),
+        Preflight::Attach { version } => match attach_refusal() {
+            Some(error) => StatusDto::refused(error, Some(&paths), consent),
+            None => StatusDto::ready(&version, &paths, consent),
+        },
         Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
         Preflight::Refuse(error) => StatusDto::refused(error, Some(&paths), consent),
     }
@@ -1643,6 +1690,9 @@ pub fn start_with_paths(
     let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
         Preflight::Attach { version } => {
+            if let Some(error) = attach_refusal() {
+                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
+            }
             return StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir));
         }
         Preflight::Refuse(error) => {

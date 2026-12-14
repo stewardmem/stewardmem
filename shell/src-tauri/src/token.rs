@@ -11,7 +11,15 @@
 
 use keyring_core::{CredentialStore, Error as KeyringError};
 
+// The store edition keeps its OWN entry. Sharing the direct edition's entry
+// let a sandboxed store app read the token the direct edition's self-heal
+// adopted from an operator kernel, and attach to that kernel's data
+// (measured 2026-12-14). A separate entry means a kernel the store app did
+// not start never accepts its bearer.
+#[cfg(not(feature = "mas"))]
 pub(crate) const SERVICE: &str = "com.stewardmem.shell/token";
+#[cfg(feature = "mas")]
+pub(crate) const SERVICE: &str = "com.stewardmem.shell.mas/token";
 pub(crate) const ACCOUNT: &str = "default";
 pub(crate) const MAX_TOKEN_CHARS: usize = 4096;
 

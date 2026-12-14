@@ -239,6 +239,7 @@
   "gate.refused.heading": "No se pudo usar el kernel local",
   "gate.refused.mismatch": "El kernel en ejecución no es la versión con la que se compiló esta aplicación.",
   "gate.refused.foreign": "El puerto 127.0.0.1:8765 lo ocupa otro programa que no responde como un kernel Brain. No se detuvo.",
+  "gate.refused.notOwnKernel": "Ya hay otro kernel de StewardMem o Brain en 127.0.0.1:8765. Esta app solo usa el kernel que inicia ella misma, así que no se conectó a ese ni leyó sus datos. Cierre la otra app o servicio y reintente.",
   "gate.refused.inconsistent": "La respuesta del kernel se contradice: la cabecera y el cuerpo indican versiones distintas.",
   "gate.refused.missingSidecar": "Falta el kernel incluido. Reinstale la aplicación.",
   "gate.refused.missingProvenance": "El registro de procedencia del kernel incluido falta o no se puede leer. Reinstale la aplicación.",

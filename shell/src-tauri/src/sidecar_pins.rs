@@ -1116,6 +1116,9 @@ fn a_rotation_reports_the_truth() {
 ///   WITNESS_LEG=3 — the restore leg: the pre-drill bytes (saved by leg 1)
 ///     go back through the same atomic write, sha256-verified, and the
 ///     LIVE kernel answers the ORIGINAL token again.
+// Direct edition only: it reads the operator kernel through `detect`, which
+// the `mas` build compiles out.
+#[cfg(not(feature = "mas"))]
 #[test]
 #[ignore = "the machine witness: run explicitly, one operator-gated leg at a time"]
 fn rotation_target_machine_witness() {
@@ -1234,7 +1237,8 @@ fn rotation_target_machine_witness() {
 }
 
 /// sha256 over the machine's own `shasum` — no hand-rolled crypto and no
-/// new dependency in the shell crate.
+/// new dependency in the shell crate. Used only by the direct-edition witness.
+#[cfg(not(feature = "mas"))]
 fn shasum256(bytes: &[u8]) -> String {
     use std::io::Write as _;
     use std::process::Stdio;
@@ -1713,4 +1717,61 @@ fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
             .display()
             .to_string()
     );
+}
+
+/// The store edition's ownership proof: a kernel is "ours" only when it
+/// accepts this app's bearer on an authenticated route. Measured 2026-12-14:
+/// without it, a fresh store app attached to the operator's kernel and showed
+/// its chat history without the consent screen.
+#[test]
+fn only_a_kernel_that_accepts_this_apps_bearer_is_ours() {
+    let (port, server, seen) = stub_capture(&["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]);
+    assert!(sidecar::kernel_accepts_bearer(
+        port,
+        Duration::from_millis(500),
+        Some("our-bearer")
+    ));
+    server.join().expect("stub thread");
+    let request = seen.lock().expect("seen").join("\n");
+    assert!(
+        request.contains("GET /stats"),
+        "the proof uses an authenticated route: {request}"
+    );
+    assert!(
+        request.contains("our-bearer"),
+        "the proof carries this app's bearer"
+    );
+
+    // ANTI-VACUITY: a kernel that rejects the bearer is not ours.
+    let (port, server, _seen) =
+        stub_capture(&["HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"]);
+    assert!(!sidecar::kernel_accepts_bearer(
+        port,
+        Duration::from_millis(500),
+        Some("our-bearer")
+    ));
+    server.join().expect("stub thread");
+
+    // No bearer is never ours, and nothing is dialed for it.
+    let unbound = TcpListener::bind((BIND, 0))
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    assert!(!sidecar::kernel_accepts_bearer(
+        unbound,
+        Duration::from_millis(200),
+        None
+    ));
+}
+
+/// The refusal is named, carries no data-root field, and says nothing was
+/// used or stopped.
+#[test]
+fn a_kernel_this_app_did_not_start_is_refused_by_name() {
+    let error = ContractError::NotOwnKernel { port: PORT };
+    assert_eq!(error.kind(), "notOwnKernel");
+    let text = error.to_string();
+    assert!(text.contains("not started by this app"), "{text}");
+    assert!(text.contains("not used and not stopped"), "{text}");
 }

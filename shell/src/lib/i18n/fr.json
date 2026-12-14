@@ -239,6 +239,7 @@
   "gate.refused.heading": "Le noyau local n'a pas pu être utilisé",
   "gate.refused.mismatch": "Le noyau en cours n'est pas la version avec laquelle cette application a été compilée.",
   "gate.refused.foreign": "Le port 127.0.0.1:8765 est occupé par un autre programme qui ne répond pas comme un noyau Brain. Il n'a pas été arrêté.",
+  "gate.refused.notOwnKernel": "Un autre noyau StewardMem ou Brain tourne déjà sur 127.0.0.1:8765. Cette app n'utilise que le noyau qu'elle démarre elle-même : elle ne s'y est donc pas connectée et n'a pas lu ses données. Quittez l'autre app ou le service, puis réessayez.",
   "gate.refused.inconsistent": "La réponse du noyau est contradictoire : l'en-tête et le corps indiquent des versions différentes.",
   "gate.refused.missingSidecar": "Le noyau fourni est absent. Réinstallez l'application.",
   "gate.refused.missingProvenance": "La preuve de provenance du noyau fourni est absente ou illisible. Réinstallez l'application.",
