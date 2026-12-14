@@ -147,6 +147,9 @@ its wire, its pins, its census row, its e2e proof), `3f37c059` `36e10517`
 (day 4's bench,migrate findings), `dcb77b93` (the badge re-derivation),
 `a077de90` (day 7: the release-notes gate's findings folded into this very
 section and the README SBOM link moved — docs only, ships no change of its
+own), `89ed297f` (the pre-tag suite's first lane caught a077de90 unnamed —
+the completeness gate ranges to HEAD, so the fold could only go red after
+it landed; this fix is a CHANGELOG-only edit and ships no change of its
 own), and this release commit. Every user-facing shape is named in the Release notes
 above; the rest are the pins, the census re-derivations, the gates'
 aftermath, and the evidence trail the rounds keep.
