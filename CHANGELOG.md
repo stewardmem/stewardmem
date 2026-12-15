@@ -58,6 +58,21 @@ the same way. `public`-scoped rows are outside every role's scope set, the
 agent's included. The live store moves at the next kernel restart; the kernel
 was not restarted in this round.
 
+**Also: deny audit rows land in the serving store.** Two denial writes
+opened the env-derived store (`config::brain_db_path()`) instead of the store
+of the server handling the request: the opaque auth middleware's final deny
+(`auth` / `api` / `denied` / `unauthorized`) and the `/ump/remember`
+`forbidden_scope` denial. Both now write to the server's own `db_path`; the
+middleware arm calls `audit_auth_failure`, and the detail string is
+unchanged. The shipped kernel resolves its store from the same env at boot,
+so there the two paths agreed. Every in-process test server did not: each
+unauthenticated test request wrote a deny row into the operator's store. So
+`auth` / `denied` counts in an operator store from before this fix include
+rows written by test runs. Pins (red first: 0 rows in the serving store):
+`tests/audit_in_tx_pins.rs`, with the env store pointed at a decoy that must
+stay empty. The deny-site inventory pin in `tests/authz_matrix.rs` now counts
+three sites.
+
 ## [1.29.55] — 2026-12-13 — the day sheet's round: the work-entry store family lands, the Today page ships, capture links ride the wire
 
 The day sheet ships: a person files short entries about what they handled,

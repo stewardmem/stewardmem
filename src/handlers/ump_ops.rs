@@ -85,7 +85,7 @@ pub async fn remember(
                 // carries only the declared owner (it is the handler's own
                 // identity assertion, not a secret).
                 if !crate::service::ump_ops::record_forbidden_scope_at_db(
-                    &crate::config::brain_db_path(),
+                    &state.db_path,
                     &owner,
                     declared,
                 ) {

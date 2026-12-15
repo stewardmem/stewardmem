@@ -4871,7 +4871,7 @@ fn audit_auth_failure_stays_the_api_label_and_the_seams_cannot_drift() {
 /// site in the router's auth boundary is accounted for — the middleware deny
 /// arm attributes through the kind fence, the authN writer and the
 /// unknown-bearer deny stay the literal `api`, and the attributed write seam
-/// serves the two plugin_forbidden arms — and the count is CLOSED: a fifth
+/// serves the two plugin_forbidden arms — and the count is CLOSED: a fourth
 /// site added without attribution (or without an inventory note) reds this
 /// scan and forces the register table to meet the source.
 #[test]
@@ -4879,13 +4879,13 @@ fn the_deny_arm_inventory_matches_the_source() {
     let src = std::fs::read_to_string("src/server/router/auth.rs").expect("auth.rs");
     let sites = src.matches("AuditStatus::Denied").count();
     assert_eq!(
-        sites, 4,
-        "the auth boundary carries exactly the four inventoried Denied \
-         sites: the middleware deny arm, audit_auth_failure, the \
-         unknown-bearer deny, and the attributed write seam (the shared \
-         write path of the two plugin_forbidden arms — a write path, not a \
-         new decision site) — a new site must join the inventory table \
-         (found {sites})"
+        sites, 3,
+        "the auth boundary carries exactly the three inventoried Denied \
+         sites: the middleware deny arm, audit_auth_failure (the \
+         unknown-bearer deny writes through it), and the attributed write \
+         seam (the shared write path of the two plugin_forbidden arms, a \
+         write path, not a new decision site). A new site must join the \
+         inventory table (found {sites})"
     );
     // Site 1 — the middleware deny arm: the kind fence IS the attribution.
     let deny = src
@@ -4901,14 +4901,21 @@ fn the_deny_arm_inventory_matches_the_source() {
     );
     // Site 3 — the unknown-bearer deny: the literal api, unchanged.
     let opaque = src
-        .split("audit denied auth attempts at the trust boundary")
+        .split("pub async fn auth_middleware(")
         .nth(1)
-        .expect("the unknown-bearer deny moved — re-derive the scan");
-    let opaque_window = &opaque[..opaque.find(".into_response()").expect("arm end")];
+        .expect("the opaque middleware moved, re-derive the scan");
+    let opaque_end = opaque
+        .find("unauthorized_response(\"unauthorized\")")
+        .expect("the unknown-bearer deny moved, re-derive the scan");
+    let opaque_start = opaque[..opaque_end]
+        .rfind("Ok(None) => {}")
+        .expect("the roster fall-through moved, re-derive the scan");
+    let opaque_window = &opaque[opaque_start..opaque_end];
     assert!(
-        opaque_window.contains("\"api\","),
-        "the unknown-bearer deny keeps the literal api — no roster resolution \
-         survives to this arm (Ok(None) fell through)"
+        opaque_window.contains("audit_auth_failure(&s.db_path, &path, \"unauthorized\")"),
+        "the unknown-bearer deny writes through audit_auth_failure: the literal \
+         api actor (no roster resolution survives to this arm, Ok(None) fell \
+         through) and the serving store's path, never an env-derived one"
     );
     // The conformance rows: the consent refusal (gate.rs) and the §3.7
     // forbidden_scope row (service/ump_ops.rs) already attribute through the

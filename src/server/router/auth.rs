@@ -24,7 +24,6 @@ use crate::Pool;
 use crate::audit;
 use crate::auth::{self, AccessTokenExp, TokenStore};
 use crate::authz::{self, DenyReason, Verdict};
-use crate::config;
 use crate::handlers;
 use crate::http_limit::RateLimiter;
 use crate::server::bootstrap::ct_eq;
@@ -816,31 +815,8 @@ pub async fn auth_middleware(
                 return unauthorized_response(&code);
             }
         }
-        // audit denied auth attempts at the trust boundary. The
-        // middleware has no pool, so open a fresh connection on
-        // `spawn_blocking` (never block the async runtime thread on a
-        // sync DB write; the outer rate limiter bounds how often this runs).
-        // Best-effort — audit must never fail the action. Pass the request
-        // path, never the token.
-        let path_owned = path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = rusqlite::Connection::open(config::brain_db_path()) {
-                audit::record(
-                    &conn,
-                    audit::AuditKind::Auth,
-                    "api",
-                    &path_owned,
-                    audit::AuditStatus::Denied,
-                    "unauthorized",
-                );
-            }
-        })
-        .await;
-        (
-            axum::http::StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "unauthorized", "code": "unauthorized" })),
-        )
-            .into_response()
+        audit_auth_failure(&s.db_path, &path, "unauthorized").await;
+        unauthorized_response("unauthorized")
     }
 }
 

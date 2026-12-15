@@ -79,13 +79,23 @@ fn build_server() -> TestServer {
 }
 
 async fn post(srv: &TestServer, path: &str, body: &str) -> (StatusCode, serde_json::Value) {
-    let req = Request::builder()
+    post_with(srv, Some(OP_TOKEN), path, body).await
+}
+
+async fn post_with(
+    srv: &TestServer,
+    bearer: Option<&str>,
+    path: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder()
         .method(axum::http::Method::POST)
         .uri(path)
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {OP_TOKEN}"))
-        .body(Body::from(body.to_owned()))
-        .unwrap();
+        .header("content-type", "application/json");
+    if let Some(token) = bearer {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    let req = builder.body(Body::from(body.to_owned())).unwrap();
     let resp = app(srv.state.clone()).oneshot(req).await.expect("oneshot");
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
@@ -171,5 +181,155 @@ async fn releasing_a_hold_audits_with_the_principal_as_the_actor() {
     assert_eq!(
         rows[0].0, "loopback",
         "the actor is the principal-derived stamp, got {rows:?}"
+    );
+}
+
+const PLUGIN_NAME: &str = "scope-plug";
+const PLUGIN_TOKEN: &str = "ds-store-scope-plugin-token";
+
+static STORE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct DecoyStore {
+    _dir: tempfile::TempDir,
+    db_path: std::path::PathBuf,
+    data_root: Option<std::ffi::OsString>,
+    db_env: Option<std::ffi::OsString>,
+}
+
+impl DecoyStore {
+    fn arm() -> Self {
+        let dir = tempfile::TempDir::new().expect("decoy dir");
+        let db_path = dir.path().join("brain.db");
+        brain_server::migration::run_migration(
+            &mut rusqlite::Connection::open(&db_path).expect("decoy db"),
+            brain_server::config::DB_MMAP_SIZE_MIB,
+        )
+        .expect("decoy migration");
+        let data_root = std::env::var_os("BRAIN_DATA_ROOT");
+        let db_env = std::env::var_os("BRAIN_DB_PATH");
+        unsafe {
+            std::env::set_var("BRAIN_DATA_ROOT", dir.path());
+            std::env::remove_var("BRAIN_DB_PATH");
+        }
+        Self {
+            _dir: dir,
+            db_path,
+            data_root,
+            db_env,
+        }
+    }
+
+    fn audit_count(&self) -> i64 {
+        rusqlite::Connection::open(&self.db_path)
+            .expect("decoy db")
+            .query_row("SELECT COUNT(*) FROM audit_events", [], |r| r.get(0))
+            .expect("decoy audit count")
+    }
+}
+
+impl Drop for DecoyStore {
+    fn drop(&mut self) {
+        unsafe {
+            match self.data_root.take() {
+                Some(v) => std::env::set_var("BRAIN_DATA_ROOT", v),
+                None => std::env::remove_var("BRAIN_DATA_ROOT"),
+            }
+            match self.db_env.take() {
+                Some(v) => std::env::set_var("BRAIN_DB_PATH", v),
+                None => std::env::remove_var("BRAIN_DB_PATH"),
+            }
+        }
+    }
+}
+
+fn denied_auth_rows(srv: &TestServer, actor: &str, target: &str, detail: &str) -> i64 {
+    srv.state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE kind = 'auth' AND status = 'denied' \
+             AND actor = ?1 AND target_hash = ?2 AND detail_hash = ?3",
+            rusqlite::params![
+                actor,
+                brain_server::audit::hash(target),
+                brain_server::audit::hash(detail)
+            ],
+            |r| r.get(0),
+        )
+        .expect("denied auth count")
+}
+
+#[tokio::test]
+async fn an_unauthenticated_denial_is_audited_in_the_serving_store_and_nowhere_else() {
+    let _env = STORE_ENV_LOCK.lock().await;
+    let srv = build_server();
+    let decoy = DecoyStore::arm();
+    let decoy_before = decoy.audit_count();
+    let (status, body) = post_with(
+        &srv,
+        None,
+        "/legal-hold",
+        r#"{"ids":[1],"reason":"case-42 litigation"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body:?}");
+    assert_eq!(body["code"], "unauthorized", "{body:?}");
+    assert_eq!(
+        denied_auth_rows(&srv, "api", "/legal-hold", "unauthorized"),
+        1,
+        "the deny row lands in the store of the server that refused the request"
+    );
+    assert_eq!(
+        decoy.audit_count(),
+        decoy_before,
+        "the env-derived store must receive no audit row from a request it did not serve"
+    );
+}
+
+#[tokio::test]
+async fn a_forbidden_scope_denial_is_audited_in_the_serving_store_and_nowhere_else() {
+    let _env = STORE_ENV_LOCK.lock().await;
+    let srv = build_server();
+    {
+        let conn = srv.state.pool.get().expect("conn");
+        brain_server::auth::principals::grant(
+            &conn,
+            PLUGIN_NAME,
+            "plugin",
+            "global",
+            &["ump.remember"],
+            &[],
+            &brain_server::auth::principals::hash_token(PLUGIN_TOKEN),
+            1_000,
+            None,
+        )
+        .expect("grant");
+    }
+    let decoy = DecoyStore::arm();
+    let decoy_before = decoy.audit_count();
+    let (status, body) = post_with(
+        &srv,
+        Some(PLUGIN_TOKEN),
+        "/ump/remember",
+        r#"{"record":{"kind":"semantic","body":{"text":"a record for someone else"},"scope":{"owner":"eve","visibility":"private"}}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body["error"]["code"], "forbidden_scope", "{body:?}");
+    assert_eq!(
+        denied_auth_rows(
+            &srv,
+            PLUGIN_NAME,
+            "ump.remember scope.owner=eve does not match principal",
+            "api"
+        ),
+        1,
+        "the forbidden_scope row lands in the store of the server that refused the record"
+    );
+    assert_eq!(
+        decoy.audit_count(),
+        decoy_before,
+        "the env-derived store must receive no audit row from a request it did not serve"
     );
 }
