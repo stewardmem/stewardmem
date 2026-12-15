@@ -164,6 +164,13 @@ INSTALLER_NAME="${INSTALLER_IDENTITY#*\"}"
 INSTALLER_NAME="${INSTALLER_NAME%\"}"
 echo ">> installer identity: $INSTALLER_NAME"
 
+# ── 3b. The staged kernel and brain-afm ───────────────────────────────
+# This lane PACKS the staged files, it never rebuilds them. On 2026-12-15 it
+# packed the day before's kernel, which could not find the helper app, and
+# every other check passed. So a stage older than its own sources is refused.
+node shell/scripts/sidecar.mjs check-staged \
+  || fail "the staged kernel or brain-afm is not what this tree builds (named above). Run: node shell/scripts/sidecar.mjs stage"
+
 if [[ "$DRY_RUN" == "1" ]]; then
   echo ">> dry-run: preflight green (identity, profile $PROFILE_APP_ID, tools). Stopping before the build."
   exit 0

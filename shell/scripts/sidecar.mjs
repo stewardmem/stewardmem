@@ -7,7 +7,7 @@
 /**
  * III-1 — the kernel sidecar that ships INSIDE the StewardMem.app bundle.
  *
- * One module, builtins only, two subcommands:
+ * One module, builtins only, three subcommands:
  *
  *   stage   Build the kernel for both Apple silicon and Intel, lipo a
  *           universal binary, stage every file Tauri requires — per KERNEL
@@ -34,6 +34,13 @@
  *           timestamp every round since III-1 recorded as owed. Exit 2 =
  *           cannot verify; exit 1 = verified and failed, every failure
  *           named.
+ *
+ *   check-staged
+ *           Refuse when the staged files are not what this tree would build:
+ *           no record, changed bytes, or a build input that moved since the
+ *           recorded commit. The App Store lane packs the staged files without
+ *           rebuilding them, and on 2026-12-15 it packed the day before's
+ *           kernel that way. Exit 1 names every failure.
  *
  * Why the shapes below are what they are (all measured 2026-10-19):
  *
@@ -544,6 +551,89 @@ function stagedFailures(record, stagedDir) {
 		}
 	}
 	return failures;
+}
+
+/**
+ * Top-level paths that cannot change a staged binary. Everything else counts
+ * as a build input, so a NEW directory makes the check ask for a restage it may
+ * not need, never skip one it does. `shell/scripts/sidecar.mjs` is an input
+ * although `shell/` is not: it holds the build flags.
+ */
+const NOT_BUILD_INPUTS = [
+	'.agents/',
+	'.claude/',
+	'.github/',
+	'docs/',
+	'scripts/',
+	'shell/',
+	'shell-macos/Tests/',
+	'tests/',
+	'AGENTS.md',
+	'CHANGELOG.md',
+	'README.md'
+];
+const STAGE_SCRIPT = 'shell/scripts/sidecar.mjs';
+
+export function isBuildInput(path) {
+	if (path === STAGE_SCRIPT) return true;
+	return !NOT_BUILD_INPUTS.some((entry) =>
+		entry.endsWith('/') ? path.startsWith(entry) : path === entry
+	);
+}
+
+/** Why the staged files are not what `root` would build now; empty = fresh. */
+export function stagedFreshnessFailures({ root = REPO_ROOT, stagedDir = STAGED_DIR } = {}) {
+	const recordPath = join(stagedDir, PROVENANCE_NAME);
+	if (!existsSync(recordPath)) return [`no staging record at ${recordPath}`];
+	let record;
+	try {
+		record = JSON.parse(readFileSync(recordPath, 'utf8'));
+	} catch {
+		return [`the staging record is not JSON: ${recordPath}`];
+	}
+	const commit = record?.kernel_commit;
+	if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) {
+		return ['the staging record names no commit'];
+	}
+	const failures = [];
+	if (record.source_dirty !== false) failures.push('the files were staged from a dirty tree');
+	if (!Array.isArray(record.artifacts) || record.artifacts.length === 0) {
+		failures.push('the staging record names no files');
+	} else {
+		failures.push(...stagedFailures(record, stagedDir));
+	}
+	try {
+		// Against the WORKING tree, not HEAD: an uncommitted edit is missing
+		// from the staged binary just the same. `-z` keeps odd names intact, and
+		// without rename detection a moved file shows on both sides.
+		const listed = [
+			git(root, ['diff', '--name-only', '--no-renames', '-z', commit, '--']),
+			git(root, ['ls-files', '--others', '--exclude-standard', '-z'])
+		];
+		const moved = listed
+			.flatMap((text) => text.split('\0'))
+			.filter((path) => path !== '' && isBuildInput(path));
+		if (moved.length > 0) {
+			const shown = moved.slice(0, 5).join(', ');
+			const rest = moved.length > 5 ? ` and ${moved.length - 5} more` : '';
+			failures.push(`changed since ${commit.slice(0, 12)} was staged: ${shown}${rest}`);
+		}
+	} catch (error) {
+		failures.push(
+			`cannot compare with the staged commit: ${error instanceof Error ? error.message : String(error)}`
+		);
+	}
+	return failures;
+}
+
+function checkStaged() {
+	const failures = stagedFreshnessFailures();
+	if (failures.length > 0) {
+		for (const failure of failures) console.error(`STALE ${failure}`);
+		console.error('restage from a clean tree: node shell/scripts/sidecar.mjs stage');
+		process.exit(1);
+	}
+	console.log('ok: the staged kernel and brain-afm match this tree');
 }
 
 function findOnPath(name) {
@@ -1100,6 +1190,7 @@ function stage() {
 function usage() {
 	console.error('usage:');
 	console.error('  node shell/scripts/sidecar.mjs stage');
+	console.error('  node shell/scripts/sidecar.mjs check-staged');
 	console.error('  node shell/scripts/sidecar.mjs verify <bundle> [--staged <dir>]');
 	console.error(
 		'  node shell/scripts/sidecar.mjs verify <bundle> [--staged <dir>] \\'
@@ -1112,6 +1203,10 @@ function main() {
 	const [command, ...rest] = process.argv.slice(2);
 	if (command === 'stage') {
 		stage();
+		return;
+	}
+	if (command === 'check-staged') {
+		checkStaged();
 		return;
 	}
 	if (command === 'verify') {

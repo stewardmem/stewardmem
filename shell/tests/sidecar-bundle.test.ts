@@ -27,6 +27,7 @@ import {
 	provenanceFor,
 	readVersions,
 	stageBuildArgs,
+	stagedFreshnessFailures,
 	GJC_ENTITLEMENT_KEYS,
 	gjcPins,
 	gjcRecordFailures,
@@ -971,6 +972,80 @@ test('the App Store lane removes stewardmem-detect from the bundle', () => {
 	expect(mas).toContain(
 		'stewardmem-detect is still in the MAS bundle — the App Store lane excludes it'
 	);
+});
+
+/**
+ * The App Store lane packs the staged files without rebuilding them, and on
+ * 2026-12-15 it packed the day before's kernel. Run against real throwaway
+ * repositories: a text or docs change keeps the stage, a source change
+ * refuses it whether committed, uncommitted or untracked.
+ */
+test('a stage older than its sources is refused, a text change is not', () => {
+	const root = tempDir('brain-fresh-');
+	const stagedDir = tempDir('brain-fresh-staged-');
+	const sh = (...args: string[]) =>
+		execFileSync(
+			'git',
+			['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+			{ cwd: root, encoding: 'utf8' }
+		).trim();
+	const put = (path: string, text: string) => {
+		mkdirSync(join(root, path, '..'), { recursive: true });
+		writeFileSync(join(root, path), text);
+	};
+	const check = (): string => stagedFreshnessFailures({ root, stagedDir }).join('\n');
+
+	sh('init', '-q');
+	put('src/lib.rs', 'one');
+	put('shell/src/en.json', 'one');
+	sh('add', '-A');
+	sh('commit', '-qm', 'one');
+	expect(check()).toContain('no staging record');
+
+	const name = 'brain-server-aarch64-apple-darwin';
+	const bytes = thin('arm64');
+	writeFileSync(join(stagedDir, name), bytes);
+	const record = {
+		kernel_commit: sh('rev-parse', 'HEAD'),
+		source_dirty: false,
+		artifacts: [
+			{ name, sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }
+		]
+	};
+	const write = (value: object) =>
+		writeFileSync(join(stagedDir, 'SIDECAR_PROVENANCE.json'), JSON.stringify(value));
+	write(record);
+	expect(check()).toBe('');
+
+	put('shell/src/en.json', 'two');
+	put('docs/new.md', 'new');
+	sh('add', '-A');
+	sh('commit', '-qm', 'text only');
+	expect(check()).toBe('');
+
+	put('src/new.rs', 'untracked');
+	expect(check()).toContain('src/new.rs');
+	rmSync(join(root, 'src/new.rs'));
+	put('src/lib.rs', 'two');
+	expect(check()).toContain('src/lib.rs');
+	sh('commit', '-qam', 'source');
+	expect(check()).toContain('src/lib.rs');
+
+	write({ ...record, kernel_commit: sh('rev-parse', 'HEAD') });
+	expect(check()).toBe('');
+	write({ ...record, kernel_commit: sh('rev-parse', 'HEAD'), source_dirty: true });
+	expect(check()).toContain('dirty tree');
+	write({ ...record, kernel_commit: '0'.repeat(40) });
+	expect(check()).toContain('cannot compare');
+	write({ ...record, kernel_commit: sh('rev-parse', 'HEAD') });
+	writeFileSync(join(stagedDir, name), 'tampered');
+	expect(check()).toContain('sha256');
+
+	// The lane asks before it builds, and before a dry run says green.
+	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+	const asked = mas.indexOf('node shell/scripts/sidecar.mjs check-staged');
+	expect(asked).toBeGreaterThan(-1);
+	expect(mas.indexOf('if [[ "$DRY_RUN" == "1" ]]')).toBeGreaterThan(asked);
 });
 
 /** Both CI app lanes seal gjc BEFORE the metallib placement and the verify walk. */

@@ -300,7 +300,8 @@ test('ui1_the_composer_posture_badge_sentence_exists_in_all_five_catalogs', () =
 		for (const key of [
 			'chat.badge.ondevice.tip',
 			'chat.tier.pcc',
-			'chat.disclosure.ai_interaction'
+			'chat.disclosure.ai_interaction',
+			'gate.consent.body'
 		] as const) {
 			expect(values[key], `${locale}:${key} must name Private Cloud Compute`).toContain(
 				'Private Cloud Compute'
