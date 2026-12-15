@@ -171,6 +171,17 @@ enum BridgeError: Error {
     case generationFailed(String)
     case instructionsLocked
     case badRequest(String)
+    /// The model's own safety layer declined the turn (Apple's documented
+    /// `LanguageModelError.guardrailViolation`). Named, never folded into
+    /// a generic generation failure: a refusal IS an answer class, and
+    /// the UI can say "declined" instead of "failed".
+    case guardrailRefused(String)
+    /// The escalated (PCC) tier failed at request time. Named, never a
+    /// silent on-device retry: the demand exceeded the 4,096 on-device
+    /// budget (that is WHY it escalated), so a retry would re-fail as
+    /// conversation_does_not_fit or answer from a trimmed transcript the
+    /// caller never consented to.
+    case escalationFailed(String)
     /// A fresh session's seeded history cannot fit the measured budget.
     /// Named, never silent amnesia: the turn is refused BEFORE the
     /// session materializes, so the transcript that failed seeding is
@@ -189,6 +200,8 @@ enum BridgeError: Error {
         case .conversationDoesNotFit: "conversation_does_not_fit"
         case .generationFailed: "generation_failed"
         case .instructionsLocked: "instructions_locked"
+        case .guardrailRefused: "guardrail_refused"
+        case .escalationFailed: "escalation_failed"
         case .badRequest: "bad_request"
         case .historyUnseedable: "history_unseedable"
         case .modelExcluded: "model_excluded"
@@ -201,7 +214,7 @@ enum BridgeError: Error {
     var message: String? {
         switch self {
         case .modelUnavailable(let m), .generationFailed(let m), .badRequest(let m),
-            .modelExcluded(let m):
+            .modelExcluded(let m), .guardrailRefused(let m), .escalationFailed(let m):
             m
         case .modelLocked(let wanted, let has):
             "session is locked to \(has); refusing \(wanted)"
@@ -1316,6 +1329,10 @@ struct BrainAfmBridge {
         // certify an unknown size as a fitting one).
         let entries = Array(session.transcript)
         let promptTokens = try await model.tokenCount(for: prompt)
+        // The turn's effective tier, declared OUTSIDE the planner's do
+        // block: both execution branches (guided and streaming) read it.
+        var effectiveSession = session
+        var deepTurn = false
         do {
             let decision = try await bridgeSession.planner.prepare(
                 turn: turnNo,
@@ -1332,14 +1349,51 @@ struct BrainAfmBridge {
                     (try? await model.tokenCount(for: [entry])) ?? (1 << 30)
                 }
             )
-            // Round 1: `.deep` is nominal (PCC refused on every machine
-            // measured so far), so a deep decision cannot occur with
-            // escalationPermitted false — and a state that cannot be reached
-            // is refused, not faked.
+            // THE ESCALATED EXECUTOR (2026-12-15): `.deep` used to be
+            // refused by name here ("escalated tier is not available in
+            // this build") because no PCC executor existed; the tier was
+            // nominal while `escalationPermitted` was false on every
+            // machine measured. With the private-cloud-compute
+            // entitlement assigned (STATUS_AFM_PCC_ACCESS_2026-12-06.md,
+            // verified in the regenerated StewardMem MAS profile), a deep
+            // decision now runs against PrivateCloudComputeLanguageModel:
+            // the 32K window takes the demand the 4,096 on-device budget
+            // refused, with multi-level reasoning.
+            //
+            // THE CARRY LAW (named, not silent): a PCC session is
+            // STATELESS — each request carries instructions + prompt
+            // only, and the framework's transcript does not ride a fresh
+            // session. A deep turn is therefore SELF-CONTAINED: the
+            // fenced grounding and the message go; the on-device
+            // transcript does not. The kernel's chat spine already
+            // carries the prior turn inside the grounding query, so a
+            // follow-up stays answerable; what a deep turn never does is
+            // PRETEND to remember text it was not sent. The additive
+            // `"deepTurn"` final field lets a reader tell the tiers
+            // apart without a wire version bump.
+            //
+            // THE FAILURE LAW: a failed deep turn names
+            // `escalation_failed` (see the catches below). It never
+            // silently retries on-device: the demand exceeded the
+            // on-device budget by construction, so a retry could only
+            // re-fail or answer from a trimmed transcript.
             if decision.tier == .deep {
-                throw BridgeError.generationFailed(
-                    "escalated tier is not available in this build"
+                guard #available(macOS 27.0, *) else {
+                    throw BridgeError.modelUnavailable(
+                        "the escalated tier requires macOS 27 (PrivateCloudComputeLanguageModel)"
+                    )
+                }
+                // The session's OWN instructions ride (the fence
+                // contract, the abstain shape) — Apple's guidance: a
+                // session obeys instructions over prompts, and these are
+                // static, trusted text.
+                let base = bridgeSession.instructions.map { text in
+                    LanguageModelSession.Profile { Instructions(text) }
+                } ?? LanguageModelSession.Profile {}
+                effectiveSession = LanguageModelSession(
+                    profile: base.model(PrivateCloudComputeLanguageModel())
                 )
+                deepTurn = true
             }
         } catch let error as ChatTurnError {
             if case let .conversationDoesNotFit(shortfall) = error {
@@ -1368,7 +1422,7 @@ struct BrainAfmBridge {
                 // instruction text echoed into cells). The guides' law
                 // (quote the ticket, unknown where it does not say) rides
                 // the contract text; the schema guarantees the shape.
-                let response = try await session.respond(
+                let response = try await effectiveSession.respond(
                     to: prompt,
                     schema: guidedSchema,
                     includeSchemaInPrompt: false,
@@ -1397,11 +1451,29 @@ struct BrainAfmBridge {
                     "abstain": false,
                     "claims": [] as [[String: Any]],
                     "inputTokens": inputTokens, "outputTokens": outputTokens,
-                    "tier": "on_device", "turn": turnNo,
-                    "escalationRefused": false, "guided": true
+                    "tier": deepTurn ? "pcc" : "on_device", "turn": turnNo,
+                    "escalationRefused": false, "deepTurn": deepTurn, "guided": true
                 ])
                 return
             } catch {
+                // Availability: `LanguageModelError` is 27-only and this
+                // function is 26-gated, so the type check rides one
+                // runtime gate inside a single catch. deepTurn implies 27
+                // (the deep session could only be built under the 27
+                // guard), so the escalation arm is judged first — a deep
+                // failure is `escalation_failed` whatever its runtime
+                // type, and a guardrail refusal on any tier is named as
+                // the refusal it is (Apple's documented handling).
+                if deepTurn {
+                    throw BridgeError.escalationFailed(String(describing: error))
+                }
+                if #available(macOS 27.0, *),
+                    let lm = error as? LanguageModelError,
+                    case .guardrailViolation = lm {
+                    throw BridgeError.guardrailRefused(
+                        "the model's safety guardrails declined this turn"
+                    )
+                }
                 throw BridgeError.generationFailed(String(describing: error))
             }
         }
@@ -1418,7 +1490,7 @@ struct BrainAfmBridge {
         var inputTokens = 0
         var outputTokens = 0
         do {
-            for try await snapshot in session.streamResponse(
+            for try await snapshot in effectiveSession.streamResponse(
                 to: prompt, generating: GroundedAnswer.self, options: options
             ) {
                 if Task.isCancelled { break }
@@ -1448,6 +1520,19 @@ struct BrainAfmBridge {
                 }
             }
         } catch {
+            // Same availability shape as the guided branch above: one
+            // catch, the deep arm first, the guardrail arm under the 27
+            // gate.
+            if deepTurn {
+                throw BridgeError.escalationFailed(String(describing: error))
+            }
+            if #available(macOS 27.0, *),
+                let lm = error as? LanguageModelError,
+                case .guardrailViolation = lm {
+                throw BridgeError.guardrailRefused(
+                    "the model's safety guardrails declined this turn"
+                )
+            }
             throw BridgeError.generationFailed(String(describing: error))
         }
 
@@ -1485,8 +1570,8 @@ struct BrainAfmBridge {
                 ["text": claim.text, "cites": claim.cites] as [String: Any]
             },
             "inputTokens": inputTokens, "outputTokens": outputTokens,
-            "tier": "on_device", "turn": turnNo,
-            "escalationRefused": false
+            "tier": deepTurn ? "pcc" : "on_device", "turn": turnNo,
+            "escalationRefused": false, "deepTurn": deepTurn
         ])
     }
     #endif
