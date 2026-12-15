@@ -1207,7 +1207,12 @@ describe('the envelope law', () => {
 		// open_external_url seam after a confirm. Measured +1,292 bytes
 		// gzipped over the prior baseline; a security affordance is a
 		// surface change, which is exactly what this band exists to name.
-		const R0_BASELINE = 1_839_622;
+		// AND AGAIN (2026-12-15, the W-P4 verification round): the link
+		// label decodes — IDN punycode hosts to Unicode, mailto to the
+		// bare address (`link-label.ts` + SafeLink's label), the confirm
+		// sheet still naming the RAW href → 1_840_045 gzipped (+423).
+		// Named act, midpoint moves, the round's ledger carries it.
+		const R0_BASELINE = 1_840_045;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
