@@ -295,6 +295,17 @@ test('ui1_the_composer_posture_badge_sentence_exists_in_all_five_catalogs', () =
 				`${locale}:${key} must carry the badge sentence — the glyph's tooltip is the disclosure`
 			).toBe(true);
 		}
+		// Every sentence that says where answers are made names the place they
+		// can go to: a locale that only says "on this device" is a false claim.
+		for (const key of [
+			'chat.badge.ondevice.tip',
+			'chat.tier.pcc',
+			'chat.disclosure.ai_interaction'
+		] as const) {
+			expect(values[key], `${locale}:${key} must name Private Cloud Compute`).toContain(
+				'Private Cloud Compute'
+			);
+		}
 		// The tooltip is a SENTENCE (a claim, not a word): it must say more
 		// than the badge's own label.
 		expect(values['chat.badge.ondevice.tip']!.length).toBeGreaterThan(

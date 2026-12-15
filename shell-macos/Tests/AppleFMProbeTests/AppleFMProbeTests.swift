@@ -1765,7 +1765,11 @@ func contextSizeIsReadThroughOnePath() async throws {
         for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if line.contains(begin) { exempted = true; continue }
             if line.contains(end) { exempted = false; continue }
-            guard line.contains(".contextSize"), !exempted else { continue }
+            // `LanguageModelError.contextSizeExceeded` is an error case, not a
+            // read of the window. Only that exact name is taken out, so a real
+            // read on the same line is still caught.
+            let reads = line.replacingOccurrences(of: ".contextSizeExceeded", with: "")
+            guard reads.contains(".contextSize"), !exempted else { continue }
             offenders.append("\(file.lastPathComponent):\(number + 1)")
         }
         // A region opened and never closed would exempt the rest of the file

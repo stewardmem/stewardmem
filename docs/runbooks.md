@@ -433,6 +433,15 @@ HOSTED provider would one day owe. The hosted items are WRITTEN, not wired.
   `.deep` routing is nominal. Capabilities are PROBED, not assumed: the
   child measures once per process and the kernel reads them before the
   first turn.
+- The kernel logs that measurement once per bridge start, at the first chat
+  turn, to `brain-server.log` in its data root:
+  `private cloud compute: generation=… reason=… eligible=… guided=… window=…`.
+  `generation=ok` means a long conversation may escalate. `refused` with
+  `reason=missing_entitlement` points at the signature or the provisioning
+  profile of `brain-afm.app`; `network`, `quota`, `rate_limited`,
+  `service_unavailable` and `timeout` are not signing faults. The result is
+  kept until the bridge restarts, so a passing fault reads as refused until
+  then.
 - The measured tier shape (the pilot, 2026-10-29): intake artifacts
   first-attempt 19/19; triage's KT bounds contract is the wall
   (19/19 escalated by named gate error); Verify unmeasured. The tier is

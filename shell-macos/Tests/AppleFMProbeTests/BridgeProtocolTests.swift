@@ -94,7 +94,7 @@ struct BrainAfmBridgeTests {
             Set(reply.keys) == [
                 "id", "ok", "window", "budget", "languages",
                 "pccWindow", "pccEligible", "pccGeneration",
-                "escalationPermitted",
+                "pccGuided", "pccReason", "escalationPermitted",
             ],
             "capabilities keys drifted: \(reply.keys.sorted())"
         )
@@ -104,6 +104,11 @@ struct BrainAfmBridgeTests {
         let permitted = reply["escalationPermitted"] as? Bool
         let generation = reply["pccGeneration"] as? String
         #expect(permitted == (generation == "ok"))
+        // A refusal that does not say why cannot be acted on.
+        if generation == "refused" {
+            let reason = reply["pccReason"] as? String ?? ""
+            #expect(!reason.isEmpty, "a refused probe names its reason")
+        }
     }
 
     @Test("a turn before capabilities is refused by name, not guessed")

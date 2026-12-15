@@ -426,6 +426,12 @@
 		return `${head} · ${tail}`;
 	}
 
+	/** Where a turn was generated. `pcc` left the device, so it must never
+	 * read as on-device; every other tier ran here. */
+	function tierSentence(tier: string): string {
+		return tier === 'pcc' ? m['chat.tier.pcc']({ tier }) : m['chat.tier']({ tier });
+	}
+
 	/** UI1 S2 — the verdict dot's colour, CSS vars only (no new palette):
 	 * the dot is DECORATION (aria-hidden — falsifier F3); the SENTENCE
 	 * beside it carries the meaning, so the colour never has to. */
@@ -1318,7 +1324,8 @@
 	     chip, all in one 11px muted line whose `min-h` is reserved so the
 	     final's arriving tokens never shift the layout. THE CONTRACT (the
 	     e2e lane is the judge): `chat-tier` keeps the RAW tier word in its
-	     textContent; `chat-support` keeps `data-support` + the full sentence
+	     textContent (a `pcc` turn shows its whole sentence, raw word included,
+	     because leaving the device is not a hover-only fact); `chat-support` keeps `data-support` + the full sentence
 	     as visible text AND `title`; the dot is aria-hidden decoration
 	     (falsifier F3: the sentence carries the meaning). -->
 	{#snippet turnMeta(turnId: number, tokens: readonly TurnMetaToken[])}
@@ -1342,8 +1349,8 @@
 					<span
 						data-testid="chat-tier"
 						data-tier={token.tier}
-						title={m['chat.tier']({ tier: token.tier })}
-						>{token.tier}</span
+						title={tierSentence(token.tier)}
+						>{token.tier === 'pcc' ? tierSentence(token.tier) : token.tier}</span
 					>
 				{:else if token.kind === 'counts'}
 					<span
@@ -1492,8 +1499,9 @@
 			/>
 			<!-- UI1 S4/S5 + UI2 S2 — the on-device posture as the interface's own
 			     mark: the lock badge in the card's right cluster. The badge states
-			     ONE true thing — answers are generated on this machine — and carries
-			     NO model id: /stats's `model` names the retrieval embedder, not the
+			     ONE true thing — answers are generated on this machine unless a
+			     conversation outgrows it, and then Apple's servers may get the
+			     question and its passages — and carries NO model id: /stats's `model` names the retrieval embedder, not the
 			     writing tier, and a wrong name is worse than none (UI2 S2's law;
 			     the fuller fix, an additive `chat_model` on /stats, is Tier C).
 			     The glyphs carry their sentences in `title` AND `aria-label`

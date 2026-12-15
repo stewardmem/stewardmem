@@ -6,7 +6,8 @@
 //   {"id":"c1","op":"capabilities"}
 //     → {"id":"c1","ok":true,"window":4096,"budget":2710,
 //        "languages":["en",…],"pccWindow":32768,"pccEligible":false,
-//        "pccGeneration":"refused","escalationPermitted":false}
+//        "pccGeneration":"refused","pccGuided":true,
+//        "pccReason":"missing_entitlement (…)","escalationPermitted":false}
 //
 //   {"id":"t1","op":"turn","session":"s1","prompt":"…",
 //    "instructions":"…"(first turn of a session only),"maxResponseTokens":512,
@@ -251,6 +252,9 @@ struct Capabilities: Sendable {
     /// runs as plain text rather than risking the framework's
     /// `unsupportedCapability` refusal mid-turn.
     let pccGuided: Bool
+    /// WHY `pccGeneration` is not "ok", from `PCCProbeReason`. Nil when the
+    /// probe answered, or when this macOS has no PCC to ask.
+    let pccReason: String?
 
     var escalationPermitted: Bool { pccGeneration == "ok" }
 
@@ -261,7 +265,7 @@ struct Capabilities: Sendable {
             return Capabilities(
                 window: 0, budget: nil, languages: [], pccWindow: nil,
                 pccEligible: false, pccGeneration: "unavailable",
-                pccGuided: false
+                pccGuided: false, pccReason: nil
             )
         }
         let window = ChatWindow.onDevice().tokens ?? 0
@@ -276,13 +280,15 @@ struct Capabilities: Sendable {
         var pccEligible = false
         var pccGeneration = "unavailable"
         var pccGuided = false
+        var pccReason: String?
         if #available(macOS 27.0, *) {
             let pcc = PrivateCloudComputeLanguageModel()
             pccEligible = pcc.isAvailable
             if case let .window(n) = await ChatWindow.privateCloud() {
                 pccWindow = n
             }
-            if await Self.probePCC(pcc) == true {
+            pccReason = await Self.probePCC(pcc)
+            if pccReason == nil {
                 pccGeneration = "ok"
             } else {
                 pccGeneration = pccEligible ? "refused" : "unavailable"
@@ -298,18 +304,25 @@ struct Capabilities: Sendable {
         return Capabilities(
             window: window, budget: budget, languages: languages,
             pccWindow: pccWindow, pccEligible: pccEligible,
-            pccGeneration: pccGeneration, pccGuided: pccGuided
+            pccGeneration: pccGeneration, pccGuided: pccGuided,
+            pccReason: pccReason
         )
     }
 
     /// One bounded generation on PCC: "ok" in at most 8 tokens, greedy.
-    /// Nil means the attempt could not be made or did not settle in time.
+    /// Nil means it answered; anything else is the reason it did not.
     @available(macOS 27.0, *)
     private static func probePCC(
         _ model: PrivateCloudComputeLanguageModel
-    ) async -> Bool? {
-        guard model.isAvailable else { return false }
-        return await withTaskGroup(of: Bool?.self) { group in
+    ) async -> String? {
+        if case let .unavailable(reason) = model.availability {
+            return PCCProbeReason.unavailable(reason)
+        }
+        // A LOCAL read: with the limit reached there is nothing to ask.
+        if model.quotaUsage.isLimitReached {
+            return PCCProbeReason.quota
+        }
+        return await withTaskGroup(of: String?.self) { group in
             group.addTask {
                 do {
                     let session = LanguageModelSession(
@@ -325,9 +338,9 @@ struct Capabilities: Sendable {
                     ) {
                         if !snapshot.content.isEmpty { sawText = true }
                     }
-                    return sawText
+                    return sawText ? nil : PCCProbeReason.emptyAnswer
                 } catch {
-                    return false
+                    return PCCProbeReason.classify(error)
                 }
             }
             group.addTask {
@@ -335,9 +348,13 @@ struct Capabilities: Sendable {
                 // 20 s is generous against the one-word probe's expected
                 // sub-second cost.
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
-                return nil
+                return PCCProbeReason.timedOut
             }
-            let first = await group.next() ?? nil
+            // Unwrapped by hand, never with `??`: the inner nil MEANS
+            // "answered" and must not collapse into the timeout.
+            guard let first = await group.next() else {
+                return PCCProbeReason.timedOut
+            }
             group.cancelAll()
             return first
         }
@@ -673,6 +690,7 @@ struct BrainAfmBridge {
                     "pccEligible": caps.pccEligible,
                     "pccGeneration": caps.pccGeneration,
                     "pccGuided": caps.pccGuided,
+                    "pccReason": out.null(caps.pccReason),
                     "escalationPermitted": caps.escalationPermitted
                 ])
 

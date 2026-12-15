@@ -100,7 +100,30 @@ pub struct BridgeCapabilities {
     pub pcc_eligible: bool,
     pub pcc_generation: String,
     #[serde(default)]
+    pub pcc_guided: bool,
+    /// Why `pcc_generation` is not `ok`: a class, then its error domain and
+    /// code. Never an error's text. `None` from a child that predates it.
+    #[serde(default)]
+    pub pcc_reason: Option<String>,
+    #[serde(default)]
     pub escalation_permitted: bool,
+}
+
+impl BridgeCapabilities {
+    /// The one line that says whether Private Cloud Compute works in this
+    /// build. A TestFlight install has no debugger: this line in
+    /// `brain-server.log` is the only place the answer can be read.
+    fn private_cloud_summary(&self) -> String {
+        format!(
+            "private cloud compute: generation={} reason={} eligible={} guided={} window={}",
+            self.pcc_generation,
+            self.pcc_reason.as_deref().unwrap_or("none"),
+            self.pcc_eligible,
+            self.pcc_guided,
+            self.pcc_window
+                .map_or_else(|| "unread".to_owned(), |tokens| tokens.to_string()),
+        )
+    }
 }
 
 /// One seeded transcript entry: the persisted transcript the bridge
@@ -263,7 +286,11 @@ impl AfmBridge {
                     let caps: BridgeCapabilities = serde_json::from_str(&text)
                         .map_err(|e| BridgeError::Protocol(format!("capabilities body: {e}")))?;
                     let caps = Arc::new(caps);
-                    let _ = self.capabilities.set(Arc::clone(&caps));
+                    // Once per child: two first turns can race here, and only
+                    // the one that fills the cache logs.
+                    if self.capabilities.set(Arc::clone(&caps)).is_ok() {
+                        tracing::info!("{}", caps.private_cloud_summary());
+                    }
                     self.pending
                         .lock()
                         .expect("bridge pending lock")
@@ -753,6 +780,43 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("stub");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
         path
+    }
+
+    #[test]
+    fn the_private_cloud_line_names_the_reason_and_an_older_child_still_parses() {
+        let refused: BridgeCapabilities = serde_json::from_value(json!({
+            "window": 4096, "budget": 2710, "languages": ["en"],
+            "pccWindow": 32768, "pccEligible": true, "pccGeneration": "refused",
+            "pccGuided": true, "escalationPermitted": false,
+            "pccReason": "missing_entitlement (ModelManagerServices.ModelManagerError 1046)",
+        }))
+        .expect("the current reply parses");
+        assert_eq!(
+            refused.private_cloud_summary(),
+            "private cloud compute: generation=refused \
+             reason=missing_entitlement (ModelManagerServices.ModelManagerError 1046) \
+             eligible=true guided=true window=32768"
+        );
+        // An answered probe sends an explicit null reason.
+        let answered: BridgeCapabilities = serde_json::from_value(json!({
+            "window": 4096, "budget": 2710, "languages": ["en"],
+            "pccWindow": 32768, "pccEligible": true, "pccGeneration": "ok",
+            "pccGuided": true, "pccReason": null, "escalationPermitted": true,
+        }))
+        .expect("an answered probe parses");
+        assert!(
+            answered
+                .private_cloud_summary()
+                .starts_with("private cloud compute: generation=ok reason=none")
+        );
+        // A child from before these fields must not break the chat.
+        let older: BridgeCapabilities = serde_json::from_value(json!({
+            "window": 4096, "budget": null, "languages": ["en"],
+            "pccWindow": null, "pccGeneration": "unavailable",
+        }))
+        .expect("an older child's reply parses");
+        assert_eq!(older.pcc_reason, None);
+        assert!(!older.pcc_guided);
     }
 
     /// The child sees a cleared environment: the kernel's own variables

@@ -413,10 +413,10 @@ describe('UI1 S2 · the ONE meta row', () => {
 	 * counts), as the wire's own SSE framing — the same frames
 	 * chat-spine.test.ts drives the parser with, delivered through the
 	 * page's fetch stub so the DOM sees what the LIVE turn renders. */
-	function spineStream(): Response {
+	function spineStream(tier = 'on_device'): Response {
 		const frames = [
 			'event: grounding\ndata: {"decision":"ok","hits":[{"id":7,"title":"Gate law","score":0.91,"domain":"global","flagged":false}]}\n\n',
-			'event: final\ndata: {"text":"Green tea is steamed Camellia sinensis.","tier":"on_device","turn":1,"inputTokens":40,"outputTokens":12,"abstain":false,"claims":[{"text":"Green tea is steamed Camellia sinensis.","cites":[0]}]}\n\n',
+			`event: final\ndata: {"text":"Green tea is steamed Camellia sinensis.","tier":"${tier}","turn":1,"inputTokens":40,"outputTokens":12,"abstain":false,"claims":[{"text":"Green tea is steamed Camellia sinensis.","cites":[0]}]}\n\n`,
 			'event: support\ndata: {"cited":1,"uncited":0,"unknown_refs":0,"quoted":1,"paraphrase":0,"decision":"supported"}\n\n'
 		].join('');
 		const encoder = new TextEncoder();
@@ -428,6 +428,20 @@ describe('UI1 S2 · the ONE meta row', () => {
 		});
 		return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 	}
+
+	test('a_private_cloud_turn_says_so_in_visible_text', async () => {
+		await renderChat(ANSWERED, () => spineStream('pcc'));
+		await sendQuery();
+		await waitFor(() => expect(screen.getAllByTestId('chat-turn').length).toBe(1));
+		const tier = screen.getByTestId('chat-tier');
+		const sentence = m['chat.tier.pcc']({ tier: 'pcc' });
+		// Visible, not only in the tooltip: the question left the device.
+		expect(tier.textContent).toBe(sentence);
+		expect(tier.getAttribute('title')).toBe(sentence);
+		expect(tier.getAttribute('data-tier')).toBe('pcc');
+		expect(sentence).toContain('Private Cloud Compute');
+		expect(sentence).not.toBe(m['chat.tier']({ tier: 'pcc' }));
+	});
 
 	test('the_turn_meta_is_one_row', async () => {
 		await renderChat(ANSWERED, spineStream);

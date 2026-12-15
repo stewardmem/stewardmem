@@ -2017,6 +2017,8 @@ mod tests {
             pcc_window: Some(32768),
             pcc_eligible: true,
             pcc_generation: "refused".into(),
+            pcc_guided: false,
+            pcc_reason: None,
             escalation_permitted: false,
         };
         let matches = |locale: &str| {

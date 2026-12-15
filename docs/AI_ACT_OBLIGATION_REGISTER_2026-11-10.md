@@ -81,3 +81,14 @@ the linked binaries actually touch, and model inference touches none of
 the required-reason API categories (the manifest's own header records the
 measured absences). Verdict recorded here per the S4 acceptance; the file
 is UNEDITED — a gap row exists only if a gap is named, and none was.
+
+### 2026-12-15 — a long chat can leave the device: the premise of both S4 verdicts changed
+
+In a build that carries the private-cloud-compute entitlement (the App Store
+edition), a follow-up that outgrows the on-device window runs on Apple's
+Private Cloud Compute. The request carries the chat instructions, the question
+and the memory passages found for it, not the earlier conversation.
+
+- **Disclosure** (`shell/src/lib/i18n/en.json:433`, the badge tooltip at :181): both sentences now say so in all five catalogs, and a `pcc` answer shows `chat.tier.pcc` (:432) as visible text instead of "generated on-device". Pinned by `shell/tests/i18n-parity.test.ts` and `shell/tests/chat-surface.test.ts`.
+- **Privacy manifest: REVIEWED by the operator, 2026-12-15, "Data Not Collected" kept** (`shell/src-tauri/privacy/PrivacyInfo.xcprivacy:1`, unedited). The S4 verdict rested on "transmits nothing", which no longer holds for that edition; this one rests on Apple's published terms. Apple states that data processed in Private Cloud Compute "is not stored or made accessible to Apple" (https://www.apple.com/legal/privacy/data/en/intelligence-engine/). Its App Store rules count data as collected only when it is kept longer than the request needs, and do not ask developers to declare what Apple itself collects (https://developer.apple.com/app-store/app-privacy-details/). Those rules do not name Private Cloud Compute, so applying them to it is an interpretation.
+- **Consent before a chat leaves the device** `gap:` no off switch or permission step: the measured capability alone decides (`src/agentloop/bridge_afm.rs:109`); whether App Review guideline 5.1.2(i) asks for one for Apple's own service is unconfirmed, `owner:` operator, `date:` 2026-12-15.

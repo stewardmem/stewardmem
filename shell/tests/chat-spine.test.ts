@@ -1217,7 +1217,12 @@ describe('the envelope law', () => {
 		// (`idnHref` for the sheet, the paired label) — a decoded lookalike
 		// alone was a spoofing aid → 1_840_154 gzipped (+109). Named act,
 		// midpoint moves, the round's ledger carries it.
-		const R0_BASELINE = 1_840_154;
+		// AND AGAIN (2026-12-15, the private cloud label): the app stops
+		// claiming every answer stays on the device. One new key and three
+		// longer sentences × five locales (`chat.tier.pcc`, the badge, its
+		// tooltip, the AI disclosure) and the page's `tierSentence` →
+		// 1_840_739 gzipped (+585). Named act, midpoint moves.
+		const R0_BASELINE = 1_840_739;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
