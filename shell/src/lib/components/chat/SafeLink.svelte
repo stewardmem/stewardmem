@@ -79,7 +79,7 @@
 		</button>
 		{#if confirming}
 			<span
-				class="chat-link-confirm absolute z-10 mt-1 rounded border border-[var(--input-border)] bg-[var(--bg-elevated,inherit)] p-2 text-xs shadow"
+				class="chat-link-confirm absolute z-10 mt-1 rounded border border-[var(--input-border)] bg-(--bg-elevated,inherit) p-2 text-xs shadow"
 				role="alertdialog"
 				aria-label={href}
 			>
