@@ -2797,14 +2797,60 @@ pub fn model_profile() -> &'static str {
 /// is a POSTURE, not an error: the chat route answers with a named refusal
 /// and every other surface of the server is unaffected.
 pub fn afm_bridge_path() -> Option<std::path::PathBuf> {
-    if let Ok(explicit) = std::env::var("BRAIN_AFM_BRIDGE") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return Some(std::path::PathBuf::from(trimmed));
-        }
+    let candidates = afm_bridge_candidates(
+        std::env::var("BRAIN_AFM_BRIDGE").ok().as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    )?;
+    // The first candidate on disk wins; with none, the FIRST is still
+    // answered, so a missing bridge names the path the caller expected
+    // (the callers check `is_file` themselves). The list is never empty.
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
+/// The pure half of [`afm_bridge_path`], so each location is testable
+/// without an env or a filesystem. In order: the explicit knob; `brain-afm`
+/// beside the running executable (the Tools pkg, the Linux tarball,
+/// `scripts/install-service.sh`); then the App Store edition's WRAPPED
+/// helper — `Contents/Helpers/brain-afm.app/Contents/MacOS/brain-afm`
+/// beside the kernel's own `Contents/MacOS/`. The helper exists because the
+/// private-cloud-compute key needs a provisioning profile of its own, and
+/// only an app bundle can hold one (a bare executable claiming the key is
+/// killed at launch, measured 2026-12-15).
+pub fn afm_bridge_candidates(
+    explicit: Option<&str>,
+    exe: Option<&std::path::Path>,
+) -> Option<Vec<std::path::PathBuf>> {
+    let trimmed = explicit.map(str::trim).unwrap_or("");
+    if !trimmed.is_empty() {
+        return Some(vec![std::path::PathBuf::from(trimmed)]);
     }
-    let exe = std::env::current_exe().ok()?;
-    exe.parent().map(|dir| dir.join("brain-afm"))
+    let exe = exe?;
+    let beside = exe.parent().map(|dir| dir.join("brain-afm"))?;
+    let mut candidates = vec![beside];
+    // The wrapped location is only meaningful for an absolute path inside
+    // `<app>.app/Contents/MacOS/` — a relative argv[0] must not invent one.
+    if exe.is_absolute()
+        && let Some(contents) = exe.parent().and_then(std::path::Path::parent)
+        && contents.file_name().is_some_and(|name| name == "Contents")
+        && contents
+            .parent()
+            .and_then(std::path::Path::extension)
+            .is_some_and(|ext| ext == "app")
+    {
+        candidates.push(
+            contents
+                .join("Helpers")
+                .join("brain-afm.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("brain-afm"),
+        );
+    }
+    Some(candidates)
 }
 
 /// The env knob that names gjc explicitly (rp8-replan W6).
@@ -3075,6 +3121,43 @@ pub(crate) mod tests {
             Ok(std::path::PathBuf::from("/opt/stewardmem/bin/gjc"))
         );
         assert!(gjc_path_from(None, None).is_err());
+    }
+
+    /// The AFM bridge resolves to the knob, then the exe sibling, then the
+    /// App Store helper bundle: the helper wraps brain-afm so the
+    /// private-cloud-compute key has a profile to sit in.
+    #[test]
+    fn afm_bridge_is_the_knob_then_the_sibling_then_the_wrapped_helper() {
+        let bare = std::path::Path::new("/opt/stewardmem/bin/brain-server");
+        assert_eq!(
+            afm_bridge_candidates(Some(" /x/brain-afm "), Some(bare)),
+            Some(vec![std::path::PathBuf::from("/x/brain-afm")])
+        );
+        // Outside an app bundle there is no wrapped location to invent.
+        assert_eq!(
+            afm_bridge_candidates(None, Some(bare)),
+            Some(vec![std::path::PathBuf::from(
+                "/opt/stewardmem/bin/brain-afm"
+            )])
+        );
+        // Inside one, the helper is the second candidate, in the shape the
+        // MAS lane builds (release-app-store.sh moves brain-afm there).
+        let bundled = std::path::Path::new("/A/StewardMem.app/Contents/MacOS/brain-server");
+        assert_eq!(
+            afm_bridge_candidates(None, Some(bundled)),
+            Some(vec![
+                std::path::PathBuf::from("/A/StewardMem.app/Contents/MacOS/brain-afm"),
+                std::path::PathBuf::from(
+                    "/A/StewardMem.app/Contents/Helpers/brain-afm.app/Contents/MacOS/brain-afm"
+                ),
+            ])
+        );
+        // A relative executable has no helper chain to walk.
+        assert_eq!(
+            afm_bridge_candidates(None, Some(std::path::Path::new("brain-server"))),
+            Some(vec![std::path::PathBuf::from("brain-afm")])
+        );
+        assert_eq!(afm_bridge_candidates(None, None), None);
     }
 
     /// A relative BRAIN_GJC_PATH is refused by name: it would resolve

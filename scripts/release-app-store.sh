@@ -5,7 +5,8 @@
 # lanes share nothing but the tree.
 #
 # Usage:
-#   scripts/release-app-store.sh --profile embedded.provisionprofile [--dry-run]
+#   scripts/release-app-store.sh --profile embedded.provisionprofile \
+#       --helper-profile StewardMem_MAS_AFM.provisionprofile [--dry-run]
 #
 # ── WHAT THIS IS, AND WHAT IT IS NOT ───────────────────────────────────────
 #
@@ -20,6 +21,20 @@
 #   - packaged as a productbuild pkg (Apple's own installer tech — satisfies
 #     2.4.5(ii) for submission packaging)
 #   - NOT notarized: App Store review replaces notarization on this channel
+#
+# ── THE BRAIN-AFM HELPER APP (2026-12-15) ──────────────────────────────────
+#
+# brain-afm, the one FoundationModels caller, ships WRAPPED as
+# Contents/Helpers/brain-afm.app with its own App ID
+# (com.stewardmem.shell.mas.afm), its own embedded provisioning profile, and
+# Entitlements-afm-helper.plist. Why: the private-cloud-compute key cannot be
+# claimed by a bare nested executable (nowhere to hold a profile; killed at
+# launch, exit 137, measured 2026-12-15), and it must not ride the other
+# nested executables (the same kill, for a binary that never calls PCC). The
+# helper keeps app-sandbox + inherit — without inherit it dies with SIGTRAP
+# when the kernel spawns it — and carries no network key. The kernel finds it
+# through `config::afm_bridge_path`'s third candidate; the mlx-swift_Cmlx
+# bundle moves with it (brain-afm loads it from its own directory).
 #
 # D6 DISCIPLINE, UNCHANGED AND EXTENDED: this lane runs OPERATOR-SIDE only.
 # The public Actions never sign anything, never hold the Apple Distribution
@@ -49,6 +64,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PROFILE=""
+HELPER_PROFILE=""
 API_ISSUER=""
 API_KEY=""
 BUILD_NUMBER_OVERRIDE=""
@@ -56,6 +72,9 @@ DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2 ;;
+    # The brain-afm helper's OWN profile (App ID com.stewardmem.shell.mas.afm):
+    # the private-cloud-compute key needs one, and only the helper app holds it.
+    --helper-profile) HELPER_PROFILE="$2"; shift 2 ;;
     # The ASC API credentials (App Store Connect → Users and Access →
     # Integrations → App Store Connect API): the ISSUER id and the KEY id.
     # The .p8 PRIVATE key itself is fetched by Transporter from
@@ -70,7 +89,7 @@ while [[ $# -gt 0 ]]; do
     # version+build pair, so an override must never reuse a processed number.
     --build-number) BUILD_NUMBER_OVERRIDE="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    *) echo "usage: $0 --profile <embedded.provisionprofile> [--api-issuer <id> --api-key <keyid>] [--build-number <n>] [--dry-run]" >&2; exit 2 ;;
+    *) echo "usage: $0 --profile <embedded.provisionprofile> --helper-profile <StewardMem_MAS_AFM.provisionprofile> [--api-issuer <id> --api-key <keyid>] [--build-number <n>] [--dry-run]" >&2; exit 2 ;;
   esac
 done
 
@@ -102,6 +121,26 @@ echo ">> distribution identity: $SIGNING_IDENTITY"
 PROFILE_APP_ID="$(security cms -D -i "$PROFILE" 2>/dev/null | grep -A 1 'com.apple.application-identifier' | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||' -e 's/^[[:space:]]*//' || true)"
 [[ "$PROFILE_APP_ID" == "JHB4UNPL3G.com.stewardmem.shell.mas" ]] || fail "the profile's application-identifier is '${PROFILE_APP_ID:-unreadable}' — expected JHB4UNPL3G.com.stewardmem.shell.mas. A stale or wrong-app profile must be refused BEFORE the build, not by ASC afterwards."
 echo ">> profile verified: $PROFILE_APP_ID"
+
+# ── 2b. The brain-afm helper's provisioning profile ───────────────────────
+# The helper's App ID, and the key it exists for, are BOTH checked on the
+# decoded profile BEFORE the build: a profile without the PCC key signs a
+# helper that is killed at its first escalated turn, and a profile for
+# another App ID is refused by codesign an hour from now.
+HELPER_BUNDLE_ID="com.stewardmem.shell.mas.afm"
+HELPER_APP_ID="JHB4UNPL3G.$HELPER_BUNDLE_ID"
+HELPER_ENTITLEMENTS="shell/src-tauri/Entitlements-afm-helper.plist"
+PCC_KEY="com.apple.developer.private-cloud-compute"
+[[ -n "$HELPER_PROFILE" ]] || fail "no --helper-profile given — export the Mac App Store profile for $HELPER_BUNDLE_ID (Private Cloud Compute capability on) and pass its path."
+[[ -f "$HELPER_PROFILE" ]] || fail "the helper's provisioning profile does not exist: $HELPER_PROFILE"
+# The same extractor as above, on the CMS-decoded XML.
+HELPER_XML="$(security cms -D -i "$HELPER_PROFILE" 2>/dev/null || true)"
+HELPER_PROFILE_APP_ID="$(grep -A 1 'com.apple.application-identifier' <<<"$HELPER_XML" | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||' -e 's/^[[:space:]]*//' || true)"
+[[ "$HELPER_PROFILE_APP_ID" == "$HELPER_APP_ID" ]] || fail "the helper profile's application-identifier is '${HELPER_PROFILE_APP_ID:-unreadable}' — expected $HELPER_APP_ID."
+# The key must be GRANTED (true), not merely mentioned.
+grep -A 1 "$PCC_KEY" <<<"$HELPER_XML" | tail -1 | grep '<true' >/dev/null \
+  || fail "the helper profile does not grant $PCC_KEY — enable 'Access to models on Private Cloud Compute' on the $HELPER_BUNDLE_ID App ID and regenerate the profile."
+echo ">> helper profile verified: $HELPER_PROFILE_APP_ID, $PCC_KEY granted"
 
 # ── 3. The tools ──────────────────────────────────────────────────────
 command -v productbuild >/dev/null 2>&1 || fail "productbuild not found (Xcode command-line tools)."
@@ -205,36 +244,91 @@ done
 [[ -f "$APP/Contents/Resources/binaries/SIDECAR_PROVENANCE.json" ]] \
   || fail "SIDECAR_PROVENANCE.json did not bundle — the kernel gate's sealed provenance would refuse at launch."
 
+# ── THE BRAIN-AFM HELPER APP ─────────────────────────────────────────────
+# The bundler lands brain-afm in Contents/MacOS like every sidecar. It leaves
+# for Contents/Helpers/brain-afm.app BEFORE the nested sweep, so the sweep
+# (everything in Contents/MacOS except the main binary) never signs it with
+# the reduced sidecar set, and the helper is signed on its own terms below.
+HELPER="$APP/Contents/Helpers/brain-afm.app"
+HELPER_MACOS="$HELPER/Contents/MacOS"
+mkdir -p "$HELPER_MACOS"
+mv "$APP/Contents/MacOS/brain-afm" "$HELPER_MACOS/brain-afm"
+[[ ! -e "$APP/Contents/MacOS/brain-afm" ]] || fail "brain-afm is still in Contents/MacOS — the PCC key cannot ride a bare nested executable."
+# The helper's profile embeds in ITS Contents, exactly where codesign and
+# the system look for it; a stale copy from an earlier lane run never
+# survives.
+cp "$HELPER_PROFILE" "$HELPER/Contents/embedded.provisionprofile"
+cat > "$HELPER/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>brain-afm</string>
+  <key>CFBundleIdentifier</key><string>$HELPER_BUNDLE_ID</string>
+  <key>CFBundleName</key><string>brain-afm</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+PLIST
+plutil -lint "$HELPER/Contents/Info.plist" >/dev/null \
+  || fail "the helper's Info.plist does not lint — the wrap is broken."
+[[ -x "$HELPER_MACOS/brain-afm" ]] \
+  || fail "the wrapped helper carries no executable brain-afm."
+
 # ── THE METALLIB BUNDLE LAW (round 21, 2026-11-15) ─────────────────────
 # brain-afm loads mlx-swift_Cmlx.bundle from the directory of the INVOKED
 # path; without it the child dies at first MLX use ("Failed to load the
 # default metallib … library not found", exit 255) — the exact failure that
-# killed both serving-kernel writer turns on 2026-11-15. The placement is
-# the helper's copy (the tauri conf carries NO MacOS files mapping — the
-# bundler's own seal refuses an unsigned nested bundle there, measured,
-# Posture L 2026-11-15); the nested-exec sweep below signs the bundle with
-# the reduced entitlements and re-seals the parent.
+# killed both serving-kernel writer turns on 2026-11-15. The placement
+# follows brain-afm into the helper (the tauri conf carries NO MacOS files
+# mapping — the bundler's own seal refuses an unsigned nested bundle there,
+# measured, Posture L 2026-11-15); copy-only here, because the helper's own
+# signing below seals it.
 scripts/stage-metallib-bundle.sh "$APP" --staged shell/src-tauri/binaries
-[[ -d "$APP/Contents/MacOS/mlx-swift_Cmlx.bundle" ]] \
-  || fail "mlx-swift_Cmlx.bundle is NOT beside brain-afm in Contents/MacOS — the writer tier would die at first MLX use (exit 255); the metallib law refuses."
-[[ -f "$APP/Contents/MacOS/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" ]] \
+[[ -d "$HELPER_MACOS/mlx-swift_Cmlx.bundle" ]] \
+  || fail "mlx-swift_Cmlx.bundle is NOT beside brain-afm in the helper app — the writer tier would die at first MLX use (exit 255); the metallib law refuses."
+[[ -f "$HELPER_MACOS/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" ]] \
   || fail "the bundled mlx-swift_Cmlx.bundle carries no default.metallib — the resource bundle without its metallib is the broken shape; refusing."
+[[ ! -e "$APP/Contents/MacOS/mlx-swift_Cmlx.bundle" ]] \
+  || fail "mlx-swift_Cmlx.bundle is still in Contents/MacOS — it belongs beside brain-afm in the helper app."
+
+# ── THE HELPER'S OWN SEAL (inside-out, before the main sweep) ────────────
+# 1. The resource bundle, plain: codesign accepts --entitlements on a
+#    resource-only bundle and silently drops them (measured 2026-12-09), so
+#    there is nothing to grant; seal + runtime + timestamp.
+# 2. The helper app, with Entitlements-afm-helper.plist: app-sandbox +
+#    inherit, the PCC key, and its own application-identifier /
+#    team-identifier — authorized by the embedded profile, which is why the
+#    helper IS an app bundle.
+IDENTITY_NAME="${IDENTITY_LINE#*\"}"
+IDENTITY_NAME="${IDENTITY_NAME%\"}"
+[[ ! -d "$HELPER_MACOS/mlx-swift_Cmlx.bundle/Contents/MacOS" ]] \
+  || fail "mlx-swift_Cmlx.bundle carries Contents/MacOS — a resource-only bundle grew an executable; extend the sidecar law to it before shipping."
+codesign --force --options runtime --timestamp \
+  --sign "$IDENTITY_NAME" "$HELPER_MACOS/mlx-swift_Cmlx.bundle" \
+  || fail "the helper's mlx-swift_Cmlx.bundle could not be signed."
+codesign --force --options runtime --timestamp \
+  --entitlements "$HELPER_ENTITLEMENTS" \
+  --sign "$IDENTITY_NAME" "$HELPER" \
+  || fail "the brain-afm helper app could not be signed with its own entitlements — check that its profile matches $HELPER_APP_ID."
 
 # ── THE NESTED-EXECUTABLE LAW (ITMS-90885, 2026-10-31) ─────────────────
 # Tauri signed EVERY Mach-O with the FULL entitlements — including
 # com.apple.application-identifier on the nested sidecars. A nested
 # executable carrying an application-identifier but no provisioning profile
-# of its own is REFUSED for TestFlight (nested helpers never carry
-# profiles; the profile embeds in the main bundle alone). The fix: re-sign
+# of its own is REFUSED for TestFlight (a BARE nested executable has
+# nowhere to hold one; the wrapped helper below carries its own). Fix: re-sign
 # the sidecars with the REDUCED entitlements (app-sandbox + inherit only, NO
 # identity keys), then re-sign the parent — nested-binary changes require
-# re-sealing the bundle.
-IDENTITY_NAME="${IDENTITY_LINE#*\"}"
-IDENTITY_NAME="${IDENTITY_NAME%\"}"
+# re-sealing the bundle. brain-afm is NOT in this sweep: it left for its
+# helper app above and carries its own identity keys under its own profile.
 # THE SWEEP IS EXHAUSTIVE, NOT BY NAME: the bundler auto-bundles EVERY cargo
 # bin under src/bin/ (measured on the tauri-cli 2.12.4 source,
 # get_binaries(): it reads src/bin/ itself, independent of externalBin) —
-# brain-shell, brain-server, brain-afm AND stewardmem-detect all land in
+# brain-shell, brain-server AND stewardmem-detect all land in
 # Contents/MacOS. A by-name loop that misses one ships ITMS-90885 again:
 # sign() applies the FULL entitlements (application-identifier included) to
 # EVERY nested Mach-O. Re-sign each nested executable (everything in
@@ -276,6 +370,7 @@ codesign --force --options runtime --timestamp \
   --sign "$IDENTITY_NAME" "$APP" \
   || fail "the bundle could not be re-sealed after the nested re-sign."
 echo ">> nested executables re-signed: app-sandbox + inherit, NO application-identifier (ITMS-90885)"
+echo ">> brain-afm helper app signed: app-sandbox + inherit + the PCC key, under its own profile"
 
 # ── 5. The verification: the store's shape, ON the bytes ──────────────────
 echo ">> verifying the MAS edition's shape…"
@@ -330,6 +425,45 @@ if strings "$APP/Contents/MacOS/brain-shell" \
     | grep -E 'tauri-plugin-updater|Updater does not have any endpoints' >/dev/null; then
   fail "the updater's code is IN the mas binary — the excision did not apply."
 fi
+# THE HELPER'S LAW, on the bytes. The private-cloud-compute key must be on
+# the helper and NOWHERE ELSE: a bare nested executable that carries it is
+# killed at launch, so the sweep above must have kept it off the others.
+HELPER_ENTS="$(codesign -d --entitlements - "$HELPER" 2>/dev/null || true)"
+grep "$PCC_KEY" <<<"$HELPER_ENTS" >/dev/null \
+  || fail "the brain-afm helper does not carry $PCC_KEY — the escalated tier would read 'refused' on every machine."
+grep 'com.apple.security.app-sandbox' <<<"$HELPER_ENTS" >/dev/null \
+  || fail "the brain-afm helper lost its sandbox entitlement."
+# Without inherit the helper dies with SIGTRAP when the kernel spawns it.
+grep 'com.apple.security.inherit' <<<"$HELPER_ENTS" >/dev/null \
+  || fail "the brain-afm helper lacks com.apple.security.inherit — it dies at launch without it."
+grep "com.apple.application-identifier" <<<"$HELPER_ENTS" >/dev/null \
+  && grep "$HELPER_APP_ID" <<<"$HELPER_ENTS" >/dev/null \
+  || fail "the brain-afm helper's application-identifier is not $HELPER_APP_ID."
+grep 'com.apple.developer.team-identifier' <<<"$HELPER_ENTS" >/dev/null \
+  || fail "the brain-afm helper carries no team-identifier."
+grep 'com.apple.security.network' <<<"$HELPER_ENTS" >/dev/null \
+  && fail "the brain-afm helper carries a network key — beside inherit it is killed at launch; the parent's sandbox grants what it inherits."
+codesign -dvv "$HELPER" 2>&1 | grep 'Authority=Apple Distribution' >/dev/null \
+  || fail "the brain-afm helper is not signed with the Apple Distribution identity."
+codesign -dvv "$HELPER" 2>&1 | grep "Identifier=$HELPER_BUNDLE_ID" >/dev/null \
+  || fail "the brain-afm helper's bundle id is not $HELPER_BUNDLE_ID."
+[[ -f "$HELPER/Contents/embedded.provisionprofile" ]] \
+  || fail "the brain-afm helper carries no embedded.provisionprofile — its identity keys need one."
+# The EMBEDDED profile is re-read (not the file on disk): what ships must
+# itself grant the key and name the helper's App ID.
+HELPER_EMBEDDED_XML="$(security cms -D -i "$HELPER/Contents/embedded.provisionprofile" 2>/dev/null || true)"
+grep -A 1 "$PCC_KEY" <<<"$HELPER_EMBEDDED_XML" | tail -1 | grep '<true' >/dev/null \
+  || fail "the helper's EMBEDDED profile does not grant $PCC_KEY."
+grep -A 1 'com.apple.application-identifier' <<<"$HELPER_EMBEDDED_XML" | tail -1 | grep "$HELPER_APP_ID" >/dev/null \
+  || fail "the helper's EMBEDDED profile does not name $HELPER_APP_ID."
+codesign --verify --strict "$HELPER" 2>/dev/null \
+  || fail "the brain-afm helper fails its own seal — the parent's seal would refuse it, or ASC after."
+for f in "${NESTED_BINS[@]}"; do
+  [[ -x "$f" ]] || continue
+  [[ ! -d "$f" ]] || continue
+  codesign -d --entitlements - "$f" 2>/dev/null | grep "$PCC_KEY" >/dev/null \
+    && fail "the nested executable $(basename "$f") carries the PCC key — a bare nested executable claiming it is killed at launch; it belongs to the brain-afm helper alone."
+done
 
 echo ">> the MAS edition's shape is green: sandboxed, updater-free, manifest present."
 

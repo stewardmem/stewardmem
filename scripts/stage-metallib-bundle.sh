@@ -9,7 +9,8 @@
 #   path; without it the child dies at first MLX use ("Failed to load the
 #   default metallib … library not found", exit 255) — the exact failure
 #   that killed both serving-kernel writer turns on 2026-11-15. This step
-#   copies the STAGED bundle into <app>/Contents/MacOS/ beside the brain-afm
+#   copies the STAGED bundle beside the brain-afm (Contents/MacOS, or the App
+#     Store helper app at Contents/Helpers/brain-afm.app/Contents/MacOS)
 #   sidecar, signs it when asked, and re-seals the parent.
 #
 # WHY A SCRIPT AND NOT tauri.conf.json's macOS.files (the drill, Posture L,
@@ -49,25 +50,37 @@ done
 }
 
 MACOS_DIR="$APP/Contents/MacOS"
+# WHERE brain-afm LIVES decides where the bundle goes. The Developer ID app
+# keeps it in Contents/MacOS. The App Store edition wraps it as
+# Contents/Helpers/brain-afm.app (the private-cloud-compute key needs a
+# profile, and only an app bundle holds one), and the bundle moves with it:
+# brain-afm loads it from the directory of the INVOKED path.
+HELPER_DIR="$APP/Contents/Helpers/brain-afm.app/Contents/MacOS"
 BUNDLE_NAME="mlx-swift_Cmlx.bundle"
 METALLIB_REL="Contents/Resources/default.metallib"
 
 fail() { echo "error: $1" >&2; exit 1; }
 
 [ -d "$APP" ] || fail "the app bundle does not exist: $APP"
-[ -x "$MACOS_DIR/brain-afm" ] || {
-    echo "no brain-afm in Contents/MacOS — nothing for the metallib law to place; done"
+if [ -x "$MACOS_DIR/brain-afm" ]; then
+    AFM_DIR="$MACOS_DIR"
+    OWNER="$APP"
+elif [ -x "$HELPER_DIR/brain-afm" ]; then
+    AFM_DIR="$HELPER_DIR"
+    OWNER="$APP/Contents/Helpers/brain-afm.app"
+else
+    echo "no brain-afm in Contents/MacOS or in the helper app — nothing for the metallib law to place; done"
     exit 0
-}
+fi
 [ -d "$STAGED/$BUNDLE_NAME" ] \
     || fail "the staged dir is missing $BUNDLE_NAME — brain-afm without it dies at first MLX use (exit 255); stage first (node shell/scripts/sidecar.mjs stage)"
 [ -f "$STAGED/$BUNDLE_NAME/$METALLIB_REL" ] \
     || fail "the staged $BUNDLE_NAME carries no $METALLIB_REL — the resource bundle without its metallib is the broken shape; refusing"
 
 # The copy: replace whatever is there — the pair moves together.
-rm -rf "${MACOS_DIR:?}/$BUNDLE_NAME"
-cp -R "$STAGED/$BUNDLE_NAME" "$MACOS_DIR/$BUNDLE_NAME"
-[ -f "$MACOS_DIR/$BUNDLE_NAME/$METALLIB_REL" ] \
+rm -rf "${AFM_DIR:?}/$BUNDLE_NAME"
+cp -R "$STAGED/$BUNDLE_NAME" "$AFM_DIR/$BUNDLE_NAME"
+[ -f "$AFM_DIR/$BUNDLE_NAME/$METALLIB_REL" ] \
     || fail "the copied bundle lost its metallib — the copy is broken; refusing"
 
 SIGN_ARGS=(--force)
@@ -79,7 +92,7 @@ if [ -n "$SIGN" ]; then
     if [ "$SIGN" != "-" ]; then
         SIGN_ARGS+=(--timestamp)
     fi
-    codesign "${SIGN_ARGS[@]}" "$MACOS_DIR/$BUNDLE_NAME" \
+    codesign "${SIGN_ARGS[@]}" "$AFM_DIR/$BUNDLE_NAME" \
         || fail "$BUNDLE_NAME could not be signed — the parent's seal would refuse it"
     # The re-seal applies the hardened-runtime flag UNCONDITIONALLY — for a
     # real identity AND for ad-hoc. The runtime bit is the one flag the
@@ -99,12 +112,14 @@ if [ -n "$SIGN" ]; then
     if [ "$SIGN" != "-" ]; then
         RESEAL_ARGS+=(--timestamp)
     fi
-    codesign "${RESEAL_ARGS[@]}" "$APP" \
+    # The OWNER is re-sealed: the app itself, or the helper app that now holds
+    # the bundle (the caller re-seals the main app after its own sweep).
+    codesign "${RESEAL_ARGS[@]}" "$OWNER" \
         || fail "the parent app could not be re-sealed after the bundle placement"
-    echo "metallib bundle placed: $MACOS_DIR/$BUNDLE_NAME (metallib present, signed, parent re-sealed)"
+    echo "metallib bundle placed: $AFM_DIR/$BUNDLE_NAME (metallib present, signed, parent re-sealed)"
 else
     # COPY-ONLY mode: the caller's own machinery owns the seal (the MAS
     # lane's nested-exec sweep signs the bundle with the reduced
     # entitlements and re-seals the parent right after this step).
-    echo "metallib bundle placed: $MACOS_DIR/$BUNDLE_NAME (metallib present; the caller's seal chain owns signing)"
+    echo "metallib bundle placed: $AFM_DIR/$BUNDLE_NAME (metallib present; the caller's seal chain owns signing)"
 fi

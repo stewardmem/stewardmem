@@ -1,44 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The NESTED executables' entitlements (brain-server, brain-afm, shell-vision,
-  stewardmem-detect) in the Mac App Store edition.
+  The NESTED executables' entitlements (brain-server, shell-vision) in the
+  Mac App Store edition.
 
-  app-sandbox + inherit, PLUS the private-cloud-compute key (2026-12-15).
-  A helper that a sandboxed app launches must carry app-sandbox + inherit
-  (Apple: "Enabling App Sandbox Inheritance"); the child then runs inside
-  the PARENT's sandbox and container, with the parent's
-  network.server/network.client. Measured 2026-12-14: with app-sandbox +
-  network.server + network.client and no inherit, the kernel died at launch
-  with SIGTRAP in _libsecinit_appsandbox before any kernel code ran; with
-  these two keys it started inside the parent's container and served
-  127.0.0.1:8765.
-
-  The third key: brain-afm is the FoundationModels caller, and the PCC gate
-  is enforced at request time (measured 2026-12-06: a live request crashed
-  with "Missing entitlement: com.apple.developer.private-cloud-compute").
-  The capability was assigned to the account 2026-12-15 (ASBSP approved),
-  enabled on the App ID, and the regenerated StewardMem MAS profile carries
-  com.apple.developer.private-cloud-compute=true (verified with
-  `security cms -D`). brain-afm's own runtime probe
-  (Capabilities.measure, pccGeneration) stays the gate — a profile without
-  the key, or a machine that refuses, reads "refused"/"unavailable" and
-  the tier stays on-device. The key applies to EVERY nested Mach-O (the
-  sweep is exhaustive, not by name); the profile authorizes it, and the
-  TestFlight build is the witness that an inherited-sandbox helper can
-  carry it.
+  app-sandbox + inherit, and NOTHING else. A helper that a sandboxed app
+  launches must carry app-sandbox + inherit (Apple: "Enabling App Sandbox
+  Inheritance"); the child then runs inside the PARENT's sandbox and
+  container, with the parent's network.server/network.client. Measured
+  2026-12-14: with app-sandbox + network.server + network.client and no
+  inherit, the kernel died at launch with SIGTRAP in _libsecinit_appsandbox
+  before any kernel code ran; with these two keys it started inside the
+  parent's container and served 127.0.0.1:8765.
 
   No identity keys (ITMS-90885, 2026-10-31): a nested Mach-O carrying
   com.apple.application-identifier needs a provisioning profile of its own,
-  and nested helpers never carry one.
+  and a bare nested executable has nowhere to hold one.
+
+  No private-cloud-compute key here (2026-12-15): a bare executable that
+  claims it is killed at launch, the same profile problem. brain-afm, the
+  one FoundationModels caller, ships WRAPPED as Contents/Helpers/brain-afm.app
+  with its own profile and Entitlements-afm-helper.plist.
 -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 	<key>com.apple.security.inherit</key>
-	<true/>
-	<key>com.apple.developer.private-cloud-compute</key>
 	<true/>
 </dict>
 </plist>

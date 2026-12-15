@@ -875,29 +875,87 @@ test('no other sidecar uses the gjc entitlements', () => {
 
 /**
  * The App Store helpers inherit the app's sandbox: app-sandbox + inherit,
- * plus the private-cloud-compute key (2026-12-15). Any OTHER sandbox key
- * (network, files) or an identity key makes the system abort the child, or
- * ITMS-90885 refuse the upload. Measured 2026-12-14: without inherit the
- * kernel died at launch with SIGTRAP. The PCC key is the one deliberate
- * addition: brain-afm is the FoundationModels caller and the gate is
- * enforced at request time; the regenerated StewardMem MAS profile
- * authorizes the key (verified 2026-12-15), and brain-afm's runtime probe
- * stays the tier gate.
+ * and NOTHING else. Any OTHER sandbox key (network, files) or an identity key
+ * makes the system abort the child, or ITMS-90885 refuse the upload.
+ * Measured 2026-12-14: without inherit the kernel died at launch with
+ * SIGTRAP. The PCC key does NOT ride here (2026-12-15): a bare nested
+ * executable that claims it is killed at launch, so it belongs to the
+ * wrapped brain-afm helper alone (the next pin).
  */
-test('the mas sidecar entitlements are sandbox+inherit plus the pcc key', () => {
+test('the mas sidecar entitlements are sandbox+inherit, no pcc key', () => {
 	const plist = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements-sidecar.plist'), 'utf8');
 	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
 	const keys = [...body.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
-	expect(keys).toEqual([
-		'com.apple.developer.private-cloud-compute',
-		'com.apple.security.app-sandbox',
-		'com.apple.security.inherit'
-	]);
+	expect(keys).toEqual(['com.apple.security.app-sandbox', 'com.apple.security.inherit']);
 	expect(body).not.toContain('<false');
 	expect(body).not.toContain('application-identifier');
 	expect(body).not.toContain('team-identifier');
+	expect(body).not.toContain('private-cloud-compute');
 	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
 	expect(mas).toContain("grep 'com.apple.security.inherit'");
+	// The metallib placement follows brain-afm into the helper app, and
+	// re-seals whichever bundle holds the bundle.
+	const metallib = readFileSync(
+		join(kernelRoot, 'scripts', 'stage-metallib-bundle.sh'),
+		'utf8'
+	);
+	expect(metallib).toContain('HELPER_DIR="$APP/Contents/Helpers/brain-afm.app/Contents/MacOS"');
+	expect(metallib).toContain('OWNER="$APP/Contents/Helpers/brain-afm.app"');
+	expect(metallib).toContain('codesign "${RESEAL_ARGS[@]}" "$OWNER"');
+});
+
+/**
+ * The brain-afm HELPER APP is the one place the private-cloud-compute key
+ * lives (operator measurements, 2026-12-15): a bare executable claiming the
+ * key is killed at launch (exit 137), a helper without inherit dies with
+ * SIGTRAP, and a network key beside inherit kills it too. So the helper is
+ * app-sandbox + inherit + the PCC key + its own identity, under its own
+ * profile, and the lane checks that profile for the key and the App ID
+ * before it builds, then the signed bytes afterwards.
+ */
+test('the brain-afm helper carries the pcc key under its own profile', () => {
+	const plist = readFileSync(
+		join(shellRoot, 'src-tauri', 'Entitlements-afm-helper.plist'),
+		'utf8'
+	);
+	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
+	const keys = [...body.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
+	expect(keys).toEqual([
+		'com.apple.application-identifier',
+		'com.apple.developer.private-cloud-compute',
+		'com.apple.developer.team-identifier',
+		'com.apple.security.app-sandbox',
+		'com.apple.security.inherit'
+	]);
+	expect(body).toContain('<string>JHB4UNPL3G.com.stewardmem.shell.mas.afm</string>');
+	expect(body).toContain('<string>JHB4UNPL3G</string>');
+	expect(body).not.toContain('com.apple.security.network');
+	expect(body).not.toContain('<false');
+
+	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+	// The wrap: brain-afm leaves Contents/MacOS for the helper app, with
+	// its profile embedded, before the nested sweep.
+	expect(mas).toContain('HELPER="$APP/Contents/Helpers/brain-afm.app"');
+	expect(mas).toContain(
+		'mv "$APP/Contents/MacOS/brain-afm" "$HELPER_MACOS/brain-afm"'
+	);
+	expect(mas).toContain('cp "$HELPER_PROFILE" "$HELPER/Contents/embedded.provisionprofile"');
+	// The helper is signed with its own set, inside-out (the resource bundle
+	// first), before the main app is re-sealed.
+	const bundleSign = mas.indexOf('"$HELPER_MACOS/mlx-swift_Cmlx.bundle"');
+	const helperSign = mas.indexOf('--entitlements "$HELPER_ENTITLEMENTS"');
+	const mainSeal = mas.indexOf('--entitlements shell/src-tauri/Entitlements.plist');
+	expect(bundleSign).toBeGreaterThan(-1);
+	expect(helperSign).toBeGreaterThan(bundleSign);
+	expect(mainSeal).toBeGreaterThan(helperSign);
+	// The profile is checked for the key AND the helper's App ID before the
+	// build, and the embedded copy is re-read afterwards.
+	expect(mas).toContain('HELPER_APP_ID="JHB4UNPL3G.$HELPER_BUNDLE_ID"');
+	expect(mas).toContain("grep -A 1 \"$PCC_KEY\" <<<\"$HELPER_XML\" | tail -1 | grep '<true'");
+	expect(mas).toContain("grep 'com.apple.security.network' <<<\"$HELPER_ENTS\"");
+	expect(mas).toContain("the helper's EMBEDDED profile does not grant $PCC_KEY");
+	// The sweep's others must not carry the key.
+	expect(mas).toContain('carries the PCC key — a bare nested executable claiming it');
 });
 
 /**

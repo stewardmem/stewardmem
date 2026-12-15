@@ -21,11 +21,11 @@
   open questions): keychain-access-groups (the default app group is drilled
   at Phase 0), and the 27-era hardened-process enhanced-security-version
   (measured, not assumed, before it ships). The private-cloud-compute
-  entitlement lives on the NESTED executables (Entitlements-sidecar.plist),
-  not here: brain-afm is the FoundationModels caller. The capability was
-  assigned 2026-12-15 (ASBSP approved), enabled on the App ID, and the
-  regenerated StewardMem MAS profile carries the key; the tier still FLIPS
-  only at request time via brain-afm's own probe (the probe-first law).
+  entitlement lives on the brain-afm HELPER APP (Entitlements-afm-helper.plist,
+  its own App ID and profile), not here: brain-afm is the FoundationModels
+  caller, and this app never calls it. The capability was assigned
+  2026-12-15 (ASBSP approved); the tier still FLIPS only at request time
+  via brain-afm's own probe (the probe-first law).
   The provisionprofile is injected by the MAS lane's generated overlay —
   never committed.
 -->
