@@ -80,6 +80,20 @@ describe('the chat link guard', () => {
 		expect(mockedInvoke).not.toHaveBeenCalled();
 	});
 
+	test('a_lookalike_host_shows_its_wire_form_on_the_label_and_the_sheet', async () => {
+		const user = userEvent.setup();
+		// A Cyrillic-а apple.com: the readable form is the spoof, the `xn--`
+		// form is what the browser connects to. Both are shown, in both
+		// places (the operator's finding on the decoded label).
+		render(SafeLink, { href: 'https://\u0430pple.com/signin', children: words });
+		const button = screen.getByRole('button');
+		expect(button.textContent).toContain('\u0430pple.com = xn--pple-43d.com');
+		await user.click(button);
+		const sheet = screen.getByRole('alertdialog').textContent ?? '';
+		expect(sheet).toContain('https://\u0430pple.com/signin');
+		expect(sheet).toContain('https://xn--pple-43d.com/signin');
+	});
+
 	test('the_plugins_wire_the_anchor_override', () => {
 		const [, , rendererPlugin] = chatMarkdownPlugins({ pre: () => null });
 		// SafeLink wins the `a` key by construction — the renderer map is

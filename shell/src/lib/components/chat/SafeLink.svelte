@@ -13,16 +13,17 @@
 	//    visible words survive, the affordance does not. The Rust command
 	//    re-judges the scheme, so the guest cannot out-vote the core.
 	// 3. THE HOST IS SHOWN: `[your bank](https://evil.example)` renders
-	//    its real destination next to the words (IDN hosts decoded to
-	//    Unicode; the raw href still rides the confirm sheet verbatim),
-	//    so the link text cannot be the only thing the reader sees. Then
-	//    a confirm sheet names the full URL before anything opens — the
-	//    system browser is the destination, never the webview.
+	//    its real destination next to the words, so the link text cannot
+	//    be the only thing the reader sees. An IDN host shows BOTH forms
+	//    (the readable name and its `xn--` wire form: a decoded lookalike
+	//    alone is a spoofing aid), and the confirm sheet does the same
+	//    before anything opens — the system browser is the destination,
+	//    never the webview.
 	//
 	// The plan preregistered this shape (LAYER_HUNT P4 HT-9, steps 1-3).
 	import { invoke } from '@tauri-apps/api/core';
 	import { m } from '$paraglide/messages.js';
-	import { linkLabel } from '#lib/chat/link-label.js';
+	import { idnHref, linkLabel } from '#lib/chat/link-label.js';
 	import type { Snippet } from 'svelte';
 
 	let { href, children }: { href: string | undefined; children?: Snippet } = $props();
@@ -42,9 +43,12 @@
 	let confirming = $state(false);
 
 	// The affordance's label: the decoded host for web schemes, the bare
-	// address for mailto. Decode-or-keep-raw (link-label.ts); the confirm
-	// sheet below always shows the RAW href regardless.
+	// address for mailto. Decode-or-keep-raw (link-label.ts); an IDN host
+	// names its wire form beside the readable name, here and on the sheet.
 	let label = $derived.by(() => (parsed ? linkLabel(parsed, href ?? '') : ''));
+	// The wire-form URL for the sheet; non-null only when the host has an
+	// IDN form (the raw href may itself be the Unicode lookalike).
+	let idn = $derived.by(() => (parsed ? idnHref(parsed) : null));
 
 	async function open(): Promise<void> {
 		confirming = false;
@@ -80,6 +84,9 @@
 				aria-label={href}
 			>
 				<span class="block break-all mb-2">{href}</span>
+			{#if idn}
+				<span class="block break-all mb-2 opacity-70">{idn}</span>
+			{/if}
 				<span class="flex gap-2">
 					<button
 						type="button"

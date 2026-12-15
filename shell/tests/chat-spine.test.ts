@@ -1212,7 +1212,12 @@ describe('the envelope law', () => {
 		// bare address (`link-label.ts` + SafeLink's label), the confirm
 		// sheet still naming the RAW href → 1_840_045 gzipped (+423).
 		// Named act, midpoint moves, the round's ledger carries it.
-		const R0_BASELINE = 1_840_045;
+		// AND AGAIN (2026-12-15, the lookalike closure on that label): an
+		// IDN host now names its `xn--` wire form beside the readable name
+		// (`idnHref` for the sheet, the paired label) — a decoded lookalike
+		// alone was a spoofing aid → 1_840_154 gzipped (+109). Named act,
+		// midpoint moves, the round's ledger carries it.
+		const R0_BASELINE = 1_840_154;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
