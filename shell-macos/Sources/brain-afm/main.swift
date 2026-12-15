@@ -245,6 +245,12 @@ struct Capabilities: Sendable {
     /// "ok" · "refused" · "unavailable" — a MEASURED generation probe, not
     /// `isAvailable` (eligibility is true on machines that still refuse).
     let pccGeneration: String
+    /// MEASURED, not assumed: the PCC model's own `LanguageModelCapabilities`
+    /// report of `.guidedGeneration` — Apple's documented pre-flight for any
+    /// generable request. False when the read cannot be made, so a deep turn
+    /// runs as plain text rather than risking the framework's
+    /// `unsupportedCapability` refusal mid-turn.
+    let pccGuided: Bool
 
     var escalationPermitted: Bool { pccGeneration == "ok" }
 
@@ -254,7 +260,8 @@ struct Capabilities: Sendable {
         guard case .available = model.availability else {
             return Capabilities(
                 window: 0, budget: nil, languages: [], pccWindow: nil,
-                pccEligible: false, pccGeneration: "unavailable"
+                pccEligible: false, pccGeneration: "unavailable",
+                pccGuided: false
             )
         }
         let window = ChatWindow.onDevice().tokens ?? 0
@@ -268,6 +275,7 @@ struct Capabilities: Sendable {
         var pccWindow: Int?
         var pccEligible = false
         var pccGeneration = "unavailable"
+        var pccGuided = false
         if #available(macOS 27.0, *) {
             let pcc = PrivateCloudComputeLanguageModel()
             pccEligible = pcc.isAvailable
@@ -279,11 +287,18 @@ struct Capabilities: Sendable {
             } else {
                 pccGeneration = pccEligible ? "refused" : "unavailable"
             }
+            // Guided generation is a LOCAL capability read (Apple's
+            // documented pre-flight), not another generation probe: a schema
+            // or typed request against a model that does not report
+            // `.guidedGeneration` is refused by the framework with
+            // unsupportedCapability instead of dispatching, so the deep
+            // executor reads the answer here, once.
+            pccGuided = pcc.capabilities.contains(.guidedGeneration)
         }
         return Capabilities(
             window: window, budget: budget, languages: languages,
             pccWindow: pccWindow, pccEligible: pccEligible,
-            pccGeneration: pccGeneration
+            pccGeneration: pccGeneration, pccGuided: pccGuided
         )
     }
 
@@ -657,6 +672,7 @@ struct BrainAfmBridge {
                     "pccWindow": out.null(caps.pccWindow),
                     "pccEligible": caps.pccEligible,
                     "pccGeneration": caps.pccGeneration,
+                    "pccGuided": caps.pccGuided,
                     "escalationPermitted": caps.escalationPermitted
                 ])
 
@@ -801,6 +817,7 @@ struct BrainAfmBridge {
                                     cap: requestCap,
                                     bridgeSession: bridgeSession,
                                     guidedSchema: guidedSchema,
+                                    caps: caps,
                                     out: out
                                 )
                             }
@@ -853,6 +870,13 @@ struct BrainAfmBridge {
                             event["shortfallTokens"] = shortfall
                         }
                         if case let .generationFailed(message) = error {
+                            event["message"] = message
+                        }
+                        // The deep refusals carry their WHY on the wire
+                        // (window shortfall, unsupported guided shape) —
+                        // the kernel's audit copy reads the reason, not
+                        // just the code.
+                        if case let .escalationFailed(message) = error {
                             event["message"] = message
                         }
                         if case let .modelUnavailable(message) = error {
@@ -1304,11 +1328,18 @@ struct BrainAfmBridge {
     /// on-device AFM tier. A schema-ABSENT turn takes the streaming
     /// GroundedAnswer path BYTE-IDENTICAL to every turn that shipped
     /// before the field existed (KT-3's control); the two never blend.
+    ///
+    /// ON THE DEEP TIER the guided shapes answer to the MEASURED
+    /// capability first (the gate below): a PCC model that does not
+    /// report `.guidedGeneration` gets the answer streamed as plain
+    /// text (`guided:false`) instead of dying mid-turn on the
+    /// framework's `unsupportedCapability` refusal — Apple's own
+    /// pre-flight pattern, applied where the tiers diverge.
     @available(macOS 26.0, *)
     static func runTurn(
         id: String, prompt: String, turnNo: Int, cap: Int,
         bridgeSession: BridgeSession, guidedSchema: GenerationSchema?,
-        out: LineOut
+        caps: Capabilities, out: LineOut
     ) async throws {
         let model = SystemLanguageModel.default
         let session = bridgeSession.session
@@ -1394,6 +1425,21 @@ struct BrainAfmBridge {
                     profile: base.model(PrivateCloudComputeLanguageModel())
                 )
                 deepTurn = true
+                // THE WINDOW LAW (named, early): the PCC window was
+                // MEASURED at capabilities time and the prompt is measured
+                // HERE. Demand plus the response cap that exceeds it would
+                // die mid-generation with `contextSizeExceeded` — refused
+                // by name instead, on the same failure vocabulary as the
+                // on-device fit law. An unmeasured window skips the check;
+                // the framework's own overrun then names the failure.
+                if let pccWindow = caps.pccWindow,
+                    promptTokens + cap > pccWindow {
+                    throw BridgeError.escalationFailed(
+                        "the deep prompt (\(promptTokens) tok) plus its "
+                            + "response cap (\(cap) tok) exceeds the "
+                            + "measured PCC window (\(pccWindow) tok)"
+                    )
+                }
             }
         } catch let error as ChatTurnError {
             if case let .conversationDoesNotFit(shortfall) = error {
@@ -1412,7 +1458,15 @@ struct BrainAfmBridge {
         // AFM tier's pinned posture) makes the run reproducible-ish; the
         // kernel's gates still judge CONTENT (shape is transport, the
         // honesty law is unchanged).
-        if let guidedSchema {
+        //
+        // THE CAPABILITY GATE: on the deep tier the schema call answers to
+        // the measured `.guidedGeneration` report — Apple's documented
+        // pre-flight (`selectedModel.capabilities.contains(
+        // .guidedGeneration)`). An ungated request is refused by the
+        // framework with unsupportedCapability BEFORE it dispatches; the
+        // gate makes that a BRANCH decision (the text fallback below)
+        // instead of a mid-turn escalation failure.
+        if let guidedSchema, !deepTurn || caps.pccGuided {
             do {
                 // includeSchemaInPrompt FALSE: the schema drives the
                 // GRAMMAR, not the prose — the instruction's own contract
@@ -1477,10 +1531,69 @@ struct BrainAfmBridge {
                 throw BridgeError.generationFailed(String(describing: error))
             }
         }
+        // THE UNSCHEMAED DEEP FALLBACK (the capability gate's other half):
+        // a PCC model without `.guidedGeneration` refuses BOTH typed shapes
+        // — the wire schema above and the compiled GroundedAnswer below —
+        // with unsupportedCapability. The deep answer still streams, as
+        // PLAIN TEXT on the same session: tier stays "pcc", `guided:false`
+        // marks the artifact as prose, and abstain/claims stay tier-honest
+        // (silence IS an abstention; claims are not computable without a
+        // schema — the mlx_native precedent, now named by a second field).
+        if deepTurn, !caps.pccGuided {
+            var full = ""
+            var inputTokens = 0
+            var outputTokens = 0
+            do {
+                for try await snapshot in effectiveSession.streamResponse(
+                    to: prompt, options: options
+                ) {
+                    if Task.isCancelled { break }
+                    let content = snapshot.content
+                    if content.count > full.count {
+                        // Snapshots are cumulative; emit only the suffix.
+                        let delta = String(content.dropFirst(full.count))
+                        full = content
+                        out.send(["id": id, "event": "delta", "text": delta])
+                    } else if content != full {
+                        // A revision (not append): replace wholesale, marked.
+                        full = content
+                        out.send([
+                            "id": id, "event": "delta", "text": content,
+                            "replace": true
+                        ])
+                    }
+                    if #available(macOS 27.0, *) {
+                        inputTokens = max(
+                            inputTokens, snapshot.usage.input.totalTokenCount
+                        )
+                        outputTokens = max(
+                            outputTokens, snapshot.usage.output.totalTokenCount
+                        )
+                    }
+                }
+            } catch {
+                // THE FAILURE LAW: a failed deep turn names
+                // escalation_failed — same ordering as the guided catch
+                // above, never a silent on-device retry.
+                throw BridgeError.escalationFailed(String(describing: error))
+            }
+            if Task.isCancelled { return }
+            out.send([
+                "id": id, "event": "final", "text": full,
+                "abstain": full.isEmpty,
+                "claims": [] as [[String: Any]],
+                "inputTokens": inputTokens, "outputTokens": outputTokens,
+                "tier": "pcc", "turn": turnNo,
+                "escalationRefused": false, "deepTurn": true,
+                "guided": false
+            ])
+            return
+        }
         // THE TYPED CONTRACT (LL-04 §1.1): guided generation asks the model
-        // for a GroundedAnswer, not prose — the cite-or-abstain shape is the
-        // measured `guidedGeneration` capability, a SCHEMA rather than a
-        // regex over the text. Deltas ride the partial `answer` exactly as
+        // for a GroundedAnswer, not prose — the cite-or-abstain shape is
+        // guaranteed by the SCHEMA, not by a regex over the text (the only
+        // capability that reaches this branch is a measured one: the deep
+        // gate above). Deltas ride the partial `answer` exactly as
         // they rode the raw string before (suffix emit; wholesale-replace on
         // a revision); `abstain` and `claims` are read only from the SETTLED
         // value, never from a partial snapshot, so no reader ever sees a
