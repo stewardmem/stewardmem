@@ -874,17 +874,28 @@ test('no other sidecar uses the gjc entitlements', () => {
 });
 
 /**
- * The App Store helpers inherit the app's sandbox: exactly app-sandbox +
- * inherit. Any other sandbox key (network, files) or an identity key makes
- * the system abort the child, or ITMS-90885 refuse the upload. Measured
- * 2026-12-14: without inherit the kernel died at launch with SIGTRAP.
+ * The App Store helpers inherit the app's sandbox: app-sandbox + inherit,
+ * plus the private-cloud-compute key (2026-12-15). Any OTHER sandbox key
+ * (network, files) or an identity key makes the system abort the child, or
+ * ITMS-90885 refuse the upload. Measured 2026-12-14: without inherit the
+ * kernel died at launch with SIGTRAP. The PCC key is the one deliberate
+ * addition: brain-afm is the FoundationModels caller and the gate is
+ * enforced at request time; the regenerated StewardMem MAS profile
+ * authorizes the key (verified 2026-12-15), and brain-afm's runtime probe
+ * stays the tier gate.
  */
-test('the mas sidecar entitlements are exactly app-sandbox + inherit', () => {
+test('the mas sidecar entitlements are sandbox+inherit plus the pcc key', () => {
 	const plist = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements-sidecar.plist'), 'utf8');
 	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
 	const keys = [...body.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
-	expect(keys).toEqual(['com.apple.security.app-sandbox', 'com.apple.security.inherit']);
+	expect(keys).toEqual([
+		'com.apple.developer.private-cloud-compute',
+		'com.apple.security.app-sandbox',
+		'com.apple.security.inherit'
+	]);
 	expect(body).not.toContain('<false');
+	expect(body).not.toContain('application-identifier');
+	expect(body).not.toContain('team-identifier');
 	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
 	expect(mas).toContain("grep 'com.apple.security.inherit'");
 });

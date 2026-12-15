@@ -19,15 +19,15 @@
 
   Deliberately ABSENT (named, not hidden — PLAN_MAS_FORK §6 carries them as
   open questions): keychain-access-groups (the default app group is drilled
-  at Phase 0), the private-cloud-compute entitlement (requested in the ASC
-  record; NOT GRANTED as of 2026-11-03 — the App ID is registered WITHOUT
-  the FoundationModels capability, so the store edition generates
-  on-device-only and .deep stays nominal; when granted, enabling the
-  capability on the App ID and regenerating the profile flips the tier with
-  zero code changes — the probe-first law), and the 27-era
-  hardened-process enhanced-security-version (measured, not assumed, before
-  it ships). The provisionprofile is injected by the MAS lane's generated
-  overlay — never committed.
+  at Phase 0), and the 27-era hardened-process enhanced-security-version
+  (measured, not assumed, before it ships). The private-cloud-compute
+  entitlement lives on the NESTED executables (Entitlements-sidecar.plist),
+  not here: brain-afm is the FoundationModels caller. The capability was
+  assigned 2026-12-15 (ASBSP approved), enabled on the App ID, and the
+  regenerated StewardMem MAS profile carries the key; the tier still FLIPS
+  only at request time via brain-afm's own probe (the probe-first law).
+  The provisionprofile is injected by the MAS lane's generated overlay —
+  never committed.
 -->
 <plist version="1.0">
 <dict>
