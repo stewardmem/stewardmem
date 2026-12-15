@@ -186,6 +186,13 @@ APP="shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem
 # the bundle here, before the nested re-sign and the re-seal below.
 rm -f "$APP/Contents/MacOS/gjc"
 [[ ! -e "$APP/Contents/MacOS/gjc" ]] || fail "gjc is still in the MAS bundle — the App Store lane excludes it"
+# stewardmem-detect is EXCLUDED too (the 2026-12-14 drill's finding): its
+# module is compiled out of the mas shell, but the bundler auto-bundles
+# EVERY cargo bin under src/bin/, so the binary still landed in
+# Contents/MacOS — dead weight a reviewer can see. Same law as gjc: it
+# leaves the bundle before the nested re-sign and the re-seal.
+rm -f "$APP/Contents/MacOS/stewardmem-detect"
+[[ ! -e "$APP/Contents/MacOS/stewardmem-detect" ]] || fail "stewardmem-detect is still in the MAS bundle — the App Store lane excludes it"
 # The PRODUCT LAW: the store edition IS the app + kernel + bridge. externalBin
 # lives in the appstore OVERLAY (the merge chain is base + appstore + profile
 # overlay — tauri.macos.conf.json is NOT in it), so a config typo would ship a

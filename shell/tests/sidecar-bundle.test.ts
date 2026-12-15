@@ -900,6 +900,21 @@ test('the mas sidecar entitlements are sandbox+inherit plus the pcc key', () => 
 	expect(mas).toContain("grep 'com.apple.security.inherit'");
 });
 
+/**
+ * The App Store lane removes the compiled-out detector: stewardmem-detect's
+ * module is `#[cfg]`-gated out of the mas shell, but the bundler
+ * auto-bundles every cargo bin under src/bin/, so the binary still lands in
+ * Contents/MacOS — dead weight a reviewer can see (the 2026-12-14 drill's
+ * finding). The lane must remove it on the bytes, named, like gjc.
+ */
+test('the App Store lane removes stewardmem-detect from the bundle', () => {
+	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+	expect(mas).toContain('rm -f "$APP/Contents/MacOS/stewardmem-detect"');
+	expect(mas).toContain(
+		'stewardmem-detect is still in the MAS bundle — the App Store lane excludes it'
+	);
+});
+
 /** Both CI app lanes seal gjc BEFORE the metallib placement and the verify walk. */
 test('the CI app lanes seal gjc before the verify walk', () => {
 	for (const workflow of ['release.yml', 'shell.yml']) {
