@@ -941,6 +941,14 @@ test('the brain-afm helper carries the pcc key under its own profile', () => {
 		'mv "$APP/Contents/MacOS/brain-afm" "$HELPER_MACOS/brain-afm"'
 	);
 	expect(mas).toContain('cp "$HELPER_PROFILE" "$HELPER/Contents/embedded.provisionprofile"');
+	// ITMS-91009 (2026-12-15): the copy carried the download's quarantine
+	// attribute into the helper, and Apple refused the upload. The embedded
+	// copy is stripped, and the finished bundle is walked for the attribute.
+	const copy = mas.indexOf('cp "$HELPER_PROFILE" "$HELPER/Contents/embedded.provisionprofile"');
+	const strip = mas.indexOf('xattr -c "$HELPER/Contents/embedded.provisionprofile"');
+	const sweep = mas.indexOf("grep -c 'com.apple.quarantine'");
+	expect(strip).toBeGreaterThan(copy);
+	expect(sweep).toBeGreaterThan(strip);
 	// The helper is signed with its own set, inside-out (the resource bundle
 	// first), before the main app is re-sealed.
 	const bundleSign = mas.indexOf('"$HELPER_MACOS/mlx-swift_Cmlx.bundle"');

@@ -265,6 +265,12 @@ mv "$APP/Contents/MacOS/brain-afm" "$HELPER_MACOS/brain-afm"
 # the system look for it; a stale copy from an earlier lane run never
 # survives.
 cp "$HELPER_PROFILE" "$HELPER/Contents/embedded.provisionprofile"
+# THE COPY CARRIES ITS ATTRIBUTES (ITMS-91009, measured 2026-12-15): `cp`
+# brings com.apple.quarantine along from a profile saved by the browser, and
+# Apple refuses the whole upload for one quarantined file. The EMBEDDED copy
+# is stripped here; the file in the operator's folder is never touched.
+xattr -c "$HELPER/Contents/embedded.provisionprofile" \
+  || fail "the embedded profile's extended attributes could not be cleared — ITMS-91009 would refuse the upload."
 cat > "$HELPER/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -381,6 +387,13 @@ echo ">> brain-afm helper app signed: app-sandbox + inherit + the PCC key, under
 
 # ── 5. The verification: the store's shape, ON the bytes ──────────────────
 echo ">> verifying the MAS edition's shape…"
+# NO QUARANTINE ANYWHERE (ITMS-91009). One file with com.apple.quarantine
+# fails Apple's processing half an hour after upload, so the whole bundle is
+# walked here, after every copy and every signature. Read-only on the tree:
+# a hit is a refusal, naming the file, never a silent strip.
+QUARANTINED="$(xattr -rl "$APP" 2>/dev/null | grep -c 'com.apple.quarantine')"
+[[ "$QUARANTINED" == "0" ]] \
+  || fail "$QUARANTINED file(s) in the app carry com.apple.quarantine (ITMS-91009): $(xattr -rl "$APP" 2>/dev/null | grep -B1 'com.apple.quarantine' | grep -v '^--$' | cut -c1-200 | head -4)"
 # NOTE on the greps: NO `-q`. Under `set -o pipefail`, `grep -q` closing its
 # stdin on the first match SIGPIPEs `codesign` mid-write (exit 141), and the
 # pipeline reads as failure EVEN WHEN THE MATCH SUCCEEDED — the first drill
