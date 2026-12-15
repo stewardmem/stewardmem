@@ -67,9 +67,25 @@ describe('linkLabel', () => {
 
 describe('idnHref', () => {
 	test('an_idn_link_adds_the_wire_form_url_for_the_sheet', () => {
-		expect(idnHref(new URL('https://\u0430pple.com/p'))).toBe('https://xn--pple-43d.com/p');
+		const u = new URL('https://\u0430pple.com/p');
+		expect(idnHref(u, u.href)).toBe('https://xn--pple-43d.com/p');
 	});
 	test('an_ascii_link_adds_nothing', () => {
-		expect(idnHref(new URL('https://example.com/p'))).toBeNull();
+		const u = new URL('https://example.com/p');
+		expect(idnHref(u, u.href)).toBeNull();
+	});
+	test('a_lookalike_mailto_domain_shows_both_forms', () => {
+		// A mailto address never passes through host normalization, so an
+		// address authored in Unicode stays Unicode: the URL parser is the
+		// encoder that recovers the wire form.
+		const unicode = 'mailto:help@\u0430pple.com?subject=hi';
+		const wire = 'mailto:help@xn--pple-43d.com?subject=hi';
+		for (const href of [unicode, wire]) {
+			const u = new URL(href);
+			expect(linkLabel(u, href)).toBe('help@\u0430pple.com = help@xn--pple-43d.com');
+			expect(idnHref(u, href)).toBe(wire);
+		}
+		expect(linkLabel(new URL('mailto:a@b.example'), 'mailto:a@b.example')).toBe('a@b.example');
+		expect(idnHref(new URL('mailto:a@b.example'), 'mailto:a@b.example')).toBeNull();
 	});
 });

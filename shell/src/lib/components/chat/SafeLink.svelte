@@ -48,7 +48,7 @@
 	let label = $derived.by(() => (parsed ? linkLabel(parsed, href ?? '') : ''));
 	// The wire-form URL for the sheet; non-null only when the host has an
 	// IDN form (the raw href may itself be the Unicode lookalike).
-	let idn = $derived.by(() => (parsed ? idnHref(parsed) : null));
+	let idn = $derived.by(() => (parsed ? idnHref(parsed, href ?? '') : null));
 
 	async function open(): Promise<void> {
 		confirming = false;

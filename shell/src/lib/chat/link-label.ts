@@ -101,18 +101,53 @@ export function displayHost(host: string): string {
 }
 
 /**
+ * An IDN host's two forms, or null when the host has no IDN form (plain
+ * ASCII, or a `xn--` label that does not decode). The URL parser is the
+ * ENCODER: an http URL serializes a Unicode host as punycode, so either
+ * authored form comes back as the wire form, and `displayHost` is the
+ * decoder.
+ */
+function idnPair(host: string): { readable: string; wire: string } | null {
+	if (!host) return null;
+	let wire: string;
+	try {
+		wire = new URL(`http://${host}/`).host;
+	} catch {
+		return null;
+	}
+	const readable = displayHost(wire);
+	return readable === wire || !readable ? null : { readable, wire };
+}
+
+/** A mailto link's parts, as authored: `local@`, the domain, and `?query…`. */
+function mailtoParts(href: string): { local: string; domain: string; rest: string } | null {
+	const address = href.replace(/^mailto:/i, '');
+	const at = address.lastIndexOf('@');
+	if (at < 0) return null;
+	const rest = address.indexOf('?', at);
+	return {
+		local: address.slice(0, at + 1),
+		domain: rest < 0 ? address.slice(at + 1) : address.slice(at + 1, rest),
+		rest: rest < 0 ? '' : address.slice(rest)
+	};
+}
+
+/**
  * The affordance's label: the decoded host for web schemes, the bare
- * address for mailto. An IDN host renders both forms: readable first,
- * the wire form beside it.
+ * address for mailto. An IDN host renders both forms: readable first, the
+ * wire form beside it.
  */
 export function linkLabel(parsed: URL, href: string): string {
 	if (parsed.protocol === 'mailto:') {
-		return href.replace(/^mailto:/i, '');
+		const parts = mailtoParts(href);
+		const pair = parts && idnPair(parts.domain);
+		if (!parts || !pair) return href.replace(/^mailto:/i, '');
+		return `${parts.local}${pair.readable} = ${parts.local}${pair.wire}`;
 	}
-	const host = parsed.host;
-	const decoded = displayHost(host);
-	if (decoded === host || !decoded) return decoded || href;
-	return `${decoded} = ${host}`;
+	const pair = idnPair(parsed.host);
+	// A host that decodes to nothing (`xn--` alone) falls back to the raw
+	// href: a two-character label tells the reader nothing.
+	return pair ? `${pair.readable} = ${pair.wire}` : displayHost(parsed.host) || href;
 }
 
 /**
@@ -120,6 +155,11 @@ export function linkLabel(parsed: URL, href: string): string {
  * (the raw href may itself be the Unicode lookalike); null otherwise, so
  * an ASCII link adds no line.
  */
-export function idnHref(parsed: URL): string | null {
-	return displayHost(parsed.host) === parsed.host ? null : parsed.href;
+export function idnHref(parsed: URL, href: string): string | null {
+	if (parsed.protocol === 'mailto:') {
+		const parts = mailtoParts(href);
+		const pair = parts && idnPair(parts.domain);
+		return pair && parts ? `mailto:${parts.local}${pair.wire}${parts.rest}` : null;
+	}
+	return idnPair(parsed.host) ? parsed.href : null;
 }
