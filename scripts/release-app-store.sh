@@ -391,7 +391,7 @@ echo ">> verifying the MAS edition's shape…"
 # fails Apple's processing half an hour after upload, so the whole bundle is
 # walked here, after every copy and every signature. Read-only on the tree:
 # a hit is a refusal, naming the file, never a silent strip.
-QUARANTINED="$(xattr -rl "$APP" 2>/dev/null | grep -c 'com.apple.quarantine')"
+QUARANTINED="$(xattr -rl "$APP" 2>/dev/null | grep -c 'com.apple.quarantine' || true)"
 [[ "$QUARANTINED" == "0" ]] \
   || fail "$QUARANTINED file(s) in the app carry com.apple.quarantine (ITMS-91009): $(xattr -rl "$APP" 2>/dev/null | grep -B1 'com.apple.quarantine' | grep -v '^--$' | cut -c1-200 | head -4)"
 # NOTE on the greps: NO `-q`. Under `set -o pipefail`, `grep -q` closing its
