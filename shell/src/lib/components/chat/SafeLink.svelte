@@ -79,7 +79,7 @@
 		</button>
 		{#if confirming}
 			<span
-				class="chat-link-confirm absolute z-10 mt-1 rounded border border-[var(--input-border)] bg-(--bg-elevated,inherit) p-2 text-xs shadow"
+				class="chat-link-confirm absolute z-10 mt-1 rounded border border-input-border bg-(--bg-elevated,inherit) p-2 text-xs shadow"
 				role="alertdialog"
 				aria-label={href}
 			>
@@ -90,14 +90,14 @@
 				<span class="flex gap-2">
 					<button
 						type="button"
-						class="rounded px-2 py-1 border border-[var(--input-border)]"
+						class="rounded px-2 py-1 border border-input-border"
 						onclick={open}
 					>
 						{m['chat.link.open']()}
 					</button>
 					<button
 						type="button"
-						class="rounded px-2 py-1 border border-[var(--input-border)]"
+						class="rounded px-2 py-1 border border-input-border"
 						onclick={() => (confirming = false)}
 					>
 						{m['common.cancel']()}
