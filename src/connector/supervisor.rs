@@ -60,6 +60,12 @@ pub async fn spawn_once(
     config_path: &str,
     checkpoint_path: &str,
 ) -> Result<Child> {
+    command(manifest, config_path, checkpoint_path)
+        .spawn()
+        .with_context(|| format!("failed to spawn connector binary {}", manifest.binary))
+}
+
+fn command(manifest: &ConnectorManifest, config_path: &str, checkpoint_path: &str) -> Command {
     let mut cmd = Command::new(&manifest.binary);
     cmd.arg("--config").arg(config_path);
     cmd.arg("--checkpoint").arg(checkpoint_path);
@@ -70,10 +76,7 @@ pub async fn spawn_once(
     // dropped (e.g. on server shutdown) before wait() returns. Crude but
     // correct for now; drain lands later.
     cmd.kill_on_drop(true);
-    let child = cmd
-        .spawn()
-        .with_context(|| format!("failed to spawn connector binary {}", manifest.binary))?;
-    Ok(child)
+    cmd
 }
 
 #[cfg(test)]
@@ -93,63 +96,91 @@ mod tests {
         assert_eq!(next_backoff(100), MAX_BACKOFF);
     }
 
-    #[tokio::test]
-    async fn test_spawn_once_runs_stub_binary_and_returns_zero() {
-        // Spawns the actual `brain-connector-stub` binary (built from
-        // src/bin/brain-connector-stub.rs). The stub takes --config/--checkpoint
-        // argv (the connector contract), ingests one doc via the server's
-        // /ingest/markdown route, then exits 0.
-        //
-        // SKIP conditions (the test asserts nothing in these cases):
-        //   - stub binary not built yet (cargo test without cargo build --bin
-        //     brain-connector-stub first)
-        //   - no brain-server reachable at BRAIN_URL / 127.0.0.1:8765 (this is
-        //     a unit-test context; the spawn path is exercised end-to-end by
-        //     the M2.x integration test against a running server)
-        //
-        // The pure-function `next_backoff` test above covers the supervisor
-        // math deterministically; this test covers the spawn contract.
-        let base =
-            std::env::var("BRAIN_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".to_string());
-        if !std::net::TcpStream::connect(("127.0.0.1", 8765)).is_ok() {
-            eprintln!("skipping spawn test (no brain-server at {base})");
-            return;
+    const STUB_TOKEN: &str = "stub-connector-test-token";
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).expect("read request");
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&raw);
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if raw.len() >= end + 4 + length {
+                    break;
+                }
+            }
         }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
 
-        let manifest = ConnectorManifest::stub();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let config_path = tmp.path().join("config.json");
-        std::fs::write(&config_path, "{}").unwrap();
-        let checkpoint_path = tmp.path().join("checkpoint.db");
-
-        let target_bin = std::env::current_dir()
+    #[tokio::test]
+    async fn the_stub_connector_ingests_once_against_a_test_listener_and_exits_zero() {
+        let Some(bin) = std::env::current_dir()
             .ok()
             .map(|d| d.join("target/debug/brain-connector-stub"))
-            .filter(|p| p.exists());
-        let bin_path = match target_bin {
-            Some(p) => p.to_string_lossy().into_owned(),
-            None => manifest.binary.clone(),
+            .filter(|p| p.exists())
+        else {
+            eprintln!("skipping spawn test (stub binary not built)");
+            return;
         };
-        let mut manifest = manifest;
-        manifest.binary = bin_path;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let responder = std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut stream, _) = listener.accept().expect("accept");
+            let request = read_request(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .expect("respond");
+            request
+        });
 
-        let child = spawn_once(
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config_path = tmp.path().join("config.json");
+        std::fs::write(&config_path, "{}").expect("config");
+        let checkpoint_path = tmp.path().join("checkpoint.db");
+        let mut manifest = ConnectorManifest::stub();
+        manifest.binary = bin.to_string_lossy().into_owned();
+
+        let mut cmd = command(
             &manifest,
-            config_path.to_str().unwrap(),
-            checkpoint_path.to_str().unwrap(),
-        )
-        .await;
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("skipping spawn test (stub binary not built): {e}");
-                return;
-            }
-        };
-        let status = child.wait().await.expect("wait");
+            config_path.to_str().expect("utf8 config path"),
+            checkpoint_path.to_str().expect("utf8 checkpoint path"),
+        );
+        cmd.env_clear()
+            .env("BRAIN_URL", &base)
+            .env("BRAIN_TOKEN", STUB_TOKEN)
+            .env("HOME", tmp.path());
+        let status = cmd.spawn().expect("spawn stub").wait().await.expect("wait");
         assert!(
             status.success(),
             "stub connector should exit 0, got {status:?}"
+        );
+
+        let request = responder.join().expect("responder");
+        assert!(
+            request.starts_with("POST /ingest/markdown "),
+            "the stub posts its one document to the test listener, got {request:?}"
+        );
+        assert!(
+            request.contains(&format!("Bearer {STUB_TOKEN}")),
+            "the stub sends the test token, never an operator token"
         );
     }
 }

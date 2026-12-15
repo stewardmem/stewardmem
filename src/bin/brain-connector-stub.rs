@@ -6,7 +6,7 @@
 //! via the server's existing `/ingest/markdown` route, then exits 0.
 //!
 //! Used by:
-//! - `connector::supervisor::tests::test_spawn_once_runs_stub_binary_and_returns_zero`
+//! - `connector::supervisor::tests::the_stub_connector_ingests_once_against_a_test_listener_and_exits_zero`
 //!   (verifies spawn + clean exit)
 //! - the future `brain connect` smoke test (verifies end-to-end ingest)
 //!
