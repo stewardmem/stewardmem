@@ -80,6 +80,8 @@ mod heal_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod import_pins;
 #[cfg(test)]
+mod link_pins;
+#[cfg(test)]
 mod recall_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod rerank_pins;
@@ -234,6 +236,29 @@ async fn kernel_token() -> Option<String> {
     .await
     .ok()
     .flatten()
+}
+
+/// W-P4/HT-9 — THE EXTERNAL-LINK SEAM: the only way renderer content
+/// reaches the system browser. The navigation guard (the plugin above)
+/// makes the webview unable to follow a link; this command is the
+/// sanctioned detour, and its scheme allowlist lives HERE, in the Rust
+/// core — the guest may ask, but the core owns the law. `http`/`https`
+/// and `mailto` only; everything else refuses by name. The opener
+/// plugin's default permission set is NOT granted to the renderer (the
+/// capability file carries nothing `opener:*`), so there is no second
+/// path that bypasses this check.
+#[tauri::command]
+fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let parsed =
+        tauri::Url::parse(&url).map_err(|e| format!("chat_link_invalid: {url} ({e})"))?;
+    match parsed.scheme() {
+        "http" | "https" | "mailto" => {}
+        other => return Err(format!("chat_link_scheme_refused: {other}")),
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|e| format!("chat_link_open_failed: {e}"))
 }
 
 /// III-2/III-3 — write the bearer to the login keychain AND rotate the
@@ -707,9 +732,40 @@ pub fn run() {
     // cfg gate).
     #[cfg(not(feature = "mas"))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    // W-P4/HT-9 — THE NAVIGATION GUARD: the webview's ONLY permitted
+    // origins are the app's own — the `tauri` scheme, `about:` pages, and
+    // (debug builds only) the dev server. A link that reaches the screen,
+    // however it got there (recalled memory echoed by the model, the
+    // model's own prose), can NEVER navigate the one window: returning
+    // false cancels the navigation. The plugin-level hook is deliberate —
+    // it is the one form that covers CONFIG-DECLARED windows (the main
+    // window is config, not code; a WebviewWindowBuilder method would
+    // never run for it).
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("shell-navigation-guard")
+            .on_navigation(|_webview, url| {
+                let allowed = url.scheme() == "tauri"
+                    || url.as_str().starts_with("about:")
+                    || (cfg!(debug_assertions)
+                        && (url.host_str() == Some("localhost")
+                            || url.host_str() == Some("127.0.0.1")));
+                if !allowed {
+                    eprintln!("shell: navigation refused: {url}");
+                }
+                allowed
+            })
+            .build(),
+    );
+    // W-P4/HT-9 — the opener: the external-link seam the guard pairs
+    // with. Links do not navigate (the guard cancels that); the only way
+    // renderer content reaches the system browser is the
+    // `open_external_url` command below, whose scheme allowlist lives
+    // HERE, in the Rust core.
+    let builder = builder.plugin(tauri_plugin_opener::init());
     let app = builder
         .invoke_handler(tauri::generate_handler![
             kernel_token,
+            open_external_url,
             store_kernel_token,
             clear_kernel_token,
             kernel_status,

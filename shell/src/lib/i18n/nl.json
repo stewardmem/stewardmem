@@ -474,6 +474,8 @@
   "chat.claims.expand": "claimregister tonen",
   "chat.claims.collapse": "claimregister verbergen",
   "chat.answer.abstained_title": "Geen antwoord uit uw geheugen.",
+  "chat.link.confirm_title": "Deze link in de browser openen?",
+  "chat.link.open": "Openen",
   "common.cancel": "Annuleren",
   "support.status.context": "Support-verticaal overgenomen: onderbouwde antwoorden over het ticketcorpus; escalaties wachten op een supervisor.",
   "review.row.approve": "Goedkeuren",

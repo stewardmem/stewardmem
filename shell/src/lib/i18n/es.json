@@ -474,6 +474,8 @@
   "chat.claims.expand": "mostrar el registro de afirmaciones",
   "chat.claims.collapse": "ocultar el registro de afirmaciones",
   "chat.answer.abstained_title": "Sin respuesta de tu memoria.",
+  "chat.link.confirm_title": "¿Abrir este enlace en el navegador?",
+  "chat.link.open": "Abrir",
   "common.cancel": "Cancelar",
   "support.status.context": "Vertical de soporte adoptada: respuestas con fuentes sobre el corpus de tickets; las escalaciones esperan a un supervisor.",
   "review.row.approve": "Aprobar",

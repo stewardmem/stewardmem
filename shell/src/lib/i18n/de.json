@@ -474,6 +474,8 @@
   "chat.claims.expand": "Belegaufzeichnung anzeigen",
   "chat.claims.collapse": "Belegaufzeichnung ausblenden",
   "chat.answer.abstained_title": "Keine Antwort aus Ihrem Memory.",
+  "chat.link.confirm_title": "Diesen Link im Browser öffnen?",
+  "chat.link.open": "Öffnen",
   "common.cancel": "Abbrechen",
   "support.status.context": "Support-Vertikale übernommen: begründete Antworten über den Ticket-Korpus; Eskalationen warten auf eine Supervisorin oder einen Supervisor.",
   "review.row.approve": "Genehmigen",

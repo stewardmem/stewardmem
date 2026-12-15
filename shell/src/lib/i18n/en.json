@@ -474,6 +474,8 @@
   "chat.claims.expand": "show the claim record",
   "chat.claims.collapse": "hide the claim record",
   "chat.answer.abstained_title": "No answer from your memory.",
+  "chat.link.confirm_title": "Open this link in your browser?",
+  "chat.link.open": "Open",
   "common.cancel": "Cancel",
   "support.status.context": "Support vertical adopted: grounded answers over the ticket corpus; escalations wait on a supervisor.",
   "review.row.approve": "Approve",

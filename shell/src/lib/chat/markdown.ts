@@ -37,6 +37,7 @@
 import { gfmPlugin } from 'svelte-exmarkdown/gfm';
 import type { Plugin } from 'svelte-exmarkdown';
 import { getContext, setContext } from 'svelte';
+import SafeLink from '#lib/components/chat/SafeLink.svelte';
 
 /** The streaming flag's CONTEXT: the renderer map is assembled once, so the
  * per-turn `streaming` state cannot ride component props (the renderer gets
@@ -100,9 +101,23 @@ const rehypeCodeData = () => (tree: unknown) => {
 };
 
 /** The shell's ONE markdown plugin set: GFM (tables, task lists,
- * strikethrough, autolinks) + the code-data stamp. The `code` renderer
- * itself lives in `CodeBlock.svelte` (exported here as a plugin so the
- * component tree is assembled in one place). */
+ * strikethrough, autolinks) + the code-data stamp + the anchor override.
+ * The `code` renderer itself lives in `CodeBlock.svelte` (exported here as
+ * a plugin so the component tree is assembled in one place).
+ *
+ * THE ANCHOR OVERRIDE (W-P4/HT-9): `a` renders through SafeLink, which
+ * allowlists http/https/mailto, shows the real host beside the words, and
+ * opens only through the Rust `open_external_url` seam after a confirm.
+ * GFM autolinks stay on — they now land in the same guarded component. */
 export function chatMarkdownPlugins(codeRenderer: NonNullable<Plugin['renderer']>): Plugin[] {
-	return [gfmPlugin(), { rehypePlugin: rehypeCodeData }, { renderer: codeRenderer }];
+	return [
+		gfmPlugin(),
+		{ rehypePlugin: rehypeCodeData },
+		{
+			// The merged renderer map: the caller's code components PLUS the
+			// anchor override. A caller-supplied `a` would defeat the guard,
+			// so SafeLink wins the key by coming last.
+			renderer: { ...codeRenderer, a: SafeLink }
+		}
+	];
 }

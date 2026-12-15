@@ -52,8 +52,13 @@ describe('the markdown document render', () => {
 		expect(container.querySelector('h1')?.textContent).toBe('Title');
 		expect(container.querySelector('strong')?.textContent).toBe('bold');
 		expect(container.querySelector('em')?.textContent).toBe('italic');
-		const a = container.querySelector('a');
-		expect(a?.getAttribute('href')).toBe('https://example.com');
+		const a = container.querySelector('.chat-link');
+		// W-P4/HT-9: an anchor renders through SafeLink — the words plus
+		// the REAL host, no href on the element (the webview never even
+		// starts a navigation), and the open path is the confirm sheet.
+		expect(a?.textContent).toContain('link');
+		expect(a?.textContent).toContain('example.com');
+		expect(a?.getAttribute('href')).toBeNull();
 	});
 
 	it('renders GFM tables', () => {

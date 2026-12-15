@@ -474,6 +474,8 @@
   "chat.claims.expand": "afficher le registre des affirmations",
   "chat.claims.collapse": "masquer le registre des affirmations",
   "chat.answer.abstained_title": "Pas de réponse depuis votre mémoire.",
+  "chat.link.confirm_title": "Ouvrir ce lien dans le navigateur ?",
+  "chat.link.open": "Ouvrir",
   "common.cancel": "Annuler",
   "support.status.context": "Verticale support adoptée : des réponses sourcées sur le corpus de tickets ; les escalades attendent un superviseur.",
   "review.row.approve": "Approuver",
