@@ -273,32 +273,6 @@ async fn store_kernel_token(
     app: tauri::AppHandle,
     token: String,
 ) -> Result<sidecar::RotationDto, String> {
-    // While linked to another kernel, a saved token is THAT kernel's: prove it
-    // and replace the link. Writing it as this app's own token, or into the
-    // container's auth file, would do nothing for the kernel in use.
-    #[cfg(feature = "mas")]
-    {
-        let (app, token) = (app.clone(), token.clone());
-        let linked = tauri::async_runtime::spawn_blocking(move || {
-            let linked = token::read_link()
-                .map_err(|e| e.code().to_string())?
-                .is_some();
-            if linked {
-                sidecar::link_running(&app, Some(token))?;
-            }
-            Ok::<bool, String>(linked)
-        })
-        .await
-        .map_err(|_| "keychain_write_failed".to_string())??;
-        if linked {
-            return Ok(sidecar::RotationDto {
-                kernel_synced: false,
-                data_root_missing: false,
-                error: None,
-                files_written: Vec::new(),
-            });
-        }
-    }
     let token = token::normalize(token).map_err(|e| e.code().to_string())?;
     let for_keychain = token.clone();
     tauri::async_runtime::spawn_blocking(move || token::write_platform(&for_keychain))
@@ -322,41 +296,10 @@ async fn store_kernel_token(
     }))
 }
 
-/// The bearer Clear removes: the link while one exists (which disconnects and
-/// keeps this app's own token), else this app's own.
-fn clear_active_token() -> Result<(), token::TokenError> {
-    #[cfg(feature = "mas")]
-    if token::read_link()?.is_some() {
-        return token::clear_link();
-    }
-    token::clear_platform()
-}
-
-/// The store edition's connect: use the kernel that is already running, after
-/// the user asked for it. `token: None` tries the direct edition's keychain
-/// entry. The error is a stable code the gate renders.
-#[cfg(feature = "mas")]
-#[tauri::command]
-async fn kernel_link(app: tauri::AppHandle, token: Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || sidecar::link_running(&app, token))
-        .await
-        .map_err(|_| "kernel_link_failed".to_string())?
-}
-
-/// Disconnect from the linked kernel. That kernel is not stopped.
-#[cfg(feature = "mas")]
-#[tauri::command]
-async fn kernel_unlink() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(token::clear_link)
-        .await
-        .map_err(|_| "keychain_clear_failed".to_string())?
-        .map_err(|e| e.code().to_string())
-}
-
 /// III-2 — remove the stored bearer. Clearing an absent item is success.
 #[tauri::command]
 async fn clear_kernel_token() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(clear_active_token)
+    tauri::async_runtime::spawn_blocking(token::clear_platform)
         .await
         .map_err(|_| "keychain_clear_failed".to_string())?
         .map_err(|e| e.code().to_string())
@@ -378,6 +321,13 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
 #[tauri::command]
 async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::StatusDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "mas")]
+        if let Err(error) = token::clear_retired_link() {
+            eprintln!(
+                "brain-shell: a retired kernel token was not deleted: {}",
+                error.code()
+            );
+        }
         let state = app.state::<sidecar::KernelState>();
         sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS)
     })
@@ -395,7 +345,7 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
 /// listening. Read-only: it never resolves, generates or stores a credential.
 #[tauri::command]
 async fn kernel_wire_status() -> Result<sidecar::WireDto, String> {
-    tauri::async_runtime::spawn_blocking(|| sidecar::wire_status(sidecar::PORT))
+    tauri::async_runtime::spawn_blocking(|| sidecar::wire_status(sidecar::active_port()))
         .await
         .map_err(|_| "wire_status task failed".to_string())
 }
@@ -827,10 +777,6 @@ pub fn run() {
             kernel_status,
             kernel_start,
             kernel_wire_status,
-            #[cfg(feature = "mas")]
-            kernel_link,
-            #[cfg(feature = "mas")]
-            kernel_unlink,
             #[cfg(not(feature = "mas"))]
             kernel_heal_credential,
             build_channel,

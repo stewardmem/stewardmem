@@ -20,16 +20,11 @@ use keyring_core::{CredentialStore, Error as KeyringError};
 pub(crate) const SERVICE: &str = "com.stewardmem.shell/token";
 #[cfg(feature = "mas")]
 pub(crate) const SERVICE: &str = "com.stewardmem.shell.mas/token";
-// The store edition's LINK: the proven token of a kernel this app did not
-// start, stored only after the user chose to connect to it. Its own entry, so
-// the app's own token is never overwritten and disconnecting restores it.
+// A copy of another kernel's token, stored by one 2026-12-16 build that could
+// connect to it. The store edition uses only its own kernel, so the copy is
+// deleted at start and never read.
 #[cfg(feature = "mas")]
-pub(crate) const LINK_SERVICE: &str = "com.stewardmem.shell.mas/linked-kernel-token";
-// The direct edition's entry. Read ONLY by the connect command, after the
-// user's click; never on the status or start path (measured 2026-12-14: a
-// silent read attached the store app to the operator's kernel).
-#[cfg(feature = "mas")]
-pub(crate) const DIRECT_SERVICE: &str = "com.stewardmem.shell/token";
+const RETIRED_LINK_SERVICE: &str = "com.stewardmem.shell.mas/linked-kernel-token";
 pub(crate) const ACCOUNT: &str = "default";
 pub(crate) const MAX_TOKEN_CHARS: usize = 4096;
 
@@ -70,15 +65,8 @@ fn platform_store() -> Result<std::sync::Arc<CredentialStore>, KeyringError> {
 }
 
 pub(crate) fn read_from(store: &CredentialStore) -> Result<Option<String>, TokenError> {
-    read_entry(store, SERVICE)
-}
-
-pub(crate) fn read_entry(
-    store: &CredentialStore,
-    service: &str,
-) -> Result<Option<String>, TokenError> {
     let entry = store
-        .build(service, ACCOUNT, None)
+        .build(SERVICE, ACCOUNT, None)
         .map_err(|_| TokenError::ReadFailed)?;
     match entry.get_password() {
         Ok(token) => Ok(Some(token)),
@@ -88,16 +76,8 @@ pub(crate) fn read_entry(
 }
 
 pub(crate) fn write_to(store: &CredentialStore, token: &str) -> Result<(), TokenError> {
-    write_entry(store, SERVICE, token)
-}
-
-pub(crate) fn write_entry(
-    store: &CredentialStore,
-    service: &str,
-    token: &str,
-) -> Result<(), TokenError> {
     let entry = store
-        .build(service, ACCOUNT, None)
+        .build(SERVICE, ACCOUNT, None)
         .map_err(|_| TokenError::WriteFailed)?;
     entry
         .set_password(token)
@@ -108,7 +88,7 @@ pub(crate) fn clear_from(store: &CredentialStore) -> Result<(), TokenError> {
     clear_entry(store, SERVICE)
 }
 
-pub(crate) fn clear_entry(store: &CredentialStore, service: &str) -> Result<(), TokenError> {
+fn clear_entry(store: &CredentialStore, service: &str) -> Result<(), TokenError> {
     let entry = store
         .build(service, ACCOUNT, None)
         .map_err(|_| TokenError::ClearFailed)?;
@@ -160,39 +140,12 @@ pub(crate) fn clear_platform() -> Result<(), TokenError> {
     clear_from(store.as_ref())
 }
 
-/// The bearer the app presents. In the store edition a link wins: while the
-/// app is connected to another kernel, that kernel's token is the bearer.
+#[cfg(feature = "mas")]
+pub(crate) fn clear_retired_link() -> Result<(), TokenError> {
+    let store = platform_store().map_err(|_| TokenError::Unavailable)?;
+    clear_entry(store.as_ref(), RETIRED_LINK_SERVICE)
+}
+
 pub(crate) fn resolve_platform(env: Option<String>) -> Option<String> {
-    #[cfg(feature = "mas")]
-    if let Some(token) = resolve(read_link(), None) {
-        return Some(token);
-    }
     resolve(read_platform(), env)
-}
-
-/// The linked kernel's token. `Ok(None)` means not linked; an error is
-/// "unknown", and the start path refuses on it rather than spawning.
-#[cfg(feature = "mas")]
-pub(crate) fn read_link() -> Result<Option<String>, TokenError> {
-    let store = platform_store().map_err(|_| TokenError::Unavailable)?;
-    read_entry(store.as_ref(), LINK_SERVICE)
-}
-
-#[cfg(feature = "mas")]
-pub(crate) fn write_link(token: &str) -> Result<(), TokenError> {
-    let store = platform_store().map_err(|_| TokenError::Unavailable)?;
-    write_entry(store.as_ref(), LINK_SERVICE, token)
-}
-
-#[cfg(feature = "mas")]
-pub(crate) fn clear_link() -> Result<(), TokenError> {
-    let store = platform_store().map_err(|_| TokenError::Unavailable)?;
-    clear_entry(store.as_ref(), LINK_SERVICE)
-}
-
-/// The direct edition's token, for the connect command alone.
-#[cfg(feature = "mas")]
-pub(crate) fn read_direct() -> Result<Option<String>, TokenError> {
-    let store = platform_store().map_err(|_| TokenError::Unavailable)?;
-    read_entry(store.as_ref(), DIRECT_SERVICE)
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The App Store edition runs on Apple silicon with macOS 27 or later: the
+  Private Cloud Compute model is a macOS 27 API. The version floor is
+  bundle.macOS.minimumSystemVersion (LSMinimumSystemVersion); this key is the
+  architecture half. macOS and the App Store enforce both before any code of
+  ours runs, so there is no runtime check to keep in step.
+-->
+<plist version="1.0">
+<dict>
+	<key>LSRequiresNativeExecution</key>
+	<true/>
+</dict>
+</plist>

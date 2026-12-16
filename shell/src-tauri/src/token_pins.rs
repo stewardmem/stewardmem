@@ -236,19 +236,3 @@ fn each_edition_keeps_its_own_keychain_entry() {
     #[cfg(not(feature = "mas"))]
     assert_eq!(SERVICE, "com.stewardmem.shell/token");
 }
-
-/// The link has its own entry: connecting leaves the app's own token alone,
-/// and disconnecting leaves it in place.
-#[cfg(feature = "mas")]
-#[test]
-fn a_link_never_touches_the_apps_own_token() {
-    use super::token::LINK_SERVICE;
-
-    let store = mock_store();
-    token::write_to(store.as_ref(), "own").expect("own");
-    token::write_entry(store.as_ref(), LINK_SERVICE, "linked").expect("link");
-    assert_eq!(token::read_from(store.as_ref()), Ok(Some("own".into())));
-    token::clear_entry(store.as_ref(), LINK_SERVICE).expect("unlink");
-    assert_eq!(token::read_entry(store.as_ref(), LINK_SERVICE), Ok(None));
-    assert_eq!(token::read_from(store.as_ref()), Ok(Some("own".into())));
-}

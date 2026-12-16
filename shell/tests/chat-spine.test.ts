@@ -1223,10 +1223,10 @@ describe('the envelope law', () => {
 		// tooltip, the AI disclosure) and the page's `tierSentence` →
 		// 1_840_739 gzipped (+585). Named act, midpoint moves.
 		//
-		// The store edition's connect (2026-12-16): the gate's connect form,
-		// the linked-kernel-down refusal and 11 message keys × five locales
-		// → 1_843_792 gzipped (+3,053). Named act, midpoint moves.
-		const R0_BASELINE = 1_843_792;
+		// The store edition's own port (2026-12-16): the same day's connect
+		// form left again, the gate and Restart follow the port the core
+		// names → 1_840_816 gzipped (+77 over 1_840_739). Named act.
+		const R0_BASELINE = 1_840_816;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

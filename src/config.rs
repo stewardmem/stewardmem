@@ -3025,6 +3025,19 @@ pub fn cascade_writer_model() -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// `BRAIN_PARENT_PID`: the process this kernel belongs to. Set by the App
+/// Store edition for the kernel it starts; the kernel shuts down cleanly when
+/// it is no longer that process's child. Unset, zero or unparseable is "no
+/// parent": a service is never stopped by this.
+pub fn parent_pid() -> Option<u32> {
+    std::env::var("BRAIN_PARENT_PID")
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 1)
+}
+
 /// Resolve the embedding model id for the active profile. `compact` (formerly
 /// `multilingual` — an English model, mislabeled) swaps in the smallest static
 /// model; `enterprise`/`desktop` select the neural tiers (feature-gated — they

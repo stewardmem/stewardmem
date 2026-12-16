@@ -298,6 +298,7 @@ dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
  "plist",
+ "rustix",
  "serde",
  "serde_json",
  "tauri",

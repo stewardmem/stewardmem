@@ -242,7 +242,7 @@ fn p4_the_mas_excision_is_structural() {
 
     // The spawn site's mas arm: `None` is the store's permanent answer.
     assert!(
-        sidecar.contains("#[cfg(feature = \"mas\")]\n        let rerank = None::<RerankEnv>;"),
+        sidecar.contains("#[cfg(feature = \"mas\")]\n    let rerank = None::<RerankEnv>;"),
         "the spawn site must pass None in the mas build — nothing can arm the tier there"
     );
 

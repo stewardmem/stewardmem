@@ -8,6 +8,7 @@ StewardMem is configured entirely through **environment variables** — there is
 |---|---|---|
 | `BIND_HOST` | `127.0.0.1` | Bind address. Loopback is the supported direct bind. `BIND_PUBLIC=1` (or `true`) temporarily enables public HTTP with a deprecation warning through 2027-04-11; migrate to loopback behind a TLS-terminating reverse proxy. Non-loopback binds without auth still refuse boot (`enforce_loopback_bind_guard`). |
 | `BIND_PORT` | `8765` | Listen port |
+| `BRAIN_PARENT_PID` | — | Set by the App Store edition on the kernel it starts: the kernel shuts down cleanly when it is no longer a child of this process. Leave unset for a service |
 | `BRAIN_DB_PATH` | `~/.openclaw/workspace/brain.db` | SQLite database path |
 | `BRAIN_DATA_ROOT` | — | v1.0 relocation knob — root for all on-disk paths |
 | `BRAIN_WORKER_THREADS` | # cores | Tokio runtime worker threads (set `2` on Jetson) |

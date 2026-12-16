@@ -23,6 +23,14 @@ function htmlFiles(dir) {
 	return out;
 }
 
+// The kernel's loopback ports: 8765, or the App Store edition's own list
+// (tauri.appstore.conf.json sets SHELL_KERNEL_PORTS for its build).
+const kernelPorts = (process.env.SHELL_KERNEL_PORTS || '8765').split(',');
+if (!kernelPorts.every((port) => /^\d{4,5}$/.test(port))) {
+	throw new Error(`SHELL_KERNEL_PORTS is not a port list: ${process.env.SHELL_KERNEL_PORTS}`);
+}
+const kernelOrigins = kernelPorts.map((port) => `http://127.0.0.1:${port}`).join(' ');
+
 const CSP_META_RE = /<meta http-equiv="Content-Security-Policy"[^>]*>/;
 const INLINE_SCRIPT_RE = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g;
 
@@ -43,7 +51,7 @@ for (const file of htmlFiles(root)) {
 		"style-src 'self'",
 		"img-src 'self' data:",
 		"font-src 'self'",
-		"connect-src 'self' http://127.0.0.1:8765",
+		`connect-src 'self' ${kernelOrigins}`,
 		"object-src 'none'",
 		"base-uri 'self'",
 		"form-action 'self'",

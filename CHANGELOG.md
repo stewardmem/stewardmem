@@ -13,7 +13,51 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-16 — the store app always runs its own kernel, beside any other
+
+The App Store / TestFlight edition now starts its built-in kernel whatever else
+runs on the Mac, and asks nothing about other kernels. This replaces the
+connect screen of the same day (the next section).
+
+**Why not stop the other kernel.** Measured on macOS 27.2.1 with a sandboxed
+test app against a throwaway LaunchAgent: `kill(pid, 0)`, `kill(pid, SIGTERM)`
+and `launchctl bootout` all answer "Operation not permitted", and the agent
+keeps running. With `KeepAlive` launchd would restart it anyway. The conflict
+was only the port, so the port moved.
+
+- **Own ports.** 18765, then 28765, then 38765; never 8765. A port another
+  program holds is skipped, also when it is lost between the check and the
+  bind. All three taken is a named refusal. The store build's CSP names exactly
+  these ports, and the webview follows the one the core reports.
+- **No kernel is left behind.** The store app passes `BRAIN_PARENT_PID`; the
+  kernel drains, checkpoints and exits when that process is gone (a crash, a
+  force quit). A sandboxed app cannot signal a kernel from an earlier launch
+  (measured: EPERM), so the next start waits for it instead: two kernels never
+  share one store.
+- **A clean quit, both editions.** SIGTERM and up to 3 s to close the store,
+  then SIGKILL. It was SIGKILL at once.
+- **The kernel log is complete, both editions.** The child's stdout went to
+  /dev/null, and tracing writes there: the `private cloud compute:` line never
+  reached `brain-server.log`. The log moves to `.1` at start once past 8 MB.
+- **Requirements, store edition only.** macOS 27.0 and Apple silicon
+  (`LSMinimumSystemVersion`, `LSRequiresNativeExecution`), enforced by macOS
+  and the App Store; the lane refuses a bundle without them or with a binary
+  that is not arm64-only. The direct edition stays at macOS 15.
+- The other kernel's token stored by the connect build is deleted at start.
+
+**The store app has its own, separate store.** It does not show the memories
+of a login-service kernel.
+
+**Witnessed.** The real kernel through the store start: a held port skipped,
+two start and clean-stop rounds, exit 0, WAL checkpoint in the log
+(`own_port_machine_witness`). The real kernel under a sandboxed parent beside
+the live login service: the parent killed with SIGKILL, the kernel gone within
+a second after its checkpoint, the login service untouched. **Not witnessed:**
+the signed TestFlight build, and Private Cloud Compute answering.
+
 ## [Unreleased] — 2026-12-16 — the store app can connect to a kernel you already run
+
+**Superseded the same day by the section above; none of this ships.**
 
 Since 2026-12-14 the App Store / TestFlight edition refused every kernel it did
 not start. That closed a silent attach, and it left a Mac that already runs a

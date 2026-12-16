@@ -49,6 +49,10 @@ tauri-plugin-window-state = "2.5.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1"
+# The clean stop: SIGTERM to the child kernel (std's `Child::kill` is SIGKILL,
+# which skips the store's checkpoint). Already in this graph; the crate
+# forbids `unsafe`, and rustix is the safe call.
+rustix = { version = "1", features = ["process"] }
 # III-2: the keychain logic and its mock-store pins are platform-independent.
 # `keyring-core` is pure Rust; the APPLE store is the only macOS-gated edge.
 # The v1 `keyring` meta-crate is declined by name: it hard-wires the platform

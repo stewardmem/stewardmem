@@ -42,7 +42,7 @@
 	import { approveChangeSet, rejectChangeSet } from '#lib/api/coding.js';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
-	import type { WireFault } from '#lib/api/client.js';
+	import { followKernel, type WireFault } from '#lib/api/client.js';
 	import {
 		classifyWireFault,
 		clearWireFault,
@@ -738,7 +738,7 @@
 			const { invoke } = await import('@tauri-apps/api/core');
 			const status = await invoke<{ state: string }>('kernel_status');
 			if (status.state === 'notRunning') {
-				await invoke('kernel_start', { consent: true });
+				followKernel(await invoke<{ base?: string | null }>('kernel_start', { consent: true }));
 			}
 			const probe = await invoke<{ state: string }>('kernel_status');
 			if (probe.state === 'ready') clearWireFault();

@@ -2,6 +2,16 @@
 	"$schema": "https://schema.tauri.app/config/2",
 	"productName": "StewardMem",
 	"identifier": "com.stewardmem.shell.mas",
+	"build": {
+		"beforeBuildCommand": "SHELL_BASE= SHELL_KERNEL_PORTS=18765,28765,38765 pnpm build"
+	},
+	"app": {
+		"security": {
+			"csp": {
+				"connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:18765 http://127.0.0.1:28765 http://127.0.0.1:38765"
+			}
+		}
+	},
 	"bundle": {
 		"active": true,
 		"icon": ["icons/icon.icns"],
@@ -15,7 +25,8 @@
 		],
 		"macOS": {
 			"entitlements": "./Entitlements.plist",
-			"minimumSystemVersion": "15.0",
+			"minimumSystemVersion": "27.0",
+			"infoPlist": "./appstore-info.plist",
 			"files": {
 				"Resources/PrivacyInfo.xcprivacy": "./privacy/PrivacyInfo.xcprivacy"
 			}

@@ -246,6 +246,13 @@ export function setApiBase(raw: string): boolean {
 	return true;
 }
 
+/** Follow the kernel the core started. The App Store edition's kernel answers
+ * on a port of its own and the core names it; the direct edition names none,
+ * and its pinned default (or the chosen kernel) stands. */
+export function followKernel(dto: { base?: string | null }): void {
+	if (dto.base) setApiBase(dto.base);
+}
+
 /** Drops the session override (back to env/default). */
 export function resetApiBase(): void {
 	try {

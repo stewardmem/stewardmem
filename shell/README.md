@@ -210,6 +210,11 @@ bundle, driven through the accessibility API and read back off the screen.
 7. A **foreign listener** on 8765 → refused, **not stopped**, and no second
    kernel is spawned.
 
+The App Store edition differs (2026-12-16): its kernel uses ports of its own
+(18765, 28765, 38765), so nothing on 8765 can refuse it, and its environment
+carries a ninth key, `BRAIN_PARENT_PID`, so the kernel exits cleanly with the
+app. It requires macOS 27 on Apple silicon.
+
 The rotation was measured in the same session: the Settings Save wrote the
 login keychain (`security find-generic-password` read it back), the running
 kernel's `<data-root>/auth-token` was rewritten, the kernel took the NEW token

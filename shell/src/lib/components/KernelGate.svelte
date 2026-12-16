@@ -10,12 +10,10 @@
 	import { onMount } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { refreshBearer } from '#lib/api/bootstrap.js';
-	import { apiBase, SESSION_BASE_KEY } from '#lib/api/client.js';
+	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import { Input } from '#lib/components/ui/input/index.js';
-	import { Label } from '#lib/components/ui/label/index.js';
 
 	interface KernelStatus {
 		state: 'ready' | 'notRunning' | 'started' | 'alreadyRunning' | 'refused';
@@ -29,6 +27,7 @@
 		consentGranted: boolean;
 		version?: string | null;
 		pid?: number | null;
+		base?: string | null;
 	}
 
 	type GateState =
@@ -75,13 +74,6 @@
 	let posturePanel = $state<HTMLDivElement | null>(null);
 	let detectReport = $state<DetectDto | null>(null);
 
-	// The store edition's connect (notOwnKernel only). One click tries the
-	// token the direct edition keeps in the keychain; the paste field appears
-	// when that did not work. The token is cleared after every attempt.
-	let linkToken = $state('');
-	let linkError = $state<string | null>(null);
-	let linkWorking = $state(false);
-
 	let { children } = $props();
 
 	let gate = $state<GateState>({ phase: 'checking' });
@@ -97,10 +89,8 @@
 				return m['gate.refused.mismatch']();
 			case 'foreign':
 				return m['gate.refused.foreign']();
-			case 'notOwnKernel':
-				return m['gate.refused.notOwnKernel']();
-			case 'linkedKernelDown':
-				return m['gate.refused.linkedKernelDown']();
+			case 'noFreePort':
+				return m['gate.refused.noFreePort']();
 			case 'inconsistent':
 				return m['gate.refused.inconsistent']();
 			case 'missingSidecar':
@@ -158,6 +148,7 @@
 			}
 			const status = (await invoke('kernel_status')) as KernelStatus;
 			if (status.state === 'ready') {
+				followKernel(status);
 				gate = { phase: 'ready' };
 				return;
 			}
@@ -319,6 +310,7 @@
 			const { invoke } = await import('@tauri-apps/api/core');
 			const result = (await invoke('kernel_start', { consent })) as KernelStatus;
 			if (result.state === 'started' || result.state === 'alreadyRunning') {
+				followKernel(result);
 				// The Rust side stored the bearer; this is the only token read
 				// after a start. A start that could not make the token readable
 				// refuses rather than rendering an app that cannot authenticate.
@@ -341,55 +333,6 @@
 				kind: 'startFailed',
 				lastError: error instanceof Error ? error.message : String(error)
 			};
-		}
-	}
-
-	function linkErrorText(code: string): string {
-		switch (code) {
-			case 'no_credential':
-			case 'keychain_unavailable':
-			case 'keychain_read_failed':
-				return m['gate.link.error.noToken']();
-			case 'unauthorized':
-				return m['gate.link.error.unauthorized']();
-			case 'origin_not_allowed':
-				return m['gate.link.error.origin']();
-			case 'unreachable':
-				return m['gate.link.error.unreachable']();
-			default:
-				return m['gate.link.error.other']({ code });
-		}
-	}
-
-	/** Connect to the kernel already running. The core proves the token on
-	 * the live wire before it stores it; the normal check then re-decides. */
-	async function connect(): Promise<void> {
-		if (linkWorking) return;
-		linkWorking = true;
-		const token = linkToken.trim() === '' ? null : linkToken;
-		linkToken = '';
-		try {
-			const { invoke } = await import('@tauri-apps/api/core');
-			await invoke('kernel_link', { token });
-			linkError = null;
-			await refreshBearer();
-			await check();
-		} catch (error) {
-			linkError = error instanceof Error ? error.message : String(error);
-		} finally {
-			linkWorking = false;
-		}
-	}
-
-	/** Drop the link and go back to this app's own kernel. */
-	async function useOwnKernel(): Promise<void> {
-		try {
-			const { invoke } = await import('@tauri-apps/api/core');
-			await invoke('kernel_unlink');
-			await refreshBearer();
-			await check();
-		} catch (error) {
-			linkError = error instanceof Error ? error.message : String(error);
 		}
 	}
 
@@ -643,59 +586,9 @@
 				</div>
 			{/if}
 		</dl>
-		{#if gate.kind === 'notOwnKernel'}
-			<form
-				class="mt-6 grid gap-3"
-				data-testid="kernel-link"
-				onsubmit={(event) => {
-					event.preventDefault();
-					void connect();
-				}}
-			>
-				<p id="kernel-link-body" class="text-sm text-muted-foreground">{m['gate.link.body']()}</p>
-				{#if linkError !== null}
-					<p class="text-sm text-destructive" role="alert" data-testid="kernel-link-error">
-						{linkErrorText(linkError)}
-					</p>
-					<div class="grid gap-1">
-						<Label for="kernel-link-token">{m['settings.token.label']()}</Label>
-						<Input
-							id="kernel-link-token"
-							type="password"
-							autocomplete="off"
-							spellcheck="false"
-							autocapitalize="none"
-							autocorrect="off"
-							aria-describedby="kernel-link-hint"
-							bind:value={linkToken}
-						/>
-						<p id="kernel-link-hint" class="text-xs text-muted-foreground">
-							{m['gate.link.tokenHint']()}
-						</p>
-					</div>
-				{/if}
-				<div class="flex flex-wrap gap-2">
-					<Button type="submit" disabled={linkWorking} aria-describedby="kernel-link-body">
-						{linkWorking ? m['gate.link.working']() : m['gate.link.connect']()}
-					</Button>
-					<Button variant="outline" disabled={linkWorking} onclick={() => void check()}>
-						{m['gate.refused.retry']()}
-					</Button>
-				</div>
-			</form>
-		{:else}
-			<div class="mt-6 flex flex-wrap gap-2">
-				<Button onclick={() => void check()}>{m['gate.refused.retry']()}</Button>
-				{#if gate.kind === 'linkedKernelDown'}
-					<Button variant="outline" onclick={() => void useOwnKernel()}>
-						{m['gate.link.useOwn']()}
-					</Button>
-				{/if}
-			</div>
-			{#if gate.kind === 'linkedKernelDown' && linkError !== null}
-				<p class="mt-3 text-sm text-destructive" role="alert">{linkErrorText(linkError)}</p>
-			{/if}
-		{/if}
+		<div class="mt-6">
+			<Button onclick={() => void check()}>{m['gate.refused.retry']()}</Button>
+		</div>
 	</main>
 {:else if gate.phase === 'blocked'}
 	<main class="mx-auto w-full max-w-2xl px-5 py-10" data-testid="kernel-blocked">

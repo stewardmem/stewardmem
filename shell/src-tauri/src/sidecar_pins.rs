@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use super::sidecar::{
     self, BIND, ContractError, Decision, KernelState, PORT, PROVENANCE_REL, Preflight, Probe,
-    ProbeOutcome, WaitOutcome, WireOutcome,
+    ProbeOutcome, WaitOutcome,
 };
 
 static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1765,90 +1765,159 @@ fn only_a_kernel_that_accepts_this_apps_bearer_is_ours() {
     ));
 }
 
-/// The refusal is named, carries no data-root field, and says nothing was
-/// used or stopped.
+/// The store edition's ports never include 8765, and the webview's policy in
+/// the store overlay names exactly those ports: a port the CSP does not name
+/// is a kernel the app cannot reach.
 #[test]
-fn a_kernel_this_app_did_not_start_is_refused_by_name() {
-    let error = ContractError::NotOwnKernel { port: PORT };
-    assert_eq!(error.kind(), "notOwnKernel");
-    let text = error.to_string();
-    assert!(text.contains("not started by this app"), "{text}");
-    assert!(text.contains("not used and not stopped"), "{text}");
+fn the_store_ports_avoid_8765_and_match_the_webviews_policy() {
+    assert!(!sidecar::OWN_PORTS.contains(&PORT));
+    let overlay: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.appstore.conf.json")).expect("overlay JSON");
+    let connect = overlay["app"]["security"]["csp"]["connect-src"]
+        .as_str()
+        .expect("the store overlay sets connect-src");
+    let named: Vec<u16> = connect
+        .split_whitespace()
+        .filter_map(|source| source.strip_prefix("http://127.0.0.1:"))
+        .map(|port| port.parse().expect("a port"))
+        .collect();
+    assert_eq!(named, sidecar::OWN_PORTS);
+    let list = sidecar::OWN_PORTS.map(|port| port.to_string()).join(",");
+    assert!(
+        overlay["build"]["beforeBuildCommand"]
+            .as_str()
+            .expect("the store overlay builds its own CSP meta")
+            .contains(&format!("SHELL_KERNEL_PORTS={list} ")),
+        "the page's CSP meta must name the same ports"
+    );
 }
 
-/// Connecting proves the token on the live wire BEFORE it is stored; a token
-/// the kernel refuses, or one that cannot travel in a header, stores nothing.
+/// Another program on a port is passed over; a kernel that accepts this
+/// app's bearer is a leftover, never a free port and never attached.
 #[test]
-fn a_link_stores_only_a_token_the_running_kernel_accepted() {
-    use std::cell::RefCell;
+fn the_port_survey_skips_strangers_and_finds_a_leftover() {
+    const HEALTH: &str =
+        "HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\n\r\n{\"status\":\"ok\",\"version\":\"1.0.0\"}";
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+    const DENIED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+    let free = TcpListener::bind((BIND, 0))
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
 
-    let run = |token: &str, accepted: &str| {
-        let stored = RefCell::new(None::<String>);
-        let result = sidecar::link_with(
-            token.to_string(),
-            &|bearer| {
-                assert!(stored.borrow().is_none(), "stored before it was proven");
-                if bearer == accepted {
-                    WireOutcome::Reachable
-                } else {
-                    WireOutcome::Unauthorized
-                }
-            },
-            &mut |token| {
-                *stored.borrow_mut() = Some(token.to_string());
-                Ok(())
-            },
-        );
-        (result, stored.into_inner())
+    let (program, program_thread, seen) = stub_capture(&["HTTP/1.1 404 Not Found\r\n\r\n"]);
+    let (other_kernel, other_thread, _) = stub_capture(&[HEALTH, DENIED]);
+    let found = sidecar::survey_own_ports(&[program, other_kernel, free], Some("our-bearer"));
+    assert_eq!(found.leftover, None);
+    assert_eq!(found.free, vec![free]);
+    program_thread.join().expect("stub");
+    other_thread.join().expect("stub");
+    assert!(
+        !seen.lock().expect("seen").join("").contains("our-bearer"),
+        "a program that is not a kernel is never shown the bearer"
+    );
+
+    let (leftover, thread, _) = stub_capture(&[HEALTH, OK]);
+    let found = sidecar::survey_own_ports(&[leftover, free], Some("our-bearer"));
+    assert_eq!(found.leftover, Some(leftover));
+    thread.join().expect("stub");
+}
+
+/// The store edition changes two things in the spawn environment and leaves
+/// the rest of the allowlist alone.
+#[test]
+fn the_store_spawn_moves_the_port_and_names_the_parent() {
+    let base = sidecar::command_spec(Path::new("/k"), Path::new("/d"), Path::new("/d/a"));
+    let own = sidecar::on_own_port(base.clone(), 18765, 4242);
+    let mut expected = base;
+    for (name, value) in &mut expected.env {
+        if name == "BIND_PORT" {
+            *value = "18765".to_string();
+        }
+    }
+    expected
+        .env
+        .push(("BRAIN_PARENT_PID".to_string(), "4242".to_string()));
+    assert_eq!(own, expected);
+}
+
+/// A quit asks first: the child that handles SIGTERM exits by itself, and
+/// one that ignores it is still killed within the grace period.
+#[test]
+fn a_quit_asks_the_kernel_to_leave_before_it_kills() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let stop = |script: &str| {
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh");
+        let state = KernelState::default();
+        *state.child.lock().expect("child") = Some(child);
+        std::thread::sleep(Duration::from_millis(300));
+        sidecar::shutdown(&state).status.expect("reaped")
     };
-
-    assert_eq!(
-        run(" good-token\n", "good-token"),
-        (Ok(()), Some("good-token".to_string()))
-    );
-    assert_eq!(
-        run("stale-token", "good-token"),
-        (Err("unauthorized".to_string()), None)
-    );
-    assert_eq!(
-        run("bad\r\nX-Injected: 1", "bad\r\nX-Injected: 1"),
-        (Err("unauthorized".to_string()), None)
-    );
-    assert_eq!(
-        run("  ", "good-token"),
-        (Err("token_empty".to_string()), None)
-    );
+    let clean = stop("trap 'exit 7' TERM; while :; do sleep 0.05; done");
+    assert_eq!(clean.code(), Some(7), "the kernel was not asked first");
+    let stubborn = stop("trap '' TERM; while :; do sleep 0.05; done");
+    assert_eq!(stubborn.signal(), Some(9));
 }
 
-/// While linked, the app never starts its own kernel; an unreadable link is
-/// not "unlinked".
+/// The real kernel, driven through the store edition's start. Run with
+/// WITNESS_KERNEL=<a built brain-server>. It uses temp data and test ports.
 #[test]
-fn a_linked_app_never_starts_its_own_kernel() {
-    use crate::token::TokenError;
-
-    assert_eq!(sidecar::link_spawn_refusal(Ok(None)), None);
-    assert_eq!(
-        sidecar::link_spawn_refusal(Ok(Some("linked".to_string()))),
-        Some(ContractError::LinkedKernelDown { port: PORT })
+#[ignore = "needs a built kernel: WITNESS_KERNEL=<path>"]
+fn own_port_machine_witness() {
+    let kernel = PathBuf::from(std::env::var("WITNESS_KERNEL").expect("WITNESS_KERNEL"));
+    let scratch = Scratch::new("own-port");
+    let paths = sidecar::AppPaths {
+        resource_dir: scratch.path().join("resources"),
+        data_root: scratch.path().join("kernel"),
+        config_dir: scratch.path().join("config"),
+        sidecar: kernel,
+    };
+    let version = std::env::var("WITNESS_VERSION").expect("WITNESS_VERSION");
+    let provenance = sidecar::Provenance {
+        kernel_version: version.clone(),
+        x_api_version: version,
+    };
+    // The first port is held by another program for the whole test.
+    let held = TcpListener::bind((BIND, 0)).expect("bind");
+    let taken = held.local_addr().expect("addr").port();
+    let free = TcpListener::bind((BIND, 0))
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let state = KernelState::default();
+    let start = || {
+        sidecar::start_own_with(
+            &paths,
+            &state,
+            &provenance,
+            true,
+            30_000,
+            &[taken, free],
+            &mut || Ok("witness-token-0123456789abcdef0123456789abcdef".to_string()),
+        )
+    };
+    for round in 0..2 {
+        let dto = start();
+        assert_eq!(dto.state, "started", "round {round}: {dto:?}");
+        assert_eq!(sidecar::active_port(), free);
+        let report = sidecar::shutdown(&state);
+        assert_eq!(
+            report.status.and_then(|status| status.code()),
+            Some(0),
+            "round {round}: the kernel did not leave cleanly: {report:?}"
+        );
+    }
+    let log = fs::read_to_string(paths.data_root.join(sidecar::LOG_FILE)).expect("log");
+    assert!(
+        log.contains("Starting Brain Server"),
+        "tracing is in the log"
     );
-    assert_eq!(
-        sidecar::link_spawn_refusal(Err(TokenError::ReadFailed)),
-        Some(ContractError::TokenUnavailable)
-    );
-}
-
-/// The direct edition's keychain entry is read by the connect command alone:
-/// the status and start paths must never reach it (the 2026-12-14 finding).
-#[test]
-fn only_the_connect_command_reads_the_direct_editions_token() {
-    let sidecar_src = include_str!("sidecar.rs");
-    let lib_src = include_str!("lib.rs");
-    assert_eq!(sidecar_src.matches("read_direct").count(), 1);
-    assert_eq!(lib_src.matches("read_direct").count(), 0);
-    let start = sidecar_src
-        .find("pub fn link_running")
-        .expect("connect edge");
-    let read = sidecar_src.find("read_direct").expect("the one read");
-    let end = start + sidecar_src[start..].find("\n}\n").expect("its end");
-    assert!((start..end).contains(&read));
+    assert!(log.contains("Checkpointing WAL"), "the store was closed");
 }

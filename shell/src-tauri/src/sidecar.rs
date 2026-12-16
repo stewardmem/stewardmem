@@ -60,6 +60,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -71,6 +72,31 @@ use crate::token;
 /// given explicitly (never inherited).
 pub const PORT: u16 = 8765;
 pub const BIND: &str = "127.0.0.1";
+
+/// The App Store edition's OWN ports, in order of preference. 8765 belongs to
+/// a kernel the user may already run (a login service, the direct edition),
+/// and a sandboxed app can neither signal that process nor boot its service
+/// out (measured 2026-12-16: EPERM for both). With its own ports the built-in
+/// kernel never has to: both run side by side, each on its own store. The
+/// list is short and fixed because the webview's CSP names every port
+/// (`tauri.appstore.conf.json`; pinned together).
+pub const OWN_PORTS: [u16; 3] = [18765, 28765, 38765];
+
+/// Where this app's kernel answers. Moves only in the App Store edition.
+static ACTIVE_PORT: AtomicU16 = AtomicU16::new(PORT);
+
+pub fn active_port() -> u16 {
+    ACTIVE_PORT.load(Ordering::SeqCst)
+}
+
+/// How long a quit waits for the kernel to close its store before killing it.
+const STOP_GRACE_MS: u64 = 3_000;
+/// How long a start waits for an earlier launch's kernel to leave by itself:
+/// its 500 ms parent check plus its 5 s drain cap, with room.
+#[cfg(any(test, feature = "mas"))]
+const LEFTOVER_WAIT_MS: u64 = 8_000;
+/// The kernel log is moved aside at start once it is past this size.
+const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The WEBVIEW's origin — what the browser engine sends as `Origin`, and what
 /// the kernel's CORS layer must be told to allow.
@@ -201,17 +227,9 @@ pub enum ContractError {
     ForeignListener {
         port: u16,
     },
-    /// The store edition found a Brain kernel it did not start (it does not
-    /// accept this app's bearer). Never attached, never stopped.
-    NotOwnKernel {
-        port: u16,
-    },
-    /// The store edition is connected to another kernel and nothing is
-    /// listening. Its own kernel is not started: that would take the port
-    /// from the linked one and show a different store.
-    LinkedKernelDown {
-        port: u16,
-    },
+    /// Every port in `OWN_PORTS` is held by something that is not this app's
+    /// kernel. Nothing was used or stopped.
+    NoFreePort,
     InconsistentVersions {
         header: String,
         body: String,
@@ -244,8 +262,7 @@ impl ContractError {
             Self::InsecureAuthFile { .. } => "insecureAuthFile",
             Self::Filesystem { .. } => "filesystem",
             Self::ForeignListener { .. } => "foreign",
-            Self::NotOwnKernel { .. } => "notOwnKernel",
-            Self::LinkedKernelDown { .. } => "linkedKernelDown",
+            Self::NoFreePort => "noFreePort",
             Self::InconsistentVersions { .. } => "inconsistent",
             Self::VersionMismatch { .. } => "mismatch",
             Self::StartTimeout { .. } => "startTimeout",
@@ -284,13 +301,9 @@ impl std::fmt::Display for ContractError {
                 f,
                 "the listener on {BIND}:{port} is not a Brain kernel; it was not stopped"
             ),
-            Self::NotOwnKernel { port } => write!(
+            Self::NoFreePort => write!(
                 f,
-                "the kernel on {BIND}:{port} was not started by this app; it was not used and not stopped"
-            ),
-            Self::LinkedKernelDown { port } => write!(
-                f,
-                "the kernel this app is connected to is not running on {BIND}:{port}; no other kernel was started"
+                "every port this app's kernel may use is taken: {OWN_PORTS:?}; nothing was stopped"
             ),
             Self::InconsistentVersions { header, body } => write!(
                 f,
@@ -371,6 +384,9 @@ pub struct StatusDto {
     pub consent_granted: bool,
     pub version: Option<String>,
     pub pid: Option<u32>,
+    /// The origin the webview must use. `None` in the direct edition, whose
+    /// wire keeps its own pinned default and posture.
+    pub base: Option<String>,
 }
 
 impl StatusDto {
@@ -387,6 +403,7 @@ impl StatusDto {
             consent_granted,
             version: None,
             pid: None,
+            base: cfg!(feature = "mas").then(|| format!("http://{BIND}:{}", active_port())),
         }
     }
 
@@ -459,8 +476,7 @@ impl StatusDto {
             ContractError::ConsentRefused
             | ContractError::TokenUnavailable
             | ContractError::ForeignListener { .. }
-            | ContractError::NotOwnKernel { .. }
-            | ContractError::LinkedKernelDown { .. } => {}
+            | ContractError::NoFreePort => {}
         }
         dto
     }
@@ -815,97 +831,6 @@ pub fn kernel_accepts_bearer(port: u16, timeout: Duration, bearer: Option<&str>)
         return false;
     };
     matches!(response_status(&stats), Some(code) if (200..300).contains(&code))
-}
-
-/// The store edition's attach law: a kernel that does not accept this app's
-/// bearer is refused by name, never adopted. The bearer is the app's own, or
-/// the linked kernel's once the user has connected to it (`link_running`). The direct edition attaches as
-/// before (its posture screen and self-heal own that decision).
-fn attach_refusal() -> Option<ContractError> {
-    #[cfg(feature = "mas")]
-    {
-        let bearer = token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
-        if !kernel_accepts_bearer(
-            PORT,
-            Duration::from_millis(PROBE_TIMEOUT_MS),
-            bearer.as_deref(),
-        ) {
-            return Some(ContractError::NotOwnKernel { port: PORT });
-        }
-    }
-    None
-}
-
-/// The spawn law while linked: `Ok(None)` (not linked) lets the app start its
-/// own kernel; a link refuses, and so does a link that cannot be read.
-#[cfg(any(test, feature = "mas"))]
-pub(crate) fn link_spawn_refusal(
-    link: Result<Option<String>, token::TokenError>,
-) -> Option<ContractError> {
-    match link {
-        Ok(None) => None,
-        Ok(Some(_)) => Some(ContractError::LinkedKernelDown { port: PORT }),
-        Err(_) => Some(ContractError::TokenUnavailable),
-    }
-}
-
-fn spawn_refusal() -> Option<ContractError> {
-    #[cfg(feature = "mas")]
-    return link_spawn_refusal(token::read_link());
-    #[cfg(not(feature = "mas"))]
-    None
-}
-
-/// Connect to the kernel already running: prove the token on the live wire,
-/// then store it. A token the kernel did not accept is never stored. `Err` is
-/// a stable code; no token material is in it.
-#[cfg(any(test, feature = "mas"))]
-pub(crate) fn link_with(
-    token: String,
-    prove: &dyn Fn(&str) -> WireOutcome,
-    store: &mut dyn FnMut(&str) -> Result<(), token::TokenError>,
-) -> Result<(), String> {
-    let token = token::normalize(token).map_err(|error| error.code().to_string())?;
-    // The token travels in a request header: visible ASCII only.
-    if !token.chars().all(|c| c.is_ascii_graphic()) {
-        return Err(WireOutcome::Unauthorized.kind().to_string());
-    }
-    let outcome = prove(&token);
-    if outcome != WireOutcome::Reachable {
-        return Err(outcome.kind().to_string());
-    }
-    store(&token).map_err(|error| error.code().to_string())
-}
-
-/// The connect command's edge. `None` uses the token the direct edition keeps
-/// in the login keychain; `Some` is a token the user pasted. The listener must
-/// pass the same preflight as any attach BEFORE a token is sent to it.
-#[cfg(feature = "mas")]
-pub fn link_running(app: &AppHandle, pasted: Option<String>) -> Result<(), String> {
-    let paths = app_paths(app).map_err(|error| error.kind().to_string())?;
-    let provenance = load_provenance(&paths.resource_dir.join(PROVENANCE_REL))
-        .map_err(|error| error.kind().to_string())?;
-    let timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
-    match preflight(
-        &provenance.x_api_version,
-        probe(PORT, timeout),
-        &paths.sidecar,
-    ) {
-        Preflight::Attach { .. } => {}
-        Preflight::Start => return Err(WireOutcome::Unreachable.kind().to_string()),
-        Preflight::Refuse(error) => return Err(error.kind().to_string()),
-    }
-    let token = if pasted.is_some() {
-        pasted
-    } else {
-        token::read_direct().map_err(|error| error.code().to_string())?
-    }
-    .ok_or_else(|| WireOutcome::NoCredential.kind().to_string())?;
-    link_with(
-        token,
-        &|bearer| probe_wire(PORT, timeout, APP_ORIGIN, Some(bearer)),
-        &mut token::write_link,
-    )
 }
 
 /// The wire diagnosis, read from the live kernel. Read-only: it never
@@ -1572,9 +1497,10 @@ pub fn wait_bounded<F>(mut probe_once: F, expected: &str, wait_ms: u64, poll_ms:
 where
     F: FnMut() -> ProbeOutcome,
 {
+    let port = active_port();
     let started = Instant::now();
     let deadline = started + Duration::from_millis(wait_ms);
-    let mut last = format!("no response on {BIND}:{PORT}");
+    let mut last = format!("no response on {BIND}:{port}");
     loop {
         match probe_once() {
             ProbeOutcome::Probe(probe) => match decide(expected, &probe) {
@@ -1596,11 +1522,11 @@ where
                     });
                 }
                 Decision::Foreign => {
-                    return WaitOutcome::Refused(ContractError::ForeignListener { port: PORT });
+                    return WaitOutcome::Refused(ContractError::ForeignListener { port });
                 }
             },
             ProbeOutcome::Foreign => {
-                return WaitOutcome::Refused(ContractError::ForeignListener { port: PORT });
+                return WaitOutcome::Refused(ContractError::ForeignListener { port });
             }
             ProbeOutcome::Unanswered => {
                 // SILENCE is not a verdict: the child we spawned may still be
@@ -1609,13 +1535,13 @@ where
                 // Both keep the wait alive until the deadline, which is what
                 // turns a crash into a named StartTimeout instead of a false
                 // "that is not a Brain kernel".
-                last = format!("the port {BIND}:{PORT} is held but nothing answered");
+                last = format!("the port {BIND}:{port} is held but nothing answered");
             }
             ProbeOutcome::Inconsistent { header, body } => {
                 return WaitOutcome::Refused(ContractError::InconsistentVersions { header, body });
             }
             ProbeOutcome::NotRunning => {
-                last = format!("no response on {BIND}:{PORT}");
+                last = format!("no response on {BIND}:{port}");
             }
         }
 
@@ -1632,8 +1558,10 @@ where
     }
 }
 
-/// Kill and reap the child this process holds. Idempotent: a second call does
-/// nothing. An attached kernel (no held child) is never touched.
+/// Stop and reap the child this process holds: SIGTERM first, so the kernel
+/// drains and checkpoints its store, then SIGKILL after `STOP_GRACE_MS`.
+/// Idempotent: a second call does nothing. An attached kernel (no held child)
+/// is never touched.
 pub fn shutdown(state: &KernelState) -> ShutdownReport {
     let mut guard = state
         .child
@@ -1642,9 +1570,35 @@ pub fn shutdown(state: &KernelState) -> ShutdownReport {
     let Some(mut child) = guard.take() else {
         return ShutdownReport::default();
     };
+    if let Some(status) = stop_gently(&mut child, Duration::from_millis(STOP_GRACE_MS)) {
+        return ShutdownReport {
+            status: Some(status),
+            kill_error: None,
+        };
+    }
     let kill_error = child.kill().err().map(|error| error.to_string());
     let status = child.wait().ok();
     ShutdownReport { status, kill_error }
+}
+
+/// Ask the child to leave and wait for it. `None`: it did not, so the caller
+/// kills it.
+fn stop_gently(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    // A child that already exited is reaped here, never signalled.
+    if let Ok(Some(status)) = child.try_wait() {
+        return Some(status);
+    }
+    kill_process(Pid::from_child(child), Signal::TERM).ok()?;
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 /// The `RunEvent::Exit` edge. Only the child this process spawned is held in
@@ -1731,22 +1685,23 @@ pub fn status(app: &AppHandle) -> StatusDto {
         Ok(provenance) => provenance,
         Err(error) => return StatusDto::refused(error, Some(&paths), consent),
     };
+    // The store edition's kernel is the child this process holds. Anything
+    // else on any port is somebody else's, so it is not even a refusal.
+    #[cfg(feature = "mas")]
+    let outcome = if child_alive(app.state::<KernelState>().inner()) {
+        match probe(active_port(), Duration::from_millis(PROBE_TIMEOUT_MS)) {
+            // Our own child, still booting: the start path waits for it.
+            ProbeOutcome::Unanswered => ProbeOutcome::NotRunning,
+            answered => answered,
+        }
+    } else {
+        ProbeOutcome::NotRunning
+    };
+    #[cfg(not(feature = "mas"))]
     let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
-        Preflight::Attach { version } => {
-            if let Some(error) = attach_refusal() {
-                StatusDto::refused(error, Some(&paths), consent)
-            } else {
-                StatusDto::ready(&version, &paths, consent)
-            }
-        }
-        Preflight::Start => {
-            if let Some(error) = spawn_refusal() {
-                StatusDto::refused(error, Some(&paths), consent)
-            } else {
-                StatusDto::not_running(&provenance.x_api_version, &paths, consent)
-            }
-        }
+        Preflight::Attach { version } => StatusDto::ready(&version, &paths, consent),
+        Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
         Preflight::Refuse(error) => StatusDto::refused(error, Some(&paths), consent),
     }
 }
@@ -1781,143 +1736,269 @@ pub fn start_with_paths(
     };
     let consent = consent_granted(&paths.config_dir) || consent;
 
-    let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
-    match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
-        Preflight::Attach { version } => {
-            if let Some(error) = attach_refusal() {
-                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
+    #[cfg(feature = "mas")]
+    return start_own(paths, state, &provenance, consent, wait_ms, &OWN_PORTS);
+
+    #[cfg(not(feature = "mas"))]
+    {
+        let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
+        match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
+            Preflight::Attach { version } => {
+                StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir))
             }
-            return StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir));
-        }
-        Preflight::Refuse(error) => {
-            return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
-        }
-        Preflight::Start => {
-            if let Some(error) = spawn_refusal() {
-                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
+            Preflight::Refuse(error) => {
+                StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir))
+            }
+            Preflight::Start => {
+                let mut dto = None;
+                if !child_alive(state) {
+                    dto = prepare_start(paths, consent, &mut resolve_token)
+                        .and_then(|auth_file| spawn_kernel(paths, state, &auth_file, None))
+                        .err();
+                }
+                // A held child that is still alive means a previous start is
+                // still booting: wait for it, never spawn a second process.
+                dto.map_or_else(
+                    || wait_for_child(paths, state, &provenance, wait_ms),
+                    |error| {
+                        StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir))
+                    },
+                )
             }
         }
     }
+}
 
-    // A held child that is still alive means a previous start is still
-    // booting: wait for it rather than spawning a second process.
-    let held_pid = {
-        let mut guard = state
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match guard.as_mut().map(Child::try_wait) {
-            Some(Ok(None)) => guard.as_ref().map(Child::id),
-            Some(_) => {
-                *guard = None;
-                None
-            }
-            None => None,
-        }
+/// Consent → token → auth file. Nothing is spawned here.
+fn prepare_start(
+    paths: &AppPaths,
+    consent: bool,
+    resolve: &mut dyn FnMut() -> Result<String, ContractError>,
+) -> Result<PathBuf, ContractError> {
+    consent_gate(&paths.config_dir, &paths.data_root, consent)?;
+    let token = resolve()?;
+    prepare_auth_file(&paths.data_root, &token)
+}
+
+/// Spawn the bundled kernel and hold the child. `own_port` is the store
+/// edition's port; `None` keeps the direct edition's historical environment.
+fn spawn_kernel(
+    paths: &AppPaths,
+    state: &KernelState,
+    auth_file: &Path,
+    own_port: Option<u16>,
+) -> Result<(), ContractError> {
+    // CG-12: the rerank choice rides the spawn IFF the choice marker says
+    // on. In the `mas` build no marker reader exists — `None` is the
+    // store edition's PERMANENT answer (nothing can arm the tier there, so
+    // no reranker download can ever occur in MAS — P-4 by construction).
+    #[cfg(feature = "mas")]
+    let rerank = None::<RerankEnv>;
+    #[cfg(not(feature = "mas"))]
+    let rerank = crate::rerank::spawn_env(&paths.config_dir, &paths.data_root);
+    let mut spec =
+        command_spec_with_rerank(&paths.sidecar, &paths.data_root, auth_file, rerank.as_ref());
+    if let Some(port) = own_port {
+        spec = on_own_port(spec, port, std::process::id());
+    }
+    // Both streams: the kernel's tracing goes to STDOUT, and the one line
+    // that says whether Private Cloud Compute works is a tracing line.
+    let log = open_log(&paths.data_root)?;
+    let spawn_failed = |error: std::io::Error| ContractError::SpawnFailed {
+        sidecar: spec.program.clone(),
+        reason: error.to_string(),
     };
+    let child = build_command(&spec)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone().map_err(spawn_failed)?))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(spawn_failed)?;
+    *state
+        .child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child);
+    Ok(())
+}
 
-    let pid = if let Some(pid) = held_pid {
-        pid
-    } else {
-        if let Err(error) = consent_gate(&paths.config_dir, &paths.data_root, consent) {
-            return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
+/// The store edition's two changes to the spawn environment: its own port,
+/// and the parent the kernel must not outlive.
+pub fn on_own_port(mut spec: SidecarCommand, port: u16, parent: u32) -> SidecarCommand {
+    for (name, value) in &mut spec.env {
+        if name == "BIND_PORT" {
+            *value = port.to_string();
         }
-        let token = match resolve_token() {
-            Ok(token) => token,
-            Err(error) => {
-                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
-            }
-        };
-        let auth_file = match prepare_auth_file(&paths.data_root, &token) {
-            Ok(path) => path,
-            Err(error) => {
-                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
-            }
-        };
-        // CG-12: the rerank choice rides the spawn IFF the choice marker says
-        // on. In the `mas` build no marker reader exists — `None` is the
-        // store edition's PERMANENT answer (the historical eight-key shape;
-        // nothing can arm the tier there, so no reranker download can ever
-        // occur in MAS — P-4 by construction).
-        #[cfg(feature = "mas")]
-        let rerank = None::<RerankEnv>;
-        #[cfg(not(feature = "mas"))]
-        let rerank = crate::rerank::spawn_env(&paths.config_dir, &paths.data_root);
-        let spec = command_spec_with_rerank(
-            &paths.sidecar,
-            &paths.data_root,
-            &auth_file,
-            rerank.as_ref(),
-        );
-        let log = match open_log(&paths.data_root) {
-            Ok(log) => log,
-            Err(error) => {
-                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
-            }
-        };
-        let mut command = build_command(&spec);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(log));
-        let child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                return StatusDto::refused(
-                    ContractError::SpawnFailed {
-                        sidecar: spec.program,
-                        reason: error.to_string(),
-                    },
-                    Some(paths),
-                    consent_granted(&paths.config_dir),
-                );
-            }
-        };
-        let pid = child.id();
-        let mut guard = state
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(child);
-        pid
-    };
+    }
+    spec.env
+        .push(("BRAIN_PARENT_PID".to_string(), parent.to_string()));
+    spec
+}
 
-    let outcome = wait_bounded(
-        || probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)),
+/// Wait for the held child to answer. Every ending other than "answered as
+/// the sealed version" stops the child and names why.
+fn wait_for_child(
+    paths: &AppPaths,
+    state: &KernelState,
+    provenance: &Provenance,
+    wait_ms: u64,
+) -> StatusDto {
+    let pid = state
+        .child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map_or(0, Child::id);
+    let port = active_port();
+    let consent = consent_granted(&paths.config_dir);
+    let error = match wait_bounded(
+        || probe(port, Duration::from_millis(PROBE_TIMEOUT_MS)),
         &provenance.x_api_version,
         wait_ms,
         POLL_MS,
-    );
-    match outcome {
+    ) {
         WaitOutcome::Ready { version } => {
-            StatusDto::started(&version, pid, paths, consent_granted(&paths.config_dir))
+            return StatusDto::started(&version, pid, paths, consent);
         }
-        WaitOutcome::Refused(error) => {
-            let report = shutdown(state);
-            let mut dto =
-                StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
-            append_kill_error(&mut dto, &report);
-            dto
-        }
-        WaitOutcome::Timeout { waited_ms, last } => {
-            let exited = child_exit(state);
-            let last = match exited {
-                Some(exit) => format!("{last}; the sidecar exited with {exit}"),
-                None => last,
-            };
-            let error = ContractError::StartTimeout {
-                waited_ms,
-                sidecar: paths.sidecar.display().to_string(),
-                data_root: paths.data_root.display().to_string(),
-                last,
-            };
-            let report = shutdown(state);
-            let mut dto =
-                StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
-            append_kill_error(&mut dto, &report);
-            dto
+        WaitOutcome::Refused(error) => error,
+        WaitOutcome::Timeout { waited_ms, last } => ContractError::StartTimeout {
+            waited_ms,
+            sidecar: paths.sidecar.display().to_string(),
+            data_root: paths.data_root.display().to_string(),
+            last: child_exit(state).map_or(last.clone(), |exit| {
+                format!("{last}; the sidecar exited with {exit}")
+            }),
+        },
+    };
+    let report = shutdown(state);
+    let mut dto = StatusDto::refused(error, Some(paths), consent);
+    append_kill_error(&mut dto, &report);
+    dto
+}
+
+/// What the store edition found on its own ports.
+#[cfg(any(test, feature = "mas"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OwnPorts {
+    /// A kernel an earlier launch of this app left behind.
+    pub leftover: Option<u16>,
+    /// The ports nothing listens on, in order of preference.
+    pub free: Vec<u16>,
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn survey_own_ports(ports: &[u16], bearer: Option<&str>) -> OwnPorts {
+    let timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
+    let mut found = OwnPorts {
+        leftover: None,
+        free: Vec::new(),
+    };
+    for &port in ports {
+        match probe(port, timeout) {
+            ProbeOutcome::NotRunning => found.free.push(port),
+            // Only a Brain kernel is ever shown the bearer.
+            ProbeOutcome::Probe(_) | ProbeOutcome::Inconsistent { .. }
+                if kernel_accepts_bearer(port, timeout, bearer) =>
+            {
+                found.leftover = Some(port);
+            }
+            _ => {}
         }
     }
+    found
+}
+
+/// The store edition's start: always the built-in kernel, on a port of its
+/// own, whatever else runs on this Mac. A port lost to another program
+/// between the survey and the bind costs one more try, not the start.
+#[cfg(feature = "mas")]
+fn start_own(
+    paths: &AppPaths,
+    state: &KernelState,
+    provenance: &Provenance,
+    consent: bool,
+    wait_ms: u64,
+    ports: &[u16],
+) -> StatusDto {
+    start_own_with(
+        paths,
+        state,
+        provenance,
+        consent,
+        wait_ms,
+        ports,
+        &mut resolve_token,
+    )
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn start_own_with(
+    paths: &AppPaths,
+    state: &KernelState,
+    provenance: &Provenance,
+    consent: bool,
+    wait_ms: u64,
+    ports: &[u16],
+    resolve: &mut dyn FnMut() -> Result<String, ContractError>,
+) -> StatusDto {
+    let refused =
+        |error| StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
+    if child_alive(state) {
+        return wait_for_child(paths, state, provenance, wait_ms);
+    }
+    if !paths.sidecar.is_file() {
+        return refused(ContractError::MissingSidecar {
+            path: paths.sidecar.display().to_string(),
+        });
+    }
+    let mut bearer = None;
+    let auth_file = match prepare_start(paths, consent, &mut || {
+        let token = resolve()?;
+        bearer = Some(token.clone());
+        Ok(token)
+    }) {
+        Ok(path) => path,
+        Err(error) => return refused(error),
+    };
+
+    // Two kernels must never share one store: an earlier launch's kernel
+    // leaves by itself (BRAIN_PARENT_PID), and the start waits for that.
+    let deadline = Instant::now() + Duration::from_millis(LEFTOVER_WAIT_MS);
+    let mut survey = survey_own_ports(ports, bearer.as_deref());
+    while let Some(port) = survey.leftover {
+        if Instant::now() >= deadline {
+            return refused(ContractError::StartTimeout {
+                waited_ms: LEFTOVER_WAIT_MS,
+                sidecar: paths.sidecar.display().to_string(),
+                data_root: paths.data_root.display().to_string(),
+                last: format!("an earlier kernel of this app is still running on {BIND}:{port}"),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(POLL_MS));
+        survey = survey_own_ports(ports, bearer.as_deref());
+    }
+
+    let mut last = ContractError::NoFreePort;
+    for port in survey.free {
+        ACTIVE_PORT.store(port, Ordering::SeqCst);
+        if let Err(error) = spawn_kernel(paths, state, &auth_file, Some(port)) {
+            return refused(error);
+        }
+        let dto = wait_for_child(paths, state, provenance, wait_ms);
+        let started = dto.state == "started";
+        // A cold kernel may be slow on its first authenticated answer, so
+        // this proof waits longer than a probe.
+        if started && kernel_accepts_bearer(port, Duration::from_secs(5), bearer.as_deref()) {
+            return dto;
+        }
+        // Whatever answers there is not our child: the port was lost.
+        shutdown(state);
+        let timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
+        if !started && probe(port, timeout) == ProbeOutcome::NotRunning {
+            return dto;
+        }
+        last = ContractError::ForeignListener { port };
+    }
+    refused(last)
 }
 
 /// The token resolution the start path and the service posture share
@@ -1934,6 +2015,11 @@ pub(crate) fn resolve_token() -> Result<String, ContractError> {
 
 fn open_log(data_root: &Path) -> Result<File, ContractError> {
     let path = data_root.join(LOG_FILE);
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {
+        // One older log is kept. A failed move only means a longer log, so it
+        // never refuses the start.
+        fs::rename(&path, data_root.join(format!("{LOG_FILE}.1"))).ok();
+    }
     let file = OpenOptions::new()
         .create(true)
         .append(true)

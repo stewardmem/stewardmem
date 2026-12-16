@@ -282,6 +282,7 @@ cat > "$HELPER/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
@@ -410,6 +411,18 @@ codesign -dvv "$APP" 2>&1 | grep 'Identifier=com.stewardmem.shell.mas' >/dev/nul
   || fail "the privacy manifest is missing from Contents/Resources — the ASC upload would take ITMS-91053."
 plutil -p "$APP/Contents/Info.plist" | grep -q 'ITSAppUsesNonExemptEncryption' \
   || fail "ITSAppUsesNonExemptEncryption is missing from Info.plist."
+# THE REQUIREMENTS, on the bytes: macOS 27 or later, Apple silicon only. The
+# system enforces both from these keys, so a build without them would install
+# on a Mac where the Private Cloud Compute API does not exist.
+[[ "$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")" == "27.0" ]] \
+  || fail "LSMinimumSystemVersion is not 27.0 — the store edition requires macOS 27."
+[[ "$(plutil -extract LSRequiresNativeExecution raw "$APP/Contents/Info.plist")" == "true" ]] \
+  || fail "LSRequiresNativeExecution is missing — the store edition is Apple silicon only."
+for f in "$APP/Contents/MacOS/"* "$HELPER_MACOS/brain-afm"; do
+  [[ -f "$f" && -x "$f" ]] || continue
+  [[ "$(lipo -archs "$f")" == "arm64" ]] \
+    || fail "$(basename "$f") is not arm64-only: $(lipo -archs "$f")"
+done
 # The nested-executable law, witnessed EXHAUSTIVELY: NO Mach-O in
 # Contents/MacOS except the main executable may carry an
 # application-identifier (ITMS-90885 refuses TestFlight for a nested Mach-O

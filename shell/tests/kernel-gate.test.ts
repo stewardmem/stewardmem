@@ -25,7 +25,6 @@ const bridge = vi.hoisted(() => ({
 	posture: { posture: 'app', url: null, chosen: true } as unknown,
 	install: null as unknown,
 	detect: null as unknown,
-	link: null as ((token: string | null) => void) | null,
 	calls: [] as Array<{ command: string; args?: unknown }>
 }));
 
@@ -64,14 +63,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 					serviceLabel: 'com.stewardmem.shell.service'
 				}
 			);
-		}
-		if (command === 'kernel_link' && bridge.link !== null) {
-			bridge.link((args as { token: string | null }).token);
-			return null;
-		}
-		if (command === 'kernel_unlink') {
-			bridge.status = status();
-			return null;
 		}
 		throw new Error(`unexpected command ${command}`);
 	})
@@ -126,7 +117,6 @@ beforeEach(() => {
 	bridge.posture = { posture: 'app', url: null, chosen: true };
 	bridge.install = null;
 	bridge.detect = emptyReport();
-	bridge.link = null;
 	bridge.calls = [];
 	vi.clearAllMocks();
 });
@@ -574,68 +564,27 @@ test('the_wizard_surfaces_hold_no_wire_transport', async () => {
 	}
 });
 
-// ── the store edition's connect (2026-12-16) ───────────────────────────────
-
-const links = () => bridge.calls.filter((call) => call.command === 'kernel_link');
+// ── the store edition's own port (2026-12-16) ──────────────────────────────
 
 /**
- * Another kernel on the port is still refused first: nothing connects until
- * the user clicks. One click sends no token (the core tries the keychain).
+ * The store edition's kernel answers on a port of its own, which the core
+ * names. The wire must follow it BEFORE the app renders, or the first read
+ * goes to whatever kernel holds 8765.
  */
-test('the_store_app_connects_to_a_running_kernel_only_on_a_click', async () => {
-	const user = userEvent.setup();
+test('the_wire_follows_the_port_the_core_names', async () => {
+	const { apiBase, resetApiBase } = await import('../src/lib/api/client');
 	bridge.channel = 'mas';
-	bridge.status = status({ state: 'refused', kind: 'notOwnKernel' });
-	bridge.link = () => {
-		bridge.status = status({ state: 'ready', version: '1.29.55' });
-	};
+	bridge.status = status({ consentGranted: true, base: 'http://127.0.0.1:18765' });
+	bridge.start = status({
+		state: 'started',
+		consentGranted: true,
+		base: 'http://127.0.0.1:28765'
+	});
 	render(KernelGateHost);
-
-	await screen.findByTestId('kernel-link');
-	expect(links()).toHaveLength(0);
-	expect(screen.queryByTestId('host-content')).toBeNull();
-	expect(await axeViolations()).toEqual([]);
-
-	await user.click(screen.getByRole('button', { name: 'Connect to this kernel' }));
-	expect(await screen.findByTestId('host-content')).toBeTruthy();
-	expect(links().map((call) => call.args)).toEqual([{ token: null }]);
-	expect(bridge.calls.some((call) => call.command === 'kernel_start')).toBe(false);
-});
-
-/** No usable saved token: the fault is named, and a pasted token connects. */
-test('a_failed_connect_names_the_fault_and_offers_the_paste_field', async () => {
-	const user = userEvent.setup();
-	bridge.channel = 'mas';
-	bridge.status = status({ state: 'refused', kind: 'notOwnKernel' });
-	bridge.link = (token) => {
-		// Tauri rejects with the command's plain string.
-		if (token === null) throw 'unauthorized';
-		bridge.status = status({ state: 'ready', version: '1.29.55' });
-	};
-	render(KernelGateHost);
-
-	await user.click(await screen.findByRole('button', { name: 'Connect to this kernel' }));
-	expect((await screen.findByTestId('kernel-link-error')).textContent).toContain(
-		'did not accept the token'
-	);
-	expect(await axeViolations()).toEqual([]);
-
-	await user.type(screen.getByLabelText('Kernel token'), 'pasted-token');
-	await user.click(screen.getByRole('button', { name: 'Connect to this kernel' }));
-	expect(await screen.findByTestId('host-content')).toBeTruthy();
-	expect(links().at(-1)?.args).toEqual({ token: 'pasted-token' });
-});
-
-/** A linked kernel that is down never silently becomes the app's own. */
-test('a_linked_kernel_that_is_down_offers_the_apps_own_kernel_by_choice', async () => {
-	const user = userEvent.setup();
-	bridge.channel = 'mas';
-	bridge.status = status({ state: 'refused', kind: 'linkedKernelDown' });
-	render(KernelGateHost);
-
-	const own = await screen.findByRole('button', { name: "Use this app's own kernel" });
-	expect(bridge.calls.some((call) => call.command === 'kernel_start')).toBe(false);
-	await user.click(own);
-	// Unlinked: the ordinary first-run consent decides what happens next.
-	expect(await screen.findByRole('dialog')).toBeTruthy();
+	try {
+		expect(await screen.findByTestId('host-content')).toBeTruthy();
+		expect(apiBase()).toBe('http://127.0.0.1:28765');
+	} finally {
+		resetApiBase();
+	}
 });
