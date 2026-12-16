@@ -21,12 +21,13 @@
 //!         tier-scoped length ladders, the memory arithmetic, the
 //!         refusal ledger, and the ENGINE PIN line — and a future
 //!         re-preregistration WITHOUT an engine pin re-reds by name.
-//!   This round's engine is pinned too. As of the 2026-11-14 MAIN ADOPTION
-//!   (the operator's named act, plans repo `c228f15`): `main-63529075` =
-//!   `6352907543270ae9c61fcaf59cb3e07b0b989ea1` (upstream main, ahead_by 95,
-//!   head #790 — the TAG GATE remains unmet; the named act stands in for the
-//!   tag, and January's 3.33.0 doc supersedes it consciously — the
-//!   EngineFloorPins pattern).
+//!   This round's engine is pinned too. As of the 2026-12-16 TAG-ERA RE-POINT
+//!   (the adoption's return-to-tags law executed): `3.33.0` = `ca661dc6` —
+//!   the newest tag (#648 closed 27/27; the maintainer cut it the week he
+//!   committed to on #797). The pin is back ON TAGS; the main-snapshot era
+//!   (main-63529075, the 2026-11-14 named act) is recorded in the adoption
+//!   docs and its round tables — the third conscious pin move (3.32.3 →
+//!   main-63529075 → 3.33.0), the EngineFloorPins pattern.
 //!   The full roster (all seven MLX wire tiers) must be named — a
 //!   ladders section that silently drops a tier hides a refusal.
 
@@ -162,17 +163,16 @@ fn the_engine_pin_line_names_the_engine() {
     let (tag, commit) = engine_pin_line(&text).expect("the ENGINE PIN line must parse (KR-4)");
     assert_eq!(
         tag,
-        "main-63529075",
-        "the preregistration at {} pins engine tag `{}` — this round's engine state is the \
-         MAIN ADOPTION main@63529075 (the operator's named act, 2026-11-14); the 3.33.0 tag \
-         supersedes it consciously when it lands (the EngineFloorPins pattern)",
+        "3.33.0",
+        "the preregistration at {} pins engine tag `{}` — this round's matrix runs on the \
+         3.33.0 tag (the tag-era re-point, 2026-12-16; the standing tags posture restored)",
         path.display(),
         tag
     );
     assert!(
-        commit.starts_with("63529075"),
-        "the preregistration pins commit `{}` — expected the main-adoption checkout \
-         6352907543270ae9c61fcaf59cb3e07b0b989ea1 (the engine the tables name)",
+        commit.starts_with("ca661dc6"),
+        "the preregistration pins commit `{}` — expected the 3.33.0 checkout \
+         ca661dc6885f8603e911746838b60d312439a368 (the engine the tables name)",
         commit
     );
 }
