@@ -1222,7 +1222,11 @@ describe('the envelope law', () => {
 		// longer sentences × five locales (`chat.tier.pcc`, the badge, its
 		// tooltip, the AI disclosure) and the page's `tierSentence` →
 		// 1_840_739 gzipped (+585). Named act, midpoint moves.
-		const R0_BASELINE = 1_840_739;
+		//
+		// The store edition's connect (2026-12-16): the gate's connect form,
+		// the linked-kernel-down refusal and 11 message keys × five locales
+		// → 1_843_792 gzipped (+3,053). Named act, midpoint moves.
+		const R0_BASELINE = 1_843_792;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

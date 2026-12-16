@@ -13,6 +13,38 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-16 — the store app can connect to a kernel you already run
+
+Since 2026-12-14 the App Store / TestFlight edition refused every kernel it did
+not start. That closed a silent attach, and it left a Mac that already runs a
+kernel (a login service, or the direct edition) with no way to use the app.
+
+**Now.** The app still never attaches by itself. The refusal offers
+**Connect to this kernel**. On that click the core checks that the listener is
+a Brain kernel of a usable version, reads the token the direct edition keeps in
+the login keychain (or takes a pasted one), proves it on `GET /stats`, and only
+then stores it. Faults are named: token rejected, origin not allowed, no
+answer.
+
+- The proven token has its own keychain entry,
+  `com.stewardmem.shell.mas/linked-kernel-token`. The app's own token is never
+  overwritten.
+- While connected, the app never starts its own kernel. If the linked kernel is
+  down the app says so and offers Retry or its own kernel; starting one
+  silently would take the port from the login service and show another store.
+- Settings: Save replaces the linked token after proving it; Clear disconnects.
+  The linked kernel and its token file are never written or stopped.
+- The direct edition is unchanged.
+
+**Pins.** `a_link_stores_only_a_token_the_running_kernel_accepted`,
+`a_linked_app_never_starts_its_own_kernel`,
+`only_the_connect_command_reads_the_direct_editions_token`,
+`a_link_never_touches_the_apps_own_token`, and three in
+`shell/tests/kernel-gate.test.ts`.
+
+**Not witnessed.** The connect on a signed, sandboxed build, including whether
+macOS asks before the store app reads the direct edition's keychain entry.
+
 ## [Unreleased] — 2026-12-14 — the agent lane reads again: stored role presets follow the shipped grant
 
 **Measured on the live kernel (v1.29.55):** `POST /recall` on the operator

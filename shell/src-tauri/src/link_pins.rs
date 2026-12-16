@@ -97,7 +97,9 @@ fn the_markdown_stack_wires_safelink_for_anchors() {
 #[test]
 fn safelink_allowlists_schemes_and_confirms_before_opening() {
     assert!(
-        SAFE_LINK.contains("'http:'") && SAFE_LINK.contains("'https:'") && SAFE_LINK.contains("'mailto:'"),
+        SAFE_LINK.contains("'http:'")
+            && SAFE_LINK.contains("'https:'")
+            && SAFE_LINK.contains("'mailto:'"),
         "SafeLink judges the same scheme set the Rust seam judges"
     );
     assert!(

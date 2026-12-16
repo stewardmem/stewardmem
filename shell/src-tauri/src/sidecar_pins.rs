@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use super::sidecar::{
     self, BIND, ContractError, Decision, KernelState, PORT, PROVENANCE_REL, Preflight, Probe,
-    ProbeOutcome, WaitOutcome,
+    ProbeOutcome, WaitOutcome, WireOutcome,
 };
 
 static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1774,4 +1774,81 @@ fn a_kernel_this_app_did_not_start_is_refused_by_name() {
     let text = error.to_string();
     assert!(text.contains("not started by this app"), "{text}");
     assert!(text.contains("not used and not stopped"), "{text}");
+}
+
+/// Connecting proves the token on the live wire BEFORE it is stored; a token
+/// the kernel refuses, or one that cannot travel in a header, stores nothing.
+#[test]
+fn a_link_stores_only_a_token_the_running_kernel_accepted() {
+    use std::cell::RefCell;
+
+    let run = |token: &str, accepted: &str| {
+        let stored = RefCell::new(None::<String>);
+        let result = sidecar::link_with(
+            token.to_string(),
+            &|bearer| {
+                assert!(stored.borrow().is_none(), "stored before it was proven");
+                if bearer == accepted {
+                    WireOutcome::Reachable
+                } else {
+                    WireOutcome::Unauthorized
+                }
+            },
+            &mut |token| {
+                *stored.borrow_mut() = Some(token.to_string());
+                Ok(())
+            },
+        );
+        (result, stored.into_inner())
+    };
+
+    assert_eq!(
+        run(" good-token\n", "good-token"),
+        (Ok(()), Some("good-token".to_string()))
+    );
+    assert_eq!(
+        run("stale-token", "good-token"),
+        (Err("unauthorized".to_string()), None)
+    );
+    assert_eq!(
+        run("bad\r\nX-Injected: 1", "bad\r\nX-Injected: 1"),
+        (Err("unauthorized".to_string()), None)
+    );
+    assert_eq!(
+        run("  ", "good-token"),
+        (Err("token_empty".to_string()), None)
+    );
+}
+
+/// While linked, the app never starts its own kernel; an unreadable link is
+/// not "unlinked".
+#[test]
+fn a_linked_app_never_starts_its_own_kernel() {
+    use crate::token::TokenError;
+
+    assert_eq!(sidecar::link_spawn_refusal(Ok(None)), None);
+    assert_eq!(
+        sidecar::link_spawn_refusal(Ok(Some("linked".to_string()))),
+        Some(ContractError::LinkedKernelDown { port: PORT })
+    );
+    assert_eq!(
+        sidecar::link_spawn_refusal(Err(TokenError::ReadFailed)),
+        Some(ContractError::TokenUnavailable)
+    );
+}
+
+/// The direct edition's keychain entry is read by the connect command alone:
+/// the status and start paths must never reach it (the 2026-12-14 finding).
+#[test]
+fn only_the_connect_command_reads_the_direct_editions_token() {
+    let sidecar_src = include_str!("sidecar.rs");
+    let lib_src = include_str!("lib.rs");
+    assert_eq!(sidecar_src.matches("read_direct").count(), 1);
+    assert_eq!(lib_src.matches("read_direct").count(), 0);
+    let start = sidecar_src
+        .find("pub fn link_running")
+        .expect("connect edge");
+    let read = sidecar_src.find("read_direct").expect("the one read");
+    let end = start + sidecar_src[start..].find("\n}\n").expect("its end");
+    assert!((start..end).contains(&read));
 }

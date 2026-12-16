@@ -206,6 +206,12 @@ pub enum ContractError {
     NotOwnKernel {
         port: u16,
     },
+    /// The store edition is connected to another kernel and nothing is
+    /// listening. Its own kernel is not started: that would take the port
+    /// from the linked one and show a different store.
+    LinkedKernelDown {
+        port: u16,
+    },
     InconsistentVersions {
         header: String,
         body: String,
@@ -239,6 +245,7 @@ impl ContractError {
             Self::Filesystem { .. } => "filesystem",
             Self::ForeignListener { .. } => "foreign",
             Self::NotOwnKernel { .. } => "notOwnKernel",
+            Self::LinkedKernelDown { .. } => "linkedKernelDown",
             Self::InconsistentVersions { .. } => "inconsistent",
             Self::VersionMismatch { .. } => "mismatch",
             Self::StartTimeout { .. } => "startTimeout",
@@ -280,6 +287,10 @@ impl std::fmt::Display for ContractError {
             Self::NotOwnKernel { port } => write!(
                 f,
                 "the kernel on {BIND}:{port} was not started by this app; it was not used and not stopped"
+            ),
+            Self::LinkedKernelDown { port } => write!(
+                f,
+                "the kernel this app is connected to is not running on {BIND}:{port}; no other kernel was started"
             ),
             Self::InconsistentVersions { header, body } => write!(
                 f,
@@ -448,7 +459,8 @@ impl StatusDto {
             ContractError::ConsentRefused
             | ContractError::TokenUnavailable
             | ContractError::ForeignListener { .. }
-            | ContractError::NotOwnKernel { .. } => {}
+            | ContractError::NotOwnKernel { .. }
+            | ContractError::LinkedKernelDown { .. } => {}
         }
         dto
     }
@@ -806,7 +818,8 @@ pub fn kernel_accepts_bearer(port: u16, timeout: Duration, bearer: Option<&str>)
 }
 
 /// The store edition's attach law: a kernel that does not accept this app's
-/// bearer is refused by name, never adopted. The direct edition attaches as
+/// bearer is refused by name, never adopted. The bearer is the app's own, or
+/// the linked kernel's once the user has connected to it (`link_running`). The direct edition attaches as
 /// before (its posture screen and self-heal own that decision).
 fn attach_refusal() -> Option<ContractError> {
     #[cfg(feature = "mas")]
@@ -821,6 +834,78 @@ fn attach_refusal() -> Option<ContractError> {
         }
     }
     None
+}
+
+/// The spawn law while linked: `Ok(None)` (not linked) lets the app start its
+/// own kernel; a link refuses, and so does a link that cannot be read.
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn link_spawn_refusal(
+    link: Result<Option<String>, token::TokenError>,
+) -> Option<ContractError> {
+    match link {
+        Ok(None) => None,
+        Ok(Some(_)) => Some(ContractError::LinkedKernelDown { port: PORT }),
+        Err(_) => Some(ContractError::TokenUnavailable),
+    }
+}
+
+fn spawn_refusal() -> Option<ContractError> {
+    #[cfg(feature = "mas")]
+    return link_spawn_refusal(token::read_link());
+    #[cfg(not(feature = "mas"))]
+    None
+}
+
+/// Connect to the kernel already running: prove the token on the live wire,
+/// then store it. A token the kernel did not accept is never stored. `Err` is
+/// a stable code; no token material is in it.
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn link_with(
+    token: String,
+    prove: &dyn Fn(&str) -> WireOutcome,
+    store: &mut dyn FnMut(&str) -> Result<(), token::TokenError>,
+) -> Result<(), String> {
+    let token = token::normalize(token).map_err(|error| error.code().to_string())?;
+    // The token travels in a request header: visible ASCII only.
+    if !token.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(WireOutcome::Unauthorized.kind().to_string());
+    }
+    let outcome = prove(&token);
+    if outcome != WireOutcome::Reachable {
+        return Err(outcome.kind().to_string());
+    }
+    store(&token).map_err(|error| error.code().to_string())
+}
+
+/// The connect command's edge. `None` uses the token the direct edition keeps
+/// in the login keychain; `Some` is a token the user pasted. The listener must
+/// pass the same preflight as any attach BEFORE a token is sent to it.
+#[cfg(feature = "mas")]
+pub fn link_running(app: &AppHandle, pasted: Option<String>) -> Result<(), String> {
+    let paths = app_paths(app).map_err(|error| error.kind().to_string())?;
+    let provenance = load_provenance(&paths.resource_dir.join(PROVENANCE_REL))
+        .map_err(|error| error.kind().to_string())?;
+    let timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
+    match preflight(
+        &provenance.x_api_version,
+        probe(PORT, timeout),
+        &paths.sidecar,
+    ) {
+        Preflight::Attach { .. } => {}
+        Preflight::Start => return Err(WireOutcome::Unreachable.kind().to_string()),
+        Preflight::Refuse(error) => return Err(error.kind().to_string()),
+    }
+    let token = if pasted.is_some() {
+        pasted
+    } else {
+        token::read_direct().map_err(|error| error.code().to_string())?
+    }
+    .ok_or_else(|| WireOutcome::NoCredential.kind().to_string())?;
+    link_with(
+        token,
+        &|bearer| probe_wire(PORT, timeout, APP_ORIGIN, Some(bearer)),
+        &mut token::write_link,
+    )
 }
 
 /// The wire diagnosis, read from the live kernel. Read-only: it never
@@ -1655,7 +1740,13 @@ pub fn status(app: &AppHandle) -> StatusDto {
                 StatusDto::ready(&version, &paths, consent)
             }
         }
-        Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
+        Preflight::Start => {
+            if let Some(error) = spawn_refusal() {
+                StatusDto::refused(error, Some(&paths), consent)
+            } else {
+                StatusDto::not_running(&provenance.x_api_version, &paths, consent)
+            }
+        }
         Preflight::Refuse(error) => StatusDto::refused(error, Some(&paths), consent),
     }
 }
@@ -1701,7 +1792,11 @@ pub fn start_with_paths(
         Preflight::Refuse(error) => {
             return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
         }
-        Preflight::Start => {}
+        Preflight::Start => {
+            if let Some(error) = spawn_refusal() {
+                return StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir));
+            }
+        }
     }
 
     // A held child that is still alive means a previous start is still
