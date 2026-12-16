@@ -482,6 +482,66 @@ fn a_count_target_without_a_count_is_refused_by_name() {
     assert!(body.contains("work_target_invalid"), "{body}");
 }
 
+/// Every work write decodes its body straight into the request type and still
+/// refuses in order: the gate first (403 whatever the body says), then a 400
+/// under the route's own code for text that is not JSON and for JSON that
+/// does not fit. The extractor's 422 never reaches the wire.
+#[test]
+fn a_malformed_body_is_refused_by_name_and_only_after_the_gate() {
+    let srv = build_server();
+    let writer = person_token(&srv, "alice");
+    let reader = mint(&srv, "reader-jti", "bob", &["read:global/*"], &[]);
+    for (method, path, code, what, misfit) in [
+        (
+            "POST",
+            "/work/entries",
+            "work_entry_invalid",
+            "an entry",
+            r#"{"day":7}"#,
+        ),
+        (
+            "PATCH",
+            "/work/entries/1",
+            "work_entry_invalid",
+            "a patch",
+            r#"{"minutes":"ten"}"#,
+        ),
+        (
+            "POST",
+            "/work/targets",
+            "work_target_invalid",
+            "a target",
+            r#"{"kind":"flag"}"#,
+        ),
+        (
+            "POST",
+            "/work/targets/1/check-in",
+            "work_target_invalid",
+            "a check-in",
+            r#"{"done":"yes"}"#,
+        ),
+        (
+            "POST",
+            "/work/day-sheet/share",
+            "work_share_invalid",
+            "a share",
+            r#"{"day":null}"#,
+        ),
+    ] {
+        for (body, says) in [
+            ("{not json", "the body must be a JSON object".to_owned()),
+            (misfit, format!("the body is not {what}: ")),
+        ] {
+            let (status, text) = futures_now(send(&srv, Some(&writer), method, path, body));
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {text}");
+            assert!(text.contains(code), "{method} {path}: {text}");
+            assert!(text.contains(&says), "{method} {path}: {text}");
+            let (status, text) = futures_now(send(&srv, Some(&reader), method, path, body));
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {text}");
+        }
+    }
+}
+
 /// Abandon keeps the rows and the audit: after DELETE the state is
 /// `abandoned`, the row and its check-ins remain, and one audit row names
 /// the abandon. (DELETE is not a delete here — it is a state.)

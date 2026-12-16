@@ -490,6 +490,34 @@ pub(crate) fn owner_stamp(principal: &crate::handlers::auth::OptPrincipal) -> St
         .unwrap_or_else(|| "loopback".to_owned())
 }
 
+/// The typed body, opened AFTER the gate. The extractor decodes straight into
+/// the request type (one parse, no `Value` in between) and its refusal is held
+/// until the handler has authorized. `shape` answers a body that is not JSON;
+/// `what` names the request when the JSON does not fit the type. Both are a
+/// 400 under the route's own `code`, never the extractor's 422.
+pub(crate) fn typed_body<T>(
+    req: Result<Json<T>, axum::extract::rejection::JsonRejection>,
+    code: &'static str,
+    shape: &str,
+    what: &str,
+) -> Result<T, HandlerError> {
+    use axum::extract::rejection::JsonRejection;
+    use std::error::Error;
+    match req {
+        Ok(Json(body)) => Ok(body),
+        Err(JsonRejection::JsonDataError(e)) => {
+            let why = e
+                .source()
+                .map_or_else(|| e.to_string(), ToString::to_string);
+            Err(HandlerError::bad_request(
+                code,
+                format!("the body is not {what}: {why}"),
+            ))
+        }
+        Err(_) => Err(HandlerError::bad_request(code, shape)),
+    }
+}
+
 /// The fence owner-scoped READS and WRITES move through: the record gate's
 /// resolved owner set. Re-resolved per request — the queue's own posture.
 /// ONE definition at the handlers root; `OwnerScope` is the chat store's

@@ -6,6 +6,7 @@
 //! holds the wire.
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -171,21 +172,15 @@ fn entry_json(
 pub async fn create_entry(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
-    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+    req: Result<Json<CreateEntryRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
-    let Ok(Json(value)) = req else {
-        return Err(HandlerError::bad_request(
-            "work_entry_invalid",
-            "the body must be a JSON object naming day, kind and text",
-        ));
-    };
-    let req: CreateEntryRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request(
-            "work_entry_invalid",
-            format!("the body is not an entry: {e}"),
-        )
-    })?;
+    let req = super::typed_body(
+        req,
+        "work_entry_invalid",
+        "the body must be a JSON object naming day, kind and text",
+        "an entry",
+    )?;
     if !valid_kind(&req.kind) {
         return Err(HandlerError::bad_request(
             "work_entry_kind_invalid",
@@ -275,21 +270,15 @@ pub async fn update_entry(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
     Path(id): Path<i64>,
-    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+    req: Result<Json<PatchEntryRequest>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
-    let Ok(Json(value)) = req else {
-        return Err(HandlerError::bad_request(
-            "work_entry_invalid",
-            "the body must be a JSON object of the fields to correct",
-        ));
-    };
-    let req: PatchEntryRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request(
-            "work_entry_invalid",
-            format!("the body is not a patch: {e}"),
-        )
-    })?;
+    let req = super::typed_body(
+        req,
+        "work_entry_invalid",
+        "the body must be a JSON object of the fields to correct",
+        "a patch",
+    )?;
     if let Some(kind) = &req.kind
         && !valid_kind(kind)
     {

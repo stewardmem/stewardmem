@@ -7,6 +7,7 @@
 //! sheet text never rides the chain.
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, State};
 use serde::Deserialize;
 use serde_json::json;
@@ -100,21 +101,15 @@ pub async fn get_day_sheet(
 pub async fn share_day_sheet(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
-    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+    req: Result<Json<ShareRequest>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
-    let Ok(Json(value)) = req else {
-        return Err(HandlerError::bad_request(
-            "work_share_invalid",
-            "the body must be a JSON object naming day (and optionally format)",
-        ));
-    };
-    let req: ShareRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request(
-            "work_share_invalid",
-            format!("the body is not a share: {e}"),
-        )
-    })?;
+    let req = super::typed_body(
+        req,
+        "work_share_invalid",
+        "the body must be a JSON object naming day (and optionally format)",
+        "a share",
+    )?;
     if !valid_sheet_day(&req.day) {
         return Err(HandlerError::bad_request(
             "work_day_invalid",

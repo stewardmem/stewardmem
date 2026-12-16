@@ -8,6 +8,7 @@
 //! body says).
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -132,21 +133,15 @@ pub async fn list_targets(
 pub async fn create_target(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
-    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+    req: Result<Json<CreateTargetRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
-    let Ok(Json(value)) = req else {
-        return Err(HandlerError::bad_request(
-            "work_target_invalid",
-            "the body must be a JSON object naming kind, label and due_day",
-        ));
-    };
-    let req: CreateTargetRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request(
-            "work_target_invalid",
-            format!("the body is not a target: {e}"),
-        )
-    })?;
+    let req = super::typed_body(
+        req,
+        "work_target_invalid",
+        "the body must be a JSON object naming kind, label and due_day",
+        "a target",
+    )?;
     let scope = owner_scope(&principal, &state.pool)?;
     let actor = owner_stamp(&principal);
     let now = jiff::Timestamp::now().as_second();
@@ -194,21 +189,15 @@ pub async fn check_in(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
     Path(id): Path<i64>,
-    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+    req: Result<Json<CheckinRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
-    let Ok(Json(value)) = req else {
-        return Err(HandlerError::bad_request(
-            "work_target_invalid",
-            "the body must be a JSON object carrying done (true|false)",
-        ));
-    };
-    let req: CheckinRequest = serde_json::from_value(value).map_err(|e| {
-        HandlerError::bad_request(
-            "work_target_invalid",
-            format!("the body is not a check-in: {e}"),
-        )
-    })?;
+    let req = super::typed_body(
+        req,
+        "work_target_invalid",
+        "the body must be a JSON object carrying done (true|false)",
+        "a check-in",
+    )?;
     let scope = owner_scope(&principal, &state.pool)?;
     let actor = owner_stamp(&principal);
     let now = jiff::Timestamp::now().as_second();
