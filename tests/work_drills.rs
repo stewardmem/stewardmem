@@ -179,6 +179,21 @@ fn rt<T>(fut: impl std::future::Future<Output = T>) -> T {
 
 const DAY: &str = "2026-12-14";
 
+/// The UTC calendar day `offset` days from the day this run started. A count
+/// target's window opens on the day it is created, so a typed-in date
+/// expires. Today is read once, and entries use offset 1 or later, so a run
+/// that crosses UTC midnight still holds.
+fn day(offset: i64) -> String {
+    static TODAY: std::sync::LazyLock<jiff::civil::Date> = std::sync::LazyLock::new(|| {
+        jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date()
+    });
+    TODAY
+        .saturating_add(jiff::Span::new().days(offset))
+        .to_string()
+}
+
 /// Drill 1 — A real day: eight entries of mixed kinds, three with minutes
 /// and five without. The sheet's totals are the sum of the three; the
 /// by-kind counts are right; "no time recorded" only when NO entry has
@@ -315,11 +330,14 @@ fn drill_2_a_target_reached_and_one_missed() {
         Some(&p),
         "POST",
         "/work/targets",
-        r#"{"kind":"count","label":"Handle 20 tickets","due_day":"2026-12-18","count_target":5,"entry_kind":"ticket","entry_client":"acme"}"#,
+        &format!(
+            r#"{{"kind":"count","label":"Handle 20 tickets","due_day":"{}","count_target":5,"entry_kind":"ticket","entry_client":"acme"}}"#,
+            day(4)
+        ),
     ));
     assert!(body.contains("\"id\""), "{body}");
     for i in 0..6 {
-        let b = serde_json::json!({"day":DAY,"kind":"ticket","text":format!("ticket {i}"),"client":"acme"}).to_string();
+        let b = serde_json::json!({"day":day(1),"kind":"ticket","text":format!("ticket {i}"),"client":"acme"}).to_string();
         rt(send(&srv, Some(&p), "POST", "/work/entries", &b));
     }
     rt(send(
@@ -327,7 +345,10 @@ fn drill_2_a_target_reached_and_one_missed() {
         Some(&p),
         "POST",
         "/work/targets",
-        r#"{"kind":"flag","label":"Clear the escalation queue","due_day":"2026-12-18"}"#,
+        &format!(
+            r#"{{"kind":"flag","label":"Clear the escalation queue","due_day":"{}"}}"#,
+            day(4)
+        ),
     ));
     let (_, body) = rt(send(&srv, Some(&p), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
@@ -396,7 +417,7 @@ fn drill_3_erasure_end_to_end() {
         "/work/targets",
         &serde_json::json!({
             "kind":"flag","label":format!("Close {subject}'s escalation {canary}"),
-            "due_day":"2026-12-18"
+            "due_day":day(4)
         })
         .to_string(),
     ));
@@ -525,7 +546,10 @@ fn drill_5_the_owner_fence() {
         Some(&a),
         "POST",
         "/work/targets",
-        r#"{"kind":"flag","label":"A's target","due_day":"2026-12-18"}"#,
+        &format!(
+            r#"{{"kind":"flag","label":"A's target","due_day":"{}"}}"#,
+            day(4)
+        ),
     ));
     let target_id = serde_json::from_str::<serde_json::Value>(&body).expect("j")["id"]
         .as_i64()
@@ -612,11 +636,14 @@ fn falsifier_6_progress_follows_a_correction() {
         Some(&p),
         "POST",
         "/work/targets",
-        r#"{"kind":"count","label":"Three tickets","due_day":"2026-12-18","count_target":3,"entry_kind":"ticket"}"#,
+        &format!(
+            r#"{{"kind":"count","label":"Three tickets","due_day":"{}","count_target":3,"entry_kind":"ticket"}}"#,
+            day(4)
+        ),
     ));
     for i in 0..3 {
         let b =
-            serde_json::json!({"day":DAY,"kind":"ticket","text":format!("t{i}"),"client":"acme"})
+            serde_json::json!({"day":day(1),"kind":"ticket","text":format!("t{i}"),"client":"acme"})
                 .to_string();
         rt(send(&srv, Some(&p), "POST", "/work/entries", &b));
     }
@@ -631,7 +658,7 @@ fn falsifier_6_progress_follows_a_correction() {
         &srv,
         Some(&p),
         "GET",
-        &format!("/work/entries?day={DAY}"),
+        &format!("/work/entries?day={}", day(1)),
         "",
     ));
     let eid = serde_json::from_str::<serde_json::Value>(&eb).expect("j")["entries"][0]["id"]

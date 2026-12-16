@@ -172,6 +172,21 @@ fn person_token(srv: &TestServer, sub: &str) -> String {
     )
 }
 
+/// The UTC calendar day `offset` days from the day this run started. A count
+/// target's window opens on the day it is created, so a typed-in date
+/// expires. Today is read once, and entries use offset 1 or later, so a run
+/// that crosses UTC midnight still holds.
+fn day(offset: i64) -> String {
+    static TODAY: std::sync::LazyLock<jiff::civil::Date> = std::sync::LazyLock::new(|| {
+        jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date()
+    });
+    TODAY
+        .saturating_add(jiff::Span::new().days(offset))
+        .to_string()
+}
+
 /// File one entry as `token`; returns the id.
 async fn file_entry(srv: &TestServer, token: &str, day: &str, kind: &str, client: &str) -> i64 {
     let body = serde_json::json!({
@@ -237,28 +252,24 @@ fn a_count_target_counts_only_the_window_and_the_filters() {
         Some(3),
         "ticket",
         "acme",
-        "2026-12-18",
+        &day(4),
     ));
     assert!(body.contains("\"id\""), "set must succeed: {body}");
     // Two matching entries (inside the window, right kind, right client).
-    futures_now(file_entry(&srv, &alice, "2026-12-15", "ticket", "acme"));
-    futures_now(file_entry(&srv, &alice, "2026-12-16", "ticket", "acme"));
-    // Three non-matching: wrong kind, wrong client, outside the window.
-    futures_now(file_entry(&srv, &alice, "2026-12-15", "call", "acme"));
-    futures_now(file_entry(
-        &srv,
-        &alice,
-        "2026-12-15",
-        "ticket",
-        "other-client",
-    ));
-    futures_now(file_entry(&srv, &alice, "2026-12-20", "ticket", "acme"));
+    futures_now(file_entry(&srv, &alice, &day(1), "ticket", "acme"));
+    futures_now(file_entry(&srv, &alice, &day(2), "ticket", "acme"));
+    // Four non-matching: wrong kind, wrong client, after the due day and
+    // before the start day.
+    futures_now(file_entry(&srv, &alice, &day(1), "call", "acme"));
+    futures_now(file_entry(&srv, &alice, &day(1), "ticket", "other-client"));
+    futures_now(file_entry(&srv, &alice, &day(6), "ticket", "acme"));
+    futures_now(file_entry(&srv, &alice, &day(-2), "ticket", "acme"));
 
     let (status, body) = futures_now(send(
         &srv,
         Some(&alice),
         "GET",
-        "/work/targets?due_on=2026-12-18",
+        &format!("/work/targets?due_on={}", day(4)),
         "",
     ));
     assert_eq!(status, StatusCode::OK, "list: {body}");
@@ -287,11 +298,11 @@ fn progress_follows_a_corrected_entry() {
         Some(5),
         "ticket",
         "acme",
-        "2026-12-18",
+        &day(4),
     ));
     let id = id.expect("created");
     for _ in 0..3 {
-        futures_now(file_entry(&srv, &alice, "2026-12-15", "ticket", "acme"));
+        futures_now(file_entry(&srv, &alice, &day(1), "ticket", "acme"));
     }
     let (_, body) = futures_now(send(&srv, Some(&alice), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("list json");
@@ -303,7 +314,7 @@ fn progress_follows_a_corrected_entry() {
         &srv,
         Some(&alice),
         "GET",
-        "/work/entries?day=2026-12-15",
+        &format!("/work/entries?day={}", day(1)),
         "",
     ));
     let entries = serde_json::from_str::<serde_json::Value>(&entry_body).expect("entries");
@@ -332,7 +343,7 @@ fn progress_follows_a_corrected_entry() {
 fn a_flag_target_reads_the_latest_checkin() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
-    let (_, body, id) = futures_now(set_target(&srv, &alice, "flag", None, "", "", "2026-12-18"));
+    let (_, body, id) = futures_now(set_target(&srv, &alice, "flag", None, "", "", &day(4)));
     assert!(body.contains("\"id\""), "flag target set: {body}");
     let id = id.expect("created");
 
@@ -377,9 +388,9 @@ fn progress_names_where_it_came_from() {
         Some(5),
         "ticket",
         "",
-        "2026-12-18",
+        &day(4),
     ));
-    futures_now(set_target(&srv, &alice, "flag", None, "", "", "2026-12-18"));
+    futures_now(set_target(&srv, &alice, "flag", None, "", "", &day(4)));
     let (_, body) = futures_now(send(&srv, Some(&alice), "GET", "/work/targets", ""));
     let v = serde_json::from_str::<serde_json::Value>(&body).expect("json");
     let targets = v["targets"].as_array().expect("targets");
@@ -408,7 +419,7 @@ fn a_target_is_owned_by_the_filer() {
         Some(5),
         "ticket",
         "",
-        "2026-12-18",
+        &day(4),
     ));
     assert!(body.contains("\"id\""), "set: {body}");
     let id = id.expect("created");
@@ -454,7 +465,7 @@ fn a_count_target_without_a_count_is_refused_by_name() {
         None,
         "ticket",
         "",
-        "2026-12-18",
+        &day(4),
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("work_target_invalid"), "{body}");
@@ -465,7 +476,7 @@ fn a_count_target_without_a_count_is_refused_by_name() {
         Some(0),
         "ticket",
         "",
-        "2026-12-18",
+        &day(4),
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("work_target_invalid"), "{body}");
@@ -478,7 +489,7 @@ fn a_count_target_without_a_count_is_refused_by_name() {
 fn abandon_keeps_the_rows_and_the_audit() {
     let srv = build_server();
     let alice = person_token(&srv, "alice");
-    let (_, _, id) = futures_now(set_target(&srv, &alice, "flag", None, "", "", "2026-12-18"));
+    let (_, _, id) = futures_now(set_target(&srv, &alice, "flag", None, "", "", &day(4)));
     let id = id.expect("created");
     let (status, body) = futures_now(send(
         &srv,
