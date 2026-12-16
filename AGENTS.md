@@ -116,3 +116,27 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 Per-release detail: `CHANGELOG.md` §[version]. Per-round detail:
 `docs/AGENTS_HISTORY.md` (load on demand). Nothing older than the open
 commitments above is kept here.
+>
+> **THE 18-KV TAG-ERA RE-POINT (2026-12-16):** the watch caught the cut —
+> `3.33.0` = `ca661dc6885f8603e911746838b60d312439a368` is the newest tag
+> (#648 closed 27/27; the maintainer cut it the week he committed to on
+> #797). The adoption's return-to-tags law executed: `Package.swift:81`
+> `from: "3.33.0"`, the stamps name the release; the snapshot→tag delta is
+> **17 commits, fast-forward only** (nothing measured on was revised away);
+> the resolved diff disclosed (sibling 0.33.0 unchanged, swift-jinja
+> 3.0.0→3.3.0, the floor holds, transformers unchanged). The tag-era S0
+> landed BEFORE any matrix run (`docs/REKRA_PLAN_PREREGISTRATION_2026-12-16.md`:
+> weights pin three-way fetch agreement — zero drift in a month; the
+> arithmetic's third derivation agreeing; THE DECEMBER AMENDMENTS as the
+> preregistered conscious moves: the kill-arm re-pointed to the
+> 9B-heretic-5bit battery tier, the 8B leaves the rotation but stays in the
+> registry AND the measured set, AFM-first already the kernel default, the
+> uncensored MLX fallback flip recorded as a battery-gated named act, and
+> the measurement law superseded — the tag-era matrix IS the measurement of
+> record). The conscious pin move, third iteration (3.32.3 → main-63529075
+> → 3.33.0): kv_ratchet_pins 8/8. Gates: swift build ZERO ERRORS (110 s
+> fresh resolve), swift test **52/52** in 14 suites (plan 19's thinking-
+> budget seam carried through the re-point untouched), census/badges
+> untouched (no Rust surface). The GPU acts (B0's battery + the C-6
+> re-probe + the MTP ≥40% measurement + the KV matrix per the unchanged
+> bump prompt §0→S4) schedule on the operator's go.
