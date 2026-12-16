@@ -44,6 +44,15 @@ default-feature clippy/test, the crates + steward-harness + otel jobs, the
 `lipstyk` changed-line gate (`scripts/lipstyk-gate.sh`, its SCAN_PATHS), and
 `cargo fmt --check`.
 
+Before it tags, `scripts/release.sh` runs `scripts/release-security-check.sh`:
+`cargo audit` on every tracked lockfile, `pnpm audit` on the shell and
+`npm audit` on the plugin (production dependencies, high and above), then
+CodeQL's verdict on the commit, asked of GitHub. It waits for a scan that is
+still running (about 25 minutes after a push to main) and refuses on a failed
+or missing scan or on any open code-scanning alert. The workflows that own
+`pnpm audit` and CodeQL never run on a tag, so this is the step that makes
+them count.
+
 After the push, `scripts/release.sh` cuts the tag and pushes it to `public`,
 where — per the 2026-10-06 billing law (private-repo Actions disabled, the
 free 2,000 min/month gone) — the tag push itself runs the full `ci.yml`
@@ -182,6 +191,7 @@ surface: add it to `ingest_write_sites_route_through_screen`.
 |---|---|---|
 | `install-service.sh` | Build + install binaries; build the StewardMem `.app` and install it to `/Applications` (`APP_INSTALL_DIR`; the build step itself is not best-effort — see deployment.md); strips macOS provenance/quarantine xattrs and re-adhoc-signs; health check matches the served version and allows ~3 min for first-boot migrations. | deployment.md / AGENTS.md |
 | `release.sh` | Tag + publish; watches the public runs for the tagged SHA (the fail-closed green gate is `release.yml`'s). | this page / AGENTS.md |
+| `release-security-check.sh` | The pre-tag dependency audits and CodeQL verdict; `release.sh` refuses to tag unless it passes. | this page |
 | `release-sign.sh` | Sign release artifacts (also signs `brain kb build` tarballs). | cli-reference.md (kb) |
 | `badges.sh` | Regenerate README badges from the real build; `--verify-count` is the test-count drift guard, `--selfcheck` the cheap derivations + completeness. | this page |
 | `env-truth.sh` | Docs-vs-code env-var truth gate (tiers live, docs qualified + Loop-tracked). | this page |

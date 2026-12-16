@@ -192,6 +192,15 @@ if ! grep -q "^## \[${TAG#v}\]" CHANGELOG.md; then
   exit 1
 fi
 
+# 2b. Security, before the tag exists: every lockfile's audit, and CodeQL's
+# verdict on this commit from GitHub. Last of the checks because it can wait
+# out a running scan. The lanes that own `pnpm audit` and CodeQL never run on
+# a tag, so nothing after this line would catch what they catch.
+if ! bash "$(dirname "${BASH_SOURCE[0]}")/release-security-check.sh" stewardmem/stewardmem; then
+  echo "error: the pre-tag security check did not pass (see above). Refusing to tag." >&2
+  exit 1
+fi
+
 # 3. Tag and push. `public`, NOT `origin`: the release workflow, the
 # binaries and the GitHub release all live on the public repo, and pushing the
 # tag to `origin` produced neither — which is why three version bumps' worth

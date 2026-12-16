@@ -34,6 +34,10 @@ cargo clippy --all-targets --features otel -- -D warnings
 cargo test --all-targets --features otel
 scripts/badges.sh --verify-count
 scripts/badges.sh --selfcheck
+# After the push to main: the cargo/pnpm/npm audits, and CodeQL's verdict on
+# this commit (asked of GitHub, waits for a running scan). release.sh runs it
+# too and refuses to tag without it.
+scripts/release-security-check.sh stewardmem/stewardmem
 # Required ONLY when this release's Cargo.lock moved ort / fastembed /
 # model2vec-rs / rusqlite (the ranker's edge set): the measured recall gate
 # against a copy of the served store, on the test port.
