@@ -74,11 +74,12 @@ let package = Package(
     ],
     dependencies: [
         // Default-on trait `FoundationModelsIntegration` gates MLXFoundationModels.
-        // 18-KV MAIN ADOPTION (2026-11-14, the operator's named act): revision-pinned
-        // to upstream main (ahead_by 95, head #790) — the return-to-tags law: when
-        // 3.33.0 tags, this line re-points to the TAG and B0 re-verifies.
-        // plans/improvements/18_KV_MAIN_ADOPTION_2026-11-14.md is the act's record.
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm", revision: "6352907543270ae9c61fcaf59cb3e07b0b989ea1"),
+        // 18-KV TAG-ERA RE-POINT (2026-12-16): the adoption's return-to-tags law
+        // executed — 3.33.0 = ca661dc6 is the newest tag (#648 closed 27/27; the
+        // maintainer cut it the week he committed to on #797). The snapshot's
+        // 17-commit delta is fast-forward only. The tag-era S0 supersedes the
+        // 2026-11-14 preregistration.
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm", from: "3.33.0"),
         // Not optional conveniences. `#huggingFaceLanguageModel` expands to code
         // that names `HubClient`/`HubCache` (module `HuggingFace`) and
         // `AutoTokenizer` (module `Tokenizers`). Without these two the macro

@@ -394,11 +394,11 @@ func runMatrix(_ container: ModelContainer, kvScheme: String?) async throws {
     let lengthsStr = lengths.map { String($0) }.joined(separator: ",")
     let depthsStr = depths.map { String(Int($0)) }.joined(separator: "/")
     print("matrix: tier=\(tier) scheme=\(scheme) lengths=\(lengthsStr) depths=\(depthsStr) needles=\(needleCount) maxTok=\(maxTok)")
-    // 18-KV MAIN ADOPTION: the stamps name the engine truthfully — a named
-    // main sha standing in for the tag (the operator's named act); January's
-    // re-point stamps the 3.33.0 tag itself.
-    let engineTag = "main-63529075"
-    let engineCommit = "6352907543270ae9c61fcaf59cb3e07b0b989ea1"
+    // 18-KV TAG-ERA RE-POINT (2026-12-16): the stamps name the release — the
+    // snapshot's standing-in is over, the named main-63529075 era recorded in
+    // the adoption docs and the round tables it produced.
+    let engineTag = "3.33.0"
+    let engineCommit = "ca661dc6885f8603e911746838b60d312439a368"
     let physAfterLoad = Double(physFootprint()) / 1_048_576
     let physLoadStr = String(format: "%.0f", physAfterLoad)
     let isoTS = ISO8601DateFormatter().string(from: Date())
