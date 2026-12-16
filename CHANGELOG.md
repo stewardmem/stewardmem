@@ -13,6 +13,67 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.56] — 2026-12-16 — the agent lane reads again, chat links stay in their place, and the App Store edition runs its own kernel
+
+Agent tokens can read the shared memory pool again, a link in a chat answer
+can no longer take over the app window, and the App Store edition always
+runs its own kernel on its own port. A Hermes Agent memory provider joins,
+and one dependency advisory is closed.
+
+### Release notes
+
+**Bug fixes**
+
+- **Agent tokens can read the shared memory pool again.** A store first set
+  up before a role changed kept the old grant, so agent clients wrote to
+  memory but recalled nothing. Stored presets you never edited now move to the
+  shipped grant at start, one audit row each; your edits are kept and named in
+  a warning.
+- **A slow chat reader no longer loses streamed text or the final answer**
+  from the on-device engine.
+- **Denied requests are audited in the store that served them.**
+
+**Security fixes**
+
+- **A link in a chat answer can no longer navigate the app window.** External
+  links ask first and name the real destination, including the wire form of an
+  international domain.
+- **`ecdsa` 0.17.1** (RUSTSEC-2026-0675).
+
+**Improvements**
+
+- **Hermes Agent memory provider** (`integrations/hermes/stewardmem`): recall
+  arrives fenced as untrusted context, and captures go to the review queue.
+- **Private Cloud Compute for the escalated chat tier (App Store edition).**
+  The app says when an answer left the device. Not yet confirmed working on a
+  signed build.
+
+- The App Store edition always runs its own kernel, on its own port (18765, 28765 or 38765), with
+  its own store. It does not show the memories of a login-service kernel.
+- The App Store edition needs macOS 27 on Apple silicon. The direct download stays at macOS 15.
+
+### Engineering record
+
+The three 2026-12-14 to 2026-12-16 records below carry the detail for the
+store kernel and the preset reconcile. Every commit in `v1.29.55..` this cut:
+
+- App Store edition: `37b92cb6`, `825b0c4c`, `8c9443bf`, `c776cd39`,
+  `d9683ca6`, `b502cba4`, `527ad7c1`, `a878b71f`, `a58ee9e3`, `3e0e4bd7`
+  (superseded the same day), `078d521e`.
+- AFM bridge and Private Cloud Compute: `f4e9cc07`, `f0a8c178`, `154233f5`,
+  `0339c857`.
+- Chat links: `a9b088c2`, `af6794fe`, `2e634376`, `43f3995c`, `ddd7d306`,
+  `137e3eed`.
+- Kernel: `f6a5f349` and its merge `83cfc0d2` (role presets), `bbd12e8b`
+  (deny audit rows), `c87f23a5` (the connector stub test leaves the live
+  kernel alone).
+- Hermes: `8e596c1f`, `90904c64`.
+- Tests, docs and dependencies: `ccc4aefc` (palette e2e), `62a15fa1` (round
+  record), `f152e336` (target test dates), `4eb25fe4` (ecdsa 0.17.1).
+
+The HTTP wire shape is unchanged; the version strings move in lockstep. No
+ranker-edge crate moved in `Cargo.lock`, so the ranker canary is not owed.
+
 ## [Unreleased] — 2026-12-16 — the store app always runs its own kernel, beside any other
 
 The App Store / TestFlight edition now starts its built-in kernel whatever else

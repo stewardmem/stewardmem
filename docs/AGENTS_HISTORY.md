@@ -16731,3 +16731,11 @@ commit (`8c9443bf`, mechanics identical). The mas-variant GUI witness
 completed the same day: the Today page and the share both witnessed on
 the built app (the evidence file carries it). Drill 6 — the watched
 use — stays open: the operator is asking a watcher; no verdict yet.
+
+## 2026-12-16 — v1.29.56 cut
+
+The operator asked for the release. `main` was fast-forwarded to
+`store-own-kernel` (the only unforwarded commits). The last public push of
+`main` had failed `cargo audit`/`cargo deny` on RUSTSEC-2026-0675
+(`ecdsa` 0.17.0); the lock moved to 0.17.1 before the cut. Not witnessed:
+the signed TestFlight build and Private Cloud Compute answering.
