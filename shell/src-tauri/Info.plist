@@ -12,6 +12,9 @@
   PLAN_MAS_FORK §5 and docs/compliance.md.
 
   LSApplicationCategoryType — the ASC record's primary category.
+  NSMicrophoneUsageDescription — (2026-12-17) Talk records a spoken question
+  through shell-talk; macOS shows this line when it asks the person, and
+  refuses the microphone to an app without it.
 -->
 <plist version="1.0">
 <dict>
@@ -19,5 +22,7 @@
 	<false/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Talk listens to your question and turns it into text on this Mac.</string>
 </dict>
 </plist>

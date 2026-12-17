@@ -15,6 +15,10 @@
 	// write commands out — nothing can arm the tier in MAS, P-4) and a
 	// non-external posture (an external kernel renders its facts read-only
 	// and names who owns the change — P-9).
+	//
+	// The store edition renders NOTHING here: it has no reranker and no way to
+	// get one, so a status line would name a fault the user cannot fix. The
+	// section waits for the channel answer, so it never flashes there.
 	import { m } from '$paraglide/messages.js';
 	import { fetchRerankState, type RerankStateRead } from '#lib/api/kernel-facts.js';
 	import { onMount } from 'svelte';
@@ -43,10 +47,15 @@
 	let busy = $state(false);
 	let outcome = $state<string | null>(null);
 	let mounted = $state(true);
+	let visible = $state(false);
+
+	function reveal(): void {
+		visible = true;
+		void poll();
+	}
 
 	onMount(() => {
 		mounted = true;
-		void poll();
 		return () => {
 			mounted = false;
 		};
@@ -61,7 +70,10 @@
 	onMount(async () => {
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
-			if ((await invoke('build_channel')) !== 'direct') return;
+			const channel = await invoke('build_channel');
+			if (channel === 'mas') return;
+			reveal();
+			if (channel !== 'direct') return;
 			const dto = (await invoke('rerank_posture')) as RerankPostureDto;
 			posture = dto.posture;
 			chosen = dto.chosen;
@@ -70,6 +82,7 @@
 			canWrite = dto.posture !== 'external';
 		} catch {
 			posture = null; // an older core or no Tauri: facts only, never a guess
+			if (!visible) reveal();
 		}
 	});
 
@@ -80,6 +93,12 @@
 			if (r.state !== 'loading') return; // terminal state — the poll stops
 			await new Promise((res) => setTimeout(res, 1500));
 		}
+	}
+
+	/** The switch shows the kernel's reality: a failed act flips it back. */
+	async function onToggle(input: HTMLInputElement): Promise<void> {
+		await setEnabled(input.checked);
+		input.checked = chosen;
 	}
 
 	async function setEnabled(enable: boolean): Promise<void> {
@@ -104,48 +123,54 @@
 	}
 </script>
 
-<div class="grid gap-2">
-	<h3 class="text-sm font-semibold">{m['settings.rerank.heading']()}</h3>
-	<p class="flex items-center gap-2 text-sm" data-testid="settings-rerank-state">
-		{#if read.state === 'not-reported'}
-			<span class="inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40" aria-hidden="true"></span>
-			{m['settings.rerank.not_reported']()}
-		{:else if read.state === 'off'}
-			<span class="inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40" aria-hidden="true"></span>
-			{m['settings.rerank.off']()}
-		{:else if read.state === 'loading'}
-			<span
-				class="inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-foreground"
-				aria-hidden="true"></span>
-			{m['settings.rerank.loading']()}
-		{:else if read.state === 'ready'}
-			<span class="inline-block size-2 shrink-0 rounded-full bg-ok" aria-hidden="true"></span>
-			{m['settings.rerank.ready']({ model: read.model ?? m['settings.rerank.fallback_name'](), topN: read.topN })}
-		{:else}
-			<span class="inline-block size-2 shrink-0 rounded-full bg-destructive" aria-hidden="true"></span>
-			{m['settings.rerank.failed']()}
-		{/if}
-	</p>
-	<p class="text-xs text-muted-foreground">{m['settings.rerank.hint']()}</p>
-	{#if posture === 'external'}
-		<p class="text-xs text-muted-foreground" data-testid="settings-rerank-external">
-			{m['settings.rerank.external_hint']()}
+{#if visible}
+	<div class="grid gap-2">
+		<div class="flex items-center justify-between gap-4">
+			<h3 id="settings-rerank-heading" class="text-sm font-semibold">{m['settings.rerank.heading']()}</h3>
+			{#if canWrite}
+				<!-- `switch` makes WebKit draw the system's own toggle; an engine
+				     without it draws a checkbox with the same semantics. -->
+				<input
+					type="checkbox"
+					role="switch"
+					{...{ switch: true }}
+					checked={chosen}
+					disabled={busy}
+					aria-labelledby="settings-rerank-heading"
+					data-testid="settings-rerank-toggle"
+					onchange={(event) => onToggle(event.currentTarget)}
+				/>
+			{/if}
+		</div>
+		<p class="flex items-center gap-2 text-sm" data-testid="settings-rerank-state">
+			{#if read.state === 'not-reported'}
+				<span class="inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40" aria-hidden="true"></span>
+				{m['settings.rerank.not_reported']()}
+			{:else if read.state === 'off'}
+				<span class="inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40" aria-hidden="true"></span>
+				{m['settings.rerank.off']()}
+			{:else if read.state === 'loading'}
+				<span
+					class="inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-foreground"
+					aria-hidden="true"></span>
+				{m['settings.rerank.loading']()}
+			{:else if read.state === 'ready'}
+				<span class="inline-block size-2 shrink-0 rounded-full bg-ok" aria-hidden="true"></span>
+				{m['settings.rerank.ready']({ model: read.model ?? m['settings.rerank.fallback_name'](), topN: read.topN })}
+			{:else}
+				<span class="inline-block size-2 shrink-0 rounded-full bg-destructive" aria-hidden="true"></span>
+				{m['settings.rerank.failed']()}
+			{/if}
 		</p>
-	{:else if canWrite}
-		<div class="grid gap-1" data-testid="settings-rerank-toggle">
-			<button
-				type="button"
-				class="justify-self-start rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-				disabled={busy}
-				onclick={() => setEnabled(!chosen)}
-			>
-				{chosen
-					? m['settings.rerank.action_disable']()
-					: m['settings.rerank.action_enable']()}
-			</button>
+		<p class="text-xs text-muted-foreground">{m['settings.rerank.hint']()}</p>
+		{#if posture === 'external'}
+			<p class="text-xs text-muted-foreground" data-testid="settings-rerank-external">
+				{m['settings.rerank.external_hint']()}
+			</p>
+		{:else if canWrite}
 			{#if !chosen && !staged}
 				<p class="text-xs text-muted-foreground" data-testid="settings-rerank-disclose">
-					{m['settings.rerank.disclose']({ bytes: disclosedBytes })}
+					{m['settings.rerank.disclose']({ bytes: `${Math.round(disclosedBytes / 1e6)} MB` })}
 				</p>
 			{/if}
 			{#if outcome}
@@ -155,6 +180,6 @@
 						: m['settings.rerank.failed_act']()}
 				</p>
 			{/if}
-		</div>
-	{/if}
-</div>
+		{/if}
+	</div>
+{/if}

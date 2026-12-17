@@ -4,7 +4,7 @@
  * on this entry's id).
  */
 
-import ClipboardCheckIcon from '@lucide/svelte/icons/clipboard-check';
+import { ClipboardCheckIcon } from '#lib/icons.js';
 import type { ExtensionManifest } from './types.js';
 
 export const coreReview: ExtensionManifest = {

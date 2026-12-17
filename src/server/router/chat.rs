@@ -76,6 +76,10 @@ pub fn router() -> Router<Arc<AppState>> {
             get(crate::handlers::chat_sessions::list_turns),
         )
         .route(
+            "/chat/sessions/{session}/branch",
+            post(crate::handlers::chat_sessions::branch_session),
+        )
+        .route(
             "/chat/sessions/{session}",
             patch(crate::handlers::chat_sessions::rename_session),
         )

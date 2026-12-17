@@ -55,6 +55,17 @@ enabled = false
 [rules.ts-structural-repetition]
 enabled = false
 
+# 3 findings in a full scan (2026-12-17), all of them LISTS whose lines are
+# alike because each line is one entry: the SF Symbol table
+# (`shell/src/lib/icons.ts`, one `export const XIcon = icon('name', Lucide)`
+# per icon), the settings registry (`core-settings.ts`, one section per
+# line) and Paraglide's generated message index. The rule is file-level
+# (line 1), so it cannot be scoped to changed lines and fails any diff that
+# touches such a list. Same reason as `ts-structural-repetition` above: the
+# sameness IS the table. Full scan: lipstyk --config /dev/null src shell/src
+[rules.ts-whitespace-uniformity]
+enabled = false
+
 # 9 findings, all FALSE POSITIVES: every flagged button renders its text
 # through a paraglide call (`{m["common.retry"]()}`), which a static
 # analyser cannot resolve — and the dialog's close button carries an

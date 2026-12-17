@@ -964,6 +964,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/sessions/{session}/branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Branch a chat: copy its turns up to and including one answer into a new session, in ONE audited transaction. The source is untouched; the copy keeps the source's owner, label, and each turn's time, evidence and verdict. Write-gated; the owner fence still applies. */
+        post: operations["branchChatSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/sessions/{session}": {
         parameters: {
             query?: never;
@@ -8509,6 +8526,64 @@ export interface operations {
             };
             /** @description chat_session_not_found — unknown key and another owner's key answer identically (no existence oracle). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    branchChatSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The new session's key */
+                    session_key: string;
+                    /** @description The seq of the last answer to copy. */
+                    through_seq: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The new session's summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        session_key: string;
+                        label: string;
+                        turn_count: number;
+                        created_at: number;
+                        last_turn_at: number;
+                    };
+                };
+            };
+            /** @description chat_branch_invalid (through_seq is not one of the session's answers) or chat_session_invalid (a malformed key). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description chat_session_not_found — unknown and foreign keys answer identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description chat_session_exists — the new key already names a session. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

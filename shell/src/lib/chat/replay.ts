@@ -125,6 +125,9 @@ export interface ReplayedTurn {
 	};
 	/** The grounding passages, for the page's provenance block. */
 	readonly passages: Passage[];
+	/** The answer's own number in its session, and when it was given. */
+	readonly seq: number;
+	readonly at: number;
 }
 
 /**
@@ -163,7 +166,9 @@ export function replayTurns(turns: readonly StoredTurn[]): ReplayedTurn[] {
 				quoted: null,
 				paraphrase: null
 			},
-			passages
+			passages,
+			seq: turn.seq,
+			at: turn.created_at
 		});
 		open = null;
 	}

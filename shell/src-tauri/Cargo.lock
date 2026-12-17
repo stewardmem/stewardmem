@@ -297,6 +297,9 @@ version = "1.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "plist",
  "rustix",
  "serde",

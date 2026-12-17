@@ -1526,6 +1526,10 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
         "com.apple.security.app-sandbox",
         "com.apple.security.network.server",
         "com.apple.security.network.client",
+        // 2026-12-17: a file the person picks in an Open panel, read only.
+        "com.apple.security.files.user-selected.read-only",
+        // 2026-12-17: Talk's listener records from the microphone.
+        "com.apple.security.device.audio-input",
         "JHB4UNPL3G.com.stewardmem.shell.mas",
         "JHB4UNPL3G",
     ] {
@@ -1534,7 +1538,16 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
             "the store entitlements must carry {required}"
         );
     }
-    for forbidden in ["updater", "com.apple.security.cs.allow", "com.apple.vm"] {
+    for forbidden in [
+        "updater",
+        "com.apple.security.cs.allow",
+        "com.apple.vm",
+        // Picked files are read, never written, and not kept past a quit.
+        "com.apple.security.files.user-selected.read-write",
+        "com.apple.security.files.bookmarks",
+        // Talk needs the microphone only.
+        "com.apple.security.device.camera",
+    ] {
         assert!(
             !entitlements.contains(forbidden),
             "the store entitlements must not carry {forbidden} — the v1 set is the plan's sanctioned set"
@@ -1824,7 +1837,32 @@ fn the_port_survey_skips_strangers_and_finds_a_leftover() {
     thread.join().expect("stub");
 }
 
-/// The store edition changes two things in the spawn environment and leaves
+/// The store kernel's model cache stays inside the app's container. The spawn
+/// clears the environment, so without `HF_HOME` the model hub falls back to
+/// the account's real `~/.cache/huggingface`, which the sandbox refuses
+/// (measured 2026-12-17: the retrieval model never loaded in the store app).
+#[test]
+fn the_store_kernel_caches_models_in_its_own_data_root() {
+    let data_root = Path::new("/container/Application Support/kernel");
+    let base = sidecar::command_spec(Path::new("/k"), data_root, Path::new("/d/a"));
+    assert!(
+        !base.env.iter().any(|(name, _)| name == "HF_HOME"),
+        "the direct build keeps the account's shared cache"
+    );
+    let store = sidecar::on_own_port(base, 18765, 4242);
+    let homes: Vec<&str> = store
+        .env
+        .iter()
+        .filter(|(name, _)| name == "HF_HOME")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(
+        homes,
+        vec!["/container/Application Support/kernel/models/huggingface"]
+    );
+}
+
+/// The store edition changes three things in the spawn environment and leaves
 /// the rest of the allowlist alone.
 #[test]
 fn the_store_spawn_moves_the_port_and_names_the_parent() {
@@ -1839,6 +1877,9 @@ fn the_store_spawn_moves_the_port_and_names_the_parent() {
     expected
         .env
         .push(("BRAIN_PARENT_PID".to_string(), "4242".to_string()));
+    expected
+        .env
+        .push(("HF_HOME".to_string(), "/d/models/huggingface".to_string()));
     assert_eq!(own, expected);
 }
 

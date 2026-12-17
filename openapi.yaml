@@ -2272,6 +2272,49 @@ paths:
           description: >-
             chat_session_not_found — unknown key and another owner's key
             answer identically (no existence oracle).
+  /chat/sessions/{session}/branch:
+    post:
+      summary: >
+        Branch a chat: copy its turns up to and including one answer into a
+        new session, in ONE audited transaction. The source is untouched; the
+        copy keeps the source's owner, label, and each turn's time, evidence
+        and verdict. Write-gated; the owner fence still applies.
+      operationId: branchChatSession
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema: { type: string, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_key, through_seq]
+              additionalProperties: false
+              properties:
+                session_key: { type: string, maxLength: 64, description: The new session's key, one whitespace-free token. }
+                through_seq: { type: integer, description: The seq of the last answer to copy. }
+      responses:
+        "200":
+          description: The new session's summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_key, label, turn_count, created_at, last_turn_at]
+                additionalProperties: false
+                properties:
+                  session_key: { type: string }
+                  label: { type: string }
+                  turn_count: { type: integer }
+                  created_at: { type: integer }
+                  last_turn_at: { type: integer }
+        "400": { description: chat_branch_invalid (through_seq is not one of the session's answers) or chat_session_invalid (a malformed key). }
+        "404":
+          description: chat_session_not_found — unknown and foreign keys answer identically.
+        "409": { description: chat_session_exists — the new key already names a session. }
   /chat/sessions/{session}:
     patch:
       summary: >

@@ -115,6 +115,8 @@ log "building StewardMem.app..."
 APP_BUILT="$REPO/shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
 GJC_SIGN_ID="${APPLE_SIGNING_IDENTITY:-$(node -e 'const c=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(c?.bundle?.macOS?.signingIdentity??"-")' "$REPO/shell/src-tauri/tauri.macos.conf.json")}"
 "$REPO/scripts/seal-gjc-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "gjc in the app could not be sealed with its entitlements"
+# Talk's listener: the microphone key, the same way.
+"$REPO/scripts/seal-talk-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "shell-talk in the app could not be sealed with its entitlements"
 # Tauri's beforeBuildCommand leaves shell/build in the webview's root posture;
 # the launchd-served /app seat needs the regular /app-prefixed shell build.
 log "building the launchd-served /app client..."

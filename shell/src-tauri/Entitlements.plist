@@ -6,7 +6,7 @@
   (Developer ID DMG) signs with NO entitlements, deliberately: the store
   edition is the sandboxed one.
 
-  The set is the plan's sanctioned v1 exactly:
+  The set is the plan's sanctioned v1, plus two keys added 2026-12-17:
     app-sandbox          — the store's hard requirement; the kernel's data
                            root (app_data_dir()/kernel) is container-
                            redirected by construction, so nothing relocates
@@ -16,6 +16,16 @@
     network.client       — the webview's fetches to the loopback kernel, the
                            model fetch, and the gateway DETECT probe
     application-identifier / team-identifier — the store's signing identity
+    files.user-selected.read-only — (2026-12-17) read access to a file the
+                           person picks in an Open panel, until the app quits:
+                           a theme import (Settings → Appearance) and the PDF
+                           picker. Read-only; nothing is written through it,
+                           and no bookmark keeps the access past a relaunch.
+    device.audio-input   — (2026-12-17) Talk: shell-talk records the person's
+                           question from the microphone and turns it into
+                           text on the Mac. It runs inside this sandbox
+                           (inherit), so the key is the app's. macOS asks the
+                           person first (NSMicrophoneUsageDescription).
 
   Deliberately ABSENT (named, not hidden — PLAN_MAS_FORK §6 carries them as
   open questions): keychain-access-groups (the default app group is drilled
@@ -36,6 +46,10 @@
 	<key>com.apple.security.network.server</key>
 	<true/>
 	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
+	<key>com.apple.security.device.audio-input</key>
 	<true/>
 	<key>com.apple.application-identifier</key>
 	<string>JHB4UNPL3G.com.stewardmem.shell.mas</string>

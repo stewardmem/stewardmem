@@ -77,19 +77,16 @@
 {#if isMermaid}
 	<Mermaid source={code} streaming={streamingCtx.streaming} />
 {:else}
+	<!-- plugin:highlight — the spans are grammar-derived over escaped text
+	     (the documented derived-markup exception; see lib/chat/markdown.ts).
+	     A <pre> keeps every space in it, so nothing sits between the tags:
+	     the template's own line breaks and tabs would show above the code. -->
 	<pre
 		class="overflow-x-auto rounded-lg border border-border/60 bg-surface-2/40 p-3 text-xs {cls}"
 		data-testid="chat-code-block"
-		data-lang={lang}
-	>
-		{#if highlighted !== null}
-			<!-- plugin:highlight — the spans are grammar-derived over escaped text
-			     (the documented derived-markup exception; see lib/chat/markdown.ts) -->
-			<code class="hljs" use:mountHtml={highlighted}></code>
-		{:else}
-			<code class="hljs">{code}</code>
-		{/if}
-	</pre>
+		data-lang={lang}>{#if highlighted !== null}<code class="hljs" use:mountHtml={highlighted}
+			></code
+		>{:else}<code class="hljs">{code}</code>{/if}</pre>
 {/if}
 
 <script module lang="ts">

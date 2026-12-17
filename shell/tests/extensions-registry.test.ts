@@ -233,6 +233,8 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		// echo rendered as read-only facts in every edition.
 		'rerank',
 		'locale',
+		// 2026-12-17: Settings → Appearance, its own category.
+		'appearance',
 		'runmode',
 		'import',
 		'ingest',
@@ -245,14 +247,15 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 	// sentences keep their home), the update surface folded into about, and
 	// the 'model'/'updates' categories retired. A section carrying a retired
 	// category reds here by name — the page's CategoryId set and this pin
-	// move together.
+	// move together. 2026-12-17: Appearance joins as the fourth, its own
+	// pane as in System Settings.
 	expect(
 		[...new Set(settingsSections.map((section) => section.category))].sort(),
-		'the settings categories are exactly general/about/advanced (UI2 S13)'
-	).toEqual(['about', 'advanced', 'general']);
+		'the settings categories are exactly general/appearance/about/advanced'
+	).toEqual(['about', 'advanced', 'appearance', 'general']);
 	for (const section of settingsSections) {
 		expect(
-			['general', 'about', 'advanced'].includes(section.category),
+			['general', 'appearance', 'about', 'advanced'].includes(section.category),
 			`${section.id} carries the retired category ${section.category}`
 		).toBe(true);
 	}

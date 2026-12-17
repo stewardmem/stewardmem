@@ -13,7 +13,7 @@
 
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
-import MessageCircleIcon from '@lucide/svelte/icons/message-circle';
+import { MessageCircleIcon } from '#lib/icons.js';
 import { currentStatusContext } from '#lib/shell/frame.svelte.js';
 import type { ExtensionManifest } from './types.js';
 

@@ -49,6 +49,7 @@
 import { client, type WireFault } from '#lib/api/client.js';
 import { faultOf } from '#lib/api/wire-fault.js';
 import { localMidnightUnix } from '#lib/shell/local-day.js';
+import { forgetPins } from './pins.svelte.js';
 import { SvelteSet } from 'svelte/reactivity';
 
 /** The wire's row, as openapi.yaml states it (parsed, never trusted). */
@@ -315,6 +316,51 @@ export async function fetchTurns(key: string): Promise<readonly StoredTurn[] | n
 	}
 }
 
+/**
+ * The stored number of a live answer: `later` answers of this session came
+ * after it. The stream does not carry the number, so the kernel's count of
+ * the session's rows (two per turn) says it.
+ */
+export async function storedAnswerSeq(key: string, later: number): Promise<number | null> {
+	try {
+		const result = await client.GET('/chat/sessions/{session}/turns', {
+			params: { path: { session: key }, query: { limit: 1, offset: 0 } }
+		});
+		if (result.response && result.response.status !== 200) return null;
+		const parsed = parseTurns(result.data);
+		const seq = (parsed?.total ?? 0) - 2 * later;
+		return seq >= 2 ? seq : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Branch: the kernel copies the chat up to one answer into a new session,
+ * and the frame opens the copy. The original stays as it is. */
+export async function branch(key: string, throughSeq: number): Promise<boolean> {
+	const newKey = await copyChat(key, throughSeq);
+	if (newKey === null) return false;
+	activate(newKey);
+	return true;
+}
+
+/** Copy a chat up to one answer into a new chat (the kernel's branch route)
+ * and list it; the open chat stays open. The new key, or `null`. */
+export async function copyChat(key: string, throughSeq: number): Promise<string | null> {
+	const newKey = mintSessionKey();
+	try {
+		const result = await client.POST('/chat/sessions/{session}/branch', {
+			params: { path: { session: key } },
+			body: { session_key: newKey, through_seq: throughSeq }
+		});
+		if (result.response && result.response.status !== 200) return null;
+		void refresh();
+		return newKey;
+	} catch {
+		return null;
+	}
+}
+
 /** Rename a session's label (the kernel holds the 80-byte fence; the input
  * is trimmed before it leaves). Refreshes the list — the label is on it. */
 export async function rename(key: string, label: string): Promise<boolean> {
@@ -346,6 +392,7 @@ export async function remove(key: string): Promise<boolean> {
 		if (result.response && result.response.status !== 200) return false;
 		sessions = sessions.filter((row) => row.session_key !== key);
 		total = Math.max(0, total - 1);
+		forgetPins(key);
 		if (activeKey === key) activeKey = null;
 		return true;
 	} catch {

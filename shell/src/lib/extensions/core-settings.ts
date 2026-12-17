@@ -16,6 +16,7 @@ import SignalSection from '#lib/components/settings/signal-section.svelte';
 import RunModeSection from '#lib/components/settings/run-mode-section.svelte';
 import ImportSection from '#lib/components/settings/import-section.svelte';
 import IngestSection from '#lib/components/settings/ingest-section.svelte';
+import AppearanceSection from '#lib/components/settings/appearance-section.svelte';
 import type { ExtensionManifest } from './types.js';
 
 export const coreSettings: ExtensionManifest = {
@@ -30,10 +31,13 @@ export const coreSettings: ExtensionManifest = {
 			{ id: 'model', component: ModelSection, category: 'advanced' },
 			// CG-12: the rerank tier's fact surface sits with the retrieval
 			// model's own facts (same category) — the kernel's state echo,
-			// read-only facts in EVERY edition; writes never ride here for a
-			// kernel the app does not own (P-9).
+			// hidden in the store edition, which has no reranker; writes never
+			// ride here for a kernel the app does not own (P-9).
 			{ id: 'rerank', component: RerankSection, category: 'advanced' },
 			{ id: 'locale', component: LocaleSection, category: 'general' },
+			// Light or dark, a colour theme, fonts and text size (2026-12-17):
+			// its own pane, as in System Settings.
+			{ id: 'appearance', component: AppearanceSection, category: 'appearance' },
 			// W-2 (the wizard round): "How StewardMem runs" joins General — the
 			// gate's one-time decision, re-runnable as a SECTION, not a dialog.
 			// Direct channel only: the component renders nothing in the mas

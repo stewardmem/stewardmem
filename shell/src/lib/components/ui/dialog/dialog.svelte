@@ -9,7 +9,7 @@
 	// aria wiring are the machine's, not ours.
 	import * as dialog from '@zag-js/dialog';
 	import { mergeProps, normalizeProps, portal, useMachine } from '@zag-js/svelte';
-	import XIcon from '@lucide/svelte/icons/x';
+	import { XIcon } from '#lib/icons.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { cn } from '#lib/utils.js';
 	import type { Snippet } from 'svelte';

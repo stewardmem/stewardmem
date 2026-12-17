@@ -142,6 +142,14 @@ export const GJC_ENTITLEMENT_KEYS = [
 	'com.apple.security.cs.disable-library-validation'
 ];
 
+// shell-talk (2026-12-17): Talk's listener, the one process that records
+// from the microphone. In the Developer ID app it carries this set, applied
+// by scripts/seal-talk-in-app.sh from shell/src-tauri/Entitlements-talk
+// .plist; the verify walk demands it on shell-talk and refuses it on every
+// other Mach-O. In the App Store app it inherits the app's sandbox instead.
+const TALK_NAME = 'shell-talk';
+export const TALK_ENTITLEMENT_KEYS = ['com.apple.security.device.audio-input'];
+
 /** The gjc pins (`GJC_VERSION`, `GJC_SOURCE_COMMIT`) from the sidecar script's text. */
 export function gjcPins(scriptText) {
 	const pin = (key) => new RegExp(`^${key}="([^"]*)"$`, 'm').exec(scriptText)?.[1] ?? null;
@@ -857,21 +865,36 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 	if (gjcRecorded && !entries.some((entry) => entry.path === gjcPath)) {
 		failures.push(`membership: ${gjcPath} is not among the Mach-O files — the Developer ID app ships gjc`);
 	}
+	// THE TALK ENTITLEMENT LAW: shell-talk carries exactly the microphone
+	// key and nothing else, and no other Mach-O carries it.
+	const talkPath = `Contents/MacOS/${TALK_NAME}`;
+	const talkRecorded =
+		Array.isArray(record?.artifacts) &&
+		record.artifacts.some((artifact) => artifact?.name === `${TALK_NAME}-${SWIFT_TARGET.triple}`);
+	if (talkRecorded && !entries.some((entry) => entry.path === talkPath)) {
+		failures.push(`membership: ${talkPath} is not among the Mach-O files — the app ships Talk's listener`);
+	}
+	const exactly = (path, granted, keys, name, script) => {
+		const want = [...keys].sort();
+		if (granted.join(',') !== want.join(',')) {
+			failures.push(`entitlements ${path}: [${granted.join(' ')}] is not the ${name} set [${want.join(' ')}] — run ${script}`);
+		}
+	};
 	for (const entry of entries) {
 		const display = run('codesign', ['-d', '--entitlements', '-', '--xml', join(bundle, entry.path)]);
 		const granted = grantedEntitlements(`${display.stdout}`);
 		if (entry.path === gjcPath) {
-			const want = [...GJC_ENTITLEMENT_KEYS].sort();
-			if (granted.join(',') !== want.join(',')) {
-				failures.push(
-					`entitlements ${entry.path}: [${granted.join(' ')}] is not the gjc set [${want.join(' ')}] — run scripts/seal-gjc-in-app.sh`
-				);
-			}
+			exactly(entry.path, granted, GJC_ENTITLEMENT_KEYS, 'gjc', 'scripts/seal-gjc-in-app.sh');
 		} else {
 			const leaked = granted.filter((key) => GJC_ENTITLEMENT_KEYS.includes(key));
 			if (leaked.length > 0) {
 				failures.push(`entitlements ${entry.path}: carries gjc's JIT entitlements [${leaked.join(' ')}] — they are gjc's alone`);
 			}
+		}
+		if (entry.path === talkPath) {
+			exactly(entry.path, granted, TALK_ENTITLEMENT_KEYS, 'Talk', 'scripts/seal-talk-in-app.sh');
+		} else if (granted.some((key) => TALK_ENTITLEMENT_KEYS.includes(key))) {
+			failures.push(`entitlements ${entry.path}: carries the microphone key — it is shell-talk's alone`);
 		}
 	}
 
@@ -1021,8 +1044,9 @@ function stage() {
 	}
 	artifacts.push({ name: universalName, target: UNIVERSAL_TRIPLE, path: universalPath });
 
-	// The Swift sidecars — brain-afm (the chat spine) and shell-vision (the
-	// OCR sidecar, IMPROVE05). Built by ONE SwiftPM arm64 build in
+	// The Swift sidecars — brain-afm (the chat spine), shell-vision (the
+	// OCR sidecar, IMPROVE05) and shell-talk (Talk's listener, the app's
+	// own: the kernel never runs it). Built by ONE SwiftPM arm64 build in
 	// shell-macos (both executables live in the package), staged under the
 	// same triple convention so the bundler's externalBin places them beside
 	// the kernel in Contents/MacOS (the kernel resolves each as
@@ -1038,8 +1062,8 @@ function stage() {
 	// a dead path (two witnessed staging failures). The clear is loud and
 	// named; a clean cache tree is untouched.
 	clearStaleCryptexCaches(swiftDir);
-	const swiftSidecars = ['brain-afm', 'shell-vision'];
-	console.log('[stage] swift build -c release --arch arm64 (brain-afm, shell-vision — arm64-only)');
+	const swiftSidecars = ['brain-afm', 'shell-vision', TALK_NAME];
+	console.log('[stage] swift build -c release --arch arm64 (brain-afm, shell-vision, shell-talk — arm64-only)');
 	const swiftBuild = run('swift', ['build', '-c', 'release', '--arch', 'arm64'], { cwd: swiftDir });
 	if (swiftBuild.status !== 0) {
 		console.error(`[stage] swift build failed: ${output(swiftBuild)}`);

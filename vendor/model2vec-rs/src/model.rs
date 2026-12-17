@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use half::{f16, slice::HalfFloatSliceExt};
 #[cfg(all(feature = "hf-hub", not(feature = "local-only")))]
-use hf_hub::api::sync::{Api, ApiBuilder, ApiRepo};
+use hf_hub::api::sync::{ApiBuilder, ApiRepo};
 use safetensors::{SafeTensors, tensor::Dtype};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -1483,13 +1483,21 @@ fn resolve_model_files<P: AsRef<Path>>(
     }
 }
 
+/// VENDOR PATCH (2026-12-17): upstream uses `Api::new()`, which ignores
+/// `HF_HOME` and always caches under the home directory. A sandboxed app or a
+/// container image has to place the cache elsewhere.
+#[cfg(all(feature = "hf-hub", not(feature = "local-only")))]
+fn hub_api_builder(token: Option<&str>) -> ApiBuilder {
+    let builder = ApiBuilder::from_env();
+    match token {
+        Some(token) => builder.with_token(Some(token.to_owned())),
+        None => builder,
+    }
+}
+
 #[cfg(all(feature = "hf-hub", not(feature = "local-only")))]
 fn download_model_files(repo_id: &str, token: Option<&str>, subfolder: Option<&str>) -> Result<ModelFiles> {
-    let api = match token {
-        Some(token) => ApiBuilder::new().with_token(Some(token.to_owned())).build(),
-        None => Api::new(),
-    }
-    .context("hf-hub API init failed")?;
+    let api = hub_api_builder(token).build().context("hf-hub API init failed")?;
     let repo = api.model(repo_id.to_owned());
     let prefix = subfolder.map(|s| format!("{s}/")).unwrap_or_default();
     resolve_hub_model_files(&repo, &prefix).with_context(|| format!("could not load '{repo_id}' from HuggingFace Hub"))

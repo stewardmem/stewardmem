@@ -4,7 +4,7 @@
  * and the trace detail nests under it).
  */
 
-import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
+import { LayoutGridIcon } from '#lib/icons.js';
 import type { ExtensionManifest } from './types.js';
 
 export const coreMemory: ExtensionManifest = {

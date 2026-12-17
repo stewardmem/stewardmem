@@ -21,9 +21,10 @@ import { shellRoot } from './fixtures';
  *     only IPC the section can speak is reads (`build_channel`,
  *     `rerank_posture`, `service_posture`).
  *  3. **The write affordance is the DIRECT channel's, for owned postures**
- *     (P-4's renderer half): a `mas` channel renders NO toggle — the store
- *     edition cannot arm the tier; an app/service posture does, and its
- *     click invokes `rerank_set_enabled` with the flipped boolean.
+ *     (P-4's renderer half): a `mas` channel renders NO section at all — the
+ *     store edition cannot arm the tier; an app/service posture offers the
+ *     toggle, and its click invokes `rerank_set_enabled` with the flipped
+ *     boolean.
  *  4. **The registry carries the section** in the model category, directly
  *     after the model section — the CG-12 placement law.
  *
@@ -177,18 +178,17 @@ describe('rerank section (CG-12)', () => {
 		expect(INVOKED.length).toBeGreaterThan(0);
 	});
 
-	test('P-4 (renderer half): the mas channel renders NO write affordance', async () => {
+	test('P-4 (renderer half): the mas channel renders NOTHING and reads nothing more', async () => {
 		channelAnswer = 'mas';
 		rerankAnswer = { state: 'off', model: null, topN: 50 };
 		const view = render(RerankSection);
-		await waitFor(() =>
-			expect(view.getByTestId('settings-rerank-state').textContent).toContain(
-				'settings.rerank.off'
-			)
-		);
-		expect(screen.queryByTestId('settings-rerank-toggle')).toBeNull();
-		// The facts render in mas — the read path is un-gated.
-		expect(INVOKED).not.toContain('rerank_set_enabled');
+		await waitFor(() => expect(INVOKED).toContain('build_channel'));
+		await new Promise((res) => setTimeout(res, 20));
+		// The store edition has no reranker and no way to get one, so an
+		// "off" line there would name a fault the user cannot fix.
+		expect(view.queryByTestId('settings-rerank-state')).toBeNull();
+		expect(view.queryByText('settings.rerank.heading')).toBeNull();
+		expect(INVOKED).toEqual(['build_channel']);
 	});
 
 	test('the owned, direct-channel posture offers the flip, and its click writes once', async () => {
@@ -202,14 +202,19 @@ describe('rerank section (CG-12)', () => {
 		const view = render(RerankSection);
 		const toggle = await screen.findByTestId('settings-rerank-toggle');
 		// The disclose line names the one-time download before the act.
-		expect(view.getByTestId('settings-rerank-disclose').textContent).toContain('651238061');
-		const button = toggle.querySelector('button');
-		expect(button).not.toBeNull();
-		await userEvent.click(button!);
+		expect(view.getByTestId('settings-rerank-disclose').textContent).toContain('651 MB');
+		// The system's own switch: WebKit draws it from this one attribute.
+		expect(toggle.getAttribute('role')).toBe('switch');
+		expect(toggle.hasAttribute('switch')).toBe(true);
+		expect((toggle as HTMLInputElement).checked).toBe(false);
+		await userEvent.click(toggle);
 		await waitFor(() => {
 			expect(INVOKED).toContain('rerank_set_enabled');
 		});
 		expect(INVOKED.filter((c) => c === 'rerank_set_enabled').length).toBe(1);
+		// The mocked kernel still answers `chosen: false` after the act, so the
+		// switch returns to off: it shows the reality, never the click.
+		await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
 	});
 
 	test('P-9 (structural): the section carries ONE write command, reads beside it', () => {

@@ -365,6 +365,30 @@ test('the_composer_and_every_text_control_compute_at_least_16px_whatever_surroun
 	expect(small2, 'text controls below 16px — the no-zoom-on-focus law (Advanced phase)').toEqual([]);
 });
 
+/**
+ * The 16px law is a browser's: an iPhone zooms the page when a smaller field
+ * takes focus. The Mac app has no such zoom and wears AppKit's 13pt instead,
+ * so the smaller size must hold in the app and nowhere else.
+ */
+test('the_mac_app_wears_appkits_13px_and_a_browser_on_a_mac_does_not', () => {
+	attachAppCss();
+	const field = document.createElement('textarea');
+	document.body.append(field);
+	const root = document.documentElement;
+	try {
+		root.dataset.platform = 'macos';
+		expect(fontPx(field), 'an iPhone or a Mac browser also answers "macos"').toBe(16);
+		root.dataset.tauri = 'true';
+		expect(fontPx(field), 'the app').toBe(13);
+		root.dataset.platform = 'windows';
+		expect(fontPx(field), 'the app on Windows').toBe(16);
+	} finally {
+		delete root.dataset.platform;
+		delete root.dataset.tauri;
+		field.remove();
+	}
+});
+
 // ── E-3 · D4: quiet scrollbars on exactly the two measured scroll columns ──
 
 const APPSHELL_SOURCE = readFileSync(
@@ -594,6 +618,19 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.cats.general': 'label',
 	'settings.cats.advanced': 'label',
 	'settings.cats.about': 'label',
+	'settings.cats.appearance': 'label',
+	'settings.appearance.mode': 'label',
+	'settings.appearance.auto': 'label',
+	'settings.appearance.light': 'label',
+	'settings.appearance.dark': 'label',
+	'settings.appearance.theme': 'label',
+	'settings.appearance.import': 'label',
+	'settings.appearance.remove': 'label',
+	'settings.appearance.font': 'label',
+	'settings.appearance.system': 'label',
+	'settings.appearance.size': 'label',
+	'settings.appearance.code_font': 'label',
+	'settings.appearance.refused': 'verdict',
 	'settings.about.line': 'verdict',
 	'settings.about.unknown': 'verdict',
 	'settings.empty': 'hint',
@@ -613,8 +650,6 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.rerank.fallback_name': 'label',
 	'settings.rerank.hint': 'hint',
 	'settings.rerank.external_hint': 'hint',
-	'settings.rerank.action_enable': 'label',
-	'settings.rerank.action_disable': 'label',
 	'settings.rerank.disclose': 'hint',
 	'settings.rerank.applied': 'verdict',
 	'settings.rerank.failed_act': 'verdict',

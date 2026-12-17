@@ -51,9 +51,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
-	import MessageSquareIcon from '@lucide/svelte/icons/message-square';
-	import FileTextIcon from '@lucide/svelte/icons/file-text';
-	import Link2OffIcon from '@lucide/svelte/icons/link-2-off';
+	import { FileTextIcon, Link2OffIcon, MessageSquareIcon } from '#lib/icons.js';
 
 	type View =
 		| { kind: 'loading' }

@@ -40,6 +40,7 @@
 		type SpineTurn
 	} from '#lib/chat/spine.js';
 	import { approveChangeSet, rejectChangeSet } from '#lib/api/coding.js';
+	import AnswerActions from '#lib/components/chat/AnswerActions.svelte';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import { followKernel, type WireFault } from '#lib/api/client.js';
@@ -67,21 +68,33 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
-	import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
-		import LockIcon from '@lucide/svelte/icons/lock';
+	import {
+		ArrowUpIcon,
+		CalendarCheckIcon,
+		LockIcon,
+		MicrophoneIcon,
+		PinnedIcon,
+		SquareIcon,
+		TalkIcon
+	} from '#lib/icons.js';
+	import { native } from '#lib/shell/native.js';
+	import { startTalk, stopTalk, talk, talkAvailable } from '#lib/shell/talk.svelte.js';
+	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
+	import { spokenText } from '#lib/chat/answer-text.js';
+	import { onDestroy, tick } from 'svelte';
+	import { isPinned, togglePin } from '#lib/shell/pins.svelte.js';
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
 	import {
 		currentActiveKey,
 		noteFinal
 	} from '#lib/shell/sessions.svelte.js';
-	import { fetchTurns } from '#lib/shell/sessions.svelte.js';
+	import { branch, copyChat, fetchTurns, storedAnswerSeq } from '#lib/shell/sessions.svelte.js';
+	import { openSideChat } from '#lib/shell/side-chat.svelte.js';
 	import { replayTurns } from '#lib/chat/replay.js';
 	import { getLocale } from '$paraglide/runtime.js';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import SquareIcon from '@lucide/svelte/icons/square';
-	import CalendarCheckIcon from '@lucide/svelte/icons/calendar-check';
 
 		interface Turn {
 			id: number;
@@ -94,6 +107,10 @@
 			/** The kernel routed this message to the coding path (or asked, or
 			 * named an unregistered path): the turn renders the coding block. */
 			coding?: SpineRoute;
+			/** When the answer landed (unix seconds), and its number in the
+			 * stored session; a live answer learns its number when asked. */
+			at?: number;
+			seq?: number;
 		}
 
 	/**
@@ -308,9 +325,13 @@
 			// A fetch that failed (offline/refused) leaves the transcript as it
 			// was — an empty transcript would LIE that the session is empty.
 			if (stored === null || key !== currentActiveKey()) return;
-			turns = replayTurns(stored).map((replayed, index) => ({
-				id: index,
+			turns = replayTurns(stored).map((replayed) => ({
+				// One counter for replayed and live turns: a shared id would
+				// make the next question overwrite a replayed one.
+				id: nextId++,
 				rendering: replayed.rendering,
+				at: replayed.at,
+				seq: replayed.seq,
 				// Provenance for EVERY replayed turn — the grounding event is the
 				// turn's evidence of record, and a zero-hit turn shows a zero
 				// count rather than a fabricated block-less shape (the branch
@@ -361,6 +382,8 @@
 			provenance?: ProvenanceBlock | null;
 			notice?: Turn['notice'];
 			coding?: SpineRoute;
+			at?: number;
+			seq?: number;
 		}
 	): void {
 		turns = turns.map((turn) =>
@@ -370,7 +393,9 @@
 						...(patch.rendering !== undefined ? { rendering: patch.rendering } : {}),
 						...(patch.provenance !== undefined ? { provenance: patch.provenance } : {}),
 						...(patch.notice !== undefined ? { notice: patch.notice } : {}),
-						...(patch.coding !== undefined ? { coding: patch.coding } : {})
+						...(patch.coding !== undefined ? { coding: patch.coding } : {}),
+						...(patch.at !== undefined ? { at: patch.at } : {}),
+						...(patch.seq !== undefined ? { seq: patch.seq } : {})
 				  }
 				: turn
 		);
@@ -503,7 +528,7 @@
 			// An unreachable FALLBACK is the transport arm — the wire failed while
 			// the core answered — so it buys the banner's sentence.
 			if (rendering.kind === 'unreachable') void classifyWireFaultByProbe();
-			updateTurn(id, { rendering, provenance, notice: { posture, locale } });
+			updateTurn(id, { rendering, provenance, notice: { posture, locale }, at: unixNow() });
 			return true;
 		} catch (error) {
 			// A core that cannot be reached is DEGRADED and STATED; the wire
@@ -525,10 +550,11 @@
 
 	/** `memory` re-asks a message as a memory question: the user's answer to
 	 * the kernel's route question ("answer from memory instead"). */
-	async function send(memory?: string): Promise<void> {
-		const query = memory ?? composer.trim();
+	/** Send the composer, a passage to answer from memory, or a spoken question. */
+	async function send(memory?: string, spoken?: string): Promise<void> {
+		const query = memory ?? spoken ?? composer.trim();
 		if (query.length === 0 || streamPhase !== 'idle') return;
-		if (memory === undefined) composer = '';
+		if (memory === undefined && spoken === undefined) composer = '';
 		const id = nextId++;
 		// The PENDING arm is rendered rather than showing nothing, so a turn is
 		// never an empty region: Plan 02 §4's first-paint rule is that the
@@ -578,7 +604,7 @@
 				// REPLACE the streaming text with the answer of record.
 				buffer.flushNow();
 				answered = true;
-				updateTurn(id, { rendering: generatedFromFinal(query, final, passages) });
+				updateTurn(id, { rendering: generatedFromFinal(query, final, passages), at: unixNow() });
 			},
 			onSupport: (support) => {
 				// THE KERNEL'S VERDICT (LL-04): patch the label on, render it,
@@ -657,6 +683,75 @@
 				: turn
 		);
 	}
+
+	// ── the row under each answer: pin, branch, and its age ──────────────
+
+	const unixNow = (): number => Math.floor(Date.now() / 1000);
+
+	/** The clock the ages are counted from, one tick a minute. */
+	let now = $state(Date.now());
+	$effect(() => {
+		const tick = setInterval(() => (now = Date.now()), 60_000);
+		return () => clearInterval(tick);
+	});
+
+	/** Run an act that needs the answer's stored number, asking the kernel for
+	 * it the first time. */
+	async function withSeq(
+		turn: Turn,
+		act: (session: string, seq: number) => boolean | Promise<boolean>
+	): Promise<boolean> {
+		const session = currentActiveKey();
+		if (session === null) return false;
+		const later = turns
+			.slice(turns.findIndex((t) => t.id === turn.id) + 1)
+			.filter((t) => t.rendering.kind === 'generated').length;
+		const seq = turn.seq ?? (await storedAnswerSeq(session, later));
+		if (seq === null || session !== currentActiveKey()) return false;
+		updateTurn(turn.id, { seq });
+		return act(session, seq);
+	}
+
+	const pinnedTurns = $derived(
+		turns.filter((turn) => isPinned(currentActiveKey(), turn.seq ?? null))
+	);
+
+	/** The system's Dictation, offered only where macOS has it. */
+	let canDictate = $state(false);
+	$effect(() => {
+		void native<boolean>('dictation', { start: false }).then((yes) => (canDictate = yes === true));
+	});
+
+	/** Talk, offered only where the Mac can listen in this language. */
+	let canTalk = $state(false);
+	$effect(() => {
+		void talkAvailable(currentLocaleCode()).then((yes) => (canTalk = yes));
+	});
+	onDestroy(stopTalk);
+
+	/** Ask a spoken question; the answer's words to read aloud, or `null`. */
+	async function askAloud(question: string): Promise<string | null> {
+		const before = turns.length;
+		await send(undefined, question);
+		const turn = turns.at(-1);
+		if (turns.length === before || turn?.rendering.kind !== 'generated') return null;
+		await tick();
+		const body = [...document.querySelectorAll<HTMLElement>('[data-testid="chat-turn"] .chat-markdown')].at(-1);
+		return (body && spokenText(body)) || turn.rendering.answer;
+	}
+
+	function toggleTalk(): void {
+		if (talk.phase !== 'off') return stopTalk();
+		void startTalk(askAloud, currentLocaleCode());
+	}
+
+	const talkHint = $derived(
+		talk.phase === 'off'
+			? null
+			: talk.percent !== null
+				? m['chat.talk.downloading']({ percent: String(talk.percent) })
+				: talk.heard || (talk.phase === 'speaking' ? m['chat.talk.speaking']() : m['chat.talk.listening']())
+	);
 
 	// ── M3-b: the fault banner (exception chrome, plan 21 §1) ─────────────
 	//
@@ -894,6 +989,26 @@
 	     person's line as a bubble on the right and the answer as prose on
 	     the left; a refusal and an abstention keep a bordered card, because
 	     those two are the states a reader must not glide past. -->
+	{#if pinnedTurns.length > 0}
+		<nav
+			class="sticky top-0 z-10 flex items-center gap-1 overflow-x-auto bg-background py-1.5"
+			aria-label={m['chat.pinned']()}
+			data-testid="chat-pinned"
+		>
+			<PinnedIcon aria-hidden="true" class="size-3.5 shrink-0 text-muted-foreground" />
+			{#each pinnedTurns as turn (turn.id)}
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					class="max-w-60 shrink-0"
+					onclick={() => document.getElementById(`chat-turn-${turn.id}`)?.scrollIntoView()}
+				>
+					<span class="truncate">{turn.rendering.query}</span>
+				</Button>
+			{/each}
+		</nav>
+	{/if}
 	<div
 		class="flex flex-col gap-6"
 		role="log"
@@ -905,7 +1020,8 @@
 			<article
 				data-rendering={renderingToken(turn.rendering)}
 				data-testid="chat-turn"
-				class="flex flex-col gap-3"
+				id="chat-turn-{turn.id}"
+				class="flex scroll-mt-12 flex-col gap-3"
 			>
 				<p
 					class="max-w-[85%] self-end rounded-2xl rounded-br-md bg-surface-2 px-4 py-2.5 text-sm whitespace-pre-wrap"
@@ -1313,6 +1429,29 @@
 						{m['chat.violation.body']({ detail: turn.rendering.detail })}
 					</p>
 				{/if}
+				{#if turn.at !== undefined && turn.coding === undefined}
+					{#if turn.rendering.kind === 'generated'}
+						<AnswerActions
+							answer={turn.rendering.answer}
+							at={turn.at}
+							{now}
+							pinned={isPinned(currentActiveKey(), turn.seq ?? null)}
+							onpin={() => withSeq(turn, (session, seq) => (togglePin(session, seq), true))}
+							onbranch={() => withSeq(turn, branch)}
+							onaside={(words) => withSeq(turn, async (session, seq) => {
+								const key = await copyChat(session, seq);
+								if (key !== null) openSideChat(key, words);
+								return key !== null;
+							})}
+						/>
+					{:else if turn.rendering.kind === 'answered'}
+						<AnswerActions
+							answer={turn.rendering.passages.map((passage) => passage.text).join('\n\n')}
+							at={turn.at}
+							{now}
+						/>
+					{/if}
+				{/if}
 				</div>
 			</article>
 		{/each}
@@ -1491,9 +1630,9 @@
 				ref={composerEl}
 				bind:value={composer}
 				onkeydown={onKeydown}
-				placeholder={m['chat.composer.placeholder']()}
+				placeholder={talkHint ?? m['chat.composer.placeholder']()}
 				rows={2}
-				class="min-h-0 resize-none border-0 bg-transparent pb-4 shadow-none focus-visible:ring-0"
+				class="min-h-0 resize-none border-0 bg-transparent pb-4 shadow-none focus-visible:ring-0 dark:bg-transparent"
 				aria-describedby="composer-hint"
 				data-testid="chat-composer"
 			/>
@@ -1517,6 +1656,42 @@
 				<LockIcon aria-hidden="true" class="size-3" />
 				<span>{m['chat.badge.ondevice']()}</span>
 			</span>
+			{#if canDictate}
+				<!-- The system's own Dictation, typed into the composer: macOS
+				     listens and draws its microphone, the app never records. -->
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon-sm"
+					class="shrink-0 rounded-full"
+					aria-label={m['chat.dictate']()}
+					title={m['chat.dictate']()}
+					data-testid="chat-dictate"
+					onclick={() => {
+						document.getElementById('chat-composer')?.focus();
+						void native('dictation', { start: true });
+					}}
+				>
+					<MicrophoneIcon aria-hidden="true" />
+				</Button>
+			{/if}
+			{#if canTalk}
+				<!-- Talk: the Mac listens on the device, the words are asked
+				     here, and the answer is read aloud; then it listens again. -->
+				<Button
+					type="button"
+					variant={talk.phase === 'off' ? 'ghost' : 'default'}
+					size="icon-sm"
+					class="shrink-0 rounded-full"
+					aria-label={talk.phase === 'off' ? m['chat.talk']() : m['chat.talk.end']()}
+					title={talk.phase === 'off' ? m['chat.talk']() : m['chat.talk.end']()}
+					aria-pressed={talk.phase !== 'off'}
+					data-testid="chat-talk"
+					onclick={toggleTalk}
+				>
+					<TalkIcon aria-hidden="true" class={talk.phase === 'listening' ? 'animate-pulse' : ''} />
+				</Button>
+			{/if}
 			{#if streamPhase === 'streaming'}
 				<!-- Stop replaces Send while the answer streams (plan 25 §4). It
 				     is a plain button — the form's submit must not fire — and its
@@ -1551,6 +1726,13 @@
 			     through aria-describedby — the key stays live in all five
 			     catalogs, the row dies. -->
 		<span id="composer-hint" class="sr-only">{m['chat.composer.hint']()}</span>
+		<!-- What Talk hears, for a screen reader; the placeholder shows it. -->
+		<span class="sr-only" aria-live="polite">{talkHint ?? ''}</span>
+		{#if talk.failure !== null}
+			<p class="px-2 text-xs text-muted-foreground" role="status" data-testid="chat-talk-failure">
+				{m[`chat.talk.failed.${talk.failure}`]()}
+			</p>
+		{/if}
 	</form>
 
 	<!-- plan 05 — ADD FROM THIS CHAT: the session footer's one act. It

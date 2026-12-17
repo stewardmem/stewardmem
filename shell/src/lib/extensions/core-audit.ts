@@ -2,7 +2,7 @@
  * coreAudit — the audit surface (the hash chain, displayed).
  */
 
-import ListIcon from '@lucide/svelte/icons/list';
+import { ListIcon } from '#lib/icons.js';
 import type { ExtensionManifest } from './types.js';
 
 export const coreAudit: ExtensionManifest = {

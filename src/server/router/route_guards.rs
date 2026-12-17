@@ -472,6 +472,7 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/chat/sessions",
     "/chat/sessions/{session}",
     "/chat/sessions/{session}/turns",
+    "/chat/sessions/{session}/branch",
     "/chat/coding/runs",
     // The day sheet (plan 01): the person's own record of what they handled.
     // The day sheet (plan 01): the person's own work record.
@@ -936,6 +937,7 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // authorize, and this row is what the forward coverage scan reads).
     ("/chat/sessions", "Read"),
     ("/chat/sessions/{session}/turns", "Read"),
+    ("/chat/sessions/{session}/branch", "Write"),
     ("/chat/sessions/{session}", "Read"),
     ("/chat/sessions/{session}", "Write"),
     // The day sheet (plan 01): the person's own work record. The listing is

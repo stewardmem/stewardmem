@@ -348,6 +348,12 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             // refusal (no project registered in this fixture — the matrix
             // proves the GATE, not the engine).
             "/chat/coding/runs" => ("POST", r#"{"project":"matrix","objective":"matrix"}"#),
+            // the branch's typed extractor demands both fields pre-gate;
+            // with them, denied cells hit the Write gate (403) and pass
+            // cells reach the owner fence (no such session: 404).
+            "/chat/sessions/{session}/branch" => {
+                ("POST", r#"{"session_key":"matrix","through_seq":2}"#)
+            }
             "/domains/move" => ("POST", r#"{"ids":[1],"to":"global"}"#),
             "/profiles/{name}" => ("POST", "{}"),
             "/roles/{name}" => ("POST", r#"{"scopes":["read"],"can":["read"]}"#),

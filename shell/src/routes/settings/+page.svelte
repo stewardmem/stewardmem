@@ -13,12 +13,13 @@
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 	import { onMount } from 'svelte';
 
-	type CategoryId = 'general' | 'advanced' | 'about';
+	type CategoryId = 'general' | 'appearance' | 'advanced' | 'about';
 
 	// UI2 S13 — THREE categories (five became three: the model and rerank
 	// status surfaces folded into advanced, the update surface into about).
 	const CATEGORIES: ReadonlyArray<{ id: CategoryId; label: string }> = [
 		{ id: 'general', label: m['settings.cats.general']() },
+		{ id: 'appearance', label: m['settings.cats.appearance']() },
 		{ id: 'advanced', label: m['settings.cats.advanced']() },
 		{ id: 'about', label: m['settings.cats.about']() }
 	];

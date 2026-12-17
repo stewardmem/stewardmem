@@ -29,6 +29,7 @@ import {
 	stageBuildArgs,
 	stagedFreshnessFailures,
 	GJC_ENTITLEMENT_KEYS,
+	TALK_ENTITLEMENT_KEYS,
 	gjcPins,
 	gjcRecordFailures,
 	grantedEntitlements
@@ -745,6 +746,8 @@ test('the_sidecar_is_wired_macos_only_and_its_artifacts_are_ignored', () => {
 		'binaries/brain-server',
 		'binaries/brain-afm',
 		'binaries/shell-vision',
+		// shell-talk (2026-12-17): Talk's listener, the app's own helper.
+		'binaries/shell-talk',
 		// gjc (rp8-replan W6, the operator's decision B): the governed
 		// second coding body, Developer ID lane only, its own entitlements.
 		'binaries/gjc'
@@ -1054,6 +1057,58 @@ test('a stage older than its sources is refused, a text change is not', () => {
 	const asked = mas.indexOf('node shell/scripts/sidecar.mjs check-staged');
 	expect(asked).toBeGreaterThan(-1);
 	expect(mas.indexOf('if [[ "$DRY_RUN" == "1" ]]')).toBeGreaterThan(asked);
+});
+
+// ── shell-talk: the one process that records from the microphone ──────────
+
+/**
+ * Talk's entitlements file is the microphone key and nothing else; no other
+ * file of the app or its helpers grants it, and the store edition gets it on
+ * the app (its helpers inherit the app's sandbox).
+ */
+test('Entitlements-talk.plist is exactly the microphone key, and only shell-talk gets it', () => {
+	const plist = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements-talk.plist'), 'utf8');
+	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
+	expect(grantedEntitlements(body)).toEqual([...TALK_ENTITLEMENT_KEYS]);
+	expect([...body.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1])).toEqual([...TALK_ENTITLEMENT_KEYS]);
+	for (const other of ['Entitlements-sidecar.plist', 'Entitlements-afm-helper.plist']) {
+		const text = readFileSync(join(shellRoot, 'src-tauri', other), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+		expect(text, other).not.toContain('audio-input');
+	}
+	expect(readFileSync(join(kernelRoot, 'scripts', 'gjc-entitlements.plist'), 'utf8')).not.toContain('audio-input');
+	const store = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements.plist'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+	expect(grantedEntitlements(store)).toContain('com.apple.security.device.audio-input');
+	// macOS refuses the microphone to an app that does not say why.
+	const info = readFileSync(join(shellRoot, 'src-tauri', 'Info.plist'), 'utf8');
+	expect(info).toMatch(/<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]{10,}<\/string>/);
+});
+
+test('the Talk seal signs shell-talk with its file and re-seals the parent bare', () => {
+	const seal = readFileSync(join(kernelRoot, 'scripts', 'seal-talk-in-app.sh'), 'utf8');
+	expect(seal).toContain('ENTITLEMENTS="$REPO/shell/src-tauri/Entitlements-talk.plist"');
+	expect(seal).toContain('TALK="$APP/Contents/MacOS/shell-talk"');
+	expect(seal).toContain('--entitlements "$ENTITLEMENTS" "$TALK"');
+	expect(seal).toMatch(/codesign --force --sign "\$SIGN" --options runtime \$\{TS\[@\]\+"\$\{TS\[@\]\}"\} "\$APP"/);
+	for (const lane of ['release-app-sign.sh', 'install-service.sh']) {
+		expect(readFileSync(join(kernelRoot, 'scripts', lane), 'utf8'), lane).toContain('scripts/seal-talk-in-app.sh');
+	}
+	// The App Store lane never runs it, and checks the helper is bundled.
+	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+	expect(mas).not.toContain('seal-talk-in-app.sh');
+	expect(mas).toContain('for b in brain-server brain-afm shell-vision shell-talk; do');
+	const masConf = readFileSync(join(shellRoot, 'src-tauri', 'tauri.appstore.conf.json'), 'utf8');
+	expect(masConf).toContain('binaries/shell-talk');
+	expect(readFileSync(scriptPath, 'utf8')).toContain("const swiftSidecars = ['brain-afm', 'shell-vision', TALK_NAME];");
+});
+
+/** Both CI app lanes seal shell-talk before the verify walk. */
+test('the CI app lanes seal shell-talk before the verify walk', () => {
+	for (const workflow of ['release.yml', 'shell.yml']) {
+		const yml = readFileSync(join(kernelRoot, '.github', 'workflows', workflow), 'utf8');
+		const seal = yml.indexOf('scripts/seal-talk-in-app.sh');
+		expect(seal, workflow).toBeGreaterThan(-1);
+		expect(seal, workflow).toBeLessThan(yml.indexOf('node shell/scripts/sidecar.mjs verify'));
+	}
 });
 
 /** Both CI app lanes seal gjc BEFORE the metallib placement and the verify walk. */

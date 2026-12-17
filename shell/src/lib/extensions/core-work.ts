@@ -10,7 +10,7 @@
  * menu or the View menu, never a decree).
  */
 
-import CalendarCheckIcon from '@lucide/svelte/icons/calendar-check';
+import { CalendarCheckIcon } from '#lib/icons.js';
 import type { ExtensionManifest } from './types.js';
 
 export const coreWork: ExtensionManifest = {

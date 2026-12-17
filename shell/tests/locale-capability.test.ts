@@ -44,6 +44,9 @@ function catalog(locale: string): Record<string, string> {
  * drifts quietly as the catalog grows.
  */
 const GERMAN_LOANWORDS = new Set([
+	// Settings → Appearance (2026-12-17): "System" for the system's own
+	// font is the German word too, as macOS writes it.
+	'settings.appearance.system',
 	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
 	// reading — digits, a space, the unit symbol — identical in every
 	// locale by design, not an untranslated string.

@@ -2,6 +2,10 @@
 	import '../app.css';
 	import { bootstrapToken } from '#lib/api/bootstrap.js';
 	import { applyPlatformAttr } from '#lib/platform.js';
+	import { SYMBOL_NAMES } from '#lib/icons.js';
+	import { applySystemAccent } from '#lib/system-accent.js';
+	import { startAppearance } from '#lib/appearance/appearance.svelte.js';
+	import { loadSystemSymbols } from '#lib/system-symbols.svelte.js';
 	import AppShell from '#lib/components/AppShell.svelte';
 	import KernelGate from '#lib/components/KernelGate.svelte';
 
@@ -13,11 +17,19 @@
 		document.documentElement.dataset.tauri = 'true';
 	}
 
+	// The accent is changed in System Settings, so coming back to this window
+	// (focus, below) is when a new choice is picked up.
+	void applySystemAccent();
+	startAppearance();
+	void loadSystemSymbols(SYMBOL_NAMES);
+
 	// D7: the runtime token handoff (Tauri command → memory only).
 	void bootstrapToken();
 
 	let { children } = $props();
 </script>
+
+<svelte:window onfocus={() => void applySystemAccent()} />
 
 <KernelGate>
 	<AppShell>

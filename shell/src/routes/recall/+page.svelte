@@ -20,8 +20,7 @@
 	import { onDestroy } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { resolve } from '$app/paths';
-	import SearchIcon from '@lucide/svelte/icons/search';
-	import PlusIcon from '@lucide/svelte/icons/plus';
+	import { PlusIcon, SearchIcon } from '#lib/icons.js';
 	import { client } from '#lib/api/client.js';
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 	import { proposeMemory, PROPOSAL_CONTENT_MAX, type ProposalKind, type ProposeOutcome } from '#lib/api/propose.js';

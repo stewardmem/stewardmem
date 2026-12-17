@@ -69,7 +69,7 @@
 	--color-surface-2: var(--surface-2);
 	--color-text: var(--text);
 	--color-text-muted: var(--text-muted);
-	--color-brand: var(--accent);
+	--color-brand: var(--brand);
 	--color-warn-bg: var(--warn-bg);
 	--color-warn-border: var(--warn-border);
 	--color-focus: var(--focus);
@@ -130,7 +130,14 @@
 	--shadow-xs: 0 1px 2px rgba(10, 14, 26, 0.06);
 	--radius: 8px;
 	--radius-lg: 12px;
-	--control-min-height: 36px;
+	/* control metrics: one set here, AppKit's own in the Mac app (below) */
+	--control-h: 2.25rem;
+	--control-h-xs: 1.5rem;
+	--control-h-sm: 2rem;
+	--control-h-lg: 2.5rem;
+	--control-icon-sm: 2rem;
+	--field-h: 2.25rem;
+	--row-h: 2.25rem;
 	--error: #b4232a;
 	/* the sidebar column sits one step darker than the page, with its own
 	   active/hover fills; the titlebar inset is 0 except under the macOS
@@ -163,6 +170,7 @@
 	--popover: var(--surface);
 	--popover-foreground: var(--text);
 	--primary: var(--accent);
+	--brand: var(--accent);
 	--primary-foreground: #ffffff;
 	--secondary: var(--surface-2);
 	--secondary-foreground: var(--text);
@@ -180,67 +188,101 @@
 		sans-serif;
 	--radius: 7px;
 	--radius-lg: 10px;
-	--control-min-height: 32px; /* macOS controls run compact */
-	/* Liquid Glass posture (macOS 27 Golden Gate): the Tauri window is
-	   transparent with a native NSVisualEffectView material behind it
-	   (tauri.macos.conf.json) — the page background gets OUT of the way so
-	   the real system vibrancy shows through. */
-	--bg: rgba(246, 247, 250, 0.55);
-	--surface: rgba(255, 255, 255, 0.6);
-	--surface-2: rgba(0, 0, 0, 0.05);
-	--sidebar: rgba(0, 0, 0, 0.04);
-	/* UI2 S7 — the active/hover fills go TRANSLUCENT on glass (the scheme
-	   defaults are opaque hex, which read as painted chips over the system
-	   vibrancy): a wash, not a chip. The values are measured on the built
-	   app in both schemes; Reduce Transparency restates the opaque set
-	   below. */
-	--sidebar-active: rgba(0, 0, 0, 0.08);
-	--sidebar-hover: rgba(0, 0, 0, 0.05);
-	--glass-blur: blur(24px) saturate(1.4);
 }
 
 :root[data-platform='macos'][data-tauri='true'] {
 	/* Overlay titlebar: the sidebar's top strip (the drag region) clears the
 	   traffic lights. */
 	--titlebar-inset: 2.75rem;
+
+	/* AppKit's metrics, measured on macOS 27 (2026-12-17): 13pt body and
+	   controls; regular controls 24pt with a 6pt corner; large ones 28pt
+	   capsules. The type steps are the system text styles (subheadline, body,
+	   title 3, title 2, title 1, large title). Keyed on the APP, not on
+	   `macos` alone: that also matches an iPhone's browser, where a field
+	   under 16px zooms the page on focus. Every step follows --ui-size, which
+	   Settings → Appearance sets (13 unless chosen); controls only grow. */
+	--ui-size: 13px;
+	--text-xs: calc(var(--ui-size) - 2px);
+	--text-xs--line-height: calc(14 / 11);
+	--text-sm: var(--ui-size);
+	--text-sm--line-height: calc(18 / 13);
+	--text-base: var(--ui-size);
+	--text-base--line-height: calc(18 / 13);
+	--text-lg: calc(var(--ui-size) + 2px);
+	--text-lg--line-height: calc(20 / 15);
+	--text-xl: calc(var(--ui-size) + 4px);
+	--text-xl--line-height: calc(22 / 17);
+	--text-2xl: calc(var(--ui-size) + 9px);
+	--text-2xl--line-height: calc(26 / 22);
+	--text-3xl: calc(var(--ui-size) + 13px);
+	--text-3xl--line-height: calc(32 / 26);
+	--radius: 8px; /* controls sit 2px under it, at 6 */
+	--control-h: max(28px, calc(var(--ui-size) * 2.15));
+	--control-h-xs: max(20px, calc(var(--ui-size) * 1.54));
+	--control-h-sm: max(24px, calc(var(--ui-size) * 1.85));
+	--control-h-lg: var(--control-h);
+	--control-icon-sm: var(--control-h);
+	--field-h: max(24px, calc(var(--ui-size) * 1.85));
+	--row-h: max(28px, calc(var(--ui-size) * 2.15));
+	--push-fill: color-mix(in srgb, CanvasText 8%, transparent);
+	--push-fill-pressed: color-mix(in srgb, CanvasText 16%, transparent);
 }
 
-@media (prefers-color-scheme: dark) {
+/* macOS wears the SYSTEM's colours: WebKit's names for the AppKit dynamic
+   colours, so light, dark and Increase Contrast come from macOS and no value
+   is copied here. In a browser the sidebar is a solid step off the window; in
+   the app it is the real sidebar material (below). The accent comes from the
+   core (`system-accent.ts`): WebKit hides the user's
+   choice. Other engines on a Mac skip this block and keep the scheme above. */
+@supports (color: -apple-system-label) and (color: oklch(from red l c h)) {
 	:root[data-platform='macos'] {
-		--bg: rgba(18, 23, 30, 0.55);
-		--surface: rgba(27, 34, 43, 0.6);
-		--surface-2: rgba(255, 255, 255, 0.06);
-		--sidebar: rgba(0, 0, 0, 0.22);
-		/* UI2 S7 — the dark glass washes (the light block's twins). */
-		--sidebar-active: rgba(255, 255, 255, 0.1);
-		--sidebar-hover: rgba(255, 255, 255, 0.06);
-	}
-}
-
-/* Users who turn transparency down (the Golden Gate slider, or Reduce
-   Transparency) get opaque surfaces — readability wins. These restate the
-   scheme tokens above and move with them. */
-@media (prefers-reduced-transparency: reduce) {
-	:root[data-platform='macos'] {
-		--bg: #f5f7fa;
-		--surface: #ffffff;
-		--sidebar: #edf1f6;
-		/* UI2 S7 — the opaque set RESTATED: readability wins over the wash
-		   when transparency is reduced (the scheme defaults, not the glass
-		   literals above). */
-		--sidebar-active: #dbe2ec;
-		--sidebar-hover: #e5eaf2;
-		--glass-blur: none;
+		--bg: -apple-system-text-background;
+		--surface: -apple-system-control-background;
+		--surface-2: color-mix(in srgb, -apple-system-text-background 94%, CanvasText);
+		--text: -apple-system-label;
+		--text-muted: -apple-system-secondary-label;
+		--border: -apple-system-separator;
+		--input-border: -apple-system-container-border;
+		--input-border-hover: -apple-system-secondary-label;
+		--sidebar: color-mix(in srgb, -apple-system-text-background 96%, CanvasText);
+		--sidebar-active: -apple-system-quaternary-label;
+		--sidebar-hover: color-mix(in srgb, CanvasText 5%, transparent);
+		--sidebar-border: -apple-system-separator;
+		--scrollbar-thumb-live: -apple-system-tertiary-label;
+		--accent: var(--system-accent, AccentColor);
+		--focus: var(--accent);
+		--ring: var(--accent);
+		--primary: var(--system-selection, -apple-system-selected-content-background);
+		--primary-foreground: var(--system-selection-ink, #ffffff);
+		--ok: -apple-system-green;
+		--warn-bg: color-mix(in srgb, -apple-system-yellow 15%, -apple-system-text-background);
+		--warn-border: -apple-system-orange;
+		/* Accent and red as TEXT: the system hue, its lightness held to one
+		   that reads on the window background. */
+		--brand: oklch(from var(--accent) min(l, 0.52) c h);
+		--error: oklch(from -apple-system-red min(l, 0.55) c h);
+		accent-color: var(--accent);
 	}
 
 	@media (prefers-color-scheme: dark) {
 		:root[data-platform='macos'] {
-			--bg: #10141a;
-			--surface: #171c23;
-			--sidebar: #0b0e13;
-			--sidebar-active: #1b2129;
-			--sidebar-hover: #141920;
+			--brand: oklch(from var(--accent) max(l, 0.72) c h);
+			--error: oklch(from -apple-system-red max(l, 0.7) c h);
 		}
+	}
+
+	/* The app's window is transparent over the system's sidebar material
+	   (tauri.macos.conf.json). Once the frame is up, nothing is painted under
+	   the sidebar, so that material shows as it does in Finder; the main
+	   column paints itself. macOS turns the material solid for Reduce
+	   Transparency. */
+	:root[data-platform='macos'][data-tauri='true']:has([data-slot='app-shell']) {
+		--sidebar: transparent;
+		background: transparent;
+	}
+	:root[data-platform='macos'][data-tauri='true'] body:has([data-slot='app-shell']) {
+		background: transparent;
 	}
 }
 
@@ -248,7 +290,6 @@
 	font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
 	--radius: 4px;
 	--radius-lg: 8px;
-	--control-min-height: 36px;
 	--accent: #0067c0;
 	--focus: #0067c0;
 }
@@ -257,7 +298,6 @@
 	font-family: 'Adwaita Sans', 'Cantarell', 'Ubuntu', 'DejaVu Sans', system-ui, sans-serif;
 	--radius: 12px;
 	--radius-lg: 16px;
-	--control-min-height: 40px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -321,8 +361,8 @@ h2 {
    layer still speaking through type family + radii + metrics. The OPEN
    dropdown list stays the platform's native popup — familiar, accessible,
    and correctly keyboard/screen-reader behaved. Buttons are the shadcn
-   Button component (no element-level styling anymore); the wizard's
-   custom switch/segment controls carry their full class specs below. */
+   Button component (no element-level styling anymore); an on/off setting
+   is `<input type="checkbox" switch>`, which the system draws. */
 
 /* The 16px law: every text control computes 1rem whatever surrounds it.
    This rule is deliberately UNLAYERED — an unlayered declaration beats any
@@ -336,6 +376,108 @@ input,
 textarea {
 	font: inherit;
 	font-size: 1rem;
+}
+
+/* The Mac app's controls, after AppKit's: the text is 13pt regular, a push
+   button is a borderless grey fill that darkens when pressed and ignores the
+   pointer passing over, and the large size is a capsule. */
+:root[data-platform='macos'][data-tauri='true'] {
+	& :is(body, select, input, textarea) {
+		font-size: var(--ui-size);
+	}
+	/* a button follows its own size class, or the text around it */
+	& button {
+		font-size: revert-layer;
+	}
+	& h2 {
+		font-size: calc(var(--ui-size) + 4px);
+		line-height: calc(22 / 17);
+	}
+	& .font-serif {
+		font-family: inherit;
+	}
+	& [data-slot='button'] {
+		font-weight: 400;
+		translate: none;
+	}
+	& [data-slot='button']:is([data-size='default'], [data-size='lg']) {
+		border-radius: 999px;
+		padding-inline: 14px;
+	}
+	& [data-slot='button']:is([data-variant='outline'], [data-variant='secondary']) {
+		background: var(--push-fill);
+		border-color: transparent;
+		box-shadow: none;
+	}
+	& [data-slot='button']:is([data-variant='outline'], [data-variant='secondary']):active {
+		background: var(--push-fill-pressed);
+	}
+	& :is([data-slot='input'], [data-slot='textarea'], [data-slot='input-group']) {
+		box-shadow: none;
+	}
+}
+
+/* Code colours, after Xcode's defaults; a theme from Settings → Appearance
+   replaces them with its own. */
+:root {
+	--code-keyword: #9b2393;
+	--code-string: #c41a16;
+	--code-number: #1c00cf;
+	--code-title: #326d74;
+	--code-type: #0b4f79;
+	--code-comment: var(--text-muted);
+	--code-deletion: #c41a16;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--code-keyword: #fc5fa3;
+		--code-string: #fc6a5d;
+		--code-number: #d0bf69;
+		--code-title: #67b7a4;
+		--code-type: #5dd8ff;
+		--code-deletion: #fc6a5d;
+	}
+}
+.hljs-keyword,
+.hljs-literal,
+.hljs-selector-tag {
+	color: var(--code-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+	color: var(--code-string);
+}
+.hljs-number,
+.hljs-symbol {
+	color: var(--code-number);
+}
+.hljs-title,
+.hljs-section {
+	color: var(--code-title);
+}
+.hljs-type,
+.hljs-built_in,
+.hljs-title.class_ {
+	color: var(--code-type);
+}
+.hljs-comment,
+.hljs-quote {
+	color: var(--code-comment);
+}
+.hljs-deletion {
+	color: var(--code-deletion);
+}
+
+/* An answer's lists keep their markers (the reset strips them everywhere). */
+.chat-markdown :is(ul, ol) {
+	padding-inline-start: 1.5em;
+}
+.chat-markdown ul {
+	list-style: disc;
+}
+.chat-markdown ol {
+	list-style: decimal;
 }
 
 /* The 500 law (plan 24 D3): the current row — the surface in the nav, the
@@ -400,157 +542,6 @@ textarea {
 	}
 }
 
-/* macOS glass surfaces: translucent + backdrop blur on the design
-   system's cards (no-ops gracefully where unsupported or where the user
-   reduces transparency). */
-:root[data-platform='macos'] [data-slot='card'] {
-	backdrop-filter: var(--glass-blur);
-	-webkit-backdrop-filter: var(--glass-blur);
-}
-
-/* ── the wizard's controls: switch + segmented (macOS vocabulary) ───── */
-
-.switchrow {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 0.9rem;
-	padding: 0.5rem 0 0.25rem;
-}
-
-.sidelabel {
-	border: none;
-	background: none;
-	box-shadow: none;
-	min-height: 2.25rem;
-	padding: 0.25rem 0.5rem;
-	border-radius: var(--radius);
-	color: var(--text-muted);
-	font-weight: 500;
-}
-
-.sidelabel.chosen {
-	color: var(--text);
-	font-weight: 650;
-}
-
-.sidelabel:focus-visible {
-	outline: none;
-	box-shadow: 0 0 0 3px var(--ring);
-}
-
-.switch {
-	position: relative;
-	width: 48px;
-	height: 29px;
-	min-height: 29px;
-	padding: 0;
-	border-radius: 999px;
-	border: none;
-	background: var(--surface-2);
-	box-shadow: inset 0 0 0 1px var(--border);
-	transition: background 160ms ease-out;
-	flex: none;
-}
-
-.switch:focus-visible {
-	outline: none;
-	border-radius: 999px;
-	box-shadow: 0 0 0 3px var(--ring);
-}
-
-.switch .thumb {
-	position: absolute;
-	top: 2px;
-	left: 2px;
-	width: 25px;
-	height: 25px;
-	border-radius: 50%;
-	background: var(--surface);
-	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-	transition: left 160ms ease-out;
-}
-
-.switch.on {
-	background: var(--accent);
-	box-shadow: none;
-}
-
-.switch.on .thumb {
-	left: 21px;
-}
-
-.switch.off {
-	background: var(--surface-2);
-}
-
-.segments {
-	display: grid;
-	grid-auto-flow: column;
-	grid-auto-columns: 1fr;
-	gap: 4px;
-	padding: 4px;
-	border: 1px solid var(--border);
-	border-radius: 10px;
-	background: var(--surface-2);
-	margin: 0 0 0.25rem;
-}
-
-.segments legend {
-	display: none;
-}
-
-.segment {
-	display: grid;
-	gap: 0.1rem;
-	justify-items: center;
-	padding: 0.5rem 0.6rem;
-	border-radius: calc(var(--radius) - 1px);
-	border: 1px solid transparent;
-	background: var(--surface);
-	cursor: pointer;
-	text-align: center;
-	transition: background 160ms ease-out;
-}
-
-.segment:hover {
-	background: var(--surface-2);
-}
-
-.segment.checked {
-	background: var(--accent);
-	color: #ffffff;
-	border-color: var(--accent);
-}
-
-.segment input {
-	position: absolute;
-	width: 1px;
-	height: 1px;
-	opacity: 0;
-	pointer-events: none;
-}
-
-.segment:has(input:focus-visible) {
-	outline: 3px solid var(--focus);
-	outline-offset: 2px;
-}
-
-.segment-label {
-	font-weight: 600;
-	font-size: 1rem;
-}
-
-.segment-desc {
-	font-size: 0.78rem;
-	color: var(--text-muted);
-}
-
-.segment.checked .segment-desc,
-.segment:has(input:checked) .segment-desc {
-	color: #ffffff;
-}
-
 .sr-only {
 	position: absolute;
 	width: 1px;
@@ -561,16 +552,6 @@ textarea {
 	clip: rect(0 0 0 0);
 	white-space: nowrap;
 	border: 0;
-}
-
-@media (prefers-color-scheme: dark) {
-	.segment.checked {
-		color: #0d1117;
-	}
-
-	.segment.checked .segment-desc {
-		color: rgba(13, 17, 23, 0.8);
-	}
 }
 
 @layer base {

@@ -4,7 +4,7 @@
  * render.
  */
 
-import RouteIcon from '@lucide/svelte/icons/route';
+import { RouteIcon } from '#lib/icons.js';
 import type { ExtensionManifest } from './types.js';
 
 export const coreJourney: ExtensionManifest = {

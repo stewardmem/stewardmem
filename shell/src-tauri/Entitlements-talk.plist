@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  shell-talk in the Developer ID edition (2026-12-17): Talk's listener, the
+  one process that records from the microphone. Under the hardened runtime a
+  process needs this key to read audio input; the bundler signs every
+  sidecar with none, so scripts/seal-talk-in-app.sh re-signs shell-talk with
+  this file and the verify walk (shell/scripts/sidecar.mjs) demands it on
+  shell-talk and refuses it on every other Mach-O.
+
+  The App Store edition never uses this file: there shell-talk runs inside
+  the app's sandbox (Entitlements-sidecar.plist, inherit), and the app's own
+  Entitlements.plist carries com.apple.security.device.audio-input.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

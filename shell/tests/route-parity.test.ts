@@ -213,6 +213,7 @@ const ROUTE_ROWS: readonly RouteRow[] = [
 			kernel: {
 				'/recall': 'Read',
 				'/chat/sessions/{session}/turns': 'Read',
+				'/chat/sessions/{session}/branch': 'Write',
 				'/verify': 'Read',
 				'/ump/forget': 'Write',
 				'/proposals/{id}/approve': 'Write',
@@ -222,6 +223,10 @@ const ROUTE_ROWS: readonly RouteRow[] = [
 				{
 					path: '/ump/forget',
 					act: 'tombstones the cited row — SOFT only: the request is `{id}` and nothing else, and the core refuses any request carrying `hard`'
+				},
+				{
+					path: '/chat/sessions/{session}/branch',
+					act: 'copies the open chat up to one answer into a new chat of the same owner; the original is untouched and no memory is written'
 				},
 				{
 					path: '/proposals/{id}/approve',
@@ -1157,6 +1162,7 @@ test('every_mutating_reach_is_enumerated_and_the_forget_affordance_is_soft_only_
 		'the Write-scoped paths the shell can reach are an EXHAUSTIVE fact: a new one fails here, where it ' +
 			'must be classified, rather than drifting in unlabelled'
 	).toEqual([
+		'/chat/sessions/{session}/branch',
 		'/ingest/proposal',
 		'/proposals/{id}/approve',
 		'/proposals/{id}/reject',

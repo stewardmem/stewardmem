@@ -21,7 +21,8 @@ let package = Package(
     products: [
         .library(name: "AppleFMProbe", targets: ["AppleFMProbe"]),
         .executable(name: "brain-afm", targets: ["brain-afm"]),
-        .executable(name: "shell-vision", targets: ["shell-vision"])
+        .executable(name: "shell-vision", targets: ["shell-vision"]),
+        .executable(name: "shell-talk", targets: ["shell-talk"])
     ],
     dependencies: [
         // The MLX tier (CG-10): the bridge child's `.mlx` session kind
@@ -59,6 +60,24 @@ let package = Package(
         // module, and the wire is the contract under test.
         .executableTarget(
             name: "shell-vision",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        // Talk's listener: on-device speech to text from the microphone,
+        // one utterance per run, JSON lines out. TalkCore holds what needs
+        // no microphone (when an utterance ends, its words, the event
+        // lines) so it is tested without one. System frameworks only.
+        .target(
+            name: "TalkCore",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .executableTarget(
+            name: "shell-talk",
+            dependencies: ["TalkCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "TalkCoreTests",
+            dependencies: ["TalkCore"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

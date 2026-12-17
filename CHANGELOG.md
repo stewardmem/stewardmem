@@ -13,6 +13,73 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-17 — the Mac app looks and works like a Mac app: system look, answer actions, Appearance, side chat and Talk
+
+The desktop app now takes its colours, sizes and icons from macOS, every
+answer gets a row of actions, Settings gains an Appearance pane, and two new
+ways to chat arrive: a side chat about one answer, and Talk, a spoken
+conversation. The App Store edition downloads its models again.
+
+- **Store edition models.** The store kernel could not download the retrieval
+  model: the cleared spawn environment sent the model hub to
+  `~/.cache/huggingface`, which the App Sandbox refuses. The core now sets
+  `HF_HOME` under the kernel's own data root, and the vendored `model2vec-rs`
+  honours `HF_HOME` (it called `Api::new()`, which ignores it). Only the cache
+  location changes; no ranker-edge crate moved in `Cargo.lock`. The reranker
+  section is hidden in the store edition.
+- **The system look.** Accent and selection colours come from macOS; text and
+  control sizes follow AppKit's (13 pt body) in the Mac app; switches are
+  macOS switches; icons are SF Symbols drawn by the core, with the Lucide
+  drawing as the fallback where there is no core or no such symbol.
+- **Under each answer.** Copy (rich text and plain text on the system
+  clipboard), branch, side chat, pin, read aloud (the System Voice) and the
+  answer's age. Dictate starts the system's own Dictation in the composer.
+- **Settings → Appearance.** Five pop-ups: light, dark or automatic; a theme
+  (import or remove an iTerm2 `.itermcolors` file); the font; the text size
+  (11 to 18, Mac app only); the code font. Nothing polls: a choice is applied
+  when it is made. The View menu's text size items exist on macOS only.
+- **Side chat.** The answer row's new button copies the chat up to that answer
+  and opens the copy in a column at the window's right edge. A question there
+  has that answer's context, the main chat is left as it was, and the copy is
+  an ordinary chat in the list.
+- **Talk.** A waveform button beside Dictate. The Mac listens through a new
+  helper, `shell-talk` (Apple's Speech framework: `SpeechAnalyzer`,
+  `DictationTranscriber` and `SpeechDetector`, recognition on the device),
+  the words are asked as an ordinary question, the answer is read aloud, and
+  it listens again until the person ends it or stays silent. It is offered
+  only on macOS 27 and in a language the Mac can recognise; each language's
+  speech model is Apple's own one-time download.
+- **Entitlements.** Store edition: `com.apple.security.files.user-selected.read-only`
+  (a theme file or PDF the person picks, read only, no bookmark) and
+  `com.apple.security.device.audio-input` (Talk). Direct edition: the
+  microphone key on `shell-talk` only, applied by `scripts/seal-talk-in-app.sh`
+  in both release lanes, `install-service.sh` and CI; the verify walk demands
+  it there and refuses it on every other binary. Both editions carry
+  `NSMicrophoneUsageDescription`.
+- **Kernel.** `POST /chat/sessions/{session}/branch` copies a chat's turns
+  through one answer into a new session, in one audited transaction
+  (`openapi.yaml`, route coverage and the authz rows in the same change).
+  Listing sessions or turns without a `limit` now uses the documented
+  defaults, 20 and 50; it returned one row.
+- **Fixed.** Every code block began with two blank lines and an indented
+  first line (template whitespace inside the `<pre>`).
+- **lipstyk.** `ts-whitespace-uniformity` is off: a full scan found three
+  findings, all plain lists (`icons.ts`, `core-settings.ts`, the generated
+  message index).
+
+**Witnessed.** Kernel: the counted suite, 4523 passed
+(`scripts/badges.sh --verify-count`), clippy and fmt clean. Shell: 598 vitest
+tests, svelte-check and ESLint clean, Playwright 11 passed and 1 skipped; the
+app core 156 tests (direct) and 87 (store), clippy clean. Swift package: every
+test, including 7 for Talk's ending rule, transcript and event lines.
+`shell-talk listen --file` transcribed a spoken English and a spoken Dutch
+question exactly. **Not witnessed:** Talk with a real microphone; either
+edition as a signed build; whether the hardened runtime checks the microphone
+key on the helper or on the app. The microphone prompt's text is English only.
+
+The HTTP wire shape grows by one route, so the next release moves
+`x-api-version`.
+
 ## [1.29.56] — 2026-12-16 — the agent lane reads again, chat links stay in their place, and the App Store edition runs its own kernel
 
 Agent tokens can read the shared memory pool again, a link in a chat answer

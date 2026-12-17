@@ -18,7 +18,8 @@
 //! - **Lazy creation.** A session row exists only because a turn named its
 //!   key. There is no create path here, and a caller that INSERTs a session
 //!   without a turn is the defect this module exists to kill — so the only
-//!   INSERT is inside `persist_turn_pair`, in the same tx as the turn rows.
+//!   INSERTs are inside `persist_turn_pair` and `branch_session`, each in
+//!   the same tx as the turn rows (a branch copies at least one pair).
 //! - **Owner scope is a WHERE clause, not an authz guess.** The handler
 //!   authorizes; this module receives the resolved owner fence (`None` =
 //!   unrestricted — loopback/opaque/Admin; `Some(..)` = only these owners)
@@ -73,6 +74,11 @@ pub enum ChatSessionError {
     InvalidLabel(usize),
     /// Unknown key AND foreign key — identical by design.
     SessionNotFound,
+    /// The branch point is not an answer of this session, so the copy would
+    /// end on a question or hold nothing.
+    InvalidBranchPoint,
+    /// The key the branch asked for already names a session.
+    SessionExists,
     /// A query or write failed; the rusqlite text travels unchanged (the
     /// handler maps it onto the route's frozen internal-error body).
     Storage(String),
@@ -92,6 +98,10 @@ impl std::fmt::Display for ChatSessionError {
                 "the label is {len} bytes; the ceiling is {MAX_LABEL_BYTES}"
             ),
             ChatSessionError::SessionNotFound => write!(f, "chat_session_not_found"),
+            ChatSessionError::InvalidBranchPoint => {
+                write!(f, "a branch starts at one of the session's answers")
+            }
+            ChatSessionError::SessionExists => write!(f, "the new session key is already in use"),
             ChatSessionError::Storage(e) => write!(f, "database error: {e}"),
         }
     }
@@ -519,6 +529,72 @@ pub fn rename_session(
     Ok(row)
 }
 
+/// Branch a session: copy its turns up to and including the answer at
+/// `through_seq` into a new session, in ONE transaction, audited. The source
+/// is untouched. The copy keeps the SOURCE's owner (an Admin's branch of a
+/// person's transcript is still that person's data, so it stays inside their
+/// listing and their erasure), each turn's own time, evidence and verdict,
+/// and the label. The SAME refusal for an unknown key and a foreign key.
+pub fn branch_session(
+    conn: &mut Connection,
+    scope: &OwnerScope,
+    session_key: &str,
+    new_key: &str,
+    through_seq: i64,
+    actor: &str,
+    now_unix: i64,
+) -> Result<SessionRow, ChatSessionError> {
+    let key = bounded_session_key(session_key)?;
+    let new_key = bounded_session_key(new_key)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(source_id) = TxProbe { conn: &tx }.owned_session_id(&key, scope)? else {
+        return Err(ChatSessionError::SessionNotFound);
+    };
+    let is_answer: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_turns
+                       WHERE session_id = ?1 AND seq = ?2 AND role = 'assistant')",
+        params![source_id, through_seq],
+        |r| r.get(0),
+    )?;
+    if !is_answer {
+        return Err(ChatSessionError::InvalidBranchPoint);
+    }
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE session_key = ?1)",
+        params![new_key],
+        |r| r.get(0),
+    )?;
+    if taken {
+        return Err(ChatSessionError::SessionExists);
+    }
+    tx.execute(
+        "INSERT INTO chat_sessions(session_key, owner, label, created_at, last_turn_at, turn_count)
+         SELECT ?2, owner, label, ?3, ?3,
+                (SELECT COUNT(*) FROM chat_turns
+                 WHERE session_id = ?1 AND seq <= ?4 AND role = 'assistant')
+         FROM chat_sessions WHERE id = ?1",
+        params![source_id, new_key, now_unix, through_seq],
+    )?;
+    let branch_id = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO chat_turns(session_id, seq, role, content, grounding_json, tier, support_decision, created_at)
+         SELECT ?2, seq, role, content, grounding_json, tier, support_decision, created_at
+         FROM chat_turns WHERE session_id = ?1 AND seq <= ?3 ORDER BY seq",
+        params![source_id, branch_id, through_seq],
+    )?;
+    crate::audit::record(
+        &tx,
+        crate::audit::AuditKind::Chat,
+        actor,
+        &new_key,
+        AuditStatus::Ok,
+        "chat_session_branch",
+    );
+    let row = read_session_row(&tx, branch_id)?;
+    tx.commit()?;
+    Ok(row)
+}
+
 /// Erase a session — turns + row in ONE transaction, audited. The erasure
 /// posture: hard delete, because a soft-deleted transcript keeps data the
 /// user asked to remove. The SAME refusal for an unknown key and a foreign
@@ -818,6 +894,77 @@ mod tests {
             rename_session(&mut conn, &OwnerScope::unrestricted(), "s-r", "   ", OWNER),
             Err(ChatSessionError::InvalidLabel(0))
         ));
+    }
+
+    /// BRANCH: the copy ends at the chosen answer and carries its rows
+    /// whole, the source does not move, and each refusal writes nothing.
+    #[test]
+    fn a_branch_copies_up_to_the_answer_and_leaves_the_source_alone() {
+        let mut conn = db();
+        for (i, (q, a)) in [("q1", "a1"), ("q2", "a2"), ("q3", "a3")]
+            .iter()
+            .enumerate()
+        {
+            persist_turn_pair(
+                &mut conn,
+                "s-src",
+                OWNER,
+                q,
+                a,
+                Some("{\"hits\":[]}"),
+                Some("afm3-core"),
+                Some("supported"),
+                T0 + i as i64,
+            )
+            .unwrap();
+        }
+        let all = OwnerScope::unrestricted();
+        let (source, _) = list_turns(&conn, &all, "s-src", 50, 0).unwrap();
+
+        let row = branch_session(&mut conn, &all, "s-src", "s-new", 4, "admin", T0 + 99).unwrap();
+        assert_eq!((row.session_key.as_str(), row.turn_count), ("s-new", 2));
+        assert_eq!((row.label.as_str(), row.last_turn_at), ("q1", T0 + 99));
+        let (copied, total) = list_turns(&conn, &all, "s-new", 50, 0).unwrap();
+        assert_eq!((copied.as_slice(), total), (&source[..4], 4));
+        assert_eq!(list_turns(&conn, &all, "s-src", 50, 0).unwrap().0, source);
+
+        // An Admin's branch of a person's chat stays that person's.
+        assert_eq!(list_sessions(&conn, &narrowed(OWNER), 20, 0).unwrap().1, 2);
+        // The branch is a live session: the next turn continues its seq.
+        persist_turn_pair(&mut conn, "s-new", OWNER, "q", "a", None, None, None, T0).unwrap();
+        assert_eq!(list_turns(&conn, &all, "s-new", 50, 0).unwrap().0[5].seq, 6);
+
+        let mut refused = |scope: &OwnerScope, from: &str, to: &str, seq: i64| {
+            branch_session(&mut conn, scope, from, to, seq, OTHER, T0).unwrap_err()
+        };
+        for seq in [0, 3, 7] {
+            assert!(matches!(
+                refused(&all, "s-src", "s-x", seq),
+                ChatSessionError::InvalidBranchPoint
+            ));
+        }
+        assert!(matches!(
+            refused(&all, "s-src", "s-new", 2),
+            ChatSessionError::SessionExists
+        ));
+        assert!(matches!(
+            refused(&narrowed(OTHER), "s-src", "s-x", 2),
+            ChatSessionError::SessionNotFound
+        ));
+        assert!(matches!(
+            refused(&all, "s-src", "two words", 2),
+            ChatSessionError::InvalidKey
+        ));
+        assert_eq!(list_sessions(&conn, &all, 20, 0).unwrap().1, 2);
+        // The source's create and three turns, the branch, the turn after it.
+        let audited: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE kind='chat'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 6, "one branch, one audit row; a refusal has none");
     }
 
     /// DELETE: turns + session in ONE tx, audited, and the count is the

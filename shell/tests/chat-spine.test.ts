@@ -1226,7 +1226,19 @@ describe('the envelope law', () => {
 		// The store edition's own port (2026-12-16): the same day's connect
 		// form left again, the gate and Restart follow the port the core
 		// names → 1_840_816 gzipped (+77 over 1_840_739). Named act.
-		const R0_BASELINE = 1_840_816;
+		//
+		// AND AGAIN (2026-12-17, the native Mac round): NEW SURFACE, named: the
+		// system's own icons with their drawn fallbacks (`icons.ts`,
+		// `SystemIcon.svelte`; about 4.8 KB of it, measured by building
+		// without them), the row under each answer (copy, branch, pin, read
+		// aloud, age), the Dictate button, the accent bridge, and 10 keys × five
+		// locales → 1_849_780 gzipped (+8,964). Then Settings → Appearance:
+		// the iTerm2 theme reader, the appearance store, its pane, and 13
+		// keys × five locales → 1_854_376 (+4,596). Then the side chat (its
+		// panel, store and button), Talk (the listen-ask-read loop, its button
+		// and failure line), and 12 keys × five locales → 1_858_511 (+4,135).
+		// Named act, midpoint moves.
+		const R0_BASELINE = 1_858_511;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

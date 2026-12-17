@@ -3,7 +3,7 @@
  * the kernel enforces).
  */
 
-import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
+import { ShieldCheckIcon } from '#lib/icons.js';
 import type { ExtensionManifest } from './types.js';
 
 export const coreGovernance: ExtensionManifest = {

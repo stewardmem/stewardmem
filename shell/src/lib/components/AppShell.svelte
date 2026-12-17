@@ -28,13 +28,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import ListTreeIcon from '@lucide/svelte/icons/list-tree';
-	import MessageSquareIcon from '@lucide/svelte/icons/message-square';
-	import PanelLeftIcon from '@lucide/svelte/icons/panel-left';
-	import PencilIcon from '@lucide/svelte/icons/pencil';
-	import PlusIcon from '@lucide/svelte/icons/plus';
-	import SettingsIcon from '@lucide/svelte/icons/settings';
-	import Trash2Icon from '@lucide/svelte/icons/trash-2';
+	import { ListTreeIcon, MessageSquareIcon, PanelLeftIcon, PencilIcon, ComposeIcon, SettingsIcon, Trash2Icon } from '#lib/icons.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { CommandPalette, type PaletteGroup } from '#lib/components/ui/command/index.js';
 	import { Dialog } from '#lib/components/ui/dialog/index.js';
@@ -58,6 +52,9 @@
 		type SessionGroup,
 		type SessionSummary
 	} from '#lib/shell/sessions.svelte.js';
+	import { relativeTime } from '#lib/shell/relative-time.js';
+	import { sideChat } from '#lib/shell/side-chat.svelte.js';
+	import SideChat from '#lib/components/chat/SideChat.svelte';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 	import {
 		currentCredentialEpoch,
@@ -73,6 +70,7 @@
 	// event, and the palette all NAVIGATE.
 
 	let { children } = $props();
+	const side = $derived(sideChat());
 
 	function onKeydown(event: KeyboardEvent): void {
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -213,22 +211,6 @@
 	// plan 21 §1's law).
 	const sessionRows = $derived(currentSessions());
 	const activeSessionKey = $derived(currentActiveKey());
-
-	/** Relative time, LOCALE-AWARE: `Intl.RelativeTimeFormat` over the
-	 * paraglide locale (the shared session locale — the settings picker
-	 * writes the same source), never hand-rolled English (the i18n pin reds
-	 * those). */
-	function relativeTime(unixSeconds: number): string {
-		const rtf = new Intl.RelativeTimeFormat(currentLocaleCode(), { numeric: 'auto' });
-		const deltaSeconds = unixSeconds - Math.floor(Date.now() / 1000);
-		const minutes = Math.round(deltaSeconds / 60);
-		if (Math.abs(minutes) < 60) return rtf.format(minutes, 'minute');
-		const hours = Math.round(deltaSeconds / 3600);
-		if (Math.abs(hours) < 24) return rtf.format(hours, 'hour');
-		const days = Math.round(deltaSeconds / 86400);
-		if (Math.abs(days) < 30) return rtf.format(days, 'day');
-		return rtf.format(Math.round(deltaSeconds / (86400 * 30)), 'month');
-	}
 
 	/** The row's name: the renamed label if the user gave one, else the
 	 * kernel-agnostic "session" sentence — the SNIPPET-first design lives
@@ -544,7 +526,7 @@
 	// threads hidden drops its track AND the divider (the S-4 sliver law).
 	style="grid-template-columns: {collapsed
 		? '60px minmax(0, 1fr)'
-		: `60px ${layout.width}px 5px minmax(0, 1fr)`}"
+		: `60px ${layout.width}px 5px minmax(0, 1fr)`}{side ? ' 360px' : ''}"
 >
 	<!-- THE ICON RAIL (the Codex shape, the operator's call 2026-10-30):
 	     permanent, fixed-width, ZERO chrome text — every control is an icon
@@ -553,7 +535,8 @@
 			 (right-click). -->
 	<aside
 		data-slot="sidebar"
-		class="relative flex min-h-0 flex-col items-center border-r border-sidebar-border bg-sidebar pt-[calc(var(--titlebar-inset)+0.75rem)] pb-2"
+		class="relative flex min-h-0 flex-col items-center border-sidebar-border bg-sidebar pt-[calc(var(--titlebar-inset)+0.75rem)] pb-2"
+		class:border-r={collapsed}
 		aria-label={m['shell.sidebar']()}
 	>
 		<!-- The traffic lights sit over this rail at the window's top-left.
@@ -575,7 +558,7 @@
 				title={m['shell.new_chat']()}
 				onclick={newChat}
 			>
-				<PlusIcon aria-hidden="true" />
+				<ComposeIcon aria-hidden="true" />
 			</Button>
 		</div>
 
@@ -607,7 +590,7 @@
 								data-testid="nav-{item.id}"
 								aria-current={active ? 'page' : undefined}
 								title={m[item.labelKey]()}
-								class="relative grid size-9 place-items-center rounded-lg transition-colors
+								class="relative grid size-(--row-h) place-items-center rounded-lg transition-colors
 									{active
 									? 'bg-sidebar-active text-foreground'
 									: 'text-muted-foreground hover:bg-sidebar-hover hover:text-foreground'}"
@@ -707,6 +690,14 @@
 			data-testid="threads-column"
 			class="flex min-h-0 flex-col border-r border-sidebar-border bg-sidebar"
 		>
+			<!-- The window buttons are wider than the rail and reach over this
+			     column: its first row starts below them. -->
+			<div
+				class="shrink-0"
+				style="height: var(--titlebar-inset)"
+				data-tauri-drag-region
+				aria-hidden="true"
+			></div>
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
 				class="min-h-0 flex-1 overflow-y-auto"
@@ -731,7 +722,7 @@
 							<div class="px-2.5 pb-1 pt-3 text-[11px] font-medium text-muted-foreground">
 								{m[`chat.sessions.group.${group.id}`]()}
 							</div>
-							<ul class="grid gap-0.5">
+							<ul class="grid grid-cols-1 gap-0.5">
 								{#each group.rows as row (row.session_key)}
 									{@const active = row.session_key === activeSessionKey}
 									{@const name = rowName(row.label)}
@@ -759,8 +750,8 @@
 												data-testid="session-row"
 												data-active={active ? 'true' : 'false'}
 												aria-current={active ? 'true' : undefined}
-												title={relativeTime(row.last_turn_at)}
-												class="group flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-hover hover:text-foreground {active
+												title={relativeTime(row.last_turn_at, currentLocaleCode())}
+												class="group flex h-(--row-h) w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-hover hover:text-foreground {active
 												? 'bg-sidebar-active text-foreground'
 												: ''}"
 												onclick={() => activateSession(row.session_key)}
@@ -770,7 +761,7 @@
 													class="sr-only"
 													data-testid="session-relative-time"
 												>
-													{relativeTime(row.last_turn_at)}
+													{relativeTime(row.last_turn_at, currentLocaleCode())}
 												</span>
 											</button>
 											<span
@@ -870,7 +861,7 @@
 		></div>
 	{/if}
 
-	<div class="flex min-h-0 min-w-0 flex-col">
+	<div class="flex min-h-0 min-w-0 flex-col bg-background">
 		<!-- The main column's own top strip: a drag region under the overlay
 		     titlebar, empty otherwise. -->
 		<div
@@ -900,6 +891,12 @@
 		     writing tier). `refreshFacts`/`refreshChain` still run — the
 		     facts still feed the dot and the about pane. -->
 	</div>
+	<!-- The side chat: a trailing column, there only while one is open. -->
+	{#if side}
+		{#key side.key}
+			<SideChat session={side.key} context={side.context} />
+		{/key}
+	{/if}
 </div>
 
 <CommandPalette

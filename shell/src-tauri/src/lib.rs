@@ -69,6 +69,9 @@ pub mod import;
 #[cfg(not(feature = "mas"))]
 pub mod rerank;
 
+mod appearance;
+mod native_text;
+mod talk;
 mod token;
 
 #[cfg(all(test, not(feature = "mas")))]
@@ -189,7 +192,28 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
         .checked(false)
         .build(app)?;
 
-    let view_submenu = SubmenuBuilder::new(app, "View")
+    // Text size, as Messages words it. The page owns the size (Settings →
+    // Appearance shows the same number); the menu only asks for a step.
+    // Only the Mac app's type scale follows the size, so only it has them.
+    let text_bigger = MenuItemBuilder::with_id("text:bigger", "Make Text Bigger")
+        .accelerator("CmdOrCtrl+=")
+        .build(app)?;
+    let text_normal = MenuItemBuilder::with_id("text:normal", "Make Text Normal Size")
+        .accelerator("CmdOrCtrl+0")
+        .build(app)?;
+    let text_smaller = MenuItemBuilder::with_id("text:smaller", "Make Text Smaller")
+        .accelerator("CmdOrCtrl+-")
+        .build(app)?;
+
+    let mut view_submenu = SubmenuBuilder::new(app, "View");
+    if cfg!(target_os = "macos") {
+        view_submenu = view_submenu
+            .item(&text_bigger)
+            .item(&text_normal)
+            .item(&text_smaller)
+            .separator();
+    }
+    let view_submenu = view_submenu
         .item(&memory_item)
         .item(&review_item)
         .item(&audit_item)
@@ -590,6 +614,91 @@ fn build_channel() -> &'static str {
     }
 }
 
+/// The user's macOS accent, as sRGB bytes: `accent` for rings and controls,
+/// `selection` for filled buttons.
+#[derive(Clone, Debug, serde::Serialize)]
+struct SystemAccent {
+    accent: [u8; 3],
+    selection: [u8; 3],
+}
+
+/// The accent chosen in System Settings. WebKit answers a page's
+/// `AccentColor` with the default blue whatever the user chose, so the core
+/// reads AppKit. `None` off macOS. Not `async`: AppKit is read on the main
+/// thread, where a synchronous command runs.
+#[tauri::command]
+fn system_accent() -> Option<SystemAccent> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSColor, NSColorSpace};
+        let bytes = |color: &NSColor| {
+            let color = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+            let byte = |part: f64| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Some([
+                byte(color.redComponent()),
+                byte(color.greenComponent()),
+                byte(color.blueComponent()),
+            ])
+        };
+        Some(SystemAccent {
+            accent: bytes(&NSColor::controlAccentColor())?,
+            selection: bytes(&NSColor::selectedContentBackgroundColor())?,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// One SF Symbol as an alpha mask: its size in ems and a base64 TIFF.
+#[derive(Clone, Debug, serde::Serialize)]
+struct SystemSymbol {
+    width: f64,
+    height: f64,
+    data: String,
+}
+
+/// The system's own icons, drawn by AppKit for the page to use as masks. A
+/// name this macOS does not know is left out and the page draws its fallback.
+/// Empty off macOS. Synchronous for the reason `system_accent` is.
+#[tauri::command]
+fn system_symbols(names: Vec<String>) -> std::collections::BTreeMap<String, SystemSymbol> {
+    names
+        .into_iter()
+        .filter_map(|name| draw_symbol(&name).map(|symbol| (name, symbol)))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn draw_symbol(name: &str) -> Option<SystemSymbol> {
+    use objc2_app_kit::{NSImage, NSImageSymbolConfiguration, NSTIFFCompression};
+    use objc2_foundation::{NSDataBase64EncodingOptions, NSString};
+    /// Large enough for the app's biggest icon on a 2x display.
+    const POINTS: f64 = 48.0;
+    /// `NSFontWeightRegular`; reading the extern constant would need `unsafe`.
+    const REGULAR: f64 = 0.0;
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(name),
+        None,
+    )?;
+    let image = image.imageWithSymbolConfiguration(
+        &NSImageSymbolConfiguration::configurationWithPointSize_weight(POINTS, REGULAR),
+    )?;
+    let size = image.size();
+    let tiff = image.TIFFRepresentationUsingCompression_factor(NSTIFFCompression::LZW, 0.0)?;
+    Some(SystemSymbol {
+        width: size.width / POINTS,
+        height: size.height / POINTS,
+        data: tiff
+            .base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0))
+            .to_string(),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn draw_symbol(_name: &str) -> Option<SystemSymbol> {
+    None
+}
+
 /// The optional Signal gateway module's local posture (PLAN_MAS_FORK §1):
 /// DESCRIBE + DETECT, nothing more. The gateway is a SEPARATE, AGPL-licensed
 /// process the user installs themselves from the website — this command
@@ -659,6 +768,8 @@ pub fn run() {
             // the ⌘, selection crosses to the webview, where the frame owns
             // the preferences surface.
             let handle = app.handle().clone();
+            // Light or dark as last chosen, before the window is first shown.
+            appearance::restore(&handle);
             let menu = build_native_menu(&handle)?;
             app.set_menu(menu.clone())?;
             // The View menu's surface toggles arrive here; muda has already
@@ -672,6 +783,13 @@ pub fn run() {
                     use tauri::Emitter;
                     if let Err(error) = _app.emit("settings://open", ()) {
                         eprintln!("settings menu event could not reach the webview: {error}");
+                    }
+                    return;
+                }
+                if let Some(step) = event.id().0.strip_prefix("text:") {
+                    use tauri::Emitter;
+                    if let Err(error) = _app.emit("appearance://text-size", step) {
+                        eprintln!("text size menu event could not reach the webview: {error}");
                     }
                     return;
                 }
@@ -781,6 +899,18 @@ pub fn run() {
             kernel_heal_credential,
             build_channel,
             signal_gateway_status,
+            system_accent,
+            system_symbols,
+            appearance::set_appearance,
+            appearance::font_families,
+            native_text::copy_text,
+            native_text::speak,
+            native_text::is_speaking,
+            native_text::stop_speaking,
+            native_text::dictation,
+            talk::talk_listen,
+            talk::talk_stop,
+            talk::talk_available,
             #[cfg(not(feature = "mas"))]
             service_install,
             #[cfg(not(feature = "mas"))]
@@ -828,4 +958,29 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod symbol_pins {
+    use super::draw_symbol;
+
+    /// A misspelled name draws nothing and the app silently shows the drawn
+    /// fallback, so every name `icons.ts` asks for is drawn here.
+    #[test]
+    fn every_icon_the_app_names_is_a_system_symbol() {
+        let names: Vec<&str> = include_str!("../../src/lib/icons.ts")
+            .split("= icon('")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+            .collect();
+        assert!(names.len() > 20, "the scan reads icons.ts: {names:?}");
+        for name in names {
+            let symbol = draw_symbol(name).unwrap_or_else(|| panic!("{name} is not a symbol"));
+            // A flat symbol such as `minus` is wide and short: drawn is
+            // either side reaching past a third of the point size.
+            assert!(symbol.width.max(symbol.height) > 0.3, "{name} is empty");
+            assert!(symbol.data.len() > 1000, "{name} carries no drawing");
+        }
+        assert!(draw_symbol("no.such.symbol").is_none());
+    }
 }

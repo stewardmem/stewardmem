@@ -67,6 +67,13 @@ tauri = { version = "2.13.0", features = ["test"] }
 # The login-keychain implementation: `keychain` (legacy login keychain), NOT
 # `protected` (data-protection keychain — entitlements/access groups are III-5).
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
+# The user's accent colour (WebKit hides it from pages and answers the default
+# blue), the SF Symbols (no page can name them), the installed font families,
+# and `native_text`: clipboard, speech, Dictation. All three crates are already in this graph through tauri;
+# these calls are the safe ones.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSBitmapImageRep", "NSColor", "NSColorSpace", "NSFontDescriptor", "NSFontManager", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSSpeechSynthesizer"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSString", "NSValue"] }
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
 
 [profile.release]
 codegen-units = 1

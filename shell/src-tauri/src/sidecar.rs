@@ -1821,16 +1821,31 @@ fn spawn_kernel(
     Ok(())
 }
 
-/// The store edition's two changes to the spawn environment: its own port,
-/// and the parent the kernel must not outlive.
+/// Where the store edition's kernel keeps downloaded models, under its own
+/// data root.
+const STORE_MODEL_CACHE_REL: &str = "models/huggingface";
+
+/// The store edition's three changes to the spawn environment: its own port,
+/// the parent the kernel must not outlive, and a model cache it may write.
+/// Without `HF_HOME` the cleared environment sends the model hub to the
+/// account's real `~/.cache/huggingface`, which the App Sandbox refuses.
 pub fn on_own_port(mut spec: SidecarCommand, port: u16, parent: u32) -> SidecarCommand {
     for (name, value) in &mut spec.env {
         if name == "BIND_PORT" {
             *value = port.to_string();
         }
     }
+    let model_cache = spec
+        .env
+        .iter()
+        .find(|(name, _)| name == "BRAIN_DATA_ROOT")
+        .map(|(_, root)| Path::new(root).join(STORE_MODEL_CACHE_REL));
     spec.env
         .push(("BRAIN_PARENT_PID".to_string(), parent.to_string()));
+    if let Some(cache) = model_cache {
+        spec.env
+            .push(("HF_HOME".to_string(), cache.display().to_string()));
+    }
     spec
 }
 

@@ -93,6 +93,11 @@ describe('the markdown document render', () => {
 		const block = container.querySelector('[data-testid="chat-code-block"]');
 		expect(block?.getAttribute('data-lang')).toBe('rust');
 		expect(block?.querySelector('code')?.textContent).toContain('fn main()');
+		// A <pre> shows every space in it: the code is all it holds, so no
+		// blank lines sit above the first line and it starts at the margin.
+		expect(block?.textContent?.startsWith('fn main()')).toBe(true);
+		const loose = [...(block?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE);
+		expect(loose).toHaveLength(0);
 	});
 
 	it('renders inline HTML as ESCAPED TEXT — the security pin', () => {

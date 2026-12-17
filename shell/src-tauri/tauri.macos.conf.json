@@ -28,6 +28,7 @@
 			"binaries/brain-server",
 			"binaries/brain-afm",
 			"binaries/shell-vision",
+			"binaries/shell-talk",
 			"binaries/gjc"
 		],
 		"resources": [

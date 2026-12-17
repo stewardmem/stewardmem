@@ -350,6 +350,14 @@ jobs:
             "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
             --sign -
 
+      # Talk's listener: the microphone key under the hardened runtime; the
+      # verify walk demands it on shell-talk and refuses it anywhere else.
+      - name: Seal shell-talk with its own entitlements
+        run: |
+          scripts/seal-talk-in-app.sh \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
+            --sign -
+
       - name: Place the metallib bundle beside brain-afm
         run: |
           scripts/stage-metallib-bundle.sh \
