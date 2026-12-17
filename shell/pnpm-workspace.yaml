@@ -45,6 +45,11 @@ allowBuilds:
   # pulled in transitively via svelte-i18n's messageformat chain. Nothing
   # functional depends on it.
   es5-ext: false
+# No pnpmfile runs here, a developer's global one included. The lockfile
+# records a checksum of every pnpmfile in effect, so a global pnpmfile made
+# each local install rewrite pnpm-lock.yaml, and the sidecar stage refuses a
+# dirty tree. This setting also skips a local .pnpmfile; the shell has none.
+ignorePnpmfile: true
 minimumReleaseAgeExclude:
   - bits-ui@2.19.3 || 2.19.5
   - cn@0.4.0
