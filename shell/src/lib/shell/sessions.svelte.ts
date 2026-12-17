@@ -186,10 +186,8 @@ function parseTurns(body: unknown): { turns: StoredTurn[]; total: number } | nul
 /** Mint a fresh session key: `s-` + 8 hex. Client-side only — the key is
  * never SENT until a turn names it (the lazy law's client half). */
 export function mintSessionKey(): string {
-	const hex = () => Math.floor(Math.random() * 16).toString(16);
-	let suffix = '';
-	for (let i = 0; i < 8; i += 1) suffix += hex();
-	return `s-${suffix}`;
+	const bytes = crypto.getRandomValues(new Uint8Array(4));
+	return `s-${[...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** UI2 S11 — a row's DATE GROUP (Today / Yesterday / Previous 7 days /

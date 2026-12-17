@@ -179,6 +179,31 @@ test('text for other apps keeps the words and links, and drops the app around th
 	expect(spokenText(root)).toBe('See the page\none\ntwo');
 });
 
+test('a pasted link keeps only a web or mail address, and no comment survives', () => {
+	const root = document.createElement('div');
+	root.innerHTML =
+		'<p><button class="chat-link" title="javascript:alert(1)">bad</button> ' +
+		'<button class="chat-link" title="mailto:a@example.com">mail</button> ' +
+		'<button class="chat-link" title="not a url">odd</button>' +
+		'<!--<!-- --><!-- x --></p>';
+	const html = richText(root);
+	expect(html).not.toContain('javascript');
+	expect(html).toContain('<a href="mailto:a@example.com">mail</a>');
+	expect(html).toContain('bad');
+	expect(html).toContain('odd');
+	expect(html).not.toContain('<!--');
+});
+
+test('a minted chat key is s- and eight hex digits from the system random source', async () => {
+	const { mintSessionKey } = await import('../src/lib/shell/sessions.svelte.js');
+	const spy = vi.spyOn(crypto, 'getRandomValues');
+	const keys = new Set(Array.from({ length: 50 }, () => mintSessionKey()));
+	expect(spy).toHaveBeenCalled();
+	spy.mockRestore();
+	expect(keys.size).toBe(50);
+	for (const key of keys) expect(key).toMatch(/^s-[0-9a-f]{8}$/);
+});
+
 test('an age is told in the reader’s language', () => {
 	const now = 1_800_000_000_000;
 	expect(relativeTime(1_800_000_000 - 17 * 3600, 'en', now)).toBe('17 hours ago');
