@@ -24,6 +24,10 @@
 //! FK-children map for the `knowledge` parent DELETE (declared FKs,
 //! `PRAGMA foreign_keys=ON`):
 //! - `embeddings.knowledge_id` → ON DELETE CASCADE (auto, no statement);
+//! - `knowledge_support.knowledge_id` → ON DELETE CASCADE (auto). This
+//!   primitive deletes the chunk whoever states it; a caller that withdraws
+//!   ONE source or owner asks `service::chunk_support::split` first and passes
+//!   only the chunks nobody else states;
 //! - `relationships.knowledge_id` → ON DELETE SET NULL, rows deleted
 //!   explicitly above (the SET NULL alone would orphan PII-named entities);
 //! - `evidence_links.from/to_chunk`, `proposals.conflict_with`,
@@ -110,17 +114,6 @@ pub fn purge_chunk_ids(
     // to this purge are untouched.
     let mut affected_entities: HashSet<i64> = HashSet::new();
     for id in ids {
-        // Capture the entity ids this chunk's relationships reference (the only
-        // reliable link — `entities` has no `knowledge_id` column).
-        if let Ok(mut s) = tx.prepare(
-            "SELECT from_entity_id FROM relationships WHERE knowledge_id = ?1
-             UNION SELECT to_entity_id FROM relationships WHERE knowledge_id = ?1",
-        ) && let Ok(rows) = s.query_map([id], |r| r.get::<_, i64>(0))
-        {
-            for e in rows.flatten() {
-                affected_entities.insert(e);
-            }
-        }
         // Capture a SHA-256 of the row content for the tombstone before
         // deletion (the deletion registry's digest of
         // DELETED content must not be an offline-brute-forceable xxh3-64 —
@@ -151,10 +144,7 @@ pub fn purge_chunk_ids(
             "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",
             params![id],
         )?;
-        tx.execute(
-            "DELETE FROM relationships WHERE knowledge_id = ?1",
-            params![id],
-        )?;
+        remove_chunk_edges(tx, *id, &mut affected_entities)?;
         tx.execute(
             "DELETE FROM evidence_links WHERE from_chunk = ?1 OR to_chunk = ?1",
             params![id],
@@ -206,13 +196,48 @@ pub fn purge_chunk_ids(
         }
     }
 
-    // orphan-entity sweep. An entity referenced by a purged chunk
-    // whose relationships are now all gone is erased too — an entity *name* can
-    // itself be PII (a person/email/account label), so "memory you can see,
-    // approve, and erase" must not leave a graph node behind after erasure.
-    // Scoped to the affected set + the "no remaining relationship" guard, so a
-    // shared entity still linked to surviving knowledge survives. Best-effort.
-    for e in &affected_entities {
+    sweep_orphan_entities(tx, &affected_entities)?;
+
+    Ok(purged)
+}
+
+/// Delete a chunk's graph edges and add the entities they named to `affected`
+/// for [`sweep_orphan_entities`]. Shared with `service::chunk_support`, which
+/// drops the edges a withdrawn writer brought while the chunk itself stays.
+pub(crate) fn remove_chunk_edges(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    affected: &mut HashSet<i64>,
+) -> rusqlite::Result<()> {
+    // Capture the entity ids this chunk's relationships reference (the only
+    // reliable link — `entities` has no `knowledge_id` column).
+    if let Ok(mut s) = tx.prepare(
+        "SELECT from_entity_id FROM relationships WHERE knowledge_id = ?1
+         UNION SELECT to_entity_id FROM relationships WHERE knowledge_id = ?1",
+    ) && let Ok(rows) = s.query_map([id], |r| r.get::<_, i64>(0))
+    {
+        for e in rows.flatten() {
+            affected.insert(e);
+        }
+    }
+    tx.execute(
+        "DELETE FROM relationships WHERE knowledge_id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// orphan-entity sweep. An entity referenced by a purged chunk
+/// whose relationships are now all gone is erased too — an entity *name* can
+/// itself be PII (a person/email/account label), so "memory you can see,
+/// approve, and erase" must not leave a graph node behind after erasure.
+/// Scoped to the affected set + the "no remaining relationship" guard, so a
+/// shared entity still linked to surviving knowledge survives. Best-effort.
+pub(crate) fn sweep_orphan_entities(
+    tx: &rusqlite::Transaction<'_>,
+    affected: &HashSet<i64>,
+) -> rusqlite::Result<()> {
+    for e in affected {
         let alive: i64 = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM relationships
@@ -233,8 +258,7 @@ pub fn purge_chunk_ids(
             tx.execute("DELETE FROM entities WHERE id = ?1", params![e])?;
         }
     }
-
-    Ok(purged)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -293,6 +293,7 @@ fn dsar_locate_attributes_each_derived_to_its_true_root() {
     let mut db = Connection::open_in_memory().expect("db");
     db.execute_batch(
         "CREATE TABLE knowledge(id INTEGER PRIMARY KEY, owner TEXT);
+         CREATE TABLE knowledge_support(knowledge_id INTEGER, owner TEXT);
          CREATE TABLE evidence_links(
            id INTEGER PRIMARY KEY,
            kind TEXT,

@@ -331,6 +331,7 @@ pub async fn post_dsar(
                 tombstones: 0,
                 dsar_rows: 0,
                 workflow_rows: runs.iter().map(|r| r.workflow_rows).sum(),
+                kept: runs.iter().map(|r| r.kept.len()).sum(),
                 dry_run: true,
             };
             for r in &runs {
@@ -352,12 +353,14 @@ pub async fn post_dsar(
         let mut purged_ids = cross_ids;
         let mut found_count = 0;
         let mut held: Vec<serde_json::Value> = Vec::new();
+        let mut kept: Vec<i64> = Vec::new();
         let mut tombstone_root: Option<i64> = None;
         let mut ledger_id: Option<i64> = None;
         for r in &runs {
             found_count += r.roots + r.derived;
             purged_ids.extend(r.purged_ids.iter().copied());
             held.extend(r.held.iter().cloned());
+            kept.extend(r.kept.iter().copied());
             // Prefer the ledger-bearing (global) run's root as the certificate
             // anchor — the registry of record — falling back to any domain.
             if r.ledger_id.is_some() || tombstone_root.is_none() {
@@ -371,6 +374,7 @@ pub async fn post_dsar(
             found_count,
             purged_ids,
             held,
+            kept,
             jur_for_cert.as_deref(),
             mech_for_cert.as_deref(),
             tombstone_root,
@@ -558,6 +562,7 @@ pub(crate) async fn run_dsar_subject(
                     tombstones: run.tombstones,
                     dsar_rows: run.dsar_rows,
                     workflow_rows: run.workflow_rows,
+                    kept: run.kept.len(),
                     dry_run: true,
                 }),
             });
@@ -590,6 +595,7 @@ pub(crate) async fn run_dsar_subject(
             run.roots + run.derived,
             run.purged_ids,
             run.held,
+            run.kept,
             jurisdiction.as_deref(),
             mech_for_cert.as_deref(),
             run.tombstone_root,

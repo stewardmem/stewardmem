@@ -82,9 +82,10 @@
 
 pub mod sweep;
 
+use crate::service::chunk_support::{self, Party};
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Max derived_from walk depth for a DSAR purge. Derived chains are operator-
 /// created and short (see `consolidate.rs`); a bounded walk keeps the tx small.
@@ -128,6 +129,13 @@ impl From<rusqlite::Error> for DsarError {
     }
 }
 
+impl From<chunk_support::SupportError> for DsarError {
+    fn from(e: chunk_support::SupportError) -> Self {
+        let chunk_support::SupportError::Database(m) = e;
+        DsarError::Database(m)
+    }
+}
+
 impl From<crate::service::purge::PurgeError> for DsarError {
     fn from(e: crate::service::purge::PurgeError) -> Self {
         match e {
@@ -159,6 +167,9 @@ pub struct Footprint {
     /// Governed-workflow rows a live purge would reach (matched runs +
     /// their dependents; frozen runs counted as matched).
     pub workflow_rows: usize,
+    /// Located chunks a live purge would keep, because another owner or
+    /// source states the same text. 0 for an export.
+    pub kept: usize,
     pub dry_run: bool,
 }
 
@@ -364,8 +375,11 @@ fn collect_ids(tx: &rusqlite::Transaction, sql: &str, param: &str) -> Result<Vec
     Ok(rows.flatten().collect())
 }
 
-/// Locate every record for a DSAR subject: content rows by `owner`, plus all
-/// transitive `derived_from` descendants (bounded by `DERIVED_MAX_DEPTH`).
+/// Locate every record for a DSAR subject: the chunks they state (as the row's
+/// `owner`, or as an additional owner of a shared chunk), plus all transitive
+/// `derived_from` descendants (bounded by `DERIVED_MAX_DEPTH`) of the rows
+/// they OWN. A shared chunk someone else owns has that person's descendants,
+/// which are not this subject's to receive.
 /// Returns `(root_ids, derived_pairs)` where each derived pair is
 /// `(derived_id, root_id)` — the purge stamps `origin_id` so the deletion
 /// registry can point a derived chunk back at the subject's root record.
@@ -374,16 +388,32 @@ pub fn dsar_locate(
     tx: &rusqlite::Transaction,
     subject: &str,
 ) -> Result<(Vec<i64>, Vec<(i64, i64)>), DsarError> {
-    let roots: Vec<i64> = collect_ids(tx, "SELECT id FROM knowledge WHERE owner = ?1", subject)?;
+    let roots = chunk_support::chunk_ids(tx, Party::Owner(subject))?;
+    let derived = derived_closure(tx, &owned_ids(tx, subject)?, &roots)?;
+    Ok((roots, derived))
+}
+
+/// The rows whose own `owner` column is the subject (first writer only).
+fn owned_ids(tx: &rusqlite::Transaction, subject: &str) -> Result<Vec<i64>, DsarError> {
+    collect_ids(tx, "SELECT id FROM knowledge WHERE owner = ?1", subject)
+}
+
+/// The `derived_from` descendants of `seeds` as `(derived_id, seed_id)`.
+/// `roots` are never reported as descendants: each is located in its own right.
+fn derived_closure(
+    tx: &rusqlite::Transaction,
+    seeds: &[i64],
+    roots: &[i64],
+) -> Result<Vec<(i64, i64)>, DsarError> {
     let mut derived: Vec<(i64, i64)> = Vec::new(); // (derived_id, root_id)
-    let mut seen: std::collections::HashSet<i64> = roots.iter().copied().collect();
+    let mut seen: HashSet<i64> = roots.iter().copied().collect();
     // Frontier carries each hop's ORIGIN root so a multi-root subject's
     // descendants attribute to the root they actually descend from. The
     // previous shape collapsed every derived chunk onto `roots[0]`, which
     // kept the purge complete (all pairs rode the first root's closure)
     // but wrote the wrong `origin_id` into the deletion registry for any
     // subject owning more than one row.
-    let mut frontier: Vec<(i64, i64)> = roots.iter().map(|r| (*r, *r)).collect();
+    let mut frontier: Vec<(i64, i64)> = seeds.iter().map(|r| (*r, *r)).collect();
     for _ in 0..DERIVED_MAX_DEPTH {
         if frontier.is_empty() {
             break;
@@ -420,7 +450,76 @@ pub fn dsar_locate(
         }
         frontier = next;
     }
-    Ok((roots, derived))
+    Ok(derived)
+}
+
+/// What erasing a subject does to every chunk it reaches. Computed by reads
+/// alone, so the dry-run preview and the live purge act on the same plan.
+#[derive(Debug, Default)]
+struct ErasurePlan {
+    /// Roots nobody else states: deleted.
+    purge_roots: Vec<i64>,
+    /// Descendants nobody else states, as `(derived_id, root_id)`: deleted.
+    purge_derived: Vec<(i64, i64)>,
+    /// Roots another owner or source also states: the subject is taken off.
+    keep_roots: Vec<i64>,
+    /// Descendants somebody also states in their own right: the derivation
+    /// goes, their statement stays.
+    keep_derived: Vec<i64>,
+    /// Frozen by a legal hold, with the reasons: untouched.
+    held: HashMap<i64, Vec<String>>,
+}
+
+impl ErasurePlan {
+    fn kept(&self) -> Vec<i64> {
+        [self.keep_roots.as_slice(), self.keep_derived.as_slice()].concat()
+    }
+}
+
+/// Plan the erasure of `subject`, whose located chunks are `roots`.
+fn plan_erasure(
+    tx: &rusqlite::Transaction,
+    subject: &str,
+    roots: &[i64],
+) -> Result<ErasurePlan, DsarError> {
+    // a held id is frozen against DSAR erasure too (the WORM-lite posture):
+    // DEFERRED, so neither purged nor handed on, and listed (+ reasons) on the
+    // certificate so the subject is told *why* erasure is deferred.
+    let mut held = crate::legal_hold::active_reasons(tx, roots)?;
+    let free: Vec<i64> = roots
+        .iter()
+        .filter(|id| !held.contains_key(id))
+        .copied()
+        .collect();
+    let root_split = chunk_support::split(tx, Party::Owner(subject), &free)?;
+    // A descendant follows its root: it goes when the root goes (or is frozen
+    // in the subject's name), and stays when the root stays, because the text
+    // it was derived from is still stated by someone else.
+    let staying: HashSet<i64> = root_split.keep.iter().copied().collect();
+    let seeds: Vec<i64> = owned_ids(tx, subject)?
+        .into_iter()
+        .filter(|id| !staying.contains(id))
+        .collect();
+    let derived = derived_closure(tx, &seeds, roots)?;
+    let derived_ids: Vec<i64> = derived.iter().map(|(id, _)| *id).collect();
+    let held_derived = crate::legal_hold::active_reasons(tx, &derived_ids)?;
+    let free_derived: Vec<i64> = derived_ids
+        .into_iter()
+        .filter(|id| !held_derived.contains_key(id))
+        .collect();
+    let derived_split = chunk_support::split(tx, Party::FirstWriter, &free_derived)?;
+    let going: HashSet<i64> = derived_split.delete.into_iter().collect();
+    held.extend(held_derived);
+    Ok(ErasurePlan {
+        purge_roots: root_split.delete,
+        purge_derived: derived
+            .into_iter()
+            .filter(|(id, _)| going.contains(id))
+            .collect(),
+        keep_roots: root_split.keep,
+        keep_derived: derived_split.keep,
+        held,
+    })
 }
 
 /// build the portable export bundle (the JSON a live purge embeds
@@ -433,13 +532,24 @@ pub fn build_export_bundle(
     derived: &[(i64, i64)],
 ) -> Result<String, DsarError> {
     let mut rows: Vec<serde_json::Value> = Vec::new();
+    // A shared chunk somebody else owns discloses the SUBJECT's statement of it
+    // (when, on what basis, from where), never the owner's.
     let mut stmt = tx.prepare(
-        "SELECT id, content, node_kind, assertion_kind, confidence,
-                owner, observed_at, valid_from, valid_to, lawful_basis, purpose, origin
-         FROM knowledge WHERE id IN (?1)",
+        "SELECT k.id, k.content, k.node_kind, k.assertion_kind, k.confidence,
+                IIF(s.id IS NULL, k.owner, s.owner),
+                IIF(s.id IS NULL, k.observed_at, s.observed_at),
+                k.valid_from, k.valid_to,
+                IIF(s.id IS NULL, k.lawful_basis, s.lawful_basis),
+                IIF(s.id IS NULL, k.purpose, s.purpose),
+                IIF(s.id IS NULL, k.origin, s.origin)
+         FROM knowledge k
+         LEFT JOIN knowledge_support s ON s.id = (
+             SELECT MIN(id) FROM knowledge_support
+              WHERE knowledge_id = k.id AND owner = ?2 AND k.owner IS NOT ?2)
+         WHERE k.id = ?1",
     )?;
     for id in roots.iter().chain(derived.iter().map(|(d, _)| d)) {
-        let q = stmt.query_map(params![id], |row| {
+        let q = stmt.query_map(params![id, subject], |row| {
             // The bundle rides the read seam (fetch-only strip: invisible
             // Unicode, markdown image/anchor refs, hostile elements,
             // sentinels — never a content substitute): a DPO's ticketing or
@@ -646,7 +756,9 @@ pub fn purge_promoted_proposals(
 /// the honest physical-purge posture to disclose on the
 /// deletion certificate (the strict domain's certificate states
 /// secure_delete). `feedback_rows` names the suggestion-feedback erasure arm
-/// so the certified census carries it explicitly.
+/// so the certified census carries it explicitly. `kept` names the chunks the
+/// subject was taken off but which stay, because another owner or source
+/// states the same text: an erasure that keeps text must say so.
 #[allow(clippy::too_many_arguments)]
 pub fn certificate_json(
     subject: &str,
@@ -654,6 +766,7 @@ pub fn certificate_json(
     found_count: usize,
     purged_ids: Vec<i64>,
     held: Vec<serde_json::Value>,
+    kept: Vec<i64>,
     jurisdiction: Option<&str>,
     mechanism: Option<&str>,
     tombstone_root: Option<i64>,
@@ -669,6 +782,7 @@ pub fn certificate_json(
         "purged_ids": purged_ids,
         "region": crate::storage_layout::region(),
         "held_ids": held,
+        "kept_ids": kept,
         "jurisdiction": jurisdiction,
         "mechanism": mechanism,
         "tombstone_root": tombstone_root,
@@ -703,6 +817,9 @@ pub struct DsarRun {
     /// with their reasons — listed on the certificate as the why. A held id
     /// is never purged here.
     pub held: Vec<serde_json::Value>,
+    /// Chunks the subject was taken off that stay, because another owner or
+    /// source states the same text (a preview lists what a purge would keep).
+    pub kept: Vec<i64>,
     /// This pool's export bundle (cross-domain aggregate input).
     pub bundle: Option<String>,
     /// `Some(ledger row id)` when this pool wrote the ledger row (global).
@@ -767,8 +884,24 @@ pub fn run_pool(
     };
     let tx = conn.transaction()?;
 
-    // 1. Locate: owner rows + transitive derived_from descendants.
+    // 1. Locate: the subject's chunks + transitive derived_from descendants.
     let (roots, derived) = dsar_locate(&tx, subject)?;
+    let erases = matches!(action, "purge" | "both");
+    let plan = if erases {
+        plan_erasure(&tx, subject, &roots)?
+    } else {
+        ErasurePlan::default()
+    };
+    let kept = plan.kept();
+    // What this run reached beyond the roots. An erasure counts what its plan
+    // covers, so found = purged + held + kept on the certificate.
+    let derived_count = if erases {
+        let root_set: HashSet<i64> = roots.iter().copied().collect();
+        let held_derived = plan.held.keys().filter(|id| !root_set.contains(id));
+        plan.purge_derived.len() + plan.keep_derived.len() + held_derived.count()
+    } else {
+        derived.len()
+    };
 
     // 2. Export bundle (portable JSON; raw PII is never included). Shared by
     //    the live purge path and the dry-run preview — the same SELECT.
@@ -808,7 +941,7 @@ pub fn run_pool(
         };
         return Ok(DsarRun {
             roots: roots.len(),
-            derived: derived.len(),
+            derived: derived_count,
             export_rows,
             tombstones: tombstones as usize,
             dsar_rows: dsar_rows as usize,
@@ -816,6 +949,7 @@ pub fn run_pool(
             feedback_rows: 0,
             purged_ids: Vec::new(),
             held: Vec::new(),
+            kept,
             bundle: None,
             ledger_id: None,
             tombstone_root: None,
@@ -830,60 +964,21 @@ pub fn run_pool(
     let mut workflow_rows = 0;
     let mut feedback_rows = 0;
     if matches!(action, "purge" | "both") {
-        // a held id is frozen against DSAR erasure too
-        // (the WORM-lite posture). The subject's located set that is under an
-        // active legal hold is DEFERRED — not purged — and listed (+ reasons)
-        // on the certificate so the subject is told *why* erasure is deferred.
-        let all_targets: Vec<i64> = roots
-            .iter()
-            .copied()
-            .chain(derived.iter().map(|(d, _)| *d))
-            .collect();
-        let held_map = crate::legal_hold::active_reasons(&tx, &all_targets)?;
-        let deferred: std::collections::HashSet<i64> = held_map.keys().copied().collect();
-        for (kid, reasons) in &held_map {
+        for (kid, reasons) in &plan.held {
             held.push(serde_json::json!({ "id": kid, "reasons": reasons }));
         }
-        let free = |ids: &[i64]| {
-            ids.iter()
-                .filter(|i| !deferred.contains(i))
-                .copied()
-                .collect::<Vec<_>>()
-        };
-        for root in &roots {
-            let closure: Vec<i64> = derived
-                .iter()
-                .filter(|(_, r)| r == root)
-                .map(|(d, _)| *d)
-                .collect();
-            if !closure.is_empty() {
-                purged_ids.extend(free(&closure).iter().copied());
-            }
-        }
-        let _ = crate::service::purge::purge_chunk_ids(
+        crate::service::purge::purge_chunk_ids(
             &tx,
-            &free(&roots),
+            &plan.purge_roots,
             now,
             &format!("owner:{subject}"),
             None,
         )?;
-        for root in &roots {
-            let closure: Vec<i64> = derived
-                .iter()
-                .filter(|(_, r)| r == root)
-                .map(|(d, _)| *d)
-                .collect();
-            if !closure.is_empty() {
-                let _ = crate::service::purge::purge_chunk_ids(
-                    &tx,
-                    &free(&closure),
-                    now,
-                    "derived",
-                    Some(*root),
-                )?;
-            }
+        for (id, root) in &plan.purge_derived {
+            crate::service::purge::purge_chunk_ids(&tx, &[*id], now, "derived", Some(*root))?;
         }
-        purged_ids.extend(free(&roots).iter().copied());
+        purged_ids.extend(plan.purge_derived.iter().map(|(id, _)| *id));
+        purged_ids.extend(plan.purge_roots.iter().copied());
     }
 
     // trace residue sweep. The trace no longer
@@ -951,7 +1046,16 @@ pub fn run_pool(
     // `openapi.yaml`), and a certificate field nothing consumes would be a
     // field no one verifies.
     if matches!(action, "purge" | "both") {
-        let proposals_purged = purge_promoted_proposals(&tx, &purged_ids)?;
+        // A kept chunk the subject wrote first still has the subject's own
+        // proposal behind it, so that one goes too. Read before the release
+        // below, which moves the next writer onto the row.
+        let owned: HashSet<i64> = owned_ids(&tx, subject)?.into_iter().collect();
+        let mut theirs = purged_ids.clone();
+        theirs.extend(plan.keep_roots.iter().filter(|id| owned.contains(id)));
+        theirs.extend(&plan.keep_derived);
+        let proposals_purged = purge_promoted_proposals(&tx, &theirs)?;
+        chunk_support::release(&tx, Party::Owner(subject), &plan.keep_roots, actor)?;
+        chunk_support::release(&tx, Party::FirstWriter, &plan.keep_derived, actor)?;
         if proposals_purged > 0 {
             tracing::info!(
                 proposals = proposals_purged,
@@ -1050,7 +1154,7 @@ pub fn run_pool(
 
     Ok(DsarRun {
         roots: roots.len(),
-        derived: derived.len(),
+        derived: derived_count,
         export_rows: 0,
         tombstones: 0,
         dsar_rows: 0,
@@ -1060,7 +1164,12 @@ pub fn run_pool(
         held,
         bundle: export_bundle,
         ledger_id,
-        tombstone_root: roots.first().copied(),
+        // the first root that did not stay: a kept chunk has no tombstone.
+        tombstone_root: {
+            let staying: HashSet<i64> = kept.iter().copied().collect();
+            roots.iter().find(|id| !staying.contains(id)).copied()
+        },
+        kept,
         remanence,
     })
 }
@@ -1251,58 +1360,9 @@ mod tests {
     /// (deletion registry), `dsar_requests` (ledger history), and
     /// `case_notes` (the export builder's channel arm).
     fn helper_conn() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE case_notes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                domain TEXT NOT NULL,
-                run_id INTEGER NOT NULL,
-                author TEXT NOT NULL,
-                kind TEXT NOT NULL DEFAULT 'note',
-                content TEXT NOT NULL,
-                addressed_to TEXT,
-                parent_note_id INTEGER,
-                state TEXT NOT NULL DEFAULT 'visible',
-                decided_at INTEGER,
-                created_at INTEGER NOT NULL
-             );
-             CREATE TABLE knowledge (
-                id INTEGER PRIMARY KEY,
-                content TEXT,
-                content_hash TEXT,
-                node_kind TEXT DEFAULT 'chunk',
-                assertion_kind TEXT DEFAULT 'stated',
-                confidence REAL DEFAULT 0.5,
-                owner TEXT,
-                observed_at TEXT,
-                valid_from TEXT,
-                valid_to TEXT,
-                lawful_basis TEXT,
-                purpose TEXT,
-                origin TEXT
-             );
-             CREATE TABLE evidence_links (
-                kind TEXT,
-                from_chunk INTEGER,
-                to_chunk INTEGER
-             );
-             CREATE TABLE tombstones (
-                id INTEGER PRIMARY KEY,
-                reason TEXT,
-                origin_id INTEGER
-             );
-             CREATE TABLE dsar_requests (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                subject TEXT NOT NULL,
-                action TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                export_bundle TEXT,
-                certificate TEXT,
-                created_at INTEGER NOT NULL,
-                completed_at INTEGER
-             );",
-        )
-        .unwrap();
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::migration::run_migration(&mut conn, 1).unwrap();
         conn
     }
 
@@ -1319,9 +1379,9 @@ mod tests {
                  (3, 'bob chunk', 'h3', 'bob@example.com');
              INSERT INTO evidence_links(kind, from_chunk, to_chunk)
                  VALUES ('derived_from', 1, 2);
-             INSERT INTO tombstones(reason, origin_id) VALUES
-                 ('owner:alice@example.com', NULL),
-                 ('derived', 1);
+             INSERT INTO tombstones(knowledge_id, reason, origin_id) VALUES
+                 (98, 'owner:alice@example.com', NULL),
+                 (99, 'derived', 1);
              INSERT INTO dsar_requests(subject, action, status, created_at, completed_at)
                  VALUES ('alice@example.com', 'both', 'completed', 0, 0);",
         )
@@ -1355,6 +1415,7 @@ mod tests {
             tombstones: tombstones as usize,
             dsar_rows: dsar_rows as usize,
             workflow_rows: 0,
+            kept: 0,
             dry_run: true,
         };
         assert_eq!(fp.roots, 1);
@@ -1377,6 +1438,169 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM dsar_requests", [], |r| r.get(0))
             .unwrap();
         assert_eq!(led, 1, "no ledger row written");
+    }
+
+    /// One store covering every way an erasure meets a shared chunk.
+    /// alice: 1 hers alone, 2 hers first and bob's too, 3 bob's first and hers
+    /// too, 6 hers under a hold. Lineage: 4 from 1, 5 from 2, 7 from 1 but
+    /// also typed by bob.
+    fn shared_chunk_conn() -> rusqlite::Connection {
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::migration::run_migration(&mut conn, 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO knowledge(id, content, content_hash, owner, title, purpose, origin) VALUES
+                 (1, 'alice alone', 'h1', 'alice', 'alice title', 'alice purpose', 'human'),
+                 (2, 'alice then bob', 'h2', 'alice', 'alice title', 'alice purpose', 'human'),
+                 (3, 'bob then alice', 'h3', 'bob', 'bob title', 'bob purpose', 'human'),
+                 (4, 'derived from 1', 'h4', NULL, NULL, NULL, 'model'),
+                 (5, 'derived from 2', 'h5', NULL, NULL, NULL, 'model'),
+                 (6, 'alice held', 'h6', 'alice', NULL, NULL, 'human'),
+                 (7, 'derived from 1, typed by bob', 'h7', NULL, NULL, NULL, 'model');
+             INSERT INTO knowledge_support(knowledge_id, owner, title, purpose) VALUES
+                 (2, 'bob', 'bob title', 'bob purpose'),
+                 (3, 'alice', 'alice title', 'alice purpose'),
+                 (7, 'bob', 'bob title', 'bob purpose');
+             INSERT INTO evidence_links(kind, from_chunk, to_chunk) VALUES
+                 ('derived_from', 1, 4), ('derived_from', 2, 5), ('derived_from', 1, 7);
+             INSERT INTO proposals(kind, content, status, created_at, novelty, salience,
+                                   promoted_chunk_id) VALUES
+                 ('fact', 'alice proposed 2', 'approved', 1, 0, 0, 2),
+                 ('fact', 'bob proposed 3', 'approved', 1, 0, 0, 3);
+             INSERT INTO legal_holds(knowledge_id, reason, held_by, held_at)
+                 VALUES (6, 'litigation', 'dpo', 1);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn run_alice(conn: &mut rusqlite::Connection, action: &str, dry_run: bool) -> DsarRun {
+        run_pool(
+            conn, "global", "alice", action, dry_run, 1_000, true, None, false, "dpo",
+        )
+        .unwrap()
+    }
+
+    /// Erasing one person deletes what only they state, and takes them off
+    /// what somebody else also states. Nothing of theirs is left on the rows
+    /// that stay, and the numbers on the certificate add up.
+    #[test]
+    fn dsar_purge_takes_the_subject_off_a_shared_chunk_and_says_so() {
+        let mut conn = shared_chunk_conn();
+        let preview = run_alice(&mut conn, "purge", true);
+        let run = run_alice(&mut conn, "purge", false);
+
+        let sorted = |mut ids: Vec<i64>| {
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(sorted(run.purged_ids.clone()), vec![1, 4]);
+        assert_eq!(sorted(run.kept.clone()), vec![2, 3, 7]);
+        assert_eq!(run.held.len(), 1, "the held chunk is deferred");
+        assert_eq!(
+            run.roots + run.derived,
+            run.purged_ids.len() + run.held.len() + run.kept.len(),
+            "found = purged + held + kept"
+        );
+        assert_eq!(run.tombstone_root, Some(1));
+        // The preview promised exactly this.
+        assert_eq!(
+            (preview.roots, preview.derived, sorted(preview.kept)),
+            (run.roots, run.derived, sorted(run.kept.clone()))
+        );
+
+        let left: Vec<(i64, Option<String>)> = conn
+            .prepare("SELECT id, owner FROM knowledge ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let bob = || Some("bob".to_string());
+        assert_eq!(
+            left,
+            vec![
+                (2, bob()),
+                (3, bob()),
+                (5, None), // derived from text bob still states
+                (6, Some("alice".to_string())),
+                (7, bob()),
+            ]
+        );
+        // No trace of her on a row that stayed, the hold aside.
+        for (table, key) in [("knowledge", "id"), ("knowledge_support", "knowledge_id")] {
+            let residue: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM {table} WHERE {key} <> 6
+                            AND (owner = 'alice' OR title LIKE '%alice%' OR purpose LIKE '%alice%')"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(residue, 0, "{table}");
+        }
+        // Her own proposal behind a kept chunk goes; bob's stays.
+        let proposals: Vec<String> = conn
+            .prepare("SELECT content FROM proposals")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(proposals, vec!["bob proposed 3".to_string()]);
+        let scan = crate::service::ingest::verify_governance(&conn).unwrap();
+        assert_eq!(scan.tampered.len(), 0, "the handed-on rows re-hash");
+
+        let certificate: serde_json::Value = serde_json::from_str(&certificate_json(
+            "alice",
+            "purge",
+            run.roots + run.derived,
+            run.purged_ids,
+            run.held,
+            run.kept,
+            None,
+            None,
+            run.tombstone_root,
+            "now",
+            None,
+            "logical",
+            0,
+        ))
+        .unwrap();
+        assert_eq!(certificate["kept_ids"].as_array().unwrap().len(), 3);
+
+        // Bob next: his are the last names, so now the text goes.
+        let run = run_pool(
+            &mut conn, "global", "bob", "purge", false, 1_001, true, None, false, "dpo",
+        )
+        .unwrap();
+        // 5 follows its root, which is his now.
+        assert_eq!(sorted(run.purged_ids), vec![2, 3, 5, 7]);
+        assert!(run.kept.is_empty());
+    }
+
+    /// The export finds a chunk the subject stated second, and discloses their
+    /// own statement of it, not the first writer's.
+    #[test]
+    fn dsar_export_discloses_the_subjects_side_of_a_shared_chunk() {
+        let mut conn = shared_chunk_conn();
+        let tx = conn.transaction().unwrap();
+        let (roots, derived) = dsar_locate(&tx, "alice").unwrap();
+        assert_eq!(roots, vec![1, 2, 3, 6]);
+        assert_eq!(derived, vec![(4, 1), (7, 1), (5, 2)]);
+        let bundle = build_export_bundle(&tx, "alice", &roots, &derived).unwrap();
+        assert!(!bundle.contains("bob purpose"), "bob's terms are bob's");
+        let bundle: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+        let shared = bundle["knowledge"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == 3)
+            .expect("the chunk she stated second is hers to receive");
+        assert_eq!(shared["owner"], "alice");
+        assert_eq!(shared["purpose"], "alice purpose");
     }
 
     /// The bundle discloses the capture taint — a shipped row says it

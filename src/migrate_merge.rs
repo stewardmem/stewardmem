@@ -28,6 +28,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use crate::audit::{self, AuditKind, AuditStatus};
+use crate::service::chunk_support;
 use crate::storage_layout::refuse_newer_schema;
 // (LATEST_KNOWN_SCHEMA is referenced fully-qualified below; kept for the reader)
 
@@ -64,6 +65,11 @@ use crate::storage_layout::refuse_newer_schema;
 //    exactly those rows (the forget-path way: digest preserved, a named
 //    reason) and removes exactly their edges — one audit row per act, the
 //    kernel's own chain machinery writing it.
+//  - **Shared chunks.** A source row whose text the target already holds is
+//    not landed twice, but its writer is recorded beside the target's first
+//    one (`knowledge_support`, stamped with the batch), and so are the source
+//    store's own additional writers. A revert takes the batch's writers off
+//    and deletes a chunk only when nobody else states it.
 //  - **Scope.** `knowledge` (+ its `sources`/`source_revisions` provenance),
 //    `entities`, `relationships`. The source's embeddings (vec0) and FTS
 //    vocab are NOT imported — the target re-embeds and re-indexes with its
@@ -392,6 +398,8 @@ pub struct LandOutcome {
     sources_existing: usize,
     revisions_landed: usize,
     revisions_existing: usize,
+    /// Writers recorded beside the first on chunks somebody else also states.
+    shared_writers_recorded: usize,
     audit_row: Option<i64>,
     source_sha256_unchanged: bool,
 }
@@ -402,6 +410,9 @@ pub struct LandOutcome {
 /// commit's fetch must refuse, not land different bytes under the same id).
 pub struct PlanData {
     land_ids: Vec<i64>,
+    /// Source rows the target already holds: not landed, but their writers
+    /// are recorded. Their provenance ids ride the two lists below.
+    shared_ids: Vec<i64>,
     land_hashes: Vec<String>,
     source_ids_needed: Vec<i64>,
     revision_ids_needed: Vec<i64>,
@@ -770,6 +781,9 @@ pub fn plan_merge(
         let mut quarantined = 0usize;
         let mut source_ids: HashSet<i64> = HashSet::new();
         let mut revision_ids: HashSet<i64> = HashSet::new();
+        let mut shared_ids: Vec<i64> = Vec::new();
+        let mut shared_source_ids: HashSet<i64> = HashSet::new();
+        let mut shared_revision_ids: HashSet<i64> = HashSet::new();
         {
             let mut stmt = c.prepare(
                 "SELECT id, content_hash, domain, flagged, source_id, revision_id
@@ -802,6 +816,9 @@ pub fn plan_merge(
                 }
                 if live.contains(&(hash.clone(), domain.clone())) {
                     dedupe_live += 1;
+                    shared_ids.push(id);
+                    shared_source_ids.extend(sid);
+                    shared_revision_ids.extend(rid);
                     continue;
                 }
                 if flagged != 0 {
@@ -815,6 +832,28 @@ pub fn plan_merge(
                 }
                 land_ids.push(id);
                 land_hashes.push(hash);
+            }
+        }
+
+        // The source store's own additional writers ride their chunk too.
+        // A store older than the table has none.
+        if has_support_table(c)? {
+            let reached: HashSet<i64> = land_ids.iter().chain(&shared_ids).copied().collect();
+            let mut stmt =
+                c.prepare("SELECT knowledge_id, source_id, revision_id FROM knowledge_support")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (kid, sid, rid) = row?;
+                if reached.contains(&kid) {
+                    shared_source_ids.extend(sid);
+                    shared_revision_ids.extend(rid);
+                }
             }
         }
 
@@ -901,8 +940,9 @@ pub fn plan_merge(
             PlanData {
                 land_ids,
                 land_hashes,
-                source_ids_needed: source_ids.into_iter().collect(),
-                revision_ids_needed: revision_ids.into_iter().collect(),
+                shared_ids,
+                source_ids_needed: source_ids.union(&shared_source_ids).copied().collect(),
+                revision_ids_needed: revision_ids.union(&shared_revision_ids).copied().collect(),
             },
             source_counts,
         ))
@@ -1046,6 +1086,7 @@ pub fn commit_merge(
         sources_existing: 0,
         revisions_landed: 0,
         revisions_existing: 0,
+        shared_writers_recorded: 0,
         audit_row: None,
         source_sha256_unchanged: true,
     };
@@ -1109,6 +1150,7 @@ pub fn commit_merge(
 
     // source knowledge id → target id, captured at insert time.
     let mut kid_map: HashMap<i64, i64> = HashMap::new();
+    let mut conflict_ids: Vec<i64> = Vec::new();
     let mut fetched_hashes: Vec<String> = Vec::with_capacity(data.land_hashes.len());
 
     for chunk in data.land_ids.chunks(500) {
@@ -1188,6 +1230,7 @@ pub fn commit_merge(
                     // NEVER a blanket ConstraintViolation catch (an FK
                     // failure here is a bug, not a skip).
                     outcome.knowledge_unique_conflicts += 1;
+                    conflict_ids.push(sid);
                     eprintln!("merge: unique conflict skipped: {msg}");
                 }
                 Err(e) => {
@@ -1218,6 +1261,17 @@ pub fn commit_merge(
         );
     }
 
+    // ── the writers of shared chunks ────────────────────────────────────────
+    outcome.shared_writers_recorded = record_shared_writers(
+        src,
+        &tx,
+        &data.shared_ids,
+        &conflict_ids,
+        &kid_map,
+        (&source_map, &revision_map),
+        &origin_stamp,
+    )?;
+
     // ── entities + relationships ────────────────────────────────────────────
     let created_entities = land_edges(src, &tx, &data.land_ids, &kid_map, &batch_id, &mut outcome)?;
 
@@ -1238,6 +1292,7 @@ pub fn commit_merge(
             "source_tombstoned": plan.knowledge.source_tombstoned,
             "unique_conflicts": outcome.knowledge_unique_conflicts,
         },
+        "shared_writers_recorded": outcome.shared_writers_recorded,
     });
     outcome.audit_row = audit::record(
         &tx,
@@ -1284,6 +1339,131 @@ pub fn commit_merge(
         );
     }
     Ok(outcome)
+}
+
+/// Whether a store carries `knowledge_support` (schema 1.32.39 on).
+fn has_support_table(c: &Connection) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                        WHERE type = 'table' AND name = 'knowledge_support')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Record every writer the batch brings to a chunk that names somebody else:
+/// the source rows the target already held (known at plan time, or found by a
+/// unique conflict on insert), and the source store's own additional writers
+/// on any chunk this batch reached. Each carries the
+/// batch's origin stamp, so a revert finds exactly these.
+fn record_shared_writers(
+    src: &SourceHandle,
+    tx: &rusqlite::Transaction,
+    shared_ids: &[i64],
+    conflict_ids: &[i64],
+    kid_map: &HashMap<i64, i64>,
+    (source_map, revision_map): (&HashMap<i64, i64>, &HashMap<i64, i64>),
+    origin_stamp: &str,
+) -> Result<usize> {
+    let mut recorded = 0usize;
+    let mut record = |chunk_id: i64, row: &HashMap<String, Value>| -> Result<()> {
+        let text = |col: &str| value_text(row.get(col).cloned());
+        let int = |col: &str| match row.get(col) {
+            Some(Value::Integer(i)) => Some(*i),
+            _ => None,
+        };
+        let (owner, title, source, document_id) = (
+            text("owner"),
+            text("title"),
+            text("source"),
+            text("document_id"),
+        );
+        let (heading_path, access_scope) = (text("heading_path"), text("access_scope"));
+        let (observed_at, lawful_basis) = (text("observed_at"), text("lawful_basis"));
+        let (purpose, ump_meta, scholar_meta) =
+            (text("purpose"), text("ump_meta"), text("scholar_meta"));
+        let added = chunk_support::record_writer(
+            tx,
+            chunk_id,
+            &chunk_support::Writer {
+                owner: owner.as_deref(),
+                source_id: int("source_id").and_then(|s| source_map.get(&s).copied()),
+                revision_id: int("revision_id").and_then(|r| revision_map.get(&r).copied()),
+                title: title.as_deref(),
+                source: source.as_deref(),
+                document_id: document_id.as_deref(),
+                chunk_index: int("chunk_index"),
+                heading_path: heading_path.as_deref(),
+                line_start: int("line_start"),
+                line_end: int("line_end"),
+                origin: Some(origin_stamp),
+                access_scope: access_scope.as_deref(),
+                authority: match row.get("authority") {
+                    Some(Value::Real(a)) => Some(*a),
+                    _ => None,
+                },
+                observed_at: observed_at.as_deref(),
+                expires_at: int("expires_at"),
+                lawful_basis: lawful_basis.as_deref(),
+                purpose: purpose.as_deref(),
+                ump_meta: ump_meta.as_deref(),
+                scholar_meta: scholar_meta.as_deref(),
+                flagged: int("flagged").unwrap_or(0) != 0,
+            },
+        )?;
+        recorded += usize::from(added);
+        Ok(())
+    };
+
+    // source chunk id → target chunk id, for every chunk this batch reached.
+    let mut reached: HashMap<i64, i64> = kid_map.clone();
+    let held: Vec<i64> = shared_ids.iter().chain(conflict_ids).copied().collect();
+    for ids in held.chunks(500) {
+        for row in fetch_source_knowledge_rows(src, ids)? {
+            let (Some(Value::Integer(sid)), Some(hash), Some(domain)) = (
+                row.get("id").cloned(),
+                value_text(row.get("content_hash").cloned()),
+                value_text(row.get("domain").cloned()),
+            ) else {
+                continue;
+            };
+            let Some(target) = chunk_support::existing_chunk(tx, &hash, &domain)? else {
+                if conflict_ids.contains(&sid) {
+                    continue; // it clashed on another key (ump_id, slug): not this text
+                }
+                bail!(
+                    "source row {sid}: the target no longer holds this text — the plan and \
+                     the commit read different snapshots; re-run the report"
+                );
+            };
+            record(target, &row)?;
+            reached.insert(sid, target);
+        }
+    }
+
+    let support_rows: Vec<HashMap<String, Value>> = src.snapshot(|c| {
+        if !has_support_table(c)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = c.prepare("SELECT * FROM knowledge_support ORDER BY id")?;
+        let names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
+        let rows = stmt.query_map([], |r| {
+            let mut m = HashMap::new();
+            for (i, name) in names.iter().enumerate() {
+                m.insert(name.clone(), r.get::<_, Value>(i)?);
+            }
+            Ok(m)
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    })?;
+    for row in &support_rows {
+        if let Some(Value::Integer(kid)) = row.get("knowledge_id")
+            && let Some(target) = reached.get(kid)
+        {
+            record(*target, row)?;
+        }
+    }
+    Ok(recorded)
 }
 
 fn value_text(v: Option<Value>) -> Option<String> {
@@ -1646,12 +1826,9 @@ pub fn phase_revert_batch(dest: &Path, batch_id: &str) -> Result<()> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .context("begin revert transaction")?;
-    let n: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM knowledge WHERE origin = ?1",
-        [&origin_stamp],
-        |r| r.get(0),
-    )?;
-    if n == 0 {
+    let party = chunk_support::Party::Origin(&origin_stamp);
+    let stamped = chunk_support::chunk_ids(&tx, party)?;
+    if stamped.is_empty() {
         bail!(
             "revert-batch {batch_id}: no rows carry the stamp '{origin_stamp}' — \
              nothing to revert (wrong id, or already reverted)"
@@ -1684,6 +1861,11 @@ pub fn phase_revert_batch(dest: &Path, batch_id: &str) -> Result<()> {
         [&origin_stamp],
     )?;
 
+    // A chunk somebody outside the batch also states stays, in their name.
+    // After this release the stamp is left on exactly the rows to delete.
+    let kept = chunk_support::split(&tx, party, &stamped)?.keep;
+    chunk_support::release(&tx, party, &kept, "import")?;
+
     // The tombstone rows, the forget-path column set + the named reason.
     let reason = format!("import-revert:{batch_id}");
     tx.execute(
@@ -1715,6 +1897,7 @@ pub fn phase_revert_batch(dest: &Path, batch_id: &str) -> Result<()> {
             "relationships": rels_deleted,
             "entities": entities_removed,
         },
+        "kept_for_other_writers": kept.len(),
     });
     let audit_row = audit::record(
         &tx,
@@ -1735,6 +1918,7 @@ pub fn phase_revert_batch(dest: &Path, batch_id: &str) -> Result<()> {
             "relationships": rels_deleted,
             "entities_removed": entities_removed,
         },
+        "kept_for_other_writers": kept.len(),
         "audit_row": audit_row,
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -2517,6 +2701,105 @@ mod tests {
             audit::verify_chain(&tgt),
             "the chain verifies after the revert"
         );
+    }
+
+    /// A source row the target already holds is not landed, but its writer is
+    /// recorded (with the target's own source id), and so are the additional
+    /// writers of a landed row. The revert takes off exactly the batch's
+    /// writers, and keeps a landed chunk somebody outside the batch states.
+    #[test]
+    fn test_merge_records_the_writers_of_shared_chunks_and_reverts_them() {
+        let f = build_merge_fixture();
+        {
+            let mut c = Connection::open(&f.source).unwrap();
+            let tx = c.transaction().unwrap();
+            let carol = chunk_support::Writer {
+                owner: Some("carol"),
+                source_id: Some(10),
+                revision_id: Some(20),
+                ..Default::default()
+            };
+            assert!(chunk_support::record_writer(&tx, 1, &carol).unwrap());
+            tx.commit().unwrap();
+        }
+        let args = merge_args(&f);
+        let src_conn = SourceHandle::open_read_only(args.source.as_deref().unwrap()).unwrap();
+        let src = SourceHandle::new(&src_conn);
+        let mut tgt = Connection::open(&args.dest).unwrap();
+        tgt.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let (delta, mapping) = schema_delta(&src, &tgt).unwrap();
+        let source = args.source.as_deref().unwrap();
+        let (report, data) = plan_merge(source, &args.dest, &src, &tgt, delta).unwrap();
+        let plan = report.plan.expect("plan");
+        let stamp = format!("imported:{}", plan.batch_id);
+        let outcome =
+            commit_merge(source, &args.dest, &src, &mut tgt, &mapping, &data, &plan).unwrap();
+        assert_eq!(outcome.knowledge_landed, 2);
+        assert_eq!(outcome.shared_writers_recorded, 2);
+        let recorded: Vec<(String, Option<String>, Option<i64>, String)> = tgt
+            .prepare(
+                "SELECT k.content, s.owner, s.source_id, s.origin
+                   FROM knowledge_support s JOIN knowledge k ON k.id = s.knowledge_id
+                  ORDER BY k.content",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            recorded,
+            vec![
+                (
+                    "content-alpha".to_string(),
+                    Some("carol".to_string()),
+                    Some(50),
+                    stamp.clone()
+                ),
+                ("content-dup".to_string(), None, Some(50), stamp.clone()),
+            ]
+        );
+
+        // Somebody outside the batch states a landed chunk, then the revert.
+        let alpha: i64 = tgt
+            .query_row(
+                "SELECT id FROM knowledge WHERE content_hash = 'hash-alpha'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tx = tgt.transaction().unwrap();
+        let dave = chunk_support::Writer {
+            owner: Some("dave"),
+            origin: Some("human"),
+            ..Default::default()
+        };
+        chunk_support::record_writer(&tx, alpha, &dave).unwrap();
+        tx.commit().unwrap();
+        phase_revert_batch(&args.dest, &plan.batch_id).expect("revert");
+        let left: Vec<(String, Option<String>, String)> = tgt
+            .prepare("SELECT content, owner, origin FROM knowledge ORDER BY content")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            left,
+            vec![
+                (
+                    "content-alpha".to_string(),
+                    Some("dave".to_string()),
+                    "human".to_string()
+                ),
+                ("content-dup".to_string(), None, "human".to_string()),
+            ],
+            "dave's statement and the target's own row stay; the batch is gone"
+        );
+        let support: i64 = tgt
+            .query_row("SELECT COUNT(*) FROM knowledge_support", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(support, 0, "the batch's writers went with it");
     }
 
     #[test]

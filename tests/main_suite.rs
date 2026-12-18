@@ -3760,6 +3760,9 @@ Final paragraph after the rule.";
             "work_entries",
             "work_targets",
             "work_target_checkins",
+            // v1.32.39 shared chunks: the additional writers of a deduplicated
+            // chunk, so removing one source or owner keeps text another states.
+            "knowledge_support",
         ];
         let missing: Vec<String> = expected_tables
             .iter()
@@ -9074,8 +9077,13 @@ Final paragraph after the rule.";
         // the flag UPDATE — the act is in-tx with its audit row). Named
         // acts, not drift; the F4-08 staged migration still owns the path
         // forward.
+        // 59 -> 53: the shared-chunk round moved six shapes OUT: the four
+        // dedupe lookups (/add, /ingest/memory, the document write, the
+        // markdown write) and the two scholar_meta UPDATEs now live in
+        // `service/chunk_support.rs`, beside the rule that records the writer
+        // a dedupe skips. A named act, not drift.
         assert_eq!(
-            count, 59,
+            count, 53,
             "the router's rusqlite call-shape census moved — F4-08's staged              migration requires the delta to be a named act (update this              census in the same commit as the SQL change)"
         );
     }
@@ -20225,12 +20233,12 @@ mod r38_delivery {
         let db = test_db();
         assert_eq!(
             brain_server::storage_layout::schema_version(&db).as_deref(),
-            Some(brain_server::storage_layout::SCHEMA_VERSION_V1_32_38),
+            Some(brain_server::storage_layout::SCHEMA_VERSION_V1_32_39),
             "the migration literal and the ceiling const must agree on the current stamp"
         );
         assert_eq!(
             brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-            "1.32.38",
+            "1.32.39",
             "LATEST_KNOWN_SCHEMA must move with the stamp — refuse_newer must not bless a DB \
              this binary cannot migrate"
         );
@@ -20967,12 +20975,12 @@ mod r40_attestations {
         // round; what moves is the ceiling, and it moves for both.
         assert_eq!(
             brain_server::storage_layout::schema_version(&db).as_deref(),
-            Some(brain_server::storage_layout::SCHEMA_VERSION_V1_32_38),
+            Some(brain_server::storage_layout::SCHEMA_VERSION_V1_32_39),
             "the ceiling const and the migration literal must move together"
         );
         assert_eq!(
             brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-            "1.32.38",
+            "1.32.39",
             "LATEST_KNOWN_SCHEMA must move with the stamp — refuse_newer must not bless a DB \
              this binary cannot migrate"
         );
@@ -21768,7 +21776,7 @@ mod r41_replay {
         // The stamp moved, and moved with the table.
         assert_eq!(
             brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-            "1.32.38",
+            "1.32.39",
             "the release round is a schema round: the stamp moves with the table that earns it. \
              Later schema rounds re-pin the CURRENT stamp — the model-citation-key round moved \
              it to 1.32.25, the proposal-edge round moved it to 1.32.26, the approve-action \
@@ -21782,7 +21790,7 @@ mod r41_replay {
         );
         assert_eq!(
             brain_server::storage_layout::schema_version(&db).as_deref(),
-            Some(brain_server::storage_layout::SCHEMA_VERSION_V1_32_38),
+            Some(brain_server::storage_layout::SCHEMA_VERSION_V1_32_39),
         );
         // ...and the parity table the migration rehearsal walks carries the new
         // table: a rehearsal that came back with zero bindings would produce a
@@ -22272,7 +22280,7 @@ mod r42_authority_bindings {
         let db = test_db();
         assert_eq!(
             brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-            "1.32.38",
+            "1.32.39",
             "the bindings stamp pin moves with each schema round's stamp (last: SI0, \
              the scaffold registry's three tables — before it GOVPACK-1, \
              the policy-anchor registry's two tables — before that IMPROVE15, the \
@@ -22281,7 +22289,7 @@ mod r42_authority_bindings {
         );
         assert_eq!(
             brain_server::storage_layout::schema_version(&db).as_deref(),
-            Some("1.32.38"),
+            Some("1.32.39"),
             "what the migration stamps must be what the ceiling declares"
         );
     }
@@ -23210,7 +23218,7 @@ mod r42_authority_bindings {
             .find("CREATE TABLE IF NOT EXISTS delivery_bindings")
             .expect("the table DDL must exist in the migration's production region");
         let stamp_at = migration
-            .find("'schema_version', '1.32.38'")
+            .find("'schema_version', '1.32.39'")
             .expect("the stamp must move to the current schema round's stamp");
         assert!(
             ddl_at < stamp_at,
@@ -23219,7 +23227,7 @@ mod r42_authority_bindings {
         // The stamp's two arms stay in lockstep — the lockstep pin derives both
         // sides, and a half-edited stamp makes `refuse-newer` lie.
         assert!(
-            migration.contains("DO UPDATE SET value = '1.32.38'"),
+            migration.contains("DO UPDATE SET value = '1.32.39'"),
             "both arms of the schema_version upsert must move together"
         );
         // Rehearsal parity: the new table is walked by the migration rehearsal,
@@ -23440,7 +23448,7 @@ mod r43_releases {
         let db = test_db();
         assert_eq!(
             brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-            "1.32.38",
+            "1.32.39",
             "the release round is a schema round: the stamp moves with the table that earns it. \
              Each schema round re-pins the CURRENT stamp — the per-domain axis round left it at \
              1.32.24, the model-citation-key round moved it to 1.32.25 for the two registry-key \
@@ -23460,16 +23468,16 @@ mod r43_releases {
         );
         assert_eq!(
             brain_server::storage_layout::schema_version(&db).as_deref(),
-            Some("1.32.38"),
+            Some("1.32.39"),
         );
         let migration = src("src/migration.rs");
         assert!(
-            migration.contains("DO UPDATE SET value = '1.32.38'"),
+            migration.contains("DO UPDATE SET value = '1.32.39'"),
             "both arms of the schema_version upsert must move together"
         );
         let layout = src("src/storage_layout.rs");
         assert!(
-            layout.contains("is_newer_than_known(Some(\"1.32.38\"))"),
+            layout.contains("is_newer_than_known(Some(\"1.32.39\"))"),
             "the probe must move one ABOVE the new ceiling, or it silently tests Equal"
         );
     }
@@ -24581,7 +24589,7 @@ mod r44_outcomes {
         // approve-action round moved it again for the roster's manages column, and the
         // uninstall round moved it again for the register's removed_at column.
         assert!(
-            layout.contains("pub const LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_38;")
+            layout.contains("pub const LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_39;")
                 && layout.contains("\"1.32.31\""),
             "the schema stamp is the lockstep triple: LATEST_KNOWN_SCHEMA must name the \
              newest SCHEMA_VERSION_* const and that const must carry the same literal. R44 \

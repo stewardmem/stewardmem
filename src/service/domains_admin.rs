@@ -351,12 +351,14 @@ pub(crate) fn delete_domain_data(
             .map_err(|e| DomainAdminError::Database(format!("archive domain audit: {e}")))?;
         // Multi-db: the pool IS this domain's own DB. Every table in it is
         // scoped to this domain — clear them all. Order respects FKs:
-        // evidence_links → relationships → knowledge (FK target) → rest.
+        // evidence_links → relationships → knowledge_support → knowledge (FK
+        // target) → rest.
         // `audit_events` is deliberately NOT deleted: the immutable chain
         // must survive a domain delete.
         tx.execute_batch(
             "DELETE FROM evidence_links;
              DELETE FROM relationships;
+             DELETE FROM knowledge_support;
              DELETE FROM knowledge;
              DELETE FROM entities;
              DELETE FROM tombstones;

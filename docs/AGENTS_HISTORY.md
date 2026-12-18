@@ -16739,3 +16739,39 @@ The operator asked for the release. `main` was fast-forwarded to
 `main` had failed `cargo audit`/`cargo deny` on RUSTSEC-2026-0675
 (`ecdsa` 0.17.0); the lock moved to 0.17.1 before the cut. Not witnessed:
 the signed TestFlight build and Private Cloud Compute answering.
+
+## 2026-12-18 — shared chunks: a withdrawal no longer takes somebody else's text
+
+Read from arXiv 2612.28144 (revocation errors in agent memory): a store that
+dedupes but keeps one source per text deletes it with that source. Reproduced
+here first, on a throwaway server: two PDFs sharing a page, delete the first
+source, the page was gone for both.
+
+- `service/chunk_support.rs` is the one home of the rule. The `knowledge` row
+  is the first writer; `knowledge_support` (schema `1.32.39`) holds only the
+  further (source, owner) pairs, so a text sent once costs no extra write.
+- A withdrawal asks `split` (delete or keep), deletes through the existing
+  purge primitives, then `release`s the rest: the oldest other writer moves
+  onto the row with their own who/where/terms columns, `governance_hash` and
+  `pii` are recomputed in the same statement, and the first writer's graph
+  edges go. What the text IS (content, kind, validity, review state) stays.
+- Callers: source delete and reconcile, DSAR, `/purge` by owner, import
+  revert. Deletes that name a chunk are unchanged; the FK cascade clears the
+  support rows.
+- DSAR lineage follows its root: a derived chunk goes when the root goes and
+  stays when the root stays.
+- Moved out of the router: four dedupe lookups and two `scholar_meta` UPDATEs
+  (the SQL census 59 to 53). The two knowledge-INSERT scanners now match the
+  whole table name, since `knowledge_support` shares the prefix.
+
+Left open, with reasons:
+
+- Graph edges have the same one-writer shape (`idx_rels_unique`, one
+  `knowledge_id` per edge): an edge two chunks state goes with the first.
+- After a document's source is deleted its `documents` row stays, so the same
+  PDF answers `duplicate` and stores nothing.
+- Until it is withdrawn, the first writer's `expires_at` and access scope
+  govern a shared chunk for everyone.
+- Seen while testing, not caused here: the signal `draft_approve_*` tests race
+  the quorum tests over `BRAIN_APPROVAL_QUORUM` (two different locks), the
+  flake the 1.29.41 record already names.

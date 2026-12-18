@@ -107,6 +107,14 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
     ("OfferError", "workflow/relay.rs", "workflow", "display"),
     ("TokenError", "ump_integrity.rs", "auth", "display"),
     ("PurgeError", "service/purge.rs", "service", "display"),
+    // The shared-chunk core: the rusqlite or audit failure's own text, never
+    // a chunk's content or a writer's name.
+    (
+        "SupportError",
+        "service/chunk_support.rs",
+        "service",
+        "display",
+    ),
     // The scaffold registry's act boundary (SI0 S3). `service`: the Display
     // names the cause plainly — Input carries only the caller's malformed
     // closed-vocabulary word (never stored content), Database the rusqlite

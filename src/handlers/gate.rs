@@ -3144,7 +3144,7 @@ pub async fn purge(
     let now = jiff::Timestamp::now().as_second();
     let ids = req.ids;
     let owner = req.owner;
-    let count = tokio::task::spawn_blocking(move || -> Result<i64, HandlerError> {
+    let counts = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         crate::service::lifecycle::purge::purge_targets(&mut conn, ids, owner.as_deref(), now)
             .map_err(|e| match e {
@@ -3172,7 +3172,9 @@ pub async fn purge(
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
 
-    Ok(Json(serde_json::json!({ "purged": count })))
+    Ok(Json(
+        serde_json::json!({ "purged": counts.purged, "kept": counts.kept }),
+    ))
 }
 
 // Shared hard-delete for a list of chunk ids, run inside the caller's

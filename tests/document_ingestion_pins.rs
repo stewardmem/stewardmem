@@ -674,3 +674,119 @@ async fn di6_over_cap_refusal_never_silently_truncates() {
          bytes it claimed to refuse"
     );
 }
+
+// ── shared pages · deleting one document never deletes another's text ────────
+
+/// A text-layer PDF with one page per entry, each page the entry's sentence
+/// followed by enough numbered lines to stand as a chunk of its own.
+fn pages_pdf(pages: &[&str]) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages.len())
+        .map(|i| format!("{} 0 R", 4 + 2 * i))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string(),
+    ];
+    for (i, fact) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * i
+        ));
+        let word = fact.split(' ').next().unwrap_or_default();
+        let mut stream = format!("BT /F1 11 Tf 14 TL 50 740 Td ({fact}) Tj T*");
+        for n in 0..14 {
+            stream.push_str(&format!(
+                " ({word} detail line {n} for the record keeps this page long enough to stand alone.) Tj T*"
+            ));
+        }
+        stream.push_str(" ET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+    }
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (i, object) in objects.iter().enumerate() {
+        xref.push_str(&format!("{:010} 00000 n \n", out.len()));
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let at = out.len();
+    out.extend_from_slice(
+        format!(
+            "{xref}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// The reported bug, over HTTP: two documents share a page, the first one's
+/// source is deleted, and the second one's page must still be there. The third
+/// document states nothing new, so it only exists as a source: it must have
+/// one, or nobody could ever withdraw it.
+#[tokio::test]
+async fn a_page_two_documents_share_outlives_either_source() {
+    let _file_lock = FILE_LOCK.lock().await;
+    const SHARED: &str = "Emergency generator fuel is stored in bunker nine.";
+    let s = server();
+    let shared_rows = || -> i64 {
+        s.state
+            .pool
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM knowledge WHERE content LIKE '%bunker nine%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let source_id = |title: &str| -> i64 {
+        s.state
+            .pool
+            .get()
+            .unwrap()
+            .query_row("SELECT id FROM sources WHERE title = ?1", [title], |r| {
+                r.get(0)
+            })
+            .unwrap_or_else(|e| panic!("{title} has no source row: {e}"))
+    };
+    let mut page_rows = None;
+    for (title, pages) in [
+        (
+            "Doc A",
+            vec!["Harbor cranes are inspected in March.", SHARED],
+        ),
+        ("Doc B", vec!["Warehouse docks close at six.", SHARED]),
+        ("Doc C", vec![SHARED]),
+    ] {
+        let body = serde_json::json!({ "data": b64(&pages_pdf(&pages)), "title": title });
+        let (status, resp) = post_document(&s.state, body.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{title}: {resp}");
+        // The chunker may store a page in more than one window; what matters
+        // is that a later document adds none.
+        let stored = shared_rows();
+        assert!(stored > 0, "{title}: the shared page is stored");
+        assert_eq!(*page_rows.get_or_insert(stored), stored, "{title}");
+    }
+    let stored = page_rows.expect("three documents went in");
+    for (title, left) in [("Doc A", stored), ("Doc C", stored), ("Doc B", 0)] {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(format!("/sources/{}", source_id(title)))
+            .header("authorization", format!("Bearer {OP_TOKEN}"))
+            .body(Body::empty())
+            .expect("request");
+        let res = app(s.state.clone()).oneshot(req).await.expect("infallible");
+        assert_eq!(res.status(), StatusCode::OK, "delete {title}");
+        assert_eq!(shared_rows(), left, "after deleting {title}");
+    }
+}

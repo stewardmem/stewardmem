@@ -29,6 +29,7 @@ use crate::search::{perform_search_with_prf, query::QueryDoc};
 
 use crate::audit;
 use crate::server::bootstrap::AppState;
+use crate::service::chunk_support;
 use crate::{
     chunker, config, domain_router, graph_read, hygiene, linker, screen, sources, trace, vault,
 };
@@ -681,16 +682,29 @@ pub async fn add_chunk(
             }
         };
 
-        let exists: bool = conn
-            .query_row(
-                "SELECT 1 FROM knowledge WHERE content_hash=? AND domain='global' LIMIT 1",
-                [&content_hash],
-                |r| r.get::<_, i32>(0),
-            )
-            .unwrap_or(0)
-            == 1;
+        let existing = match chunk_support::existing_chunk(&conn, &content_hash, "global") {
+            Ok(id) => id,
+            Err(e) => return AddResponse::error(format!("Dedupe lookup failed: {e}")),
+        };
 
-        if exists {
+        if let Some(existing_id) = existing {
+            // Name this writer beside the first: deleting the first writer's
+            // source, or erasing that person, must not delete this one's fact.
+            let recorded = chunk_support::record_writer_alone(
+                &mut conn,
+                existing_id,
+                &chunk_support::Writer {
+                    owner: owner.as_deref(),
+                    title: title.as_deref(),
+                    source: Some(&source),
+                    origin: Some(crate::gate::origin_for_source(Some(&source))),
+                    flagged: quarantine,
+                    ..Default::default()
+                },
+            );
+            if let Err(e) = recorded {
+                return AddResponse::error(format!("Recording the duplicate failed: {e}"));
+            }
             return AddResponse {
                 success: true,
                 status: "duplicate".to_string(),
@@ -1242,24 +1256,13 @@ pub async fn ingest_memory(
 
         for (text, title) in entries {
             let content_hash = format!("{:016x}", xxh3_64(text.as_bytes()));
-            let exists: bool = conn
-                .query_row(
-                    "SELECT 1 FROM knowledge WHERE content_hash=? AND domain='global' LIMIT 1",
-                    [&content_hash],
-                    |r| r.get::<_, i32>(0),
-                )
-                .unwrap_or(0)
-                == 1;
-
-            if exists {
-                duplicates += 1;
-                continue;
-            }
-
-            let embedding = model.encode_one(&text);
-            if embedding.is_empty() {
-                continue;
-            }
+            let existing = match chunk_support::existing_chunk(&conn, &content_hash, "global") {
+                Ok(id) => id,
+                Err(e) => {
+                    eprintln!("⚠️ dedupe lookup failed — skipping entry {content_hash}: {e}");
+                    continue;
+                }
+            };
 
             // prep source/revision identity for this entry before the
             // transaction opens. URI is `manual://{content_hash}` so each
@@ -1284,6 +1287,60 @@ pub async fn ingest_memory(
                 screen::screen(&text, title.as_deref().unwrap_or("")),
                 screen::ScreenResult::Quarantine | screen::ScreenResult::Reject
             );
+
+            if let Some(existing_id) = existing {
+                // The text is stored once, but this memory is named beside its
+                // first writer, so deleting that writer's source (or erasing
+                // that person) leaves the text for this one.
+                let recorded = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|tx| {
+                        let source_id = sources::upsert_source(
+                            &tx,
+                            &source_uri,
+                            sources::KIND_MANUAL,
+                            title.as_deref(),
+                        )?;
+                        let revision_id = sources::upsert_revision(
+                            &tx,
+                            source_id,
+                            &revision,
+                            Some(&content_hash),
+                            1,
+                            text_len as u64,
+                        )?
+                        .id();
+                        chunk_support::record_writer(
+                            &tx,
+                            existing_id,
+                            &chunk_support::Writer {
+                                owner: owner.as_deref(),
+                                source_id: Some(source_id),
+                                revision_id: Some(revision_id),
+                                title: title.as_deref(),
+                                source: Some("memory"),
+                                origin: Some(crate::gate::origin_for_source(Some("memory"))),
+                                authority: Some(f64::from(sources::AUTHORITY_MANUAL)),
+                                flagged: quarantine,
+                                ..Default::default()
+                            },
+                        )?;
+                        Ok(tx.commit()?)
+                    });
+                match recorded {
+                    Ok(()) => duplicates += 1,
+                    // The fail-soft posture of this loop: the entry is neither
+                    // counted as added nor as a duplicate, and the log says why.
+                    Err(e) => eprintln!("⚠️ recording duplicate {existing_id} failed: {e}"),
+                }
+                continue;
+            }
+
+            let embedding = model.encode_one(&text);
+            if embedding.is_empty() {
+                continue;
+            }
 
             let tx = match conn.transaction() {
                 Ok(t) => t,
@@ -2178,11 +2235,8 @@ pub(crate) async fn scholar_override(
                 }
             }
             let updated = v.to_string();
-            tx.execute(
-                "UPDATE knowledge SET scholar_meta = ?1 WHERE document_id = ?2",
-                rusqlite::params![updated, doc_id],
-            )
-            .map_err(|e| crate::handlers::HandlerError::internal(e.to_string()))?;
+            chunk_support::set_scholar_meta(&tx, &doc_id, &updated)
+                .map_err(|e| crate::handlers::HandlerError::internal(e.to_string()))?;
             // THE ACT IS AUDITED: one row, in-tx (the retention-override
             // precedent). The detail names the verb and the target — no
             // content bytes.
@@ -3326,6 +3380,14 @@ pub async fn ingest_document(
                 ));
             }
         };
+        // The bytes are stored, but this sender may be new to them: name them
+        // on the document's chunks, or erasing the first sender would delete a
+        // document this one also sent. Under the review posture nothing is
+        // recorded — that posture writes no knowledge without an approval.
+        let record_sender = crate::handlers::effective_write_posture(&principal.0) != "review";
+        if record_sender {
+            record_document_sender(&state, &row.sha256, &title, &source, &owner).await?;
+        }
         // IMPROVE16: the re-derive proved byte-identity, so the corrected
         // variant's lineage anchor IS row.markdown_sha256 (sha(M_v)). When
         // the operator asked for correction on an already-stored document:
@@ -3363,6 +3425,10 @@ pub async fn ingest_document(
             };
             match existing_corrected {
                 Some(c_row) => {
+                    if record_sender {
+                        record_document_sender(&state, &c_row.sha256, &title, &source, &owner)
+                            .await?;
+                    }
                     duplicate_response
                         .as_object_mut()
                         .expect("the duplicate response is an object")
@@ -4589,6 +4655,37 @@ fn rederive_document_markdown(
     Ok(markdown)
 }
 
+/// Name a sender on every chunk of a document the store already holds (the
+/// re-upload arm of `POST /ingest/document`, which writes no chunk). Its own
+/// transaction; a failure refuses the request rather than answering
+/// `duplicate` for a sender nobody recorded.
+async fn record_document_sender(
+    state: &Arc<AppState>,
+    sha256: &str,
+    title: &str,
+    source: &str,
+    owner: &Option<String>,
+) -> Result<(), crate::handlers::HandlerError> {
+    use crate::handlers::HandlerError;
+    let pool = state.pool.clone();
+    let uri = format!("document://{sha256}");
+    let title = title.to_string();
+    let origin = crate::gate::origin_for_source(Some(source));
+    let owner = owner.clone();
+    task::spawn_blocking(move || -> Result<(), HandlerError> {
+        let mut conn = pool.get().map_err(HandlerError::db_down)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
+        chunk_support::record_same_document(&tx, &uri, owner.as_deref(), &title, origin)
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| HandlerError::internal(e.to_string()))
+    })
+    .await
+    .map_err(|_| HandlerError::internal("Task join error".to_string()))?
+}
+
 /// The document write, one tx: the document row, the chunk rows (the
 /// markdown-door semantics: dedupe, vec0 int8+binary, quarantine flag), the
 /// `sources` linkage under `document://{sha}` so recall provenance resolves,
@@ -4609,6 +4706,8 @@ fn write_document_ingest(
     let mut inserted = 0usize;
     let mut duplicates = 0usize;
     let mut first_id = 0i64;
+    // chunks another writer already stored: (row id, this document's index).
+    let mut shared: Vec<(i64, usize)> = Vec::new();
 
     for (idx, chunk) in chunks.iter().enumerate() {
         // plain xxh3 content hash (no source_path namespacing): the document
@@ -4616,15 +4715,9 @@ fn write_document_ingest(
         // semantics. A page whose text already exists is a duplicate, not a
         // second row.
         let content_hash = format!("{:016x}", xxh3_64(chunk.text.as_bytes()));
-        let exists: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM knowledge WHERE content_hash = ?1 AND domain = ?2",
-                rusqlite::params![&content_hash, &row.domain],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if exists > 0 {
+        if let Some(existing_id) = chunk_support::existing_chunk(tx, &content_hash, &row.domain)? {
             duplicates += 1;
+            shared.push((existing_id, idx));
             continue;
         }
         tx.execute(
@@ -4687,8 +4780,9 @@ fn write_document_ingest(
     // the sources linkage: one canonical source row per document
     // (`document://{sha}`), one revision (the markdown IS the revision), the
     // chunks linked. Fail-loud: an orphan chunk with no source linkage is a
-    // real bug (the vault-door law).
-    if !inserted_ids.is_empty() {
+    // real bug (the vault-door law). A document whose every chunk was already
+    // stored gets its source row too: it states those chunks.
+    if !chunks.is_empty() {
         let source_uri = format!("document://{}", row.sha256);
         let source_id =
             sources::upsert_source(tx, &source_uri, sources::KIND_DOCUMENT, Some(&row.title))?;
@@ -4698,13 +4792,10 @@ fn write_document_ingest(
             source_id,
             &revision,
             Some(&row.sha256),
-            inserted_ids.len(),
+            inserted_ids.len() + shared.len(),
             0,
         )?;
-        let revision_id = match outcome {
-            sources::RevisionOutcome::Unchanged(id)
-            | sources::RevisionOutcome::Created { id, .. } => id,
-        };
+        let revision_id = outcome.id();
         sources::link_chunks(tx, source_id, revision_id, &inserted_ids)?;
         // evidence stamp: the document's extraction event is the observation.
         // AUTHORITY_VAULT (0.8, the unverified-external factor) — an imported
@@ -4718,6 +4809,32 @@ fn write_document_ingest(
             None,
             sources::AUTHORITY_VAULT,
         )?;
+        // After the link, so a paragraph this document repeats finds its own
+        // (source, owner) on the row and records nothing.
+        for (existing_id, idx) in &shared {
+            let chunk = &chunks[*idx];
+            chunk_support::record_writer(
+                tx,
+                *existing_id,
+                &chunk_support::Writer {
+                    owner: row.owner.as_deref(),
+                    source_id: Some(source_id),
+                    revision_id: Some(revision_id),
+                    title: Some(&row.title),
+                    source: Some("document"),
+                    document_id: Some(&row.sha256),
+                    chunk_index: Some(*idx as i64),
+                    heading_path: Some(&chunk.heading_path),
+                    line_start: Some(chunk.line_start as i64),
+                    line_end: Some(chunk.line_end as i64),
+                    origin: Some(crate::gate::origin_for_source(Some(&row.source))),
+                    authority: Some(f64::from(sources::AUTHORITY_VAULT)),
+                    observed_at: Some(&row.extracted_utc),
+                    flagged: quarantine_flagged,
+                    ..Default::default()
+                },
+            )?;
+        }
     }
 
     // audit: hash-only, INSIDE the tx (the crash-window law — the write and
@@ -4792,12 +4909,8 @@ pub(crate) fn persist_scholar_meta(
     doc_id: &str,
     meta_json: &str,
 ) -> Result<(), AppError> {
-    tx.execute(
-        "UPDATE knowledge SET scholar_meta = ?1 WHERE document_id = ?2",
-        params![meta_json, doc_id],
-    )
-    .map(|_| ())
-    .map_err(|e| AppError::Internal(e.to_string()))
+    chunk_support::set_scholar_meta(tx, doc_id, meta_json)
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 /// pure DB-write for a markdown ingest. Extracted from `ingest_markdown`
@@ -4928,15 +5041,32 @@ pub fn write_markdown_ingest(
             None => format!("{:016x}", xxh3_64(chunk.text.as_bytes())),
         };
         // Idempotent: skip chunks already present (stable per content hash).
-        let exists: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM knowledge WHERE content_hash = ?1 AND domain = 'global'",
-                params![&content_hash],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if exists > 0 {
+        if let Some(existing_id) = chunk_support::existing_chunk(tx, &content_hash, "global")
+            .map_err(|e| AppError::Internal(e.to_string()))?
+        {
             duplicates += 1;
+            // A vault file's hash carries its path, so its only duplicate is a
+            // paragraph the same file repeats: nobody new to name.
+            if source_path.is_none() {
+                chunk_support::record_writer(
+                    tx,
+                    existing_id,
+                    &chunk_support::Writer {
+                        owner: owner.as_deref(),
+                        title: Some(doc_title),
+                        source: Some(source_kind),
+                        document_id: Some(doc_id),
+                        chunk_index: Some(idx as i64),
+                        heading_path: Some(&chunk.heading_path),
+                        line_start: Some(chunk.line_start as i64),
+                        line_end: Some(chunk.line_end as i64),
+                        scholar_meta,
+                        flagged: quarantine_flagged,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            }
             continue;
         }
 

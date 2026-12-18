@@ -3551,8 +3551,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.38')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.38';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.39')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.39';",
         [],
     )?;
 
@@ -4130,6 +4130,55 @@ pub fn run_migration_with_store_dim(
              signed_by     TEXT,
              signed_at     TEXT
          );",
+    )?;
+
+    // ── the additional writers of a shared chunk ────────────────────────
+    // Dedupe keeps ONE `knowledge` row per (content_hash, domain), and that
+    // row names one source and one owner: the first writer. This table names
+    // everyone else who stated the same text, so withdrawing one source or
+    // erasing one owner deletes the chunk only when nobody is left (the core
+    // is `service::chunk_support`). Each row also keeps what the `knowledge`
+    // row would hold had this writer been first; when the first writer goes,
+    // the next one's columns move onto the chunk.
+    //
+    // Both parents CASCADE: a deleted chunk takes its support with it on
+    // every erasure path, including paths written later. A writer naming
+    // neither a source nor an owner can never be withdrawn, so the CHECK
+    // refuses it: such a row would keep a chunk alive with nobody behind it.
+    // Additive. Nothing to backfill: an older build dropped the duplicate
+    // without storing who sent it.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS knowledge_support(
+            id           INTEGER PRIMARY KEY,
+            knowledge_id INTEGER NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+            owner        TEXT,
+            source_id    INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+            revision_id  INTEGER REFERENCES source_revisions(id) ON DELETE SET NULL,
+            title        TEXT,
+            source       TEXT,
+            document_id  TEXT,
+            chunk_index  INTEGER,
+            heading_path TEXT,
+            line_start   INTEGER,
+            line_end     INTEGER,
+            origin       TEXT NOT NULL DEFAULT 'imported',
+            access_scope TEXT NOT NULL DEFAULT 'private',
+            authority    REAL,
+            observed_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            expires_at   INTEGER,
+            lawful_basis TEXT,
+            purpose      TEXT,
+            ump_meta     TEXT,
+            scholar_meta TEXT,
+            flagged      INTEGER NOT NULL DEFAULT 0,
+            CHECK (owner IS NOT NULL OR source_id IS NOT NULL)
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_support_writer
+             ON knowledge_support(knowledge_id, COALESCE(source_id, 0), COALESCE(owner, ''));
+         CREATE INDEX IF NOT EXISTS idx_knowledge_support_source
+             ON knowledge_support(source_id);
+         CREATE INDEX IF NOT EXISTS idx_knowledge_support_owner
+             ON knowledge_support(owner);",
     )?;
 
     // ── Parity check: assert vec0 absorbed all valid legacy vectors ──────

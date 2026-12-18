@@ -14,6 +14,7 @@
 //! single atomic ingest; no revision is searchable until its chunk + vector
 //! writes commit. Pure w.r.t. the DB: no embedding model, no I/O beyond the tx.
 
+use crate::service::chunk_support::{self, Party};
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use xxhash_rust::xxh3::xxh3_64;
@@ -69,6 +70,15 @@ pub enum RevisionOutcome {
     Unchanged(i64),
     /// New revision inserted; prior active revision (if any) superseded.
     Created { id: i64, superseded: usize },
+}
+
+impl RevisionOutcome {
+    /// The revision's row id, whether it was found or created.
+    pub fn id(&self) -> i64 {
+        match self {
+            RevisionOutcome::Unchanged(id) | RevisionOutcome::Created { id, .. } => *id,
+        }
+    }
 }
 
 /// Upsert an immutable revision for `source_id`. Same revision → no-op
@@ -256,12 +266,11 @@ pub fn orphaned_sources(
         .collect())
 }
 
-/// Chunk ids belonging to `source_id`. Shared by the erasure guard so a held
-/// chunk can be refused/deferred before the sweep deletes it.
+/// Chunk ids `source_id` states, as first writer or as an additional one.
+/// Shared by the erasure guard so a held chunk can be refused/deferred before
+/// the sweep changes it: a hold freezes who states the chunk too.
 pub fn chunk_ids_for_source(tx: &Transaction<'_>, source_id: i64) -> Result<Vec<i64>> {
-    let mut stmt = tx.prepare("SELECT id FROM knowledge WHERE source_id = ?1")?;
-    let rows = stmt.query_map(params![source_id], |r| r.get::<_, i64>(0))?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    Ok(chunk_support::chunk_ids(tx, Party::Source(source_id))?)
 }
 
 /// Delete a single source by id (explicit delete). Sweeps chunks and
@@ -288,8 +297,10 @@ pub fn delete_source(tx: &Transaction<'_>, source_id: i64) -> Result<bool> {
     Ok(true)
 }
 
-/// Remove every chunk belonging to `source_id` from retrieval: vec0 rows, FTS
-/// rows (via the knowledge_ad trigger), and the knowledge rows themselves.
+/// Withdraw `source_id` from every chunk it states. A chunk nobody else states
+/// leaves retrieval: vec0 rows, FTS rows (via the knowledge_ad trigger), and
+/// the knowledge row itself. A chunk another source or owner also states stays
+/// and moves to them (`service::chunk_support`). Returns how many were deleted.
 /// A chunk under an active legal hold REFUSES the
 /// sweep. The HTTP handlers preflight with `refuse_if_held` so operators see
 /// the `409 legal_hold_active` envelope; this core guard is the backstop that
@@ -321,14 +332,17 @@ fn sweep_source_chunks(tx: &Transaction<'_>, source_id: i64) -> Result<usize> {
             e.inner.message
         )
     })?;
-    for id in &ids {
+    let party = Party::Source(source_id);
+    let chunk_support::Split { delete, keep } = chunk_support::split(tx, party, &ids)?;
+    chunk_support::release(tx, party, &keep, "api")?;
+    for id in &delete {
         tx.execute(
             "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",
             params![id],
         )?;
     }
     let mut n = 0usize;
-    for id in &ids {
+    for id in &delete {
         n += tx.execute("DELETE FROM knowledge WHERE id = ?1", params![id])?;
     }
     Ok(n)
@@ -366,16 +380,13 @@ mod tests {
     const REV_SUPERSEDED: &str = "superseded";
     const REV_TOMBSTONED: &str = "tombstoned";
 
-    /// Build an in-memory DB with the v0.9.4 source tables + a minimal
-    /// knowledge table (enough for the link/sweep tests). Does not run the full
-    /// migration (no vec0/FTS) — these tests exercise the source/revision logic
-    /// only, which is pure SQL over the source tables.
+    /// An in-memory DB at the real schema: a withdrawal reads the support
+    /// table and writes its audit row, so a hand-built subset would only prove
+    /// itself.
     fn db() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE knowledge(\n                id INTEGER PRIMARY KEY,\n                content TEXT,\n                source_id INTEGER,\n                revision_id INTEGER,\n                observed_at TEXT,\n                valid_from TEXT,\n                valid_to TEXT,\n                authority REAL,\n                flagged INTEGER DEFAULT 0\n             );\n             CREATE TABLE sources(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                uri TEXT NOT NULL UNIQUE,\n                kind TEXT NOT NULL DEFAULT 'vault',\n                title TEXT,\n                current_revision_id INTEGER,\n                state TEXT NOT NULL DEFAULT 'active',\n                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,\n                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,\n                observed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n             );\n             CREATE TABLE source_revisions(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                source_id INTEGER NOT NULL,\n                revision TEXT NOT NULL,\n                content_hash TEXT,\n                chunk_count INTEGER NOT NULL DEFAULT 0,\n                byte_size INTEGER NOT NULL DEFAULT 0,\n                state TEXT NOT NULL DEFAULT 'active',\n                fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,\n                FOREIGN KEY(source_id) REFERENCES sources(id) ON DELETE CASCADE\n             );\n             CREATE TABLE vec_knowledge(\n                knowledge_id INTEGER PRIMARY KEY\n             );\n             CREATE TABLE legal_holds(\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                knowledge_id INTEGER NOT NULL,\n                reason TEXT NOT NULL,\n                held_by TEXT,\n                held_at INTEGER NOT NULL,\n                released_at INTEGER\n             );\n             CREATE UNIQUE INDEX idx_source_revisions_src_rev\n                ON source_revisions(source_id, revision);",
-        )
-        .unwrap();
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::migration::run_migration(&mut c, 1).unwrap();
         c
     }
 
@@ -649,6 +660,92 @@ mod tests {
 
         // Nonexistent id → false.
         assert!(!delete_source(&tx, 9999).unwrap());
+    }
+
+    /// Two documents state the same text: source 1 holds the row, source 2 is
+    /// recorded beside it.
+    fn shared_by_two(tx: &Transaction<'_>) -> (i64, i64, i64) {
+        let first = upsert_source(tx, "document://a", KIND_DOCUMENT, Some("A")).unwrap();
+        let second = upsert_source(tx, "document://b", KIND_DOCUMENT, Some("B")).unwrap();
+        let r1 = upsert_revision(tx, first, "r1", None, 1, 1).unwrap().id();
+        let r2 = upsert_revision(tx, second, "r1", None, 1, 1).unwrap().id();
+        let cid = chunk(tx, "fuel is in bunker nine");
+        link_chunks(tx, first, r1, &[cid]).unwrap();
+        let writer = chunk_support::Writer {
+            source_id: Some(second),
+            revision_id: Some(r2),
+            title: Some("B"),
+            ..Default::default()
+        };
+        assert!(chunk_support::record_writer(tx, cid, &writer).unwrap());
+        (first, second, cid)
+    }
+
+    fn source_of(tx: &Transaction<'_>, cid: i64) -> Option<i64> {
+        tx.query_row(
+            "SELECT source_id FROM knowledge WHERE id = ?1",
+            [cid],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    /// The reported bug: deleting the first document's source deleted text the
+    /// second document still states. Either order keeps it until both go.
+    #[test]
+    fn a_shared_chunk_outlives_either_source_and_goes_with_the_last() {
+        for first_goes_first in [true, false] {
+            let mut c = db();
+            let tx = c.transaction().unwrap();
+            let (first, second, cid) = shared_by_two(&tx);
+            let (gone, left) = if first_goes_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            assert!(delete_source(&tx, gone).unwrap());
+            assert_eq!(
+                source_of(&tx, cid),
+                Some(left),
+                "the chunk stays and names the source that still states it"
+            );
+            assert!(chunk_ids_for_source(&tx, gone).unwrap().is_empty());
+            assert!(delete_source(&tx, left).unwrap());
+            assert_eq!(source_of(&tx, cid), None, "nobody is left: deleted");
+        }
+    }
+
+    /// Reconcile retires several sources in one sweep. A chunk both of them
+    /// state must go, and the count says what was really deleted.
+    #[test]
+    fn reconcile_deletes_a_chunk_only_when_every_source_is_retired() {
+        let mut c = db();
+        let tx = c.transaction().unwrap();
+        let (_, _, cid) = shared_by_two(&tx);
+        let live = std::collections::HashSet::from(["document://b".to_string()]);
+        let report = reconcile(&tx, KIND_DOCUMENT, &live).unwrap();
+        assert_eq!((report.deleted_sources, report.deleted_chunks), (1, 0));
+        assert!(source_of(&tx, cid).is_some());
+        let report = reconcile(&tx, KIND_DOCUMENT, &Default::default()).unwrap();
+        assert_eq!((report.deleted_sources, report.deleted_chunks), (1, 1));
+        assert_eq!(source_of(&tx, cid), None);
+    }
+
+    /// A hold freezes who states the chunk too, so withdrawing the ADDITIONAL
+    /// source of a held chunk refuses like withdrawing the first.
+    #[test]
+    fn a_held_chunk_refuses_the_withdrawal_of_any_of_its_sources() {
+        let mut c = db();
+        let tx = c.transaction().unwrap();
+        let (first, second, cid) = shared_by_two(&tx);
+        crate::legal_hold::insert_holds(&tx, &[cid], "litigation", Some("dpo"), 1).unwrap();
+        for source in [first, second] {
+            let err = delete_source(&tx, source).unwrap_err().to_string();
+            assert!(err.contains("refused"), "source {source}: {err}");
+        }
+        assert_eq!(source_of(&tx, cid), Some(first));
+        assert_eq!(chunk_ids_for_source(&tx, second).unwrap(), vec![cid]);
     }
 
     #[test]

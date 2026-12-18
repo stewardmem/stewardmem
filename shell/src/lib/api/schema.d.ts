@@ -2117,7 +2117,7 @@ export interface paths {
         put?: never;
         /**
          * Hard, explicit, audited deletion across all tables (v1.14.0 M2)
-         * @description Removes a chunk from knowledge + vec_knowledge + relationships + proposals references in one transaction and leaves a tombstone. Accepts `ids` or an `owner` (principal subject) anchor. Nothing is deleted autonomously.
+         * @description Removes a chunk from knowledge + vec_knowledge + relationships + proposals references in one transaction and leaves a tombstone. Accepts `ids` or an `owner` (principal subject) anchor. Nothing is deleted autonomously. `ids` delete the chunk whoever states it; `owner` deletes what only that owner states, and takes them off a chunk somebody else also states.
          */
         post: operations["purge"];
         delete?: never;
@@ -5572,6 +5572,8 @@ export interface components {
             dsar_rows?: number;
             /** @description Governed-workflow rows a live purge would reach — matched workflow_runs plus their dependents (steps/outbox/findings/ contradictions); runs frozen by an active legal hold are counted as matched and listed as deferred on the live certificate. */
             workflow_rows?: number;
+            /** @description Located chunks a live purge would keep, because another owner or source states the same text (the subject is taken off them). */
+            kept?: number;
             /** @default true */
             dry_run: boolean;
         };
@@ -10948,7 +10950,7 @@ export interface operations {
                         jurisdiction?: string | null;
                         /** @description v1.26.0 — the jurisdiction's applicable subject rights (access/erasure/rectification/... per the curated table; empty when no jurisdiction was given). */
                         rights?: string[];
-                        /** @description subject, action, found_count, purged_ids, tombstone_root, certified_at, chain_head. Absent for a dry-run (nothing was deleted). */
+                        /** @description subject, action, found_count, purged_ids, held_ids, kept_ids, tombstone_root, certified_at, chain_head. kept_ids: chunks the subject was taken off but which stay, because another owner or source states the same text. found_count = purged + held + kept chunks. Absent for a dry-run (nothing was deleted). */
                         certificate?: Record<string, never>;
                         /** @description v1.20.21 — present only on a dry-run. The would-be deletion footprint. */
                         footprint?: components["schemas"]["Footprint"];

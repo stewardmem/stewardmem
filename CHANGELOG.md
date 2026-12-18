@@ -13,6 +13,33 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-18 — deleting one document or person no longer deletes text somebody else also sent
+
+- **The bug.** A text is stored once, and the store remembered only its first
+  sender. Two PDFs sharing a page kept one copy in the first one's name, so
+  deleting the first document's source deleted the page the second one still
+  states. Sending the second PDF again did not bring it back. Erasing a person
+  (`/purge` by owner, a DSAR) and reverting an import had the same fault.
+- **The fix.** Every further sender of a stored text is now recorded beside the
+  first (`knowledge_support`, schema `1.32.39`), on all seven paths that skip a
+  duplicate: `/add`, `/ingest`, `/ingest/memory`, `/ingest/markdown`,
+  `/ingest/document`, the same PDF sent again, and `brain import`. Withdrawing
+  a source, an owner or an import batch deletes a text only when nobody else
+  states it. Otherwise the text passes to the next sender, with their title,
+  owner, terms and provenance, and nothing of the withdrawn one stays on it.
+  A quarantine flag is never cleared by this, and a legal hold on a shared text
+  refuses the withdrawal of any of its sources.
+- **What an erasure now reports.** `/purge` answers `kept` beside `purged`; the
+  DSAR certificate lists `kept_ids`, and the dry run counts `kept`. Found =
+  purged + held + kept. A DSAR export now includes text the person sent second,
+  with their own details rather than the first sender's.
+- **Unchanged.** A delete that names the text itself (`/purge` by ids,
+  `DELETE /memory/{id}`) still deletes it, whoever states it.
+- **Not repaired.** Duplicates skipped by earlier versions were never recorded,
+  so an existing store protects only what is sent from now on, and sending the
+  same PDF again does not add the missing link. Text already lost this way has
+  to be ingested again from its source.
+
 ## [Unreleased] — 2026-12-17 — the Mac app looks and works like a Mac app: system look, answer actions, Appearance, side chat and Talk
 
 The desktop app now takes its colours, sizes and icons from macOS, every

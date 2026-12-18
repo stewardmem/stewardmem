@@ -67,6 +67,7 @@ pub mod chat_coding;
 pub mod chat_route;
 pub mod chat_sessions;
 pub mod chat_support;
+pub mod chunk_support;
 pub mod coding_change_set;
 #[cfg(feature = "compliance-pack")]
 pub mod compliance;
@@ -725,6 +726,12 @@ mod pins {
                 continue;
             }
             j += 9;
+            // `knowledge_support` and its like are other tables: they carry
+            // neither column, so a prefix match would report a false breach.
+            if up.get(j).is_some_and(|&c| is_ident(c)) {
+                i = start + 6;
+                continue;
+            }
             if matches!(up.get(j), Some(b'"') | Some(b'`') | Some(b']')) {
                 j += 1;
             }

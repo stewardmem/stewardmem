@@ -7,8 +7,10 @@
 //!
 //! OWNS (this aggregate's complete storage story):
 //! - target resolution: the explicit id list, or the by-owner sweep
-//!   (`SELECT id FROM knowledge WHERE owner = ?1`) resolved INSIDE the tx so
-//!   the target set is read at the same instant the erasure runs;
+//!   (every chunk the owner states) resolved INSIDE the tx so the target set
+//!   is read at the same instant the erasure runs. A chunk another owner or
+//!   source also states is kept in their name (`service::chunk_support`) and
+//!   counted, never silently skipped;
 //! - the legal-hold preflight — refusal BEFORE any delete, with the exact
 //!   shared `409 legal_hold_active` envelope data (the reasons map). The
 //!   primitive's in-function fence is the second, mandatory net behind this
@@ -56,6 +58,7 @@
 //! `run_pool` — it is a per-call atomic erasure, not a general
 //! service-tx license.
 
+use crate::service::chunk_support::{self, Party, Split};
 use rusqlite::Connection;
 use std::collections::HashMap;
 
@@ -115,6 +118,22 @@ impl From<crate::service::purge::PurgeError> for LifecyclePurgeError {
     }
 }
 
+impl From<chunk_support::SupportError> for LifecyclePurgeError {
+    fn from(e: chunk_support::SupportError) -> Self {
+        let chunk_support::SupportError::Database(m) = e;
+        LifecyclePurgeError::Database(m)
+    }
+}
+
+/// What one `/purge` did. `kept` counts the chunks an owner was taken off but
+/// which stay, because another owner or source states the same text (always 0
+/// for explicit ids).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PurgeCounts {
+    pub purged: i64,
+    pub kept: usize,
+}
+
 /// `/purge` in one call: resolve targets (explicit ids or the by-owner
 /// sweep), refuse held ids, erase through the shared primitive, evidence the
 /// purge inside the same tx, commit, then run the strict-posture WAL
@@ -124,7 +143,7 @@ pub(crate) fn purge_targets(
     ids: Vec<i64>,
     owner: Option<&str>,
     now: i64,
-) -> Result<i64, LifecyclePurgeError> {
+) -> Result<PurgeCounts, LifecyclePurgeError> {
     // the storage-boundary re-assertion of the route's
     // `MAX_PURGE_IDS` fence (identical constant, identical refusal).
     if ids.len() > crate::config::MAX_PURGE_IDS {
@@ -172,18 +191,11 @@ fn run_in_tx(
     ids: Vec<i64>,
     owner: Option<&str>,
     now: i64,
-) -> Result<i64, LifecyclePurgeError> {
-    // Resolve target ids: explicit list, or owner-anchored.
+) -> Result<PurgeCounts, LifecyclePurgeError> {
+    // Resolve target ids: explicit list, or owner-anchored (every chunk the
+    // owner states, as its first writer or an additional one).
     let ids: Vec<i64> = if let Some(owner) = owner {
-        let mut stmt = tx.prepare("SELECT id FROM knowledge WHERE owner = ?1")?;
-        let mut collected = Vec::new();
-        {
-            let rows = stmt.query_map(rusqlite::params![owner], |r| r.get::<_, i64>(0))?;
-            for v in rows.flatten() {
-                collected.push(v);
-            }
-        }
-        collected
+        chunk_support::chunk_ids(tx, Party::Owner(owner))?
     } else {
         ids
     };
@@ -199,7 +211,20 @@ fn run_in_tx(
         return Err(LifecyclePurgeError::LegalHold(held));
     }
 
-    let purged = crate::service::purge::purge_chunk_ids(tx, &ids, now, "explicit", None)?;
+    // Explicit ids name the chunk, so it goes whoever states it. An owner
+    // names a person: what somebody else also states stays, in their name.
+    let Split { delete, keep } = if let Some(owner) = owner {
+        chunk_support::split(tx, Party::Owner(owner), &ids)?
+    } else {
+        Split {
+            delete: ids,
+            keep: Vec::new(),
+        }
+    };
+    let purged = crate::service::purge::purge_chunk_ids(tx, &delete, now, "explicit", None)?;
+    if let Some(owner) = owner {
+        chunk_support::release(tx, Party::Owner(owner), &keep, "api")?;
+    }
     // the audit rides the SAME tx (the audit-per-write
     // law): `record` SAVEPOINT-nests when the connection is mid-tx, so a
     // commit failure rolls the evidence back with the erasure it evidences.
@@ -211,7 +236,10 @@ fn run_in_tx(
         crate::audit::AuditStatus::Ok,
         "purge",
     );
-    Ok(purged)
+    Ok(PurgeCounts {
+        purged,
+        kept: keep.len(),
+    })
 }
 
 #[cfg(test)]
@@ -234,6 +262,61 @@ mod pins {
         conn.last_insert_rowid()
     }
 
+    /// `/purge` by owner takes a person off a chunk somebody else also states
+    /// and deletes the rest, first writer or not; explicit ids name the chunk
+    /// and delete it whoever states it.
+    #[test]
+    fn owner_purge_keeps_what_somebody_else_states() {
+        let mut conn = fresh_conn();
+        let alone = seed(&conn, "alice only", "alice");
+        let first = seed(&conn, "alice then bob", "alice");
+        let second = seed(&conn, "bob then alice", "bob");
+        {
+            let tx = conn.transaction().unwrap();
+            for (id, owner) in [(first, "bob"), (second, "alice")] {
+                let writer = chunk_support::Writer {
+                    owner: Some(owner),
+                    ..Default::default()
+                };
+                chunk_support::record_writer(&tx, id, &writer).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let counts = purge_targets(&mut conn, vec![], Some("alice"), 1).expect("purge");
+        assert_eq!(counts, PurgeCounts { purged: 1, kept: 2 });
+        let left: Vec<(i64, String)> = conn
+            .prepare("SELECT id, owner FROM knowledge ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(!left.iter().any(|(id, _)| *id == alone));
+        assert_eq!(
+            left,
+            vec![(first, "bob".to_string()), (second, "bob".to_string())]
+        );
+        assert_eq!(
+            purge_targets(&mut conn, vec![], Some("alice"), 1).unwrap_err(),
+            LifecyclePurgeError::NoMatch,
+            "alice is on nothing any more"
+        );
+
+        let tx = conn.transaction().unwrap();
+        let carol = chunk_support::Writer {
+            owner: Some("carol"),
+            ..Default::default()
+        };
+        chunk_support::record_writer(&tx, first, &carol).unwrap();
+        tx.commit().unwrap();
+        let counts = purge_targets(&mut conn, vec![first], None, 1).expect("purge");
+        assert_eq!(counts, PurgeCounts { purged: 1, kept: 0 });
+        let support: i64 = conn
+            .query_row("SELECT COUNT(*) FROM knowledge_support", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(support, 0, "the deleted chunk takes its support along");
+    }
+
     /// the by-owner family: every id owned by the principal is resolved
     /// INSIDE the tx and purged through the shared primitive; the by-ids
     /// family stays explicit-only. Both tombstone + audit inside the one tx.
@@ -246,7 +329,7 @@ mod pins {
         let now = jiff::Timestamp::now().as_second();
 
         let purged = purge_targets(&mut conn, vec![], Some("alice"), now).expect("purge");
-        assert_eq!(purged, 2, "both alice rows purged, bob untouched");
+        assert_eq!(purged.purged, 2, "both alice rows purged, bob untouched");
 
         let left: i64 = conn
             .query_row(
@@ -319,7 +402,7 @@ mod pins {
             tx.commit().unwrap();
         }
         let purged = purge_targets(&mut conn, vec![held, free], None, now).expect("purge");
-        assert_eq!(purged, 2);
+        assert_eq!(purged.purged, 2);
     }
 
     /// the audit row rides the SAME tx as the erasure it evidences (the
@@ -402,7 +485,7 @@ mod pins {
             .unwrap();
         assert_eq!(trace_before, 1, "the trace exists pre-purge");
         let purged = purge_targets(&mut conn, vec![id], None, now).expect("purge");
-        assert_eq!(purged, 1);
+        assert_eq!(purged.purged, 1);
         let trace_after: i64 = conn
             .query_row("SELECT COUNT(*) FROM recall_traces", [], |r| r.get(0))
             .unwrap();

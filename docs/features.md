@@ -95,7 +95,7 @@ StewardMem packs a lot of capability into a single Rust binary. This page is the
 
 ## Source lifecycle & connectors
 
-- **Source lifecycle**: every chunk carries provenance (`source` + immutable `revision`). Connectors backfill external sources through a supervised pipeline; `POST /sources/reconcile` sweeps orphans from deleted sources; `DELETE /sources/{id}` retires a source.
+- **Source lifecycle**: every chunk carries provenance (`source` + immutable `revision`). Connectors backfill external sources through a supervised pipeline; `POST /sources/reconcile` sweeps orphans from deleted sources; `DELETE /sources/{id}` retires a source. Text two sources or two people send is stored once but remembers each of them: withdrawing one deletes only what nobody else states.
 - **Connectors** (v1.24): a profile-gated registry (`POST /connectors/register`) over a fixed vocabulary (CRM / Slack / Jira-Linear / read-only HRIS-EHR / GitHub) with a shared supervised translate+ingest pipeline. Two runnable network-backfill binaries ship behind features: `brain-connector-gh` (`--features connector-github`) and, since v1.28.22 "Bridges", `brain-connector-crm` (`--features connector-crm`; Zendesk / Salesforce / Genesys Cloud from one binary, `--source`-selected). The other kinds remain registry + translate-template form. Reconcile is never auto-sync; translated records flow through the injection screen (poisoned records quarantine, not memory).
 
 ## Governance, privacy & compliance

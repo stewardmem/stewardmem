@@ -57,6 +57,9 @@ use brain_server::storage_layout::{
 ///   would be theater, not coverage).
 const PARITY_TABLES: &[&str] = &[
     "knowledge",
+    // the additional writers of a shared chunk: a rehearsal that dropped these
+    // rows would produce a server that deletes text another source still states.
+    "knowledge_support",
     "embeddings",
     "vec_knowledge",
     "entities",

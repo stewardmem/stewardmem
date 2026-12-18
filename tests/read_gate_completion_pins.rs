@@ -406,3 +406,93 @@ async fn decision_evaluate_is_owner_bound() {
     assert_eq!(st, StatusCode::OK, "the owner evaluates their rule: {body}");
     assert_eq!(body["result"], "big");
 }
+
+// ── a text two people send is stored once, and erased with the last of them ──
+
+/// Every write route skips a text the store already holds. Each must still
+/// name the second sender: alice's erasure leaves what bob sent too, in bob's
+/// name only, and bob's then deletes it. A route that forgets to name him
+/// loses his text in the first erasure.
+#[tokio::test]
+async fn every_write_route_names_the_second_sender() {
+    use base64::Engine as _;
+    let srv = build_server();
+    let alice = mint(&srv, "dup-a", "user:alice", &["write:team-a/*"], &[]);
+    let bob = mint(&srv, "dup-b", "user:bob", &["write:team-a/*"], &[]);
+    let admin = mint(&srv, "dup-ad", "user:admin", &["admin:team-a/*"], &[]);
+    let pdf = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/documents/table.pdf"
+    ))
+    .expect("fixture in the corpus");
+    let pdf = base64::engine::general_purpose::STANDARD.encode(pdf);
+    let json = |v: serde_json::Value| v.to_string();
+    let routes = [
+        (
+            "/add",
+            json(
+                serde_json::json!({ "text": "The ladder hangs in shed four.", "source": "memory" }),
+            ),
+        ),
+        (
+            "/ingest/memory",
+            "The boiler valve turns clockwise to close.".to_string(),
+        ),
+        (
+            "/ingest/markdown",
+            json(
+                serde_json::json!({ "title": "Gate", "content": "# Gate\n\nThe north gate opens at seven." }),
+            ),
+        ),
+        (
+            "/ingest",
+            json(
+                serde_json::json!({ "title": "Van", "content": "The van is serviced every May." }),
+            ),
+        ),
+        (
+            "/ingest/document",
+            json(serde_json::json!({ "title": "Table", "data": pdf })),
+        ),
+    ];
+    let owners = || -> Vec<(i64, String)> {
+        let conn = srv.state.pool.get().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, owner FROM knowledge ORDER BY id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    for (uri, body) in &routes {
+        let before = owners().len();
+        let (st, resp) = post_json(&srv, &alice, uri, body).await;
+        assert_eq!(st, StatusCode::OK, "{uri}: {resp}");
+        let stored = owners().len();
+        assert!(stored > before, "{uri} stores alice's text: {resp}");
+        let (st, resp) = post_json(&srv, &bob, uri, body).await;
+        assert_eq!(st, StatusCode::OK, "{uri}: {resp}");
+        assert_eq!(owners().len(), stored, "{uri} stores it once: {resp}");
+    }
+    let all = owners();
+    assert!(all.iter().all(|(_, owner)| owner == "user:alice"));
+
+    let erase = |who: &str| json(serde_json::json!({ "owner": who }));
+    let (st, resp) = post_json(&srv, &admin, "/purge", &erase("user:alice")).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp,
+        serde_json::json!({ "purged": 0, "kept": all.len() }),
+        "bob sent every one of them too"
+    );
+    let left = owners();
+    assert_eq!(left.len(), all.len());
+    assert!(
+        left.iter().all(|(_, owner)| owner == "user:bob"),
+        "{left:?}"
+    );
+
+    let (st, resp) = post_json(&srv, &admin, "/purge", &erase("user:bob")).await;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp, serde_json::json!({ "purged": all.len(), "kept": 0 }));
+    assert!(owners().is_empty(), "nobody is left to state them");
+}

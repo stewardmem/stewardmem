@@ -268,7 +268,8 @@ pub struct StoreRecord<'a> {
 #[derive(Debug)]
 pub enum StoreOutcome {
     /// The exact content already exists (content-hash hit): the existing
-    /// row's id, nothing written.
+    /// row's id. No chunk is written; a writer the chunk does not name yet is
+    /// recorded beside the first (`service::chunk_support`).
     Duplicate { id: i64 },
     /// A new knowledge row (+ vec0 + graph, minus quarantined edges).
     Created {
@@ -334,21 +335,42 @@ pub fn store_record(
     // two rows — a global hash would hand the second tenant the first
     // tenant's row id (cross-tenant existence oracle). No backfill: rows
     // duplicated under old builds stay; new ingests dedup per-domain.
-    let existing: i64 = tx
-        .query_row(
-            "SELECT COUNT(*) FROM knowledge WHERE content_hash = ?1 AND domain = ?2",
-            rusqlite::params![&content_hash, input.domain],
-            |r| r.get(0),
+    let origin = if input.origin_context == Some("channel") {
+        // Channel-captured content takes the taint label regardless of the
+        // author class — the label is capture-time truth.
+        "channel-capture"
+    } else if input.ump_meta.is_some() {
+        // Seatbelt (Seatbelt): a UMP-lowered record is agent-authored by
+        // definition; plain structured ingest stays `imported` (the safe
+        // fallback).
+        "agent"
+    } else {
+        crate::gate::origin_for_source(Some("structured"))
+    };
+    if let Some(id) = crate::service::chunk_support::existing_chunk(tx, &content_hash, input.domain)
+        .map_err(|e| IngestError::Database(format!("dedupe lookup failed: {e}")))?
+    {
+        // Nothing is stored twice, but this writer is named beside the first:
+        // removing the first must not delete what this one also said.
+        crate::service::chunk_support::record_writer(
+            tx,
+            id,
+            &crate::service::chunk_support::Writer {
+                owner: input.owner,
+                title: Some(input.title),
+                source: Some("structured"),
+                origin: Some(origin),
+                access_scope: input.access_scope,
+                observed_at: input.observed_at,
+                expires_at: input.expires_at,
+                lawful_basis: input.lawful_basis,
+                purpose: input.purpose,
+                ump_meta: input.ump_meta,
+                flagged: input.quarantine_flagged,
+                ..Default::default()
+            },
         )
-        .unwrap_or(0);
-    if existing > 0 {
-        let id: i64 = tx
-            .query_row(
-                "SELECT id FROM knowledge WHERE content_hash = ?1 AND domain = ?2 LIMIT 1",
-                rusqlite::params![&content_hash, input.domain],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        .map_err(|e| IngestError::Database(e.to_string()))?;
         return Ok(StoreOutcome::Duplicate { id });
     }
 
@@ -391,18 +413,7 @@ pub fn store_record(
             // the lawful-basis + purpose tags (Art 5/6 evidence).
             input.lawful_basis,
             input.purpose,
-            // Seatbelt (Seatbelt): a UMP-lowered record is
-            // agent-authored by definition; plain structured ingest stays
-            // `imported` (the safe fallback). Channel-captured content
-            // takes the taint label regardless of the author class — the
-            // label is capture-time truth.
-            if input.origin_context == Some("channel") {
-                "channel-capture"
-            } else if input.ump_meta.is_some() {
-                "agent"
-            } else {
-                crate::gate::origin_for_source(Some("structured"))
-            },
+            origin,
             // governance-state integrity: hashed over the STORED tuple
             // (the access_scope COALESCE mirrors ?10's), same tx as the
             // write and its audit row.
@@ -1282,6 +1293,32 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM knowledge", [], |r| r.get(0))
             .unwrap();
         assert_eq!(knowledge, 1, "exactly one row for identical content");
+    }
+
+    /// A duplicate from somebody else stores no second chunk, but names them
+    /// beside the first writer with their own terms, and their own statement
+    /// is what survives the first writer's withdrawal.
+    #[test]
+    fn store_record_names_the_second_writer_of_a_duplicate() {
+        let mut conn = migrated_db();
+        let embedding = vec![0.1_f32; 512];
+        let none: Vec<(String, Option<String>)> = Vec::new();
+        let no_rels: Vec<NormalizedRelation> = Vec::new();
+        let tx = conn.transaction().unwrap();
+        for (owner, purpose) in [("alice", "sales"), ("bob", "support"), ("bob", "support")] {
+            let mut record = input("identical content", &embedding, &none, &no_rels);
+            record.owner = Some(owner);
+            record.purpose = Some(purpose);
+            store_record(&tx, &record).expect("store");
+        }
+        let named: Vec<(String, String)> = tx
+            .prepare("SELECT owner, purpose FROM knowledge_support")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(named, vec![("bob".to_string(), "support".to_string())]);
     }
 
     /// the quarantine flag path: a flagged plant is STORED but flagged
