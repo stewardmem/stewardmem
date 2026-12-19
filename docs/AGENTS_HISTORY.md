@@ -16792,18 +16792,21 @@ duplicate check ignore it. Both, from one predicate
   core. The next ingest of that PDF replaces the row.
 - "Its source is marked deleted" was not enough as a test: a DSAR and `/purge`
   remove the chunks and leave the source `active`.
-- `drop_unstated_documents` runs at the end of `purge_chunk_ids`, `release` and
+- `settle_documents` runs at the end of `purge_chunk_ids`, `release` and
   the source sweep, in the caller's transaction, and writes an audit row when
   it removes something. A chunk under a legal hold still names the source, so
   its document's row stays.
+- It also hands a row on: when the sender it names states none of the PDF's
+  text any more and somebody else does, the row takes that sender's owner and
+  title, in the order the chunks pass on.
 
 Left open:
 
 - A hold on some pages of a PDF: a DSAR erases the rest, the row stays as the
   held pages' provenance, and the PDF answers `duplicate` until the hold is
   released and the erasure rerun.
-- A PDF two people sent: erasing the first one keeps the row, with their name
-  and title still on it. The chunks move to the next sender; the row does not.
+- A PDF two people sent: the `sources` row keeps the title the first one gave
+  it after they are erased (it never holds their name).
 - A domain delete leaves its `documents` rows in the table (ignored by the
   duplicate check, but still holding title and owner).
 

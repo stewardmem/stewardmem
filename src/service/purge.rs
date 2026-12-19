@@ -12,7 +12,7 @@
 //!   `embeddings` (FK ON DELETE CASCADE — auto), and the orphan-`entities`
 //!   sweep;
 //! - the `documents` row of a PDF whose last chunk went
-//!   (`service::chunk_support::drop_unstated_documents`);
+//!   (`service::chunk_support::settle_documents`);
 //! - the tombstone row each delete owes (SHA-256 content digest —
 //!   `crate::audit::hash`, the lowercase-hex encoder — never the raw text,
 //!   never a brute-forceable 64-bit fingerprint);
@@ -207,7 +207,7 @@ pub fn purge_chunk_ids(
 
     sweep_orphan_entities(tx, &affected_entities)?;
     if purged > 0 {
-        crate::service::chunk_support::drop_unstated_documents(tx, "api")?;
+        crate::service::chunk_support::settle_documents(tx, "api")?;
     }
 
     Ok(purged)

@@ -25,8 +25,9 @@ were when the round landed — not because the work is still unreleased.
   including text kept by a legal hold or because somebody else also sent it.
 - **Existing stores.** A row an earlier version left behind no longer counts as
   a duplicate, so those PDFs can be sent again. No migration is needed.
-- **Also erased now.** The leftover row kept the document's title and the
-  sender's name after that sender was erased.
+- **Also erased now.** The row kept the document's title and the sender's name
+  after that sender was erased. If somebody else also sent the PDF, the row now
+  passes to them, with their own name and title.
 - **Not covered.** When a legal hold freezes only some pages of a PDF, a DSAR
   erases the other pages and the PDF still answers `duplicate`, so the erased
   pages cannot be sent again until the hold is released and the erasure rerun.
