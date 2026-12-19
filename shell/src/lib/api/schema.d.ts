@@ -7153,7 +7153,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Ingest result (status created|duplicate; markdown is the annotated contract output) */
+            /** @description Ingest result (status created|duplicate; a duplicate stores only chunks an erasure removed, named in chunk_ids; markdown is the annotated contract output) */
             200: {
                 headers: {
                     [name: string]: unknown;
