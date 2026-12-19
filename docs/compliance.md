@@ -101,8 +101,9 @@ days per AI Act Art 26(6) guidance).
 - **Erasure-path directive (v1.28.83, Art 17 vs Art 17(3)).** Three erasure
   paths, three completeness postures — pick by the legal character of the
   request: (1) **`POST /dsar` purge** = the Art 17 path: subject-wide sweep
-  (vec/FTS/graph/proposals/workflow/feedback arms) + tombstone + signed
-  certificate; (2) **`DELETE /memory/{id}?scrub_proposals=1`** = single-chunk
+  (vec/FTS/graph/proposals/workflow/feedback arms, and saved chats the
+  subject owns or that name them) + tombstone + signed certificate.
+  `POST /purge` by `owner` reaches stored texts only, not chats; (2) **`DELETE /memory/{id}?scrub_proposals=1`** = single-chunk
   erasure that ALSO reaches the verbatim HITL decision-record copies (each
   scrub writes its own audit row; the decision record's id/status/digests
   survive, the content does not); (3) **bare `DELETE /memory/{id}`** =

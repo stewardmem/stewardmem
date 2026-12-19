@@ -756,7 +756,8 @@ pub fn purge_promoted_proposals(
 /// the honest physical-purge posture to disclose on the
 /// deletion certificate (the strict domain's certificate states
 /// secure_delete). `feedback_rows` names the suggestion-feedback erasure arm
-/// so the certified census carries it explicitly. `kept` names the chunks the
+/// so the certified census carries it explicitly; `chat_rows` does the same for
+/// the saved chats (sessions plus turns). `kept` names the chunks the
 /// subject was taken off but which stay, because another owner or source
 /// states the same text: an erasure that keeps text must say so.
 #[allow(clippy::too_many_arguments)]
@@ -774,6 +775,7 @@ pub fn certificate_json(
     chain_head: Option<String>,
     remanence: &str,
     feedback_rows: usize,
+    chat_rows: usize,
 ) -> String {
     serde_json::json!({
         "subject": subject,
@@ -790,6 +792,7 @@ pub fn certificate_json(
         "chain_head": chain_head,
         "physical_purge": remanence,
         "suggest_feedback_rows": feedback_rows,
+        "chat_rows": chat_rows,
     })
     .to_string()
 }
@@ -811,6 +814,9 @@ pub struct DsarRun {
     /// the tenant + owner arms). Subset of `workflow_rows`; named separately
     /// so the certificate census carries the erasure arm explicitly.
     pub feedback_rows: usize,
+    /// Chat sessions and turns the sweep erased (a preview counts what a purge
+    /// would). Subset of `workflow_rows`, named for the certificate.
+    pub chat_rows: usize,
     /// Live-purge ids from this pool (certificate payload).
     pub purged_ids: Vec<i64>,
     /// ids under legal hold that erasure DEFERRED,
@@ -939,14 +945,16 @@ pub fn run_pool(
                 |r| r.get::<_, i64>(0),
             )? as usize
         };
+        let chat_rows = sweep::count_subject_chat_rows(&tx, subject)?;
         return Ok(DsarRun {
             roots: roots.len(),
             derived: derived_count,
             export_rows,
             tombstones: tombstones as usize,
             dsar_rows: dsar_rows as usize,
-            workflow_rows,
+            workflow_rows: workflow_rows + chat_rows,
             feedback_rows: 0,
+            chat_rows,
             purged_ids: Vec::new(),
             held: Vec::new(),
             kept,
@@ -963,6 +971,7 @@ pub fn run_pool(
     let mut held: Vec<serde_json::Value> = Vec::new();
     let mut workflow_rows = 0;
     let mut feedback_rows = 0;
+    let mut chat_rows = 0;
     if matches!(action, "purge" | "both") {
         for (kid, reasons) in &plan.held {
             held.push(serde_json::json!({ "id": kid, "reasons": reasons }));
@@ -1073,6 +1082,7 @@ pub fn run_pool(
         let wf = sweep::sweep_subject(&tx, subject)?;
         workflow_rows = wf.runs_matched + wf.dependent_rows;
         feedback_rows = wf.feedback_rows;
+        chat_rows = wf.chat_rows;
         for (run_id, reasons) in wf.deferred {
             held.push(serde_json::json!({ "run": run_id, "reasons": reasons }));
         }
@@ -1160,6 +1170,7 @@ pub fn run_pool(
         dsar_rows: 0,
         workflow_rows,
         feedback_rows,
+        chat_rows,
         purged_ids,
         held,
         bundle: export_bundle,
@@ -1566,6 +1577,7 @@ mod tests {
             "now",
             None,
             "logical",
+            0,
             0,
         ))
         .unwrap();

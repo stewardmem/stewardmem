@@ -4471,7 +4471,10 @@ paths:
                       kept_ids, tombstone_root, certified_at, chain_head.
                       kept_ids: chunks the subject was taken off but which stay,
                       because another owner or source states the same text.
-                      found_count = purged + held + kept chunks. Absent for a
+                      found_count = purged + held + kept chunks.
+                      chat_rows: saved chat sessions plus their turns that were
+                      deleted (the subject's own, and any that name them);
+                      not part of found_count. Absent for a
                       dry-run (nothing was deleted).
                   footprint:
                     $ref: "#/components/schemas/Footprint"
@@ -4549,7 +4552,7 @@ paths:
             application/json:
               schema:
                 type: object
-                example: {"certificate": {"subject": "alice@example.com", "action": "both", "found_count": 3, "purged_ids": [317, 318], "region": "<residency stamp>", "held_ids": [], "kept_ids": [], "jurisdiction": "eu", "mechanism": "scc-eu-2021", "tombstone_root": 900, "certified_at": "2026-08-15T12:00:00Z", "chain_head": "sha256:…"}, "chain_verifies": true}
+                example: {"certificate": {"subject": "alice@example.com", "action": "both", "found_count": 3, "purged_ids": [317, 318], "region": "<residency stamp>", "held_ids": [], "kept_ids": [], "jurisdiction": "eu", "mechanism": "scc-eu-2021", "tombstone_root": 900, "certified_at": "2026-08-15T12:00:00Z", "chain_head": "sha256:…", "chat_rows": 0}, "chain_verifies": true}
                 description: 'held_ids lists {id, reasons} for legal-hold-deferred targets (never purged); kept_ids lists the chunks the subject was taken off but which stay because another owner or source states the same text; 404 for an unknown id or another tenant''s certificate'
         "404":
           description: No DSAR request with this id
@@ -12208,7 +12211,8 @@ components:
             Governed-workflow rows a live purge would reach — matched
             workflow_runs plus their dependents (steps/outbox/findings/
             contradictions); runs frozen by an active legal hold are counted
-            as matched and listed as deferred on the live certificate.
+            as matched and listed as deferred on the live certificate. Saved
+            chats (sessions plus turns) are included.
         kept:
           type: integer
           description: >

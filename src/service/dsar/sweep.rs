@@ -86,11 +86,11 @@ pub(crate) struct SweepReport {
     /// for erased runs, REVOKED (page goes dark, evidence stays) for runs a
     /// legal hold defers.
     pub status_refs: usize,
-    /// Chat rows erased with the subject (DS day 1, P2): sessions whose label
-    /// or transcript named the subject, with every turn of such a session.
-    /// ALSO counted under `dependent_rows` (the .76 discipline — the workflow
-    /// footprint stays honest); this named counter is what a certificate
-    /// census carries when the wire takes one.
+    /// Chat rows erased with the subject (DS day 1, P2): sessions the subject
+    /// owns, or whose label or transcript named them, with every turn of such
+    /// a session. ALSO counted under `dependent_rows` (the .76 discipline —
+    /// the workflow footprint stays honest); this named counter is what the
+    /// certificate carries.
     pub chat_rows: usize,
     /// Work entries erased with the subject (DS-01 §7): rows whose `text`
     /// or the person's own `ref` matched the subject pattern. ALSO counted
@@ -102,6 +102,45 @@ pub(crate) struct SweepReport {
     /// note matched (which take their target). ALSO counted under
     /// `dependent_rows`.
     pub work_targets_deleted: usize,
+}
+
+/// The chat sessions an erasure of `subject` takes: the ones they own, and the
+/// ones whose label or transcript names them. The owner match is exact, so a
+/// shared owner such as `loopback` (every unsigned chat) is reached only by a
+/// request that names it. The purge and the preview both read this one query.
+fn subject_chats(tx: &rusqlite::Transaction<'_>, subject: &str) -> Result<Vec<i64>, DsarError> {
+    if subject.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = tx.prepare(
+        "SELECT id FROM chat_sessions WHERE owner = ?1 OR label LIKE ?2 ESCAPE '\\'
+         UNION SELECT session_id FROM chat_turns WHERE content LIKE ?2 ESCAPE '\\'",
+    )?;
+    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
+    let ids = stmt
+        .query_map(rusqlite::params![subject, pattern], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// The chat rows (sessions and turns) [`sweep_subject`] would delete.
+pub(crate) fn count_subject_chat_rows(
+    tx: &rusqlite::Transaction<'_>,
+    subject: &str,
+) -> Result<usize, DsarError> {
+    let mut rows = 0;
+    for ids in subject_chats(tx, subject)?.chunks(super::PROPOSAL_ID_CHUNK) {
+        let ins = vec!["?"; ids.len()].join(",");
+        rows += tx.query_row(
+            &format!(
+                "SELECT (SELECT COUNT(*) FROM chat_sessions WHERE id IN ({ins}))
+                      + (SELECT COUNT(*) FROM chat_turns WHERE session_id IN ({ins}))"
+            ),
+            rusqlite::params_from_iter(ids.iter().chain(ids)),
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+    }
+    Ok(rows)
 }
 
 /// Sweep every workflow table in this pool for rows carrying `subject`,
@@ -249,40 +288,23 @@ pub(crate) fn sweep_subject(
     )?;
     report.feedback_rows += feedback;
     report.dependent_rows += feedback;
-    // ── Chat sweep (DS day 1, P2): chat_sessions and chat_turns were in NO
-    // erasure path (the 2026-12-12 audit finding). A turn's `content` is the
-    // transcript's free text; a session's `label` is its only text column.
-    // A session whose transcript carried the subject dies WITH all of its
-    // turns — siblings included, the erasure-safe direction, the same
-    // posture as the case_notes content arm. Chat rows hang off no workflow
-    // run, so the hold gate does not apply here: a legal hold freezes RUNS
-    // (knowledge_id = -run_id), and this store keeps no run link.
+    // ── Chat sweep (DS day 1, P2): a session the subject owns, or whose label
+    // or transcript names them, dies WITH all of its turns. Chat rows hang off
+    // no workflow run, so the hold gate does not apply here: a legal hold
+    // freezes RUNS (knowledge_id = -run_id), and this store keeps no run link.
     // Counted under `chat_rows` (the named counter) AND folded into
-    // `dependent_rows` so the certificate footprint stays honest (the .76
-    // discipline, as feedback_rows).
-    let mut stmt = tx.prepare(
-        "SELECT id FROM chat_sessions WHERE label LIKE ?1 ESCAPE '\\'
-         UNION SELECT DISTINCT session_id FROM chat_turns WHERE content LIKE ?1 ESCAPE '\\'",
-    )?;
-    let chat_sessions: Vec<i64> = stmt
-        .query_map(rusqlite::params![pattern], |r| r.get(0))?
-        .flatten()
-        .collect();
-    drop(stmt);
-    if !chat_sessions.is_empty() {
-        let ins = std::iter::repeat_n("?", chat_sessions.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        report.chat_rows += tx.execute(
-            &format!("DELETE FROM chat_turns WHERE session_id IN ({ins})"),
-            rusqlite::params_from_iter(chat_sessions.iter()),
-        )?;
-        report.chat_rows += tx.execute(
-            &format!("DELETE FROM chat_sessions WHERE id IN ({ins})"),
-            rusqlite::params_from_iter(chat_sessions.iter()),
-        )?;
-        report.dependent_rows += report.chat_rows;
+    // `dependent_rows` so the footprint stays honest (the .76 discipline, as
+    // feedback_rows).
+    for ids in subject_chats(tx, subject)?.chunks(super::PROPOSAL_ID_CHUNK) {
+        let ins = vec!["?"; ids.len()].join(",");
+        for sql in [
+            format!("DELETE FROM chat_turns WHERE session_id IN ({ins})"),
+            format!("DELETE FROM chat_sessions WHERE id IN ({ins})"),
+        ] {
+            report.chat_rows += tx.execute(&sql, rusqlite::params_from_iter(ids.iter()))?;
+        }
     }
+    report.dependent_rows += report.chat_rows;
     // ── Work entries (DS-01 §7): an entry is a person's own record about a
     // subject — its `text` and its `ref` are the free-text fields, so both
     // arms match the subject pattern the workflow_runs sweep uses. Erasure
@@ -458,10 +480,19 @@ mod tests {
     /// by the FIRST TURN that names their key — the store's own law — so the
     /// seed always carries at least one turn.
     fn seed_chat(conn: &rusqlite::Connection, label: &str, turns: &[&str]) -> i64 {
+        seed_owned_chat(conn, "loopback", label, turns)
+    }
+
+    fn seed_owned_chat(
+        conn: &rusqlite::Connection,
+        owner: &str,
+        label: &str,
+        turns: &[&str],
+    ) -> i64 {
         conn.execute(
             "INSERT INTO chat_sessions(session_key, owner, label, created_at, last_turn_at, turn_count)
-             VALUES (?1, 'loopback', ?2, 1, 1, ?3)",
-            rusqlite::params![format!("seed-sk-{label}"), label, turns.len() as i64],
+             VALUES (?1, ?2, ?3, 1, 1, ?4)",
+            rusqlite::params![format!("seed-sk-{label}"), owner, label, turns.len() as i64],
         )
         .unwrap();
         let sid = conn.last_insert_rowid();
@@ -619,6 +650,85 @@ mod tests {
             0,
             "no workflow row existed; only chat was seeded"
         );
+    }
+
+    /// A chat the subject owns is theirs whether or not its text names them.
+    /// Erasing them takes it, every other owner's chat stays, and the preview
+    /// counts exactly what the purge then deletes.
+    #[test]
+    fn the_subjects_own_chats_go_even_when_they_never_name_them() {
+        let (pool, _tmp) = db();
+        let mut conn = pool.get().unwrap();
+        let subject = "jane@example.com";
+        seed_owned_chat(&conn, subject, "plans", &["what is due today", "two calls"]);
+        seed_owned_chat(&conn, subject, "both arms", &["jane@example.com here"]);
+        seed_owned_chat(&conn, "bob", "names her", &["jane@example.com called"]);
+        // Near misses: the owner match is exact, case included.
+        seed_owned_chat(&conn, "not-jane@example.com", "longer id", &["hello"]);
+        seed_owned_chat(&conn, "JANE@example.com", "other case", &["hello"]);
+        seed_owned_chat(&conn, "bob", "bob alone", &["hello"]);
+        seed_chat(&conn, "unsigned", &["hello"]);
+
+        let run = |conn: &mut rusqlite::Connection, dry_run| {
+            crate::service::dsar::run_pool(
+                conn, "global", subject, "purge", dry_run, 1_000, true, None, false, "dpo",
+            )
+            .unwrap()
+        };
+        let preview = run(&mut conn, true);
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM chat_sessions"),
+            7,
+            "a preview deletes nothing"
+        );
+        let live = run(&mut conn, false);
+
+        let left: Vec<String> = conn
+            .prepare("SELECT label FROM chat_sessions ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, ["longer id", "other case", "bob alone", "unsigned"]);
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM chat_turns"),
+            4,
+            "each surviving chat keeps its turn, no turn is orphaned"
+        );
+        assert_eq!(live.workflow_rows, 7, "3 sessions + 4 turns, each once");
+        assert_eq!(live.chat_rows, 7, "the number the certificate carries");
+        assert_eq!(
+            (preview.workflow_rows, preview.chat_rows),
+            (live.workflow_rows, live.chat_rows)
+        );
+    }
+
+    /// `loopback` is the owner every unsigned chat carries. Erasing somebody
+    /// else never reaches them through it, not even a subject that is part of
+    /// the label; only a request naming the label itself does, as it already
+    /// does for the texts stored under it.
+    #[test]
+    fn unsigned_chats_go_only_when_their_own_label_is_the_subject() {
+        let (pool, _tmp) = db();
+        let mut conn = pool.get().unwrap();
+        seed_chat(&conn, "one", &["hello"]);
+        seed_chat(&conn, "two", &["hello"]);
+        for (subject, rows) in [
+            ("jane@example.com", 0),
+            ("loop", 0),
+            ("agent@loopback", 0),
+            ("%", 0),
+            ("", 0),
+            ("loopback", 4),
+        ] {
+            let tx = conn.transaction().unwrap();
+            let rep = sweep_subject(&tx, subject).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(rep.chat_rows, rows, "subject {subject:?}");
+            assert_eq!(rep.dependent_rows, rows, "subject {subject:?}");
+        }
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM chat_sessions"), 0);
     }
 
     /// The §7b erasure drill (DS day 1, P2): the erasure leaves no canary in
