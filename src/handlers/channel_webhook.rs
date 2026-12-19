@@ -192,6 +192,7 @@ pub async fn receive_channel(
         let state = Arc::clone(&state);
         let cfg = cfg.clone();
         let envelope = envelope.clone();
+        let actor = actor.clone();
         move || -> Result<channels::LandOutcome, String> {
             let mut conn = state.pool.get().map_err(|e| format!("{e}"))?;
             // Flood bound over the shared seen-window (bounds law).
@@ -210,6 +211,25 @@ pub async fn receive_channel(
                     other => format!("land_refused:{other:?}"),
                 },
             )?;
+            // The accept's evidence rides the landing tx, so the message and
+            // its chain row commit or roll back together. Identifiers only:
+            // bridge id + body digest in the actor, case id in the target.
+            let detail = match &outcome.kind {
+                channels::LandKind::Note { opened_case, .. } if *opened_case => {
+                    "channel/inbound opened-case"
+                }
+                channels::LandKind::Note { .. } => "channel/inbound note",
+                channels::LandKind::StatusLineage => "channel/status lineage",
+                channels::LandKind::Quality { .. } => "channel/quality observation",
+            };
+            crate::audit::record(
+                tx.tx(),
+                crate::audit::AuditKind::Webhook,
+                &actor,
+                &format!("case:{}", outcome.case_run_id),
+                crate::audit::AuditStatus::Ok,
+                detail,
+            );
             tx.commit().map_err(|e| format!("{e}"))?;
             Ok(outcome)
         }
@@ -226,24 +246,6 @@ pub async fn receive_channel(
             };
             for a in alerts {
                 crate::alert::publish(&state, crate::alert::ALERT_KIND_WORKFLOW, a);
-            }
-            if let Ok(conn) = state.pool.get() {
-                let detail = match &outcome.kind {
-                    channels::LandKind::Note { opened_case, .. } if *opened_case => {
-                        "channel/inbound opened-case"
-                    }
-                    channels::LandKind::Note { .. } => "channel/inbound note",
-                    channels::LandKind::StatusLineage => "channel/status lineage",
-                    channels::LandKind::Quality { .. } => "channel/quality observation",
-                };
-                crate::audit::record(
-                    &conn,
-                    crate::audit::AuditKind::Webhook,
-                    &actor,
-                    &format!("case:{}", outcome.case_run_id),
-                    crate::audit::AuditStatus::Ok,
-                    detail,
-                );
             }
             let body = match &outcome.kind {
                 channels::LandKind::Note {

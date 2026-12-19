@@ -19739,7 +19739,7 @@ mod scrim {
         // The ELEVENTH-pass table (2026-10-12) reuses this exact header, so
         // `rfind` would take the wrong table — the same ambiguity the tenth
         // pass's shared header created. `find` takes the FIRST occurrence
-        // (the ninth); the eleventh arm below takes the last.
+        // (the ninth); the eleventh arm below anchors on its own heading.
         let start9 = register
             .find(HEADER9)
             .expect("the ninth-pass findings table header must exist in AUDIT.md");
@@ -19903,13 +19903,18 @@ mod scrim {
 
         // ELEVENTH-PASS TABLE (2026-10-12): the same law, the same arms, its
         // own slice — and the table that made the ninth arm's `rfind`
-        // ambiguous, because it reused the ninth's exact header. `rfind`
-        // takes the LAST occurrence (the newest table), which is the law's
-        // own drift tripwire: a future pass appending a twelfth table with
-        // this header lands here and this arm must be extended to it, not
-        // silently re-aimed.
-        let start11 = register
-            .rfind(HEADER9)
+        // ambiguous, because it reused the ninth's exact header. `rfind` used
+        // to take the LAST occurrence, which was this table's drift tripwire:
+        // it fired when the S1 register appended a table with this header.
+        // The table is now anchored on its OWN section heading, so a later
+        // table with the same header lands in its own arm instead of
+        // silently re-aiming this one.
+        let eleventh_heading = register
+            .find("\n## 2026-10-12 — Eleventh-pass")
+            .expect("the eleventh-pass section heading must exist in AUDIT.md");
+        let start11 = register[eleventh_heading..]
+            .find(HEADER9)
+            .map(|o| eleventh_heading + o)
             .expect("the eleventh-pass findings table header must exist in AUDIT.md");
         let tail11 = &register[start11..];
         let table11 = match tail11.find("\n## ") {
@@ -19982,6 +19987,107 @@ mod scrim {
                 &disposition[..disposition.len().min(160)]
             );
         }
+    }
+
+    /// The S1 register table (the layer audit's first section) carries a
+    /// disposition on every row, in the register's own vocabulary.
+    ///
+    /// **Why this pin exists.** The S1 entry was appended with this table
+    /// header and two defects the eleventh arm's `rfind` surfaced in one
+    /// failure: it re-aimed that arm, and its rows said "FIXED" — a word no
+    /// other table in the register uses, so a row could read as closed to a
+    /// human and as unclassified to the mechanical reader. The arm is
+    /// anchored on the section heading; the eleventh arm is too, so the two
+    /// cannot re-aim each other.
+    ///
+    /// **Cells are split on unescaped bars.** An S1 row quotes a shell
+    /// `|| true` as `\|\|`; a bare `splitn('|')` cut that row's finding cell
+    /// in two and read a fragment of prose as the disposition.
+    #[test]
+    fn the_s1_register_rows_carry_a_disposition() {
+        let register = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("AUDIT.md"),
+        )
+        .expect("AUDIT.md must exist — it carries the S1 register table");
+
+        const STATUSES: [&str; 6] = [
+            "CLOSED",
+            "PARTIALLY CLOSED",
+            "ALREADY CLOSED",
+            "OPEN",
+            "DISCLOSED",
+            "DECISION",
+        ];
+        let heading = register
+            .find("\n## 2026-12-19 — AUDIT_LAYER_1: section S1")
+            .expect("the S1 section heading must exist in AUDIT.md");
+        // Start after the heading's own newline, so "the next `## ` heading"
+        // cannot match the heading this arm anchored on.
+        let tail = &register[heading + 1..];
+        let table = match tail.find("\n## ") {
+            Some(end) => &tail[..end],
+            None => tail,
+        };
+        let start = table
+            .find("\n| ID | Finding | Sev | Disposition |")
+            .expect("the S1 findings table header must exist in its own section");
+        let table = &table[start..];
+
+        // Split a row on bars that are not escaped as `\|`.
+        let cells_of = |line: &str| -> Vec<String> {
+            let mut cells = Vec::new();
+            let mut cur = String::new();
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        if chars.peek() == Some(&'|') {
+                            cur.push('|');
+                            chars.next();
+                        } else {
+                            cur.push('\\');
+                        }
+                    }
+                    '|' => cells.push(std::mem::take(&mut cur)),
+                    _ => cur.push(c),
+                }
+            }
+            cells.push(cur);
+            cells
+        };
+
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for line in table.lines() {
+            let cells = cells_of(line);
+            if cells.len() < 5 {
+                continue;
+            }
+            let id = cells[1].trim();
+            if !id.starts_with("S1A-") {
+                continue;
+            }
+            rows.push((id.to_string(), cells[4].trim().to_string()));
+        }
+        assert!(
+            rows.len() >= 26,
+            "parsed {} S1 rows — the slice or the cell split is wrong",
+            rows.len()
+        );
+
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, disposition) in &rows {
+            assert!(seen.insert(id), "S1 row `{id}` appears more than once");
+            assert!(
+                STATUSES.iter().any(|s| disposition.contains(s)),
+                "S1 register row `{id}` carries no recognised disposition \
+                 keyword. Disposition: {}",
+                &disposition[..disposition.len().min(120)]
+            );
+        }
+        assert!(
+            rows.iter().any(|(i, _)| i == "S1A-26"),
+            "the escaped-bar row parses — the slice lost rows"
+        );
     }
 
     /// The installer writes review for NEW installs only: the insert is
