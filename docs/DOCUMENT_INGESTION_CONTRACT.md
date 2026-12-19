@@ -168,7 +168,9 @@ per-line split is the parse the pins test.)
   docling row); `extractor` is `<tool>/<version>` on a docling row.
 - **Duplicate:** re-ingesting the same sha returns the SAME markdown
   byte-identically (re-derived by the same pure function) with
-  `status:"duplicate"` and the original `extracted` stamp — a re-serve is not
+  `status:"duplicate"` (and `entries_added`: 0, unless an erasure under a
+  partial legal hold removed some of its text, in which case the missing chunks
+  are stored again and named in `chunk_ids`) and the original `extracted` stamp — a re-serve is not
   a re-extraction, so the extraction event's timestamp does not move. For an
   ocr/mixed row the re-derivation runs the sidecar AGAIN under the row's
   pinned engine: same OS build → byte-identical; a moved engine refuses

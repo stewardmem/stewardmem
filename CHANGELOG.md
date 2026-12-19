@@ -13,6 +13,25 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-19 — older builds refuse an upgraded store; older links and erased PDF pages come back when the file is sent again
+
+- **Version check at start.** A build refuses a store that a newer build
+  wrote, before it changes anything. Earlier builds have no such check, so the
+  upgraded store carries a marker that stops them too. They fail at start with
+  "there is already a table named idx_rels_unique". To go back to an earlier
+  build, restore a backup made before the upgrade.
+- **Links stored before the upgrade.** Sending a markdown file again, changed or
+  not, now records every link the graph holds that the file states. Run `brain
+  ingest-dir <folder>` once after the upgrade to protect them. Links that came only
+  from `POST /ingest` cannot be recovered this way: the store never kept which
+  other text stated them.
+- **PDFs under a partial legal hold.** When a hold covers some pages of a PDF, an
+  erasure removes the others. Sending the PDF again now stores the missing
+  pages, without waiting for the hold. The answer is still `duplicate`, with the
+  restored chunks in `chunk_ids` and their number in `entries_added`.
+- **Not covered.** Under the review posture a PDF sent again stores nothing. A
+  corrected variant (`correct=true`) is not completed page by page.
+
 ## [Unreleased] — 2026-12-19 — a PDF whose source was deleted can be ingested again
 
 - **The bug.** `DELETE /sources/{id}` removed a PDF's text but left its row in
@@ -28,9 +47,6 @@ were when the round landed — not because the work is still unreleased.
 - **Also erased now.** The row kept the document's title and the sender's name
   after that sender was erased. If somebody else also sent the PDF, the row now
   passes to them, with their own name and title.
-- **Not covered.** When a legal hold freezes only some pages of a PDF, a DSAR
-  erases the other pages and the PDF still answers `duplicate`, so the erased
-  pages cannot be sent again until the hold is released and the erasure rerun.
 
 ## [Unreleased] — 2026-12-19 — deleting one text keeps a graph edge another text also states
 
@@ -53,7 +69,8 @@ were when the round landed — not because the work is still unreleased.
   old unique index that such a store breaks, so the migration failed and the
   server could not start. The index is no longer built.
 - **Not repaired.** Who else stated an edge was never stored before, so an
-  existing store protects only what is stated from now on. Edges earlier
+  existing store protects only what is stated from now on, or stated again by
+  a markdown file that is sent again (see above). Edges earlier
   versions left without a text stay until a text states them again (they then
   belong to it) or a vault file is ingested with `replace`.
 

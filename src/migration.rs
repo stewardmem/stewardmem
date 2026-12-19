@@ -52,6 +52,10 @@ pub fn run_migration_with_store_dim(
     mmap_mib: i64,
     store_dim: usize,
 ) -> Result<()> {
+    // A store a newer build wrote is refused before anything touches it: this
+    // build would stamp it back to its own version and delete by older rules.
+    crate::storage_layout::refuse_newer_store(db)?;
+
     let mmap_bytes = mmap_mib * 1024 * 1024;
     let pragmas = format!(
         "PRAGMA journal_mode=WAL; \
@@ -4204,6 +4208,18 @@ pub fn run_migration_with_store_dim(
              ON relationship_support(knowledge_id);
          CREATE INDEX IF NOT EXISTS idx_rels_knowledge
              ON relationships(knowledge_id);",
+    )?;
+
+    // Builds before 1.32.40 do not check the stamp, so they would open this
+    // store and delete shared texts and edges by the old rule. Every one of them
+    // runs `CREATE UNIQUE INDEX IF NOT EXISTS idx_rels_unique` early in its
+    // migration. SQLite refuses that while a TABLE holds the name, so this empty
+    // table stops them at start ("there is already a table named
+    // idx_rels_unique"). Never drop it; its column says what it is for.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS idx_rels_unique(
+            this_store_needs_a_build_with_schema_1_32_40_or_newer INTEGER
+         );",
     )?;
 
     // ── Parity check: assert vec0 absorbed all valid legacy vectors ──────

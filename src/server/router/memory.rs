@@ -3385,6 +3385,20 @@ pub async fn ingest_document(
         if record_sender {
             record_document_sender(&state, &row.sha256, &title, &source, &owner).await?;
         }
+        // A withdrawal under a partial legal hold erases only the text that is
+        // not held. What is missing is stored again, for this sender. Under the
+        // review posture nothing is, as above.
+        let restored = if record_sender {
+            let sender = crate::ingest_document::DocumentRow {
+                title: title.clone(),
+                source: source.clone(),
+                owner: owner.clone(),
+                ..row.clone()
+            };
+            restore_missing_chunks(&state, sender, &derived).await?
+        } else {
+            DocumentIngestOutcome::default()
+        };
         // IMPROVE16: the re-derive proved byte-identity, so the corrected
         // variant's lineage anchor IS row.markdown_sha256 (sha(M_v)). When
         // the operator asked for correction on an already-stored document:
@@ -3403,7 +3417,9 @@ pub async fn ingest_document(
             "extractor": format!("{}/{}", row.extractor, row.extractor_version),
             "pages": row.pages,
             "layout_unverified": row.layout_unverified,
-            "chunk_ids": [],
+            "chunk_ids": restored.chunk_ids,
+            "entries_added": restored.inserted,
+            "quarantined_chunk_ids": restored.quarantined_chunk_ids,
             "markdown": derived,
         });
         if let (true, Some(profile)) = (correct_requested, corrector_profile.as_ref()) {
@@ -4418,6 +4434,7 @@ fn converter_refusal(e: crate::ingest_document::ConverterError) -> crate::handle
 }
 
 /// What a document write produced (the response fields the closure returns).
+#[derive(Default)]
 struct DocumentIngestOutcome {
     document_id: i64,
     chunk_ids: Vec<i64>,
@@ -4683,6 +4700,77 @@ async fn record_document_sender(
     .map_err(|_| HandlerError::internal("Task join error".to_string()))?
 }
 
+/// Store the chunks of an already stored document that the store no longer
+/// holds, from the re-derived `markdown` (byte-identical to what was stored, so
+/// the chunks are too). `row` is the document's row in the name of whoever sent
+/// it now. The usual answer is "nothing is missing", which embeds nothing.
+async fn restore_missing_chunks(
+    state: &Arc<AppState>,
+    row: crate::ingest_document::DocumentRow,
+    markdown: &str,
+) -> Result<DocumentIngestOutcome, crate::handlers::HandlerError> {
+    use crate::handlers::HandlerError;
+    let chunks = chunker::chunk_markdown(markdown);
+    let quarantine_flagged = match screen::screen(markdown, &row.title) {
+        screen::ScreenResult::Reject => {
+            return Err(document_error(
+                axum::http::StatusCode::BAD_REQUEST,
+                "invalid_document",
+                "Input contains suspicious patterns".to_string(),
+            ));
+        }
+        verdict => verdict == screen::ScreenResult::Quarantine,
+    };
+    let pool = state.pool.clone();
+    let model = Arc::clone(&state.model);
+    task::spawn_blocking(move || -> Result<DocumentIngestOutcome, HandlerError> {
+        let internal = |e: &dyn std::fmt::Display| HandlerError::internal(e.to_string());
+        let mut conn = pool.get().map_err(HandlerError::db_down)?;
+        let mut missing = false;
+        for chunk in &chunks {
+            let hash = format!("{:016x}", xxh3_64(chunk.text.as_bytes()));
+            missing |= chunk_support::existing_chunk(&conn, &hash, &row.domain)
+                .map_err(|e| internal(&e))?
+                .is_none();
+        }
+        if !missing {
+            return Ok(DocumentIngestOutcome::default());
+        }
+        let refs: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
+        let embeddings = model.encode(&refs);
+        if embeddings.len() != chunks.len() {
+            return Err(HandlerError::internal(
+                "Embedding count mismatch".to_string(),
+            ));
+        }
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| internal(&e))?;
+        // Looked up again under the write lock: a withdrawal since then may have
+        // taken the row, and text without its row would be unanswerable.
+        let stored = crate::ingest_document::find_document_by_sha(&tx, &row.sha256)
+            .map_err(|e| internal(&e))?;
+        let document_id = if let Some(stored) = stored {
+            stored.id
+        } else {
+            crate::ingest_document::insert_document_row(&tx, &row).map_err(|e| internal(&e))?
+        };
+        let outcome = write_document_chunks(
+            &tx,
+            &row,
+            document_id,
+            &chunks,
+            &embeddings,
+            quarantine_flagged,
+        )
+        .map_err(|e| internal(&e))?;
+        tx.commit().map_err(|e| internal(&e))?;
+        Ok(outcome)
+    })
+    .await
+    .map_err(|_| HandlerError::internal("Task join error".to_string()))?
+}
+
 /// The document write, one tx: the document row, the chunk rows (the
 /// markdown-door semantics: dedupe, vec0 int8+binary, quarantine flag), the
 /// `sources` linkage under `document://{sha}` so recall provenance resolves,
@@ -4697,7 +4785,19 @@ fn write_document_ingest(
 ) -> Result<DocumentIngestOutcome, anyhow::Error> {
     // the document row first — the chunks' provenance anchor.
     let document_id = crate::ingest_document::insert_document_row(tx, row)?;
+    write_document_chunks(tx, row, document_id, chunks, embeddings, quarantine_flagged)
+}
 
+/// The chunks, source linkage and audit row of [`write_document_ingest`], for a
+/// document whose row exists. A chunk the store holds is not written twice.
+fn write_document_chunks(
+    tx: &rusqlite::Transaction<'_>,
+    row: &crate::ingest_document::DocumentRow,
+    document_id: i64,
+    chunks: &[chunker::Chunk],
+    embeddings: &[Vec<f32>],
+    quarantine_flagged: bool,
+) -> Result<DocumentIngestOutcome, anyhow::Error> {
     let mut inserted_ids: Vec<i64> = Vec::with_capacity(chunks.len());
     let mut quarantined_ids: Vec<i64> = Vec::new();
     let mut inserted = 0usize;
@@ -4910,6 +5010,32 @@ pub(crate) fn persist_scholar_meta(
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 
+/// An unchanged file states its edges again, so a store that held them before
+/// statements were recorded learns who else states each one. Same names and gate
+/// as the write below; a flagged text states nothing, and nothing is created.
+fn restate_file_edges(
+    tx: &rusqlite::Transaction<'_>,
+    edges: &[(String, String, String)],
+    chunk_id: i64,
+) -> Result<(), AppError> {
+    for (rel, from, to) in edges {
+        let (Ok(rel), Ok(from), Ok(to)) = (
+            crate::handlers::normalize_rel_type(rel),
+            crate::handlers::normalize_name(from),
+            crate::handlers::normalize_name(to),
+        ) else {
+            continue;
+        };
+        if let crate::service::edge_gate::EdgeVerdict::Accept =
+            crate::service::edge_gate::gate_edge(&rel, &from, &to)
+        {
+            edge_support::restate_edge(tx, (&rel, &from, &to), chunk_id)
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 /// pure DB-write for a markdown ingest. Extracted from `ingest_markdown`
 /// so the vault dedup/replace + KG-edge logic is unit-testable without the
 /// embedding model. Caller provides pre-computed embeddings (one per chunk).
@@ -4998,6 +5124,9 @@ pub fn write_markdown_ingest(
             // break a previously-working ingest. The chunks themselves are unchanged.
             let _ = link_vault_source(tx, sp, doc_title, raw_content, &existing_ids);
             let first = existing_ids.first().copied().unwrap_or(0);
+            if !quarantine_flagged {
+                restate_file_edges(tx, edges, first)?;
+            }
             return Ok((first, 0, chunks.len(), 0));
         }
         // Changed file: sweep old chunks (+ their vec0 rows) for this path.

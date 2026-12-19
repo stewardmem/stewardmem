@@ -468,6 +468,11 @@ pub fn schema_version(db: &Connection) -> Option<String> {
     .ok()
 }
 
+/// [`refuse_newer_schema`] for an open store, by the stamp it carries.
+pub fn refuse_newer_store(db: &Connection) -> Result<(), StorageLayoutError> {
+    refuse_newer_schema(schema_version(db).as_deref())
+}
+
 // ── region pin (data residency) ─────────────────────
 
 /// The residency stamp for this deployment, from `BRAIN_REGION` (e.g.

@@ -130,6 +130,31 @@ pub fn record_statement(
     Ok(written > 0)
 }
 
+/// Record that `chunk_id` states an edge the graph ALREADY holds, by name. For a
+/// text stored before statements were recorded, when its file is sent again. An
+/// edge the graph does not hold is not created: it may have been removed on
+/// purpose. A flagged text states nothing. Returns whether anything was written.
+pub fn restate_edge(
+    tx: &Transaction<'_>,
+    (kind, from, to): (&str, &str, &str),
+    chunk_id: i64,
+) -> Result<bool, SupportError> {
+    let held: Option<i64> = tx
+        .query_row(
+            "SELECT r.id FROM relationships r
+               JOIN entities a ON a.id = r.from_entity_id
+               JOIN entities b ON b.id = r.to_entity_id
+              WHERE a.name = ?1 AND b.name = ?2 AND r.relation_type = ?3
+                AND r.superseded_at IS NULL
+                AND EXISTS(SELECT 1 FROM knowledge WHERE id = ?4 AND flagged = 0)",
+            params![from, to, kind, chunk_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = held else { return Ok(false) };
+    record_statement(tx, id, chunk_id, (None, None))
+}
+
 /// Take `chunk_id` out of the graph: every edge it states passes to the next
 /// text that states it, or is deleted when there is none. Call it BEFORE the
 /// `knowledge` row goes (its FK would blank the edge's text instead). Adds the
@@ -557,6 +582,91 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(left, vec![("feeds".to_string(), Some(note))]);
+    }
+
+    /// A store from before statements were recorded holds a file and a note that
+    /// state one edge, but names only the note. Sending the unchanged file again
+    /// records it, so deleting the note keeps the edge. An edge the graph no
+    /// longer holds stays gone, and a flagged file states nothing.
+    #[test]
+    fn an_unchanged_file_states_its_edges_again() {
+        let mut conn = db();
+        let tx = conn.transaction().unwrap();
+        let send = |path: Option<&str>, text: &str, kinds: &[&str], flagged: bool| -> i64 {
+            let chunks = crate::chunker::chunk_markdown(text);
+            assert_eq!(chunks.len(), 1);
+            let edges: Vec<(String, String, String)> = kinds
+                .iter()
+                .map(|k| (k.to_string(), "pump a".to_string(), "tank b".to_string()))
+                .collect();
+            crate::server::router::memory::write_markdown_ingest(
+                &tx,
+                &chunks,
+                &[vec![0.1f32; 512]],
+                "t",
+                text,
+                &path.map(str::to_string),
+                &edges,
+                text,
+                flagged,
+                &None,
+                None,
+            )
+            .unwrap()
+            .0
+        };
+        let note = send(None, "a typed note", &["feeds"], false);
+        let kinds = ["feeds", "drains"];
+        let file = send(Some("/v/a.md"), "the file", &kinds, false);
+        tx.execute_batch(
+            "DELETE FROM relationship_support;
+             DELETE FROM relationships WHERE relation_type = 'drains';",
+        )
+        .unwrap();
+
+        assert_eq!(send(Some("/v/a.md"), "the file", &kinds, true), file);
+        assert_eq!(count(&tx, "relationship_support"), 0, "flagged");
+        let audited = count(&tx, "audit_events");
+        for _ in 0..2 {
+            assert_eq!(send(Some("/v/a.md"), "the file", &kinds, false), file);
+        }
+        assert_eq!(count(&tx, "relationship_support"), 1);
+        assert_eq!(count(&tx, "audit_events"), audited + 1, "written once");
+        forget(&tx, note);
+        assert_eq!(count(&tx, "relationships"), 1, "drains is not created");
+        assert_eq!(edge(&tx), Some((Some(file), None)));
+    }
+
+    /// Neither direction of a version mismatch touches the store: this build
+    /// refuses a newer stamp, and the index every older build creates at start
+    /// is refused by the table that holds its name.
+    #[test]
+    fn a_store_is_not_opened_by_a_build_older_than_it() {
+        let mut conn = db();
+        let old = "CREATE UNIQUE INDEX IF NOT EXISTS idx_rels_unique ON relationships(from_entity_id, to_entity_id, relation_type)";
+        let refused = conn.execute(old, []).unwrap_err().to_string();
+        assert!(refused.contains("idx_rels_unique"), "{refused}");
+        crate::migration::run_migration(&mut conn, 0).expect("this build still opens it");
+
+        conn.execute_batch(
+            "DROP TABLE relationship_support;
+             UPDATE schema_meta SET value = '99.0.0' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        let refused = crate::migration::run_migration(&mut conn, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("99.0.0"), "{refused}");
+        let stamp = crate::storage_layout::schema_version(&conn);
+        assert_eq!(stamp.as_deref(), Some("99.0.0"), "not stamped back");
+        let made: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'relationship_support'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(made, 0, "refused before any write");
     }
 
     /// A store from before this table upgrades with every row in place, and

@@ -16851,3 +16851,28 @@ Left open, with reasons:
   the edge is hidden from a reader who may see the second, and graph retrieval
   reaches only the first text through it.
 - An older server on a `1.32.40` store deletes the old way.
+
+## 2026-12-19 — before the install: three limits of the withdrawal fixes closed
+
+- `run_migration` calls `refuse_newer_store` before its first write (the SI0 D2
+  candidate). It covers the boot, the per-domain openers and the CLI.
+- Builds already released cannot be changed, but all of them run `CREATE UNIQUE
+  INDEX IF NOT EXISTS idx_rels_unique` early in the migration, and SQLite refuses
+  that while a table holds the name. `1.32.40` creates such a table, empty. It
+  must never be dropped. The stamp stays `1.32.40`: no store had it yet.
+- The unchanged-file arm of `write_markdown_ingest` states the file's edges again
+  (`edge_support::restate_edge`): only edges the graph holds, never for a flagged
+  text. Guessing statements from stored chunks was rejected: the chunker drops
+  headings and frontmatter, and the file itself is exact.
+- The duplicate arm of `/ingest/document` compares the re-derived chunks with the
+  store and writes the missing ones (`restore_missing_chunks`).
+
+Left open:
+
+- Statements made through `POST /ingest` before `1.32.40`. A duplicate there
+  still changes no relation, as `API_CONTRACT.md` says.
+- A page removed by `/purge` with ids comes back too when the PDF is sent again,
+  as a whole withdrawn PDF already did.
+- Seen, not changed: the unchanged-file check compares sorted stored hashes with
+  unsorted new ones, so most files of several chunks are stored anew each time.
+  Their edges are stated again through that path.

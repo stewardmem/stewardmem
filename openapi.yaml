@@ -835,7 +835,7 @@ paths:
                   description: "IMPROVE16: also produce the corrected variant as a second artifact (never a rewrite; the lane is OFF unless BRAIN_DOC_CORRECTOR_* is configured all-or-nothing; unconfigured → corrector_unconfigured 503 and nothing lands). Absent/false = the default pipeline, byte-identical to the pre-lane shape"
       responses:
         "200":
-          description: Ingest result (status created|duplicate; markdown is the annotated contract output)
+          description: Ingest result (status created|duplicate; a duplicate stores only chunks an erasure removed, named in chunk_ids; markdown is the annotated contract output)
           content:
             application/json:
               schema:

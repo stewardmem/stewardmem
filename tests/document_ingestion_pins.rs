@@ -925,3 +925,64 @@ async fn a_held_document_keeps_its_row() {
     assert_eq!(send_returning(&s.state).await, "duplicate");
     assert!(recall_finds_returning(&s.state).await);
 }
+
+/// A hold on one page of two: the erasure takes the other page, and the same
+/// PDF sent again brings back that page and nothing else, hold or no hold.
+#[tokio::test]
+async fn a_page_erased_beside_a_held_one_can_be_sent_again() {
+    let _file_lock = FILE_LOCK.lock().await;
+    let owner = brain_server::handlers::gate::content_owner_stamp(&None).expect("a stamp");
+    let s = server();
+    let held = "Herons wade in the quarry pond at dusk.";
+    let body = serde_json::json!({
+        "data": b64(&pages_pdf(&[RETURNING, held])), "title": "Birds",
+    })
+    .to_string();
+    let send = || async {
+        let (status, resp) = post_document(&s.state, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{resp}");
+        resp
+    };
+    assert_eq!(send().await["status"], "created");
+    let texts = || {
+        let conn = s.state.pool.get().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT content FROM knowledge ORDER BY content")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let before = texts();
+    assert!(before.len() > 1);
+
+    let hold = serde_json::json!({
+        "ids": ids(&s.state, "SELECT id FROM knowledge WHERE content LIKE '%Herons wade%'"),
+        "reason": "case 7",
+    });
+    let (status, resp) = post_json(&s.state, "/legal-hold", hold.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let erase = serde_json::json!({ "subject": owner, "action": "purge" });
+    let (status, resp) = post_json(&s.state, "/dsar", erase.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let held = hold["ids"].as_array().unwrap().len();
+    assert!(held > 0 && held < before.len());
+    assert_eq!(texts().len(), held, "only the held page is left");
+    assert!(!recall_finds_returning(&s.state).await);
+
+    let resp = send().await;
+    assert_eq!(resp["status"], "duplicate", "the document itself is stored");
+    assert_eq!(resp["entries_added"], before.len() - held, "{resp}");
+    assert_eq!(
+        resp["chunk_ids"].as_array().map(Vec::len),
+        Some(before.len() - held)
+    );
+    assert_eq!(texts(), before);
+    assert!(recall_finds_returning(&s.state).await);
+    assert_eq!(ids(&s.state, "SELECT id FROM documents").len(), 1);
+    let linked = "SELECT COUNT(*) FROM knowledge WHERE source_id IS NULL";
+    assert_eq!(ids(&s.state, linked), [0], "withdrawn with its source");
+
+    let resp = send().await;
+    assert_eq!(resp["entries_added"], 0, "nothing is missing now: {resp}");
+    assert_eq!(texts(), before);
+}
