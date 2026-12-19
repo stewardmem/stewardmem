@@ -28,8 +28,12 @@
 //!   primitive deletes the chunk whoever states it; a caller that withdraws
 //!   ONE source or owner asks `service::chunk_support::split` first and passes
 //!   only the chunks nobody else states;
-//! - `relationships.knowledge_id` → ON DELETE SET NULL, rows deleted
-//!   explicitly above (the SET NULL alone would orphan PII-named entities);
+//! - `relationships.knowledge_id` → ON DELETE SET NULL, so
+//!   `service::edge_support::withdraw_chunk` runs first: an edge another text
+//!   also states passes to it, the rest are deleted (the SET NULL alone would
+//!   orphan PII-named entities);
+//! - `relationship_support.knowledge_id` → ON DELETE CASCADE (and withdrawn
+//!   explicitly by the same call);
 //! - `evidence_links.from/to_chunk`, `proposals.conflict_with`,
 //!   `recall_traces.audit_id` (soft refs, no declared FK) → explicit
 //!   DELETEs above; `tombstones.knowledge_id` is a soft ref BY DESIGN (the
@@ -75,6 +79,13 @@ impl std::fmt::Display for PurgeError {
             PurgeError::Database(e) => write!(f, "database error: {e}"),
             PurgeError::LegalHold(held) => write!(f, "legal hold active on {held:?}"),
         }
+    }
+}
+
+impl From<crate::service::chunk_support::SupportError> for PurgeError {
+    fn from(e: crate::service::chunk_support::SupportError) -> Self {
+        let crate::service::chunk_support::SupportError::Database(m) = e;
+        PurgeError::Database(m)
     }
 }
 
@@ -128,9 +139,10 @@ pub fn purge_chunk_ids(
             )
             .ok()
             .map(|c| crate::audit::hash(&c));
-        // Graph edges are removed by their knowledge link (the FK on
+        // Graph edges are withdrawn by their knowledge link (the FK on
         // `relationships.knowledge_id` only SET NULLs, it does not delete, so
-        // the row must go explicitly). The old clause also referenced
+        // the row must go explicitly), and an edge another text also states
+        // passes to that text. The old clause also referenced
         // `entities.knowledge_id`, a column that does NOT exist — that subquery
         // raised "no such column" and silently aborted the whole DELETE, so
         // relationships (and with them their PII-bearing entity names) survived
@@ -144,7 +156,7 @@ pub fn purge_chunk_ids(
             "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",
             params![id],
         )?;
-        remove_chunk_edges(tx, *id, &mut affected_entities)?;
+        crate::service::edge_support::withdraw_chunk(tx, *id, &mut affected_entities)?;
         tx.execute(
             "DELETE FROM evidence_links WHERE from_chunk = ?1 OR to_chunk = ?1",
             params![id],
@@ -199,32 +211,6 @@ pub fn purge_chunk_ids(
     sweep_orphan_entities(tx, &affected_entities)?;
 
     Ok(purged)
-}
-
-/// Delete a chunk's graph edges and add the entities they named to `affected`
-/// for [`sweep_orphan_entities`]. Shared with `service::chunk_support`, which
-/// drops the edges a withdrawn writer brought while the chunk itself stays.
-pub(crate) fn remove_chunk_edges(
-    tx: &rusqlite::Transaction<'_>,
-    id: i64,
-    affected: &mut HashSet<i64>,
-) -> rusqlite::Result<()> {
-    // Capture the entity ids this chunk's relationships reference (the only
-    // reliable link — `entities` has no `knowledge_id` column).
-    if let Ok(mut s) = tx.prepare(
-        "SELECT from_entity_id FROM relationships WHERE knowledge_id = ?1
-         UNION SELECT to_entity_id FROM relationships WHERE knowledge_id = ?1",
-    ) && let Ok(rows) = s.query_map([id], |r| r.get::<_, i64>(0))
-    {
-        for e in rows.flatten() {
-            affected.insert(e);
-        }
-    }
-    tx.execute(
-        "DELETE FROM relationships WHERE knowledge_id = ?1",
-        params![id],
-    )?;
-    Ok(())
 }
 
 /// orphan-entity sweep. An entity referenced by a purged chunk

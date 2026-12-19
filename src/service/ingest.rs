@@ -587,7 +587,12 @@ pub fn store_record(
                         &format!("superseded:{old_id}->:{new_id}"),
                     );
                 }
-                crate::graph_supersede::EdgeAction::SameWindow { .. } => {}
+                // The graph already holds this edge: name this text beside the
+                // one that stated it first (`service::edge_support`).
+                crate::graph_supersede::EdgeAction::SameWindow { id: edge_id } => {
+                    crate::service::edge_support::record_statement(tx, *edge_id, id, (va, via))
+                        .map_err(|e| IngestError::Database(e.to_string()))?;
+                }
             }
         }
     }

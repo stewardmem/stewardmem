@@ -13,6 +13,31 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-19 — deleting one text keeps a graph edge another text also states
+
+- **The bug.** A graph edge is stored once and remembered only the first text
+  that stated it. Deleting that text deleted the edge, although another text
+  still stated it.
+- **The fix.** Every further text that states an edge is recorded beside the
+  first, with the dates it gave (`relationship_support`, schema `1.32.40`), in
+  the structured and markdown ingests and in `brain import`. `/purge`, a DSAR,
+  `DELETE /memory/{id}`, a source delete, an import revert, a domain delete and
+  a changed vault file now delete an edge only when no text states it any more.
+  Otherwise it passes to the next text, with that text's dates.
+- **Corrections.** When a text had replaced an edge's dates and is deleted, the
+  version it replaced is current again, if a text still states it.
+- **An edge no longer outlives its last text.** `DELETE /memory/{id}` and a
+  source delete used to leave the edge, and the names on it, in the graph with
+  no text behind it. Both now remove it. Re-ingesting a changed vault file also
+  drops the edges the file no longer states.
+- **A store with a corrected edge starts again.** Each start briefly rebuilt an
+  old unique index that such a store breaks, so the migration failed and the
+  server could not start. The index is no longer built.
+- **Not repaired.** Who else stated an edge was never stored before, so an
+  existing store protects only what is stated from now on. Edges earlier
+  versions left without a text stay until a text states them again (they then
+  belong to it) or a vault file is ingested with `replace`.
+
 ## [Unreleased] — 2026-12-18 — deleting one document or person no longer deletes text somebody else also sent
 
 - **The bug.** A text is stored once, and the store remembered only its first

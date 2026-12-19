@@ -335,6 +335,11 @@ fn sweep_source_chunks(tx: &Transaction<'_>, source_id: i64) -> Result<usize> {
     let party = Party::Source(source_id);
     let chunk_support::Split { delete, keep } = chunk_support::split(tx, party, &ids)?;
     chunk_support::release(tx, party, &keep, "api")?;
+    // Before the rows go: the FK would only blank each edge's text, and leave an
+    // edge (and the names on it) that nothing states any more.
+    let mut affected = std::collections::HashSet::new();
+    crate::service::edge_support::withdraw_chunks(tx, &delete, &mut affected)?;
+    crate::service::purge::sweep_orphan_entities(tx, &affected)?;
     for id in &delete {
         tx.execute(
             "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",

@@ -16775,3 +16775,40 @@ Left open, with reasons:
 - Seen while testing, not caused here: the signal `draft_approve_*` tests race
   the quorum tests over `BRAIN_APPROVAL_QUORUM` (two different locks), the
   flake the 1.29.41 record already names.
+
+## 2026-12-19 — shared edges: a withdrawal no longer takes an edge another text states
+
+The first open item of the shared-chunk record above, closed. Reproduced first:
+one test, five deletion paths, either text first.
+
+- `service/edge_support.rs` is the one home of the rule, modelled on
+  `chunk_support`. `relationships.knowledge_id` is the first text;
+  `relationship_support` (schema `1.32.40`) holds the further ones, each with
+  its own `valid_at`/`invalid_at`.
+- Writes go through `state_edge` (markdown ingest, import) or
+  `record_statement` (the structured ingest's `SameWindow` arm). Deletes go
+  through `withdraw_chunk`, called BEFORE the `knowledge` row goes: the purge
+  core, `forget`, the source sweep, `chunk_support::release`, the two vault
+  sweeps, the domain delete, the import revert. A source scan fails on a file
+  that deletes from `knowledge` without it.
+- A statement belongs to a text, not to a sender. When a shared chunk passes to
+  its next sender, `release` still withdraws the chunk's edges, and only
+  another text keeps one.
+- Superseded versions: deleting the last text behind the OPEN version reopens
+  the newest version a text still states. Without this, two texts giving an
+  edge different dates still lost it.
+- Changed on purpose: `forget` documented its orphaned edges as "graph
+  archaeology". An edge with no text, and the names on it, must not survive an
+  erasure, so they go.
+- Found on the way and fixed, because it blocks the upgrade: `run_migration`
+  created `idx_rels_unique` on every run and dropped it later, which fails on
+  any store holding a superseded edge.
+- An import lands an edge when ANY landed text states it, not only its first.
+- The router's SQL census went down (the edge INSERT and the edge sweep left).
+
+Left open, with reasons:
+
+- Reads still follow the first text only: while it is private or quarantined,
+  the edge is hidden from a reader who may see the second, and graph retrieval
+  reaches only the first text through it.
+- An older server on a `1.32.40` store deletes the old way.

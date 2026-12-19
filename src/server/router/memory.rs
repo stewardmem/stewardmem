@@ -30,6 +30,7 @@ use crate::search::{perform_search_with_prf, query::QueryDoc};
 use crate::audit;
 use crate::server::bootstrap::AppState;
 use crate::service::chunk_support;
+use crate::service::edge_support;
 use crate::{
     chunker, config, domain_router, graph_read, hygiene, linker, screen, sources, trace, vault,
 };
@@ -2897,13 +2898,9 @@ pub(crate) async fn ingest_markdown(
             })?;
             tx.execute("DELETE FROM relationships WHERE knowledge_id IS NULL", [])
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            for id in &stale_ids {
-                tx.execute(
-                    "DELETE FROM relationships WHERE knowledge_id = ?1",
-                    params![id],
-                )
+            // An edge a text outside this file also states passes to that text.
+            edge_support::withdraw_chunks(&tx, &stale_ids, &mut Default::default())
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            }
             tx.execute("DELETE FROM knowledge WHERE source_path = ?1", params![sp])
                 .map_err(|e| AppError::Internal(e.to_string()))?;
         }
@@ -5027,7 +5024,11 @@ pub fn write_markdown_ingest(
             )
             .map_err(|e| AppError::Internal(e.to_string()))?;
         }
-        // FTS trigger + relationships FK SET NULL clean up the rest.
+        // The graph edges the old chunks state: one another text also states
+        // passes to it, the rest go, and the new chunks state theirs below.
+        edge_support::withdraw_chunks(tx, &stale_ids, &mut Default::default())
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        // The FTS trigger cleans up the rest.
         tx.execute("DELETE FROM knowledge WHERE source_path = ?1", params![sp])
             .map_err(|e| AppError::Internal(e.to_string()))?;
     }
@@ -5228,11 +5229,17 @@ pub fn write_markdown_ingest(
                     |r| r.get(0),
                 )
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            tx.execute(
-                "INSERT OR IGNORE INTO relationships
-                   (from_entity_id, to_entity_id, relation_type, knowledge_id)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![from_id, to_id, rel, first_id],
+            edge_support::state_edge(
+                tx,
+                &edge_support::Edge {
+                    from: from_id,
+                    to: to_id,
+                    kind: &rel,
+                    window: (None, None),
+                    created_at: None,
+                    superseded_at: None,
+                },
+                first_id,
             )
             .map_err(|e| AppError::Internal(e.to_string()))?;
         }

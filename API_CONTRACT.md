@@ -352,7 +352,8 @@ truth on a feature-less kernel — …) is the
 { "deleted": true }
 ```
 Cascades to the entry's `vec_knowledge` row (cleaned explicitly — vec0 has no FK),
-embeddings (FK CASCADE), and owned relations (FK SET NULL); the FTS trigger removes the
+embeddings (FK CASCADE), and the graph edges only it states (an edge another
+text also states passes to that text); the FTS trigger removes the
 FTS row. A `tombstones` row records the deletion for provenance. `id` is parsed as `i64`
 (non-numeric → 400). `404` body: `{ "error": { "code": "not_found", "message": "..." } }`.
 

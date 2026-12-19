@@ -127,7 +127,7 @@ impl From<crate::audit::AuditWriteError> for SupportError {
 
 /// The evidence row for a support write, inside the caller's transaction.
 /// Checked: a write whose evidence cannot land rolls back with it.
-fn audit(
+pub(super) fn audit(
     tx: &Transaction<'_>,
     kind: crate::audit::AuditKind,
     actor: &str,
@@ -352,9 +352,10 @@ pub fn release(
         if was_first {
             promote_next(tx, id)?;
             // The graph edges came with the withdrawn writer's call or
-            // document; a later writer's were never stored. Same reach as the
-            // purge core: an entity name can itself be personal data.
-            crate::service::purge::remove_chunk_edges(tx, id, &mut touched)?;
+            // document; a later writer's were never stored. An edge stays only
+            // when ANOTHER text states it. Same reach as the purge core: an
+            // entity name can itself be personal data.
+            crate::service::edge_support::withdraw_chunk(tx, id, &mut touched)?;
         }
     }
     crate::service::purge::sweep_orphan_entities(tx, &touched)?;

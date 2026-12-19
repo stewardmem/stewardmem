@@ -11,20 +11,18 @@
 //! call.
 //!
 //! FK-children map: `knowledge` is the parent — deleting it cascades
-//! `embeddings` and SET-NULLs `relationships`; `evidence_links` and
+//! `embeddings` and would SET-NULL `relationships`; `evidence_links` and
 //! `case_articles` reference it by soft ref (registry outlives row). The
 //! tombstone's `knowledge_id` is a soft ref BY DESIGN. Chunk-keyed residue
 //! the FKs do NOT cover is deleted explicitly, mirroring the purge core
 //! (`service/purge.rs`): `suggest_feedback` rows addressed by `chunk_id`
 //! (a certified erasure must not leave feedback queryable against a
 //! tombstoned id). DELIBERATELY RETAINED (documented, not deleted):
-//! `relationships` rows whose `knowledge_id` SET-NULLs to an orphan edge
-//! (graph archaeology — the edge's other endpoint still names it), and
 //! `recall_traces` rows naming the chunk (read-event evidence — the audit
 //! chain's replay artifact outlives the content by design, same as the
-//! audit rows themselves). This aggregate has no delete path for graph
-//! edges — the purge core owns that family's ordering; forget is the
-//! single-chunk immediate erasure.
+//! audit rows themselves). Graph edges are withdrawn through
+//! `service::edge_support` before the row goes: one another text also states
+//! passes to it, the rest are deleted with the entities only they named.
 //!
 //! The rows-affected check is the certified-silence inverse: a tombstone
 //! is written ONLY when the row actually deleted (never for a row that
@@ -62,8 +60,8 @@ impl From<rusqlite::Error> for ForgetError {
 /// handler-coupled seam this move does not change; in-tx, so the 409
 /// envelope matches `/purge`).
 ///
-/// Order, verbatim: document_id capture → content digest → explicit vec0
-/// delete → knowledge row delete (FK CASCADE/SET NULL) → chunk-keyed
+/// Order: document_id capture → content digest → explicit vec0
+/// delete → graph edges withdrawn → knowledge row delete (FK CASCADE/SET NULL) → chunk-keyed
 /// residue delete (`suggest_feedback`, the purge mirror) → tombstone ONLY
 /// when a row actually deleted → in-tx erasure audit row (audit-per-write:
 /// the erasure and its evidence commit or roll back together). Returns
@@ -99,8 +97,13 @@ pub(crate) fn forget_one(
     )
     .map_err(|e| ForgetError::Database(format!("vec0 delete failed: {e}")))?;
 
-    // Deleting the row cascades to embeddings, SET NULLs relationships,
-    // and the FTS trigger removes the FTS row.
+    let mut affected = std::collections::HashSet::new();
+    super::edge_support::withdraw_chunk(tx, id, &mut affected)
+        .map_err(|e| ForgetError::Database(format!("graph edge withdrawal failed: {e}")))?;
+    super::purge::sweep_orphan_entities(tx, &affected)?;
+
+    // Deleting the row cascades to embeddings, and the FTS trigger removes
+    // the FTS row.
     let rows = tx
         .execute("DELETE FROM knowledge WHERE id = ?1", params![id])
         .map_err(|e| ForgetError::Database(format!("delete failed: {e}")))?;
