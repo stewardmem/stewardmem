@@ -7,10 +7,12 @@
 #      fetched by hf-hub at first boot. For enterprise / air-gapped pilots we
 #      bake the HF cache into the image at build time, so the container boots
 #      offline with zero network calls. HF_HOME points at the baked cache.
-#   2. The server is loopback-safe by default: BIND_HOST=0.0.0.0 is refused
-#      unless BIND_PUBLIC=1. The image keeps that fail-safe default; compose
-#      opts in explicitly (see docker-compose.yml) and the SSO guide explains
-#      why the edge proxy is the right place for 0.0.0.0.
+#   2. The server refuses a non-loopback bind that has no auth, whatever
+#      BIND_PUBLIC says. BIND_HOST=0.0.0.0 without BIND_PUBLIC=1 is a WARNING,
+#      not a refusal: the opt-in is enforced only for a host that does not
+#      parse (AUDIT_LAYER_1 S1, N4 — the posture as it stands). Compose opts
+#      in explicitly (see docker-compose.yml) and the SSO guide explains why
+#      the edge proxy is the right place for 0.0.0.0.
 #
 # Build:  docker build -t brain-server:local .
 # Verify: docker run --rm -p 127.0.0.1:8765:8765 \
@@ -52,8 +54,19 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
+# Everything the build reads outside src/: the path dependencies under crates/
+# and the [patch.crates-io] directories under vendor/ (Cargo.toml loads every
+# one of those manifests before anything compiles), and two files the binary
+# compiles in with include_str! — openapi.yaml (src/server/router/core.rs) and
+# evals/R57_DRIFT_BASELINE.json (src/census.rs). Measured 2026-12-19 by
+# rebuilding this context on disk (AUDIT_LAYER_1 S1, N1);
+# tests/lock_discipline_pins.rs holds the set.
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+COPY crates ./crates
+COPY vendor ./vendor
+COPY openapi.yaml ./
+COPY evals/R57_DRIFT_BASELINE.json ./evals/
 # The shell GUI (shell/) is NOT built here — the image is API/CLI-first.
 # Mount a pre-built shell build and point BRAIN_CLIENT_DIST at it if you want
 # the web UI in the container (see docs/docker.md).

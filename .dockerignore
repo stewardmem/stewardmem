@@ -2,6 +2,13 @@
 .git
 .github
 target
+# A bare `target` hides only the root one. The builder stage copies crates/
+# whole, and without the next line a host's crates/target (1.7 GB on the dev
+# machine) and shell/src-tauri/target (15 GB) enter the context (AUDIT_LAYER_1
+# S1, N1, 2026-12-19).
+**/target
+**/node_modules
+scratch
 client/target
 client/dist
 data

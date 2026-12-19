@@ -255,6 +255,12 @@ fixed row joined here in the commit that fixed it.
   blank branches of `auth_token_misconfigured` must sit before anything that
   reads a blank value as unset (`src/config.rs`; pin
   `a_blank_token_source_refuses_instead_of_disabling_auth`). D1, D12.
+- The image's build context: every path dependency, every `[patch]` directory
+  and every file the binary `include_str!`s from outside `src/` must reach the
+  builder stage, and `.dockerignore` must hide none of them. The image could
+  not build at all and no workflow builds it; `docker build` itself is owed on
+  a docker host (`Dockerfile`, `.dockerignore`; pin
+  `the_docker_build_context_carries_everything_the_binary_reads`). D14, D18.
 
 ### S2. Build, supply chain, release provenance
 

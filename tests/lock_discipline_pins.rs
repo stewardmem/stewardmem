@@ -539,6 +539,193 @@ fn the_release_and_ci_band_carries_its_gates() {
     }
 }
 
+/// AUDIT_LAYER_1 S1 (N1), measured 2026-12-19: the image could not build. The
+/// Dockerfile copied `Cargo.toml`, `Cargo.lock` and `src/` and nothing else —
+/// none of the ten path dependencies under `crates/`, none of the three
+/// `[patch.crates-io]` directories under `vendor/`, and neither of the two
+/// files the binary compiles in with `include_str!` from outside them. Rebuilt
+/// on disk, HEAD's context stopped `cargo metadata` at the first patch
+/// location; the context was then checked with `cargo check`, one file added
+/// per reported `couldn't read`, until it compiled. This pin holds that set
+/// from the tree itself. `docker build` is still owed on a docker host.
+#[test]
+fn the_docker_build_context_carries_everything_the_binary_reads() {
+    let root = repo("");
+    let dockerfile = read("Dockerfile");
+    let ignore = read(".dockerignore");
+    let builder = dockerfile
+        .split(" AS builder")
+        .nth(1)
+        .expect("the Dockerfile has a builder stage")
+        .split("\nFROM ")
+        .next()
+        .expect("the builder stage has an end");
+
+    // the source paths of every COPY line in the builder stage (the last
+    // token is the destination)
+    let sources: Vec<&str> = builder
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("COPY "))
+        .filter(|rest| !rest.starts_with("--from="))
+        .flat_map(|rest| rest.split_whitespace().collect::<Vec<_>>())
+        .collect();
+    let copied = |entry: &str| {
+        sources
+            .iter()
+            .any(|s| *s == entry || s.starts_with(&format!("{entry}/")))
+    };
+    // a plain `.dockerignore` line (no `!`, `/` or `**`) that would hide `path`
+    let hides = |path: &str| {
+        let top = path.split('/').next().unwrap_or(path);
+        ignore.lines().any(|line| {
+            let line = line.trim();
+            !line.is_empty()
+                && !line.starts_with('#')
+                && !line.starts_with('!')
+                && !line.contains('/')
+                && !line.contains("**")
+                && (line == path
+                    || line == top
+                    || (line.starts_with("*.") && path.ends_with(&line[1..])))
+        })
+    };
+
+    // 1. every path dependency and every patch directory Cargo.toml names
+    let mut section = String::new();
+    let mut roots: Vec<String> = Vec::new();
+    for line in read("Cargo.toml").lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed.to_string();
+        }
+        if section.starts_with("[[") {
+            continue;
+        }
+        if let Some(path) = trimmed
+            .split_once("path = \"")
+            .and_then(|(_, rest)| rest.split('"').next())
+        {
+            let top = path.split('/').next().unwrap_or(path);
+            if top != "src" && !roots.iter().any(|r| r == top) {
+                roots.push(top.to_string());
+            }
+        }
+    }
+    assert!(
+        ["crates", "vendor"]
+            .iter()
+            .all(|r| roots.iter().any(|found| found == r)),
+        "the scan must find the path dependencies under crates/ and the patches under vendor/ (found {roots:?})"
+    );
+    for root in &roots {
+        assert!(
+            copied(root),
+            "the builder stage must COPY `{root}` — Cargo.toml names it, so cargo loads its manifest before anything compiles"
+        );
+        assert!(
+            !hides(root),
+            "`.dockerignore` hides `{root}`, which the builder stage copies"
+        );
+    }
+
+    // 2. `include_str!`/`include_bytes!` under src/ whose target leaves src/.
+    //    Reached only from #[cfg(test)] code at HEAD: each was absent from the
+    //    context `cargo check` compiled. A new one is a deliberate act —
+    //    confirm the include is test-only before it joins this list.
+    const TEST_ONLY_ESCAPES: &[&str] = &[
+        "COMPLIANCE_PH.md",
+        "plugin/fixtures/hostile-elements.json",
+        "plugin/fixtures/invisible-classes.json",
+        "tests/fixtures/documents/scanned.pdf",
+        "tests/fixtures/documents/single-column.pdf",
+    ];
+    let mut required: Vec<String> = Vec::new();
+    let mut stack = vec![repo("src")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("src/ reads") {
+            let path = entry.expect("a src/ entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a src/ file reads");
+            for line in text.lines() {
+                for needle in ["include_str!(\"", "include_bytes!(\""] {
+                    let Some(rel) = line
+                        .split_once(needle)
+                        .and_then(|(_, rest)| rest.split('"').next())
+                    else {
+                        continue;
+                    };
+                    if rel.starts_with('/') {
+                        continue;
+                    }
+                    // lexical normalisation: `..` pops, `.` drops
+                    let mut resolved = PathBuf::new();
+                    for comp in path
+                        .parent()
+                        .expect("a file has a directory")
+                        .join(rel)
+                        .components()
+                    {
+                        match comp {
+                            std::path::Component::ParentDir => {
+                                resolved.pop();
+                            }
+                            std::path::Component::CurDir => {}
+                            other => resolved.push(other.as_os_str()),
+                        }
+                    }
+                    let inside = resolved
+                        .strip_prefix(&root)
+                        .unwrap_or_else(|e| {
+                            panic!(
+                                "{} includes `{rel}`, which leaves the repository ({e})",
+                                path.display()
+                            )
+                        })
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if inside.starts_with("src/") || TEST_ONLY_ESCAPES.contains(&inside.as_str()) {
+                        continue;
+                    }
+                    let top = inside.split('/').next().unwrap_or(&inside).to_string();
+                    if !required.iter().any(|r| r == &top) {
+                        required.push(top);
+                    }
+                    assert!(
+                        !hides(&inside),
+                        "`.dockerignore` hides `{inside}`, which src/ compiles in ({})",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    for entry in &required {
+        assert!(
+            copied(entry),
+            "the builder stage must COPY `{entry}` — src/ compiles it in (found {required:?})"
+        );
+    }
+    assert!(
+        ["openapi.yaml", "evals"]
+            .iter()
+            .all(|r| required.iter().any(|found| found == r)),
+        "the include scan must find the two files measured on 2026-12-19 (found {required:?})"
+    );
+
+    // 3. a host `target/` anywhere in the tree must stay out of the context:
+    //    `COPY crates` would otherwise ship `crates/target` into the stage.
+    assert!(
+        ignore.lines().any(|line| line.trim() == "**/target"),
+        "`.dockerignore` must carry `**/target`: the bare `target` line hides only the root one"
+    );
+}
+
 /// The release script's pre-tag drift gate (the 2026-10-19 stale-client
 /// repair). `shell.yml` — the lane that carries
 /// `openapi_types_are_drift_free_vs_the_kernel_contract` — triggers on
