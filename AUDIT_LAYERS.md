@@ -268,6 +268,13 @@ fixed row joined here in the commit that fixed it.
   (`docker-compose.yml`; pin
   `the_compose_defaults_boot_authenticated_and_say_where_the_server_listens`).
   D1, D18.
+- `deploy/install.sh`: its stop must match the INSTALLED binary path (the one
+  the unit runs), anchored so `brain` does not name `brain-server`. A stop
+  that matches only the source tree replaces the binary under a live kernel.
+  Its two operator paths reach `sed` and `install -d`, so they are validated
+  before anything is written. (Pins
+  `s1_the_install_stop_matches_the_installed_binary`,
+  `s1_install_refuses_a_path_it_would_corrupt_or_reown`.) D12, D15.
 
 ### S2. Build, supply chain, release provenance
 

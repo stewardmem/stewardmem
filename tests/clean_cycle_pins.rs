@@ -207,6 +207,77 @@ fn r48_the_stop_targets_the_absolute_binary_path() {
     );
 }
 
+/// AUDIT_LAYER_1 S1 (F5, N5), BSD-measured; GNU `sed`/`install` parity is
+/// owed. `--data` and `--prefix` are operator input that reaches `sed` and
+/// `install -d` unchecked: a `#` in either aborted install.sh halfway, with
+/// the binaries and unit copied; an `&` rewrote the unit's path silently; and
+/// an existing directory was re-owned (`install -d -o brain -m 0750` applies
+/// to a directory that already exists). The stamp script wrote the hardcoded
+/// path too, so a store at another `--data` was never stamped.
+#[test]
+fn s1_install_refuses_a_path_it_would_corrupt_or_reown() {
+    let install = read_r48("deploy/install.sh");
+    for (phrase, why) in [
+        (
+            "--data and --prefix must be absolute paths",
+            "install.sh must refuse a path outside [A-Za-z0-9/._-]: a `#` aborts the sed, an \
+             `&` rewrites the unit",
+        ),
+        (
+            "would re-own it",
+            "install.sh must refuse an existing directory that holds no brain.db: install -d \
+             re-owns it",
+        ),
+    ] {
+        assert!(install.contains(phrase), "{why}: `{phrase}` is absent");
+    }
+    // the refusal sits BEFORE anything is written
+    let refuse_at = install
+        .find("--data and --prefix must be absolute paths")
+        .expect("the refusal phrase is present");
+    for later in ["groupadd", "install -m 0755", "daemon-reload"] {
+        let at = install.find(later).unwrap_or(usize::MAX);
+        assert!(refuse_at < at, "the path refusal must precede `{later}`");
+    }
+    // the stamp follows --data: an unquoted heredoc interpolates the validated path
+    assert!(
+        install.contains("date -Is > \"$DATA/.shutdown-clean\""),
+        "the stamp script must write under $DATA, the directory the operator named"
+    );
+    assert!(
+        !install.contains("<<'EOS'") && install.contains("<<EOS"),
+        "the stamp heredoc must interpolate: a quoted delimiter writes the literal `$DATA`"
+    );
+}
+
+/// AUDIT_LAYER_1 S1 (N7), static — systemd runs on Linux only; the `pgrep`
+/// matching itself was replayed on macOS with stand-in processes (register
+/// row S1A-09). The stop loop matched one path,
+/// `$(dirname "$0")/../target/release/<bin>`: the SOURCE tree's. The unit runs
+/// `$PREFIX/bin/<bin>`, which that pattern never names, so a re-run with the
+/// service live found nothing to stop, replaced the binary under the running
+/// kernel, and printed `systemctl start` — a no-op on an active unit. The R48
+/// pin above stayed green throughout: it reads clean-cycle-check.sh as "the
+/// stop", a script with no stop in it, and its second assertion is met by
+/// that script's own `BIN=` default.
+#[test]
+fn s1_the_install_stop_matches_the_installed_binary() {
+    let install = read_r48("deploy/install.sh");
+    assert!(
+        install.contains(r##"for running in "$PREFIX/bin/$b" "$src"; do"##),
+        "the stop loop must try the INSTALLED path ($PREFIX/bin/$b) before the source-tree one"
+    );
+    assert!(
+        install.contains(r##"pgrep -f "^$running( |$)""##),
+        "the stop pattern must be anchored: unanchored, `/usr/local/bin/brain` also names \
+         `/usr/local/bin/brain-server`"
+    );
+    assert!(
+        install.contains(r##"pkill -TERM -f "^$running( |$)""##),
+        "the signal must go to the same anchored pattern the lookup used"
+    );
+}
+
 /// E1: uninstall must NEVER destroy state. A rollback that deletes the database
 /// is a data-loss incident wearing a maintenance script.
 #[test]
