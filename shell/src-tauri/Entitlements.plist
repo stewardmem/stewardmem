@@ -3,8 +3,9 @@
 <!--
   The Mac App Store edition's entitlements (PLAN_MAS_FORK §3, 2026-10-30).
   Referenced ONLY by tauri.appstore.conf.json — the direct channel
-  (Developer ID DMG) signs with NO entitlements, deliberately: the store
-  edition is the sandboxed one.
+  (Developer ID DMG) has no sandbox, deliberately: the store edition is the
+  sandboxed one. Its app carries one key, the microphone
+  (Entitlements-talk.plist, applied by scripts/seal-talk-in-app.sh).
 
   The set is the plan's sanctioned v1, plus two keys added 2026-12-17:
     app-sandbox          — the store's hard requirement; the kernel's data

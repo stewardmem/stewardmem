@@ -12,14 +12,7 @@
 				"visible": false,
 				"resizable": true,
 				"titleBarStyle": "Overlay",
-				"hiddenTitle": true,
-				"transparent": true,
-				"windowEffects": {
-					"effects": [
-						"sidebar"
-					],
-					"state": "followsWindowActiveState"
-				}
+				"hiddenTitle": true
 			}
 		]
 	},

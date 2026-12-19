@@ -143,9 +143,10 @@ export const GJC_ENTITLEMENT_KEYS = [
 ];
 
 // shell-talk (2026-12-17): Talk's listener, the one process that records
-// from the microphone. In the Developer ID app it carries this set, applied
-// by scripts/seal-talk-in-app.sh from shell/src-tauri/Entitlements-talk
-// .plist; the verify walk demands it on shell-talk and refuses it on every
+// from the microphone. In the Developer ID app it and the app's main
+// executable carry this set (TCC checks the app that launched shell-talk),
+// applied by scripts/seal-talk-in-app.sh from shell/src-tauri/Entitlements-
+// talk.plist; the verify walk demands it on both and refuses it on every
 // other Mach-O. In the App Store app it inherits the app's sandbox instead.
 const TALK_NAME = 'shell-talk';
 export const TALK_ENTITLEMENT_KEYS = ['com.apple.security.device.audio-input'];
@@ -865,8 +866,10 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 	if (gjcRecorded && !entries.some((entry) => entry.path === gjcPath)) {
 		failures.push(`membership: ${gjcPath} is not among the Mach-O files — the Developer ID app ships gjc`);
 	}
-	// THE TALK ENTITLEMENT LAW: shell-talk carries exactly the microphone
-	// key and nothing else, and no other Mach-O carries it.
+	// THE TALK ENTITLEMENT LAW: shell-talk and the app's main executable
+	// carry exactly the microphone key and nothing else, and no other Mach-O
+	// carries it. TCC reads the key on the app that launched shell-talk, and
+	// the system's dictation asks as the app (tccd, 2026-12-18).
 	const talkPath = `Contents/MacOS/${TALK_NAME}`;
 	const talkRecorded =
 		Array.isArray(record?.artifacts) &&
@@ -891,10 +894,10 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 				failures.push(`entitlements ${entry.path}: carries gjc's JIT entitlements [${leaked.join(' ')}] — they are gjc's alone`);
 			}
 		}
-		if (entry.path === talkPath) {
+		if (entry.path === talkPath || entry.path === main?.path) {
 			exactly(entry.path, granted, TALK_ENTITLEMENT_KEYS, 'Talk', 'scripts/seal-talk-in-app.sh');
 		} else if (granted.some((key) => TALK_ENTITLEMENT_KEYS.includes(key))) {
-			failures.push(`entitlements ${entry.path}: carries the microphone key — it is shell-talk's alone`);
+			failures.push(`entitlements ${entry.path}: carries the microphone key — it is the app's and shell-talk's alone`);
 		}
 	}
 

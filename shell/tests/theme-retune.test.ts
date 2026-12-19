@@ -367,10 +367,11 @@ test('the_composer_and_every_text_control_compute_at_least_16px_whatever_surroun
 
 /**
  * The 16px law is a browser's: an iPhone zooms the page when a smaller field
- * takes focus. The Mac app has no such zoom and wears AppKit's 13pt instead,
- * so the smaller size must hold in the app and nowhere else.
+ * takes focus. The Mac app has no such zoom and wears Claude's desktop 14px
+ * instead (2026-12-18; AppKit's 13 before), so the smaller size must hold in
+ * the app and nowhere else.
  */
-test('the_mac_app_wears_appkits_13px_and_a_browser_on_a_mac_does_not', () => {
+test('the_mac_app_wears_claudes_14px_and_a_browser_on_a_mac_does_not', () => {
 	attachAppCss();
 	const field = document.createElement('textarea');
 	document.body.append(field);
@@ -379,7 +380,7 @@ test('the_mac_app_wears_appkits_13px_and_a_browser_on_a_mac_does_not', () => {
 		root.dataset.platform = 'macos';
 		expect(fontPx(field), 'an iPhone or a Mac browser also answers "macos"').toBe(16);
 		root.dataset.tauri = 'true';
-		expect(fontPx(field), 'the app').toBe(13);
+		expect(fontPx(field), 'the app').toBe(14);
 		root.dataset.platform = 'windows';
 		expect(fontPx(field), 'the app on Windows').toBe(16);
 	} finally {

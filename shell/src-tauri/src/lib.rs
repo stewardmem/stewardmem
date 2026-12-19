@@ -742,7 +742,7 @@ pub fn run() {
         )
         // The window starts hidden (both configs). Revealing only on a
         // finished page load means no half-painted frame and no white
-        // flash on the transparent macOS window. The plugin above never
+        // flash before the page paints its own colours. The plugin above never
         // shows it: VISIBLE is excluded from its state flags, so this hook
         // is the only reveal path in release.
         .on_page_load(|webview, payload| {

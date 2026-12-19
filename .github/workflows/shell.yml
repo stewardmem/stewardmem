@@ -350,8 +350,9 @@ jobs:
             "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
             --sign -
 
-      # Talk's listener: the microphone key under the hardened runtime; the
-      # verify walk demands it on shell-talk and refuses it anywhere else.
+      # Talk's listener: the microphone key under the hardened runtime, on
+      # shell-talk and on the app (TCC checks the app that launched it); the
+      # verify walk demands it on both and refuses it anywhere else.
       - name: Seal shell-talk with its own entitlements
         run: |
           scripts/seal-talk-in-app.sh \

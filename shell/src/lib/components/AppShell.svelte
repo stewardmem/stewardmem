@@ -719,7 +719,7 @@
 						     document section with a heading — the semantic element
 						     is also what keeps the div nesting within the slop law -->
 						<section data-testid="session-group" data-group={group.id}>
-							<div class="px-2.5 pb-1 pt-3 text-[11px] font-medium text-muted-foreground">
+							<div class="px-2.5 pb-1 pt-3 text-(length:--sidebar-head-size) font-medium text-muted-foreground">
 								{m[`chat.sessions.group.${group.id}`]()}
 							</div>
 							<ul class="grid grid-cols-1 gap-0.5">
@@ -751,7 +751,7 @@
 												data-active={active ? 'true' : 'false'}
 												aria-current={active ? 'true' : undefined}
 												title={relativeTime(row.last_turn_at, currentLocaleCode())}
-												class="group flex h-(--row-h) w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-hover hover:text-foreground {active
+												class="group flex h-(--row-h) w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-foreground transition-colors hover:bg-sidebar-hover {active
 												? 'bg-sidebar-active text-foreground'
 												: ''}"
 												onclick={() => activateSession(row.session_key)}

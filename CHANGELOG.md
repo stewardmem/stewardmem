@@ -116,6 +116,35 @@ were when the round landed — not because the work is still unreleased.
   same PDF again does not add the missing link. Text already lost this way has
   to be ingested again from its source.
 
+## [Unreleased] — 2026-12-18 — Talk and Dictate get the microphone; the Mac app wears Claude's solid colours and 14px text
+
+- **The microphone.** In the Developer ID app, Talk and Dictate failed with
+  "Talk needs the microphone", and StewardMem never appeared in System
+  Settings › Privacy & Security › Microphone. tccd's log named the cause:
+  "kTCCServiceMicrophone requires entitlement
+  com.apple.security.device.audio-input but it is missing for
+  responsible=… brain-shell", then "Policy disallows prompt". Under the
+  hardened runtime TCC reads the key on the app that launched `shell-talk`,
+  and only `shell-talk` carried it. `scripts/seal-talk-in-app.sh` now
+  re-seals the app with the same one key and checks it took;
+  `scripts/stage-metallib-bundle.sh` keeps the app's entitlements when it
+  re-seals (`--preserve-metadata=entitlements`); the verify walk demands the
+  key on the main executable as well as on `shell-talk`. The App Store
+  edition is unchanged (its `Entitlements.plist` already carries the key).
+- **Solid colours.** The window has no transparency and no sidebar material
+  any more. In the Mac app the sidebar is #edecea and the main column white,
+  rows 90% black and section heads 60% black, measured from a screenshot of
+  Claude's sidebar; dark mode uses Claude's own dark tokens (sidebar
+  #1f1f1f, page #191919), read from its app, not measured on screen. Pages
+  and rows no longer fade in, and sidebar rows change colour without a fade.
+- **Text size.** The Mac app's base size is 14px, Claude's (its sidebar rows
+  measure SF Pro 14px regular, its section heads 12px medium); it was
+  AppKit's 13. Session rows are 14px in the primary colour, section heads
+  12px. Appearance's stored settings gain a version: a 13 saved before it
+  (every save wrote the size) reads as the new default.
+- Not verified here: a real microphone prompt in a rebuilt, installed app,
+  and the dark palette against a screenshot of Claude in dark mode.
+
 ## [Unreleased] — 2026-12-17 — the Mac app looks and works like a Mac app: system look, answer actions, Appearance, side chat and Talk
 
 The desktop app now takes its colours, sizes and icons from macOS, every

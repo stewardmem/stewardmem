@@ -689,9 +689,12 @@ fi
 echo ">> sealing gjc with its own entitlements (decision B)…"
 "$REPO_ROOT/scripts/seal-gjc-in-app.sh" "$BUNDLE" --sign "$SIGNING_IDENTITY"
 
-# shell-talk (Talk's listener) gets the microphone key the same way: the
-# bundler gave it none, and under the hardened runtime it reads no audio
-# without it. Re-signed with its own file, parent re-sealed, before the walk.
+# shell-talk (Talk's listener) and the app get the microphone key: the
+# bundler gave them none, and under the hardened runtime macOS refuses the
+# microphone without asking unless the APP carries it (TCC checks the process
+# that launched shell-talk). shell-talk re-signed with its own file, the
+# parent re-sealed with the same key, before the metallib step (whose re-seal
+# keeps it) and the walk.
 echo ">> sealing shell-talk with its own entitlements…"
 "$REPO_ROOT/scripts/seal-talk-in-app.sh" "$BUNDLE" --sign "$SIGNING_IDENTITY"
 
