@@ -1269,3 +1269,345 @@ round; dispositions below are the shipped-closure view.
 The `.cargo/audit.toml` re-check trigger for the zip family — "tauri-plugin-updater releases whose `zip` requirement reaches >= 9.0.0 (clears RUSTSEC-2026-0367/0368/0369)" — FIRED: the shell's lockfile (`shell/src-tauri/Cargo.lock`) now resolves **zip 9.5.1** (the patched line, >= 9.0.0, via the tauri-plugin-updater 2.14+ line's moved requirement), and `cargo audit --file shell/src-tauri/Cargo.lock` reports no zip advisory. The three waivers were PRUNED (the file's own law: "a fixed-and-removed advisory must not stay suppressed forever" — prune, never re-date), their comment block rewritten as a cleared record (why they existed: zip 4.6.1's one-shot `extract()` was WINDOWS-ONLY in the graph and nothing we publish compiled it), and the `lock_discipline_pins` floor moved 9 → 6 entries citing this row. History: the advisories entered with v1.29.25's audit posture ("the tree carries no known advisories") when the plugin's `zip = "4"` requirement could not reach the fix.
 
 Swept with it (the Dioxus client decommission of 2026-11-13): the waiver annotations' stale client mentions (the paste entry's second client-side path — image → exr → pulp — left with the tree; the glib entry's "(and client)" lockfile claim), the env-truth scan list's `$REPO/client` path, and the release-profile comment's client-wasm note. The pre-release dependency-currency round also measured the waiver subjects alive: rsa 0.9.10/0.10.0-rc.19, paste 1.0.15, number_prefix 0.4.0, glib 0.18.5, webpki-roots 0.26.11 (the semver shim), crypto-bigint 0.5.5 (unreachable ECDSA under the RS256 pin) — all still present in tracked lockfiles, all still carrying their documented posture.
+
+## 2026-12-19 — AUDIT_LAYER_1: section S1 (host, OS, deployment, process supervision)
+
+Executed at `15c9b720` (v1.29.56+10, `fix/shared-chunk-withdrawal`) against the
+working tree as-is (D-0): 21 dirty paths, none of them edited (D-4) — **5
+S1-owned** (`scripts/install-service.sh`, `scripts/release-app-sign.sh`,
+`scripts/seal-talk-in-app.sh`, `shell/src-tauri/Entitlements.plist`,
+`shell/src-tauri/Entitlements-talk.plist`; the operator's in-flight Talk
+microphone fix), **3 on the S1/S2 boundary** (`.github/workflows/release.yml`,
+`.github/workflows/shell.yml`, `scripts/stage-metallib-bundle.sh`), 11
+elsewhere, and the 2 untracked plan files. Runbook:
+`plans/improvements/AUDIT_LAYER_1_S1_EXECUTION_PLAN_2026-12-19.md`; law:
+`AUDIT_LAYERS.md` §5, §6, §7 S1, §8 traces 6 and 8, §9. Every "expected" in
+the runbook's drill matrix was observed again. `F*`/`N*` are its pre-known
+findings; `S1A-*` are this pass's rows.
+
+**The fix set, and how it was chosen.** Five commits on the same branch (D-3),
+no tag, no push: `3a5fac9a`, `8a920787`, `651e8e2b`, `07d135ee`, `852ac17f`, and
+this one. Two questions were put to the operator in Phase 5 and came back
+**unanswered**: D-5 (the N4 posture, S1A-16) and "fix or carry" for the four
+findings the runbook did not predict. Neither answer was guessed. The rule
+applied instead: **no behaviour change in `src/` beyond the N3 reorder (D-1
+holds); fix what this machine can show red and then green, in a file a fix
+commit already touches; carry the rest with a named failure shape.** By that
+rule N9 (a comment), N7 and the morning check's two halves were fixed, and N2
+was carried: it is right, small and MED, but only a systemd host can show it.
+
+Every commit that adds a test carries the census of its own tree
+(`docs/test-census.md`, derived by `scripts/test-census.py`; the pin is
+`the_test_census_table_re_derives_from_the_tree`). The runbook's commit plan
+did not know that table, and the first four commits were made before the full
+suite said so. They were rebuilt for it without touching the working tree —
+one detached scratch worktree per commit, the census derived there, a new
+commit object differing from the old one in that one file — and the branch
+moved to the new chain with a soft reset. The old ones were `b5341248`,
+`869f5017`, `01561718`, `a213bf64`.
+
+### Phase 0 — the delta against the stamp (`ce6b89cd`, v1.29.52)
+
+| Fact | Stamp | Here | Section |
+|---|---|---|---|
+| `.route(` sites in `src/server` | 278 | 289 | S13 |
+| unique router paths | 251 | 259 | S13 |
+| `BRAIN_*` tokens, `src` + `crates` (`src` alone) | 168 (167) | 173 (172) | S3 |
+| tracked files | 2101 | 2267 | the Mac app and store lanes |
+| `CREATE TABLE` in `src/migration.rs` | 94 | 98 | S6 |
+| top-level `src/*.rs`, `src/bin`, workflows, fuzz targets, features | 71, 11, 9, 9, 12 | the same | — |
+| commits on S1 paths since the stamp | — | 14 | S1, S2 |
+
+S1 paths moved by those 14: the Mac app and the App Store edition (entitlements
+and Info plists, `release-app-store.sh`, the metallib bundle, `gjc`), plus
+`f0c30d13` on `install-service.sh`. **F3 stands: the map's stamp is four
+releases behind and five S1 files are dirty** (S1A-17). The drill binary was
+HEAD's at Phase 0 (no `.rs` newer than `target/debug/brain-server`).
+
+### Phase 1 — sweeps
+
+| Sweep | Result | Disposition |
+|---|---|---|
+| `scripts/env-truth.sh` | rc 1, 12 rule-1 rows (`BRAIN_CODE_INDEX_ROOT`, `BRAIN_GJC_PATH`, `BRAIN_PORTAL_CLIENT`, `BRAIN_PORTAL_KERNEL_TOKEN`, `BRAIN_PORTAL_PASSCODE`, `BRAIN_RESEARCH_PROVIDER_API_KEY_FILE`, `BRAIN_RESEARCH_PROVIDER_BASE_URL`, `BRAIN_SCHOLAR_CROSSREF_MAILTO`, `BRAIN_SCHOLAR_EPMC_ENABLED`, `BRAIN_SCHOLAR_PUBMED_API_KEY_FILE`, `BRAIN_SCHOLAR_PUBMED_ENABLED`, `BRAIN_SCHOLAR_RATE_PER_SEC`); none under `deploy/tiers` | hand-off S3 |
+| `env-truth --selfcheck`, `badges --selfcheck` | rc 0, `OK` | — |
+| `secrets-truth --selfcheck` | PASS, digests only: the gateway authenticates with the agent token (line 2) | — |
+| `scripts/docs-truth.sh` | rc 0, LOW=18 MED=8, before and after the fixes | S28 |
+| `shellcheck` on 7 scripts | rc 1, 5 hits: `install.sh:30` SC2034 (fixed, `07d135ee`); `gjc-sidecar.sh:160` SC2015; `seal-gjc-in-app.sh:55`, `seal-talk-in-app.sh:50,55` SC2337 | S1A-20 |
+| `\|\| true` in `deploy/` and `install-service.sh` | `uninstall.sh:24`, `install.sh:83`, `install.sh:94`; 29 sites in `install-service.sh` | per file below |
+| `mktemp` and `/tmp` | `clean-cycle-check.sh:51,54,56` (fixed, `852ac17f`); `gen-model-manifest.sh:19` uses `mktemp` | — |
+| modes of every `.env` and plist | all 0644; none holds a secret | — |
+| `AUTH_TOKEN` in compose, Dockerfile, `deploy/` | `Dockerfile:17` (a dev example on a command line), `docker-compose.yml:37–38` (F1); none in `deploy/*.sh` | S1A-04 |
+
+After the fixes: `shellcheck deploy/*.sh` rc 0; `cargo fmt --all -- --check`
+rc 0; `cargo clippy --locked --all-targets -- -D warnings` rc 0. One full run
+of the suite (`--no-fail-fast`, the badge script's own skips) passed 4544 and
+failed 2 — both this pass's own, the test census and a labelled comment under
+`src/` (below), both green since. README's test badge carries 4546, six more
+than before: the run's 4544 and those two.
+
+### Phase 2 — per file (D-codes)
+
+- **`deploy/systemd/brain-server.service`.** Loopback bind, its own user, empty
+  capability sets, a read-only filesystem with one writable path (D15). Absent
+  and not pinned: `UMask`, `SystemCallFilter`, `SystemCallArchitectures`,
+  `RestrictAddressFamilies`, `RestrictNamespaces`, `ProtectClock`,
+  `ProtectHostname`, `ProtectKernelLogs`, `ProtectProc`, `PrivateUsers`,
+  memory and task caps. The R48 pin demands six directives and "not root", so
+  none of the absences is a recorded posture (S1A-21). `Restart=on-failure`
+  with `RestartSec=5` never meets the default start limit, and every failed
+  start runs `ExecStopPost` (N2). `TimeoutStartSec=90` reads as inert under
+  `Type=simple`; not executed here (D18).
+- **`deploy/install.sh`.** F5, N5, N7 and the silent `systemctl enable`
+  (`:94`) — fixed in `07d135ee`.
+- **`deploy/uninstall.sh`.** F4 (S1A-12). `:24 \|\| true`: a failed `disable`
+  leaves a wants symlink that dangles once the unit is gone — benign. The
+  service user stays, by design.
+- **`deploy/clean-cycle-check.sh`.** F6, the sidecar residue and the discarded
+  anchor line — fixed in `852ac17f`. The stamp (N2). A skipped step still prints
+  `RESULT: PASS — safe to serve` (S1A-23, D17).
+- **`deploy/tiers/t1..t4.env`.** Every key implemented (env-truth rule 3), each
+  boots. They carry posture flags and **no capacity key** (S1A-25). `t4` arms
+  `BRAIN_TRUST_PROXY=1` (S3).
+- **`Dockerfile`.** Bases digest-pinned (D14). N1, F7, N4's comment.
+  `USER brain`; the healthcheck curls 8765 inside the container.
+- **`docker-compose.yml`.** F1, F2, N9. `read_only`, `cap_drop: ALL`,
+  `no-new-privileges` stand. The `./data` bind mount makes the store and its
+  keys host-uid-1000 files (S6). `BRAIN_JWT_ISSUER` is not a compose line, so
+  the proxy's own calls authenticate only once the operator adds JWT mode or a
+  header (S14).
+- **`scripts/install-service.sh`** (dirty, read only). `verify_signature`
+  returns 0 with `BRAIN_RELEASE_PUBKEY` unset — the local-build ceiling. The
+  strip and re-sign in `seal_binary` are `|| true`, and no later
+  `codesign --verify` covers the kernel or the CLIs; the app has one at `:383`
+  (S1A-19). The build at `:63` carries no `--locked`. The token-file check at
+  `:410` runs after the binaries have landed. The gjc block: trace 6. The
+  manifest step: F8. Every guarded `plutil -remove … \|\| true; plutil -insert`
+  fails toward the insert (D12).
+- **`scripts/gjc-sidecar.sh`.** Source commit, Bun and toolchain pinned by
+  name; the tree-moved refusal does not look at untracked files; the record
+  anchors no content (S1A-15).
+- **`seal-gjc-in-app.sh`, `seal-talk-in-app.sh`, `stage-metallib-bundle.sh`**
+  (two dirty, read only). Order gjc → talk → metallib
+  (`release-app-sign.sh:690`, `:699`, `:702`); metallib re-seals the owner
+  with `--preserve-metadata=entitlements`, so it keeps the microphone key. The
+  parent's entitlement set is whichever seal ran last, and the verify walk
+  refuses a wrong order. `codesign … \| grep -q` under `pipefail` in both seal
+  scripts (S1A-20).
+- **`scripts/gjc-entitlements.plist`.** Exactly the five Bun keys, pinned by
+  `shell/tests/sidecar-bundle.test.ts:854`, never named by the store lane.
+- **Entitlement and Info plists.** Each key is tied to a feature; the lanes do
+  not cross; `NSMicrophoneUsageDescription` is present. The comment in
+  `Entitlements.plist` says the sidecar kernel listens on `127.0.0.1:8765`;
+  the live store app's kernel listens on `18765` (S1A-18).
+- **`scripts/release-app-sign.sh`** (dirty; L108–1016 read, the Tools step
+  L1017–1379 at grep level → S2). Identity by name plus secure timestamp, the
+  walker on the bundle and on the extracted archive, notarize → staple →
+  `stapler validate` → `spctl --assess`, the round trip against the pinned
+  half, the manifest checked against artifact and tag (D14). The passphrase
+  file's mode check is skipped when neither `stat` form works (`:571`). The
+  artifact is chosen with `ls \| head -1` (`:665`). No `spctl` on the DMG. All
+  three → S2.
+- **`scripts/release-app-store.sh`** (L1–60, 120–140, 300–412). The profile's
+  App ID and the PCC key are checked before the build; the nested re-sign is
+  exhaustive, not by name; its greps carry no `-q`, with the SIGPIPE reason
+  recorded (D14). The rest → S2.
+- **`src/server/bootstrap.rs`.** The token gate's call site, the model pin, the
+  bind path, the port and opt-in predicates, the guard and its pin
+  `bind_is_loopback_and_auth_configured_predicates` (`:1784`).
+- **`src/config.rs`.** N3 (fixed), N3b (carried), `BRAIN_TRUST_PROXY` (N6).
+- **`src/migration.rs:53–110`.** The readback refuses `delete`, `truncate`,
+  `persist` and `off` and admits `wal` and `memory`, as the unit's comment
+  says (D5).
+- **`src/secret_file.rs`.** Symlink refused on `symlink_metadata`, a
+  regular-file check before the open, inode compared across the open, mode
+  re-read on the handle, a 16 KiB cap (D3; four harness rows). The parent
+  directory's mode is not part of the law; the shipped layouts are 0700 or
+  0750. L51–107 and L229–436 were not read.
+- **`shell/src-tauri/src/service_pins.rs`, `service.rs`.** Eight non-empty keys
+  verbatim into `com.stewardmem.shell.service.plist`, `BRAIN_REQUIRE_AUTH=1`
+  among them; neither writer names the other's file (D3). The live
+  `com.brain.server.plist` carries **22** environment keys (the runbook said
+  23), no `AUTH_TOKEN`, and no auth key present and blank, so S1A-01's change
+  cannot touch it.
+
+### Phases 3 and 4 — traces and drills
+
+- **Trace 8, run 2** (`scratch/audit-s1-prep/trace8.sh`, HEAD's binary, port
+  18765): 36 shapes in under a minute — **28 match, 4 unexpected (all N3), 3
+  observed for S3, 1 skipped by design.** Every refusal exited non-zero in
+  under a second.
+- **Trace 8, run 3** (the binary with S1A-01's fix, port **28765**): **32
+  match, 0 unexpected, 3 observed, 1 skipped.** The fifth token row now
+  matches on the blank-source message rather than the require-auth one; the
+  after-run used a copy of the harness with that one pattern widened. The pass
+  arm for a non-loopback address was **not booted** (D-5's posture, no public
+  bind on this machine); it rests on the predicate pin at
+  `bootstrap.rs:1784`.
+- **Why 28765.** The store app (`/Applications/StewardMem 2.app`) was launched
+  during the session; its kernel listens on `127.0.0.1:18765`, the port the
+  runbook measured free and the repo's documented drill port. No drill boot
+  overlapped it (the last on 18765 ended 09:05:36, the app's kernel started
+  09:08:12), and the harness refused to run on an occupied port (S1A-18).
+- **Trace 6, gjc leg** (`trace6-gjc-replay.sh`, the real `install-service.sh:301–311`
+  extracted at run time, stubs for `install_bin`): honest build **admitted**;
+  one byte flipped, record untouched → refused; **swapped binary with a
+  rewritten record naming the pinned version → admitted**; record naming
+  another version → refused.
+- **Trace 6, model leg** (in the harness): a correct digest boots; a wrong
+  one, an escaping entry, a symlinked entry and malformed JSON each refuse
+  with `fatal model manifest: …`.
+- **Trace 6, entitlement drift** (the bundle built 2026-12-18 07:33, Developer
+  ID `JHB4UNPL3G`, secure timestamps, `codesign --verify --deep --strict` OK):
+
+  | Mach-O | Entitlement keys |
+  |---|---|
+  | `brain-shell` | `com.apple.security.device.audio-input` |
+  | `gjc` | `cs.allow-jit`, `cs.allow-unsigned-executable-memory`, `cs.disable-executable-page-protection`, `cs.allow-dyld-environment-variables`, `cs.disable-library-validation` |
+  | `shell-talk` | `com.apple.security.device.audio-input` |
+  | `brain-afm`, `brain-server`, `shell-vision`, `stewardmem-detect` | none |
+
+  The launchd-served copies in `~/.local/bin` are ad-hoc, `flags=0x2(adhoc)`,
+  no entitlements and no hardened-runtime flag — `gjc` included, where the
+  in-app copy carries the five keys under the runtime. Those five keys switch
+  off the same protections, so the posture is equal (S1A-15).
+- **The Docker build context** (`docker-context-drill.sh`, then
+  `docker-context-fixpoint.sh`; docker is absent, so the context was rebuilt on
+  disk and `cargo check --locked` asked):
+
+  | Tree | `cargo metadata` | `cargo check` |
+  |---|---|---|
+  | what the Dockerfile copied at HEAD (`Cargo.toml`, `Cargo.lock`, `src/`) | rc 101: `patch location …/vendor/model2vec-rs does not contain packages` | not reached |
+  | + `crates/`, `vendor/` (the runbook's proposed fix) | rc 0 | rc 101: `couldn't read …/openapi.yaml`, `couldn't read src/../evals/R57_DRIFT_BASELINE.json` |
+  | + `openapi.yaml`, `build.rs` | rc 0 | rc 101: still `evals/R57_DRIFT_BASELINE.json` |
+  | + `evals/R57_DRIFT_BASELINE.json` | rc 0 | **rc 0** |
+
+  So the proposed two-line fix would not have built, and one file more than a
+  read of the include sites found was needed; the fixpoint found it by adding
+  one reported file at a time. macOS, default features: `docker build` on
+  Linux is still owed.
+- **The morning check** (`check-drill.sh`, `check-drill-skip.sh`, HEAD's text
+  and the fixed text on a stopped scratch store). With `brain` at its path:
+  HEAD prints `[ok] anchor recorded (record it OFF-HOST …)` and **no anchor
+  line**; the fix prints the `brain-anchor v1 …` line. With `brain` absent from
+  the hardcoded path (a non-default `--prefix`): HEAD prints
+  `[skip] … audit chain not verified`, then `RESULT: PASS — safe to serve`,
+  and leaves `brain.db-wal` (0 bytes) and `brain.db-shm` (32 KiB) owned by the
+  caller. The fix leaves the pair owned by the store's owner, and the store
+  boots on it. With SQLite 3.54.0 a clean `PRAGMA integrity_check` leaves the
+  pair behind; `brain anchor` removes it again on a clean close.
+- **`install.sh`'s three pieces** (`install-drill.sh`). The validation block on
+  fourteen shapes: the five of the runbook's F5 table, a relative path, `/`,
+  empty, `/srv/../var/lib`, an occupied directory, an empty one, one holding a
+  `brain.db`, the default, a trailing slash — each admitted or refused as
+  labelled. The `sed` line (in the form BSD `sed` takes) on a scratch unit:
+  `--data /srv/brain` and `--prefix /opt/brain-tools/x` reach every path. The
+  `pgrep` patterns on stand-in processes: HEAD's finds no installed kernel;
+  the anchored pattern finds exactly the kernel stand-in, and `brain` exactly
+  the CLI stand-in.
+- **`codesign --verify --strict --ignore-resources`** on a system binary: rc 0
+  on this macOS, so `verify_apple_signature`'s strict verify is live.
+
+### Rows
+
+Severities are proposals. "Fixed" means the pin was watched red and then
+green; what each fix still owes is in the row.
+
+| ID | Finding | Sev | Disposition |
+|---|---|---|---|
+| S1A-01 | **N3.** `AUTH_TOKEN=`, `AUTH_TOKEN="   "`, `AUTH_TOKEN_FILE=` and `AUTH_TOKEN_FILE="   "` each booted unauthenticated on loopback. `auth_token_misconfigured()` began with `auth_token_file()?`, which reads a blank value as unset, so neither blank branch could run; `CHANGELOG.md:6739` (§1.29.19) claims the opposite. The loopback guard kept it off the network; the exposure is every process on the box reaching the superuser API (D1, D12) | MED | **FIXED — `3a5fac9a`.** Both blank branches read the raw variables first. Two shapes that booted authenticated now refuse (a blank `AUTH_TOKEN_FILE` beside a real `AUTH_TOKEN`, a blank `AUTH_TOKEN` beside a readable file); the pin states both. Harness: 32 match, 0 unexpected. Owed at the next wrap: a reopen note on §1.29.19 |
+| S1A-02 | **N3b (new).** `agent_token_misconfigured()` has the same first line. A blank `AGENT_TOKEN_FILE=` reads as unset and the kernel falls back to the legacy rule — the operator file's second token is the agent's — so the operator's named agent source is silently replaced by another credential's line. `src/config.rs:2117` | LOW | **OPEN — carried (D-1).** A four-line mirror of S1A-01's reorder. → S3, S14 |
+| S1A-03 | **N1.** The image could not build: its context had no `crates/` (ten path dependencies), no `vendor/` (three `[patch.crates-io]` directories), and neither file the binary compiles in from outside them. No workflow builds it. `.dockerignore` hid only the root `target`, so a build here would send `crates/target` (1.7 GB) and `shell/src-tauri/target` (15 GB) to the daemon (D14, D18) | MED | **FIXED for what a non-docker machine can show — `8a920787`.** The builder stage copies `build.rs`, `crates/`, `vendor/`, `openapi.yaml` and `evals/R57_DRIFT_BASELINE.json`; `.dockerignore` gains `**/target`. **Owed: one `docker build` on a docker host** (macOS `cargo check`, default features, is the evidence) |
+| S1A-04 | **F1.** The compose default set `BIND_HOST: "0.0.0.0"`, `BIND_PUBLIC: "1"` and no token, and called itself "loopback only"; the kernel refuses that boot (D1, D18) | MED | **FIXED, static — `651e8e2b`.** `AUTH_TOKEN_FILE: /data/auth-token` is set; the text says the file comes first and what JWT mode needs. **Owed: one `docker compose up`** |
+| S1A-05 | **F2.** `OAUTH2_PROXY_EMAIL_DOMAINS` defaulted to `*` where its four neighbours are `:?`-required | LOW | **FIXED, static — `651e8e2b`** |
+| S1A-06 | **N9 (new).** The compose comment and `docs/proxy-sso.md` called the kernel internal-only under the `sso` profile; `ports:` publishes it on the host loopback unconditionally, so anything on the host skips the SSO edge (D1, D18) | LOW | **FIXED, the text — `651e8e2b`.** Making the mapping conditional is an operator's compose decision; the docs now say how |
+| S1A-07 | **F5.** `--data` and `--prefix` reached `sed` unchecked: a `#` aborted the install with the binaries and unit copied, an `&` rewrote the unit's path silently | LOW | **FIXED — `07d135ee`.** BSD-measured and replayed. Owed: GNU `sed` parity |
+| S1A-08 | **N5.** `install -d -o brain -m 0750` applies to a directory that already exists: `--data /srv` re-owned a system directory | MED | **FIXED, text and replay — `07d135ee`.** An existing directory with no `brain.db` is refused before anything is written. Owed: `install -d` on GNU coreutils, as root |
+| S1A-09 | **N7 (new).** The install's stop matched the source-tree path, never the installed binary the unit runs. A re-run with the service live replaced the binary under the running kernel and printed `systemctl start`, a no-op on an active unit: an upgrade believed live was not. `r48_the_stop_targets_the_absolute_binary_path` was green throughout — it reads `clean-cycle-check.sh` as "the stop" (E10, D12) | LOW | **FIXED, pin and replay — `07d135ee`.** The installed path first, both patterns anchored. The R48 pin is left as it shipped. Owed: one upgrade on systemd |
+| S1A-10 | **N2.** `ExecStopPost` writes the clean-shutdown stamp on every stop, crashes and `kill -9` included, and nothing removes it at start. `clean-cycle-check.sh:63–67` therefore passes after a kill; it fails only when no stamp was ever written. A check that cannot fail (D17) | MED | **OPEN — carried, as the runbook scoped it.** The fix is three lines: write only when `$SERVICE_RESULT` is `success`, and an `ExecStartPre=` that removes the stamp. Only a systemd host can show it red and green |
+| S1A-11 | **F6, and two things the same step left unsaid (new).** The anchor output went to `/tmp/.brain-anchor.$$`, a predictable name in a shared directory behind a redirect that follows a planted symlink. The pass line said "anchor recorded" and deleted the line to record. The `sqlite3` reads leave a `-wal`/`-shm` pair owned by the caller — root on a default install — and when the anchor step is skipped the service user cannot write it at the next start (D5, D12, D17) | LOW | **FIXED — `852ac17f`**, the script run on macOS before and after. `mktemp` under `/tmp` itself; the anchor line printed; the pair handed to the store's owner on exit and on interrupt, never deleted. **Owed: the cross-uid half on Linux**, and `fs.protected_symlinks` on the target distributions for F6's own arm |
+| S1A-12 | **F4.** `uninstall.sh` hardcodes `/usr/local/bin` and `/var/lib/brain-server` and parses no arguments; the morning check looks for `brain` at the hardcoded path; the stamp did too (D18) | LOW | **OPEN — carried (the cut order).** The stamp now follows `--data` (`07d135ee`), and S1A-11 removed the harm the check's half did. About ten lines with S1A-07's validation |
+| S1A-13 | **F8.** A failed `gen-model-manifest.sh` becomes one log line and a stale `BRAIN_MODEL_MANIFEST` stays in the plist; with no manifest the kernel boots unpinned (`src/model_pin.rs:7–8`, the stated ceiling) | LOW | **OPEN — carried (D-4: a dirty file)** |
+| S1A-14 | **F7.** The Dockerfile names each baked model blob by the digest it just computed; no expected digest is committed, so the trust is the immutability of a commit-pinned URL | LOW | **OPEN — carried.** Needs the three real digests and a docker host |
+| S1A-15 | **F9, and the gate's ceiling (new).** `scripts/gjc-entitlements.plist` is five keys that leave gjc unsandboxed with JIT allowed, stated in the plist. The install-time gate verifies that the bytes match a record beside them and that the record names the pinned version; **a swapped binary with a rewritten record passes** (replayed). `SECURITY.md` did not say so | INFO / LOW | **DISCLOSED.** The ceiling is now a `SECURITY.md` bullet (this commit). The run-time confinement is `AUDIT_LAYERS.md` §7a's row, S10's. An expected digest of gjc committed in the tree would close it |
+| S1A-16 | **N4 (D-5).** A parseable `BIND_HOST=0.0.0.0` without `BIND_PUBLIC=1` prints one warning and proceeds; with a token configured the server then binds every interface. The opt-in is enforced only for a host that does not parse — and with the opt-in an unparseable host falls back to `0.0.0.0`. `Dockerfile:10–11` said it is refused | decision | **OPEN — the operator's posture.** Asked at D-5, not answered. No behaviour changed; the Dockerfile comment now says what the code does (`8a920787`). Hardening it is a `src/` change beyond D-1 and breaks a deployment on `0.0.0.0` plus a token that dropped the opt-in; the 2027-04-11 removal of `BIND_PUBLIC` is the natural place |
+| S1A-17 | **F3.** The map's stamp is four releases behind HEAD and five S1 files are dirty | INFO | **DISCLOSED.** The operator re-stamps when they choose |
+| S1A-18 | **New.** The store edition's kernel listens on `127.0.0.1:18765` (measured on the live process), which is the repo's documented drill port (`docs/audit8/07-live-drill.md`, `scripts/smoke-switchboard.py:80`). A drill on it while the app is up fails to bind, or makes the app's launch refuse (`PortHeld`). `Entitlements.plist`'s comment still says `127.0.0.1:8765` | LOW | **OPEN — hand-off S23.** The audit's own harness is where it bit |
+| S1A-19 | **New.** `install-service.sh`: no `codesign --verify` after the kernel's and the CLIs' best-effort re-sign (a failed one surfaces as "service did not start", or as the 2026-10-18 dead-CLI class); the build at `:63` is unlocked; the token-file consistency check at `:410` runs after the binaries land; the health gate at `:644` is pinned to 8765 | LOW | **OPEN — carried (D-4).** → S2 |
+| S1A-20 | **New.** `codesign … \| grep -q` under `set -o pipefail` in `seal-gjc-in-app.sh:55` and `seal-talk-in-app.sh:50,55`: a `grep -q` that exits on the first match can SIGPIPE `codesign`, and the pipeline reads as failure. The store lane recorded the same race and removed `-q`. Direction: a false refusal, never a false pass (D12). Also `gjc-sidecar.sh:160` SC2015 | INFO | **OPEN — carried.** One of the two files is dirty. → S2 |
+| S1A-21 | **New.** The unit's hardening sits below its own pin's floor (the list is in the per-file note); `RestartSec=5` with `on-failure` is an endless crash loop that also re-stamps (N2); `TimeoutStartSec` reads as inert under `Type=simple` (D5, D15) | INFO | **DISCLOSED.** Each addition needs a Linux run: `RestrictNamespaces` and `PrivateUsers` may break the engine's sandbox backend. S1's next pass |
+| S1A-22 | **New.** `deploy/install.sh` installs whatever `target/release/` holds and verifies nothing; the map's invariant read "install … verifies the binary it installs" | LOW | **The map is amended (this commit).** A `BRAIN_RELEASE_PUBKEY` gate like the macOS installer's would be S2's to design |
+| S1A-23 | **New.** The morning check, run as root, makes `brain` initialise the audit-chain key beside root's own default database path (`src/bin/brain.rs:614–621`); the key lives beside the store, not in `BRAIN_UMP_KEY_DIR`; and a skipped step still prints `RESULT: PASS — safe to serve` (D17) | INFO | **OPEN — hand-off S17, S28.** `docs/clean-cycle.md` is honest about the anchor step; the script's comment was not, and is fixed |
+| S1A-24 | **N6.** `BIND_PUBLIC` arms on `"1"` or `"true"` only; `BRAIN_TRUST_PROXY` on four values, trimmed and lower-cased. Each documented as it behaves | INFO | **DISCLOSED — a note for S3** |
+| S1A-25 | **New.** The map's invariant said the tier envs "map to capacity profiles"; the four files carry no capacity key | INFO | **The map is amended (this commit)** |
+| S1A-26 | **New.** `systemctl enable … \|\| true` let `install.sh` print "installed." with the unit not enabled: no start at the next reboot (D12) | LOW | **FIXED — `07d135ee`.** A failed enable now warns by name |
+
+### Sign-off
+
+- **Coverage.** S1 was read against the map's path list plus the five paths
+  the list missed. **Traced:** trace 8 (36 shapes, twice), trace 6's model leg
+  (5 shapes), gjc leg (4 arms) and entitlement walk, the Docker context (3
+  trees and a fixpoint), the morning check (3 shapes), `install.sh`'s three
+  pieces, the `pgrep` patterns. **Sampled or at grep level:** the Tools step
+  of `release-app-sign.sh` (L1017–1379) and its header (L1–107, condensed);
+  `release-app-store.sh` outside its three ranges; `secret_file.rs` L51–107
+  and L229–436; `scripts/tools-pkg/build-tools-pkg.sh` (not read; its pin at
+  `shell/src-tauri/src/tools_pkg_pins.rs:395–399`); the three dirty boundary
+  files beyond the read of `stage-metallib-bundle.sh`. Dimensions: D1, D3,
+  D14, D15 checked, D18 as the drift lens; D5, D12 and D17 rose out of the
+  rows.
+- **What this pass got wrong on the way, recorded because it shapes how much
+  to trust the rest.** (1) The N1 pin's first scan matched nothing — its own
+  anti-vacuity assertion caught it (inline tables are not `path = "…"` at line
+  start). (2) The first fixpoint script compared a path against an unnormalised
+  prefix and copied the whole repository, `target/` included, into a temp
+  directory; it was removed by the script's own cleanup and nothing in the
+  tree was touched. (3) Two drills reported empty results from faults in the
+  drill, not in the subject (a `sed` replay without its unit path; stand-in
+  processes started inside a command substitution). Each was corrected and
+  re-run; the transcripts above are from the corrected runs. (4) The runbook's
+  drill port turned out to be a live product's port (S1A-18). (5) The first
+  two direct runs of the full suite ran no test at all — the skip list reached
+  the harness as one argument (zsh does not word-split an unquoted variable),
+  then without its `--` separator — and both looked like a failing suite until
+  the output was read. (6) Four commits were made before the full suite showed
+  two things they owed: the test census (above), and
+  `comments_never_reference_versions_plans_audit_ids` — a comment under
+  `src/` may not carry an audit id or a date. The chain was rebuilt a second
+  time for that one comment.
+- **Ceilings, from their sources.** `SECURITY.md:42–56` (the audit chain's key
+  and pins share the host with the DB; the live DB and its `.bak` snapshots
+  are plaintext on the primary). `AUDIT_LAYERS.md` §7a row 1 (gjc's run-time
+  confinement). `scripts/install-service.sh:136–146`: with
+  `BRAIN_RELEASE_PUBKEY` unset, `verify_signature` returns 0 — "no pubkey
+  configured = local-build trust (documented ceiling)". `src/model_pin.rs:7–8`:
+  no manifest, no pin. The gjc gate's self-consistency (S1A-15), which was in
+  no document until this commit. None of the fixes widens one.
+- **The open commitments in `AGENTS.md`, looked at for S1 relevance.** None is
+  an S1 finding. "The approve holds its write lock across git" and "gjc's bench
+  has no Ctrl-C handler" are S10's. The R148/R145/R144 lane items (Windows
+  presence, the x86_64 Tools variant, the clean-machine witness, the
+  Tools-step e2e) are S2's, and they name the same untested release surfaces
+  S1A-19 and S1A-20 point at. UI2 is S23's. "The claim gate should also scan
+  the newest changelog section" (v1.29.49) touches this pass directly: the
+  changelog lines for the five fix commits are owed at the next wrap because
+  `CHANGELOG.md` is dirty (D-4), so nothing will state them until then.
+- **Not done here, and why.** No docker host: S1A-03's `docker build`, S1A-04's
+  `compose up`, S1A-14. No systemd: S1A-10, a real `install.sh` run, GNU `sed`
+  and `install` parity, S1A-21's additions. No root on Linux: S1A-11's
+  cross-uid half. Not booted: the public pass arm (S1A-16). Not read: the
+  surfaces listed as sampled. Not answered: D-5, and fix-or-carry.
+
+### Hand-offs
+
+| To | What |
+|---|---|
+| S2 | `release-app-sign.sh:1017–1379` (the Tools step); `scripts/release.sh`; `scripts/release-app-store-submit.py`; the three dirty boundary files; the image build on a docker host; `ls \| head -1` at `release-app-sign.sh:665`; no `spctl` on the DMG (`:841`); S1A-19, S1A-20; a signature gate for `deploy/install.sh` (S1A-22) |
+| S3 | the 12 env-truth rule-1 rows (`BRAIN_GJC_PATH` is a const read at `config.rs:2866`, the runbook's note says a `PINNED_CALLSITES` entry); `CORS_ORIGINS=*` boots; `BRAIN_CODING_PROJECTS=../../etc` boots; S1A-02, S1A-24, S1A-25; `t4` arms `BRAIN_TRUST_PROXY=1` |
+| S6 | the compose bind mount makes the store and its keys host-uid-1000 files |
+| S10 | S1A-15 (the ceiling is stated now; a committed expected digest would close it); `BRAIN_CODING_PROJECTS` traversal |
+| S13 | `CORS_ORIGINS=*` on a loopback boot; the unit's single writable path against coding worktrees (not traced) |
+| S14 | S1A-02; how the proxy authenticates to the kernel once S1A-04's token file is set |
+| S17 | S1A-23: where the audit-chain key lives; `brain anchor` compares nothing without `--verify` |
+| S23 | S1A-18: the store edition's kernel port; the `Entitlements.plist` comment's port; the sandboxed app's loopback server is reachable by other local processes |
+| S28 | S1A-23's doc half; the `CHANGELOG.md:6739` reopen note (§1.29.19); the map re-stamp (S1A-17) |
+| Next release wrap | the changelog lines for `3a5fac9a`, `8a920787`, `651e8e2b`, `07d135ee`, `852ac17f`; the §1.29.19 reopen note; the re-stamp |

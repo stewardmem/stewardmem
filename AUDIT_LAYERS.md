@@ -283,6 +283,25 @@ fixed row joined here in the commit that fixed it.
   nothing: `brain anchor` without `--verify` is a fingerprint, not a check.
   (Pin `s1_the_morning_check_shows_the_anchor_and_leaves_the_store_writable`.)
   D5, D17.
+- Carried from the same pass, named so the next one does not re-discover
+  them (rows in `AUDIT.md`): the clean-shutdown stamp is written on every
+  stop, crashes included, so the morning check's third question cannot fail
+  (S1A-10); a blank `AGENT_TOKEN_FILE=` reads as unset and the legacy
+  second-token rule takes over (S1A-02); the store edition's kernel listens
+  on `127.0.0.1:18765`, the repo's documented drill port (S1A-18);
+  `install-service.sh` runs no `codesign --verify` on the kernel or the CLIs
+  it lands (S1A-19); the seal scripts pipe `codesign` into `grep -q` under
+  `pipefail` (S1A-20); `uninstall.sh` and the morning check hardcode the
+  default paths (S1A-12).
+- Two invariants above read stronger than the tree. "Install … verifies the
+  binary it installs": on macOS the installer re-signs ad-hoc and runs
+  `codesign --verify` on the app alone, and checks a minisign signature only
+  when `BRAIN_RELEASE_PUBKEY` is set; `deploy/install.sh` installs the local
+  build and verifies nothing. "Tier envs map to capacity profiles": the four
+  files carry posture flags and no capacity key; each boots. D14, D18.
+- A pin can state a law and read the wrong file: the R48 stop pin reads
+  `clean-cycle-check.sh` as "the stop" (E10). When a control is said not to
+  be able to fail, read the pin's inputs before trusting its green.
 
 ### S2. Build, supply chain, release provenance
 

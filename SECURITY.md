@@ -54,6 +54,16 @@ at [`/.well-known/security.txt`](http://127.0.0.1:8765/.well-known/security.txt)
   The integrity scheduler's ROLLING snapshots are NOT part of that ceiling:
   they are sealed v3 bundles (set `BRAIN_BACKUP_PASSPHRASE_FILE`) or not
   retained at all — erased content does not stay greppable in them.
+- The gjc sidecar's install-time gate is self-consistency, not provenance.
+  `scripts/install-service.sh` checks that the staged bytes hash to the
+  provenance record beside them and that the record names the pinned version.
+  A swapped binary with a rewritten record passes it (replayed 2026-12-19;
+  `AUDIT.md` S1A-15). Its trust is the build machine and the tree:
+  `scripts/gjc-sidecar.sh` pins the source commit, Bun's version and the Rust
+  toolchain by name and refuses a tree that moved, but no expected digest of
+  gjc is committed anywhere. What gjc may do at run time is a separate
+  control — the kernel's confinement profile, `AUDIT_LAYERS.md` §7a "gjc
+  sandbox".
 
 **Image / beacon exfiltration is in scope.** If you find any surface that
 automatically FETCHES a remote URL that model-controlled content influenced —
