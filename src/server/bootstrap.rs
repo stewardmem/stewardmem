@@ -31,7 +31,7 @@ use crate::migration::run_migration_with_store_dim;
 use crate::register_sqlite_vec::register_sqlite_vec;
 use crate::server::router::auth::JwtMiddlewareState;
 use crate::{Pool, alert, auth, domain_registry, integrity, webhook};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use zerocopy::IntoBytes;
 
@@ -279,17 +279,7 @@ fn run_reembed(pool: &Pool, target_profile: &str) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         // was `let _ =` — a failed delete/insert here
         // would silently lose the vector for `id` (FTS-only retrieval).
-        tx.execute(
-            "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",
-            params![id],
-        )?;
-        tx.execute(
-            "INSERT INTO vec_knowledge(knowledge_id, embedding_int8, embedding_bit, source, created_at)
-             SELECT ?1, vec_quantize_int8(?2, 'unit'), vec_quantize_binary(?2),
-                    COALESCE((SELECT source FROM knowledge WHERE id = ?1), 'manual'),
-                    datetime('now')",
-            params![id, v.as_bytes()],
-        )?;
+        crate::service::reindex::replace_vector(&tx, *id, v.as_bytes())?;
         tx.commit()?;
         reembedded += 1;
     }

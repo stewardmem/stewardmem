@@ -1929,6 +1929,12 @@ pub fn phase_revert_batch(dest: &Path, batch_id: &str) -> Result<()> {
         rusqlite::params![origin_stamp, reason],
     )?;
 
+    // The re-index gave these rows vectors, and vec0 has no foreign key.
+    tx.execute(
+        "DELETE FROM vec_knowledge
+          WHERE knowledge_id IN (SELECT id FROM knowledge WHERE origin = ?1)",
+        [&origin_stamp],
+    )?;
     let k_deleted = tx.execute("DELETE FROM knowledge WHERE origin = ?1", [&origin_stamp])?;
 
     // Exactly the batch-created entities — and only those the kernel has not
@@ -2696,7 +2702,15 @@ mod tests {
             )
             .unwrap();
 
+        // The re-index an import asks for gives every text its vector.
+        let vector: Vec<u8> = [0.5f32; 512].iter().flat_map(|f| f.to_le_bytes()).collect();
+        for (id, _) in crate::service::reindex::reindex_candidate_ids(&tgt).unwrap() {
+            assert!(crate::service::reindex::replace_vector(&tgt, id, &vector).unwrap());
+        }
+
         phase_revert_batch(&args.dest, &batch).expect("revert");
+        let left = crate::service::reindex::drop_leftover_vectors(&tgt).unwrap();
+        assert_eq!(left, 0, "the batch's vectors went with its texts");
         // The batch's rows: gone + tombstoned with the named reason.
         let n: i64 = tgt
             .query_row(

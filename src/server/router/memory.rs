@@ -491,10 +491,15 @@ impl axum::response::IntoResponse for AppError {
             AppError::Forbidden(s) => (StatusCode::FORBIDDEN, s),
             AppError::Conflict(s) => (StatusCode::CONFLICT, s),
             AppError::Accepted(v) => return (StatusCode::ACCEPTED, Json(v)).into_response(),
-            AppError::Internal(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal error".to_string(),
-            ),
+            // The caller learns nothing, so the log must: without this line a
+            // failing ingest left no reason anywhere.
+            AppError::Internal(e) => {
+                tracing::error!(error = %LogValue::new(&e), "internal error");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal error".to_string(),
+                )
+            }
         };
         (status, Json(serde_json::json!({ "error": msg }))).into_response()
     }
@@ -2864,8 +2869,11 @@ pub(crate) async fn ingest_markdown(
     let owner = crate::handlers::gate::content_owner_stamp(&principal.0);
     let result = task::spawn_blocking(move || -> Result<(i64, usize, usize, usize), AppError> {
         let mut conn = pool.get().map_err(|e| AppError::Internal(e.to_string()))?;
+        // IMMEDIATE: this reads before it writes, and a plain transaction that
+        // another writer overtakes in between fails with "database is locked"
+        // at once, without waiting.
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| AppError::Internal(e.to_string()))?;
         if replace && let Some(sp) = source_path.as_deref() {
             // Collect stale knowledge IDs for this source_path,
@@ -5471,19 +5479,9 @@ pub(crate) async fn reindex(
             // Replace the vec0 row (delete + re-insert, since vec0 has no UPSERT
             // for changed vectors). vec0 is the sole vector store;
             // the legacy JSON `embeddings` column is no longer written.
-// was `let _ =`; propagate — a silently
+            // was `let _ =`; propagate — a silently
             // lost vector is a silent retrieval regression.
-            tx.execute(
-                "DELETE FROM vec_knowledge WHERE knowledge_id = ?1",
-                params![id],
-            )?;
-            tx.execute(
-                "INSERT INTO vec_knowledge(knowledge_id, embedding_int8, embedding_bit, source, created_at)
-                 SELECT ?1, vec_quantize_int8(?2, 'unit'), vec_quantize_binary(?2),
-                        COALESCE((SELECT source FROM knowledge WHERE id = ?1), 'manual'),
-                        datetime('now')",
-                params![id, v.as_bytes()],
-            )?;
+            crate::service::reindex::replace_vector(&tx, *id, v.as_bytes())?;
             tx.commit()?;
             reembedded += 1;
         }

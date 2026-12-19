@@ -4222,6 +4222,11 @@ pub fn run_migration_with_store_dim(
          );",
     )?;
 
+    let leftover = crate::service::reindex::drop_leftover_vectors(db)?;
+    if leftover > 0 {
+        info!("Removed {leftover} search vector(s) whose text is gone");
+    }
+
     // ── Parity check: assert vec0 absorbed all valid legacy vectors ──────
     // A silent partial backfill (e.g. skipped non-512-dim rows) would otherwise
     // leave the index incomplete with no signal. We log a warning for any

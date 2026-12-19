@@ -16876,3 +16876,27 @@ Left open:
 - Seen, not changed: the unchanged-file check compares sorted stored hashes with
   unsorted new ones, so most files of several chunks are stored anew each time.
   Their edges are stated again through that path.
+
+## 2026-12-19 — a leftover vector blocks every new text
+
+Found while rehearsing the install on a copy of a store: sending its notes again
+gave 500 for more than half of them, on the previous build too.
+
+- `knowledge.id` has no AUTOINCREMENT, so ids above the highest living text are
+  handed out again. One vector without a text sat above that point. The insert
+  that reached its id hit `UNIQUE constraint failed on vec_knowledge primary
+  key` and rolled back, and so did every insert after it.
+- `reindex::drop_leftover_vectors` runs at the end of `run_migration`.
+  `reindex::replace_vector` (both re-index loops) writes no vector for a text that
+  is gone, and the import revert deletes its vectors. Which path left the one
+  found is not known.
+- `ingest_markdown` opens its transaction IMMEDIATE: it reads first, and SQLite
+  refuses to upgrade a read that another writer overtook, without waiting.
+- `AppError::Internal` logs its reason through `LogValue`, as
+  `HandlerError::internal` does.
+- The changelog's advice to send all files again after the upgrade is withdrawn.
+  Measured on the copy: 293 of 300 files, 8,276 of 8,745 texts, were stored anew.
+
+Left open: the unchanged-file check (record above), which makes such a re-send
+use up ids quickly; and a reused id also names the tombstone of the text that had
+it before.

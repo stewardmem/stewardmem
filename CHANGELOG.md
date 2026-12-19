@@ -13,6 +13,19 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-19 — a leftover search vector no longer blocks new texts
+
+- **The bug.** Ids of deleted texts are used again. If a search vector outlived
+  its text, the next text to get that id was refused with a server error, and so
+  was every text after it.
+- **The fix.** Each start removes vectors whose text is gone. The two ways found
+  to leave one are closed: a re-index that overtook a delete, and undoing a
+  `brain import`.
+- **"Database is locked".** A markdown ingest that another write overtook failed
+  at once. It now waits its turn.
+- **The log names the reason.** An ingest that failed with "Internal error" left
+  no reason in the server's log. It does now.
+
 ## [Unreleased] — 2026-12-19 — older builds refuse an upgraded store; older links and erased PDF pages come back when the file is sent again
 
 - **Version check at start.** A build refuses a store that a newer build
@@ -20,11 +33,13 @@ were when the round landed — not because the work is still unreleased.
   upgraded store carries a marker that stops them too. They fail at start with
   "there is already a table named idx_rels_unique". To go back to an earlier
   build, restore a backup made before the upgrade.
-- **Links stored before the upgrade.** Sending a markdown file again, changed or
-  not, now records every link the graph holds that the file states. Run `brain
-  ingest-dir <folder>` once after the upgrade to protect them. Links that came only
-  from `POST /ingest` cannot be recovered this way: the store never kept which
-  other text stated them.
+- **Links stored before the upgrade.** When a markdown file is sent again, the
+  links it states that the graph already holds are recorded. This happens as
+  files are updated. Sending all files again only for this is not worth it: most
+  files of several sections are stored anew each time, and under the review
+  posture they only become proposals. Links that came only from `POST /ingest`
+  cannot be recovered this way: the store never kept which other text stated
+  them.
 - **PDFs under a partial legal hold.** When a hold covers some pages of a PDF, an
   erasure removes the others. Sending the PDF again now stores the missing
   pages, without waiting for the hold. The answer is still `duplicate`, with the

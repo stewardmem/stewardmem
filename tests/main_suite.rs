@@ -9089,8 +9089,11 @@ Final paragraph after the rule.";
         // write's edge INSERT and the replace sweep's edge DELETE now live in
         // `service/edge_support.rs`, which records every text that states an
         // edge. A named act, not drift.
+        // 51 -> 49: the re-index's vector DELETE and INSERT now live in
+        // `service/reindex.rs` (`replace_vector`), which writes none for a text
+        // deleted meanwhile. A named act, not drift.
         assert_eq!(
-            count, 51,
+            count, 49,
             "the router's rusqlite call-shape census moved — F4-08's staged              migration requires the delta to be a named act (update this              census in the same commit as the SQL change)"
         );
     }
