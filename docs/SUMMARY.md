@@ -207,6 +207,7 @@
 - [The Agent-Memory Research Sweep, November 2026](./research/23-agent-memory-research-nov-2026-sweep.md)
 - [The Local-Inference Science Round, November 2026](./research/24-local-inference-science-nov-2026.md)
 - [DISCERN and the two seams](./research/25-discern-two-seams.md)
+- [Source revocation: who else said it](./research/27-source-revocation.md)
 - [The REKRA plan preregistration](./REKRA_PLAN_PREREGISTRATION_2026-11-14.md)
 
 # Blog
@@ -246,6 +247,7 @@
 - [EO 131 and the registry that refuses to guess](./blog/30-eo-131-and-the-registry-that-refuses-to-guess.md)
 - [A label nobody earned](./blog/31-a-label-nobody-earned.md)
 - [Four loops, and the run that could reach git](./blog/32-four-loops-and-the-run-that-could-reach-git.md)
+- [Deleting the first copy deleted everyone's](./blog/33-deleting-the-first-copy.md)
 
 # Product site
 
