@@ -175,3 +175,4 @@ docs/SECURITY_AUDIT_20261006_TENTH_PASS_REGULATORY.md
 # scripts/docling-kernel.py, the posture is documented in
 # docs/DOCLING_TOOL_PROTOCOL.md, and the kernel has zero Python dependencies.
 .venv-docling/
+plans/improvements/
