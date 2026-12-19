@@ -2011,22 +2011,22 @@ pub fn backup_passphrase() -> Option<Vec<u8>> {
 /// message; the server refuses to start. ponytail: with an `AUTH_TOKEN`
 /// fallback present the ladder still works (auth stays ON); the no-auth
 /// loopback default is unchanged when no file is configured at all.
+///
+/// A SET-BUT-BLANK source (`AUTH_TOKEN=`, `AUTH_TOKEN_FILE=" "`) is a
+/// misconfiguration, not "no auth": it refuses whether or not the other source
+/// would hold auth up. An ABSENT source is the one case that reads as unset.
 pub fn auth_token_misconfigured() -> Option<String> {
-    let path = auth_token_file()?;
-    let env_fallback = std::env::var("AUTH_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .is_some();
-    if env_fallback {
-        // the ladder keeps auth ON through any file failure — checked FIRST
-        // so the arms below are the no-fallback refusal shapes only.
-        return None;
-    }
     // A SET-BUT-BLANK source is a misconfiguration, not "no auth". The old
     // filter treated `AUTH_TOKEN_FILE=" "` as unset, so the server booted with
     // authentication silently OFF (audit). Refuse loudly instead.
+    //
+    // These two branches sit ABOVE `auth_token_file()?` on purpose. That
+    // helper reads a blank value as unset: with the branches below it, a
+    // blank file source returned before its branch could run, and
+    // `AUTH_TOKEN=` was excluded by its own `!raw.is_empty()` guard, so all
+    // four blank shapes booted unauthenticated on loopback. They read the
+    // RAW variables, here, first.
     if let Ok(raw) = std::env::var("AUTH_TOKEN_FILE")
-        && !raw.is_empty()
         && raw.trim().is_empty()
     {
         return Some(
@@ -2036,7 +2036,6 @@ pub fn auth_token_misconfigured() -> Option<String> {
         );
     }
     if let Ok(raw) = std::env::var("AUTH_TOKEN")
-        && !raw.is_empty()
         && raw.trim().is_empty()
     {
         return Some(
@@ -2044,6 +2043,16 @@ pub fn auth_token_misconfigured() -> Option<String> {
              authentication silently disabled. Set a token, or unset it."
                 .to_string(),
         );
+    }
+    let path = auth_token_file()?;
+    let env_fallback = std::env::var("AUTH_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .is_some();
+    if env_fallback {
+        // the ladder keeps auth ON through any file failure — checked FIRST
+        // so the arm below is the no-fallback refusal shape only.
+        return None;
     }
     // The BOOT gate uses the SAME reader as the request path (audit: it used
     // symlink-following metadata + a path re-read, so a symlinked token file
@@ -4083,6 +4092,86 @@ pub(crate) mod tests {
             Some(v) => unsafe { std::env::set_var("AUTH_TOKEN", v) },
             None => unsafe { std::env::remove_var("AUTH_TOKEN") },
         }
+    }
+
+    /// S1A (N3), measured 2026-12-19: `AUTH_TOKEN=`, `AUTH_TOKEN="   "`,
+    /// `AUTH_TOKEN_FILE=` and `AUTH_TOKEN_FILE="   "` each booted UNAUTHENTICATED
+    /// on loopback. Both blank branches sat behind `auth_token_file()?`, which
+    /// reads a blank value as unset — the function returned before either could
+    /// run, so §1.29.19's "a set-but-blank token source refuses" held for one
+    /// shape only (whitespace `AUTH_TOKEN` beside a readable file).
+    #[test]
+    fn a_blank_token_source_refuses_instead_of_disabling_auth() {
+        for (file, env, want) in [
+            (None, Some(""), "AUTH_TOKEN is set but empty/whitespace"),
+            (None, Some("   "), "AUTH_TOKEN is set but empty/whitespace"),
+            (
+                Some(""),
+                None,
+                "AUTH_TOKEN_FILE is set but empty/whitespace",
+            ),
+            (
+                Some("   "),
+                None,
+                "AUTH_TOKEN_FILE is set but empty/whitespace",
+            ),
+        ] {
+            let mut got = None;
+            with_token_env(file, env, None, || got = auth_token_misconfigured());
+            let msg = got.expect("a set-but-blank source must refuse the boot");
+            assert!(msg.contains(want), "{msg}");
+        }
+        // A blank source stays a misconfiguration even when the other source would
+        // hold auth up: the operator NAMED a source and it is empty.
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("blank-pin-token");
+        std::fs::write(&valid, "tok\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&valid, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let path = valid.display().to_string();
+        let mut got = None;
+        with_token_env(Some(""), Some("tok"), None, || {
+            got = auth_token_misconfigured()
+        });
+        let msg = got.expect("a blank AUTH_TOKEN_FILE must refuse even beside a real AUTH_TOKEN");
+        assert!(
+            msg.contains("AUTH_TOKEN_FILE is set but empty/whitespace"),
+            "{msg}"
+        );
+        let mut got = None;
+        with_token_env(Some(&path), Some(""), None, || {
+            got = auth_token_misconfigured()
+        });
+        let msg = got.expect("a blank AUTH_TOKEN must refuse even beside a readable file");
+        assert!(
+            msg.contains("AUTH_TOKEN is set but empty/whitespace"),
+            "{msg}"
+        );
+        // The ladder itself is untouched: a readable file, with or without an env
+        // token, an env token alone, and no source at all boot exactly as before.
+        let mut got = None;
+        with_token_env(Some(&path), None, None, || got = auth_token_misconfigured());
+        assert_eq!(
+            got, None,
+            "a readable file alone is a working configuration"
+        );
+        with_token_env(Some(&path), Some("tok"), None, || {
+            got = auth_token_misconfigured()
+        });
+        assert_eq!(
+            got, None,
+            "a readable file plus an env token is a working configuration"
+        );
+        with_token_env(None, Some("tok"), None, || got = auth_token_misconfigured());
+        assert_eq!(got, None, "an env token alone is a working configuration");
+        with_token_env(None, None, None, || got = auth_token_misconfigured());
+        assert_eq!(
+            got, None,
+            "no source at all is the no-auth loopback default, unchanged"
+        );
     }
 
     /// Multiple newline-separated tokens are all accepted; parsed without

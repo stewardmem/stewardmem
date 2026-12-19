@@ -37,12 +37,12 @@ that applies them, not in prose that can drift from it.
 
 | Class | Tests | Share |
 |---|---:|---:|
-| `behavioral_pin` | 3903 | 84.4% |
+| `behavioral_pin` | 3904 | 84.4% |
 | `structural` | 536 | 11.6% |
 | `control` | 102 | 2.2% |
 | `residual_documentation` | 73 | 1.6% |
 | `unclassified` | 10 | 0.2% |
-| **total** | **4624** | |
+| **total** | **4625** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both
@@ -66,7 +66,7 @@ eleven such cases). The census counts what the compiler does.
 | `src/workflow/delivery.rs` | 54 |
 | `src/bin/mcp.rs` | 53 |
 | `src/bin/brain.rs` | 48 |
-| `src/config.rs` | 45 |
+| `src/config.rs` | 46 |
 | `src/screen.rs` | 44 |
 
 ## `unclassified` — the honesty check on the rule set

@@ -244,6 +244,18 @@ profiles with no silent escalation; removal actually removes supervision.
 Method: read units as an attacker with E3-lite rights; boot each tier env
 shape in a scratch HOME; diff entitlements against the minimum the binary uses.
 
+**AUDIT_LAYER_1 S1 additions (2026-12-19; register `AUDIT.md`, rows `S1A-nn`).**
+Surfaces the list above missed, and the bug classes the first pass found. Each
+fixed row joined here in the commit that fixed it.
+
+- Paths not listed above: `scripts/seal-talk-in-app.sh`,
+  `scripts/stage-metallib-bundle.sh`, `.dockerignore`, `scripts/gen-model-manifest.sh`,
+  `scripts/tools-pkg/build-tools-pkg.sh`.
+- A set-but-blank token source is an operator-error shape, not "no auth": both
+  blank branches of `auth_token_misconfigured` must sit before anything that
+  reads a blank value as unset (`src/config.rs`; pin
+  `a_blank_token_source_refuses_instead_of_disabling_auth`). D1, D12.
+
 ### S2. Build, supply chain, release provenance
 
 Paths: root `Cargo.toml`/`Cargo.lock`, `crates/Cargo.toml`/`Cargo.lock`,
@@ -1003,8 +1015,7 @@ finding in both sections' registers.
 7. **Contract drift:** add a scratch route in a branch; confirm every guard
    (inventory, openapi, authz matrix, docs-truth, plugin/shell clients)
    fires. Any silent pass is an S28 finding against the guard.
-8. **Operator error:** boot with each hostile env shape (unknown tier,
-   `*` CORS, missing secret file, loose perms, projects path traversal) and
+8. **Operator error:** boot with each hostile env shape (unknown tier, `*` CORS, missing secret file, a set-but-blank secret source (`AUTH_TOKEN=`, `AUTH_TOKEN_FILE=` read as unset and booted unauthenticated until AUDIT_LAYER_1 S1, 2026-12-19; `AGENT_TOKEN_FILE=` still reads as unset, carried), loose perms, projects path traversal) and
    assert fail-closed refusal with a comprehensible error (S3, S1).
 
 ## 9. Audit execution order and sign-off
