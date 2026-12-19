@@ -11,6 +11,8 @@
 //!   (`conflict_with`), `recall_traces` (JSON1 path filter over `$.hits`),
 //!   `embeddings` (FK ON DELETE CASCADE — auto), and the orphan-`entities`
 //!   sweep;
+//! - the `documents` row of a PDF whose last chunk went
+//!   (`service::chunk_support::drop_unstated_documents`);
 //! - the tombstone row each delete owes (SHA-256 content digest —
 //!   `crate::audit::hash`, the lowercase-hex encoder — never the raw text,
 //!   never a brute-forceable 64-bit fingerprint);
@@ -81,6 +83,13 @@ impl std::fmt::Display for PurgeError {
 impl From<rusqlite::Error> for PurgeError {
     fn from(e: rusqlite::Error) -> Self {
         PurgeError::Database(e.to_string())
+    }
+}
+
+impl From<crate::service::chunk_support::SupportError> for PurgeError {
+    fn from(e: crate::service::chunk_support::SupportError) -> Self {
+        let crate::service::chunk_support::SupportError::Database(m) = e;
+        PurgeError::Database(m)
     }
 }
 
@@ -197,6 +206,9 @@ pub fn purge_chunk_ids(
     }
 
     sweep_orphan_entities(tx, &affected_entities)?;
+    if purged > 0 {
+        crate::service::chunk_support::drop_unstated_documents(tx, "api")?;
+    }
 
     Ok(purged)
 }

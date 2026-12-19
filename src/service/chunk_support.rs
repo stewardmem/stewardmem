@@ -16,6 +16,8 @@
 //! - [`release`]: take one writer off the chunks that stay. If that writer was
 //!   the first, the next one's columns move onto the `knowledge` row, so no
 //!   title, path or note of the withdrawn writer is left behind.
+//! - [`drop_unstated_documents`]: a `documents` row says "this PDF is stored",
+//!   so it goes with the last chunk that names the PDF's source.
 //!
 //! What moves and what stays. WHO said it, WHERE and under WHICH TERMS moves
 //! (source, owner, title, document position, scope, expiry, lawful basis, UMP
@@ -358,6 +360,7 @@ pub fn release(
         }
     }
     crate::service::purge::sweep_orphan_entities(tx, &touched)?;
+    drop_unstated_documents(tx, actor)?;
     audit(
         tx,
         crate::audit::AuditKind::Reconcile,
@@ -416,6 +419,37 @@ fn promote_next(tx: &Transaction<'_>, id: i64) -> Result<(), SupportError> {
     )?;
     tx.execute("DELETE FROM knowledge_support WHERE id = ?1", [support_id])?;
     Ok(())
+}
+
+/// Whether the store still holds any text of a `documents` row: some chunk names
+/// the document's source, as first writer or a further one. The duplicate check
+/// (`ingest_document::find_document_by_sha`) and [`drop_unstated_documents`]
+/// share it, so the two cannot disagree.
+pub(crate) const DOCUMENT_IS_STATED: &str = "EXISTS(SELECT 1 FROM sources s
+             WHERE s.uri = 'document://' || documents.sha256
+               AND (EXISTS(SELECT 1 FROM knowledge WHERE source_id = s.id)
+                 OR EXISTS(SELECT 1 FROM knowledge_support WHERE source_id = s.id)))";
+
+/// Delete every `documents` row whose text is gone. Such a row would answer
+/// `duplicate` for a PDF the store no longer holds, and it keeps the title and
+/// owner of whoever was withdrawn. Every withdrawal calls this last, in its own
+/// transaction. A chunk kept by a legal hold or by another sender still names
+/// the source, so that document's row stays. Returns how many rows went.
+pub fn drop_unstated_documents(tx: &Transaction<'_>, actor: &str) -> Result<usize, SupportError> {
+    let dropped = tx.execute(
+        &format!("DELETE FROM documents WHERE NOT {DOCUMENT_IS_STATED}"),
+        [],
+    )?;
+    if dropped > 0 {
+        audit(
+            tx,
+            crate::audit::AuditKind::Reconcile,
+            actor,
+            "documents",
+            &format!("document_rows_dropped:{dropped}"),
+        )?;
+    }
+    Ok(dropped)
 }
 
 /// Stamp a document's scholarly provenance on every chunk it states, including
@@ -546,6 +580,41 @@ mod tests {
         // Lineage asks only whether anybody else is recorded.
         let s = split(&tx, Party::FirstWriter, &ids).unwrap();
         assert_eq!(s.delete, vec![alone]);
+    }
+
+    /// A PDF two people sent is stored until the second one is withdrawn too,
+    /// and the row's removal leaves its own evidence.
+    #[test]
+    fn a_document_row_goes_with_its_last_sender() {
+        let mut conn = db();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO documents(sha256, title, tier, extractor, extractor_version, pages,
+                                   source, owner, extracted_utc, markdown_sha256)
+             VALUES ('abc', 'T', 'text-layer', 'x', '1', 1, 'document', 'alice', 'now', 'm')",
+            [],
+        )
+        .unwrap();
+        let uri = "document://abc";
+        let src = crate::sources::upsert_source(&tx, uri, "document", None).unwrap();
+        let id = chunk(&tx, "a page", Some("alice"));
+        tx.execute(
+            "UPDATE knowledge SET source_id = ?1 WHERE id = ?2",
+            [src, id],
+        )
+        .unwrap();
+        record_same_document(&tx, uri, Some("bob"), "T", "imported").unwrap();
+        let rows = "SELECT COUNT(*) FROM documents";
+
+        release(&tx, Party::Owner("alice"), &[id], "api").unwrap();
+        assert_eq!(count(&tx, rows), 1, "bob still sent it");
+
+        assert_eq!(split(&tx, Party::Owner("bob"), &[id]).unwrap().delete, [id]);
+        let audited = "SELECT COUNT(*) FROM audit_events WHERE kind = 'reconcile'";
+        let before = count(&tx, audited);
+        crate::service::purge::purge_chunk_ids(&tx, &[id], 0, "explicit", None).unwrap();
+        assert_eq!(count(&tx, rows), 0, "nobody is left");
+        assert_eq!(count(&tx, audited), before + 1);
     }
 
     /// Schema-driven: every writer column of `knowledge_support` lands on the

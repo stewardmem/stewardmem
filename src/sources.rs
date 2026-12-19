@@ -345,6 +345,7 @@ fn sweep_source_chunks(tx: &Transaction<'_>, source_id: i64) -> Result<usize> {
     for id in &delete {
         n += tx.execute("DELETE FROM knowledge WHERE id = ?1", params![id])?;
     }
+    chunk_support::drop_unstated_documents(tx, "api")?;
     Ok(n)
 }
 
