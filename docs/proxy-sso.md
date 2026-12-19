@@ -58,8 +58,9 @@ export OAUTH2_PROXY_COOKIE_SECRET=$(python3 -c "import secrets;print(secrets.tok
 docker compose --profile sso up -d
 ```
 
-- Proxy listens on `127.0.0.1:4180`; brain-server is reachable only on the
-  internal network.
+- Proxy listens on `127.0.0.1:4180`; brain-server is on the internal network
+  — and, as long as compose's `ports:` mapping stands, on the host loopback
+  too (see above).
 - `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER=true` forwards the IdP session; with
   JWT mode enabled on the server, brain-server validates the forwarded token.
 

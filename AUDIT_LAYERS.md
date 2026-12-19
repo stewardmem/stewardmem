@@ -261,6 +261,13 @@ fixed row joined here in the commit that fixed it.
   not build at all and no workflow builds it; `docker build` itself is owed on
   a docker host (`Dockerfile`, `.dockerignore`; pin
   `the_docker_build_context_carries_everything_the_binary_reads`). D14, D18.
+- The compose file publishes the kernel on the host loopback unconditionally:
+  under the `sso` profile anything on the host reaches it beside the proxy. A
+  service that binds beyond loopback names an auth source (the kernel refuses
+  the bind otherwise), and the SSO edge's email domains are `:?`-required
+  (`docker-compose.yml`; pin
+  `the_compose_defaults_boot_authenticated_and_say_where_the_server_listens`).
+  D1, D18.
 
 ### S2. Build, supply chain, release provenance
 

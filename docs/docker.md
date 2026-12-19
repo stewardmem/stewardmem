@@ -49,10 +49,22 @@ State lives under `/data` in the container:
 
 ## Compose (recommended)
 
+The server binds `0.0.0.0` inside the container and refuses to start on a
+non-loopback bind with no auth, so the token file comes first. The image runs
+as uid 1000, and the bind-mounted `./data` must be writable by it.
+
 ```bash
-docker compose up -d                      # API-first pilot, loopback only
+mkdir -p data
+openssl rand -hex 32 > data/auth-token && chmod 600 data/auth-token
+sudo chown -R 1000:1000 data              # skip when your uid is 1000
+docker compose up -d                      # API-first pilot, host loopback only
 docker compose --profile sso up -d        # + OAuth2-Proxy SSO edge
 ```
+
+"Loopback only" is the host side. The port mapping is unconditional: under
+the `sso` profile the server is still reachable from the host at
+`127.0.0.1:8765`, beside the proxy on `127.0.0.1:4180`. Remove the `ports:`
+mapping (or make it `expose: 8765`) when the proxy must be the only way in.
 
 See `docker-compose.yml` for the full service definition and
 [docs/proxy-sso.md](./proxy-sso.md) for the SSO profile.

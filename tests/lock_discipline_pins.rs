@@ -726,6 +726,94 @@ fn the_docker_build_context_carries_everything_the_binary_reads() {
     );
 }
 
+/// AUDIT_LAYER_1 S1 (F1, F2, N9), static — no docker host runs it. The compose
+/// file's own defaults could not boot: `BIND_HOST: "0.0.0.0"` and
+/// `BIND_PUBLIC: "1"` with the only token line commented out, and the kernel
+/// refuses a non-loopback bind that has no auth (measured, four boot shapes).
+/// The SSO profile left `OAUTH2_PROXY_EMAIL_DOMAINS` at `*` where its four
+/// neighbours are `:?`-required. And both the compose comment and the SSO
+/// guide called the kernel internal-only under the `sso` profile while
+/// `ports:` publishes it on the host loopback unconditionally.
+#[test]
+fn the_compose_defaults_boot_authenticated_and_say_where_the_server_listens() {
+    let compose = read("docker-compose.yml");
+    let lines: Vec<&str> = compose.lines().collect();
+
+    // 1. a service that binds beyond loopback names an auth source, uncommented
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let Some(host) = trimmed
+            .strip_prefix("BIND_HOST:")
+            .map(|h| h.trim().trim_matches('"'))
+        else {
+            continue;
+        };
+        if host.starts_with("127.") || host == "::1" || host == "localhost" {
+            continue;
+        }
+        let env: Vec<&str> = lines[i..]
+            .iter()
+            .take_while(|l| {
+                let t = l.trim_start();
+                t.is_empty() || t.starts_with('#') || l.len() - t.len() >= indent
+            })
+            .copied()
+            .collect();
+        assert!(
+            env.iter().any(|l| {
+                let t = l.trim_start();
+                ["AUTH_TOKEN_FILE:", "AUTH_TOKEN:", "BRAIN_JWT_ISSUER:"]
+                    .iter()
+                    .any(|key| t.starts_with(key) && !t[key.len()..].trim().is_empty())
+            }),
+            "compose binds `{host}`: the kernel refuses a non-loopback bind with no auth, so an \
+             uncommented AUTH_TOKEN_FILE, AUTH_TOKEN or BRAIN_JWT_ISSUER is the only way the \
+             service boots (F1)"
+        );
+    }
+
+    // 2. the SSO edge does not admit every email domain by default
+    let domains = compose
+        .lines()
+        .find(|l| l.contains("OAUTH2_PROXY_EMAIL_DOMAINS"))
+        .expect("compose names OAUTH2_PROXY_EMAIL_DOMAINS");
+    assert!(
+        domains.contains("${OAUTH2_EMAIL_DOMAINS:?") && !domains.contains(":-*}"),
+        "OAUTH2_PROXY_EMAIL_DOMAINS must be `:?`-required like its neighbours, not `*` by \
+         default (F2): {domains}"
+    );
+
+    // 3. the host port mapping is unconditional, and the text says so
+    let port_line = compose
+        .lines()
+        .position(|l| l.contains("\"127.0.0.1:8765:8765\""))
+        .expect("compose publishes the kernel on the host loopback");
+    let above: Vec<&str> = compose.lines().take(port_line).collect();
+    let comment: String = above
+        .iter()
+        .rev()
+        .take_while(|l| {
+            let t = l.trim_start();
+            t.starts_with('#') || t == "ports:"
+        })
+        .map(|l| l.trim_start())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        comment.to_lowercase().contains("unconditional"),
+        "the compose comment above the kernel's host port mapping must say the mapping is \
+         unconditional: under the sso profile the server is reachable from the host beside the \
+         proxy (N9): {comment}"
+    );
+    let sso = read("docs/proxy-sso.md");
+    assert!(
+        !sso.contains("reachable only on the internal network"),
+        "docs/proxy-sso.md must not call the kernel internal-only under the sso profile while \
+         compose publishes it on the host loopback (N9)"
+    );
+}
+
 /// The release script's pre-tag drift gate (the 2026-10-19 stale-client
 /// repair). `shell.yml` — the lane that carries
 /// `openapi_types_are_drift_free_vs_the_kernel_contract` — triggers on

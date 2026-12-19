@@ -1,6 +1,7 @@
 # Brain Server — compose reference (A1 + B1 of the enterprise plan, §33).
 #
-#   docker compose up -d                          # API-first pilot, loopback only
+#   docker compose up -d                          # API-first pilot: host loopback
+#                                                 # only; needs ./data/auth-token first
 #   docker compose --profile sso up -d            # + OAuth2-Proxy SSO edge
 #
 # Legacy container network binding uses BIND_PUBLIC=1 and is deprecated through
@@ -15,8 +16,11 @@ services:
       context: .
       dockerfile: Dockerfile
     image: brain-server:local
-    # API-only pilot: publish on the host loopback. In the sso profile the
-    # proxy is the only exposed service; the server stays on the internal net.
+    # API-only pilot: publish on the host loopback. The mapping is
+    # UNCONDITIONAL: under the sso profile the server is reachable from the
+    # host at 127.0.0.1:8765, beside the proxy on 127.0.0.1:4180, so anything on
+    # the host skips the SSO edge. Remove it (or make it `expose: 8765`) when
+    # the proxy must be the only way in (docs/proxy-sso.md).
     ports:
       - "127.0.0.1:8765:8765"
     environment:
@@ -32,10 +36,15 @@ services:
       BRAIN_JWT_KEY_DIR: /data/keys
       HF_HOME: /opt/brain-model
       RUST_LOG: info
-      # Auth — create ./data/auth-token (0600) for opaque bearer mode, or set
-      # BRAIN_JWT_ISSUER + mount PEM keys into ./data/keys for JWT mode.
-      # Without AUTH_TOKEN the server is unauthenticated (loopback-only safe).
-      # AUTH_TOKEN_FILE: /data/auth-token
+      # The server binds 0.0.0.0 in the container and REFUSES to start on a
+      # non-loopback bind with no auth: `docker compose up` on a fresh checkout
+      # does not boot until this file exists (0600, readable by uid 1000, the
+      # image's `brain`). Then it serves in opaque bearer mode.
+      #   mkdir -p data && openssl rand -hex 32 > data/auth-token && chmod 600 data/auth-token
+      # For JWT mode instead: comment the next line out and set BRAIN_JWT_ISSUER
+      # + mount the PEM keys into ./data/keys. Under the sso profile the proxy's
+      # own calls must authenticate the same way (docs/proxy-sso.md).
+      AUTH_TOKEN_FILE: /data/auth-token
     volumes:
       - ./data:/data
     healthcheck:
@@ -71,7 +80,7 @@ services:
       OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
       # brain-server sits on the internal compose network (no host port here).
       OAUTH2_PROXY_UPSTREAMS: http://brain-server:8765
-      OAUTH2_PROXY_EMAIL_DOMAINS: ${OAUTH2_EMAIL_DOMAINS:-*}
+      OAUTH2_PROXY_EMAIL_DOMAINS: ${OAUTH2_EMAIL_DOMAINS:?set OAUTH2_EMAIL_DOMAINS}
       OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
       # Hand the IdP session to the upstream. For JWT mode, brain-server
       # validates the forwarded token against BRAIN_JWT_ISSUER + keys in
