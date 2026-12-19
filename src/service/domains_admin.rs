@@ -328,7 +328,7 @@ pub(crate) fn delete_domain_data(
     // a domain holding any actively-held chunk
     // refuses deletion entirely (all-or-nothing). The operator must release
     // every hold or scope the delete before the domain can go.
-    {
+    let ids: Vec<i64> = {
         let ids: Vec<i64> = if multi_db {
             let mut stmt = tx.prepare("SELECT id FROM knowledge")?;
             let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
@@ -342,7 +342,8 @@ pub(crate) fn delete_domain_data(
         if !held.is_empty() {
             return Err(DomainAdminError::LegalHold(held));
         }
-    }
+        ids
+    };
     if multi_db {
         // export the domain's audit segment
         // before erasure so the chain survives as an operator-reviewable
@@ -351,12 +352,13 @@ pub(crate) fn delete_domain_data(
             .map_err(|e| DomainAdminError::Database(format!("archive domain audit: {e}")))?;
         // Multi-db: the pool IS this domain's own DB. Every table in it is
         // scoped to this domain — clear them all. Order respects FKs:
-        // evidence_links → relationships → knowledge_support → knowledge (FK
-        // target) → rest.
+        // evidence_links → relationship_support → relationships →
+        // knowledge_support → knowledge (FK target) → rest.
         // `audit_events` is deliberately NOT deleted: the immutable chain
         // must survive a domain delete.
         tx.execute_batch(
             "DELETE FROM evidence_links;
+             DELETE FROM relationship_support;
              DELETE FROM relationships;
              DELETE FROM knowledge_support;
              DELETE FROM knowledge;
@@ -385,12 +387,10 @@ pub(crate) fn delete_domain_data(
             rusqlite::params![name],
         )
         .map_err(|e| DomainAdminError::Database(format!("delete evidence_links failed: {e}")))?;
-        tx.execute(
-            "DELETE FROM relationships WHERE knowledge_id IN
-             (SELECT id FROM knowledge WHERE domain = ?1)",
-            rusqlite::params![name],
-        )
-        .map_err(|e| DomainAdminError::Database(format!("delete relationships failed: {e}")))?;
+        // An edge a text in another domain also states passes to that text.
+        // The entity sweep below is global, so the affected set is not needed.
+        crate::service::edge_support::withdraw_chunks(tx, &ids, &mut Default::default())
+            .map_err(|e| DomainAdminError::Database(format!("delete relationships failed: {e}")))?;
         // Entities: only delete entities no longer referenced by any
         // relationship in any domain (an entity may be shared across domains).
         tx.execute(

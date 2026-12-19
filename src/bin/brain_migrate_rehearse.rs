@@ -64,6 +64,9 @@ const PARITY_TABLES: &[&str] = &[
     "vec_knowledge",
     "entities",
     "relationships",
+    // the additional texts behind a graph edge: a rehearsal that dropped these
+    // rows would produce a server that deletes an edge another text states.
+    "relationship_support",
     "tombstones",
     "sources",
     "source_revisions",

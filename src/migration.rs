@@ -321,10 +321,10 @@ pub fn run_migration_with_store_dim(
         "CREATE INDEX IF NOT EXISTS idx_rels_to ON relationships(to_entity_id)",
         [],
     )?;
-    db.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_rels_unique ON relationships(from_entity_id, to_entity_id, relation_type)",
-        [],
-    )?;
+    // No unique index over the whole triple here: versioned edges hold several
+    // rows per triple, so creating the old `idx_rels_unique` (dropped again
+    // further down) failed every start of a store with one superseded edge.
+    // `idx_rels_open_unique` below enforces the rule that still holds.
 
     // ── v0.9.0 Phase 2: FTS5 lexical recall ────────────────────────────
     // External-content FTS5 table over `knowledge`.  Triggers keep it in sync
@@ -3551,8 +3551,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.39')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.39';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.40')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.40';",
         [],
     )?;
 
@@ -4179,6 +4179,31 @@ pub fn run_migration_with_store_dim(
              ON knowledge_support(source_id);
          CREATE INDEX IF NOT EXISTS idx_knowledge_support_owner
              ON knowledge_support(owner);",
+    )?;
+
+    // ── the additional texts behind a graph edge ────────────────────────
+    // The same shape one level up: `relationships` holds one current row per
+    // (from, to, type), and its `knowledge_id` names the first text that
+    // stated the edge. This table names every further text, with the dates
+    // THAT text gave, so removing one text deletes the edge only when no other
+    // states it (the core is `service::edge_support`). Both parents CASCADE.
+    // Additive. Nothing to backfill: an older build never stored who else
+    // stated an edge. The index on `relationships.knowledge_id` serves the
+    // withdrawal, which reads a text's edges by that column.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS relationship_support(
+            id              INTEGER PRIMARY KEY,
+            relationship_id INTEGER NOT NULL REFERENCES relationships(id) ON DELETE CASCADE,
+            knowledge_id    INTEGER NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+            valid_at        TIMESTAMP,
+            invalid_at      TIMESTAMP
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_relationship_support_text
+             ON relationship_support(relationship_id, knowledge_id);
+         CREATE INDEX IF NOT EXISTS idx_relationship_support_knowledge
+             ON relationship_support(knowledge_id);
+         CREATE INDEX IF NOT EXISTS idx_rels_knowledge
+             ON relationships(knowledge_id);",
     )?;
 
     // ── Parity check: assert vec0 absorbed all valid legacy vectors ──────

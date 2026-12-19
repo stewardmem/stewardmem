@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use crate::audit::{self, AuditKind, AuditStatus};
 use crate::service::chunk_support;
+use crate::service::edge_support;
 use crate::storage_layout::refuse_newer_schema;
 // (LATEST_KNOWN_SCHEMA is referenced fully-qualified below; kept for the reader)
 
@@ -63,13 +64,17 @@ use crate::storage_layout::refuse_newer_schema;
 //  - **The batch identity.** Every landed knowledge row carries
 //    `origin = 'imported:<batch_id>'`; `--revert-batch <id>` tombstones
 //    exactly those rows (the forget-path way: digest preserved, a named
-//    reason) and removes exactly their edges — one audit row per act, the
+//    reason) and withdraws exactly their edges — one audit row per act, the
 //    kernel's own chain machinery writing it.
 //  - **Shared chunks.** A source row whose text the target already holds is
 //    not landed twice, but its writer is recorded beside the target's first
 //    one (`knowledge_support`, stamped with the batch), and so are the source
 //    store's own additional writers. A revert takes the batch's writers off
 //    and deletes a chunk only when nobody else states it.
+//  - **Shared edges.** The same one level up (`relationship_support`): an edge
+//    lands when ANY landed text states it, a landed text stating an edge the
+//    target already holds is recorded beside the first, and a revert deletes
+//    an edge only when no text outside the batch states it.
 //  - **Scope.** `knowledge` (+ its `sources`/`source_revisions` provenance),
 //    `entities`, `relationships`. The source's embeddings (vec0) and FTS
 //    vocab are NOT imported — the target re-embeds and re-indexes with its
@@ -114,17 +119,9 @@ type SourceRevisionRow = (
     Option<String>,
     Option<String>,
 );
-type SourceEdgeRow = (
-    i64,
-    i64,
-    i64,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<i64>,
-);
+/// `(id, from, to, type, created_at, superseded_at)`; who states the edge and
+/// for when is its `SourceStatement`s'.
+type SourceEdgeRow = (i64, i64, i64, String, Option<String>, Option<String>);
 type SourceEntityRow = (i64, String, Option<String>, Option<String>);
 
 /// One import act, fully named: the source store (read-only, by name), the
@@ -837,7 +834,7 @@ pub fn plan_merge(
 
         // The source store's own additional writers ride their chunk too.
         // A store older than the table has none.
-        if has_support_table(c)? {
+        if has_table(c, "knowledge_support")? {
             let reached: HashSet<i64> = land_ids.iter().chain(&shared_ids).copied().collect();
             let mut stmt =
                 c.prepare("SELECT knowledge_id, source_id, revision_id FROM knowledge_support")?;
@@ -857,34 +854,22 @@ pub fn plan_merge(
             }
         }
 
-        // Relationships ride their chunk: an edge lands only when its
-        // knowledge row lands — no fabricated linkage onto deduped twins.
-        let mut edge_chunk_ids = 0usize;
-        for chunk in land_ids.chunks(500) {
-            let placeholders = vec!["?"; chunk.len()].join(",");
-            let sql = format!(
-                "SELECT COUNT(*) FROM relationships WHERE knowledge_id IN ({placeholders})"
-            );
-            let mut stmt = c.prepare(&sql)?;
-            let params: Vec<&dyn rusqlite::ToSql> =
-                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-            edge_chunk_ids += stmt.query_row(params.as_slice(), |r| r.get::<_, i64>(0))? as usize;
-        }
-        let skipped_rels = (rel_total as usize).saturating_sub(edge_chunk_ids);
+        // Relationships ride their texts: an edge lands when a text that
+        // states it lands — no fabricated linkage onto deduped twins.
+        let edge_ids: Vec<i64> = landing_statements(c, &land_ids)?.into_keys().collect();
+        let skipped_rels = (rel_total as usize).saturating_sub(edge_ids.len());
 
         // Entities: the endpoints of the edges that will land.
         let mut entity_refs: HashSet<i64> = HashSet::new();
-        for chunk in land_ids.chunks(500) {
+        for chunk in edge_ids.chunks(500) {
             let placeholders = vec!["?"; chunk.len()].join(",");
             let sql = format!(
                 "SELECT from_entity_id, to_entity_id FROM relationships
-                 WHERE knowledge_id IN ({placeholders})
+                 WHERE id IN ({placeholders})
                    AND from_entity_id IS NOT NULL AND to_entity_id IS NOT NULL"
             );
             let mut stmt = c.prepare(&sql)?;
-            let params: Vec<&dyn rusqlite::ToSql> =
-                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-            let rows = stmt.query_map(params.as_slice(), |r| {
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
             })?;
             for row in rows {
@@ -913,7 +898,7 @@ pub fn plan_merge(
             },
             relationships: RelPlan {
                 source_total: rel_total as usize,
-                to_land: edge_chunk_ids,
+                to_land: edge_ids.len(),
                 skipped_chunk_not_landed: skipped_rels,
             },
             sources: SourcePlan {
@@ -1341,14 +1326,61 @@ pub fn commit_merge(
     Ok(outcome)
 }
 
-/// Whether a store carries `knowledge_support` (schema 1.32.39 on).
-fn has_support_table(c: &Connection) -> Result<bool> {
+/// Whether a store carries `table`: `knowledge_support` came with schema
+/// 1.32.39, `relationship_support` with 1.32.40, and a source may be older.
+fn has_table(c: &Connection, table: &str) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master
-                        WHERE type = 'table' AND name = 'knowledge_support')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
         |r| r.get(0),
     )?)
+}
+
+/// One text's statement of a source edge, with the dates that text gave.
+struct SourceStatement {
+    chunk_id: i64,
+    valid_at: Option<String>,
+    invalid_at: Option<String>,
+}
+
+/// Every statement the landing chunks make, by source edge id: the text the
+/// edge names first, then the additional ones in the order they were recorded.
+fn landing_statements(
+    c: &Connection,
+    land_ids: &[i64],
+) -> Result<BTreeMap<i64, Vec<SourceStatement>>> {
+    let mut selects = vec!["SELECT id, 0, knowledge_id, valid_at, invalid_at FROM relationships"];
+    if has_table(c, "relationship_support")? {
+        selects.push(
+            "SELECT relationship_id, id, knowledge_id, valid_at, invalid_at
+               FROM relationship_support",
+        );
+    }
+    let mut found: Vec<(i64, i64, SourceStatement)> = Vec::new();
+    for select in selects {
+        for chunk in chunked(land_ids, 500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let mut stmt =
+                c.prepare(&format!("{select} WHERE knowledge_id IN ({placeholders})"))?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                let statement = SourceStatement {
+                    chunk_id: r.get(2)?,
+                    valid_at: r.get(3)?,
+                    invalid_at: r.get(4)?,
+                };
+                Ok((r.get(0)?, r.get(1)?, statement))
+            })?;
+            for row in rows {
+                found.push(row?);
+            }
+        }
+    }
+    found.sort_by_key(|(edge, order, _)| (*edge, *order));
+    let mut by_edge: BTreeMap<i64, Vec<SourceStatement>> = BTreeMap::new();
+    for (edge, _, statement) in found {
+        by_edge.entry(edge).or_default().push(statement);
+    }
+    Ok(by_edge)
 }
 
 /// Record every writer the batch brings to a chunk that names somebody else:
@@ -1442,7 +1474,7 @@ fn record_shared_writers(
     }
 
     let support_rows: Vec<HashMap<String, Value>> = src.snapshot(|c| {
-        if !has_support_table(c)? {
+        if !has_table(c, "knowledge_support")? {
             return Ok(Vec::new());
         }
         let mut stmt = c.prepare("SELECT * FROM knowledge_support ORDER BY id")?;
@@ -1634,8 +1666,9 @@ fn upsert_revisions(
 }
 
 /// Entities (dedupe by name — the kernel's own NOCASE identity) and edges
-/// (INSERT OR IGNORE — the kernel's own open-edge discipline). An edge lands
-/// only when its chunk landed; endpoints come only from those edges.
+/// (`service::edge_support` — the kernel's own open-edge discipline). An edge
+/// lands only when a text that states it landed; endpoints come only from
+/// those edges.
 fn land_edges(
     src: &SourceHandle,
     tx: &rusqlite::Transaction,
@@ -1644,40 +1677,38 @@ fn land_edges(
     batch_id: &str,
     outcome: &mut LandOutcome,
 ) -> Result<Vec<i64>> {
-    // ONE source snapshot: the landed chunks' edges + the endpoints' entity
-    // rows (id → name/type/created_at), so no per-edge query exists.
-    let (edges, entities): (Vec<SourceEdgeRow>, Vec<SourceEntityRow>) = src.snapshot(|c| {
-        let mut edges = Vec::new();
+    // ONE source snapshot: the landed chunks' statements, the edges they state
+    // and the endpoints' entity rows (id → name/type/created_at), so no
+    // per-edge query exists.
+    let (statements, edges, entities) = src.snapshot(|c| {
+        let statements = landing_statements(c, land_ids)?;
+        let edge_ids: Vec<i64> = statements.keys().copied().collect();
+        let mut edges: Vec<SourceEdgeRow> = Vec::new();
         let mut endpoint_ids: HashSet<i64> = HashSet::new();
-        for chunk in chunked(land_ids, 500) {
+        for chunk in chunked(&edge_ids, 500) {
             let placeholders = vec!["?"; chunk.len()].join(",");
             let sql = format!(
-                "SELECT id, from_entity_id, to_entity_id, relation_type, created_at,
-                        valid_at, invalid_at, superseded_at, knowledge_id
-                 FROM relationships WHERE knowledge_id IN ({placeholders})"
+                "SELECT id, from_entity_id, to_entity_id, relation_type, created_at, superseded_at
+                 FROM relationships WHERE id IN ({placeholders}) ORDER BY id"
             );
             let mut stmt = c.prepare(&sql)?;
             let rs = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<i64>>(8)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
                 ))
             })?;
             for r in rs {
-                let (rid, from, to, rel, created, valid, invalid, superseded, kid) = r?;
-                endpoint_ids.insert(from);
-                endpoint_ids.insert(to);
-                edges.push((rid, from, to, rel, created, valid, invalid, superseded, kid));
+                let edge: SourceEdgeRow = r?;
+                endpoint_ids.extend([edge.1, edge.2]);
+                edges.push(edge);
             }
         }
-        let mut entities = Vec::new();
+        let mut entities: Vec<SourceEntityRow> = Vec::new();
         let endpoint_list: Vec<i64> = endpoint_ids.into_iter().collect();
         for chunk in chunked(&endpoint_list, 500) {
             let placeholders = vec!["?"; chunk.len()].join(",");
@@ -1698,7 +1729,7 @@ fn land_edges(
                 entities.push(r?);
             }
         }
-        Ok((edges, entities))
+        Ok((statements, edges, entities))
     })?;
 
     // S1 gate: every source edge passes the shared edge gate before any row
@@ -1778,25 +1809,46 @@ fn land_edges(
         eid_to_target.insert(*eid, id);
     }
 
-    for (_rid, from, to, rel, created, valid, invalid, superseded, kid) in accepted_edges {
-        let (Some(tkid), Some(fid), Some(tid)) = (
-            kid.and_then(|k| kid_map.get(&k).copied()),
+    for (rid, from, to, rel, created, superseded) in accepted_edges {
+        let (Some(fid), Some(tid)) = (
             eid_to_target.get(&from).copied(),
             eid_to_target.get(&to).copied(),
         ) else {
-            continue; // the chunk did not land (defensive) or an unmapped endpoint
+            continue; // an unmapped endpoint (defensive)
         };
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO relationships
-               (from_entity_id, to_entity_id, relation_type, knowledge_id,
-                created_at, valid_at, invalid_at, superseded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![fid, tid, rel, tkid, created, valid, invalid, superseded],
-        )?;
-        if inserted == 1 {
-            outcome.relationships_landed += 1;
-        } else {
-            outcome.relationships_existing += 1;
+        // The first text that landed brings the edge; the rest are recorded
+        // beside it, or beside the target's own text if it held the edge.
+        let mut landed: Option<i64> = None;
+        for statement in statements.get(&rid).into_iter().flatten() {
+            let Some(chunk_id) = kid_map.get(&statement.chunk_id).copied() else {
+                continue; // a unique conflict kept this text out
+            };
+            let window = (
+                statement.valid_at.as_deref(),
+                statement.invalid_at.as_deref(),
+            );
+            if let Some(id) = landed {
+                edge_support::record_statement(tx, id, chunk_id, window)?;
+                continue;
+            }
+            let edge = edge_support::Edge {
+                from: fid,
+                to: tid,
+                kind: &rel,
+                window,
+                created_at: created.as_deref(),
+                superseded_at: superseded.as_deref(),
+            };
+            landed = Some(match edge_support::state_edge(tx, &edge, chunk_id)? {
+                edge_support::Stated::Inserted(id) => {
+                    outcome.relationships_landed += 1;
+                    id
+                }
+                edge_support::Stated::Existing(id) => {
+                    outcome.relationships_existing += 1;
+                    id
+                }
+            });
         }
     }
     Ok(created_entities)
@@ -1855,11 +1907,14 @@ pub fn phase_revert_batch(dest: &Path, batch_id: &str) -> Result<()> {
         .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
         .unwrap_or_default();
 
-    let rels_deleted = tx.execute(
-        "DELETE FROM relationships
-         WHERE knowledge_id IN (SELECT id FROM knowledge WHERE origin = ?1)",
-        [&origin_stamp],
-    )?;
+    // The edges the batch's texts brought: one a text outside the batch also
+    // states passes to that text. The affected set is not swept: a revert
+    // removes exactly the entities the receipt names, below.
+    let landed_ids: Vec<i64> = tx
+        .prepare("SELECT id FROM knowledge WHERE origin = ?1 ORDER BY id")?
+        .query_map([&origin_stamp], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let rels_deleted = edge_support::withdraw_chunks(&tx, &landed_ids, &mut HashSet::new())?;
 
     // A chunk somebody outside the batch also states stays, in their name.
     // After this release the stamp is left on exactly the rows to delete.
@@ -2800,6 +2855,117 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM knowledge_support", [], |r| r.get(0))
             .unwrap();
         assert_eq!(support, 0, "the batch's writers went with it");
+    }
+
+    /// Edges follow every text that states them. A source edge whose first text
+    /// does not land rides the additional one that does; an edge the target
+    /// already holds gains the landed text; and the revert takes the batch's
+    /// statements out, keeping what a text outside the batch states.
+    #[test]
+    fn test_merge_carries_shared_edges_and_the_revert_hands_them_back() {
+        let f = build_merge_fixture();
+        {
+            let c = Connection::open(&f.source).unwrap();
+            // Edge 41's own text (3) is tombstoned; text 1 states it as well.
+            // Edge 40 and 42 are text 1's own.
+            c.execute_batch(
+                "INSERT INTO relationship_support(relationship_id, knowledge_id, valid_at)
+                     VALUES (41, 1, '2024-01-01 00:00:00');
+                 INSERT INTO relationships(id, from_entity_id, to_entity_id, relation_type,
+                                           knowledge_id)
+                     VALUES (42, 30, 32, 'mentions', 1);",
+            )
+            .unwrap();
+            // The target already states Alpha mentions Beta, in its own text.
+            let t = Connection::open(&f.target).unwrap();
+            t.execute_batch(
+                "INSERT INTO entities(id, name) VALUES (61, 'Alpha');
+                 INSERT INTO relationships(from_entity_id, to_entity_id, relation_type, knowledge_id)
+                     SELECT 61, 60, 'mentions', id FROM knowledge;",
+            )
+            .unwrap();
+        }
+        let args = merge_args(&f);
+        let src_conn = SourceHandle::open_read_only(args.source.as_deref().unwrap()).unwrap();
+        let src = SourceHandle::new(&src_conn);
+        let mut tgt = Connection::open(&args.dest).unwrap();
+        tgt.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let edges = |c: &Connection| -> Vec<(String, String, String, Option<String>)> {
+            c.prepare(
+                "SELECT a.name || ' ' || r.relation_type || ' ' || b.name, k.content,
+                        COALESCE(r.valid_at, ''),
+                        (SELECT k2.content FROM relationship_support s
+                           JOIN knowledge k2 ON k2.id = s.knowledge_id
+                          WHERE s.relationship_id = r.id)
+                   FROM relationships r
+                   JOIN entities a ON a.id = r.from_entity_id
+                   JOIN entities b ON b.id = r.to_entity_id
+                   LEFT JOIN knowledge k ON k.id = r.knowledge_id
+                  ORDER BY 1",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let row = |edge: &str, text: &str, since: &str, also: Option<&str>| {
+            (
+                edge.to_string(),
+                text.to_string(),
+                since.to_string(),
+                also.map(str::to_string),
+            )
+        };
+        let (delta, mapping) = schema_delta(&src, &tgt).unwrap();
+        let source = args.source.as_deref().unwrap();
+        let (report, data) = plan_merge(source, &args.dest, &src, &tgt, delta).unwrap();
+        let plan = report.plan.expect("plan");
+        assert_eq!(
+            (
+                plan.relationships.to_land,
+                plan.relationships.skipped_chunk_not_landed
+            ),
+            (3, 0)
+        );
+        let outcome =
+            commit_merge(source, &args.dest, &src, &mut tgt, &mapping, &data, &plan).unwrap();
+        assert_eq!(
+            (outcome.relationships_landed, outcome.relationships_existing),
+            (2, 1)
+        );
+        let own = || row("Alpha mentions Beta", "content-dup", "", None);
+        assert_eq!(
+            edges(&tgt),
+            vec![
+                row(
+                    "Alpha mentions Beta",
+                    "content-dup",
+                    "",
+                    Some("content-alpha")
+                ),
+                row("Alpha mentions Gamma", "content-alpha", "", None),
+                row(
+                    "Beta references Gamma",
+                    "content-alpha",
+                    "2024-01-01 00:00:00",
+                    None
+                ),
+            ]
+        );
+        // After the import, a text of the target's own states a landed edge.
+        tgt.execute_batch(
+            "INSERT INTO relationship_support(relationship_id, knowledge_id)
+                 SELECT r.id, k.id FROM relationships r, knowledge k
+                  WHERE r.relation_type = 'references' AND k.content = 'content-dup';",
+        )
+        .unwrap();
+        phase_revert_batch(&args.dest, &plan.batch_id).expect("revert");
+        assert_eq!(
+            edges(&tgt),
+            vec![own(), row("Beta references Gamma", "content-dup", "", None)],
+            "only the edge no other text states went with the batch"
+        );
     }
 
     #[test]

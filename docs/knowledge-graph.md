@@ -65,6 +65,15 @@ edge's `superseded_at` (transaction-time end, v1.27.22) — the old version is
 **retired, never deleted**, so current reads (which filter `superseded_at IS
 NULL`) return the new belief while the full history stays recoverable.
 
+### Which texts state an edge
+
+An edge is stored once, however many texts state it. Its row names the first
+text; every further one is recorded beside it with its own dates
+(`relationship_support`, schema `1.32.40`). Deleting a text, by whatever path,
+deletes an edge only when no other text states it. Otherwise the edge passes to
+the next text, with that text's dates. When the deleted text had corrected an
+older version, the newest version a text still states becomes current again.
+
 ### Edge history (v1.27.22)
 
 `GET /graph/relationships/{id}/history` (Admin, audited) returns every version
