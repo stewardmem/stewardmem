@@ -278,6 +278,50 @@ fn s1_the_install_stop_matches_the_installed_binary() {
     );
 }
 
+/// AUDIT_LAYER_1 S1 (F6, and two things the same step left unsaid). The
+/// script was run on macOS against a scratch store, before and after (register
+/// row S1A-11). The anchor output went to `/tmp/.brain-anchor.$$`: a name
+/// anyone can predict in a directory anyone can write, created by a shell
+/// redirect that follows a planted symlink. The pass line said "anchor
+/// recorded" while the line to record went to that file and was deleted with
+/// it. And the `sqlite3` reads leave a `-wal`/`-shm` pair owned by whoever
+/// runs the check — root on a default install, where the service runs as its
+/// own user and cannot write them.
+#[test]
+fn s1_the_morning_check_shows_the_anchor_and_leaves_the_store_writable() {
+    let check = read_r48("deploy/clean-cycle-check.sh");
+    assert!(
+        !check.contains(".brain-anchor.$$"),
+        "the anchor output must not go to a predictable name in /tmp"
+    );
+    assert!(
+        check.contains("mktemp "),
+        "the anchor output must go to a file mktemp created"
+    );
+    // the line the pass message tells the operator to record is printed
+    let shown = check
+        .lines()
+        .skip_while(|l| !l.contains("record it OFF-HOST"))
+        .skip(1)
+        .take(2)
+        .any(|l| l.contains("\"$OUT\""));
+    assert!(
+        shown,
+        "the anchor output must be printed on success, not only deleted"
+    );
+    assert!(
+        check.contains("chown \"$owner\" \"$DB-wal\" \"$DB-shm\""),
+        "a -wal/-shm pair the check brought into being must be handed to the store's owner"
+    );
+    for deleted in ["rm -f \"$DB-wal\"", "rm -f \"$DB-shm\""] {
+        assert!(
+            !check.contains(deleted),
+            "the check must never delete `{deleted}`: the pair can belong to a server that \
+             started while the check ran"
+        );
+    }
+}
+
 /// E1: uninstall must NEVER destroy state. A rollback that deletes the database
 /// is a data-loss incident wearing a maintenance script.
 #[test]

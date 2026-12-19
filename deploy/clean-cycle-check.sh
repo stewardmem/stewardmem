@@ -25,6 +25,29 @@ printf '  bin:  %s\n\n' "$BIN"
 
 [ -f "$DB" ] || { fail "no database at $DB — nothing to check"; exit 1; }
 
+# SQLite creates -wal and -shm beside the store while a connection is open,
+# and the reads below leave them there (measured 2026-12-19, SQLite 3.54.0: a
+# clean `PRAGMA integrity_check` leaves a 0-byte -wal and a 32 KiB -shm). They
+# belong to whoever runs this check — root, on a default install — and the
+# service runs as its own user, which cannot write them: the next start fails.
+# When this check is what brought the pair into being, it hands the pair to
+# the store's owner. It never deletes it: a server that started while the
+# check ran owns its own -wal, and an unlinked WAL loses what it holds.
+wal_owner_fixed=0
+fix_wal_owner() {
+  [ "$wal_owner_fixed" = 0 ] || return 0
+  wal_owner_fixed=1
+  [ "$WAL_ABSENT" = 1 ] && [ -e "$DB-wal" ] || return 0
+  owner="$(stat -c '%u:%g' "$DB" 2>/dev/null || stat -f '%u:%g' "$DB")" || return 0
+  chown "$owner" "$DB-wal" "$DB-shm" 2>/dev/null \
+    || fail "the store's -wal and -shm belong to another user; the service cannot open its store on them — chown them to $owner"
+}
+WAL_ABSENT=0
+[ -e "$DB-wal" ] || [ -e "$DB-shm" ] || WAL_ABSENT=1
+trap fix_wal_owner EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # (1) structural integrity
 if command -v sqlite3 >/dev/null 2>&1; then
   RES=$(sqlite3 "$DB" 'PRAGMA integrity_check;' 2>&1)
@@ -46,14 +69,25 @@ else
   printf '  [skip] sqlite3 not installed — integrity and journal mode not checked\n'
 fi
 
-# (2) the audit chain, verified through the server's own verifier
+# (2) the audit-chain anchor: `brain anchor` prints a fresh anchor line for
+#     the operator to keep off-host. The check requires the command to
+#     succeed; it compares nothing against an earlier record
+#     (docs/clean-cycle.md). The line is printed, because it is the thing to
+#     record: it used to go to a file that was deleted with it. That file is
+#     mktemp's, under /tmp itself — on a root run an inherited TMPDIR can
+#     point into the invoking user's space.
 if [ -x "$BIN" ]; then
-  if "$BIN" anchor --db "$DB" >/tmp/.brain-anchor.$$ 2>&1; then
-    pass "anchor recorded (record it OFF-HOST — paper, password manager, second machine)"
+  if OUT="$(mktemp /tmp/brain-anchor.XXXXXX)"; then
+    if "$BIN" anchor --db "$DB" >"$OUT" 2>&1; then
+      pass "anchor fingerprint below (record it OFF-HOST — paper, password manager, second machine)"
+      sed 's/^/          /' "$OUT"
+    else
+      fail "anchor failed: $(tail -1 "$OUT")"
+    fi
+    rm -f "$OUT"
   else
-    fail "anchor failed: $(tail -1 /tmp/.brain-anchor.$$)"
+    fail "could not create a private file for the anchor output (mktemp /tmp/brain-anchor.XXXXXX)"
   fi
-  rm -f /tmp/.brain-anchor.$$
 else
   printf '  [skip] %s not found — audit chain not verified\n' "$BIN"
 fi
@@ -65,6 +99,8 @@ if [ -f "$STAMP" ]; then
 else
   fail "no clean-shutdown stamp at $STAMP — the previous process was KILLED, not stopped. The database recovers its WAL automatically, but expect a slower first query and investigate what killed it."
 fi
+
+fix_wal_owner
 
 printf '\n'
 if [ "$FAILED" -eq 0 ]; then

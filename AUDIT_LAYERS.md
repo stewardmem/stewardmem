@@ -275,6 +275,14 @@ fixed row joined here in the commit that fixed it.
   before anything is written. (Pins
   `s1_the_install_stop_matches_the_installed_binary`,
   `s1_install_refuses_a_path_it_would_corrupt_or_reown`.) D12, D15.
+- The morning check (`deploy/clean-cycle-check.sh`) runs as root against a
+  stopped store. Its own `sqlite3` reads create a `-wal`/`-shm` pair owned by
+  the caller, which the service user cannot write; and its pass line told the
+  operator to record an anchor line it had just deleted. The pair is handed to
+  the store's owner and never deleted; the line is printed. The step compares
+  nothing: `brain anchor` without `--verify` is a fingerprint, not a check.
+  (Pin `s1_the_morning_check_shows_the_anchor_and_leaves_the_store_writable`.)
+  D5, D17.
 
 ### S2. Build, supply chain, release provenance
 
