@@ -790,3 +790,138 @@ async fn a_page_two_documents_share_outlives_either_source() {
         assert_eq!(shared_rows(), left, "after deleting {title}");
     }
 }
+
+// ── withdrawn documents · the same PDF can be brought back ───────────────────
+
+const RETURNING: &str = "Osprey nests are counted from the lighthouse.";
+
+async fn delete_path(state: &Arc<brain_server::AppState>, uri: &str) -> StatusCode {
+    let req = Request::builder()
+        .method("DELETE")
+        .uri(uri)
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::empty())
+        .expect("request");
+    let res = app(state.clone()).oneshot(req).await.expect("infallible");
+    res.status()
+}
+
+/// Send the returning PDF and answer the route's `status` word.
+async fn send_returning(state: &Arc<brain_server::AppState>) -> String {
+    let body = serde_json::json!({ "data": b64(&pages_pdf(&[RETURNING])), "title": "Ospreys" });
+    let (status, resp) = post_document(state, body.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    resp["status"].as_str().expect("a status word").to_string()
+}
+
+async fn recall_finds_returning(state: &Arc<brain_server::AppState>) -> bool {
+    let query = serde_json::json!({ "query": "osprey nests lighthouse", "limit": 5 });
+    let (status, resp) = post_json(state, "/recall", query.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let hits = resp["hits"].as_array().expect("recall hits array");
+    hits.iter()
+        .any(|h| h["content"].as_str().unwrap_or("").contains(RETURNING))
+}
+
+fn ids(state: &Arc<brain_server::AppState>, sql: &str) -> Vec<i64> {
+    let conn = state.pool.get().unwrap();
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// The reported bug, over HTTP, for every way a document can be withdrawn.
+/// While the document is stored a second send answers `duplicate`; once it is
+/// withdrawn the same bytes are stored again and recall finds them.
+#[tokio::test]
+async fn a_withdrawn_document_can_be_sent_again() {
+    let _file_lock = FILE_LOCK.lock().await;
+    let owner = brain_server::handlers::gate::content_owner_stamp(&None).expect("a stamp");
+    for how in [
+        "source",
+        "reconcile",
+        "dsar",
+        "purge-owner",
+        "purge-ids",
+        "leftover",
+    ] {
+        let s = server();
+        assert_eq!(send_returning(&s.state).await, "created", "{how}");
+        assert_eq!(send_returning(&s.state).await, "duplicate", "{how}");
+        assert!(recall_finds_returning(&s.state).await, "{how}");
+
+        let post = match how {
+            "source" => {
+                let source = ids(&s.state, "SELECT id FROM sources")[0];
+                let status = delete_path(&s.state, &format!("/sources/{source}")).await;
+                assert_eq!(status, StatusCode::OK);
+                None
+            }
+            // A row an earlier version left behind: no text, row still there.
+            "leftover" => {
+                let conn = s.state.pool.get().unwrap();
+                conn.execute_batch("DELETE FROM vec_knowledge; DELETE FROM knowledge;")
+                    .unwrap();
+                None
+            }
+            "reconcile" => Some((
+                "/sources/reconcile",
+                serde_json::json!({ "kind": "document", "live_uris": [], "allow_empty": true }),
+            )),
+            "dsar" => Some((
+                "/dsar",
+                serde_json::json!({ "subject": owner, "action": "purge" }),
+            )),
+            "purge-owner" => Some(("/purge", serde_json::json!({ "owner": owner }))),
+            "purge-ids" => Some((
+                "/purge",
+                serde_json::json!({ "ids": ids(&s.state, "SELECT id FROM knowledge") }),
+            )),
+            other => unreachable!("{other}"),
+        };
+        if let Some((uri, body)) = post {
+            let (status, resp) = post_json(&s.state, uri, body.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{how}: {resp}");
+        }
+        assert!(!recall_finds_returning(&s.state).await, "{how}: withdrawn");
+        if how != "leftover" {
+            // The row names its sender and title, so it goes with the text.
+            let left = ids(&s.state, "SELECT id FROM documents");
+            assert!(left.is_empty(), "{how}: the document row stayed");
+        }
+
+        assert_eq!(send_returning(&s.state).await, "created", "{how}");
+        assert!(
+            recall_finds_returning(&s.state).await,
+            "{how}: brought back"
+        );
+        assert_eq!(send_returning(&s.state).await, "duplicate", "{how}");
+        assert_eq!(ids(&s.state, "SELECT id FROM documents").len(), 1, "{how}");
+    }
+}
+
+/// A legal hold keeps the document, its row included: a source delete is
+/// refused, and a DSAR defers the held text. Both leave `duplicate` standing.
+#[tokio::test]
+async fn a_held_document_keeps_its_row() {
+    let _file_lock = FILE_LOCK.lock().await;
+    let owner = brain_server::handlers::gate::content_owner_stamp(&None).expect("a stamp");
+    let s = server();
+    assert_eq!(send_returning(&s.state).await, "created");
+    let hold = serde_json::json!({
+        "ids": ids(&s.state, "SELECT id FROM knowledge"), "reason": "case 7",
+    });
+    let (status, resp) = post_json(&s.state, "/legal-hold", hold.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+
+    let source = ids(&s.state, "SELECT id FROM sources")[0];
+    let status = delete_path(&s.state, &format!("/sources/{source}")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let erase = serde_json::json!({ "subject": owner, "action": "purge" });
+    let (status, resp) = post_json(&s.state, "/dsar", erase.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+
+    assert_eq!(ids(&s.state, "SELECT id FROM documents").len(), 1);
+    assert_eq!(send_returning(&s.state).await, "duplicate");
+    assert!(recall_finds_returning(&s.state).await);
+}

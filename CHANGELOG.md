@@ -13,6 +13,25 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-19 — a PDF whose source was deleted can be ingested again
+
+- **The bug.** `DELETE /sources/{id}` removed a PDF's text but left its row in
+  `documents`. Sending the same PDF to `/ingest/document` again answered
+  `duplicate` and stored nothing, so the text could not be brought back. A
+  source reconcile, a DSAR erasure and `/purge` left the same row.
+- **The fix.** The row now goes with the document's last stored text, in the
+  same transaction and with its own audit row. The same PDF sent again is
+  stored as new. A PDF whose text is still stored answers `duplicate` as before,
+  including text kept by a legal hold or because somebody else also sent it.
+- **Existing stores.** A row an earlier version left behind no longer counts as
+  a duplicate, so those PDFs can be sent again. No migration is needed.
+- **Also erased now.** The row kept the document's title and the sender's name
+  after that sender was erased. If somebody else also sent the PDF, the row now
+  passes to them, with their own name and title.
+- **Not covered.** When a legal hold freezes only some pages of a PDF, a DSAR
+  erases the other pages and the PDF still answers `duplicate`, so the erased
+  pages cannot be sent again until the hold is released and the erasure rerun.
+
 ## [Unreleased] — 2026-12-18 — deleting one document or person no longer deletes text somebody else also sent
 
 - **The bug.** A text is stored once, and the store remembered only its first

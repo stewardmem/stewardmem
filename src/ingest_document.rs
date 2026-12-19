@@ -45,6 +45,7 @@
 //! [`verify_document_header`] fails a header that claims otherwise. Scan-grade
 //! and layout-aware extraction are plans 05/06.
 
+use crate::service::chunk_support::DOCUMENT_IS_STATED;
 use sha2::{Digest, Sha256};
 
 /// The Tier-0 tier label. `ocr` is IMPROVE05's vocabulary; `docling` is
@@ -1409,12 +1410,17 @@ pub fn verify_document_header(markdown: &str, row: &DocumentRow) -> Result<(), S
 }
 
 /// Insert the document row (idempotent on sha256 — the UNIQUE index makes a
-/// re-ingest a lookup, handled by the route before it gets here). Returns the
-/// row id.
+/// re-ingest a lookup, handled by the route before it gets here). A leftover
+/// row [`find_document_by_sha`] skipped is replaced; one whose text is still
+/// stored fails on the index. Returns the row id.
 pub fn insert_document_row(
     tx: &rusqlite::Transaction<'_>,
     row: &DocumentRow,
 ) -> rusqlite::Result<i64> {
+    tx.execute(
+        &format!("DELETE FROM documents WHERE sha256 = ?1 AND NOT {DOCUMENT_IS_STATED}"),
+        [&row.sha256],
+    )?;
     tx.execute(
         "INSERT INTO documents
            (sha256, title, tier, extractor, extractor_version, pages,
@@ -1442,17 +1448,20 @@ pub fn insert_document_row(
     Ok(tx.last_insert_rowid())
 }
 
-/// Load a document row by content sha256 — the duplicate-path lookup.
+/// Load a document row by content sha256 — the duplicate-path lookup. A row
+/// whose text is gone is not a duplicate: withdrawals drop such rows, but
+/// earlier versions left them behind, and a delete that bypasses the purge core
+/// (a domain delete, an import revert) still can.
 pub fn find_document_by_sha(
     conn: &rusqlite::Connection,
     sha256: &str,
 ) -> rusqlite::Result<Option<DocumentRow>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, sha256, title, tier, extractor, extractor_version, pages,
                 layout_unverified, source, domain, owner, extracted_utc, markdown_sha256,
                 page_tiers, low_confidence_pages, ocr_engine
-         FROM documents WHERE sha256 = ?1",
-    )?;
+         FROM documents WHERE sha256 = ?1 AND {DOCUMENT_IS_STATED}"
+    ))?;
     let mut rows = stmt.query_map([sha256], |r| {
         Ok(DocumentRow {
             id: r.get(0)?,

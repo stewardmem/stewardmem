@@ -16,6 +16,9 @@
 //! - [`release`]: take one writer off the chunks that stay. If that writer was
 //!   the first, the next one's columns move onto the `knowledge` row, so no
 //!   title, path or note of the withdrawn writer is left behind.
+//! - [`settle_documents`]: a `documents` row says "this PDF is stored" and names
+//!   who sent it, so it goes with the PDF's last chunk and passes to the next
+//!   sender when the one it names is withdrawn.
 //!
 //! What moves and what stays. WHO said it, WHERE and under WHICH TERMS moves
 //! (source, owner, title, document position, scope, expiry, lawful basis, UMP
@@ -358,6 +361,7 @@ pub fn release(
         }
     }
     crate::service::purge::sweep_orphan_entities(tx, &touched)?;
+    settle_documents(tx, actor)?;
     audit(
         tx,
         crate::audit::AuditKind::Reconcile,
@@ -415,6 +419,65 @@ fn promote_next(tx: &Transaction<'_>, id: i64) -> Result<(), SupportError> {
         params![id, support_id, governance, pii],
     )?;
     tx.execute("DELETE FROM knowledge_support WHERE id = ?1", [support_id])?;
+    Ok(())
+}
+
+/// Whether the store still holds any text of a `documents` row: some chunk names
+/// the document's source, as first writer or a further one. The duplicate check
+/// (`ingest_document::find_document_by_sha`) and [`settle_documents`]
+/// share it, so the two cannot disagree.
+pub(crate) const DOCUMENT_IS_STATED: &str = "EXISTS(SELECT 1 FROM sources s
+             WHERE s.uri = 'document://' || documents.sha256
+               AND (EXISTS(SELECT 1 FROM knowledge WHERE source_id = s.id)
+                 OR EXISTS(SELECT 1 FROM knowledge_support WHERE source_id = s.id)))";
+
+/// Everyone who states a chunk of the `documents` row at hand, in the order
+/// [`promote_next`] hands it on. The source is matched inside each half so both
+/// use their `source_id` index; outside, SQLite scans all of `knowledge`.
+const DOCUMENT_WRITERS: &str = "(SELECT owner, title, 0 AS further, id FROM knowledge
+          WHERE source_id = (SELECT id FROM sources
+                              WHERE uri = 'document://' || documents.sha256)
+         UNION ALL
+         SELECT owner, title, 1, id FROM knowledge_support
+          WHERE source_id = (SELECT id FROM sources
+                              WHERE uri = 'document://' || documents.sha256))";
+
+/// Bring the `documents` rows in line with the chunks a withdrawal left. Every
+/// withdrawal calls this last, in its own transaction.
+///
+/// - A row whose text is gone is deleted. It would answer `duplicate` for a PDF
+///   the store no longer holds, and it names whoever was withdrawn.
+/// - A row whose text is stored, but no longer by the sender it names, takes
+///   the next sender's owner and title (the PDF's digest if they gave none).
+///
+/// A chunk kept by a legal hold still names its sender, so it changes nothing.
+pub fn settle_documents(tx: &Transaction<'_>, actor: &str) -> Result<(), SupportError> {
+    let dropped = tx.execute(
+        &format!("DELETE FROM documents WHERE NOT {DOCUMENT_IS_STATED}"),
+        [],
+    )?;
+    // Every row left has a writer, so the inner SELECT always finds one.
+    let passed_on = tx.execute(
+        &format!(
+            "UPDATE documents SET (owner, title) =
+                 (SELECT w.owner, COALESCE(w.title, documents.sha256)
+                    FROM {DOCUMENT_WRITERS} w ORDER BY w.further, w.id LIMIT 1)
+              WHERE NOT EXISTS(
+                  SELECT 1 FROM {DOCUMENT_WRITERS} w WHERE w.owner IS documents.owner)"
+        ),
+        [],
+    )?;
+    for (what, rows) in [("dropped", dropped), ("passed_on", passed_on)] {
+        if rows > 0 {
+            audit(
+                tx,
+                crate::audit::AuditKind::Reconcile,
+                actor,
+                "documents",
+                &format!("document_rows_{what}:{rows}"),
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -546,6 +609,59 @@ mod tests {
         // Lineage asks only whether anybody else is recorded.
         let s = split(&tx, Party::FirstWriter, &ids).unwrap();
         assert_eq!(s.delete, vec![alone]);
+    }
+
+    /// A PDF two people sent is stored until the second one is withdrawn too.
+    /// The row names the first sender only while some text is still in their
+    /// name (a page a legal hold froze), and each change leaves its evidence.
+    #[test]
+    fn a_document_row_follows_its_senders() {
+        let mut conn = db();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO documents(sha256, title, tier, extractor, extractor_version, pages,
+                                   source, owner, extracted_utc, markdown_sha256)
+             VALUES ('abc', 'alice', 'text-layer', 'x', '1', 1, 'document', 'alice', 'now', 'm')",
+            [],
+        )
+        .unwrap();
+        let uri = "document://abc";
+        let src = crate::sources::upsert_source(&tx, uri, "document", None).unwrap();
+        let pages = ["page one", "page two"].map(|text| {
+            let id = chunk(&tx, text, Some("alice"));
+            tx.execute(
+                "UPDATE knowledge SET source_id = ?1 WHERE id = ?2",
+                [src, id],
+            )
+            .unwrap();
+            id
+        });
+        record_same_document(&tx, uri, Some("bob"), "bob's copy", "imported").unwrap();
+        let named = || -> (String, String) {
+            tx.query_row("SELECT owner, title FROM documents", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+        };
+        let audited = "SELECT COUNT(*) FROM audit_events WHERE kind = 'reconcile'";
+
+        release(&tx, Party::Owner("alice"), &pages[..1], "api").unwrap();
+        assert_eq!(
+            named(),
+            ("alice".into(), "alice".into()),
+            "page two is hers"
+        );
+        let before = count(&tx, audited);
+        release(&tx, Party::Owner("alice"), &pages[1..], "api").unwrap();
+        assert_eq!(named(), ("bob".into(), "bob's copy".into()));
+        assert_eq!(count(&tx, audited), before + 2, "the row and the release");
+
+        let bob = Party::Owner("bob");
+        assert_eq!(split(&tx, bob, &pages).unwrap().delete, pages);
+        let before = count(&tx, audited);
+        crate::service::purge::purge_chunk_ids(&tx, &pages, 0, "explicit", None).unwrap();
+        assert_eq!(count(&tx, "SELECT COUNT(*) FROM documents"), 0);
+        assert_eq!(count(&tx, audited), before + 1);
     }
 
     /// Schema-driven: every writer column of `knowledge_support` lands on the

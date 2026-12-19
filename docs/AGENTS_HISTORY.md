@@ -16775,3 +16775,42 @@ Left open, with reasons:
 - Seen while testing, not caused here: the signal `draft_approve_*` tests race
   the quorum tests over `BRAIN_APPROVAL_QUORUM` (two different locks), the
   flake the 1.29.41 record already names.
+
+## 2026-12-19 — a withdrawn PDF can be ingested again
+
+Closes the second item the 2026-12-18 record left open. Reproduced first, over
+HTTP: ingest a PDF, delete its source, send it again, `duplicate` and no text.
+
+The choice was to remove the `documents` row on withdrawal or to let the
+duplicate check ignore it. Both, from one predicate
+(`chunk_support::DOCUMENT_IS_STATED`: some chunk names the document's source):
+
+- Withdrawal removes the row, because it holds the title and the sender's
+  name. Ignoring it would leave both behind after a DSAR.
+- The duplicate check ignores a row with no text, because stores already hold
+  such rows, and a domain delete or an import revert does not pass the purge
+  core. The next ingest of that PDF replaces the row.
+- "Its source is marked deleted" was not enough as a test: a DSAR and `/purge`
+  remove the chunks and leave the source `active`.
+- `settle_documents` runs at the end of `purge_chunk_ids`, `release` and
+  the source sweep, in the caller's transaction, and writes an audit row when
+  it removes something. A chunk under a legal hold still names the source, so
+  its document's row stays.
+- It also hands a row on: when the sender it names states none of the PDF's
+  text any more and somebody else does, the row takes that sender's owner and
+  title, in the order the chunks pass on.
+
+Left open:
+
+- A hold on some pages of a PDF: a DSAR erases the rest, the row stays as the
+  held pages' provenance, and the PDF answers `duplicate` until the hold is
+  released and the erasure rerun.
+- A PDF two people sent: the `sources` row keeps the title the first one gave
+  it after they are erased (it never holds their name).
+- A domain delete leaves its `documents` rows in the table (ignored by the
+  duplicate check, but still holding title and owner).
+
+Gates: 137 test binaries, one failure not from this change:
+`scrim::r73_register_rows_carry_a_disposition` fails on `main` since `3bac569f`
+(`AUDIT.md`) and passes with that file as it was before. The badge counts it as
+passing. clippy (default and `bench,migrate`), fmt and the lipstyk gate clean.

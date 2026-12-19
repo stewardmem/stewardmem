@@ -186,7 +186,11 @@ per-line split is the parse the pins test.)
 
 ## 3 · The document row
 
-Table `documents` — one row per ingested PDF, keyed by content sha256:
+Table `documents` — one row per ingested PDF, keyed by content sha256. The row
+lives as long as some chunk names the document's source. Deleting the source or
+erasing its last sender removes the row with the text, and the same PDF sent
+again is then stored as new. If somebody else also sent the PDF, the row passes
+to them, with their `owner` and `title`:
 
 | Column | Meaning |
 |---|---|
