@@ -82,6 +82,7 @@ pub mod entity_collisions;
 pub mod forget;
 pub mod gate;
 pub mod ingest;
+pub mod jobs;
 pub mod journey;
 pub mod lifecycle;
 pub mod policy_anchor;

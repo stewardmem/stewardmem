@@ -829,6 +829,13 @@ pub fn bootstrap() -> Result<BootOutcome> {
         model.store_dim(),
     )?;
     info!("Migration complete (embedding_dim = {})", model.store_dim());
+    let tidied = crate::service::jobs::tidy(
+        &*pool.get().context("job ledger tidy failed")?,
+        jiff::Timestamp::now().as_second(),
+    );
+    if let Err(e) = tidied {
+        warn!("the job ledger was not tidied at start: {e}");
+    }
 
     // ── the embedding-space witness (log-only) ────────────────────────
     // Immediately after the rerank warm block's boot window (still

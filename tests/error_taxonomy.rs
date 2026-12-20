@@ -175,6 +175,7 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
         "service",
         "display",
     ),
+    ("JobError", "service/jobs.rs", "service", "display"),
     ("WfmError", "bin_common/wfm_import.rs", "service", "display"),
     // IMPROVE04's extraction core. `service` category: the extraction
     // service's failure contract. Both render fixed-prefix strings — the

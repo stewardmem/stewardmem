@@ -1157,8 +1157,14 @@ fn r45_0_correction_leaves_the_audit_chain_module_byte_untouched() {
 // law, the hash-only detail vocabulary) and the module's own battery
 // (keyed hash, tamper controls, genesis + head pins) is untouched and
 // still green.
+// RE-PINNED 2026-12-20 (the job ledger): the touch is ONE enum variant + its
+// as_str arm — `AuditKind::Job`, one row per job create, stored report, end
+// and sweep (the Work/Watch precedent exactly); NO verdict, key, epoch,
+// chain-link, scheme, check, or audit-row WRITE shape moved. The rows are
+// pinned in src/service/jobs.rs's tests (the in-tx CHECKED form, the detail
+// vocabulary, and no job text in a row).
 const CHAIN_MODULE_SHA256: &str =
-    "44165222fe0fcb358ae5a04c30d983b94b89a40c956b4a740fddfb0151d16368";
+    "3749f97461bc734a1f3370daeffbe19b8ec6b3a640374d0a0943ada506a1f156";
 // (Movement history, each its own round with its own red-first battery, the
 // R45-0 pin's own law: IMPROVE16 added `AuditKind::DocCorrection` — the
 // per-call accounting kind, no verdict/key/epoch/link/scheme/check/row-write

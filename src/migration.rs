@@ -3555,8 +3555,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.40')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.40';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.41')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.41';",
         [],
     )?;
 
@@ -4220,6 +4220,26 @@ pub fn run_migration_with_store_dim(
         "CREATE TABLE IF NOT EXISTS idx_rels_unique(
             this_store_needs_a_build_with_schema_1_32_40_or_newer INTEGER
          );",
+    )?;
+
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS jobs(
+            id          TEXT PRIMARY KEY,
+            kind        TEXT NOT NULL CHECK(kind IN ('import','reindex','coding','index','mirror')),
+            state       TEXT NOT NULL CHECK(state IN
+                          ('queued','running','waiting_approval','completed','failed','cancelled')),
+            phase       TEXT NOT NULL DEFAULT '',
+            done        INTEGER NOT NULL DEFAULT 0,
+            total       INTEGER NOT NULL DEFAULT 0,
+            message     TEXT NOT NULL DEFAULT '',
+            source      TEXT NOT NULL CHECK(source IN ('api','shell','surface')),
+            owner       TEXT NOT NULL,
+            error       TEXT NOT NULL DEFAULT '',
+            created_at  INTEGER NOT NULL,
+            updated_at  INTEGER NOT NULL,
+            finished_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS jobs_updated ON jobs(updated_at);",
     )?;
 
     let leftover = crate::service::reindex::drop_leftover_vectors(db)?;
