@@ -67,6 +67,7 @@ pub mod sources;
 pub mod suggest;
 pub mod transfers;
 pub mod ump;
+pub mod ump_file;
 pub mod ump_ops;
 pub mod valet;
 pub mod verify;

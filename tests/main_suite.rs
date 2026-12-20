@@ -7606,6 +7606,10 @@ Final paragraph after the rule.";
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/grants.rs"
                             )),
+                            "ump_file" => include_str!(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/src/handlers/ump_file.rs"
+                            )),
                             "work_targets" => include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/work_targets.rs"
@@ -8563,6 +8567,14 @@ Final paragraph after the rule.";
             env!("CARGO_MANIFEST_DIR"),
             "/src/handlers/grants.rs"
         ));
+        let ump_file_src = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/handlers/ump_file.rs"
+        ));
+        let ump_file_core = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/service/ump_file.rs"
+        ));
         let audit_src = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/server/router/core.rs"
@@ -8703,6 +8715,8 @@ Final paragraph after the rule.";
             (jobs_src, "job_json", "sanitize_read"),
             (grants_src, "grant_json", "sanitize_read"),
             (grants_src, "project_json", "sanitize_read"),
+            (ump_file_src, "file_json", "sanitize_ump_row_for_read"),
+            (ump_file_core, "file_body", "sanitize_read"),
         ];
         for (src, name, seam) in sites {
             let body = handler_body(src, name)

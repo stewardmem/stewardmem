@@ -290,6 +290,8 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/ump/capabilities",
     "/ump/remember",
     "/ump/memory/{id}",
+    "/ump/manifest",
+    "/ump/file/{id}",
     "/ump/recall",
     "/ump/revise",
     "/ump/forget",
@@ -644,6 +646,8 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // feedback, Read for recall/get/subscribe, Admin for audit.
     ("/ump/remember", "Write"),
     ("/ump/memory/{id}", "Read"),
+    ("/ump/manifest", "Read"),
+    ("/ump/file/{id}", "Read"),
     ("/ump/recall", "Read"),
     ("/ump/revise", "Write"),
     ("/ump/forget", "Write"),

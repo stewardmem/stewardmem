@@ -607,7 +607,9 @@ fn r48_the_route_tables_are_unchanged() {
     // +4 rows (251): the folder grants (2026-12-20) — /grants, /grants/{id},
     // /grants/{id}/report and /coding/projects. Additive; a named act, not
     // drift.
-    const OPEN_ROUTES: usize = 251;
+    // +2 rows (253): the records as files (2026-12-20) — /ump/manifest and
+    // /ump/file/{id}. Additive; a named act, not drift.
+    const OPEN_ROUTES: usize = 253;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -659,7 +661,9 @@ fn r48_the_route_tables_are_unchanged() {
     // /grants, the Write on /grants/{id} and on its report, the Read on
     // /coding/projects. A `coding` grant asks for Admin in the handler. A named
     // act, not drift.
-    const OPEN_GATES: usize = 245;
+    // +2 rows (247): the records as files (2026-12-20) — a Read on each of
+    // /ump/manifest and /ump/file/{id}. A named act, not drift.
+    const OPEN_GATES: usize = 247;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {

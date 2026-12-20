@@ -4027,6 +4027,95 @@ paths:
                 description: 'the record is re-verified on read; a row whose stored integrity fails verification is treated as absent; other owners'' rows are §2.7-redacted'
         "404":
           description: not_found
+  /ump/manifest:
+    get:
+      summary: The records a folder of files should hold
+      operationId: listManifest
+      description: >
+        Ids and stamps only, never text, in id order. Current records only: a
+        forgotten, replaced or expired record is not listed, so a file whose
+        id is missing here belongs to a record that is gone. Each caller sees
+        what `/export` would give it.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: cursor
+          in: query
+          description: The `next_cursor` of the page before this one.
+          schema: { type: integer, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ids, withheld, next_cursor]
+                additionalProperties: false
+                properties:
+                  ids:
+                    type: array
+                    maxItems: 1000
+                    items:
+                      type: object
+                      required: [id, updated]
+                      additionalProperties: false
+                      properties:
+                        id: { type: integer }
+                        updated:
+                          type: string
+                          description: >
+                            An opaque stamp. It changes whenever the text or
+                            the name of the record's file would.
+                  withheld:
+                    type: integer
+                    minimum: 0
+                    description: >
+                      How many current records of this page are not listed: the
+                      caller may not read them, or they are marked not
+                      exportable. Add the pages up for the whole.
+                  next_cursor:
+                    type: integer
+                    nullable: true
+                    description: Null on the last page.
+        "400": { description: manifest_limit_invalid }
+        "401": { description: The bearer was refused. }
+  /ump/file/{id}:
+    get:
+      summary: One current record as a Markdown file
+      operationId: readRecordFile
+      description: >
+        A copy to read, not a backup: the title as the heading, the text, and
+        the record's id as the last line. It has no front matter and names no
+        owner. `GET /export?format=ump-md` is the form that restores.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, content]
+                additionalProperties: false
+                properties:
+                  id: { type: integer }
+                  name:
+                    type: string
+                    description: >
+                      A file name in plain ASCII, the same for one record until
+                      its title changes, and different for every record.
+                  content: { type: string }
+        "401": { description: The bearer was refused. }
+        "403": { description: record_withheld }
+        "404": { description: record_not_found }
   /ump/recall:
     post:
       summary: Ranked recall with per-result signals (v1.17.3 M2, UMP §3.2)

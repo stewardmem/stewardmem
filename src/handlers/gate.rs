@@ -3400,7 +3400,7 @@ pub async fn export(
 /// no owner is personal + shared → redacted; `redact_owner == None` (loopback/
 /// opaque) sees everything. Used by the JSON `/export` body and the UMP
 /// renderer — one rule, two consumers.
-fn should_redact(row_owner: Option<&str>, redact_owner: Option<&str>) -> bool {
+pub(super) fn should_redact(row_owner: Option<&str>, redact_owner: Option<&str>) -> bool {
     redact_owner.is_some() && row_owner.map(|o| Some(o) != redact_owner).unwrap_or(true)
 }
 

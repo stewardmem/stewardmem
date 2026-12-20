@@ -811,6 +811,7 @@ const EMPTY_SAFE_200: &[&str] = &[
     "/jobs",
     "/grants",
     "/coding/projects",
+    "/ump/manifest",
     "/ops/agents/bom",
     "/parcels",
     "/kcs/articles",

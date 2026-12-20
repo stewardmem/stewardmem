@@ -1906,6 +1906,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ump/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The records a folder of files should hold
+         * @description Ids and stamps only, never text, in id order. Current records only: a forgotten, replaced or expired record is not listed, so a file whose id is missing here belongs to a record that is gone. Each caller sees what `/export` would give it.
+         */
+        get: operations["listManifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ump/file/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One current record as a Markdown file
+         * @description A copy to read, not a backup: the title as the heading, the text, and the record's id as the last line. It has no front matter and names no owner. `GET /export?format=ump-md` is the form that restores.
+         */
+        get: operations["readRecordFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ump/recall": {
         parameters: {
             query?: never;
@@ -10747,6 +10787,102 @@ export interface operations {
                 };
             };
             /** @description not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listManifest: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before this one. */
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ids: {
+                            id: number;
+                            /** @description An opaque stamp. It changes whenever the text or the name of the record's file would. */
+                            updated: string;
+                        }[];
+                        /** @description How many current records of this page are not listed: the caller may not read them, or they are marked not exportable. Add the pages up for the whole. */
+                        withheld: number;
+                        /** @description Null on the last page. */
+                        next_cursor: number | null;
+                    };
+                };
+            };
+            /** @description manifest_limit_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readRecordFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        /** @description A file name in plain ASCII, the same for one record until its title changes, and different for every record. */
+                        name: string;
+                        content: string;
+                    };
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description record_withheld */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description record_not_found */
             404: {
                 headers: {
                     [name: string]: unknown;

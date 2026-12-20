@@ -205,6 +205,8 @@ packs do not ride the envelope.
 | POST | `/ump/remember` · `/ump/revise` · `/ump/forget` · `/ump/feedback` | Record / patch / soft-delete / outcome-feedback |
 | POST | `/ump/recall` | Ranked recall with per-result signals |
 | GET | `/ump/memory/{id}` | Read one record with on-read integrity re-verification |
+| GET | `/ump/manifest` | The current records as `{ids: [{id, updated}], withheld, next_cursor}`, at most 1,000 a page (`cursor`, `limit`). `updated` changes whenever the record's file would. A forgotten, replaced or expired record is not listed; `withheld` counts the ones on the page that the caller may not read or that are marked not exportable |
+| GET | `/ump/file/{id}` | One current record as a Markdown file: `{id, name, content}`. The title is the heading, the record's id is the last line, and there is no front matter. `record_withheld` when it is held back from the caller |
 | GET | `/ump/subscribe` | SSE broadcast of memory events |
 | POST | `/ump/audit` · GET `/ump/audit/verify` | UMP-scoped audit row family + chain verification. Since v1.28.67 "Pin" the verify response carries the additive `integrity` census `{verified, signed, hash_only}` over the UMP record population under the current serve posture, plus `note: hash_only_records_present` when the operator key exists and hash-only records were seen (visibility, not gating) |
 
