@@ -10,6 +10,8 @@ use axum::http::StatusCode;
 use axum::response::sse::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
 
 use super::{HandlerError, authorize, owner_scope, owner_stamp, typed_body};
 use crate::AppState;
@@ -295,6 +297,37 @@ pub async fn job_events(
     ))
 }
 
+fn end_job(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    actor: &str,
+    id: &str,
+    ending: &Ending<'_>,
+) {
+    let scope = OwnerScope::unrestricted();
+    let by = Caller {
+        scope: &scope,
+        actor,
+    };
+    match jobs::finish(conn, &by, id, ending, now().as_second()) {
+        Ok(job) => announce(state, &job),
+        Err(JobError::StateInvalid) => tracing::debug!("the job had already ended"),
+        Err(e) => tracing::warn!("a job's end was not recorded: {e}"),
+    }
+}
+
+pub(crate) fn settle_coding(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    proposal: i64,
+    actor: &str,
+    ending: &Ending<'_>,
+) {
+    if let Some(id) = crate::service::coding_change_set::job_of(conn, proposal) {
+        end_job(state, conn, actor, &id, ending);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct KernelJob {
     state: Arc<AppState>,
@@ -355,14 +388,67 @@ impl KernelJob {
         self.act(|by| jobs::progress(conn, by, &self.id, &report, now().as_millisecond()))
     }
 
-    pub(crate) fn end(&self, conn: &rusqlite::Connection, ending: &Ending<'_>) {
-        let ended =
-            self.act(|by| jobs::finish(conn, by, &self.id, ending, now().as_second()).map(Some));
-        match ended {
-            Ok(()) => {}
-            Err(JobError::StateInvalid) => tracing::debug!("the job had already ended"),
-            Err(e) => tracing::warn!("a job's end was not recorded: {e}"),
+    pub(crate) fn await_approval(&self, conn: &rusqlite::Connection) -> Result<(), JobError> {
+        self.act(|by| jobs::await_approval(conn, by, &self.id, now().as_second()).map(Some))
+    }
+
+    pub(crate) async fn close(&self, state: JobState, error: &str, done: i64) {
+        let (job, error) = (self.clone(), error.to_owned());
+        let closed = blocking(move || {
+            let conn = job.state.pool.get().map_err(HandlerError::db_down)?;
+            let ending = Ending::new(state, &error).after(done);
+            end_job(&job.state, &conn, &job.owner, &job.id, &ending);
+            Ok(())
+        })
+        .await;
+        if let Err(e) = closed {
+            tracing::warn!("a job's end was not recorded: {}", e.inner.message);
         }
+    }
+
+    pub(crate) async fn note(&self, phase: &'static str, done: i64) {
+        let job = self.clone();
+        let noted = blocking(move || {
+            let conn = job.state.pool.get().map_err(HandlerError::db_down)?;
+            Ok(job.report(&conn, phase, done, 0)?)
+        })
+        .await;
+        if let Err(e) = noted {
+            tracing::debug!("a job report was not recorded: {}", e.inner.message);
+        }
+    }
+
+    pub(crate) fn cancels(
+        &self,
+        run: CancellationToken,
+        mut live: tokio::sync::broadcast::Receiver<Arc<Job>>,
+    ) {
+        let job = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let state = match live.recv().await {
+                    Ok(seen) if seen.id == job.id => seen.state,
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => job.stored_state().await,
+                    Err(RecvError::Closed) => return,
+                };
+                if state == JobState::Cancelled {
+                    run.cancel();
+                }
+                if !state.is_working() {
+                    return;
+                }
+            }
+        });
+    }
+
+    async fn stored_state(&self) -> JobState {
+        let job = self.clone();
+        let stored = blocking(move || {
+            let conn = job.state.pool.get().map_err(HandlerError::db_down)?;
+            Ok(jobs::find(&conn, &OwnerScope::unrestricted(), &job.id)?.state)
+        });
+        stored.await.unwrap_or(JobState::Running)
     }
 
     pub(crate) async fn reindex(self) -> Result<Reindexed, String> {
@@ -372,16 +458,7 @@ impl KernelJob {
             .map_err(|e| format!("task join error: {e}"))
             .and_then(|r| r.map_err(|e| e.to_string()));
         if let Err(why) = &outcome {
-            let why = why.clone();
-            let recorded = blocking(move || {
-                let conn = self.state.pool.get().map_err(HandlerError::db_down)?;
-                self.end(&conn, &Ending::failed(&why));
-                Ok(())
-            })
-            .await;
-            if let Err(e) = recorded {
-                tracing::warn!("a failed reindex was not recorded: {}", e.inner.message);
-            }
+            self.close(JobState::Failed, why, 0).await;
         }
         outcome
     }
@@ -406,7 +483,8 @@ impl KernelJob {
         )?;
         crate::domain_router::recompute_all_centroids(&self.state.pool)?;
         if !cancelled.get() {
-            self.end(&conn, &Ending::completed());
+            let ending = Ending::new(JobState::Completed, "");
+            end_job(&self.state, &conn, &self.owner, &self.id, &ending);
         }
         Ok(Reindexed {
             reembedded,

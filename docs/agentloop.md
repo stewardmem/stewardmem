@@ -692,7 +692,15 @@ changes, then exactly one `run_ended` or `error`.
 - A tool's output reaches the chat only as `tool_effect.preview`, sanitized.
   It never appears in `delta`.
 - Errors inside the stream are `coding_run_failed` (the run failed or ended
-  without its end record) and `coding_change_set_refused`.
+  without its end record), `coding_run_cancelled` (its job was cancelled) and
+  `coding_change_set_refused`.
+
+**The run is a job.** A run that starts opens a `coding` job (`GET /jobs`,
+`GET /jobs/events`). Its `done` is the number of tool effects so far.
+`POST /jobs/{id}/cancel` ends the run, files nothing and removes the copy.
+A run that files a change set waits in the phase `review` as
+`waiting_approval`. The approval that applies the change completes the job; a
+rejection or an expiry cancels it, and it can no longer be cancelled by hand.
 
 **4. The approval (C3).** A run that ends with changes files them as a pending
 `coding_change_set` proposal. The change set is screened for injection when it

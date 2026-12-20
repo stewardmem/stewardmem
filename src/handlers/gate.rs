@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use crate::handlers::auth::{OptCapability, OptPrincipal};
 use crate::handlers::{HandlerError, MAX_SOURCE_PROMPT};
+use crate::service::jobs::{Ending, JobState};
 use crate::service::review::{MAX_PROPOSALS, ProposalView};
 
 /// cap on `/export` row count. The export buffers every row into
@@ -989,6 +990,28 @@ fn crew_skills_err(e: crate::workflow::crew::CrewError) -> HandlerError {
     }
 }
 
+fn refuse_expired(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> Result<(), HandlerError> {
+    let now = jiff::Timestamp::now().as_second();
+    let Some(created_at) = crate::service::review::pending_created_at(conn, id) else {
+        return Ok(());
+    };
+    let fresh = crate::service::review::expire_if_stale(conn, id, created_at, now)
+        .map_err(|e| HandlerError::internal(e.to_string()))?;
+    if fresh {
+        return Ok(());
+    }
+    let expired = Ending::new(JobState::Cancelled, "proposal_expired");
+    super::jobs::settle_coding(state, conn, id, "api", &expired);
+    Err(HandlerError::bad_request(
+        "proposal_expired",
+        "proposal aged out of the review window (TTL), refused",
+    ))
+}
+
 pub async fn approve_proposal(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
@@ -1036,21 +1059,7 @@ pub async fn approve_proposal(
         // race that was previously caught only by the content_hash UNIQUE index
         // (which surfaced as a generic 500 to the loser).
         // refuse to act on an expired proposal (audits + rejects it).
-        let created_at = crate::service::review::pending_created_at(&conn, id);
-        if let Some(created_at) = created_at
-            && !crate::service::review::expire_if_stale(
-                &conn,
-                id,
-                created_at,
-                jiff::Timestamp::now().as_second(),
-            )
-            .map_err(|e| HandlerError::internal(e.to_string()))?
-        {
-                return Err(HandlerError::bad_request(
-                    "proposal_expired",
-                    "proposal aged out of the review window (TTL), refused",
-                ));
-            }
+        refuse_expired(&alert_state, &conn, id)?;
 
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1154,6 +1163,8 @@ pub async fn approve_proposal(
                     HandlerError::bad_request(e.code(), e.message())
                 }
             })?;
+            let applied_job = Ending::new(JobState::Completed, "");
+            super::jobs::settle_coding(&alert_state, &conn, id, &actor, &applied_job);
             return Ok(serde_json::json!({
                 "id": id,
                 "status": "approved",
@@ -2535,21 +2546,7 @@ pub async fn reject_proposal(
     let updated = tokio::task::spawn_blocking(move || -> Result<usize, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         // refuse to act on an expired proposal (audits + rejects it).
-        let stale_created_at = crate::service::review::pending_created_at(&conn, id);
-        if let Some(created_at) = stale_created_at
-            && !crate::service::review::expire_if_stale(
-                &conn,
-                id,
-                created_at,
-                jiff::Timestamp::now().as_second(),
-            )
-            .map_err(|e| HandlerError::internal(e.to_string()))?
-        {
-            return Err(HandlerError::bad_request(
-                "proposal_expired",
-                "proposal aged out of the review window (TTL), refused",
-            ));
-        }
+        refuse_expired(&alert_state, &conn, id)?;
         // Crew presence rides the reviewer's own write transaction: the
         // rejection and its presence bump commit atomically or not at all.
         let now_ts = jiff::Timestamp::now().as_second();
@@ -2598,6 +2595,8 @@ pub async fn reject_proposal(
                 id,
                 &crate::config::coding_projects(),
             );
+            let rejected = Ending::new(JobState::Cancelled, "");
+            super::jobs::settle_coding(&alert_state, &conn, id, &actor_label, &rejected);
             // the conversation-event producer — `proposal/decided`
             // (terminal) after the rejection committed; the digest rides the
             // stored row so the node converges without its open event.
@@ -2728,21 +2727,7 @@ pub async fn edit_proposal(
             // Same stale/expiry discipline as approve/reject:
             // the TTL check + expiration audit land on the raw autocommit conn
             // BEFORE the tx, then the tx re-checks `status='pending'`.
-            let created_at = crate::service::review::pending_created_at(&conn, id);
-            if let Some(ct) = created_at
-                && !crate::service::review::expire_if_stale(
-                    &conn,
-                    id,
-                    ct,
-                    jiff::Timestamp::now().as_second(),
-                )
-                .map_err(|e| HandlerError::internal(e.to_string()))?
-            {
-                return Err(HandlerError::bad_request(
-                    "proposal_expired",
-                    "proposal aged out of the review window (TTL), refused",
-                ));
-            }
+            refuse_expired(&state, &conn, id)?;
 
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

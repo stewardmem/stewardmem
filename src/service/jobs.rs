@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -161,19 +163,24 @@ pub struct Ending<'a> {
 }
 
 impl<'a> Ending<'a> {
-    pub fn completed() -> Self {
+    pub fn new(state: JobState, error: &'a str) -> Self {
         Ending {
-            state: JobState::Completed,
-            error: "",
+            state,
+            error,
             last: None,
         }
     }
 
-    pub fn failed(error: &'a str) -> Self {
+    pub fn after(self, done: i64) -> Self {
+        let last = Report {
+            phase: "",
+            done,
+            total: 0,
+            message: "",
+        };
         Ending {
-            state: JobState::Failed,
-            error,
-            last: None,
+            last: Some(last),
+            ..self
         }
     }
 }
@@ -606,9 +613,11 @@ pub fn unfinished(conn: &Connection, scope: &OwnerScope) -> Result<Vec<Job>, Job
     listed(conn, scope, "finished_at IS NULL", MAX_LISTED_JOBS)
 }
 
-fn was_interrupted(job: &Job, now: i64) -> bool {
-    job.state.is_working()
-        && (job.kind.runs_in_the_kernel() || now - job.updated_at > REPORTER_SILENCE_SECS)
+fn was_interrupted(job: &Job, under_review: &HashSet<String>, now: i64) -> bool {
+    if job.state == JobState::WaitingApproval {
+        return !under_review.contains(&job.id);
+    }
+    job.kind.runs_in_the_kernel() || now - job.updated_at > REPORTER_SILENCE_SECS
 }
 
 pub fn close_interrupted(conn: &Connection, now: i64) -> Result<usize, JobError> {
@@ -619,9 +628,10 @@ pub fn close_interrupted(conn: &Connection, now: i64) -> Result<usize, JobError>
             ))?
             .query_map([], read)?
             .collect::<rusqlite::Result<_>>()?;
+        let under_review = crate::service::coding_change_set::jobs_under_review(tx)?;
         let mut closed = 0;
         for job in open {
-            if was_interrupted(&job, now) {
+            if was_interrupted(&job, &under_review, now) {
                 end(tx, "kernel", job, JobState::Failed, "job_interrupted", now)?;
                 closed += 1;
             }
@@ -682,14 +692,6 @@ mod tests {
         }
     }
 
-    fn to(state: JobState, error: &str) -> Ending<'_> {
-        Ending {
-            state,
-            error,
-            last: None,
-        }
-    }
-
     fn evidence_rows(conn: &Connection, detail: &str) -> i64 {
         conn.query_row(
             "SELECT COUNT(*) FROM audit_events WHERE kind = 'job' AND detail_hash = ?1",
@@ -713,8 +715,14 @@ mod tests {
             .expect("progress")
             .expect("a first phase always writes");
         assert_eq!((job.state, job.done, job.total), (JobState::Running, 3, 10));
-        let job =
-            finish(&conn, &by, &job.id, &to(JobState::Completed, ""), NOW + 9).expect("finish");
+        let job = finish(
+            &conn,
+            &by,
+            &job.id,
+            &Ending::new(JobState::Completed, ""),
+            NOW + 9,
+        )
+        .expect("finish");
         assert_eq!(job.state, JobState::Completed);
         assert_eq!(job.done, 10, "a completed job did every unit of its total");
         assert_eq!(job.finished_at, Some(NOW + 9));
@@ -738,7 +746,14 @@ mod tests {
         assert_eq!(cancelled.state, JobState::Cancelled);
         assert_eq!(evidence_rows(&conn, "job_finish cancelled"), 1);
         for refused in [
-            finish(&conn, &by, &job.id, &to(JobState::Completed, ""), NOW).err(),
+            finish(
+                &conn,
+                &by,
+                &job.id,
+                &Ending::new(JobState::Completed, ""),
+                NOW,
+            )
+            .err(),
             progress(&conn, &by, &job.id, &at("reading", 1, 2), NOW_MS).err(),
             await_approval(&conn, &by, &job.id, NOW).err(),
         ] {
@@ -766,7 +781,7 @@ mod tests {
             JobState::WaitingApproval,
         ] {
             assert_eq!(
-                finish(&conn, &by, &job.id, &to(state, ""), NOW)
+                finish(&conn, &by, &job.id, &Ending::new(state, ""), NOW)
                     .expect_err("not an end")
                     .code(),
                 "job_state_invalid"
@@ -786,7 +801,7 @@ mod tests {
         progress(&conn, &by, &id, &at("reading", 1, 10), NOW_MS).expect("progress");
         let ending = |done| Ending {
             last: Some(at("reading", done, 10)),
-            ..to(JobState::Failed, "disk full")
+            ..Ending::new(JobState::Failed, "disk full")
         };
         for (done, name) in [(0, None), (11, Some("job_progress_non_monotonic"))] {
             if let Some(name) = name {
@@ -824,7 +839,14 @@ mod tests {
             cancel(&conn, &by, &job.id, NOW).expect_err("waits").code(),
             "job_not_cancellable"
         );
-        finish(&conn, &by, &job.id, &to(JobState::Completed, ""), NOW).expect("applied");
+        finish(
+            &conn,
+            &by,
+            &job.id,
+            &Ending::new(JobState::Completed, ""),
+            NOW,
+        )
+        .expect("applied");
     }
 
     #[test]
@@ -944,7 +966,8 @@ mod tests {
         };
         let id = started(&conn, JobKind::Import, "ada").id;
         let why = format!("a\u{200b}b{}", "語".repeat(400));
-        let job = finish(&conn, &by, &id, &to(JobState::Failed, &why), NOW).expect("finish");
+        let job =
+            finish(&conn, &by, &id, &Ending::new(JobState::Failed, &why), NOW).expect("finish");
         assert_eq!(job.state, JobState::Failed);
         assert!(job.error.len() <= MAX_ERROR_BYTES);
         assert!(job.error.starts_with("ab語"), "{}", job.error);
@@ -965,7 +988,7 @@ mod tests {
             find(&conn, &bob, &id).err(),
             progress(&conn, &by, &id, &at("reading", 0, 0), NOW_MS).err(),
             await_approval(&conn, &by, &id, NOW).err(),
-            finish(&conn, &by, &id, &to(JobState::Completed, ""), NOW).err(),
+            finish(&conn, &by, &id, &Ending::new(JobState::Completed, ""), NOW).err(),
             cancel(&conn, &by, &id, NOW).err(),
             find(&conn, &bob, "no-such-job").err(),
         ] {
@@ -992,7 +1015,14 @@ mod tests {
             actor: "ada",
         };
         let ended = started(&conn, JobKind::Mirror, "ada").id;
-        finish(&conn, &by, &ended, &to(JobState::Completed, ""), NOW).expect("finish");
+        finish(
+            &conn,
+            &by,
+            &ended,
+            &Ending::new(JobState::Completed, ""),
+            NOW,
+        )
+        .expect("finish");
         for _ in 0..MAX_LISTED_JOBS + 1 {
             started(&conn, JobKind::Mirror, "ada");
         }
@@ -1021,7 +1051,14 @@ mod tests {
             "reindex_already_running"
         );
         started(&conn, JobKind::Import, "bob");
-        finish(&conn, &by, &first, &to(JobState::Failed, "stopped"), NOW).expect("finish");
+        finish(
+            &conn,
+            &by,
+            &first,
+            &Ending::new(JobState::Failed, "stopped"),
+            NOW,
+        )
+        .expect("finish");
         started(&conn, JobKind::Reindex, "bob");
     }
 
@@ -1038,7 +1075,14 @@ mod tests {
         for (finished, when) in [(true, bound - 1), (true, bound), (false, bound - 1)] {
             let job = create(&conn, JobKind::Import, JobSource::Shell, "ada", when).expect("job");
             if finished {
-                finish(&conn, &by, &job.id, &to(JobState::Completed, ""), when).expect("finish");
+                finish(
+                    &conn,
+                    &by,
+                    &job.id,
+                    &Ending::new(JobState::Completed, ""),
+                    when,
+                )
+                .expect("finish");
             }
             ids.push(job.id);
         }
@@ -1074,11 +1118,26 @@ mod tests {
         )
         .expect("job")
         .id;
-        let waiting = started(&conn, JobKind::Coding, "ada").id;
-        progress(&conn, &by, &waiting, &at("working", 0, 0), NOW_MS).expect("progress");
-        await_approval(&conn, &by, &waiting, NOW).expect("waits");
-        assert_eq!(close_interrupted(&conn, NOW).expect("close"), 2);
-        for id in [&reindex, &silent] {
+        let under_review = |status: &str| {
+            let id = started(&conn, JobKind::Coding, "ada").id;
+            progress(&conn, &by, &id, &at("working", 0, 0), NOW_MS).expect("progress");
+            await_approval(&conn, &by, &id, NOW).expect("waits");
+            let set = serde_json::json!({
+                "project": "proj", "worktree": "/tmp/coding-run-1", "base": "abc", "files": [],
+                "diff_digest": "", "diff": "", "diff_truncated": false, "job": id,
+            });
+            conn.execute(
+                "INSERT INTO proposals (kind, content, novelty, status, created_at)
+                 VALUES ('coding_change_set', ?1, 0, ?2, ?3)",
+                params![set.to_string(), status, NOW],
+            )
+            .expect("proposal");
+            id
+        };
+        let waiting = under_review("pending");
+        let left_behind = under_review("expired");
+        assert_eq!(close_interrupted(&conn, NOW).expect("close"), 3);
+        for id in [&reindex, &silent, &left_behind] {
             let job = find(&conn, &all, id).expect("find");
             assert_eq!(job.state, JobState::Failed);
             assert_eq!(job.error, "job_interrupted");
@@ -1086,7 +1145,7 @@ mod tests {
         for id in [&fresh_import, &waiting] {
             assert!(!find(&conn, &all, id).expect("find").state.is_finished());
         }
-        assert_eq!(evidence_rows(&conn, "job_finish failed"), 2);
+        assert_eq!(evidence_rows(&conn, "job_finish failed"), 3);
         tidy(&conn, NOW + KEEP_FINISHED_SECS + 1).expect("tidy");
         assert_eq!(
             find(&conn, &all, &reindex).expect_err("swept").code(),
