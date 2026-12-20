@@ -103,6 +103,7 @@ pub(crate) struct SweepReport {
     /// `dependent_rows`.
     pub work_targets_deleted: usize,
     pub jobs_deleted: usize,
+    pub grants_deleted: usize,
 }
 
 /// Sweep every workflow table in this pool for rows carrying `subject`,
@@ -330,6 +331,8 @@ pub(crate) fn sweep_subject(
     }
     report.jobs_deleted += crate::service::jobs::erase_subject(tx, subject)?;
     report.dependent_rows += report.jobs_deleted;
+    report.grants_deleted += crate::service::grants::erase_grants(tx, subject)?;
+    report.dependent_rows += report.grants_deleted;
     // Channel sweep: a note or invite carries the subject's personal data
     // BOTH as authorship/addressee ids AND possibly in content — the exact-
     // principal arms cover rows on ANY run (over-match, erasure-safe
@@ -743,11 +746,21 @@ mod tests {
             1,
         )
         .unwrap();
+        crate::service::grants::grant_root(
+            &conn,
+            "/srv/notes",
+            crate::service::grants::GrantKind::Workspace,
+            crate::service::grants::GrantVia::Panel,
+            "jane@example.com",
+            1,
+        )
+        .unwrap();
         let tx = conn.transaction().unwrap();
         let rep = sweep_subject(&tx, "jane@example.com").unwrap();
         tx.commit().unwrap();
         assert_eq!(rep.runs_deleted, 1);
         assert_eq!(rep.jobs_deleted, 1);
+        assert_eq!(rep.grants_deleted, 1);
         for table in [
             "workflow_runs",
             "outbox",
@@ -763,6 +776,7 @@ mod tests {
             "chat_turns",
             "work_entries",
             "jobs",
+            "folder_grants",
         ] {
             assert_eq!(
                 count(&conn, &format!("SELECT COUNT(*) FROM {table}")),

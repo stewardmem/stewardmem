@@ -493,6 +493,10 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/jobs/events",
     "/jobs/{id}",
     "/jobs/{id}/cancel",
+    "/grants",
+    "/grants/{id}",
+    "/grants/{id}/report",
+    "/coding/projects",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -973,4 +977,9 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     ("/jobs/{id}", "Read"),
     ("/jobs/{id}", "Write"),
     ("/jobs/{id}/cancel", "Write"),
+    ("/grants", "Read"),
+    ("/grants", "Write"),
+    ("/grants/{id}", "Write"),
+    ("/grants/{id}/report", "Write"),
+    ("/coding/projects", "Read"),
 ];

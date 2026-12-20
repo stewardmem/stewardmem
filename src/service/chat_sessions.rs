@@ -131,6 +131,10 @@ impl OwnerScope {
             owner_in: Some(owners),
         }
     }
+    pub(crate) fn reads_everyone(&self) -> bool {
+        self.owner_in.is_none()
+    }
+
     pub(crate) fn admits(&self, owner: &str) -> bool {
         self.owner_in
             .as_ref()

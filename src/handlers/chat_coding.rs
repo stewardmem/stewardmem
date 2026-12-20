@@ -56,6 +56,7 @@ use crate::agentloop::executor::Executor as _;
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
 use crate::handlers::jobs::KernelJob;
+use crate::service::grants::{GrantError, GrantKind, touch_root};
 use crate::service::jobs::{JobKind, JobSource, JobState};
 use brain_engine_sdk::host::WorkflowHost as _;
 
@@ -117,10 +118,6 @@ pub(crate) async fn route_outcome(
     message: &str,
 ) -> Option<Response> {
     use crate::service::chat_route::ChatRoute;
-    let projects = crate::config::coding_projects();
-    if projects.is_empty() {
-        return None;
-    }
     let pool = state.pool.clone();
     let scope = {
         let gate = crate::handlers::gate::record_read_gate(principal, &pool);
@@ -130,13 +127,19 @@ pub(crate) async fn route_outcome(
         )
     };
     let prior_session = session.to_owned();
-    let prior = tokio::task::spawn_blocking(move || {
+    let (projects, prior) = tokio::task::spawn_blocking(move || {
         let conn = pool.get().ok()?;
-        crate::service::chat_coding::prior_coding_project(&conn, &scope, &prior_session)
+        let projects = crate::service::grants::registered_projects(&conn).ok()?;
+        if projects.is_empty() {
+            return None;
+        }
+        let prior =
+            crate::service::chat_coding::prior_coding_project(&conn, &scope, &prior_session);
+        Some((projects, prior))
     })
     .await
     .ok()
-    .flatten();
+    .flatten()?;
     let route = crate::service::chat_route::classify(message, prior.as_deref(), &projects);
     let text = crate::service::chat_coding::route_message(&route)?;
     let text = crate::gate::sanitize_read(&text, false, principal);
@@ -237,7 +240,15 @@ pub async fn coding_run(
     };
 
     // The project, among the registered ones.
-    let projects = crate::config::coding_projects();
+    let listing = state.clone();
+    let listed = super::jobs::blocking(move || {
+        let conn = listing.pool.get().map_err(HandlerError::db_down)?;
+        Ok(crate::service::grants::registered_projects(&conn).map_err(GrantError::from)?)
+    });
+    let projects = match listed.await {
+        Ok(projects) => projects,
+        Err(e) => return e.into_response(),
+    };
     let project = match crate::service::chat_coding::resolve_project(&req.project, &projects) {
         Ok(p) => p.clone(),
         Err(e) => {
@@ -389,6 +400,26 @@ pub async fn coding_run(
         }
     };
     job.cancels(run_cancel.clone(), job_changes);
+    let (stamping, stamped_root) = (state.clone(), project.root.clone());
+    let actor = crate::handlers::owner_stamp(&principal);
+    let stamped = super::jobs::blocking(move || {
+        let conn = stamping.pool.get().map_err(HandlerError::db_down)?;
+        let now = super::jobs::now().as_second();
+        Ok(touch_root(
+            &conn,
+            &stamped_root,
+            GrantKind::Coding,
+            &actor,
+            now,
+        )?)
+    });
+    if let Err(e) = stamped.await {
+        stop_run(&run_cancel, rx).await;
+        discard_worktree(&project.root, &worktree).await;
+        job.close(JobState::Failed, "the folder grant was not stamped", 0)
+            .await;
+        return e.into_response();
+    }
 
     let (tx, tx_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let stream_project = project.name.clone();

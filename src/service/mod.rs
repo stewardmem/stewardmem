@@ -81,6 +81,7 @@ pub mod embedding_space;
 pub mod entity_collisions;
 pub mod forget;
 pub mod gate;
+pub mod grants;
 pub mod ingest;
 pub mod jobs;
 pub mod journey;

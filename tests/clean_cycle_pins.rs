@@ -484,7 +484,7 @@ fn r48_the_runbook_names_the_offsite_approval_requirement() {
 fn r48_adds_no_table_no_stamp_no_dependency() {
     let layout = read_repo("src/storage_layout.rs");
     assert!(
-        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_41;"),
+        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_42;"),
         "the schema stamp is re-pinned by each schema round: R48 adds no table and no stamp \
          (the ceiling itself is re-pinned by each schema round — R57b moved it, for the \
          trace citation, R60 moved it for the disproof condition's six columns on `claims`, \
@@ -604,7 +604,10 @@ fn r48_the_route_tables_are_unchanged() {
     // drift.
     // +4 rows (247): the job ledger (2026-12-20) — /jobs, /jobs/events,
     // /jobs/{id} and /jobs/{id}/cancel. Additive; a named act, not drift.
-    const OPEN_ROUTES: usize = 247;
+    // +4 rows (251): the folder grants (2026-12-20) — /grants, /grants/{id},
+    // /grants/{id}/report and /coding/projects. Additive; a named act, not
+    // drift.
+    const OPEN_ROUTES: usize = 251;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -652,7 +655,11 @@ fn r48_the_route_tables_are_unchanged() {
     // +6 rows (240): the job ledger (2026-12-20) — a Read and a Write on /jobs
     // and on /jobs/{id}, the stream's Read, the cancel's Write. Starting a
     // reindex asks for Admin in the handler. A named act, not drift.
-    const OPEN_GATES: usize = 240;
+    // +5 rows (245): the folder grants (2026-12-20) — a Read and a Write on
+    // /grants, the Write on /grants/{id} and on its report, the Read on
+    // /coding/projects. A `coding` grant asks for Admin in the handler. A named
+    // act, not drift.
+    const OPEN_GATES: usize = 245;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {

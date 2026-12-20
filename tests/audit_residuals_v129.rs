@@ -348,4 +348,5 @@ fn control_audit_kind_vocabulary_exists() {
     let k = audit::AuditKind::Ingest;
     assert!(format!("{k:?}").contains("Ingest"));
     assert_eq!(format!("{:?}", audit::AuditKind::Job), "Job");
+    assert_eq!(format!("{:?}", audit::AuditKind::Grant), "Grant");
 }

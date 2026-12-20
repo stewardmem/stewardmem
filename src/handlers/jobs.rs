@@ -86,7 +86,7 @@ fn job_json(job: &Job, principal: &Option<Principal>) -> Value {
     })
 }
 
-fn now() -> jiff::Timestamp {
+pub(super) fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
 }
 
@@ -96,12 +96,12 @@ pub(crate) fn announce(state: &AppState, job: &Job) {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     act: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
 ) -> Result<T, HandlerError> {
     tokio::task::spawn_blocking(act)
         .await
-        .map_err(|e| HandlerError::internal(format!("the job task failed: {e}")))?
+        .map_err(|e| HandlerError::internal(format!("the task failed: {e}")))?
 }
 
 async fn changed(

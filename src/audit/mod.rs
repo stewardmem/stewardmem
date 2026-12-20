@@ -218,6 +218,7 @@ pub enum AuditKind {
     /// no corpus path ride a row.
     PolicyAnchor,
     Job,
+    Grant,
 }
 
 impl AuditKind {
@@ -257,6 +258,7 @@ impl AuditKind {
             AuditKind::Cascade => "cascade",
             AuditKind::PolicyAnchor => "policy-anchor",
             AuditKind::Job => "job",
+            AuditKind::Grant => "grant",
         }
     }
 }

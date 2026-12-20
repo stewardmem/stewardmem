@@ -725,11 +725,18 @@ pub fn jobs_under_review(
 /// A rejected or expired change set's worktree, removed. Called after the
 /// rejection or the TTL expiry committed; any other kind, an unreadable row, or a path that is not a
 /// run worktree of a registered root is left alone.
-pub fn discard_rejected(conn: &rusqlite::Connection, id: i64, projects: &[RegisteredProject]) {
+pub fn discard_rejected(conn: &rusqlite::Connection, id: i64) {
     let Some(body) = filed_body(conn, id) else {
         return;
     };
-    let Ok(project) = crate::service::chat_coding::resolve_project(&body.project, projects) else {
+    let projects = match crate::service::grants::registered_projects(conn) {
+        Ok(projects) => projects,
+        Err(e) => {
+            tracing::warn!("a rejected run's project was not looked up: {e}");
+            return;
+        }
+    };
+    let Ok(project) = crate::service::chat_coding::resolve_project(&body.project, &projects) else {
         return;
     };
     let root = PathBuf::from(&project.root);

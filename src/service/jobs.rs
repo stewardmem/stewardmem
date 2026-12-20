@@ -269,7 +269,11 @@ impl From<AuditWriteError> for JobError {
 const COLUMNS: &str = "id, kind, state, phase, done, total, message, source, owner, error, \
                        created_at, updated_at, finished_at";
 
-fn one_of<T>(r: &Row<'_>, at: usize, parse: fn(&str) -> Option<T>) -> rusqlite::Result<T> {
+pub(crate) fn one_of<T>(
+    r: &Row<'_>,
+    at: usize,
+    parse: fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
     let raw: String = r.get(at)?;
     parse(&raw).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -298,20 +302,26 @@ fn read(r: &Row<'_>) -> rusqlite::Result<Job> {
     })
 }
 
-fn write<T>(
+pub(crate) fn immediately<T, E: From<rusqlite::Error>>(
     conn: &Connection,
-    act: impl FnOnce(&Transaction<'_>) -> Result<T, JobError>,
-) -> Result<T, JobError> {
+    act: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+) -> Result<T, E> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let outcome = act(&tx)?;
     tx.commit()?;
     Ok(outcome)
 }
 
-fn evidence(tx: &Transaction<'_>, actor: &str, target: &str, act: &str) -> Result<(), JobError> {
+pub(crate) fn evidence(
+    tx: &Transaction<'_>,
+    kind: AuditKind,
+    actor: &str,
+    target: &str,
+    act: &str,
+) -> Result<(), AuditWriteError> {
     crate::audit::record_tenant_checked(
         tx,
-        AuditKind::Job,
+        kind,
         actor,
         target,
         AuditStatus::Ok,
@@ -397,7 +407,7 @@ pub fn create(
     owner: &str,
     now: i64,
 ) -> Result<Job, JobError> {
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         if kind == JobKind::Reindex && reindex_is_running(tx)? {
             return Err(JobError::ReindexRunning);
         }
@@ -428,7 +438,13 @@ pub fn create(
                 now
             ],
         )?;
-        evidence(tx, owner, &job.id, &format!("job_create {}", kind.as_str()))?;
+        evidence(
+            tx,
+            AuditKind::Job,
+            owner,
+            &job.id,
+            &format!("job_create {}", kind.as_str()),
+        )?;
         Ok(job)
     })
 }
@@ -462,7 +478,7 @@ pub fn progress(
     if !admits(&find(conn, by.scope, id)?, &report, now_ms)? {
         return Ok(None);
     }
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         let mut job = find(tx, by.scope, id)?;
         if !admits(&job, &report, now_ms)? {
             return Ok(None);
@@ -476,6 +492,7 @@ pub fn progress(
         store(tx, &job)?;
         evidence(
             tx,
+            AuditKind::Job,
             by.actor,
             id,
             &format!("job_progress {}", job.kind.as_str()),
@@ -490,7 +507,7 @@ pub fn await_approval(
     id: &str,
     now: i64,
 ) -> Result<Job, JobError> {
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         let mut job = find(tx, by.scope, id)?;
         if job.state != JobState::Running {
             return Err(JobError::StateInvalid);
@@ -498,7 +515,7 @@ pub fn await_approval(
         job.state = JobState::WaitingApproval;
         job.updated_at = now;
         store(tx, &job)?;
-        evidence(tx, by.actor, id, "job_waiting_approval")?;
+        evidence(tx, AuditKind::Job, by.actor, id, "job_waiting_approval")?;
         Ok(job)
     })
 }
@@ -510,7 +527,7 @@ pub fn finish(
     ending: &Ending<'_>,
     now: i64,
 ) -> Result<Job, JobError> {
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         let mut job = find(tx, by.scope, id)?;
         if job.state.is_finished() || !ending.state.is_finished() {
             return Err(JobError::StateInvalid);
@@ -559,6 +576,7 @@ fn end(
     store(tx, &job)?;
     evidence(
         tx,
+        AuditKind::Job,
         actor,
         &job.id,
         &format!("job_finish {}", state.as_str()),
@@ -567,7 +585,7 @@ fn end(
 }
 
 pub fn cancel(conn: &Connection, by: &Caller<'_>, id: &str, now: i64) -> Result<Job, JobError> {
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         let job = find(tx, by.scope, id)?;
         if !job.state.is_working() {
             return Err(JobError::NotCancellable);
@@ -621,7 +639,7 @@ fn was_interrupted(job: &Job, under_review: &HashSet<String>, now: i64) -> bool 
 }
 
 pub fn close_interrupted(conn: &Connection, now: i64) -> Result<usize, JobError> {
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         let open: Vec<Job> = tx
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM jobs WHERE finished_at IS NULL"
@@ -656,10 +674,16 @@ pub(crate) fn erase_subject(tx: &Transaction<'_>, subject: &str) -> rusqlite::Re
 }
 
 pub fn sweep(conn: &Connection, older_than: i64) -> Result<usize, JobError> {
-    write(conn, |tx| {
+    immediately(conn, |tx| {
         let gone = tx.execute("DELETE FROM jobs WHERE finished_at < ?1", [older_than])?;
         if gone > 0 {
-            evidence(tx, "kernel", "jobs", &format!("job_sweep {gone}"))?;
+            evidence(
+                tx,
+                AuditKind::Job,
+                "kernel",
+                "jobs",
+                &format!("job_sweep {gone}"),
+            )?;
         }
         Ok(gone)
     })

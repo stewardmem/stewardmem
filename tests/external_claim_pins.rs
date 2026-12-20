@@ -1163,8 +1163,13 @@ fn r45_0_correction_leaves_the_audit_chain_module_byte_untouched() {
 // chain-link, scheme, check, or audit-row WRITE shape moved. The rows are
 // pinned in src/service/jobs.rs's tests (the in-tx CHECKED form, the detail
 // vocabulary, and no job text in a row).
+// RE-PINNED 2026-12-20 (folder grants): the touch is ONE enum variant + its
+// as_str arm — `AuditKind::Grant`, one row per grant, revocation, use, report
+// and refused path (the Job precedent exactly); NO verdict, key, epoch,
+// chain-link, scheme, check, or audit-row WRITE shape moved. The rows are
+// pinned in src/service/grants.rs's tests.
 const CHAIN_MODULE_SHA256: &str =
-    "3749f97461bc734a1f3370daeffbe19b8ec6b3a640374d0a0943ada506a1f156";
+    "b0d746f2d617b69a5b2e678902500d1c428505463d060a6d7f0bae572b25722a";
 // (Movement history, each its own round with its own red-first battery, the
 // R45-0 pin's own law: IMPROVE16 added `AuditKind::DocCorrection` — the
 // per-call accounting kind, no verdict/key/epoch/link/scheme/check/row-write

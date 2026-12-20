@@ -289,11 +289,11 @@ fn sa8_the_migration_adds_the_scholar_column_and_moves_the_stamp() {
         )
         .expect("stamp");
     assert_eq!(
-        stamp, "1.32.41",
+        stamp, "1.32.42",
         "run_migration must stamp the CURRENT ceiling — the stamp and the column moved \
          together at 1.32.31, and each later schema round re-pins the stamp (1.32.32 at \
          IMPROVE08, 1.32.33 at IMPROVE11's hitl_decision_events, 1.32.35 at IMPROVE13's \
-         MemformStamps, 1.32.36 at GOVPACK-1's policy-anchor registry, 1.32.41 at \
+         MemformStamps, 1.32.36 at GOVPACK-1's policy-anchor registry, 1.32.42 at \
          the job ledger's jobs table)"
     );
     // The guard is REAL: a second run is a no-op (the pragma probe skips).

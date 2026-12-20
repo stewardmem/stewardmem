@@ -232,6 +232,7 @@ fn registered_methods() -> std::collections::HashMap<&'static str, Vec<(&'static
         include_str!("../src/server/router/pi.rs"),
         include_str!("../src/server/router/work.rs"),
         include_str!("../src/server/router/jobs.rs"),
+        include_str!("../src/server/router/grants.rs"),
     );
     let flat: &'static str = Box::leak(
         chain
@@ -578,7 +579,8 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             "/work/entries" => ("GET", ""),
             // the targets listing: the same shape.
             "/work/targets" => ("GET", ""),
-            "/jobs" | "/jobs/{id}" => ("GET", ""),
+            "/jobs" | "/jobs/{id}" | "/grants" => ("GET", ""),
+            "/grants/{id}/report" => ("POST", r#"{"light":"reading"}"#),
             // the kill-switch carries a typed body — the matrix probe names
             // a throwaway principal so the pass cell exercises the real
             // revocation path (isolated test app).
@@ -807,6 +809,8 @@ const EMPTY_SAFE_200: &[&str] = &[
     "/ops/agents/cards",
     "/work/entries",
     "/jobs",
+    "/grants",
+    "/coding/projects",
     "/ops/agents/bom",
     "/parcels",
     "/kcs/articles",

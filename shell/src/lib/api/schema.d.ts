@@ -905,7 +905,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. THE ROUTE: before any model runs the kernel classifies the message. Recall is the default, and the only path while no project is registered (BRAIN_CODING_PROJECTS). A message that asks for a change to a registered project answers ONE event, `route`, and the stream ends: `{path:"coding", project, objective, message}` (the client starts POST /chat/coding/runs with them), `{path:"ask", candidates, objective, message}` when two registered projects are named, or `{path:"unregistered", named, message}` for a path that is not registered (never searched for). `message` is the kernel's one plain sentence; no project root rides the wire. This route never starts a run. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
+        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. THE ROUTE: before any model runs the kernel classifies the message. Recall is the default, and the only path while no project is registered (GET /coding/projects is empty). A message that asks for a change to a registered project answers ONE event, `route`, and the stream ends: `{path:"coding", project, objective, message}` (the client starts POST /chat/coding/runs with them), `{path:"ask", candidates, objective, message}` when two registered projects are named, or `{path:"unregistered", named, message}` for a path that is not registered (never searched for). `message` is the kernel's one plain sentence; no project root rides the wire. This route never starts a run. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
         post: operations["chatTurn"];
         delete?: never;
         options?: never;
@@ -5005,6 +5005,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The folders StewardMem was handed, each with what the last read of it met. Owner-scoped: a JWT principal reads its own; loopback/opaque and Admin read all. A revoked grant is not listed. */
+        get: operations["listGrants"];
+        put?: never;
+        /** Record a folder a person picked. Write for `workspace` and `export`; Admin for `coding`, because a coding run may change that folder. The kernel records the path and opens nothing. */
+        post: operations["createGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a grant. Nothing is read or changed under it again. Write for `workspace` and `export`; Admin for `coding`. */
+        delete: operations["revokeGrant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants/{id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Report what a real read of the folder met, and the files a run could not read. Each refused file is one audit row. The same gate as the revocation. */
+        post: operations["reportGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/coding/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The projects a coding run may change: the operator's `BRAIN_CODING_PROJECTS`, then the live `coding` grants. A granted folder takes its own name, or a longer one when that name is taken. */
+        get: operations["listCodingProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5118,6 +5187,49 @@ export interface components {
              * @description Unix seconds; null until the job ends.
              */
             finished_at: number | null;
+        };
+        /** @description One folder a person handed StewardMem, for one use. `root` is emitted through the read seam. */
+        Grant: {
+            id: string;
+            root: string;
+            /** @enum {string} */
+            kind: "workspace" | "export" | "coding";
+            /** @enum {string} */
+            via: "panel" | "legacy_workspace" | "env";
+            /**
+             * @description What the last real read met; null before the first one.
+             * @enum {string|null}
+             */
+            light: "reading" | "asking" | "blocked" | null;
+            /** Format: int64 */
+            light_errno: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            light_at: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            last_used_at: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds; null while the grant is live.
+             */
+            revoked_at: number | null;
+        };
+        /** @description A project a coding run may name. `root` and `grant` are null for a caller who neither granted the folder nor reads every owner's rows. */
+        CodingProject: {
+            name: string;
+            root: string | null;
+            /** @description The id of the grant; null for an operator's project. */
+            grant: string | null;
         };
         /** @description One work entry (the day sheet, plan 01): the person's record of what they handled, keyed to their local day. `text`, `client` and `ref` are stored caller text, emitted through the read seam. */
         WorkEntry: {
@@ -8500,7 +8612,7 @@ export interface operations {
                 "application/json": {
                     /** @description The conversation this run belongs to (the chat's session key), one whitespace-free token of at most 64 bytes; anything else is refused 400 coding_session_invalid. Absent or blank = "default". */
                     session?: string;
-                    /** @description A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name. */
+                    /** @description A registered project's name (GET /coding/projects). An unregistered name is refused by name. */
                     project: string;
                     /** @description What to do, in the user's words (1..=4000 bytes). */
                     objective: string;
@@ -19389,6 +19501,249 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApiError"];
                 };
+            };
+        };
+    };
+    listGrants: {
+        parameters: {
+            query?: {
+                kind?: "workspace" | "export" | "coding";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The live grants, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        grants: components["schemas"]["Grant"][];
+                    };
+                };
+            };
+            /** @description grant_kind_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The folder's full, resolved path: no `.`, no `..`, no doubled or trailing slash, and never `/` itself. The cap is in BYTES. */
+                    root: string;
+                    /** @enum {string} */
+                    kind: "workspace" | "export" | "coding";
+                    /** @enum {string} */
+                    via: "panel" | "legacy_workspace";
+                };
+            };
+        };
+        responses: {
+            /** @description The grant. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description Refused by name: grant_root_not_absolute, grant_root_not_canonical, grant_root_too_wide, grant_root_too_long, grant_kind_invalid, grant_via_invalid, grant_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `coding` grant asked for without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description grant_already_held (one live grant per folder and kind), or grant_limit_reached (200 live grants) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    revokeGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The grant, with `revoked_at` set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `coding` grant without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description grant_unknown (unknown */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reportGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description `reading` carries no errno.
+                     * @enum {string}
+                     */
+                    light: "reading" | "asking" | "blocked";
+                    /** Format: int64 */
+                    errno?: number | null;
+                    refused?: {
+                        /** @description A full path inside the folder. */
+                        path: string;
+                        /** Format: int64 */
+                        errno: number;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description The grant, with its new light. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description grant_light_invalid or grant_report_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `coding` grant without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description grant_unknown (unknown */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listCodingProjects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The projects. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        projects: components["schemas"]["CodingProject"][];
+                    };
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

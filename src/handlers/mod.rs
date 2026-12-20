@@ -42,6 +42,7 @@ pub mod forget;
 pub mod frontend;
 pub mod gate;
 pub mod govern;
+pub mod grants;
 pub mod hand_down;
 pub mod holds;
 pub mod ingest;

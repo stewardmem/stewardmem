@@ -2034,7 +2034,7 @@ paths:
         `carried_from_turn` with their source turn — never presented as
         fresh grounding. THE ROUTE: before any model runs the kernel
         classifies the message. Recall is the default, and the only path
-        while no project is registered (BRAIN_CODING_PROJECTS). A message
+        while no project is registered (GET /coding/projects is empty). A message
         that asks for a change to a registered project answers ONE event,
         `route`, and the stream ends: `{path:"coding", project, objective,
         message}` (the client starts POST /chat/coding/runs with them),
@@ -2156,7 +2156,7 @@ paths:
                   description: The conversation this run belongs to (the chat's session key), one whitespace-free token of at most 64 bytes; anything else is refused 400 coding_session_invalid. Absent or blank = "default".
                 project:
                   type: string
-                  description: A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name.
+                  description: A registered project's name (GET /coding/projects). An unregistered name is refused by name.
                 objective:
                   type: string
                   description: What to do, in the user's words (1..=4000 bytes).
@@ -11307,6 +11307,181 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ApiError" }
+  /grants:
+    get:
+      summary: >
+        The folders StewardMem was handed, each with what the last read of it
+        met. Owner-scoped: a JWT principal reads its own; loopback/opaque and
+        Admin read all. A revoked grant is not listed.
+      operationId: listGrants
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [workspace, export, coding] }
+      responses:
+        "200":
+          description: The live grants, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grants]
+                additionalProperties: false
+                properties:
+                  grants:
+                    type: array
+                    maxItems: 200
+                    items:
+                      $ref: "#/components/schemas/Grant"
+        "400": { description: grant_kind_invalid }
+        "401": { description: The bearer was refused. }
+    post:
+      summary: >
+        Record a folder a person picked. Write for `workspace` and `export`;
+        Admin for `coding`, because a coding run may change that folder. The
+        kernel records the path and opens nothing.
+      operationId: createGrant
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root, kind, via]
+              additionalProperties: false
+              properties:
+                root:
+                  type: string
+                  maxLength: 4096
+                  description: >
+                    The folder's full, resolved path: no `.`, no `..`, no
+                    doubled or trailing slash, and never `/` itself. The cap is
+                    in BYTES.
+                kind: { type: string, enum: [workspace, export, coding] }
+                via: { type: string, enum: [panel, legacy_workspace] }
+      responses:
+        "201":
+          description: The grant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "400":
+          description: >
+            Refused by name: grant_root_not_absolute, grant_root_not_canonical,
+            grant_root_too_wide, grant_root_too_long, grant_kind_invalid,
+            grant_via_invalid, grant_invalid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "403": { description: A `coding` grant asked for without Admin. }
+        "409":
+          description: >
+            grant_already_held (one live grant per folder and kind), or
+            grant_limit_reached (200 live grants)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /grants/{id}:
+    delete:
+      summary: >
+        Revoke a grant. Nothing is read or changed under it again. Write for
+        `workspace` and `export`; Admin for `coding`.
+      operationId: revokeGrant
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The grant, with `revoked_at` set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "401": { description: The bearer was refused. }
+        "403": { description: A `coding` grant without Admin. }
+        "404": { description: grant_unknown (unknown, revoked, or another owner's) }
+  /grants/{id}/report:
+    post:
+      summary: >
+        Report what a real read of the folder met, and the files a run could
+        not read. Each refused file is one audit row. The same gate as the
+        revocation.
+      operationId: reportGrant
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [light]
+              additionalProperties: false
+              properties:
+                light:
+                  type: string
+                  enum: [reading, asking, blocked]
+                  description: "`reading` carries no errno."
+                errno: { type: integer, format: int64, nullable: true }
+                refused:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: [path, errno]
+                    additionalProperties: false
+                    properties:
+                      path: { type: string, maxLength: 4096, description: "A full path inside the folder." }
+                      errno: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The grant, with its new light.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "400":
+          description: grant_light_invalid or grant_report_invalid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "403": { description: A `coding` grant without Admin. }
+        "404": { description: grant_unknown (unknown, revoked, or another owner's) }
+  /coding/projects:
+    get:
+      summary: >
+        The projects a coding run may change: the operator's
+        `BRAIN_CODING_PROJECTS`, then the live `coding` grants. A granted
+        folder takes its own name, or a longer one when that name is taken.
+      operationId: listCodingProjects
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                additionalProperties: false
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CodingProject"
+        "401": { description: The bearer was refused. }
 components:
   securitySchemes:
     bearerAuth:
@@ -11516,6 +11691,42 @@ components:
         created_at: { type: integer, format: int64, description: Unix seconds. }
         updated_at: { type: integer, format: int64, description: Unix seconds. }
         finished_at: { type: integer, format: int64, nullable: true, description: Unix seconds; null until the job ends. }
+    Grant:
+      type: object
+      description: >
+        One folder a person handed StewardMem, for one use. `root` is emitted
+        through the read seam.
+      additionalProperties: false
+      required: [id, root, kind, via, light, light_errno, light_at, created_at, last_used_at, revoked_at]
+      properties:
+        id: { type: string }
+        root: { type: string }
+        kind: { type: string, enum: [workspace, export, coding] }
+        via: { type: string, enum: [panel, legacy_workspace, env] }
+        light:
+          type: string
+          enum: [reading, asking, blocked]
+          nullable: true
+          description: What the last real read met; null before the first one.
+        light_errno: { type: integer, format: int64, nullable: true }
+        light_at: { type: integer, format: int64, nullable: true, description: Unix seconds. }
+        created_at: { type: integer, format: int64, description: Unix seconds. }
+        last_used_at: { type: integer, format: int64, nullable: true, description: Unix seconds. }
+        revoked_at: { type: integer, format: int64, nullable: true, description: Unix seconds; null while the grant is live. }
+    CodingProject:
+      type: object
+      description: >
+        A project a coding run may name. `root` and `grant` are null for a
+        caller who neither granted the folder nor reads every owner's rows.
+      additionalProperties: false
+      required: [name, root, grant]
+      properties:
+        name: { type: string }
+        root: { type: string, nullable: true }
+        grant:
+          type: string
+          nullable: true
+          description: The id of the grant; null for an operator's project.
     WorkEntry:
       type: object
       description: >

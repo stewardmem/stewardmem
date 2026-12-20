@@ -689,11 +689,7 @@ pub fn expire_if_stale(
     // Only when this call expired the row: a concurrent decision that won
     // owns the copy.
     if expired > 0 {
-        crate::service::coding_change_set::discard_rejected(
-            conn,
-            id,
-            &crate::config::coding_projects(),
-        );
+        crate::service::coding_change_set::discard_rejected(conn, id);
     }
     Ok(false)
 }

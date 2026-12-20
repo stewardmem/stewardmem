@@ -1194,6 +1194,58 @@ async fn approving_the_change_set_applies_it_and_audits_each_file() {
     assert_eq!(coding_job(&state).await["state"], "completed");
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_granted_folder_is_a_project_until_its_grant_is_revoked() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let stub = stub_engine().expect("the stub engine starts");
+    let (_dir, root) = project();
+    point_at("[]", stub.addr);
+    let state = app_state().await;
+    let ask = serde_json::json!({ "root": root, "kind": "coding", "via": "panel" });
+    let (status, grant) = post_json(state.clone(), "/grants", Some(ask)).await;
+    assert_eq!(status, StatusCode::CREATED, "{grant}");
+    let name = root.rsplit('/').next().expect("a name");
+    let run = serde_json::json!({ "project": name, "objective": "write note.txt" }).to_string();
+    let (status, events, refused) = post_run(state.clone(), &run).await;
+    assert_eq!(status, StatusCode::OK, "{refused}");
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let conn = state.pool.get().expect("conn");
+    let scope = brain_server::service::chat_sessions::OwnerScope::unrestricted();
+    let id = grant["id"].as_str().expect("id");
+    let used = brain_server::service::grants::find_grant(&conn, &scope, id).expect("grant");
+    assert!(used.last_used_at.is_some(), "the run stamps the grant");
+    let by = brain_server::service::jobs::Caller {
+        scope: &scope,
+        actor: "pins",
+    };
+    brain_server::service::grants::revoke_root(&conn, &by, id, 1).expect("revoke");
+    let approve = format!(
+        "/proposals/{}/approve?digest={}",
+        ready["proposal_id"],
+        ready["digest"].as_str().expect("digest")
+    );
+    let (status, refused) = post_json(state.clone(), &approve, None).await;
+    assert_ne!(status, StatusCode::OK, "{refused}");
+    assert_eq!(
+        code_of(&refused),
+        "coding_project_unregistered",
+        "{refused}"
+    );
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "nothing reaches a folder whose grant is gone"
+    );
+    let (status, _, refused) = post_run(state, &run).await;
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(code_of(&refused), "coding_no_projects", "{refused}");
+}
+
 /// DRIFT REFUSES: a change set whose worktree changed after it was shown
 /// is not the one the user approves. Nothing is written.
 #[tokio::test]

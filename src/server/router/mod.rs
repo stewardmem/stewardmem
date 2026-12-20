@@ -9,6 +9,7 @@ pub mod auth;
 pub mod chat;
 pub(crate) mod compliance;
 pub mod core;
+pub(crate) mod grants;
 pub(crate) mod jobs;
 pub mod memory;
 pub(crate) mod pi;
@@ -217,7 +218,8 @@ pub fn app(state: Arc<AppState>) -> Router {
         .merge(auth::router())
         .merge(pi::router())
         .merge(work::router())
-        .merge(jobs::router());
+        .merge(jobs::router())
+        .merge(grants::router());
     // the shared 1 MiB body limit FIRST, then the 1 GiB import dial merged
     // AFTER it (tower-http eager-application pitfall: an outer limit can
     // never be raised by an inner one — see memory::import_router).

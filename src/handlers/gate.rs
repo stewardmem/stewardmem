@@ -1137,11 +1137,13 @@ pub async fn approve_proposal(
         // never from the row.
         if kind == crate::service::coding_change_set::PROP_KIND_CODING_CHANGE_SET {
             let actor = principal_to_owner(&principal.0).unwrap_or_else(|| "api".to_owned());
+            let projects = crate::service::grants::registered_projects(&tx)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
             let applied = crate::service::coding_change_set::apply_change_set(
                 tx,
                 id,
                 &content,
-                &crate::config::coding_projects(),
+                &projects,
                 &actor,
                 jiff::Timestamp::now().as_second(),
             )
@@ -2590,11 +2592,7 @@ pub async fn reject_proposal(
             );
             // A rejected coding change set ends its run with nothing
             // written; the run's copy of the project is removed.
-            crate::service::coding_change_set::discard_rejected(
-                &conn,
-                id,
-                &crate::config::coding_projects(),
-            );
+            crate::service::coding_change_set::discard_rejected(&conn, id);
             let rejected = Ending::new(JobState::Cancelled, "");
             super::jobs::settle_coding(&alert_state, &conn, id, &actor_label, &rejected);
             // the conversation-event producer — `proposal/decided`

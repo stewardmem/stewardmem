@@ -669,7 +669,9 @@ event and ends. The shell, not the kernel, starts the run.
   bytes;
 - the session label is one token of 64 bytes at most;
 - the project is in `BRAIN_CODING_PROJECTS` (a JSON list of `{name, root}`,
-  empty by default);
+  empty by default) or is a live `coding` folder grant (`POST /grants`, Admin).
+  `GET /coding/projects` lists both. The approval checks again, in its own
+  transaction, so a change set for a revoked folder is refused;
 - a slot is free: one run per project (`409 coding_run_in_progress`) and two
   in all (`429 coding_runs_at_capacity`);
 - an engine is configured (`BRAIN_CODER_WIRE`, `BRAIN_CODER_BASE_URL`,
