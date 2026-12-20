@@ -1,0 +1,178 @@
+{
+	"schema": 1,
+	"rows": [
+		{
+			"process": "brain-shell",
+			"posture": "the app",
+			"owner": "shell/src-tauri",
+			"reads": [
+				"its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json and appearance",
+				"the kernel's auth-token in the app data folder",
+				"the sealed SIDECAR_PROVENANCE.json inside the app",
+				"direct channel: the login agents in ~/Library/LaunchAgents, to find a brain-server service that is already there",
+				"direct channel: ~/.openclaw/openclaw.json, to see whether the brain-server plugin is on",
+				"direct channel: the names, sizes and dates of the stores in ~/.openclaw/workspace, never what is in them",
+				"direct channel: the token file that brain-server service names, and ~/.config/brain-server/auth-token, when the saved token is refused"
+			],
+			"writes": [
+				"its own settings in the app config folder, and the size and place of its window",
+				"the kernel's auth-token and brain-server.log in the app data folder",
+				"direct channel: com.stewardmem.shell.service.plist in ~/Library/LaunchAgents, when the person chooses the background service",
+				"direct channel: the reranking model in the app data folder, when the person turns it on"
+			],
+			"connects": [
+				"direct channel: its kernel at 127.0.0.1:8765",
+				"store channel: its kernel at 127.0.0.1:18765, 28765 or 38765",
+				"127.0.0.1:8080, to see whether a Signal gateway answers",
+				"direct channel: github.com/stewardmem/stewardmem, for updates",
+				"direct channel: huggingface.co through /usr/bin/curl, for the reranking model, when the person turns it on"
+			],
+			"privacy_api": [
+				"the keychain, for the kernel's token",
+				"the microphone, for Talk and Dictation, after macOS asks",
+				"the clipboard, written when the person copies an answer",
+				"store channel: the files the person picks in an Open panel, read only"
+			],
+			"required_reason_api": [
+				{
+					"category": "NSPrivacyAccessedAPICategoryFileTimestamp",
+					"reasons": [
+						"DDA9.1"
+					]
+				}
+			]
+		},
+		{
+			"process": "brain-server",
+			"posture": "the app's own child",
+			"owner": "src",
+			"reads": [
+				"its own store in the data folder the app gives it: brain.db, one brain-<domain>.db per extra domain, and the copy it makes before it upgrades an old store",
+				"audit-chain.key beside the store",
+				"auth-token in that data folder, and when that file last changed",
+				"the search model, in the Hugging Face cache of this account or, on the store channel, in the data folder",
+				"direct channel: the reranking model in the data folder, when the person turned it on"
+			],
+			"writes": [
+				"its own store in the data folder the app gives it: brain.db, one brain-<domain>.db per extra domain, and the copy it makes before it upgrades an old store",
+				"audit-chain.key beside the store",
+				"the search model, where it is read from"
+			],
+			"connects": [
+				"listens on the loopback address 127.0.0.1 only",
+				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac"
+			],
+			"privacy_api": [],
+			"required_reason_api": []
+		},
+		{
+			"process": "brain-server",
+			"posture": "the login agent com.stewardmem.shell.service, direct channel",
+			"owner": "src",
+			"reads": [
+				"its own store in the data folder the app gives it: brain.db, one brain-<domain>.db per extra domain, and the copy it makes before it upgrades an old store",
+				"audit-chain.key beside the store",
+				"auth-token in that data folder, and when that file last changed",
+				"the search model, in the Hugging Face cache of this account",
+				"the project folders in BRAIN_CODING_PROJECTS, when an operator adds it to the agent"
+			],
+			"writes": [
+				"its own store in the data folder the app gives it: brain.db, one brain-<domain>.db per extra domain, and the copy it makes before it upgrades an old store",
+				"audit-chain.key beside the store",
+				"brain-server.log in its data folder",
+				"the search model, where it is read from",
+				"the project folders in BRAIN_CODING_PROJECTS, after the person approves the change"
+			],
+			"connects": [
+				"listens on the loopback address 127.0.0.1 only",
+				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac",
+				"the address in BRAIN_ALERT_WEBHOOK_URL, when an operator adds it to the agent",
+				"the address in BRAIN_DSAR_WEBHOOK_URL, when an operator adds it to the agent",
+				"the address in BRAIN_GDL_PROVIDER_BASE_URL, when an operator adds it to the agent",
+				"the address in BRAIN_RESEARCH_PROVIDER_BASE_URL, when an operator adds it to the agent",
+				"the address in BRAIN_DOC_CORRECTOR_BASE_URL, when an operator adds it to the agent",
+				"the loopback address in BRAIN_PI_UPSTREAM_URL, when an operator adds it to the agent",
+				"www.ebi.ac.uk, api.crossref.org and eutils.ncbi.nlm.nih.gov, when an operator turns on the BRAIN_SCHOLAR settings"
+			],
+			"privacy_api": [],
+			"required_reason_api": []
+		},
+		{
+			"process": "brain-afm",
+			"posture": "the kernel's child, for chat answers",
+			"owner": "shell-macos/Sources/brain-afm",
+			"reads": [
+				"the kernel's requests on standard input",
+				"the chat models the person chose, in the Hugging Face cache"
+			],
+			"writes": [
+				"answers on standard output",
+				"the chat models, and the prepared form of each, in the Hugging Face cache"
+			],
+			"connects": [
+				"huggingface.co, for a chat model that is not yet on this Mac",
+				"Apple's Private Cloud Compute, through the system's own model framework, when the person allows it"
+			],
+			"privacy_api": [],
+			"required_reason_api": [
+				{
+					"category": "NSPrivacyAccessedAPICategoryDiskSpace",
+					"reasons": [
+						"E174.1"
+					]
+				}
+			]
+		},
+		{
+			"process": "shell-vision",
+			"posture": "the kernel's child, one run per document",
+			"owner": "shell-macos/Sources/shell-vision",
+			"reads": [
+				"the document, on standard input"
+			],
+			"writes": [
+				"the recognized text, on standard output"
+			],
+			"connects": [],
+			"privacy_api": [],
+			"required_reason_api": []
+		},
+		{
+			"process": "shell-talk",
+			"posture": "the app's child, one run per question",
+			"owner": "shell-macos/Sources/shell-talk",
+			"reads": [
+				"the app's stop signal, on standard input",
+				"an audio file named with --file, which the app never passes"
+			],
+			"writes": [
+				"what it heard, on standard output"
+			],
+			"connects": [],
+			"privacy_api": [
+				"the microphone, for one spoken question at a time",
+				"the system's speech recognizer, which downloads its language model once"
+			],
+			"required_reason_api": []
+		},
+		{
+			"process": "gjc",
+			"posture": "the kernel's child, direct channel only, for a coding run",
+			"owner": "scripts/gjc-sidecar.sh, from its pinned source",
+			"reads": [
+				"any file this account can read: its sandbox confines writes and connections, not reads"
+			],
+			"writes": [
+				"the task's working folder",
+				"the temporary folder",
+				"its own state in ~/.gjc, and in GJC_CODING_AGENT_DIR when that is set"
+			],
+			"connects": [
+				"loopback addresses",
+				"any host on port 443, for its model provider"
+			],
+			"privacy_api": [],
+			"required_reason_api": []
+		}
+	]
+}

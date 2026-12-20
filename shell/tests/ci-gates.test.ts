@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -219,4 +220,35 @@ test('the_keychain_dependencies_are_target_gated_and_use_keyring_core', () => {
 	expect(workflow).toContain(
 		'cargo test --manifest-path src-tauri/Cargo.toml --locked --offline'
 	);
+});
+
+test('the_macos_lane_names_the_native_kit_it_compiled', () => {
+	const lane = readFileSync(
+		join(shellRoot, '..', '.github', 'workflows', 'shell-macos.yml'),
+		'utf8'
+	);
+	expect(lane).toMatch(
+		/^ {4}env:\n {6}DEVELOPER_DIR: \/Applications\/Xcode_27\.3\.app\/Contents\/Developer$/m
+	);
+	const steps = lane.split(/^ {6}- name: /m);
+	const at = (name: string): number => steps.findIndex((step) => step.startsWith(`${name}\n`));
+	const kit = at('Native kit target');
+	expect(kit).toBeGreaterThan(at('Assert the macOS 27 SDK is present'));
+	expect(kit).toBeLessThan(at('Compile the FoundationModels bridge'));
+
+	const script = (steps[kit] ?? '').split(/^ {8}run: \|\n/m)[1] ?? '';
+	const answer = (sdk: string) =>
+		spawnSync('/bin/bash', ['-c', `xcrun() { echo "${sdk}"; }\n${script}`], { encoding: 'utf8' });
+	for (const [sdk, said] of [
+		['27.3', 'native-kit: real'],
+		['27.10', 'native-kit: real'],
+		['28.0', 'native-kit: real'],
+		['27.2', 'native-kit: stub'],
+		['26.5', 'native-kit: stub']
+	] as const) {
+		const ran = answer(sdk);
+		expect(ran.status, `${sdk} ${ran.stderr}`).toBe(0);
+		expect(ran.stdout.trim().split('\n').at(-1), sdk).toBe(said);
+	}
+	expect(answer('').status).not.toBe(0);
 });

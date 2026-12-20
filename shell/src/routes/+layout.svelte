@@ -3,6 +3,7 @@
 	import { bootstrapToken } from '#lib/api/bootstrap.js';
 	import { applyPlatformAttr } from '#lib/platform.js';
 	import { SYMBOL_NAMES } from '#lib/icons.js';
+	import { platformCapabilities } from '#lib/api/capabilities.js';
 	import { applySystemAccent } from '#lib/system-accent.js';
 	import { startAppearance } from '#lib/appearance/appearance.svelte.js';
 	import { loadSystemSymbols } from '#lib/system-symbols.svelte.js';
@@ -20,6 +21,7 @@
 	// The accent is changed in System Settings, so coming back to this window
 	// (focus, below) is when a new choice is picked up.
 	void applySystemAccent();
+	void platformCapabilities();
 	startAppearance();
 	void loadSystemSymbols(SYMBOL_NAMES);
 

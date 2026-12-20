@@ -70,10 +70,13 @@ pub mod import;
 pub mod rerank;
 
 mod appearance;
+mod capabilities;
 mod native_text;
 mod talk;
 mod token;
 
+#[cfg(test)]
+mod capabilities_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod detect_pins;
 #[cfg(test)]
@@ -614,6 +617,11 @@ fn build_channel() -> &'static str {
     }
 }
 
+#[tauri::command(async)]
+fn platform_capabilities() -> capabilities::PlatformCapabilities {
+    capabilities::read_platform_capabilities(build_channel())
+}
+
 /// The user's macOS accent, as sRGB bytes: `accent` for rings and controls,
 /// `selection` for filled buttons.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -898,6 +906,7 @@ pub fn run() {
             #[cfg(not(feature = "mas"))]
             kernel_heal_credential,
             build_channel,
+            platform_capabilities,
             signal_gateway_status,
             system_accent,
             system_symbols,

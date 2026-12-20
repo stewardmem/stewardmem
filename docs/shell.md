@@ -128,6 +128,18 @@ the build): **English, German, Spanish, French, Dutch**. The shell carries
 the WCAG 2.2 AA lane: keyboard-operable surfaces, focus management, and the
 review queue's readable states are pinned by tests.
 
+## What this Mac can do
+
+The desktop app answers one command, `platform_capabilities`, with four
+fields: `os_version`, `build_channel` (`direct` or `mas`), `live_activities`
+and `siri`. Both flags are true from macOS 27.3 on. A version the app cannot
+read is reported as `os_version_unreadable`, and then both flags are false. A
+browser has neither.
+
+`shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
+app ships, what it reads, what it writes, where it connects and which privacy
+permissions it uses. A process without a row fails the unit pins.
+
 ## What the shell never does
 
 - No business logic: a decision lives in the kernel or it does not exist.
@@ -144,3 +156,7 @@ Seven Playwright lanes cover the shell end to end against a real kernel
 (`shell/e2e/`): the chat spine, decisions, the import posture, the palette,
 sessions, the trace viewer, and the WebKit engine. `pnpm test` runs the unit
 pins; `pnpm test:e2e` runs the lanes.
+
+`scripts/witness-macos.sh` starts the clean macOS 27.3 virtual machine the
+system features are checked on and prints its address; `check` also confirms
+its version over SSH, and `stop` shuts it down.
