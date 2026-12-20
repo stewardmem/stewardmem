@@ -52,6 +52,8 @@ pub struct RosterRow {
     pub revoked: bool,
 }
 
+const ROUTE_BOUND_ROLES: &[&str] = &["surface"];
+
 #[derive(Debug, Clone)]
 pub struct RosterGrant {
     pub principal: Principal,
@@ -142,6 +144,11 @@ pub fn validate_grant(
                  each entry names a principal)"
             ));
         }
+    }
+    if routes.is_none() && ROUTE_BOUND_ROLES.contains(&role) {
+        return Err(format!(
+            "principal_routes_invalid: role '{role}' is granted only with --routes"
+        ));
     }
     if routes.is_some_and(<[&str]>::is_empty) {
         return Err("principal_routes_invalid: --routes names no route".to_string());
@@ -347,6 +354,7 @@ pub fn plugin_principal_for_token(
     // alone, byte-for-byte as before this column existed). Empty/NULL =
     // manages nothing — the deny-by-default a reports role already applies.
     let manages = split_names(&manages_csv.unwrap_or_default());
+    let unlisted = ROUTE_BOUND_ROLES.contains(&role.as_str()).then(Vec::new);
     let principal = Principal {
         sub: name,
         tenant: crate::audit::DEFAULT_TENANT.to_string(),
@@ -362,7 +370,7 @@ pub fn plugin_principal_for_token(
     };
     Ok(Some(RosterGrant {
         principal,
-        routes: routes_csv.as_deref().map(split_names),
+        routes: routes_csv.as_deref().map(split_names).or(unlisted),
     }))
 }
 

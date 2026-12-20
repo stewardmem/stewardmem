@@ -237,6 +237,23 @@ async fn a_route_list_that_names_nothing_real_is_refused_at_the_grant() {
 }
 
 #[tokio::test]
+async fn the_surface_role_is_never_granted_or_admitted_without_its_routes() {
+    let srv = build_server();
+    let out = grant(&srv, SURFACE, "surface", None);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(said.contains("principal_routes_invalid"), "{said}");
+    assert!(!token_file(&srv, SURFACE).exists());
+
+    let token = surface(&srv);
+    let conn = srv.state.pool.get().expect("conn");
+    conn.execute("UPDATE principals SET routes = NULL", [])
+        .expect("unlist");
+    let shut = call(&srv, &token, "GET", "/ump/memory/1", Value::Null).await;
+    assert!(refused_by_name(&shut), "{shut:?}");
+}
+
+#[tokio::test]
 async fn the_roster_shows_the_routes_and_a_new_grant_replaces_them() {
     let srv = build_server();
     let old = surface(&srv);

@@ -170,7 +170,7 @@ change until the old grant is appended to the history.
 | `bpo-ops` | Read-only capacity/connector/queue/breach board across all clients |
 | `scaffold-signer` | Reviews a scaffold proposal and its evidence and signs it: `read` and `scaffold_sign` only |
 | `plugin` | A kernel-side plugin principal: one domain's data, explicit tools, no shared pool, no approvals; `read`/`write` |
-| `surface` | The Mac's system surfaces (Spotlight, Shortcuts, Siri): finds any record by title and proposes new ones, never files one; `read`/`write`/`shared_pool`, UMP recall/get/remember tools. Meant to be granted with `--routes`, which names the only routes it may call |
+| `surface` | The Mac's system surfaces (Spotlight, Shortcuts, Siri): finds any record by title and proposes new ones, never files one; `read`/`write`/`shared_pool`, UMP recall/get/remember tools. Granted only with `--routes`, which names the only routes it may call |
 
 The capability vocabulary (`CAN_ACTIONS`) has fourteen entries: `read`,
 `write`, `approve`, `publish`, `reject`, `calibrate`, `release_quarantine`,
@@ -234,7 +234,9 @@ path included, answers 403 `principal_route_refused` before any handler runs,
 with one audit row under the roster name. The list only narrows: an admitted
 route still passes the action gate, the record gate and `tools_allowed`. An
 empty list, or a route this server does not serve, is refused when the grant is
-made (`principal_routes_invalid`). A grant without `--routes` is not narrowed.
+made (`principal_routes_invalid`). A grant without `--routes` is not narrowed,
+except for the `surface` role: that role is refused at the grant without the
+list, and a stored `surface` row without one admits nothing.
 Routes on the public list answer anyone and never read the bearer. A JWT whose
 `sub` equals a roster name is not narrowed by that row, and gains nothing from
 it.
