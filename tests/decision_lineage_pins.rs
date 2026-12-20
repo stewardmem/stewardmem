@@ -95,6 +95,7 @@ fn state(tmp: &tempfile::NamedTempFile) -> Arc<AppState> {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: alert::ChainWatchState::default(),
         concurrency: &concurrency::CONCURRENCY,

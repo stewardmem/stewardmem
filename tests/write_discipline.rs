@@ -71,7 +71,6 @@ const DEFERRED_BASELINE: &[(&str, usize)] = &[
     ("src/handlers/workflow.rs", 1),
     ("src/migrate_merge.rs", 1),
     ("src/migration.rs", 2),
-    ("src/server/bootstrap.rs", 1),
     // +1 (5): IMPROVE04's document write (write_document_ingest) — the same
     // single-writer ingest seam shape as its sibling write_markdown_ingest
     // (whose sites are inside this count); the dedupe COUNT + INSERTs are
@@ -80,7 +79,9 @@ const DEFERRED_BASELINE: &[(&str, usize)] = &[
     // verbatim write's SIBLING with the identical shape (INSERT-heavy tx,
     // the audit row inside via write_document_ingest, no read-modify-write
     // transition); one document, two rows, each its own single-writer tx.
-    ("src/server/router/memory.rs", 6),
+    // -1 (5), and the bootstrap row (1) is gone: both re-embed loops are one
+    // function now, `reindex_all`, and it takes its lock up front.
+    ("src/server/router/memory.rs", 5),
     ("src/service/domains_admin.rs", 1),
     ("src/service/lifecycle/purge.rs", 1),
     ("src/webhook.rs", 1),

@@ -1287,6 +1287,7 @@ mod valet_tests {
             oidc_config: crate::handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(16).0,
             alert_events: tokio::sync::broadcast::channel(16).0,
+            job_events: tokio::sync::broadcast::channel(16).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: crate::alert::ChainWatchState::default(),
             concurrency: &crate::concurrency::CONCURRENCY,

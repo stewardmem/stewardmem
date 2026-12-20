@@ -1110,6 +1110,7 @@ mod tests {
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -6052,6 +6053,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(16).0,
             alert_events: tokio::sync::broadcast::channel(16).0,
+            job_events: tokio::sync::broadcast::channel(16).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -6156,6 +6158,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(16).0,
             alert_events: tokio::sync::broadcast::channel(16).0,
+            job_events: tokio::sync::broadcast::channel(16).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -6837,6 +6840,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -7327,6 +7331,10 @@ Final paragraph after the rule.";
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/work.rs"
             )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/jobs.rs"
+            )),
         );
         let mut handlers_for: std::collections::HashMap<(String, String), Vec<String>> =
             std::collections::HashMap::new();
@@ -7585,6 +7593,10 @@ Final paragraph after the rule.";
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/work_entries.rs"
                             )),
+                            "jobs" => include_str!(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/src/handlers/jobs.rs"
+                            )),
                             "work_targets" => include_str!(concat!(
                                 env!("CARGO_MANIFEST_DIR"),
                                 "/src/handlers/work_targets.rs"
@@ -7714,6 +7726,10 @@ Final paragraph after the rule.";
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/server/router/work.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/server/router/jobs.rs"
             )),
         );
         let pairs = collect_registrations(chain_src);
@@ -8529,6 +8545,7 @@ Final paragraph after the rule.";
             env!("CARGO_MANIFEST_DIR"),
             "/src/handlers/work_entries.rs"
         ));
+        let jobs_src = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/handlers/jobs.rs"));
         let audit_src = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/server/router/core.rs"
@@ -8666,6 +8683,7 @@ Final paragraph after the rule.";
             // boundary (`entry_json`), the chat-session store's law — chat
             // sessions never joined this table; the work-entries store does.
             (work_entries_src, "entry_json", "sanitize_read"),
+            (jobs_src, "job_json", "sanitize_read"),
         ];
         for (src, name, seam) in sites {
             let body = handler_body(src, name)
@@ -8753,6 +8771,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -9501,6 +9520,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -11711,6 +11731,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -11826,6 +11847,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -12540,6 +12562,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -12680,6 +12703,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -12865,6 +12889,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -13127,6 +13152,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -13274,6 +13300,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -13445,6 +13472,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -13747,6 +13775,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -13986,6 +14015,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -15966,6 +15996,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(16).0,
             alert_events: tokio::sync::broadcast::channel(16).0,
+            job_events: tokio::sync::broadcast::channel(16).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -16824,6 +16855,7 @@ Final paragraph after the rule.";
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -18890,6 +18922,7 @@ mod scrim {
             oidc_config: handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: alert::ChainWatchState::default(),
             concurrency: &brain_server::concurrency::CONCURRENCY,

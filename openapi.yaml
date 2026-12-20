@@ -216,19 +216,25 @@ paths:
               schema: { type: string }
   /reindex:
     post:
-      summary: Re-embed every chunk (vec0 rebuild)
+      summary: >
+        Re-embed every chunk (vec0 rebuild). The answer comes when it is done;
+        its progress is the `reindex` job on /jobs/events.
       operationId: reindex
       responses:
         "200":
-          description: Reindex result
+          description: >
+            Reindex result. `error` in place of `status` names a refusal, a
+            failure, or `reindex_cancelled` when its job was cancelled.
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   status: { type: string }
+                  error: { type: string }
                   reembedded: { type: integer }
                   skipped: { type: integer }
+        "409": { description: "Another reindex is running (reindex_already_running)" }
   /version:
     get:
       summary: Server version
@@ -11108,6 +11114,193 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ApiError" }
         "401": { description: The bearer was refused. }
+  /jobs:
+    get:
+      summary: >
+        What StewardMem is doing and did lately, newest first. Owner-scoped: a
+        JWT principal reads its own jobs; loopback/opaque and Admin read all.
+      operationId: listJobs
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 200 }
+          description: "How many jobs; a larger number answers 200."
+      responses:
+        "200":
+          description: The jobs, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                additionalProperties: false
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+        "401": { description: The bearer was refused. }
+    post:
+      summary: >
+        Start a job. The kernel runs a `reindex` itself (Admin, one at a
+        time); `import`, `index` and `mirror` are run by the caller, which
+        reports them with PATCH (Write).
+      operationId: startJob
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              additionalProperties: false
+              properties:
+                kind: { type: string, enum: [import, reindex, index, mirror] }
+                source: { type: string, enum: [api, shell], default: api }
+      responses:
+        "202":
+          description: The job exists and its stream has begun.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id: { type: string }
+        "400":
+          description: An unknown kind or source, by name (job_kind_invalid, job_source_invalid)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "403": { description: A reindex asked for without Admin. }
+        "409":
+          description: reindex_already_running
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /jobs/events:
+    get:
+      summary: The job stream (SSE)
+      operationId: jobEvents
+      security: [{ bearerAuth: [] }]
+      description: >
+        Server-sent events: a `pending` handshake, then one `job` event for
+        every unfinished job of the caller (at most 200), then one `job` event
+        for each change. The data of a `job` event is a `Job`. A subscriber
+        that falls behind misses events and reads `GET /jobs` again. A revoked
+        bearer ends the stream with a `revoked` event.
+      responses:
+        "200":
+          description: "text/event-stream"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401": { description: The bearer was refused. }
+  /jobs/{id}:
+    get:
+      summary: One job. An unknown id and another owner's id get the same answer.
+      operationId: getJob
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401": { description: The bearer was refused. }
+        "404": { description: job_unknown (unknown id AND another owner's id) }
+    patch:
+      summary: >
+        Report a job the caller runs: its phase and count, and at the end
+        `completed` or `failed`. Progress is sampled: a report is stored when
+        the phase changes, or when 64 units and two seconds have passed. Caps
+        are counted in BYTES (phase 64, message 240); an error text is cut at
+        480.
+      operationId: reportJob
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                phase: { type: string, maxLength: 64, default: "" }
+                done: { type: integer, format: int64, minimum: 0, default: 0 }
+                total:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  default: 0
+                  description: "0 while the size is not known."
+                message: { type: string, maxLength: 240, default: "" }
+                state: { type: string, enum: [running, completed, failed] }
+                error: { type: string, default: "" }
+      responses:
+        "200":
+          description: The job as stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: >
+            job_progress_non_monotonic, job_phase_too_long or
+            job_message_too_long
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "404": { description: job_unknown (unknown id AND another owner's id) }
+        "409":
+          description: job_state_invalid (the job has ended, or the kernel runs it)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /jobs/{id}/cancel:
+    post:
+      summary: >
+        Cancel a job that is queued or running. The work stops at its next
+        report. A coding run that waits for approval is decided in the review
+        queue, not here.
+      operationId: cancelJob
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The cancelled job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401": { description: The bearer was refused. }
+        "404": { description: job_unknown (unknown id AND another owner's id) }
+        "409":
+          description: job_not_cancellable (the job has ended, or waits for approval)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
 components:
   securitySchemes:
     bearerAuth:
@@ -11291,6 +11484,32 @@ components:
         knowledge_id: { type: integer, format: int64 }
         title: { type: string, nullable: true }
         resolved: { type: boolean }
+    Job:
+      type: object
+      description: >
+        One job of the ledger. `phase`, `message` and `error` are emitted
+        through the read seam.
+      additionalProperties: false
+      required: [id, kind, state, phase, done, total, message, source, error, created_at, updated_at, finished_at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [import, reindex, coding, index, mirror] }
+        state:
+          type: string
+          enum: [queued, running, waiting_approval, completed, failed, cancelled]
+        phase: { type: string }
+        done: { type: integer, format: int64, minimum: 0 }
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: "0 while the size is not known."
+        message: { type: string }
+        source: { type: string, enum: [api, shell, surface] }
+        error: { type: string }
+        created_at: { type: integer, format: int64, description: Unix seconds. }
+        updated_at: { type: integer, format: int64, description: Unix seconds. }
+        finished_at: { type: integer, format: int64, nullable: true, description: Unix seconds; null until the job ends. }
     WorkEntry:
       type: object
       description: >

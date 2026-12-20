@@ -4,7 +4,12 @@
 //! and re-embedding them would resurrect the shadowing the gate removed
 //! (re-approval regenerates through the edit path).
 
-use rusqlite::{Connection, params};
+use std::ops::ControlFlow;
+
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use zerocopy::IntoBytes;
+
+pub const REPORT_EVERY: usize = 64;
 
 /// Ids + content eligible for (re-)embedding, in row-id order.
 pub fn reindex_candidate_ids(conn: &Connection) -> rusqlite::Result<Vec<(i64, String)>> {
@@ -29,6 +34,30 @@ pub fn replace_vector(conn: &Connection, id: i64, vector: &[u8]) -> rusqlite::Re
         params![id, vector],
     )?;
     Ok(written > 0)
+}
+
+pub fn reindex_all(
+    conn: &Connection,
+    model: &dyn crate::embed::Embedder,
+    progress: &dyn Fn(usize, usize) -> ControlFlow<()>,
+) -> rusqlite::Result<(usize, usize)> {
+    let texts = reindex_candidate_ids(conn)?;
+    let (mut reembedded, mut skipped) = (0, 0);
+    for (at, (id, content)) in texts.iter().enumerate() {
+        if at % REPORT_EVERY == 0 && progress(at, texts.len()).is_break() {
+            return Ok((reembedded, skipped));
+        }
+        let vector = model.encode_one(content);
+        if vector.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        replace_vector(&tx, *id, vector.as_bytes())?;
+        tx.commit()?;
+        reembedded += 1;
+    }
+    Ok((reembedded, skipped))
 }
 
 /// Delete every vector whose text is gone (see [`replace_vector`] for what one
@@ -93,6 +122,56 @@ mod tests {
         assert!(replace_vector(&conn, kept, &vector).unwrap());
         assert_eq!(vectors(&conn), 1);
         assert_eq!(add(&conn, "next").unwrap(), gone, "the id is used again");
+    }
+
+    struct Flat;
+
+    impl crate::embed::Embedder for Flat {
+        fn encode(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+            let width = |text: &&str| if *text == "nothing" { 0 } else { 512 };
+            texts.iter().map(|text| vec![0.5; width(text)]).collect()
+        }
+
+        fn model_id(&self) -> &str {
+            "test/flat"
+        }
+    }
+
+    #[test]
+    fn a_reindex_reports_every_64_texts_and_stops_when_told() {
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = Connection::open_in_memory().expect("memory store");
+        crate::migration::run_migration(&mut conn, 1).expect("migration");
+        for n in 0..130 {
+            let text = if n == 3 {
+                "nothing".to_owned()
+            } else {
+                format!("text {n}")
+            };
+            conn.execute(
+                "INSERT INTO knowledge(content, content_hash) VALUES (?1, ?1)",
+                [text],
+            )
+            .expect("text");
+        }
+        let heard = std::cell::RefCell::new(Vec::new());
+        let hear = |stop_at: usize| {
+            let heard = &heard;
+            move |done: usize, total: usize| {
+                heard.borrow_mut().push((done, total));
+                if done == stop_at {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+        };
+        let all = reindex_all(&conn, &Flat, &hear(usize::MAX)).expect("reindex");
+        assert_eq!(all, (129, 1));
+        assert_eq!(heard.take(), [(0, 130), (64, 130), (128, 130)]);
+        let stopped = reindex_all(&conn, &Flat, &hear(64)).expect("reindex");
+        assert_eq!(stopped, (63, 1));
+        assert_eq!(heard.take(), [(0, 130), (64, 130)]);
     }
 
     fn flagged_db() -> Connection {

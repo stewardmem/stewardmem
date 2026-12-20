@@ -159,6 +159,7 @@ fn build_server() -> TestServer {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -230,6 +231,7 @@ fn registered_methods() -> std::collections::HashMap<&'static str, Vec<(&'static
         include_str!("../src/server/router/auth.rs"),
         include_str!("../src/server/router/pi.rs"),
         include_str!("../src/server/router/work.rs"),
+        include_str!("../src/server/router/jobs.rs"),
     );
     let flat: &'static str = Box::leak(
         chain
@@ -576,6 +578,7 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             "/work/entries" => ("GET", ""),
             // the targets listing: the same shape.
             "/work/targets" => ("GET", ""),
+            "/jobs" | "/jobs/{id}" => ("GET", ""),
             // the kill-switch carries a typed body — the matrix probe names
             // a throwaway principal so the pass cell exercises the real
             // revocation path (isolated test app).
@@ -803,6 +806,7 @@ const EMPTY_SAFE_200: &[&str] = &[
     "/ops/coverage",
     "/ops/agents/cards",
     "/work/entries",
+    "/jobs",
     "/ops/agents/bom",
     "/parcels",
     "/kcs/articles",
@@ -1272,6 +1276,7 @@ async fn authz_matrix_opaque_mode_superuser_and_none() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -1834,6 +1839,7 @@ async fn authz_matrix_revoked_principal_row_per_class() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -1925,6 +1931,7 @@ fn build_opaque_token_server(
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -3470,6 +3477,7 @@ async fn delivery_attestation_read_refuses_with_409_on_a_keyless_host() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,

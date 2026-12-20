@@ -154,6 +154,31 @@ pub struct Report<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ending<'a> {
+    pub state: JobState,
+    pub error: &'a str,
+    pub last: Option<Report<'a>>,
+}
+
+impl<'a> Ending<'a> {
+    pub fn completed() -> Self {
+        Ending {
+            state: JobState::Completed,
+            error: "",
+            last: None,
+        }
+    }
+
+    pub fn failed(error: &'a str) -> Self {
+        Ending {
+            state: JobState::Failed,
+            error,
+            last: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample<'a> {
     pub phase: &'a str,
     pub done: i64,
@@ -475,16 +500,37 @@ pub fn finish(
     conn: &Connection,
     by: &Caller<'_>,
     id: &str,
-    state: JobState,
-    error: &str,
+    ending: &Ending<'_>,
     now: i64,
 ) -> Result<Job, JobError> {
     write(conn, |tx| {
-        let job = find(tx, by.scope, id)?;
-        if job.state.is_finished() || !state.is_finished() {
+        let mut job = find(tx, by.scope, id)?;
+        if job.state.is_finished() || !ending.state.is_finished() {
             return Err(JobError::StateInvalid);
         }
-        end(tx, by.actor, job, state, error, now)
+        if let Some(last) = &ending.last {
+            let phase = within(last.phase, MAX_PHASE_BYTES, JobError::PhaseTooLong)?;
+            let message = within(
+                last.message,
+                MAX_JOB_MESSAGE_BYTES,
+                JobError::MessageTooLong,
+            )?;
+            let last = Report {
+                phase: if phase.is_empty() { &job.phase } else { &phase },
+                ..*last
+            };
+            if last.done > 0 || last.total > 0 {
+                if !counts_forward(&job, &last) {
+                    return Err(JobError::ProgressNonMonotonic);
+                }
+                (job.done, job.total) = (last.done, last.total);
+            }
+            job.phase = last.phase.to_owned();
+            if !message.is_empty() {
+                job.message = message;
+            }
+        }
+        end(tx, by.actor, job, ending.state, ending.error, now)
     })
 }
 
@@ -636,6 +682,14 @@ mod tests {
         }
     }
 
+    fn to(state: JobState, error: &str) -> Ending<'_> {
+        Ending {
+            state,
+            error,
+            last: None,
+        }
+    }
+
     fn evidence_rows(conn: &Connection, detail: &str) -> i64 {
         conn.query_row(
             "SELECT COUNT(*) FROM audit_events WHERE kind = 'job' AND detail_hash = ?1",
@@ -659,7 +713,8 @@ mod tests {
             .expect("progress")
             .expect("a first phase always writes");
         assert_eq!((job.state, job.done, job.total), (JobState::Running, 3, 10));
-        let job = finish(&conn, &by, &job.id, JobState::Completed, "", NOW + 9).expect("finish");
+        let job =
+            finish(&conn, &by, &job.id, &to(JobState::Completed, ""), NOW + 9).expect("finish");
         assert_eq!(job.state, JobState::Completed);
         assert_eq!(job.done, 10, "a completed job did every unit of its total");
         assert_eq!(job.finished_at, Some(NOW + 9));
@@ -683,7 +738,7 @@ mod tests {
         assert_eq!(cancelled.state, JobState::Cancelled);
         assert_eq!(evidence_rows(&conn, "job_finish cancelled"), 1);
         for refused in [
-            finish(&conn, &by, &job.id, JobState::Completed, "", NOW).err(),
+            finish(&conn, &by, &job.id, &to(JobState::Completed, ""), NOW).err(),
             progress(&conn, &by, &job.id, &at("reading", 1, 2), NOW_MS).err(),
             await_approval(&conn, &by, &job.id, NOW).err(),
         ] {
@@ -711,12 +766,40 @@ mod tests {
             JobState::WaitingApproval,
         ] {
             assert_eq!(
-                finish(&conn, &by, &job.id, state, "", NOW)
+                finish(&conn, &by, &job.id, &to(state, ""), NOW)
                     .expect_err("not an end")
                     .code(),
                 "job_state_invalid"
             );
         }
+    }
+
+    #[test]
+    fn the_end_keeps_the_last_count_the_sampler_held_back() {
+        let conn = store();
+        let all = OwnerScope::unrestricted();
+        let by = Caller {
+            scope: &all,
+            actor: "ada",
+        };
+        let id = started(&conn, JobKind::Import, "ada").id;
+        progress(&conn, &by, &id, &at("reading", 1, 10), NOW_MS).expect("progress");
+        let ending = |done| Ending {
+            last: Some(at("reading", done, 10)),
+            ..to(JobState::Failed, "disk full")
+        };
+        for (done, name) in [(0, None), (11, Some("job_progress_non_monotonic"))] {
+            if let Some(name) = name {
+                let refused = finish(&conn, &by, &id, &ending(done), NOW);
+                assert_eq!(refused.expect_err("refused").code(), name);
+            }
+        }
+        let job = finish(&conn, &by, &id, &ending(7), NOW).expect("finish");
+        assert_eq!((job.done, job.total), (7, 10));
+        assert_eq!(
+            (job.phase.as_str(), job.error.as_str()),
+            ("reading", "disk full")
+        );
     }
 
     #[test]
@@ -741,7 +824,7 @@ mod tests {
             cancel(&conn, &by, &job.id, NOW).expect_err("waits").code(),
             "job_not_cancellable"
         );
-        finish(&conn, &by, &job.id, JobState::Completed, "", NOW).expect("applied");
+        finish(&conn, &by, &job.id, &to(JobState::Completed, ""), NOW).expect("applied");
     }
 
     #[test]
@@ -861,7 +944,7 @@ mod tests {
         };
         let id = started(&conn, JobKind::Import, "ada").id;
         let why = format!("a\u{200b}b{}", "語".repeat(400));
-        let job = finish(&conn, &by, &id, JobState::Failed, &why, NOW).expect("finish");
+        let job = finish(&conn, &by, &id, &to(JobState::Failed, &why), NOW).expect("finish");
         assert_eq!(job.state, JobState::Failed);
         assert!(job.error.len() <= MAX_ERROR_BYTES);
         assert!(job.error.starts_with("ab語"), "{}", job.error);
@@ -882,7 +965,7 @@ mod tests {
             find(&conn, &bob, &id).err(),
             progress(&conn, &by, &id, &at("reading", 0, 0), NOW_MS).err(),
             await_approval(&conn, &by, &id, NOW).err(),
-            finish(&conn, &by, &id, JobState::Completed, "", NOW).err(),
+            finish(&conn, &by, &id, &to(JobState::Completed, ""), NOW).err(),
             cancel(&conn, &by, &id, NOW).err(),
             find(&conn, &bob, "no-such-job").err(),
         ] {
@@ -909,7 +992,7 @@ mod tests {
             actor: "ada",
         };
         let ended = started(&conn, JobKind::Mirror, "ada").id;
-        finish(&conn, &by, &ended, JobState::Completed, "", NOW).expect("finish");
+        finish(&conn, &by, &ended, &to(JobState::Completed, ""), NOW).expect("finish");
         for _ in 0..MAX_LISTED_JOBS + 1 {
             started(&conn, JobKind::Mirror, "ada");
         }
@@ -938,7 +1021,7 @@ mod tests {
             "reindex_already_running"
         );
         started(&conn, JobKind::Import, "bob");
-        finish(&conn, &by, &first, JobState::Failed, "stopped", NOW).expect("finish");
+        finish(&conn, &by, &first, &to(JobState::Failed, "stopped"), NOW).expect("finish");
         started(&conn, JobKind::Reindex, "bob");
     }
 
@@ -955,7 +1038,7 @@ mod tests {
         for (finished, when) in [(true, bound - 1), (true, bound), (false, bound - 1)] {
             let job = create(&conn, JobKind::Import, JobSource::Shell, "ada", when).expect("job");
             if finished {
-                finish(&conn, &by, &job.id, JobState::Completed, "", when).expect("finish");
+                finish(&conn, &by, &job.id, &to(JobState::Completed, ""), when).expect("finish");
             }
             ids.push(job.id);
         }

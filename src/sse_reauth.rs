@@ -13,8 +13,9 @@
 //! [`pump_guarded`] — one kill loop, two wirings, each pinned below.
 
 use std::convert::Infallible;
+use std::pin::Pin;
 
-use axum::response::sse::Event;
+use axum::response::sse::{Event, KeepAlive, KeepAliveStream, Sse};
 
 use crate::Pool;
 
@@ -89,14 +90,14 @@ pub(crate) async fn reauth_decision(pool: &Pool, sub: Option<&str>) -> ReauthDec
 /// pre-.86 posture, `BRAIN_SSE_REAUTH_SECS=0`): the tick never fires and
 /// the loop is a pure drain — pinned by
 /// `admission_only_mode_documents_no_kill_ceiling`.
-pub(crate) async fn pump_guarded(
+pub(crate) async fn pump_guarded<T: Clone>(
     tx: tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
-    mut rx: tokio::sync::broadcast::Receiver<serde_json::Value>,
+    mut rx: tokio::sync::broadcast::Receiver<T>,
     pool: Pool,
     sub: Option<String>,
     interval_secs: u64,
     prelude: Vec<Event>,
-    mut map: impl FnMut(serde_json::Value) -> Option<Event>,
+    mut map: impl FnMut(T) -> Option<Event>,
 ) {
     for ev in prelude {
         if tx.send(Ok(ev)).await.is_err() {
@@ -128,12 +129,39 @@ pub(crate) async fn pump_guarded(
     }
 }
 
+type EventStream = Pin<Box<dyn tokio_stream::Stream<Item = Result<Event, Infallible>> + Send>>;
+
+pub(crate) type GuardedSse = Sse<KeepAliveStream<EventStream>>;
+
+pub(crate) fn kept_alive(
+    events: impl tokio_stream::Stream<Item = Result<Event, Infallible>> + Send + 'static,
+) -> GuardedSse {
+    let events: EventStream = Box::pin(events);
+    Sse::new(events).keep_alive(KeepAlive::default())
+}
+
+pub(crate) fn guarded_sse<T: Clone + Send + 'static>(
+    pool: Pool,
+    sub: Option<String>,
+    live: tokio::sync::broadcast::Receiver<T>,
+    prelude: Vec<Event>,
+    map: impl FnMut(T) -> Option<Event> + Send + 'static,
+) -> GuardedSse {
+    let reauth_secs = crate::config::sse_reauth_secs().unwrap_or_else(|e| {
+        tracing::warn!("BRAIN_SSE_REAUTH_SECS invalid ({e}); SSE re-auth falls back to default");
+        crate::config::DEFAULT_SSE_REAUTH_SECS
+    });
+    let (tx, rx) = tokio::sync::mpsc::channel(PUMP_CHANNEL_CAPACITY);
+    tokio::spawn(pump_guarded(tx, live, pool, sub, reauth_secs, prelude, map));
+    kept_alive(tokio_stream::wrappers::ReceiverStream::new(rx))
+}
+
 /// One broadcast message through the caller's filter. False = the pump
 /// must exit (bus closed or client gone).
-async fn drain_one(
+async fn drain_one<T>(
     tx: &tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
-    res: Result<serde_json::Value, tokio::sync::broadcast::error::RecvError>,
-    map: &mut impl FnMut(serde_json::Value) -> Option<Event>,
+    res: Result<T, tokio::sync::broadcast::error::RecvError>,
+    map: &mut impl FnMut(T) -> Option<Event>,
 ) -> bool {
     match res {
         Ok(v) => {
@@ -149,10 +177,10 @@ async fn drain_one(
 }
 
 /// The admission-only drain (interval 0): no ticks, no kills.
-async fn drain_forever(
+async fn drain_forever<T: Clone>(
     tx: &tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
-    rx: &mut tokio::sync::broadcast::Receiver<serde_json::Value>,
-    map: &mut impl FnMut(serde_json::Value) -> Option<Event>,
+    rx: &mut tokio::sync::broadcast::Receiver<T>,
+    map: &mut impl FnMut(T) -> Option<Event>,
 ) {
     loop {
         let res = rx.recv().await;

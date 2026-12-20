@@ -7,7 +7,6 @@
 //! too — `import_router()` — and MUST be merged after the shared 1 MiB
 //! body limit (see mod.rs, the F-49a comment).
 
-use anyhow::Context;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -5454,58 +5453,45 @@ pub(crate) fn link_vault_source(
 pub(crate) async fn reindex(
     State(s): State<Arc<AppState>>,
     principal: crate::handlers::auth::OptPrincipal,
-) -> Json<serde_json::Value> {
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
     // AuthZ admin gate (v1.2 matrix: reindex is an operator
     // surface). Legacy shape — see `/add`. `None` principal (no JWT) = superuser.
+    let answer = |body: serde_json::Value| (axum::http::StatusCode::OK, Json(body));
     if let Err(e) =
         crate::handlers::authorize(&principal.0, crate::auth::Action::Admin, "", "global")
     {
-        return Json(serde_json::json!({ "error": e.inner.message }));
+        return answer(serde_json::json!({ "error": e.inner.message }));
     }
-    let pool = s.pool.clone();
-    let model = Arc::clone(&s.model);
-    let res = task::spawn_blocking(move || -> Result<(usize, usize), anyhow::Error> {
-        let conn = pool.get().context("DB connection failed")?;
-        let ids = crate::service::reindex::reindex_candidate_ids(&conn)?;
-        let mut reembedded = 0usize;
-        let mut skipped = 0usize;
-        for (id, content) in &ids {
-            let v = model.encode_one(content);
-            if v.is_empty() {
-                skipped += 1;
-                continue;
-            };
-            let tx = conn.unchecked_transaction()?;
-            // Replace the vec0 row (delete + re-insert, since vec0 has no UPSERT
-            // for changed vectors). vec0 is the sole vector store;
-            // the legacy JSON `embeddings` column is no longer written.
-            // was `let _ =`; propagate — a silently
-            // lost vector is a silent retrieval regression.
-            crate::service::reindex::replace_vector(&tx, *id, v.as_bytes())?;
-            tx.commit()?;
-            reembedded += 1;
+    let job = match crate::handlers::jobs::KernelJob::open(
+        &s,
+        crate::service::jobs::JobKind::Reindex,
+        crate::service::jobs::JobSource::Api,
+        crate::handlers::owner_stamp(&principal),
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(e) if e.status == axum::http::StatusCode::CONFLICT => {
+            return (e.status, Json(serde_json::json!({ "error": e.inner.code })));
         }
-        // Rebuild every derived retrieval structure, not just the vectors:
-        // centroids AND routing prototypes ride the same sweep. Re-embedding
-        // without the sweep left the router's picture of the corpus stale
-        // until an operator found the separate /domains/recompute route —
-        // a derived-structure staleness the operator surface should never
-        // ship. Failure propagates: a silently lost routing structure is a
-        // silent retrieval regression, same law as the vector loss above.
-        crate::domain_router::recompute_all_centroids(&pool)?;
-        Ok((reembedded, skipped))
-    })
-    .await;
-
-    match res {
-        Ok(Ok((reembedded, skipped))) => Json(serde_json::json!({
+        Err(e) => return answer(serde_json::json!({ "error": e.inner.message })),
+    };
+    let run = tokio::spawn(job.reindex())
+        .await
+        .unwrap_or_else(|e| Err(format!("task join error: {e}")));
+    answer(match run {
+        Ok(run) if run.cancelled => serde_json::json!({
+            "error": "reindex_cancelled",
+            "reembedded": run.reembedded,
+            "skipped": run.skipped
+        }),
+        Ok(run) => serde_json::json!({
             "status": "completed",
-            "reembedded": reembedded,
-            "skipped": skipped
-        })),
-        Ok(Err(e)) => Json(serde_json::json!({ "error": e.to_string() })),
-        Err(e) => Json(serde_json::json!({ "error": format!("task join error: {e}") })),
-    }
+            "reembedded": run.reembedded,
+            "skipped": run.skipped
+        }),
+        Err(why) => serde_json::json!({ "error": why }),
+    })
 }
 
 pub async fn get_chunk(

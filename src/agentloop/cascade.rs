@@ -1564,6 +1564,7 @@ pub(crate) mod witness {
             oidc_config: crate::handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(crate::config::UMP_EVENT_BUFFER).0,
             alert_events: tokio::sync::broadcast::channel(crate::config::ALERT_EVENT_BUFFER).0,
+            job_events: tokio::sync::broadcast::channel(crate::config::JOB_EVENT_BUFFER).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: crate::alert::ChainWatchState::default(),
             concurrency: &crate::concurrency::CONCURRENCY,

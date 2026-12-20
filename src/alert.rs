@@ -9,13 +9,11 @@
 //! never PII** (the client fetches detail from endpoints); `expiry` fires **once per
 //! boundary crossed** via the pure [`tier_transition`] core.
 
-use std::convert::Infallible;
-use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
 use axum::extract::State;
-use axum::response::sse::{Event, KeepAlive, KeepAliveStream, Sse};
+use axum::response::sse::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -159,14 +157,7 @@ pub async fn events(
     principal: crate::handlers::auth::OptPrincipal,
     axum::extract::Query(q): axum::extract::Query<EventsQuery>,
     headers: axum::http::HeaderMap,
-) -> Result<
-    Sse<
-        KeepAliveStream<
-            Pin<Box<dyn tokio_stream::Stream<Item = Result<Event, Infallible>> + Send>>,
-        >,
-    >,
-    crate::handlers::HandlerError,
-> {
+) -> Result<crate::sse_reauth::GuardedSse, crate::handlers::HandlerError> {
     let rx = state.alert_events.subscribe();
     let last_event_id: Option<i64> = headers
         .get("last-event-id")
@@ -187,76 +178,61 @@ pub async fn events(
     // error-EVENT mechanism stays for MID-STREAM failures — a different
     // failure class (headers already sent, status already committed).
     gate?;
-    // Heartbeat re-auth cadence. Invalid
-    // values never reach here in production (the boot refuses them) — the
-    // fallback is default-loud, never silent.
-    let reauth_secs = match crate::config::sse_reauth_secs() {
-        Ok(n) => n,
-        Err(e) => {
-            tracing::warn!(
-                "BRAIN_SSE_REAUTH_SECS invalid ({e}); SSE re-auth falls back to default"
-            );
-            crate::config::DEFAULT_SSE_REAUTH_SECS
+    let principal = principal.0;
+    // The resume replay (bounded): only when the subscriber asked for
+    // workflow events at all — other coordinate spaces have their own
+    // re-sync (the poll fallback).
+    let replay: Vec<Value> = match (last_event_id, kinds.as_ref()) {
+        (Some(since), Some(k)) if k.contains(ALERT_KIND_WORKFLOW) => {
+            workflow_replay_since(&state, since, &principal).await
         }
+        _ => Vec::new(),
     };
-    let stream: Pin<Box<dyn tokio_stream::Stream<Item = Result<Event, Infallible>> + Send>> = {
-        let principal = principal.0;
-        // The resume replay (bounded): only when the subscriber asked for
-        // workflow events at all — other coordinate spaces have their own
-        // re-sync (the poll fallback).
-        let replay: Vec<Value> = match (last_event_id, kinds.as_ref()) {
-            (Some(since), Some(k)) if k.contains(ALERT_KIND_WORKFLOW) => {
-                workflow_replay_since(&state, since, &principal).await
+    // The guarded pump: prelude first, then the live drain
+    // through the same per-event authz filter, with a heartbeat
+    // re-check that kills a revoked principal's stream.
+    let mut prelude = Vec::with_capacity(replay.len() + 1);
+    prelude.push(handshake);
+    prelude.extend(replay.into_iter().map(|v| {
+        Event::default()
+            .event("alert")
+            .json_data(v)
+            .unwrap_or_default()
+    }));
+    let sub = principal.as_ref().map(|p| p.sub.clone());
+    Ok(crate::sse_reauth::guarded_sse(
+        state.pool.clone(),
+        sub,
+        rx,
+        prelude,
+        move |v| {
+            let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
+            // The live gate (see `live_event_admissible`):
+            // workflow AND valet/due are additive,
+            // default-off kinds (the label is
+            // the operator's private reminder text).
+            let domain = v
+                .get("payload")
+                .and_then(|p| p.get("domain"))
+                .and_then(Value::as_str)
+                .unwrap_or("global");
+            if !live_event_admissible(kind, domain, &principal, kinds.as_ref()) {
+                return None;
             }
-            _ => Vec::new(),
-        };
-        // The guarded pump: prelude first, then the live drain
-        // through the same per-event authz filter, with a heartbeat
-        // re-check that kills a revoked principal's stream.
-        let mut prelude = Vec::with_capacity(replay.len() + 1);
-        prelude.push(handshake);
-        prelude.extend(replay.into_iter().map(|v| {
-            Event::default()
-                .event("alert")
-                .json_data(v)
-                .unwrap_or_default()
-        }));
-        let (tx, rx_out) = tokio::sync::mpsc::channel(crate::sse_reauth::PUMP_CHANNEL_CAPACITY);
-        let pool = state.pool.clone();
-        let sub = principal.as_ref().map(|p| p.sub.clone());
-        tokio::spawn(async move {
-            crate::sse_reauth::pump_guarded(tx, rx, pool, sub, reauth_secs, prelude, move |v| {
-                let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
-                // The live gate (see `live_event_admissible`):
-                // workflow AND valet/due are additive,
-                // default-off kinds (the label is
-                // the operator's private reminder text).
-                let domain = v
-                    .get("payload")
-                    .and_then(|p| p.get("domain"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("global");
-                if !live_event_admissible(kind, domain, &principal, kinds.as_ref()) {
-                    return None;
-                }
-                // Drop events the caller didn't ask for (per-kind filter).
-                if let Some(k) = &kinds
-                    && !k.contains(kind)
-                {
-                    return None;
-                }
-                Some(
-                    Event::default()
-                        .event("alert")
-                        .json_data(v)
-                        .unwrap_or_default(),
-                )
-            })
-            .await;
-        });
-        Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx_out))
-    };
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+            // Drop events the caller didn't ask for (per-kind filter).
+            if let Some(k) = &kinds
+                && !k.contains(kind)
+            {
+                return None;
+            }
+            Some(
+                Event::default()
+                    .event("alert")
+                    .json_data(v)
+                    .unwrap_or_default(),
+            )
+        },
+    ))
 }
 
 /// Bounded replay of stored `workflow/*` events with `id > since` across every
@@ -924,6 +900,7 @@ mod tests {
             oidc_config: crate::handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(16).0,
             alert_events: tokio::sync::broadcast::channel(16).0,
+            job_events: tokio::sync::broadcast::channel(16).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: ChainWatchState::default(),
             concurrency: &crate::concurrency::CONCURRENCY,

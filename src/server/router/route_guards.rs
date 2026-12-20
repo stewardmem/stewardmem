@@ -489,6 +489,10 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     // two distinct paths.
     "/work/day-sheet",
     "/work/day-sheet/share",
+    "/jobs",
+    "/jobs/events",
+    "/jobs/{id}",
+    "/jobs/{id}/cancel",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -963,4 +967,10 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // and it audits).
     ("/work/day-sheet", "Read"),
     ("/work/day-sheet/share", "Write"),
+    ("/jobs", "Read"),
+    ("/jobs", "Write"),
+    ("/jobs/events", "Read"),
+    ("/jobs/{id}", "Read"),
+    ("/jobs/{id}", "Write"),
+    ("/jobs/{id}/cancel", "Write"),
 ];

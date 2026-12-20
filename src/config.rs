@@ -170,6 +170,7 @@ pub const ALERT_KIND_APPEAL: &str = "appeal";
 /// consumer drops missed events (broadcast lag semantics), never blocks the
 /// publish path (same posture as `UMP_EVENT_BUFFER`).
 pub const ALERT_EVENT_BUFFER: usize = 256;
+pub const JOB_EVENT_BUFFER: usize = 256;
 
 /// how often the expiry watcher scans pending proposals.
 /// The tier clock is a watch, not a tick-per-event — a proposal only alerts

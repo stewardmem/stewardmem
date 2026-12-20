@@ -33,7 +33,6 @@ use crate::server::router::auth::JwtMiddlewareState;
 use crate::{Pool, alert, auth, domain_registry, integrity, webhook};
 use rusqlite::Connection;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use zerocopy::IntoBytes;
 
 /// What `bootstrap` resolved: serve with this state + address, or an
 /// offline maintenance mode already ran (the process exits Ok).
@@ -168,6 +167,7 @@ pub struct AppState {
     /// `GET /events` SSE live alert feed (`{kind, ts, seq,
     /// payload}` — never content/PII). Published by the four decision cores.
     pub alert_events: tokio::sync::broadcast::Sender<serde_json::Value>,
+    pub job_events: tokio::sync::broadcast::Sender<Arc<crate::service::jobs::JobEvent>>,
     /// monotonic alert sequence (the webhook delivery-id
     /// source + the receiver's idempotency key).
     pub alert_seq: std::sync::atomic::AtomicU64,
@@ -257,32 +257,18 @@ pub fn cors_layer_from_config() -> CorsLayer {
 
 /// The offline `--re-embed <profile>` body. Loads the TARGET
 /// profile's embedder, repoints the vec store at its dim (the fail-closed
-/// guard's sanctioned bypass), then re-embeds every chunk — the same loop shape
-/// as the `/reindex` handler, inline here because the handler needs a live
-/// AppState (a server that can't boot under a dim mismatch) and this runs cold.
+/// guard's sanctioned bypass), then re-embeds every chunk through the same
+/// `reindex_all` as the `/reindex` route.
 fn run_reembed(pool: &Pool, target_profile: &str) -> Result<()> {
     let model = crate::embed::embedder_for_profile(target_profile)?;
     let dim = model.store_dim();
     println!("re-embed → profile={target_profile} dim={dim}");
     let mut conn = pool.get().context("DB connection failed")?;
     crate::migration::rebuild_vec_store_at_dim(&mut conn, dim)?;
-    // Same loop as /reindex: encode → delete + re-insert (vec0 has no UPSERT).
-    let ids = crate::service::reindex::reindex_candidate_ids(&conn)?;
-    let mut reembedded = 0usize;
-    let mut skipped = 0usize;
-    for (id, content) in &ids {
-        let v = model.encode_one(content);
-        if v.is_empty() {
-            skipped += 1;
-            continue;
-        }
-        let tx = conn.unchecked_transaction()?;
-        // was `let _ =` — a failed delete/insert here
-        // would silently lose the vector for `id` (FTS-only retrieval).
-        crate::service::reindex::replace_vector(&tx, *id, v.as_bytes())?;
-        tx.commit()?;
-        reembedded += 1;
-    }
+    let (reembedded, skipped) =
+        crate::service::reindex::reindex_all(&conn, model.as_ref(), &|_, _| {
+            std::ops::ControlFlow::Continue(())
+        })?;
     println!(
         "re-embed complete: {reembedded} re-embedded, {skipped} skipped — boot with BRAIN_MODEL_PROFILE={target_profile}"
     );
@@ -1222,6 +1208,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
         oidc_config,
         ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: alert::ChainWatchState::default(),
         concurrency: &crate::concurrency::CONCURRENCY,

@@ -602,7 +602,9 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (243): POST /chat/sessions/{session}/branch (2026-12-17) — copy a
     // chat up to one answer into a new session. Additive; a named act, not
     // drift.
-    const OPEN_ROUTES: usize = 243;
+    // +4 rows (247): the job ledger (2026-12-20) — /jobs, /jobs/events,
+    // /jobs/{id} and /jobs/{id}/cancel. Additive; a named act, not drift.
+    const OPEN_ROUTES: usize = 247;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -647,7 +649,10 @@ fn r48_the_route_tables_are_unchanged() {
     // person's screen, and it audits). A named act, not drift.
     // +1 row (234): the chat branch's Write gate (2026-12-17). A named act, not
     // drift.
-    const OPEN_GATES: usize = 234;
+    // +6 rows (240): the job ledger (2026-12-20) — a Read and a Write on /jobs
+    // and on /jobs/{id}, the stream's Read, the cancel's Write. Starting a
+    // reindex asks for Admin in the handler. A named act, not drift.
+    const OPEN_GATES: usize = 240;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
