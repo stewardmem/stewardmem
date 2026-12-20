@@ -14,6 +14,9 @@ readme = "../README.md"
 keywords = ["tauri", "shell", "wizard", "desktop"]
 categories = ["gui"]
 
+[workspace]
+members = ["../native"]
+
 [lib]
 name = "brain_shell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -31,6 +34,7 @@ mas = []
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
+brain-shell-native = { path = "../native" }
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-updater = { version = "2.14", features = [] }
 # W-P4/HT-9: the external-link seam (open_external_url). Registered for

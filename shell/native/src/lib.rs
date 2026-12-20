@@ -1,0 +1,99 @@
+#![deny(unsafe_code)]
+
+use serde_json::{Value, json};
+
+#[cfg(target_os = "macos")]
+mod anchor;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod ffi;
+#[cfg(all(test, target_os = "macos"))]
+mod ffi_pins;
+#[cfg(test)]
+mod link;
+#[cfg(test)]
+mod link_pins;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeError {
+    pub code: String,
+    pub message: String,
+}
+
+impl From<&str> for NativeError {
+    fn from(code: &str) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub live_activities: bool,
+    pub needs_macos_27_3: bool,
+}
+
+pub fn capabilities() -> Result<Capabilities, NativeError> {
+    let told = call("capabilities", &json!({}))?;
+    match (&told["live_activities"], &told["needs_macos_27_3"]) {
+        (Value::Bool(live_activities), Value::Bool(needs_macos_27_3)) => Ok(Capabilities {
+            live_activities: *live_activities,
+            needs_macos_27_3: *needs_macos_27_3,
+        }),
+        _ => Err("native_out_invalid".into()),
+    }
+}
+
+pub fn open_login_items() -> Result<(), NativeError> {
+    call("settings.login_items", &json!({})).map(|_| ())
+}
+
+pub fn buffers_alive() -> Result<u64, NativeError> {
+    call("anchor", &json!({}))?["alive"]
+        .as_u64()
+        .ok_or_else(|| "native_out_invalid".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn call(_: &str, _: &Value) -> Result<Value, NativeError> {
+    Err("unsupported_platform".into())
+}
+
+#[cfg(target_os = "macos")]
+pub fn call(op: &str, args: &Value) -> Result<Value, NativeError> {
+    call_through(ffi::KIT, op, args)
+}
+
+#[cfg(target_os = "macos")]
+fn call_through(kit: ffi::Kit, op: &str, args: &Value) -> Result<Value, NativeError> {
+    use std::ffi::CString;
+
+    const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
+
+    let args = args.to_string();
+    if args.len() > MAX_ARGUMENT_BYTES {
+        return Err("native_args_too_large".into());
+    }
+    let op = CString::new(op).map_err(|_| "native_operation_unknown")?;
+    let args = CString::new(args).map_err(|_| "native_args_invalid")?;
+    let text = ffi::ask(kit, &op, &args)?;
+    let answer: Value = serde_json::from_str(&text).map_err(|_| "native_out_invalid")?;
+    if answer["ok"] == true {
+        return Ok(answer["value"].clone());
+    }
+    let field = |name: &str| answer[name].as_str().map(str::to_owned);
+    Err(NativeError {
+        code: field("code").ok_or("native_out_invalid")?,
+        message: field("message").unwrap_or_default(),
+    })
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[test]
+fn every_operation_is_refused_away_from_the_mac() {
+    assert_eq!(capabilities(), Err("unsupported_platform".into()));
+    assert_eq!(open_login_items(), Err("unsupported_platform".into()));
+    assert_eq!(buffers_alive(), Err("unsupported_platform".into()));
+}

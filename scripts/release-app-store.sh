@@ -210,6 +210,7 @@ JSON
 echo ">> build number: $BUILD_NUMBER"
 echo -n "$BUILD_NUMBER" > "$STAGE/build-number.txt"
 
+node shell/scripts/native.mjs stage || fail "the native kit could not be staged"
 echo ">> building the MAS edition (mas feature, appstore overlay)…"
 # `--target` is PINNED, not implied: without it the bundler outputs to
 # target/release/bundle/ (no triple), while the verification below inspects
@@ -328,6 +329,8 @@ codesign --force --options runtime --timestamp \
   --entitlements "$HELPER_ENTITLEMENTS" \
   --sign "$IDENTITY_NAME" "$HELPER" \
   || fail "the brain-afm helper app could not be signed with its own entitlements — check that its profile matches $HELPER_APP_ID."
+node shell/scripts/extension.mjs place "$APP" --sign "$IDENTITY_NAME" \
+  || fail "the app's extensions could not be placed and sealed."
 
 # ── THE NESTED-EXECUTABLE LAW (ITMS-90885, 2026-10-31) ─────────────────
 # Tauri signed EVERY Mach-O with the FULL entitlements — including

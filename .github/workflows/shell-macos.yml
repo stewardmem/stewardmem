@@ -86,16 +86,16 @@ jobs:
           fi
           swift --version 2>&1 | head -3
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
       - name: Native kit target
         run: |
           set -euo pipefail
-          sdk="$(xcrun --show-sdk-version)"
-          [[ "$sdk" =~ ^([0-9]+)\.([0-9]+) ]] || exit 1
-          if ((BASH_REMATCH[1] > 27 || (BASH_REMATCH[1] == 27 && BASH_REMATCH[2] >= 3))); then
-            echo "native-kit: real"
-          else
-            echo "native-kit: stub"
-          fi
+          kit="$(node shell/scripts/native.mjs target)"
+          echo "SHELL_NATIVE_KIT=$kit" >> "$GITHUB_ENV"
+          echo "native-kit: $kit"
 
       # The compile gate. Deliberately a SwiftPM package rather than an
       # app target: no bundle, no signing, no entitlements, no Info.plist —

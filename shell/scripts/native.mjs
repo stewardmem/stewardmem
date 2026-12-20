@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+// @ts-nocheck
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { output, REPO_ROOT, run, sha256File } from './sidecar.mjs';
+
+const SOURCES = join(REPO_ROOT, 'shell-macos', 'Sources');
+const BINARIES = join(REPO_ROOT, 'shell', 'src-tauri', 'binaries');
+const KIT = 'ShellNativeKit';
+const TWIN = { real: 'ShellNativeKit27', stub: 'ShellNativeKit27Stub' };
+const ARCHIVE = `lib${KIT}.a`;
+const RECORD = 'NATIVE_PROVENANCE.json';
+const TRIPLE = 'arm64-apple-macos15.0';
+const NEWER_THAN_THE_FLOOR = ['ActivityKit.framework'];
+
+export class Refusal extends Error {
+	constructor(code, detail) {
+		super(`${code}: ${detail}`);
+		this.code = code;
+	}
+}
+
+export function must(command, args, options) {
+	const result = run(command, args, options);
+	if (result.status !== 0) {
+		throw new Refusal('native_tool_failed', `${command}: ${output(result) || result.error?.message}`);
+	}
+	return result.stdout.trim();
+}
+
+export const sdkInUse = () => must('xcrun', ['--show-sdk-version']);
+
+export function kitTarget(sdkVersion) {
+	const read = /^(\d+)\.(\d+)/.exec(sdkVersion);
+	if (read === null) throw new Refusal('native_sdk_unreadable', `"${sdkVersion}"`);
+	const [major, minor] = [Number(read[1]), Number(read[2])];
+	return major > 27 || (major === 27 && minor >= 3) ? 'real' : 'stub';
+}
+
+export function processorArgs(paths, xcode) {
+	for (const path of Object.values(paths)) {
+		if (!isAbsolute(path)) throw new Refusal('native_path_not_absolute', path);
+	}
+	return [
+		'appintentsmetadataprocessor',
+		'--toolchain-dir', paths.toolchain,
+		'--module-name', KIT,
+		'--sdk-root', paths.sdk,
+		'--xcode-version', xcode,
+		'--platform-family', 'macOS',
+		'--deployment-target', '15.0',
+		'--bundle-identifier', 'com.stewardmem.shell',
+		'--output', paths.output,
+		'--target-triple', TRIPLE,
+		'--binary-file', paths.binary,
+		'--source-file-list', paths.sourceList,
+		'--swift-const-vals-list', paths.constList,
+		'--compile-time-extraction',
+		'--deployment-aware-processing',
+		'--no-app-shortcuts-localization'
+	];
+}
+
+const swiftFiles = (dir) =>
+	readdirSync(dir)
+		.filter((name) => name.endsWith('.swift'))
+		.sort()
+		.map((name) => join(dir, name));
+
+function sourceHashes(sources, target) {
+	return Object.fromEntries(
+		[KIT, TWIN[target]].flatMap((module) =>
+			swiftFiles(join(sources, module)).map((path) => [
+				path.slice(sources.length + 1),
+				sha256File(path)
+			])
+		)
+	);
+}
+
+function linkedLibraries(archive, build) {
+	const scratch = join(build, 'scratch.dylib');
+	must('xcrun', [
+		'clang', '-dynamiclib', '-target', TRIPLE, `-Wl,-force_load,${archive}`, '-o', scratch
+	]);
+	const listed = must('otool', ['-L', scratch]).split('\n').slice(2);
+	return listed.map((line) => {
+		const path = line.trim().split(' (')[0];
+		const name = /[^/]+\.framework/.exec(path)?.[0] ?? path;
+		return line.endsWith(', weak)') ? `${name} (weak)` : name;
+	});
+}
+
+export function mustBeWeak(libraries) {
+	const strong = NEWER_THAN_THE_FLOOR.filter((name) => libraries.includes(name));
+	if (strong.length > 0) throw new Refusal('native_framework_not_weak', strong.join(' '));
+}
+
+export function stage({
+	sources = SOURCES,
+	binaries = BINARIES,
+	sdkVersion = sdkInUse()
+} = {}) {
+	const target = kitTarget(sdkVersion);
+	const toolchain = join(must('xcode-select', ['-p']), 'Toolchains', 'XcodeDefault.xctoolchain');
+	const sdk = must('xcrun', ['--show-sdk-path']);
+	const xcode = /^Build version (\S+)$/m.exec(must('xcodebuild', ['-version']))?.[1] ?? '';
+	const staged = join(binaries, 'native');
+	const record = join(binaries, RECORD);
+	rmSync(staged, { recursive: true, force: true });
+	rmSync(record, { force: true });
+	mkdirSync(binaries, { recursive: true });
+	const build = mkdtempSync(join(binaries, '.native-'));
+	try {
+		const at = (name) => join(build, name);
+		const list = (name, lines) => {
+			writeFileSync(at(name), `${lines.join('\n')}\n`);
+			return at(name);
+		};
+		const names = join(toolchain, 'usr/share/swift/SwiftConstantValues/AppIntents.json');
+		writeFileSync(
+			at('protocols.json'),
+			JSON.stringify(JSON.parse(readFileSync(names, 'utf8')).constValueProtocols)
+		);
+		const compile = (module, extra) => {
+			must(join(toolchain, 'usr/bin/swiftc'), [
+				'-swift-version', '6', '-parse-as-library', '-module-name', module,
+				'-c', '-O', '-whole-module-optimization', '-sdk', sdk, '-target', TRIPLE,
+				...extra, ...swiftFiles(join(sources, module)), '-o', at(`${module}.o`)
+			]);
+			return at(`${module}.o`);
+		};
+		const twin = compile(TWIN[target], [
+			'-emit-module', '-emit-module-path', at(`${TWIN[target]}.swiftmodule`)
+		]);
+		const kit = compile(KIT, [
+			'-I', build, ...(target === 'stub' ? ['-D', 'SHELL_NATIVE_KIT_STUB'] : []),
+			'-emit-const-values', '-emit-const-values-path', at('kit.swiftconstvalues'),
+			'-const-gather-protocols-list', at('protocols.json')
+		]);
+		must('xcrun', processorArgs({
+			toolchain,
+			sdk,
+			output: at('out'),
+			binary: kit,
+			sourceList: list('sources.txt', swiftFiles(join(sources, KIT))),
+			constList: list('constvals.txt', [at('kit.swiftconstvalues')])
+		}, xcode));
+		if (!existsSync(at('out/Metadata.appintents/extract.actionsdata'))) {
+			throw new Refusal('native_metadata_missing', 'the processor exited 0 and wrote nothing');
+		}
+		must('xcrun', ['libtool', '-static', '-o', at(ARCHIVE), kit, twin]);
+		const libraries = linkedLibraries(at(ARCHIVE), build);
+		mustBeWeak(libraries);
+		mkdirSync(staged);
+		copyFileSync(at(ARCHIVE), join(staged, ARCHIVE));
+		renameSync(at('out'), join(staged, 'out'));
+		const metadata = join(staged, 'out', 'Metadata.appintents');
+		const written = {
+			target,
+			sdk: sdkVersion,
+			xcode,
+			libraries,
+			sources: sourceHashes(sources, target),
+			artifacts: Object.fromEntries(
+				[join(staged, ARCHIVE), ...readdirSync(metadata).sort().map((name) => join(metadata, name))].map(
+					(path) => [path.slice(staged.length + 1), sha256File(path)]
+				)
+			)
+		};
+		writeFileSync(record, `${JSON.stringify(written, null, 2)}\n`);
+		return written;
+	} finally {
+		rmSync(build, { recursive: true, force: true });
+	}
+}
+
+export function verifyFailures({
+	sources = SOURCES,
+	binaries = BINARIES,
+	sdkVersion = sdkInUse()
+} = {}) {
+	const path = join(binaries, RECORD);
+	if (!existsSync(path)) return [`native_kit_not_staged: ${path}`];
+	const record = JSON.parse(readFileSync(path, 'utf8'));
+	const failures = [];
+	const holdsTheNew = record.libraries.some((library) =>
+		NEWER_THAN_THE_FLOOR.some((name) => library.startsWith(name))
+	);
+	const seen = new Set([
+		record.target,
+		holdsTheNew ? 'real' : 'stub',
+		kitTarget(record.sdk),
+		kitTarget(sdkVersion)
+	]);
+	if (seen.size > 1) {
+		failures.push(
+			`native_target_mismatch: ${record.target} staged with SDK ${record.sdk}, SDK here ${sdkVersion}`
+		);
+	}
+	if (JSON.stringify(record.sources) !== JSON.stringify(sourceHashes(sources, record.target))) {
+		failures.push('native_kit_stale: the sources moved since the kit was staged');
+	}
+	for (const [name, sha256] of Object.entries(record.artifacts)) {
+		const file = join(binaries, 'native', name);
+		if (!existsSync(file) || sha256File(file) !== sha256) failures.push(`native_kit_changed: ${name}`);
+	}
+	return failures;
+}
+
+function main(command) {
+	if (command === 'target') {
+		console.log(kitTarget(sdkInUse()));
+	} else if (command === 'stage') {
+		const { target, sdk, libraries } = stage();
+		console.log(`native kit staged: ${target}, SDK ${sdk}\n${libraries.join('\n')}`);
+	} else if (command === 'verify') {
+		const failures = verifyFailures();
+		for (const failure of failures) console.error(`FAIL ${failure}`);
+		if (failures.length > 0) process.exit(1);
+		console.log('native kit: the staged files match their record and this tree');
+	} else {
+		console.error('usage: node shell/scripts/native.mjs target|stage|verify');
+		process.exit(2);
+	}
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	try {
+		main(process.argv[2]);
+	} catch (error) {
+		console.error(`[native] ${error instanceof Error ? error.message : String(error)}`);
+		process.exit(1);
+	}
+}

@@ -1,6 +1,27 @@
+use brain_shell_native::{Capabilities, NativeError};
 use serde_json::json;
 
 use super::capabilities::{CapabilitiesRefusal, at_least_27_3, platform_capabilities};
+
+fn kit(live_activities: bool, needs_macos_27_3: bool) -> Result<Capabilities, NativeError> {
+    Ok(Capabilities {
+        live_activities,
+        needs_macos_27_3,
+    })
+}
+
+#[test]
+fn the_kit_has_the_last_word_over_the_version() {
+    let flags = |answer| {
+        let told = platform_capabilities("27.3", "direct", answer);
+        (told.live_activities, told.siri)
+    };
+    assert_eq!(flags(kit(true, false)), (true, true));
+    assert_eq!(flags(kit(false, false)), (false, true));
+    assert_eq!(flags(kit(false, true)), (false, false));
+    assert_eq!(flags(kit(true, true)), (false, false));
+    assert_eq!(flags(Err("native_unavailable".into())), (false, false));
+}
 
 #[test]
 fn both_capabilities_arrive_with_27_3() {
@@ -17,7 +38,7 @@ fn both_capabilities_arrive_with_27_3() {
         ("10.15", false),
     ] {
         assert_eq!(at_least_27_3(version), Ok(held), "{version}");
-        let told = platform_capabilities(version, "direct");
+        let told = platform_capabilities(version, "direct", kit(true, false));
         assert_eq!((told.live_activities, told.siri), (held, held), "{version}");
         assert_eq!(told.os_version, version);
     }
@@ -45,7 +66,7 @@ fn a_version_it_cannot_read_is_no_capability() {
             Err(CapabilitiesRefusal::OsVersionUnreadable),
             "{version:?}"
         );
-        let told = platform_capabilities(version, "direct");
+        let told = platform_capabilities(version, "direct", kit(true, false));
         assert!(!told.live_activities && !told.siri, "{version:?}");
         assert_eq!(told.os_version, "os_version_unreadable", "{version:?}");
     }
@@ -53,7 +74,8 @@ fn a_version_it_cannot_read_is_no_capability() {
 
 #[test]
 fn the_answer_has_four_fields_and_nothing_else() {
-    let told = serde_json::to_value(platform_capabilities("27.3", "mas")).expect("json");
+    let told =
+        serde_json::to_value(platform_capabilities("27.3", "mas", kit(true, false))).expect("json");
     assert_eq!(
         told,
         json!({

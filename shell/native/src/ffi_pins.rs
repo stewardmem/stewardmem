@@ -1,0 +1,122 @@
+use std::ffi::{c_char, c_int};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::json;
+
+use crate::ffi::{self, Kit};
+
+static FREED: AtomicUsize = AtomicUsize::new(0);
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+extern "C" fn count_free(_: *mut c_char) {
+    FREED.fetch_add(1, Ordering::SeqCst);
+}
+
+extern "C" fn hands_out_nothing(_: *const c_char, _: *const c_char, _: &mut *mut c_char) -> c_int {
+    1
+}
+
+extern "C" fn hands_out_an_error(
+    _: *const c_char,
+    _: *const c_char,
+    out: &mut *mut c_char,
+) -> c_int {
+    *out = c"{\"ok\":false,\"code\":\"native_unavailable\",\"message\":\"no\"}"
+        .as_ptr()
+        .cast_mut();
+    0
+}
+
+extern "C" fn hands_out_bad_text(
+    _: *const c_char,
+    _: *const c_char,
+    out: &mut *mut c_char,
+) -> c_int {
+    *out = c"{\"ok\":true,\"value\":\"\xff\"}".as_ptr().cast_mut();
+    0
+}
+
+extern "C" fn hands_out_no_json(
+    _: *const c_char,
+    _: *const c_char,
+    out: &mut *mut c_char,
+) -> c_int {
+    *out = c"null".as_ptr().cast_mut();
+    0
+}
+
+fn refused(call: ffi::Call) -> (String, usize) {
+    let before = FREED.load(Ordering::SeqCst);
+    let kit = Kit {
+        call,
+        free: count_free,
+    };
+    let code = crate::call_through(kit, "capabilities", &json!({}))
+        .unwrap_err()
+        .code;
+    (code, FREED.load(Ordering::SeqCst) - before)
+}
+
+#[test]
+fn a_missing_answer_is_named_and_nothing_is_freed() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert_eq!(
+        refused(hands_out_nothing),
+        ("native_null_out_pointer".into(), 0)
+    );
+}
+
+#[test]
+fn every_kind_of_answer_is_freed_exactly_once() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert_eq!(
+        refused(hands_out_an_error),
+        ("native_unavailable".into(), 1)
+    );
+    assert_eq!(
+        refused(hands_out_bad_text),
+        ("native_out_invalid_utf8".into(), 1)
+    );
+    assert_eq!(refused(hands_out_no_json), ("native_out_invalid".into(), 1));
+}
+
+#[test]
+fn arguments_past_the_cap_never_reach_the_kit() {
+    let long = json!({ "a": "x".repeat(64 * 1024) });
+    let code = crate::call("capabilities", &long).unwrap_err().code;
+    assert_eq!(code, "native_args_too_large");
+    assert_eq!(
+        crate::call("a\0b", &json!({})).unwrap_err().code,
+        "native_operation_unknown"
+    );
+}
+
+#[test]
+fn the_kit_refuses_by_name_and_answers_what_it_knows() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert_eq!(
+        crate::call("nothing", &json!({})).unwrap_err().code,
+        "native_operation_unknown"
+    );
+    assert_eq!(
+        crate::call("capabilities", &json!([])).unwrap_err().code,
+        "native_args_invalid"
+    );
+    let told = crate::capabilities().unwrap();
+    assert!(!(told.needs_macos_27_3 && told.live_activities));
+}
+
+#[test]
+fn ten_thousand_calls_leave_nothing_behind() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    for round in 0..10_000 {
+        let op = if round % 2 == 0 {
+            "capabilities"
+        } else {
+            "nothing"
+        };
+        let _ = crate::call(op, &json!({ "round": round }));
+    }
+    assert_eq!(crate::buffers_alive().unwrap(), 0);
+}

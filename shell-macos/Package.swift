@@ -15,6 +15,10 @@ import PackageDescription
 // Nothing here is compiled by `shell.yml`, which stays on ubuntu-latest and
 // is byte-identical to before this package existed. The macOS half is gated
 // by `.github/workflows/shell-macos.yml` on the `xcode-27` runner.
+let stubbed = Context.environment["SHELL_NATIVE_KIT"] == "stub"
+let kitSettings: [SwiftSetting] =
+    [.swiftLanguageMode(.v6)] + (stubbed ? [.define("SHELL_NATIVE_KIT_STUB")] : [])
+
 let package = Package(
     name: "BrainShellAppleFM",
     platforms: [.macOS(.v15)],
@@ -22,7 +26,8 @@ let package = Package(
         .library(name: "AppleFMProbe", targets: ["AppleFMProbe"]),
         .executable(name: "brain-afm", targets: ["brain-afm"]),
         .executable(name: "shell-vision", targets: ["shell-vision"]),
-        .executable(name: "shell-talk", targets: ["shell-talk"])
+        .executable(name: "shell-talk", targets: ["shell-talk"]),
+        .library(name: "ShellNativeKit", type: .static, targets: ["ShellNativeKit"])
     ],
     dependencies: [
         // The MLX tier (CG-10): the bridge child's `.mlx` session kind
@@ -75,6 +80,21 @@ let package = Package(
             dependencies: ["TalkCore"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        .target(
+            name: "ShellNativeKit",
+            dependencies: [.target(name: stubbed ? "ShellNativeKit27Stub" : "ShellNativeKit27")],
+            swiftSettings: kitSettings
+        ),
+        .target(
+            name: "ShellNativeKit27Stub",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "ShellNativeKitTests",
+            dependencies: ["ShellNativeKit", "ShellNativeKit27Stub"]
+                + (stubbed ? [] : ["ShellNativeKit27"]),
+            swiftSettings: kitSettings
+        ),
         .testTarget(
             name: "TalkCoreTests",
             dependencies: ["TalkCore"],
@@ -106,5 +126,10 @@ let package = Package(
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
-    ]
+    ] + (stubbed ? [] : [
+        .target(
+            name: "ShellNativeKit27",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+    ])
 )

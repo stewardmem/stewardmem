@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { shellRoot } from './fixtures';
@@ -237,8 +238,16 @@ test('the_macos_lane_names_the_native_kit_it_compiled', () => {
 	expect(kit).toBeLessThan(at('Compile the FoundationModels bridge'));
 
 	const script = (steps[kit] ?? '').split(/^ {8}run: \|\n/m)[1] ?? '';
-	const answer = (sdk: string) =>
-		spawnSync('/bin/bash', ['-c', `xcrun() { echo "${sdk}"; }\n${script}`], { encoding: 'utf8' });
+	const bin = mkdtempSync(join(tmpdir(), 'ci-gates-'));
+	const handedOn = join(bin, 'env');
+	const answer = (sdk: string) => {
+		writeFileSync(join(bin, 'xcrun'), `#!/bin/sh\necho "${sdk}"\n`, { mode: 0o755 });
+		return spawnSync('/bin/bash', ['-c', script], {
+			encoding: 'utf8',
+			cwd: join(shellRoot, '..'),
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ENV: handedOn }
+		});
+	};
 	for (const [sdk, said] of [
 		['27.3', 'native-kit: real'],
 		['27.10', 'native-kit: real'],
@@ -249,6 +258,10 @@ test('the_macos_lane_names_the_native_kit_it_compiled', () => {
 		const ran = answer(sdk);
 		expect(ran.status, `${sdk} ${ran.stderr}`).toBe(0);
 		expect(ran.stdout.trim().split('\n').at(-1), sdk).toBe(said);
+		expect(readFileSync(handedOn, 'utf8').trim().split('\n').at(-1), sdk).toBe(
+			said.replace('native-kit: ', 'SHELL_NATIVE_KIT=')
+		);
 	}
 	expect(answer('').status).not.toBe(0);
+	rmSync(bin, { recursive: true });
 });

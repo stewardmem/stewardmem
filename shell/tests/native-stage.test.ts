@@ -1,0 +1,234 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, test } from 'vitest';
+import { kernelRoot, shellRoot } from './fixtures';
+import { place, wrap } from '../scripts/extension.mjs';
+import { kitTarget, mustBeWeak, processorArgs, stage, verifyFailures } from '../scripts/native.mjs';
+
+const root = mkdtempSync(join(tmpdir(), 'native-stage-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const fresh = (name: string): string => mkdtempSync(join(root, `${name}-`));
+
+const refusal = (act: () => unknown): string => {
+	try {
+		act();
+	} catch (error) {
+		return (error as { code?: string }).code ?? String(error);
+	}
+	return 'accepted';
+};
+
+const mac =
+	process.platform === 'darwin' &&
+	spawnSync('xcrun', ['--find', 'appintentsmetadataprocessor']).status === 0;
+const sdk = mac ? execFileSync('xcrun', ['--show-sdk-version'], { encoding: 'utf8' }).trim() : '';
+
+describe('the twin', () => {
+	test('the SDK decides it, and an unreadable SDK decides nothing', () => {
+		for (const real of ['27.3', '27.10', '28.0', '27.3.1']) expect(kitTarget(real)).toBe('real');
+		for (const stub of ['27.2', '26.5', '15.0']) expect(kitTarget(stub)).toBe('stub');
+		for (const bad of ['', 'macosx', '27']) {
+			expect(refusal(() => kitTarget(bad))).toBe('native_sdk_unreadable');
+		}
+	});
+});
+
+test('a framework younger than the oldest Mac we support is never required', () => {
+	expect(refusal(() => mustBeWeak(['ActivityKit.framework (weak)', 'Foundation.framework']))).toBe('accepted');
+	expect(refusal(() => mustBeWeak(['ActivityKit.framework']))).toBe('native_framework_not_weak');
+});
+
+describe('the processor', () => {
+	test('is handed absolute paths only', () => {
+		const paths = {
+			toolchain: '/t',
+			sdk: '/s',
+			output: '/o',
+			binary: '/b',
+			sourceList: '/l',
+			constList: '/c'
+		};
+		expect(processorArgs(paths, '27C47')).toContain('--compile-time-extraction');
+		for (const key of Object.keys(paths)) {
+			const bent = { ...paths, [key]: `build/${key}` };
+			expect(refusal(() => processorArgs(bent, '27C47')), key).toBe('native_path_not_absolute');
+		}
+	});
+
+	test.runIf(mac)('writes nothing for a kit that declares nothing, and the stage says so', () => {
+		const from = join(fresh('bare'), 'Sources');
+		cpSync(join(kernelRoot, 'shell-macos', 'Sources', 'ShellNativeKit27Stub'), join(from, 'ShellNativeKit27Stub'), { recursive: true });
+		mkdirSync(join(from, 'ShellNativeKit'));
+		writeFileSync(join(from, 'ShellNativeKit', 'native.swift'), 'public let nothing = 1\n');
+		const out = fresh('bare-out');
+		expect(refusal(() => stage({ sources: from, binaries: out, sdkVersion: '27.2' }))).toBe(
+			'native_metadata_missing'
+		);
+		expect(existsSync(join(out, 'NATIVE_PROVENANCE.json'))).toBe(false);
+	});
+
+	test.runIf(mac)('the compiler takes the bare list of names and not the toolchain file', () => {
+		const toolchain = join(
+			execFileSync('xcode-select', ['-p'], { encoding: 'utf8' }).trim(),
+			'Toolchains/XcodeDefault.xctoolchain'
+		);
+		const own = join(toolchain, 'usr/share/swift/SwiftConstantValues/AppIntents.json');
+		const sdkPath = execFileSync('xcrun', ['--show-sdk-path'], { encoding: 'utf8' }).trim();
+		const dir = fresh('names');
+		const source = join(dir, 'a.swift');
+		writeFileSync(source, 'public let nothing = 1\n');
+		const bare = join(dir, 'names.json');
+		writeFileSync(bare, JSON.stringify(JSON.parse(readFileSync(own, 'utf8')).constValueProtocols));
+		const compiled = (list: string) =>
+			spawnSync(join(toolchain, 'usr/bin/swiftc'), [
+				'-sdk', sdkPath, '-c', '-emit-const-values', '-const-gather-protocols-list', list,
+				source, '-o', join(dir, 'a.o')
+			], { encoding: 'utf8', cwd: dir });
+		expect(compiled(bare).stderr).toBe('');
+		expect(compiled(own).stderr).toContain('malformed');
+	});
+});
+
+describe('what was staged', () => {
+	const out = fresh('staged');
+	const record = () => JSON.parse(readFileSync(join(out, 'NATIVE_PROVENANCE.json'), 'utf8'));
+	const rewrite = (change: object) =>
+		writeFileSync(join(out, 'NATIVE_PROVENANCE.json'), JSON.stringify({ ...record(), ...change }));
+
+	test.runIf(mac)('an older SDK stages the stub, and the record says which', () => {
+		stage({ binaries: out, sdkVersion: '27.2' });
+		expect(record()).toMatchObject({ target: 'stub', sdk: '27.2' });
+		expect(record().libraries.join('\n')).not.toContain('ActivityKit');
+		expect(existsSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'))).toBe(true);
+		expect(readdirSync(join(out, 'native')).sort()).toEqual(['libShellNativeKit.a', 'out']);
+		expect(verifyFailures({ binaries: out, sdkVersion: '27.2' })).toEqual([]);
+	});
+
+	test.runIf(mac)('a record and a kit that disagree are refused', () => {
+		const good = record();
+		expect(verifyFailures({ binaries: out, sdkVersion: '27.3' }).join()).toContain(
+			'native_target_mismatch'
+		);
+		rewrite({ sdk: '27.3' });
+		expect(verifyFailures({ binaries: out, sdkVersion: '27.3' }).join()).toContain(
+			'native_target_mismatch'
+		);
+		rewrite({ ...good, sources: { ...good.sources, 'ShellNativeKit/native.swift': 'old' } });
+		expect(verifyFailures({ binaries: out, sdkVersion: '27.2' }).join()).toContain('native_kit_stale');
+		rewrite(good);
+		writeFileSync(join(out, 'native/libShellNativeKit.a'), 'changed');
+		expect(verifyFailures({ binaries: out, sdkVersion: '27.2' }).join()).toContain(
+			'native_kit_changed'
+		);
+		expect(verifyFailures({ binaries: fresh('empty'), sdkVersion: '27.2' }).join()).toContain(
+			'native_kit_not_staged'
+		);
+	});
+
+	test.runIf(mac && kitTarget(sdk || '0.0') === 'real')(
+		'the real kit only ever asks for the new frameworks weakly',
+		() => {
+			const real = fresh('real');
+			stage({ binaries: real });
+			const { target, libraries } = JSON.parse(
+				readFileSync(join(real, 'NATIVE_PROVENANCE.json'), 'utf8')
+			);
+			expect(target).toBe('real');
+			expect(libraries).toContain('ActivityKit.framework (weak)');
+			const names = libraries as string[];
+			expect(names.filter((name) => /^(\/usr\/local|@|\/opt)/.test(name))).toEqual([]);
+		}
+	);
+});
+
+describe('an extension', () => {
+	const facts = { name: 'Probe', id: 'com.example.app.probe', point: 'com.apple.widgetkit-extension', minimum: '27.3', version: '1.0.0', build: '1' };
+	const binary = join(fresh('bin'), 'probe');
+	if (mac) cpSync('/usr/bin/true', binary);
+
+	test.runIf(mac)('wraps into the bundle the system reads', () => {
+		const made = wrap({ executable: binary, into: fresh('wrap'), ...facts });
+		expect(made.endsWith('/Probe.appex')).toBe(true);
+		const plist = JSON.parse(
+			execFileSync('plutil', ['-convert', 'json', '-o', '-', join(made, 'Contents/Info.plist')], { encoding: 'utf8' })
+		);
+		expect(plist).toMatchObject({
+			CFBundlePackageType: 'XPC!',
+			CFBundleExecutable: 'Probe',
+			CFBundleIdentifier: facts.id,
+			LSMinimumSystemVersion: '27.3',
+			NSExtension: { NSExtensionPointIdentifier: facts.point }
+		});
+		expect(existsSync(join(made, 'Contents/MacOS/Probe'))).toBe(true);
+	});
+
+	test.runIf(mac)('refuses what is not an executable, and a bundle it did not write', () => {
+		const text = join(fresh('text'), 'script');
+		writeFileSync(text, '#!/bin/sh\n');
+		chmodSync(text, 0o755);
+		expect(refusal(() => wrap({ executable: text, into: fresh('t'), ...facts }))).toBe('extension_input_not_executable');
+		expect(refusal(() => wrap({ executable: '/nothing', into: fresh('t'), ...facts }))).toBe('extension_input_not_executable');
+		const held = fresh('held');
+		mkdirSync(join(held, 'Probe.appex'));
+		writeFileSync(join(held, 'Probe.appex', 'keep'), 'mine');
+		expect(refusal(() => wrap({ executable: binary, into: held, ...facts }))).toBe('extension_target_held');
+		expect(readFileSync(join(held, 'Probe.appex', 'keep'), 'utf8')).toBe('mine');
+		const again = fresh('again');
+		wrap({ executable: binary, into: again, ...facts });
+		expect(refusal(() => wrap({ executable: binary, into: again, ...facts }))).toBe('accepted');
+	});
+
+	test.runIf(mac)('is sealed and sandboxed inside the app, and an unsealed one is refused', () => {
+		const app = join(fresh('app'), 'Shell.app');
+		mkdirSync(join(app, 'Contents/MacOS'), { recursive: true });
+		cpSync('/usr/bin/true', join(app, 'Contents/MacOS/brain-shell'));
+		const staged = fresh('staged-ext');
+		expect(place({ app, staged, sign: '-' })).toEqual([]);
+		expect(existsSync(join(app, 'Contents/PlugIns'))).toBe(false);
+		wrap({ executable: binary, into: staged, ...facts });
+		expect(place({ app, staged, sign: '-' })).toEqual(['Probe.appex']);
+		const placed = join(app, 'Contents/PlugIns/Probe.appex');
+		expect(spawnSync('codesign', ['--verify', '--strict', placed]).status).toBe(0);
+		const shown = spawnSync('codesign', ['-d', '--entitlements', '-', '--xml', placed], { encoding: 'utf8' });
+		expect(shown.stdout).toContain('com.apple.security.app-sandbox');
+		const walk = () =>
+			spawnSync(process.execPath, [join(shellRoot, 'scripts/sidecar.mjs'), 'verify', app], { encoding: 'utf8' }).stderr;
+		expect(walk()).not.toContain('extension_unsigned');
+		rmSync(placed, { recursive: true });
+		cpSync(join(staged, 'Probe.appex'), placed, { recursive: true });
+		expect(walk()).toContain('extension_unsigned Contents/PlugIns/Probe.appex');
+	});
+});
+
+describe('the lanes', () => {
+	const read = (path: string) => readFileSync(join(kernelRoot, path), 'utf8');
+	test('every lane that bundles the app stages the kit first and places extensions before the re-seal', () => {
+		for (const [lane, reseal] of [
+			['.github/workflows/shell.yml', 'scripts/seal-gjc-in-app.sh'],
+			['.github/workflows/release.yml', 'scripts/seal-gjc-in-app.sh'],
+			['scripts/release-app-sign.sh', 'scripts/seal-gjc-in-app.sh" "$BUNDLE"'],
+			['scripts/release-app-store.sh', '--entitlements shell/src-tauri/Entitlements.plist']
+		] as const) {
+			const text = read(lane);
+			const staged = text.search(/native\.mjs"? stage/);
+			const built = text.lastIndexOf('pnpm tauri build');
+			const placed = text.search(/extension\.mjs"? place/);
+			expect(staged, lane).toBeGreaterThan(0);
+			expect(staged, lane).toBeLessThan(built);
+			expect(placed, lane).toBeGreaterThan(built);
+			expect(placed, lane).toBeLessThan(text.indexOf(reseal, built));
+		}
+	});
+});

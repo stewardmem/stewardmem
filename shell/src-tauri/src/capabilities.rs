@@ -1,5 +1,7 @@
 use std::process::Command;
 
+use brain_shell_native::{Capabilities, NativeError};
+
 const MAX_VERSION_BYTES: usize = 32;
 const UNREADABLE: &str = "os_version_unreadable";
 
@@ -29,14 +31,20 @@ pub fn at_least_27_3(version: &str) -> Result<bool, CapabilitiesRefusal> {
     }
 }
 
-pub fn platform_capabilities(version: &str, channel: &'static str) -> PlatformCapabilities {
+pub fn platform_capabilities(
+    version: &str,
+    channel: &'static str,
+    kit: Result<Capabilities, NativeError>,
+) -> PlatformCapabilities {
     let read = at_least_27_3(version);
-    let held = read == Ok(true);
+    let held = kit
+        .ok()
+        .filter(|kit| read == Ok(true) && !kit.needs_macos_27_3);
     PlatformCapabilities {
         os_version: read.map_or(UNREADABLE, |_| version).to_owned(),
         build_channel: channel,
-        live_activities: held,
-        siri: held,
+        live_activities: held.is_some_and(|kit| kit.live_activities),
+        siri: held.is_some(),
     }
 }
 
@@ -45,5 +53,9 @@ pub fn read_platform_capabilities(channel: &'static str) -> PlatformCapabilities
         .arg("-productVersion")
         .output();
     let version = told.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-    platform_capabilities(version.unwrap_or_default().trim(), channel)
+    platform_capabilities(
+        version.unwrap_or_default().trim(),
+        channel,
+        brain_shell_native::capabilities(),
+    )
 }

@@ -404,6 +404,9 @@ jobs:
       - name: Stage both kernel arches, lipo, write provenance
         run: node shell/scripts/sidecar.mjs stage
 
+      - name: Stage the native kit
+        run: node shell/scripts/native.mjs stage
+
       # NO `--config tauri.release.conf.json` here: that file turns the
       # updater artifacts on, and the CLI refuses to build them without the
       # private key. This job builds the APP; the signing lane builds the
@@ -426,6 +429,12 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: pnpm tauri build --bundles app --target aarch64-apple-darwin
+
+      - name: Place and seal the app's extensions
+        run: |
+          node shell/scripts/extension.mjs place \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
+            --sign -
 
       # THE METALLIB BUNDLE LAW (round 21): the staged bundle rides beside
       # brain-afm in Contents/MacOS, ad-hoc signed (the public lane's own

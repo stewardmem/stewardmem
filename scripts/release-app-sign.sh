@@ -653,6 +653,7 @@ run_chain() {
 	# external Intel-VM verification is retired with the slice. The staged
 	# sidecar stays universal; the aarch64 build resolves the
 	# -aarch64-apple-darwin staged file by its own target triple.
+		node "$SHELL_DIR/scripts/native.mjs" stage || die "the native kit could not be staged"
 		echo ">> building the release artifact (arm64 bundle + Developer ID signature)…"
 		(
 			cd "$SHELL_DIR"
@@ -686,6 +687,9 @@ fi
 # the parent re-sealed, BEFORE the metallib placement (which re-seals again)
 # and before the identity walk, which demands gjc's set on gjc and refuses
 # it on every other Mach-O.
+node "$SHELL_DIR/scripts/extension.mjs" place "$BUNDLE" --sign "$SIGNING_IDENTITY" \
+	|| die "the app's extensions could not be placed and sealed"
+
 echo ">> sealing gjc with its own entitlements (decision B)…"
 "$REPO_ROOT/scripts/seal-gjc-in-app.sh" "$BUNDLE" --sign "$SIGNING_IDENTITY"
 

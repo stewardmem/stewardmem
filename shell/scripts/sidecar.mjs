@@ -392,7 +392,7 @@ export function readVersions(root = REPO_ROOT) {
 	};
 }
 
-function run(command, args, options = {}) {
+export function run(command, args, options = {}) {
 	const result = spawnSync(command, args, {
 		encoding: 'utf8',
 		maxBuffer: 64 * 1024 * 1024,
@@ -407,7 +407,7 @@ function run(command, args, options = {}) {
 	};
 }
 
-function output(result) {
+export function output(result) {
 	return `${result.stdout}${result.stderr}`.trim();
 }
 
@@ -811,6 +811,14 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 		}
 		if (expectedIdentity !== null) {
 			failures.push(...identityFailures(details, entry.path, expectedIdentity));
+		}
+	}
+
+	const plugins = join(bundle, 'Contents', 'PlugIns');
+	for (const name of existsSync(plugins) ? readdirSync(plugins) : []) {
+		const sealed = run('codesign', ['--verify', '--strict', join(plugins, name)]);
+		if (sealed.status !== 0) {
+			failures.push(`extension_unsigned Contents/PlugIns/${name}: ${output(sealed)}`);
 		}
 	}
 

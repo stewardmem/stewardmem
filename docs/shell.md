@@ -132,9 +132,35 @@ review queue's readable states are pinned by tests.
 
 The desktop app answers one command, `platform_capabilities`, with four
 fields: `os_version`, `build_channel` (`direct` or `mas`), `live_activities`
-and `siri`. Both flags are true from macOS 27.3 on. A version the app cannot
-read is reported as `os_version_unreadable`, and then both flags are false. A
-browser has neither.
+and `siri`. Both flags are false below macOS 27.3. From 27.3 on
+`live_activities` is the answer macOS itself gives, so it is also false when the
+person has switched Live Activities off. A version the app cannot read is
+reported as `os_version_unreadable`, and then both flags are false. A browser
+has neither.
+
+### The native kit
+
+Some macOS frameworks can only be called from Swift. The app reaches them
+through one small Swift library, `shell-macos/Sources/ShellNativeKit`, and one
+Rust crate, `shell/native`. Text goes in and text comes out, both as JSON with a
+size limit, and the crate's only `unsafe` code is `shell/native/src/ffi.rs`.
+
+On a Mac the app does not build until the kit is staged:
+
+```sh
+node shell/scripts/native.mjs stage    # compile the kit, write its record
+node shell/scripts/native.mjs verify   # the staged kit matches this tree
+```
+
+With an SDK older than macOS 27.3 the stage picks a stand-in that answers
+`needs_macos_27_3`. `NATIVE_PROVENANCE.json`, beside the staged files, records
+which one was staged, the SDK, every library the kit links, and a hash per
+source and per staged file. Frameworks that are newer than the oldest macOS the
+app supports must be linked weakly, or the stage refuses.
+
+`node shell/scripts/extension.mjs wrap` turns a built executable into an app
+extension, and `place` copies every staged extension into the app and signs it
+with a sandbox. No extension ships yet.
 
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy

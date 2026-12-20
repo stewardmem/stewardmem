@@ -296,6 +296,7 @@ name = "brain-shell"
 version = "1.0.0"
 dependencies = [
  "apple-native-keyring-store",
+ "brain-shell-native",
  "keyring-core",
  "objc2",
  "objc2-app-kit",
@@ -309,6 +310,13 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+]
+
+[[package]]
+name = "brain-shell-native"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
