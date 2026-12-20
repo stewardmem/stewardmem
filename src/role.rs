@@ -434,7 +434,20 @@ pub fn effective_filter(sub: &str, manages: &[String], roles: &[Role]) -> Retrie
 /// advisor reading the shared pool IS the cross-client pooling the plan
 /// refuses, so the preset cannot inherit it even by operator edit of the
 /// pattern's shape.
-pub const SHARED_POOL_ROLES: &[&str] = &["admin", "solo", "controller", "agent", "client-auditor"];
+///
+/// `surface` is the Mac's own system surfaces (Spotlight, Shortcuts, Siri)
+/// asking on the person's behalf. Every record there was written by someone
+/// else, the person, so an owner-bound surface finds nothing. Its reach is
+/// held by the grant's route list instead, and the text of a record it did not
+/// write stays redacted.
+pub const SHARED_POOL_ROLES: &[&str] = &[
+    "admin",
+    "solo",
+    "controller",
+    "agent",
+    "client-auditor",
+    "surface",
+];
 
 // ── the 10 ship-with roles (curated from USE_CASES.md) ─────────────────
 
@@ -537,6 +550,10 @@ pub const PRESETS_RAW: &[(&str, &str)] = &[
     (
         "plugin",
         r#"{"name":"plugin","description":"A kernel-side plugin principal: one domain's data, explicit tools, no shared pool, no approvals","scopes":["domain"],"owner_filter":"self","can":["read","write"],"tools_allowed":[]}"#,
+    ),
+    (
+        "surface",
+        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
     ),
 ];
 
@@ -797,7 +814,7 @@ mod tests {
     fn a_preset_grant_change_records_the_superseded_grant() {
         assert_eq!(
             current_grant_digest(),
-            "cf9f62d0665d1735",
+            "95eb66fee351e581",
             "a ship-with preset's grant changed. Append its PREVIOUS shipped JSON \
              to PRESET_GRANT_HISTORY (so `reconcile_presets` upgrades stores \
              seeded with it), then set this digest to the value on the left."
@@ -870,8 +887,8 @@ mod tests {
         );
         assert_eq!(
             all.len(),
-            17,
-            "17 ship-with roles — the 15th and 16th are the C3 vertical staff \
+            18,
+            "18 ship-with roles — the 15th and 16th are the C3 vertical staff \
              (plan 28 §3.2/§3.3): `educator` on the clinician pattern and \
              `advisor` on the recruiter pattern, the kernel's two STAFF \
              postures for the education + finance verticals; the 17th is the \

@@ -3555,8 +3555,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.42')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.42';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.43')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.43';",
         [],
     )?;
 
@@ -3900,6 +3900,7 @@ pub fn run_migration_with_store_dim(
             domain     TEXT NOT NULL,
             tools      TEXT NOT NULL DEFAULT '',
             manages    TEXT,
+            routes     TEXT,
             token_hash TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
             expires_at INTEGER
@@ -3913,8 +3914,7 @@ pub fn run_migration_with_store_dim(
     // where a JWT reads its `manages` claim. NULL = manages nothing (every
     // pre-existing row). Presence-guarded ALTER so a DB created before the
     // column replay-safely gains it; the CREATE TABLE above covers fresh DBs.
-    {
-        let col = "manages";
+    for col in ["manages", "routes"] {
         let present: bool = db
             .query_row(
                 &format!("SELECT COUNT(*) FROM pragma_table_info('principals') WHERE name='{col}'"),

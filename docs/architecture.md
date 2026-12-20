@@ -940,7 +940,7 @@ owner half, read by `effective_filter`). `publish` is its OWN capability, delibe
 implied by `approve`: it is granted to the four roles that already carry `approve`, and a
 role that accepts a draft into memory is not thereby granted the right to publish it as an
 external-facing article. `shared_pool` is the one that is NOT a route gate: it is
-the explicit grant behind "this role may read across owners", carried by five presets and
+the explicit grant behind "this role may read across owners", carried by six presets and
 enumerated in `SHARED_POOL_ROLES` — because `owner_filter` used to widen silently, and a
 read-only compliance preset inheriting that string inherited an Admin-scale read with
 nothing to fail. A role carrying any item outside this list is **rejected at write time**

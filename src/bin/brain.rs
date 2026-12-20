@@ -522,7 +522,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "principal grant",
         json: false,
         run: cmd_principal_grant,
-        usage: "brain principal grant --name N --role plugin --domain D\n                     [--tools t1,t2] [--manages p1,p2] [--ttl-days N] [--out PATH]\n                     [--db PATH]\n                     (mint one plugin principal: a 0600 token file + a roster\n                      row + an audit row; --manages names the principals this\n                      identity manages (the reports source a reports-role\n                      roster principal reads); re-granting a name rotates it,\n                      a REVOKED name stays dead — grant a new name instead)",
+        usage: "brain principal grant --name N --role plugin --domain D\n                     [--tools t1,t2] [--manages p1,p2] [--routes r1,r2]\n                     [--ttl-days N] [--out PATH] [--db PATH]\n                     (mint one plugin principal: a 0600 token file + a roster\n                      row + an audit row; --manages names the principals this\n                      identity manages (the reports source a reports-role\n                      roster principal reads); --routes names the only routes\n                      it may call, as docs/api.md spells them; re-granting a name rotates it,\n                      a REVOKED name stays dead — grant a new name instead)",
     },
     Subcommand {
         name: "principal revoke",
@@ -915,6 +915,7 @@ const VALUE_FLAGS: &[&str] = &[
     "repo",
     "retention",
     "role",
+    "routes",
     "safety-violations",
     "session",
     "since",
@@ -7732,7 +7733,7 @@ fn cli_unix_now() -> i64 {
 
 fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: brain principal grant --name N --role plugin --domain D \
-         [--tools t1,t2] [--manages p1,p2] [--ttl-days N] [--out PATH] [--db PATH]";
+         [--tools t1,t2] [--manages p1,p2] [--routes r1,r2] [--ttl-days N] [--out PATH] [--db PATH]";
     let (_positionals, flags) = parse_flags(args)?;
     let name = flags
         .get("name")
@@ -7746,26 +7747,14 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
         .get("domain")
         .and_then(|o| o.clone())
         .ok_or_else(|| format!("{USAGE}\n  --domain is required"))?;
-    let tools: Vec<String> = flags
-        .get("tools")
-        .and_then(|o| o.clone())
-        .map(|csv| {
-            csv.split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let manages: Vec<String> = flags
-        .get("manages")
-        .and_then(|o| o.clone())
-        .map(|csv| {
-            csv.split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let names = |flag: &str| -> Option<Vec<&str>> {
+        let csv = flags.get(flag)?.as_deref().unwrap_or_default();
+        let named = csv.split(',').map(str::trim).filter(|n| !n.is_empty());
+        Some(named.collect())
+    };
+    let tools = names("tools").unwrap_or_default();
+    let manages = names("manages").unwrap_or_default();
+    let routes = names("routes");
     let ttl_days: Option<i64> = flags
         .get("ttl-days")
         .and_then(|o| o.clone())
@@ -7799,8 +7788,9 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
         &name,
         &role,
         &domain,
-        &tools.iter().map(String::as_str).collect::<Vec<_>>(),
-        &manages.iter().map(String::as_str).collect::<Vec<_>>(),
+        &tools,
+        &manages,
+        routes.as_deref(),
         &brain_server::auth::principals::hash_token(&token),
         now,
         expires_at,
@@ -7811,15 +7801,16 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
             "principal grant",
             serde_json::json!({
                 "name": name, "role": role, "domain": domain, "tools": tools,
-                "manages": manages,
+                "manages": manages, "routes": routes,
                 "expires_at": expires_at, "token_file": out.display().to_string(),
             }),
         );
     }
     println!(
-        "granted {name}: role={role} domain={domain} tools={} manages={}",
+        "granted {name}: role={role} domain={domain} tools={} manages={} routes={}",
         tools.join(","),
-        manages.join(",")
+        manages.join(","),
+        routes.map_or_else(|| "any".to_string(), |named| named.join(","))
     );
     println!("token file: {} (0600)", out.display());
     match expires_at {
@@ -7872,7 +7863,7 @@ fn cmd_principal_list(args: &[String]) -> Result<(), String> {
             .map(|r| {
                 serde_json::json!({
                     "name": r.name, "role": r.role, "domain": r.domain,
-                    "tools": r.tools, "manages": r.manages,
+                    "tools": r.tools, "manages": r.manages, "routes": r.routes,
                     "created_at": r.created_at,
                     "expires_at": r.expires_at, "revoked": r.revoked,
                 })
@@ -7881,8 +7872,8 @@ fn cmd_principal_list(args: &[String]) -> Result<(), String> {
         return emit_json_ok("principal list", serde_json::json!({ "principals": data }));
     }
     println!(
-        "{:<24} {:<12} {:<16} {:<28} {:<20} status",
-        "name", "role", "domain", "tools", "manages"
+        "{:<24} {:<12} {:<16} {:<28} {:<20} {:<28} status",
+        "name", "role", "domain", "tools", "manages", "routes"
     );
     for r in &rows {
         let expires = match r.expires_at {
@@ -7895,12 +7886,16 @@ fn cmd_principal_list(args: &[String]) -> Result<(), String> {
             expires
         };
         println!(
-            "{:<24} {:<12} {:<16} {:<28} {:<20} {}",
+            "{:<24} {:<12} {:<16} {:<28} {:<20} {:<28} {}",
             truncate(&r.name, 22),
             truncate(&r.role, 10),
             truncate(&r.domain, 14),
             truncate(&r.tools.join(","), 26),
             truncate(&r.manages.join(","), 18),
+            truncate(
+                &r.routes.as_ref().map_or("any".to_string(), |n| n.join(",")),
+                26
+            ),
             status
         );
     }

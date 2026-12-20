@@ -436,29 +436,7 @@ pub async fn jwt_auth_middleware(
             // expired) 401s naming its cause. An unknown bearer falls through
             // to the deny below with the ORIGINAL verification code.
             match resolve_plugin_principal(&s.pool, &raw_for_fallback).await {
-                Ok(Some(principal)) => {
-                    // The clone is the audit's: `next.run` consumes the
-                    // request, and the refusal row needs the name after it.
-                    req.extensions_mut().insert(principal.clone());
-                    let resp = next.run(req).await;
-                    if resp.status() == axum::http::StatusCode::FORBIDDEN {
-                        // THE AUTHORIZE_ROLE SEAM'S REFUSAL, UNDER THE
-                        // ROSTER NAME: the credential RESOLVED, so this 403
-                        // is authZ — the row names the owner label the
-                        // roster minted, not the authN `api`. The response
-                        // is the caller's; this is the audit.
-                        let owner = handlers::gate::principal_to_owner(&Some(principal))
-                            .unwrap_or_else(|| "api".to_string());
-                        audit_handler_refusal_as(
-                            &s.db_path,
-                            &path_owned,
-                            "plugin_forbidden",
-                            &owner,
-                        )
-                        .await;
-                    }
-                    return resp;
-                }
+                Ok(Some(grant)) => return run_as_roster_grant(&s.db_path, grant, req, next).await,
                 Ok(None) => {} // not a roster bearer — deny with the JWS code
                 Err(deny) => {
                     audit_auth_failure(&s.db_path, &path_owned, &deny).await;
@@ -550,7 +528,7 @@ async fn ensure_cap_principal_alive(pool: &Pool, iss: &str) -> Result<(), String
 async fn resolve_plugin_principal(
     pool: &Pool,
     presented: &str,
-) -> Result<Option<auth::Principal>, String> {
+) -> Result<Option<auth::principals::RosterGrant>, String> {
     if presented.is_empty() {
         return Ok(None);
     }
@@ -568,6 +546,32 @@ async fn resolve_plugin_principal(
     })
     .await
     .unwrap_or_else(|e| Err(format!("principal store join error: {e}")))
+}
+
+async fn run_as_roster_grant(
+    db_path: &std::path::Path,
+    grant: auth::principals::RosterGrant,
+    mut req: Request<Body>,
+    next: Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    let route = req.extensions().get::<axum::extract::MatchedPath>();
+    let admitted = grant.admits(route.map(axum::extract::MatchedPath::as_str));
+    let owner = handlers::gate::principal_to_owner(&Some(grant.principal.clone()))
+        .unwrap_or_else(|| "api".to_string());
+    let (resp, code) = if admitted {
+        req.extensions_mut().insert(grant.principal);
+        (next.run(req).await, "plugin_forbidden")
+    } else {
+        let code = "principal_route_refused";
+        let body = Json(serde_json::json!({ "error": code, "code": code }));
+        let status = axum::http::StatusCode::FORBIDDEN;
+        ((status, body).into_response(), code)
+    };
+    if resp.status() == axum::http::StatusCode::FORBIDDEN {
+        audit_handler_refusal_as(db_path, &path, code, &owner).await;
+    }
+    resp
 }
 
 /// Write an audit row for a failed JWT verification. Best-effort (opens a
@@ -794,21 +798,7 @@ pub async fn auth_middleware(
         // bearer (revoked/expired) 401s naming its cause, audited here like
         // every other denial at this boundary.
         match resolve_plugin_principal(&s.pool, &presented_owned).await {
-            Ok(Some(principal)) => {
-                // The clone is the audit's: `next.run` consumes the
-                // request, and the refusal row needs the name after it.
-                req.extensions_mut().insert(principal.clone());
-                let resp = next.run(req).await;
-                if resp.status() == axum::http::StatusCode::FORBIDDEN {
-                    // THE AUTHORIZE_ROLE SEAM'S REFUSAL, UNDER THE ROSTER
-                    // NAME — the opaque mode's same arm, the same
-                    // attribution, the same untouched response.
-                    let owner = handlers::gate::principal_to_owner(&Some(principal))
-                        .unwrap_or_else(|| "api".to_string());
-                    audit_handler_refusal_as(&s.db_path, &path, "plugin_forbidden", &owner).await;
-                }
-                return resp;
-            }
+            Ok(Some(grant)) => return run_as_roster_grant(&s.db_path, grant, req, next).await,
             Ok(None) => {} // not a roster bearer — the deny arm's world
             Err(code) => {
                 audit_auth_failure(&s.db_path, &path, &code).await;

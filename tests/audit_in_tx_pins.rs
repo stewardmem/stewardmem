@@ -301,6 +301,7 @@ async fn a_forbidden_scope_denial_is_audited_in_the_serving_store_and_nowhere_el
             "global",
             &["ump.remember"],
             &[],
+            None,
             &brain_server::auth::principals::hash_token(PLUGIN_TOKEN),
             1_000,
             None,

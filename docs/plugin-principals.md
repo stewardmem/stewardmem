@@ -25,7 +25,8 @@ that hosts it.
 
    ```sh
    brain principal grant --name edu-plugin --role plugin --domain education \
-       [--tools ump.recall,ump.get] [--ttl-days 90] [--out PATH]
+       [--tools ump.recall,ump.get] [--routes /ump/recall,/ump/memory/{id}] \
+       [--ttl-days 90] [--out PATH]
    ```
 
    This writes three facts: a 0600 token file (the raw bearer — it is never
@@ -57,6 +58,10 @@ that hosts it.
    | `scopes` | `domain` | No `private` rows beyond its own writes, no `team` rows. |
    | `owner_filter` | `self` | The owner fence holds: the plugin reads rows IT wrote. |
    | `tools_allowed` | `[]` — EMPTY | NO UMP/MCP tool until the operator names it. `--tools ump.recall` at grant time is the only widening, each name an explicit operator act, enforced at the UMP verb seam and consulted only for plugin-kind principals (a JWT subject that collides with a roster name inherits nothing). |
+
+   `--routes` narrows further: the bearer is admitted only to the routes the
+   list names, and every other one answers 403 `principal_route_refused`.
+   Without it the grant reaches every route its role and scope allow.
 
    Day zero the plugin can do nothing beyond scoped read/write of its own
    rows in its own domain. Every capability above that line is something an

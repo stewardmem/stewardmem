@@ -1,0 +1,276 @@
+use std::process::{Command, Output};
+
+use axum::http::StatusCode;
+use brain_server::auth::principals;
+use brain_server::server::router::route_guards::{OPENAPI_ROUTES, WEBHOOK_PATHS, is_public_path};
+use serde_json::{Value, json};
+
+#[path = "common/signed_app.rs"]
+mod signed_app;
+use signed_app::{
+    TestServer, admin_token, ask, assert_gated, build_server, call, code, person_token,
+};
+
+const SURFACE: &str = "stewardmem-surface";
+const ROUTES: [&str; 4] = [
+    "/health",
+    "/ump/recall",
+    "/ump/memory/{id}",
+    "/ump/remember",
+];
+
+fn grant(srv: &TestServer, name: &str, role: &str, routes: Option<&str>) -> Output {
+    let mut grant = Command::new(env!("CARGO_BIN_EXE_brain"));
+    grant
+        .args(["principal", "grant", "--name", name, "--role", role])
+        .args(["--domain", "global"])
+        .arg("--out")
+        .arg(token_file(srv, name))
+        .arg("--db")
+        .arg(&srv.state.db_path);
+    if let Some(routes) = routes {
+        grant.arg("--routes");
+        if !routes.is_empty() {
+            grant.arg(routes);
+        }
+    }
+    grant.output().expect("brain runs")
+}
+
+fn token_file(srv: &TestServer, name: &str) -> std::path::PathBuf {
+    srv.state.db_path.with_file_name(format!("{name}.token"))
+}
+
+fn granted(srv: &TestServer, name: &str, role: &str, routes: Option<&str>) -> String {
+    let out = grant(srv, name, role, routes);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{name}: {said}");
+    let token = std::fs::read_to_string(token_file(srv, name)).expect("token file");
+    token.trim().to_owned()
+}
+
+fn surface(srv: &TestServer) -> String {
+    granted(srv, SURFACE, "surface", Some(&ROUTES.join(",")))
+}
+
+fn keep(srv: &TestServer, owner: Option<&str>, title: &str, text: &str) -> i64 {
+    let conn = srv.state.pool.get().expect("conn");
+    conn.execute(
+        "INSERT INTO knowledge(title, content, content_hash, owner) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![title, text, brain_server::audit::hash(text), owner],
+    )
+    .expect("insert");
+    conn.last_insert_rowid()
+}
+
+fn refusals(srv: &TestServer, name: &str, reason: &str) -> i64 {
+    let conn = srv.state.pool.get().expect("conn");
+    conn.query_row(
+        "SELECT COUNT(*) FROM audit_events
+         WHERE actor = ?1 AND status = 'denied' AND detail_hash = ?2",
+        [name, &brain_server::audit::hash(reason)],
+        |row| row.get(0),
+    )
+    .expect("count")
+}
+
+fn refused_by_name(answer: &(StatusCode, Value)) -> bool {
+    answer.0 == StatusCode::FORBIDDEN && answer.1["code"] == "principal_route_refused"
+}
+
+#[tokio::test]
+async fn every_route_outside_the_four_is_refused_by_name() {
+    let srv = build_server();
+    let token = surface(&srv);
+    let mut asked = 0;
+    for route in OPENAPI_ROUTES {
+        if is_public_path(route) || WEBHOOK_PATHS.contains(route) || ROUTES.contains(route) {
+            continue;
+        }
+        let path = route.replace(['{', '}', '*'], "x");
+        let answer = call(&srv, &token, "GET", &path, Value::Null).await;
+        assert!(refused_by_name(&answer), "{route} {answer:?}");
+        asked += 1;
+    }
+    assert!(asked > 200, "{asked}");
+    assert_eq!(refusals(&srv, SURFACE, "principal_route_refused"), asked);
+
+    for (method, path) in [
+        ("POST", "/ump/forget"),
+        ("POST", "/ump/revise"),
+        ("POST", "/ingest/memory"),
+        ("POST", "/grants"),
+        ("PATCH", "/jobs/x"),
+        ("POST", "/reindex"),
+        ("GET", "/ump/audit"),
+    ] {
+        let answer = call(&srv, &token, method, path, json!({})).await;
+        assert!(refused_by_name(&answer), "{method} {path} {answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_four_routes_find_read_and_save() {
+    let srv = build_server();
+    let token = surface(&srv);
+    let own = keep(&srv, None, "Garden plan", "Plant the beans in May.");
+    let named = keep(
+        &srv,
+        Some("ada"),
+        "Garden tools",
+        "The spade is in the shed.",
+    );
+
+    let gates = [
+        ("POST", "/ump/recall", "Read"),
+        ("GET", "/ump/memory/{id}", "Read"),
+        ("POST", "/ump/remember", "Write"),
+    ];
+    assert_gated(&srv, &token, &gates).await;
+    let (status, _) = call(&srv, &token, "GET", "/health", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (id, title) in [(own, "Garden plan"), (named, "Garden tools")] {
+        let path = format!("/ump/memory/{id}");
+        let (status, held) = call(&srv, &token, "GET", &path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{held}");
+        assert!(held.to_string().contains(title), "{held}");
+    }
+
+    let query = json!({ "query": "Garden plan" });
+    let (status, found) = call(&srv, &token, "POST", "/ump/recall", query).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(found.to_string().contains("Garden plan"), "{found}");
+
+    let note = json!({ "body": { "text": "Water the beans." } });
+    let (status, saved) = call(&srv, &token, "POST", "/ump/remember", note).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    let conn = srv.state.pool.get().expect("conn");
+    let count = |table: &str| -> i64 {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE content = 'Water the beans.'"),
+            [],
+            |row| row.get(0),
+        )
+        .expect("count")
+    };
+    assert_eq!((count("proposals"), count("knowledge")), (1, 0));
+}
+
+#[tokio::test]
+async fn the_surface_reads_titles_and_never_the_text_of_a_record_it_did_not_write() {
+    let srv = build_server();
+    let token = surface(&srv);
+    let id = keep(&srv, Some("ada"), "Garden plan", "Plant the beans in May.");
+    let path = format!("/ump/memory/{id}");
+    let (_, held) = call(&srv, &token, "GET", &path, Value::Null).await;
+    let said = held.to_string();
+    assert!(
+        said.contains("Garden plan") && !said.contains("beans"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn a_grant_that_names_no_routes_is_not_narrowed() {
+    let srv = build_server();
+    let token = granted(&srv, "edu-plugin", "plugin", None);
+    for route in ["/ump/manifest", "/jobs"] {
+        let answer = call(&srv, &token, "GET", route, Value::Null).await;
+        assert!(!refused_by_name(&answer), "{route} {answer:?}");
+        assert_ne!(answer.0, StatusCode::UNAUTHORIZED, "{route} {answer:?}");
+    }
+    assert_eq!(refusals(&srv, "edu-plugin", "principal_route_refused"), 0);
+}
+
+#[tokio::test]
+async fn an_older_store_gains_the_column_and_an_emptied_list_admits_nothing() {
+    let srv = build_server();
+    let token = granted(&srv, "edu-plugin", "plugin", None);
+    let mut conn = srv.state.pool.get().expect("conn");
+    conn.execute_batch("ALTER TABLE principals DROP COLUMN routes")
+        .expect("drop");
+    for _ in 0..2 {
+        brain_server::migration::run_migration(&mut conn, 0).expect("migrate");
+    }
+    assert_eq!(principals::list(&conn).expect("list")[0].routes, None);
+    let open = call(&srv, &token, "GET", "/jobs", Value::Null).await;
+    assert!(!refused_by_name(&open), "{open:?}");
+
+    conn.execute("UPDATE principals SET routes = ''", [])
+        .expect("empty");
+    let shut = call(&srv, &token, "GET", "/jobs", Value::Null).await;
+    assert!(refused_by_name(&shut), "{shut:?}");
+}
+
+#[tokio::test]
+async fn a_path_no_route_matches_is_refused_the_same_way() {
+    let srv = build_server();
+    let token = surface(&srv);
+    let answer = call(&srv, &token, "GET", "/no/such/route", Value::Null).await;
+    assert!(refused_by_name(&answer), "{answer:?}");
+    let close = call(&srv, &token, "GET", "/ump/memory/1/more", Value::Null).await;
+    assert!(refused_by_name(&close), "{close:?}");
+}
+
+#[tokio::test]
+async fn a_route_list_that_names_nothing_real_is_refused_at_the_grant() {
+    let srv = build_server();
+    for routes in [
+        "",
+        ",",
+        "/ump/recall,/no/such/route",
+        "/ump/memory/7",
+        "/ump/*",
+    ] {
+        let out = grant(&srv, "bad", "surface", Some(routes));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{routes:?}");
+        assert!(
+            said.contains("principal_routes_invalid"),
+            "{routes:?} {said}"
+        );
+        assert!(!token_file(&srv, "bad").exists(), "{routes:?}");
+    }
+    let conn = srv.state.pool.get().expect("conn");
+    assert!(principals::list(&conn).expect("list").is_empty());
+}
+
+#[tokio::test]
+async fn the_roster_shows_the_routes_and_a_new_grant_replaces_them() {
+    let srv = build_server();
+    let old = surface(&srv);
+    let list = Command::new(env!("CARGO_BIN_EXE_brain"))
+        .args(["principal", "list", "--json", "--db"])
+        .arg(&srv.state.db_path)
+        .output()
+        .expect("brain runs");
+    let shown: Value = serde_json::from_slice(&list.stdout).expect("json");
+    assert_eq!(shown["data"]["principals"][0]["routes"], json!(ROUTES));
+
+    std::fs::remove_file(token_file(&srv, SURFACE)).expect("remove");
+    let new = granted(&srv, SURFACE, "surface", Some("/ump/recall"));
+    let (status, _) = call(&srv, &old, "GET", "/ump/memory/1", Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let narrowed = call(&srv, &new, "GET", "/ump/memory/1", Value::Null).await;
+    assert!(refused_by_name(&narrowed), "{narrowed:?}");
+}
+
+#[tokio::test]
+async fn a_person_and_an_admin_are_not_narrowed_by_a_roster_row_of_their_name() {
+    let srv = build_server();
+    granted(&srv, "ada", "surface", Some("/ump/recall"));
+    for token in [person_token(&srv, "ada"), admin_token(&srv)] {
+        let answered = ask(&srv, Some(&token), "GET", "/ump/manifest", "").await;
+        assert_eq!(answered.status(), StatusCode::OK);
+    }
+    let (_, missing) = call(
+        &srv,
+        &person_token(&srv, "ada"),
+        "GET",
+        "/ump/memory/99",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code(&missing), "not_found", "{missing}");
+}

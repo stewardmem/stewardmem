@@ -956,7 +956,7 @@ fn r47_single_authorize_decision_still_holds() {
 fn r47_rbac_adds_no_table_no_stamp_no_dependency() {
     let layout = read_repo("src/storage_layout.rs");
     assert!(
-        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_42;"),
+        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_43;"),
         "the schema stamp is untouched: R47 adds no table and no stamp (the ceiling itself is \
          re-pinned by each schema round — R57b moved it, for the trace citation, R60 moved it \
          for the disproof condition's six columns on `claims`, the scope round moved it for the \
@@ -1281,13 +1281,14 @@ fn r47_r47_touches_neither_the_r46_crate_nor_the_role_vocabulary() {
         .expect("PRESETS_RAW must still be declared");
     assert_eq!(
         presets.matches("\"name\":").count(),
-        17,
-        "the preset count is frozen at 17 — no round may add, remove or edit a \
+        18,
+        "the preset count is frozen at 18 — no round may add, remove or edit a \
          preset silently; the 14th is 'plugin' (M3-g, plan 27), the 15th and \
          16th are the C3 vertical staff 'educator'/'advisor' (plan 28 \
          §3.2/§3.3, the round that names them), the 17th is 'scaffold-signer' \
          (SI0 A-9, 2026-11-29, the round that names it — read + \
-         scaffold_sign, the registry's one promotion act's own grant), and \
+         scaffold_sign, the registry's one promotion act's own grant), the \
+         18th is 'surface' (M27-6, the round that names it), and \
          this pin's count moves only with a round that names the preset"
     );
 }
