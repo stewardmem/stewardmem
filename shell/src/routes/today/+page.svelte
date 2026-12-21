@@ -144,9 +144,8 @@
 	let title = $state('');
 
 	function stampDay(): void {
-		const seconds = Math.floor(Date.now() / 1000);
 		day = todayDayString();
-		title = todayTitle(seconds, getLocale());
+		title = todayTitle(day, getLocale());
 	}
 
 	/** THE ONE-SHOT DRAFT HANDOFF (plan 05, decision 9): the chat page's

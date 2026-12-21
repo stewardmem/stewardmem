@@ -20,11 +20,23 @@ import { expect, test } from '@playwright/test';
 const kernelUrl = `http://127.0.0.1:${process.env['E2E_KERNEL_PORT'] ?? 8799}`;
 const ENTRY_TEXT = 'Password reset for a locked account';
 
+function localDay(now: Date): string {
+	const month = String(now.getMonth() + 1).padStart(2, '0');
+	const day = String(now.getDate()).padStart(2, '0');
+	return `${now.getFullYear()}-${month}-${day}`;
+}
+
 test('today_files_one_entry_over_the_real_kernel_and_offline_keeps_the_text', async ({ page }) => {
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 
+	const today = localDay(new Date());
+	const sheetRead = page.waitForRequest(
+		(request) => new URL(request.url()).pathname === '/work/day-sheet'
+	);
 	await page.goto('/app/today');
+	const askedDay = new URL((await sheetRead).url()).searchParams.get('day');
+	expect(askedDay, 'the page reads the local day').toBe(today);
 
 	// The composer is the first thing on the surface (the plan's shape:
 	// three controls and a list, nothing explaining itself).
@@ -46,7 +58,7 @@ test('today_files_one_entry_over_the_real_kernel_and_offline_keeps_the_text', as
 
 	// The kernel holds the row: the wire's own page names it (the sheet
 	// fold, the same read the page rendered).
-	const sheetResponse = await fetch(`${kernelUrl}/work/day-sheet?day=` + new Date().toISOString().slice(0, 10));
+	const sheetResponse = await fetch(`${kernelUrl}/work/day-sheet?day=${today}`);
 	expect(sheetResponse.ok, 'GET /work/day-sheet over the live wire').toBe(true);
 	const sheet = (await sheetResponse.json()) as {
 		entries: Array<{ text: string; kind: string }>;

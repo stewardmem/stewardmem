@@ -4,8 +4,9 @@
  * preset forbids mutable Date instances inside components and runes modules
  * (`svelte/prefer-svelte-reactivity` — the local-day module's law, reused).
  *
- * The kernel has no timezone; the filer's LOCAL day is the shell's. These
- * helpers are the page's only clock.
+ * The kernel stores the day it is given; the filer's LOCAL day is the
+ * shell's. These helpers are the page's only clock, and the title renders
+ * the same day string the page sends.
  */
 
 import { localMidnightUnix } from '#lib/shell/local-day.js';
@@ -32,12 +33,13 @@ export function todayDayString(): string {
  * the weekday and date, never a locale-formatted sentence the page cannot
  * pin. The month and weekday names come from Intl with the page's own
  * locale; the ORDERS stay fixed. */
-export function todayTitle(unixSeconds: number, locale: string): string {
+export function todayTitle(day: string, locale: string): string {
+	const midnight = new Date(`${day}T00:00:00Z`);
 	const weekday = new Intl.DateTimeFormat(locale, { weekday: 'long', timeZone: 'UTC' }).format(
-		new Date(unixSeconds * 1000)
+		midnight
 	);
 	const date = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', timeZone: 'UTC' })
-		.format(new Date(unixSeconds * 1000));
+		.format(midnight);
 	return `${weekday} ${date}`;
 }
 

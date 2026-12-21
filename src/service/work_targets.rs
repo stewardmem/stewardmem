@@ -384,15 +384,16 @@ pub fn list_targets(
     // per flag target feeds those. Both reads are inside this one call —
     // the read model of plan 03 reuses these arms.
     let mut out = Vec::with_capacity(targets.len());
+    let zone = jiff::tz::TimeZone::system();
     for t in targets {
         let progress = match t.kind.as_str() {
             "count" => {
                 // The window's start is the target's OWN creation day —
-                // derived from its created_at unix second in UTC (the
-                // kernel has no timezone; the filer's day is the shell's).
-                // A target set on day X counts entries filed on day X or
-                // later, up to its due day.
-                let start_day = unix_to_day(t.created_at);
+                // the local calendar day of its created_at unix second in
+                // the host's zone, the zone the shell on this machine files
+                // its days in. A target set on day X counts entries filed
+                // on day X or later, up to its due day.
+                let start_day = local_day(t.created_at, &zone);
                 let mut stmt = conn.prepare(
                     "SELECT day, kind, client FROM work_entries
                      WHERE owner = ?1 AND day >= ?2 AND day <= ?3",
@@ -427,10 +428,14 @@ pub fn list_targets(
     Ok(out)
 }
 
-/// The UTC calendar day of a unix second — the kernel's one day derivation
-/// (the filer's LOCAL day is the shell's business; a target's start day is
-/// derived from its own creation stamp, which is the honest kernel-side
-/// approximation of "the day it was set"). Pure arithmetic: UTC has no
+fn local_day(unix: i64, zone: &jiff::tz::TimeZone) -> String {
+    let offset = jiff::Timestamp::from_second(unix)
+        .map(|ts| i64::from(zone.to_offset(ts).seconds()))
+        .unwrap_or(0);
+    unix_to_day(unix.saturating_add(offset))
+}
+
+/// The UTC calendar day of a unix second. Pure arithmetic: UTC has no
 /// DST, so days are exact 86,400-second steps from the epoch (a Thursday).
 fn unix_to_day(now_unix: i64) -> String {
     let days = now_unix.div_euclid(86_400);
