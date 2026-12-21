@@ -178,6 +178,13 @@ restarts the kernel once (the service posture: `launchctl kickstart -k`; the
 app posture: stop and start its child), and a second call for the same
 folders does nothing.
 
+Settings › Import lists the folders the person picked, with **Add a
+folder…** and **Import the folders**. Each import ends with one sentence:
+files read (read or empty), not read (refused or failed), and folders that
+need the person's OK (`asking` or `blocked`). **Retry those** asks the core
+for the one restart, then imports again only the folders that need an OK or
+had files not read.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

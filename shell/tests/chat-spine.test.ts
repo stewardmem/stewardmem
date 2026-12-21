@@ -1253,7 +1253,12 @@ describe('the envelope law', () => {
 		// (the program picker, its one text field, the output lines), its
 		// store, and 14 keys × five locales → 1_866_013 (+2,076), measured on
 		// two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_866_013;
+		//
+		// AND AGAIN (M27-4, folders by consent): the folder list in the import
+		// section (add a folder, import the folders, the per-folder light, the
+		// count sentence and Retry those), and 11 keys × five locales →
+		// 1_867_747 (+1,734), measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_867_747;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

@@ -40,9 +40,52 @@ const codeOf = (source: string): string =>
 const INVOKED: string[] = [];
 let nextAnswer: unknown = null;
 
+const HELD = [
+	{ id: 'a', root: '/Users/u/Notes', kind: 'workspace', via: 'panel', light: null, light_errno: null },
+	{ id: 'b', root: '/Users/u/Documents/Mail', kind: 'workspace', via: 'panel', light: null, light_errno: null },
+	{ id: 'c', root: '/Volumes/Stick', kind: 'workspace', via: 'panel', light: null, light_errno: null },
+	{ id: 'd', root: '/Users/u/Clean', kind: 'workspace', via: 'panel', light: null, light_errno: null }
+];
+
+const walked = (ingested: number, skipped: number, failed: number, refusedTotal: number) => ({
+	state: 'imported',
+	report: {
+		files: ingested + skipped + failed,
+		ingested,
+		skipped,
+		failed,
+		refused: Array.from({ length: Math.min(refusedTotal, 3) }, (_, at) => ({
+			path: `/Users/u/Notes/r${at}.md`,
+			errno: 13
+		})),
+		refused_total: refusedTotal
+	},
+	exitCode: 0,
+	stderrTail: [],
+	job: null
+});
+
+const FOLDER_ANSWERS: Record<string, unknown> = {
+	a: { id: 'a', light: 'reading', errno: null, run: walked(1194, 4, 1, 35), unreported: null },
+	b: { id: 'b', light: 'asking', errno: 1, run: null, unreported: null },
+	c: { id: 'c', light: 'blocked', errno: 13, run: null, unreported: null },
+	d: { id: 'd', light: 'reading', errno: null, run: walked(6, 0, 0, 0), unreported: null }
+};
+
+const named = (command: string, args?: unknown): string => {
+	const given = (args ?? {}) as Record<string, unknown>;
+	if ('batchId' in given) return `${command}:${given.batchId as string}`;
+	if ('id' in given) return `${command}:${given.id as string}`;
+	if ('ids' in given) return `${command}:${(given.ids as string[]).join(',')}`;
+	return command;
+};
+
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: unknown) => {
-		INVOKED.push(args && 'batchId' in (args as object) ? `${command}:${(args as { batchId: string }).batchId}` : command);
+		INVOKED.push(named(command, args));
+		if (command === 'held_folders') return HELD;
+		if (command === 'import_folder') return FOLDER_ANSWERS[(args as { id: string }).id];
+		if (command === 'approve_folders') return true;
 		if (command === 'import_workspace_candidates') {
 			return [
 				{ name: 'brain.db', path: '/home/u/.openclaw/workspace/brain.db', sizeBytes: 197_349_376, modifiedEpoch: 0 },
@@ -67,6 +110,7 @@ vi.mock('$paraglide/messages.js', () => {
 });
 
 import ImportSection from '../src/lib/components/settings/import-section.svelte';
+import FolderImport from '../src/lib/components/settings/folder-import.svelte';
 
 /** The tool's OWN report shape — snake_case, byte-for-byte the JSON
  * `brain-server --import` prints (measured on the live wire drive
@@ -181,5 +225,73 @@ describe('the import surface', () => {
 		expect(new Set(invokes)).toEqual(
 			new Set(['build_channel', 'import_workspace_candidates', 'import_report', 'import_commit', 'import_revert'])
 		);
+	});
+});
+
+describe('the folder import', () => {
+	beforeEach(() => {
+		INVOKED.length = 0;
+		vi.stubGlobal('__TAURI_INTERNALS__', {});
+	});
+
+	test('the_sentence_carries_its_three_numbers', async () => {
+		render(FolderImport);
+		const user = userEvent.setup();
+		await screen.findByText('/Users/u/Notes');
+		await user.click(screen.getByTestId('settings-folders-run'));
+		const sentence = await screen.findByTestId('settings-folders-summary');
+		expect(sentence.textContent?.trim()).toBe('settings.import.folders.summary 1204 36 2');
+		expect(INVOKED.filter((call) => call.startsWith('import_folder:'))).toEqual([
+			'import_folder:a',
+			'import_folder:b',
+			'import_folder:c',
+			'import_folder:d'
+		]);
+	});
+
+	test('retry_re_runs_the_refused_roots_only', async () => {
+		render(FolderImport);
+		const user = userEvent.setup();
+		await screen.findByText('/Users/u/Notes');
+		await user.click(screen.getByTestId('settings-folders-run'));
+		await screen.findByTestId('settings-folders-summary');
+		INVOKED.length = 0;
+		await user.click(screen.getByTestId('settings-folders-retry'));
+		await screen.findByTestId('settings-folders-summary');
+		expect(INVOKED).toEqual([
+			'approve_folders:b,c',
+			'import_folder:a',
+			'import_folder:b',
+			'import_folder:c'
+		]);
+	});
+
+	test('nothing_to_retry_means_no_retry_button', async () => {
+		const clean = { ...FOLDER_ANSWERS };
+		for (const id of ['a', 'b', 'c']) FOLDER_ANSWERS[id] = FOLDER_ANSWERS.d;
+		try {
+			render(FolderImport);
+			const user = userEvent.setup();
+			await screen.findByText('/Users/u/Notes');
+			await user.click(screen.getByTestId('settings-folders-run'));
+			const sentence = await screen.findByTestId('settings-folders-summary');
+			expect(sentence.textContent?.trim()).toBe('settings.import.folders.summary 24 0 0');
+			expect(screen.queryByTestId('settings-folders-retry')).toBeNull();
+		} finally {
+			Object.assign(FOLDER_ANSWERS, clean);
+		}
+	});
+
+	test('the_folder_import_invokes_only_its_four_commands', () => {
+		const source = readFileSync(
+			join(shellRoot, 'src/lib/components/settings/folder-import.svelte'),
+			'utf8'
+		);
+		const invokes = [...codeOf(source).matchAll(/call(?:<[^>]*>)?\(\s*'([^']+)'/g)].map((mm) => mm[1]);
+		expect(new Set(invokes)).toEqual(
+			new Set(['held_folders', 'pick_folder', 'import_folder', 'approve_folders'])
+		);
+		expect(codeOf(source).includes('invoke(')).toBe(true);
+		expect([...codeOf(source).matchAll(/invoke\(/g)].length).toBe(1);
 	});
 });

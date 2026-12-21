@@ -608,6 +608,17 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.import.refused': 'law',
 	'settings.import.inert': 'verdict',
 	'settings.import.progress': 'verdict',
+	'settings.import.folders.heading': 'label',
+	'settings.import.folders.hint': 'hint',
+	'settings.import.folders.none': 'verdict',
+	'settings.import.folders.add': 'label',
+	'settings.import.folders.run': 'label',
+	'settings.import.folders.summary': 'verdict',
+	'settings.import.folders.ask': 'law',
+	'settings.import.folders.retry': 'label',
+	'settings.import.folders.light.reading': 'verdict',
+	'settings.import.folders.light.asking': 'verdict',
+	'settings.import.folders.light.blocked': 'verdict',
 	// The retrieval model's download surface (the S-4 onboarding round):
 	// heading + the three postures + the hint; the model NAME interpolates,
 	// so the loading/ready sentences are HINT-class (a name makes them

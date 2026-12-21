@@ -16,6 +16,7 @@
 	// compiled out of the mas build).
 	import { m } from '$paraglide/messages.js';
 	import JobStatus from '#lib/components/JobStatus.svelte';
+	import FolderImport from '#lib/components/settings/folder-import.svelte';
 	import { onMount } from 'svelte';
 	import { formatBytes } from '#lib/detection.js';
 
@@ -272,5 +273,6 @@
 				{m['settings.import.refused']({ reason: lastRefusal })}
 			</p>
 		{/if}
+		<FolderImport />
 	{/if}
 </div>
