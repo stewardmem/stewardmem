@@ -8,19 +8,17 @@
   NSPrivacyTracking false + empty collected-types is the truthful "Data Not
   Collected" posture: the app is local-first; the kernel is the only backend
   and it runs on this machine's loopback. Each required-reason code below is
-  a use the store edition's processes make, matched to Apple's text;
-  permission-receipt.json names the process for each.
+  a use of a process this bundle holds (brain-shell, brain-server,
+  shell-vision, shell-talk), matched to Apple's text;
+  permission-receipt.json names the process for each. brain-afm runs from
+  Contents/Helpers/brain-afm.app, which carries its own manifest
+  (privacy/brain-afm/PrivacyInfo.xcprivacy: C617.1 and E174.1).
 
   FileTimestamp
     C617.1: the size, mode or date of files inside the app container.
             brain-shell checks the auth-token's mode and the size of
             brain-server.log; brain-server watches when auth-token last
-            changed; brain-afm reads the size and date of each model file
-            in its cache to see whether the prepared form is current, and
-            the size of each file it loads.
-  DiskSpace
-    E174.1: brain-afm skips writing a model's prepared form when the disk
-            has less free space than that form needs.
+            changed.
 
   Not declared, measured: DDA9.1 (the import section that shows the
   stores' dates is compiled out of the store build); boot time (sysinfo
@@ -46,14 +44,6 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>C617.1</string>
-			</array>
-		</dict>
-		<dict>
-			<key>NSPrivacyAccessedAPIType</key>
-			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
-			<key>NSPrivacyAccessedAPITypeReasons</key>
-			<array>
-				<string>E174.1</string>
 			</array>
 		</dict>
 	</array>

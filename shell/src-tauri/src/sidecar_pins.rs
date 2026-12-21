@@ -1563,11 +1563,11 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
 }
 
 /// §2 row 9 — the PRIVACY MANIFEST: tracking false, nothing collected, and
-/// the required-reason rows for the APIs the store edition's processes
-/// call (C617.1: the size, mode and date of files in the app container;
-/// E174.1: brain-afm's free-space check before it writes a model's prepared
-/// form). Apple's ITMS-91053 refuses an upload whose manifest misses a
-/// category the binary uses — this pin is the pre-upload witness.
+/// the required-reason rows for the APIs the app bundle's own processes
+/// call (C617.1: the size, mode and date of files in the app container).
+/// brain-afm's codes live in its helper app's own manifest. Apple's
+/// ITMS-91053 refuses an upload whose manifest misses a category the binary
+/// uses — this pin is the pre-upload witness.
 #[test]
 fn the_privacy_manifest_declares_the_required_reason_apis() {
     let manifest = include_str!("../privacy/PrivacyInfo.xcprivacy");
@@ -1579,10 +1579,7 @@ fn the_privacy_manifest_declares_the_required_reason_apis() {
         manifest.contains("NSPrivacyCollectedDataTypes</key>\n\t<array/>"),
         "'Data Not Collected' is the posture — the collected-types array stays empty"
     );
-    let categories = [
-        "NSPrivacyAccessedAPICategoryFileTimestamp",
-        "NSPrivacyAccessedAPICategoryDiskSpace",
-    ];
+    let categories = ["NSPrivacyAccessedAPICategoryFileTimestamp"];
     for category in categories {
         assert!(
             manifest.contains(category),
@@ -1602,8 +1599,8 @@ fn the_privacy_manifest_declares_the_required_reason_apis() {
     reasons.sort_unstable();
     assert_eq!(
         reasons,
-        ["C617.1", "E174.1"],
-        "every declared reason must match Apple's text and a use the store edition ships: C617.1 for the metadata of files in the app container, E174.1 for brain-afm's free-space check"
+        ["C617.1"],
+        "every declared reason must match Apple's text and a use of a process the app bundle holds: C617.1 for the metadata of files in the app container; brain-afm's E174.1 belongs to its helper's manifest"
     );
     for undeclared in ["SystemBootTime", "ActiveKeyboard", "UserDefaults"] {
         assert!(

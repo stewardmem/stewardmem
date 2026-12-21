@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { shellRoot } from './fixtures';
+import { kernelRoot, shellRoot } from './fixtures';
 
 const native = (path: string): string => readFileSync(join(shellRoot, 'src-tauri', path), 'utf8');
 
@@ -26,11 +26,46 @@ function shipped(): string[] {
 	return lanes.flatMap((lane) => lane.bundle.externalBin.map((bin) => bin.replace(/^.*\//, '')));
 }
 
-function declared(): Map<string, string[]> {
-	const document = new DOMParser().parseFromString(
-		native('privacy/PrivacyInfo.xcprivacy'),
-		'application/xml'
-	);
+const storeScript = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
+
+type Bundle = { name: string; manifest: string; processes: string[] };
+
+function storeBundles(): Bundle[] {
+	const store = JSON.parse(native('tauri.appstore.conf.json')) as {
+		bundle: { externalBin: string[]; macOS: { files: Record<string, string> } };
+	};
+	const helpers = [
+		...storeScript.matchAll(/^mv "\$APP\/Contents\/MacOS\/([\w-]+)" "\$HELPER_MACOS\/\1"$/gm)
+	].map((match) => match[1] ?? '');
+	const sidecars = store.bundle.externalBin.map((bin) => bin.replace(/^.*\//, ''));
+	const placed = store.bundle.macOS.files['Resources/PrivacyInfo.xcprivacy'] ?? '';
+	return [
+		{
+			name: 'the app',
+			manifest: placed.replace(/^\.\//, ''),
+			processes: ['brain-shell', ...sidecars.filter((bin) => !helpers.includes(bin))]
+		},
+		...helpers.map((helper) => ({
+			name: `${helper}.app`,
+			manifest: `privacy/${helper}/PrivacyInfo.xcprivacy`,
+			processes: [helper]
+		}))
+	];
+}
+
+function given(processes: string[]): Map<string, string[]> {
+	const reasons = new Map<string, string[]>();
+	for (const row of receipt.rows.filter((row) => processes.includes(row.process))) {
+		for (const entry of row.required_reason_api) {
+			const known = reasons.get(entry.category) ?? [];
+			reasons.set(entry.category, [...new Set([...known, ...entry.reasons])].sort());
+		}
+	}
+	return reasons;
+}
+
+function declared(manifest = 'privacy/PrivacyInfo.xcprivacy'): Map<string, string[]> {
+	const document = new DOMParser().parseFromString(native(manifest), 'application/xml');
 	const rows = [...document.querySelectorAll('key')].filter(
 		(key) => key.textContent === 'NSPrivacyAccessedAPIType'
 	);
@@ -78,25 +113,58 @@ test('no_process_asks_for_the_two_broad_permissions', () => {
 	expect(written).not.toMatch(/full disk access|accessibility/i);
 });
 
-test('every_required_reason_is_one_the_privacy_manifest_declares', () => {
-	const manifest = declared();
-	expect(manifest.size).toBeGreaterThan(0);
-	const given = receipt.rows.flatMap((row) => row.required_reason_api);
-	for (const { category, reasons } of given) {
+test('every_required_reason_is_one_its_bundles_privacy_manifest_declares', () => {
+	for (const { category, reasons } of receipt.rows.flatMap((row) => row.required_reason_api)) {
 		expect(reasons.length, category).toBeGreaterThan(0);
-		expect(manifest.get(category) ?? [], category).toEqual(expect.arrayContaining(reasons));
+	}
+	for (const bundle of storeBundles()) {
+		const manifest = declared(bundle.manifest);
+		expect(manifest.size, bundle.name).toBeGreaterThan(0);
+		for (const [category, reasons] of given(bundle.processes)) {
+			expect(manifest.get(category) ?? [], `${bundle.name} ${category}`).toEqual(
+				expect.arrayContaining(reasons)
+			);
+		}
 	}
 });
 
 test('every_declared_reason_names_a_use_in_the_receipt', () => {
-	const given = receipt.rows.flatMap((row) => row.required_reason_api);
-	for (const [category, reasons] of declared()) {
-		expect(reasons.length, category).toBeGreaterThan(0);
-		const named = given
-			.filter((entry) => entry.category === category)
-			.flatMap((entry) => entry.reasons);
-		for (const reason of reasons) expect(named, `${category} ${reason}`).toContain(reason);
+	for (const bundle of storeBundles()) {
+		const named = given(bundle.processes);
+		for (const [category, reasons] of declared(bundle.manifest)) {
+			expect(reasons.length, `${bundle.name} ${category}`).toBeGreaterThan(0);
+			for (const reason of reasons) {
+				expect(named.get(category) ?? [], `${bundle.name} ${category} ${reason}`).toContain(reason);
+			}
+		}
 	}
+});
+
+test('every_store_bundle_that_holds_a_binary_carries_a_manifest_matching_the_receipt', () => {
+	const bundles = storeBundles();
+	const held = bundles.flatMap((bundle) => bundle.processes);
+	expect(new Set(held).size).toBe(held.length);
+	const store = JSON.parse(native('tauri.appstore.conf.json')) as { bundle: { externalBin: string[] } };
+	const sidecars = store.bundle.externalBin.map((bin) => bin.replace(/^.*\//, ''));
+	expect([...held].sort()).toEqual(['brain-shell', ...sidecars].sort());
+	expect(bundles.map((bundle) => bundle.name)).toContain('brain-afm.app');
+	for (const bundle of bundles) {
+		expect(existsSync(join(shellRoot, 'src-tauri', bundle.manifest)), bundle.name).toBe(true);
+		const declaredCodes = [...declared(bundle.manifest)].map(([category, reasons]) => [
+			category,
+			[...reasons].sort()
+		]);
+		expect(declaredCodes.sort(), bundle.name).toEqual([...given(bundle.processes)].sort());
+	}
+	const signHelper = storeScript.indexOf('--sign "$IDENTITY_NAME" "$HELPER"');
+	expect(signHelper).toBeGreaterThan(-1);
+	for (const bundle of bundles.slice(1)) {
+		const copy = `cp shell/src-tauri/${bundle.manifest} "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy"`;
+		expect(storeScript, bundle.name).toContain(copy);
+		expect(storeScript.indexOf(copy), bundle.name).toBeLessThan(signHelper);
+	}
+	expect(storeScript).toContain('[[ -f "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" ]]');
+	expect(storeScript).toContain('[[ ! -d "$HELPER_MACOS/mlx-swift_Cmlx.bundle/Contents/MacOS" ]]');
 });
 
 test('a_process_that_records_says_so', () => {
