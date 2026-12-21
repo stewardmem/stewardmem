@@ -166,7 +166,15 @@ with a sandbox. No extension ships yet.
 
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy
-permissions it uses. A process without a row fails the unit pins.
+permissions it uses. A process without a row fails the unit pins. Its
+`required_reason_api` lists are the codes that process's uses need in the App
+Store edition, the only edition that carries privacy manifests. Each bundle
+that holds a binary carries its own: the app's is
+`shell/src-tauri/privacy/PrivacyInfo.xcprivacy`, and brain-afm's helper app,
+`Contents/Helpers/brain-afm.app`, gets
+`shell/src-tauri/privacy/brain-afm/PrivacyInfo.xcprivacy` from
+`scripts/release-app-store.sh`. Each manifest declares exactly the codes of the
+processes in its bundle.
 
 ## The menu bar and `stewardmem://` links
 

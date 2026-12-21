@@ -7,7 +7,8 @@
 			"owner": "shell/src-tauri",
 			"reads": [
 				"its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json and appearance",
-				"the kernel's auth-token in the app data folder",
+				"the kernel's auth-token in the app data folder, and its permissions",
+				"the size of brain-server.log in the app data folder, to start a new log when it grows too big",
 				"the sealed SIDECAR_PROVENANCE.json inside the app",
 				"direct channel: the login agents in ~/Library/LaunchAgents, to find a brain-server service that is already there",
 				"direct channel: ~/.openclaw/openclaw.json, to see whether the brain-server plugin is on",
@@ -37,7 +38,7 @@
 				{
 					"category": "NSPrivacyAccessedAPICategoryFileTimestamp",
 					"reasons": [
-						"DDA9.1"
+						"C617.1"
 					]
 				}
 			]
@@ -63,7 +64,14 @@
 				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac"
 			],
 			"privacy_api": [],
-			"required_reason_api": []
+			"required_reason_api": [
+				{
+					"category": "NSPrivacyAccessedAPICategoryFileTimestamp",
+					"reasons": [
+						"C617.1"
+					]
+				}
+			]
 		},
 		{
 			"process": "brain-server",
@@ -103,7 +111,9 @@
 			"owner": "shell-macos/Sources/brain-afm",
 			"reads": [
 				"the kernel's requests on standard input",
-				"the chat models the person chose, in the Hugging Face cache"
+				"the chat models the person chose, in the Hugging Face cache",
+				"the size and date of each model file, to see whether its prepared form is still current",
+				"the free space on the disk that holds the cache, before it writes a prepared form"
 			],
 			"writes": [
 				"answers on standard output",
@@ -115,6 +125,12 @@
 			],
 			"privacy_api": [],
 			"required_reason_api": [
+				{
+					"category": "NSPrivacyAccessedAPICategoryFileTimestamp",
+					"reasons": [
+						"C617.1"
+					]
+				},
 				{
 					"category": "NSPrivacyAccessedAPICategoryDiskSpace",
 					"reasons": [

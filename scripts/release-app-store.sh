@@ -292,6 +292,12 @@ plutil -lint "$HELPER/Contents/Info.plist" >/dev/null \
   || fail "the helper's Info.plist does not lint — the wrap is broken."
 [[ -x "$HELPER_MACOS/brain-afm" ]] \
   || fail "the wrapped helper carries no executable brain-afm."
+mkdir -p "$HELPER/Contents/Resources"
+cp shell/src-tauri/privacy/brain-afm/PrivacyInfo.xcprivacy "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy"
+xattr -c "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" \
+  || fail "the helper's privacy manifest keeps its extended attributes; ITMS-91009 would refuse the upload."
+plutil -lint "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" >/dev/null \
+  || fail "the helper's privacy manifest does not lint."
 
 # ── THE METALLIB BUNDLE LAW (round 21, 2026-11-15) ─────────────────────
 # brain-afm loads mlx-swift_Cmlx.bundle from the directory of the INVOKED
@@ -412,6 +418,8 @@ codesign -dvv "$APP" 2>&1 | grep 'Identifier=com.stewardmem.shell.mas' >/dev/nul
   || fail "the bundle id is not the store edition's — the overlay's distinct identifier did not apply."
 [[ -f "$APP/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
   || fail "the privacy manifest is missing from Contents/Resources — the ASC upload would take ITMS-91053."
+[[ -f "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
+  || fail "brain-afm.app carries no privacy manifest in its Contents/Resources; the ASC upload would take ITMS-91053 for the helper."
 plutil -p "$APP/Contents/Info.plist" | grep -q 'ITSAppUsesNonExemptEncryption' \
   || fail "ITSAppUsesNonExemptEncryption is missing from Info.plist."
 # THE REQUIREMENTS, on the bytes: macOS 27 or later, Apple silicon only. The
