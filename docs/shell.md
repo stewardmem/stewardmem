@@ -166,6 +166,18 @@ the server itself never walks the disk. Progress goes to the job row; the
 last stdout line lists what was not read (`refused`, at most 1,000 paths,
 each with its errno; a link is not followed and reads errno 0).
 
+Before each folder import the app makes one real read: it lists the folder
+and reads one byte of one file in it. The result is the folder's light:
+`reading` when the read works, `asking` on `EPERM` (1), `blocked` on
+`EACCES` (13). Any other error is
+`grant_light_unreadable`, never a guess. The light is reported to the kernel
+(`POST /grants/{id}/report`) with the paths the walk could not read, and it
+is never kept as truth: the next import reads again. A folder that is not
+`reading` is not walked. After the person allows it, `approve_folders`
+restarts the kernel once (the service posture: `launchctl kickstart -k`; the
+app posture: stop and start its child), and a second call for the same
+folders does nothing.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

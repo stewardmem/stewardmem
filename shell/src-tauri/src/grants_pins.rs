@@ -245,14 +245,14 @@ mod folder {
         for id in [FOREIGN, "not-a-grant", ""] {
             let outcome = folder_run(&live, id, |_| {
                 ran.set(true);
-                Err("spawned".to_string())
+                Err::<(), _>("spawned".to_string())
             });
             assert_eq!(outcome.err().as_deref(), Some("grant_not_live"), "{id}");
         }
         assert!(!ran.get());
         let outcome = folder_run(&live, OWN, |root| {
             assert_eq!(root, Path::new("/Users/someone/Notes"));
-            Err("spawned".to_string())
+            Err::<(), _>("spawned".to_string())
         });
         assert_eq!(outcome.err().as_deref(), Some("spawned"));
     }
@@ -298,5 +298,90 @@ mod folder {
             import::kernel_root("app", Path::new("/data")).ok(),
             Some(Path::new("/data/kernel").to_path_buf())
         );
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+mod light {
+    use std::cell::Cell;
+    use std::fs;
+    use std::io;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::scratch;
+    use crate::grants::sighting::{Light, Pending, light, light_of};
+
+    #[test]
+    fn no_light_is_set_without_a_read() {
+        let dir = scratch("light");
+        fs::write(dir.join("note.md"), b"# a note\n").expect("fixture");
+        assert_eq!(light(&dir), Ok((Light::Reading, None)));
+        let shut = dir.join("shut");
+        fs::create_dir_all(&shut).expect("fixture");
+        fs::write(shut.join("note.md"), b"# a note\n").expect("fixture");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).expect("fixture mode");
+        let blocked = light(&shut);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).expect("restore");
+        assert_eq!(blocked, Ok((Light::Blocked, Some(13))));
+        fs::set_permissions(shut.join("note.md"), fs::Permissions::from_mode(0o000))
+            .expect("fixture mode");
+        assert_eq!(light(&shut), Ok((Light::Blocked, Some(13))));
+        assert_eq!(
+            light(&dir.join("gone")),
+            Err("grant_light_unreadable".to_string())
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn eperm_and_eacces_are_named_apart() {
+        assert_eq!(light_of(Ok(())), Ok((Light::Reading, None)));
+        assert_eq!(
+            light_of(Err(io::Error::from_raw_os_error(1))),
+            Ok((Light::Asking, Some(1)))
+        );
+        assert_eq!(
+            light_of(Err(io::Error::from_raw_os_error(13))),
+            Ok((Light::Blocked, Some(13)))
+        );
+        for errno in [2, 20, 35] {
+            assert_eq!(
+                light_of(Err(io::Error::from_raw_os_error(errno))),
+                Err("grant_light_unreadable".to_string())
+            );
+        }
+        assert_eq!(
+            light_of(Err(io::Error::other("no errno"))),
+            Err("grant_light_unreadable".to_string())
+        );
+    }
+
+    #[test]
+    fn a_second_restart_for_one_approval_is_a_no_op() {
+        let pending = Pending::default();
+        let restarts = Cell::new(0);
+        let restart = || {
+            restarts.set(restarts.get() + 1);
+            Ok(())
+        };
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(pending.restart_once(&ids(&["a"]), restart), Ok(false));
+        pending.ask("a");
+        pending.ask("b");
+        assert_eq!(pending.restart_once(&ids(&["a", "b"]), restart), Ok(true));
+        assert_eq!(pending.restart_once(&ids(&["a", "b"]), restart), Ok(false));
+        assert_eq!(pending.restart_once(&ids(&["b"]), restart), Ok(false));
+        assert_eq!(restarts.get(), 1);
+        pending.ask("a");
+        assert_eq!(
+            pending.restart_once(&ids(&["a"]), || Err("kickstart_failed".to_string())),
+            Err("kickstart_failed".to_string())
+        );
+        assert_eq!(pending.restart_once(&ids(&["a"]), restart), Ok(true));
+        for at in 0..200 {
+            pending.ask(&format!("id-{at}"));
+        }
+        assert_eq!(pending.restart_once(&ids(&["id-0"]), restart), Ok(false));
+        assert_eq!(pending.restart_once(&ids(&["id-199"]), restart), Ok(true));
     }
 }

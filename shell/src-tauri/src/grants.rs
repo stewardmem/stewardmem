@@ -209,6 +209,146 @@ pub(crate) fn held(ledger: &Path, kind: Kind) -> Result<Vec<GrantRow>, String> {
     Ok(walkable(live(kind)?, &own_roots(ledger)))
 }
 
+#[cfg(not(feature = "mas"))]
+pub(crate) use sighting::{Light, PENDING, RefusedPath, light, report};
+
+#[cfg(not(feature = "mas"))]
+pub(crate) mod sighting {
+    use std::collections::VecDeque;
+    use std::io::{self, Read};
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+
+    use super::{MAX_ROW_BYTES, ask, is_uuid, refusal};
+
+    const EPERM: i32 = 1;
+    const EACCES: i32 = 13;
+    const MAX_LISTED: usize = 256;
+    const MAX_PENDING: usize = 64;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Light {
+        Reading,
+        Asking,
+        Blocked,
+    }
+
+    impl Light {
+        fn as_str(self) -> &'static str {
+            match self {
+                Light::Reading => "reading",
+                Light::Asking => "asking",
+                Light::Blocked => "blocked",
+            }
+        }
+    }
+
+    pub(crate) fn light_of(read: io::Result<()>) -> Result<(Light, Option<i32>), String> {
+        let Err(error) = read else {
+            return Ok((Light::Reading, None));
+        };
+        match error.raw_os_error() {
+            Some(EPERM) => Ok((Light::Asking, Some(EPERM))),
+            Some(EACCES) => Ok((Light::Blocked, Some(EACCES))),
+            _ => Err("grant_light_unreadable".to_string()),
+        }
+    }
+
+    fn one_read(root: &Path) -> io::Result<()> {
+        let first = std::fs::read_dir(root)?
+            .take(MAX_LISTED)
+            .flatten()
+            .find(|entry| {
+                !entry.file_name().to_string_lossy().starts_with('.')
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            });
+        let Some(entry) = first else {
+            return Ok(());
+        };
+        std::fs::File::open(entry.path())?
+            .read(&mut [0u8; 1])
+            .map(drop)
+    }
+
+    pub(crate) fn light(root: &Path) -> Result<(Light, Option<i32>), String> {
+        light_of(one_read(root))
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct RefusedPath {
+        pub path: String,
+        pub errno: i64,
+    }
+
+    pub(crate) fn report(
+        id: &str,
+        light: Light,
+        errno: Option<i32>,
+        refused: &[RefusedPath],
+    ) -> Result<(), String> {
+        if !is_uuid(id) {
+            return Err("grant_not_live".to_string());
+        }
+        let mut body = json!({ "light": light.as_str(), "refused": refused });
+        if let Some(errno) = errno {
+            body["errno"] = json!(errno);
+        }
+        let answer = ask(
+            &format!("POST /grants/{id}/report"),
+            Some(&body.to_string()),
+            MAX_ROW_BYTES,
+        )?;
+        if !(200..300).contains(&answer.status) {
+            return Err(refusal(&answer));
+        }
+        Ok(())
+    }
+
+    #[derive(Debug, Default)]
+    pub struct Pending(Mutex<VecDeque<String>>);
+
+    pub(crate) static PENDING: Pending = Pending(Mutex::new(VecDeque::new()));
+
+    impl Pending {
+        pub(crate) fn ask(&self, id: &str) {
+            let mut pending = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if pending.iter().any(|held| held == id) {
+                return;
+            }
+            if pending.len() == MAX_PENDING {
+                pending.pop_front();
+            }
+            pending.push_back(id.to_string());
+        }
+
+        pub(crate) fn restart_once(
+            &self,
+            ids: &[String],
+            restart: impl FnOnce() -> Result<(), String>,
+        ) -> Result<bool, String> {
+            let ids = &ids[..ids.len().min(MAX_PENDING)];
+            let mut pending = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !pending.iter().any(|held| ids.contains(held)) {
+                return Ok(false);
+            }
+            restart()?;
+            pending.retain(|held| !ids.contains(held));
+            Ok(true)
+        }
+    }
+}
+
 fn kind_named(raw: &str) -> Result<Kind, String> {
     Kind::parse(raw).ok_or_else(|| "grant_kind_invalid".to_string())
 }

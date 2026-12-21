@@ -35,9 +35,9 @@ use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::grants::{self, Kind};
+use crate::grants::{self, Kind, Light, RefusedPath};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::lines::{Line, Lines, Pipe, pump};
 use crate::sidecar;
@@ -456,11 +456,11 @@ pub(crate) fn folder_command(
     }
 }
 
-pub(crate) fn folder_run(
+pub(crate) fn folder_run<T>(
     live: &[grants::GrantRow],
     id: &str,
-    run: impl FnOnce(&Path) -> Result<ImportOutcome, String>,
-) -> Result<ImportOutcome, String> {
+    run: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
     let row = live
         .iter()
         .find(|row| row.id == id)
@@ -468,32 +468,100 @@ pub(crate) fn folder_run(
     run(Path::new(&row.root))
 }
 
-fn folder(app: &tauri::AppHandle, id: &str) -> Result<ImportOutcome, String> {
+const MAX_REFUSED_REPORTED: usize = 1_000;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOutcome {
+    pub id: String,
+    pub light: Light,
+    pub errno: Option<i32>,
+    pub run: Option<ImportOutcome>,
+    pub unreported: Option<String>,
+}
+
+pub(crate) fn refused_of(run: &ImportOutcome) -> Vec<RefusedPath> {
+    run.report
+        .as_ref()
+        .and_then(|report| Vec::<RefusedPath>::deserialize(&report["refused"]).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_REFUSED_REPORTED)
+        .collect()
+}
+
+fn owned_kernel(app: &tauri::AppHandle) -> Result<(String, PathBuf), String> {
+    let posture = crate::service::posture_load(app).posture;
+    let kernel = kernel_root(&posture, &app_data_dir(app)?)?;
+    Ok((posture, kernel))
+}
+
+fn folder(app: &tauri::AppHandle, id: &str) -> Result<FolderOutcome, String> {
     let live = grants::held(&grants::ledger_dir(app)?, Kind::Workspace)?;
     folder_run(&live, id, |root| {
-        let posture = crate::service::posture_load(app).posture;
-        let kernel = kernel_root(&posture, &app_data_dir(app)?)?;
-        let sidecar = resolve_sidecar()?;
+        let (_, kernel) = owned_kernel(app)?;
         let spec = folder_command(
-            &sidecar,
+            &resolve_sidecar()?,
             root,
             sidecar::active_port(),
             &kernel.join(sidecar::AUTH_FILE),
         );
-        run_child(
-            sidecar::build_command(&spec),
-            FOLDER_DEADLINE,
-            shell_job(),
-            "imported",
-        )
+        let (light, errno) = grants::light(root)?;
+        let run = match light {
+            Light::Reading => Some(run_child(
+                sidecar::build_command(&spec),
+                FOLDER_DEADLINE,
+                shell_job(),
+                "imported",
+            )?),
+            Light::Asking | Light::Blocked => {
+                grants::PENDING.ask(id);
+                None
+            }
+        };
+        let refused = run.as_ref().map(refused_of).unwrap_or_default();
+        let unreported = grants::report(id, light, errno, &refused).err();
+        Ok(FolderOutcome {
+            id: id.to_string(),
+            light,
+            errno,
+            run,
+            unreported,
+        })
     })
 }
 
 #[tauri::command]
-pub async fn import_folder(app: tauri::AppHandle, id: String) -> Result<ImportOutcome, String> {
+pub async fn import_folder(app: tauri::AppHandle, id: String) -> Result<FolderOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || folder(&app, &id))
         .await
         .map_err(|_| "import_folder_failed".to_string())?
+}
+
+fn restart_kernel(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let (posture, _) = owned_kernel(app)?;
+    if posture == "service" {
+        return crate::service::service_kickstart().map_err(|error| error.to_string());
+    }
+    let state = app.state::<sidecar::KernelState>();
+    sidecar::shutdown(&state);
+    match sidecar::start(app, &state, false, sidecar::WAIT_MS)
+        .state
+        .as_str()
+    {
+        "started" => Ok(()),
+        _ => Err("grant_restart_failed".to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn approve_folders(app: tauri::AppHandle, ids: Vec<String>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        grants::PENDING.restart_once(&ids, || restart_kernel(&app))
+    })
+    .await
+    .map_err(|_| "grant_restart_failed".to_string())?
 }
 
 /// One candidate the Settings surface offers BY NAME. The FULL path rides

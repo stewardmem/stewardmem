@@ -13,7 +13,8 @@
 				"direct channel: the login agents in ~/Library/LaunchAgents, to find a brain-server service that is already there",
 				"direct channel: ~/.openclaw/openclaw.json, to see whether the brain-server plugin is on",
 				"direct channel: the names, sizes and dates of the stores in ~/.openclaw/workspace, never what is in them",
-				"direct channel: the token file that brain-server service names, and ~/.config/brain-server/auth-token, when the saved token is refused"
+				"direct channel: the token file that brain-server service names, and ~/.config/brain-server/auth-token, when the saved token is refused",
+				"direct channel: the list of a folder the person picked and one byte of one file in it, before each import, to tell whether macOS lets the app read it"
 			],
 			"writes": [
 				"its own settings in the app config folder, and the size and place of its window",

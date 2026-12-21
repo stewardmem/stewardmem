@@ -1021,6 +1021,8 @@ pub fn run() {
             #[cfg(not(feature = "mas"))]
             import::import_folder,
             #[cfg(not(feature = "mas"))]
+            import::approve_folders,
+            #[cfg(not(feature = "mas"))]
             rerank_posture,
             #[cfg(not(feature = "mas"))]
             rerank_set_enabled,
