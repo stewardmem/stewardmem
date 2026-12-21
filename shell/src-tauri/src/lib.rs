@@ -459,7 +459,9 @@ async fn kernel_heal_credential(app: tauri::AppHandle) -> Result<heal::HealDto, 
 async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<sidecar::KernelState>();
-        service::service_install(&app, state.inner())
+        let installed = service::service_install(&app, state.inner());
+        resident::refresh_quit(&app);
+        installed
     })
     .await
     .map_err(|error| format!("service_install task failed: {error}"))
@@ -471,9 +473,13 @@ async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, S
 #[cfg(not(feature = "mas"))]
 #[tauri::command]
 async fn service_uninstall(app: tauri::AppHandle) -> Result<service::UninstallDto, String> {
-    tauri::async_runtime::spawn_blocking(move || service::service_uninstall(&app))
-        .await
-        .map_err(|error| format!("service_uninstall task failed: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = service::service_uninstall(&app);
+        resident::refresh_quit(&app);
+        removed
+    })
+    .await
+    .map_err(|error| format!("service_uninstall task failed: {error}"))
 }
 
 /// W-4 — the OFFERED service-data removal: deletes exactly the service root

@@ -52,6 +52,33 @@ fn quit_says_whether_the_memory_stops() {
     assert_eq!(quit_label(false), "Quit (Memory Keeps Running)");
 }
 
+fn command_body(name: &str) -> &'static str {
+    let lib: &'static str = include_str!("lib.rs");
+    let start = lib
+        .find(&format!("async fn {name}("))
+        .unwrap_or_else(|| panic!("{name} is not a command in lib.rs"));
+    let rest = &lib[start..];
+    let end = rest
+        .find("\n}\n")
+        .unwrap_or_else(|| panic!("{name} has no end in lib.rs"));
+    &rest[..end]
+}
+
+#[test]
+fn every_command_that_moves_the_kernel_refreshes_the_quit_label() {
+    for name in [
+        "kernel_status",
+        "kernel_start",
+        "service_install",
+        "service_uninstall",
+    ] {
+        assert!(
+            command_body(name).contains("resident::refresh_quit(&app)"),
+            "{name} changes who holds the kernel, so it refreshes the tray's Quit label"
+        );
+    }
+}
+
 #[test]
 fn the_page_can_make_no_tray_item() {
     let manifests: serde_json::Value =
