@@ -42,6 +42,7 @@
 	import { approveChangeSet, rejectChangeSet } from '#lib/api/coding.js';
 	import AnswerActions from '#lib/components/chat/AnswerActions.svelte';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
+	import JobStatus from '#lib/components/JobStatus.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import { followKernel, type WireFault } from '#lib/api/client.js';
 	import {
@@ -1735,6 +1736,7 @@
 			     through aria-describedby — the key stays live in all five
 			     catalogs, the row dies. -->
 		<span id="composer-hint" class="sr-only">{m['chat.composer.hint']()}</span>
+		<JobStatus />
 		<!-- What Talk hears, for a screen reader; the placeholder shows it. -->
 		<span class="sr-only" aria-live="polite">{talkHint ?? ''}</span>
 		{#if talk.failure !== null}

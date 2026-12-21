@@ -15,6 +15,7 @@
 	// channel check renders the section inert there (the commands are
 	// compiled out of the mas build).
 	import { m } from '$paraglide/messages.js';
+	import JobStatus from '#lib/components/JobStatus.svelte';
 	import { onMount } from 'svelte';
 	import { formatBytes } from '#lib/detection.js';
 
@@ -53,6 +54,7 @@
 		report: ImportReport | null;
 		exitCode: number | null;
 		stderrTail: string[];
+		job: string | null;
 	};
 
 	let supported = $state<boolean | null>(null);
@@ -174,6 +176,7 @@
 
 <div class="grid gap-2" data-testid="settings-import">
 	<h3 class="text-sm font-semibold">{m['settings.import.heading']()}</h3>
+	<JobStatus kind="import" />
 	{#if supported === null || supported === false}
 		<p class="text-sm text-muted-foreground" data-testid="settings-import-inert">
 			{m['settings.import.inert']()}

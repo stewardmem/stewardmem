@@ -198,11 +198,23 @@ The app's Rust core parses the link and refuses anything else with a code:
 or `deep_link_capture_empty`. The page receives only the parsed value, and it
 holds no permission over the menu-bar item.
 
+## What StewardMem is doing
+
+Under the chat composer, and in Settings → Import, one status line names the
+newest job and its state, or its phase and count while it runs: "Import ·
+knowledge: 12 of 40", "Reindex · Completed". In the desktop app the app's core
+follows the kernel's job stream (`GET /jobs/events`) and passes each change to
+the page; if that stream ends, a second line names why
+(`job_stream_unauthorized`, for example). In a browser the line shows what
+`GET /jobs` answered when the page opened. An import started from Settings is
+a job of its own, and a run past its five-minute limit is cancelled.
+
 ## What the shell never does
 
 - No business logic: a decision lives in the kernel or it does not exist.
 - No second raw-fetch path: reads go through the generated typed client;
-  only the chat spine streams.
+  only the chat spine streams. The desktop app's core holds the job stream;
+  the page still streams only the chat.
 - No silent fallback: when the kernel refuses, the surface shows the
   refusal, never a queue that quietly emptied.
 - No offline content presented as live: cached metadata is named as cached,

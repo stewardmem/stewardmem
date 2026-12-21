@@ -1091,7 +1091,8 @@ test('the_authz_table_is_derived_from_the_wire_the_routes_call', () => {
 		// round): the same dialog, and its three doors ride the typed
 		// contract `ingest.ts` — reachable the same way the model section's
 		// facts read is.
-		join(shellRoot, 'src', 'lib', 'components', 'settings', 'ingest-section.svelte')
+		join(shellRoot, 'src', 'lib', 'components', 'settings', 'ingest-section.svelte'),
+		join(shellRoot, 'src', 'lib', 'shell', 'jobs.svelte.ts')
 	];
 	for (const file of apiModules) {
 		const bySymbol = apiModuleSymbolPaths(readFileSync(file, 'utf8'));

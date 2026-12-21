@@ -1243,7 +1243,12 @@ describe('the envelope law', () => {
 		// (1_859_046 at 4656f7c8, +535), then the link router, the menu-bar
 		// setting and its first-close notice, the one-memory page, and 9 keys
 		// × five locales → 1_862_943 (+3,897). Named act, midpoint moves.
-		const R0_BASELINE = 1_862_943;
+		//
+		// AND AGAIN (M27-3, the job ledger's page): the job client, the job
+		// store, the status line under the composer and in the import
+		// section, and 13 keys × five locales → 1_863_937 (+994). Named act,
+		// midpoint moves.
+		const R0_BASELINE = 1_863_937;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

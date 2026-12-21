@@ -11,6 +11,7 @@
 	import KernelGate from '#lib/components/KernelGate.svelte';
 	import ResidentNotice from '#lib/components/ResidentNotice.svelte';
 	import { menuBar } from '#lib/shell/menu-bar.svelte.js';
+	import { jobs } from '#lib/shell/jobs.svelte.js';
 	import { startDeepLinks } from '#lib/shell/deep-link.svelte.js';
 	import { onMount } from 'svelte';
 
@@ -34,6 +35,7 @@
 
 	onMount(() => {
 		void menuBar.start();
+		void jobs.start();
 		return startDeepLinks();
 	});
 
