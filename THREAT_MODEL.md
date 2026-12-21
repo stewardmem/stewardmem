@@ -411,7 +411,9 @@ Standing ceilings, documented honestly:
   would break byte-level verification at the destination (the same law as
   the parcels content hash). Admin-gated; the read seam governs every
   RENDERED surface (recall/get/proposals/notes/procedures/traces), not
-  this transfer surface.
+  this transfer surface. A record marked `exportable: false` does not
+  travel: every caller, the operator included, gets a `{"redacted": true}`
+  stub in its place.
 - **The OTLP exporter is operator-configured egress outside the validated
   client.** The resolve→validate→pin law covers the webhook sinks; the
   otel-otlp HTTP exporter builds its own reqwest client (per-request DNS,

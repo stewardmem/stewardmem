@@ -3255,59 +3255,66 @@ pub async fn export(
         let mut proposals = bundle.proposals;
         let mut edges = bundle.relationships;
         let mut entities = bundle.entities;
-        let mut withheld_entities = 0u64;
-        let mut withheld_edges = 0u64;
-        if let Some(redact_owner) = redact_closure.as_deref() {
-            // Measured BEFORE the stubs replace the rows: the graph is narrowed
-            // by the ids the caller may actually see.
-            let visible: std::collections::HashSet<i64> = knowledge
+        let redact_owner = redact_closure.as_deref();
+        let hidden = |k: &serde_json::Value| {
+            !crate::service::ump_file::exportable(k["ump_meta"].as_str())
+                || redact_owner.is_some_and(|owner| should_redact(k["owner"].as_str(), Some(owner)))
+        };
+        // Measured BEFORE the stubs replace the rows: the graph is narrowed
+        // by the ids the caller may actually see.
+        let ids = |held: bool| -> std::collections::HashSet<i64> {
+            knowledge
                 .iter()
-                .filter(|k| !should_redact(k["owner"].as_str(), Some(redact_owner)))
+                .filter(|k| hidden(k) == held)
                 .filter_map(|k| k["id"].as_i64())
-                .collect();
-            for k in &mut knowledge {
-                if should_redact(k["owner"].as_str(), Some(redact_owner)) {
-                    *k = serde_json::json!({ "redacted": true });
-                    withheld_knowledge += 1;
-                }
+                .collect()
+        };
+        let (visible, held_back) = (ids(false), ids(true));
+        for k in &mut knowledge {
+            if hidden(k) {
+                *k = serde_json::json!({ "redacted": true });
+                withheld_knowledge += 1;
             }
+        }
+        if let Some(redact_owner) = redact_owner {
             for p in &mut proposals {
                 if should_redact(p["owner"].as_str(), Some(redact_owner)) {
                     *p = serde_json::json!({ "redacted": true });
                     withheld_proposals += 1;
                 }
             }
-            // A relationship names its `knowledge_id`, so an edge over a memory
-            // the caller cannot read leaks that memory's graph; the entity
-            // names on it are extracted from the foreign content. Narrow the
-            // edges to the visible set, then keep only the entities the
-            // surviving edges still reference. Counts are taken BEFORE the
-            // `take`, never after — the vector is empty once moved.
-            let all_edges = std::mem::take(&mut edges);
-            let all_edges_total = all_edges.len();
-            // An edge with no chunk behind it belongs to no memory the caller
-            // can be shown owning, so it stays; one whose chunk the caller
-            // cannot read goes with that memory.
-            let kept_edges: Vec<serde_json::Value> = all_edges
-                .into_iter()
-                .filter(|e| e["knowledge_id"].as_i64().is_none_or(|kid| visible.contains(&kid)))
-                .collect();
-            withheld_edges = (all_edges_total - kept_edges.len()) as u64;
-            let referenced: std::collections::HashSet<i64> = kept_edges
-                .iter()
-                .filter_map(|e| e["from_entity_id"].as_i64())
-                .chain(kept_edges.iter().filter_map(|e| e["to_entity_id"].as_i64()))
-                .collect();
-            edges = kept_edges;
-            let all_entities = std::mem::take(&mut entities);
-            let all_entities_total = all_entities.len();
-            let kept_entities: Vec<serde_json::Value> = all_entities
-                .into_iter()
-                .filter(|e| e["id"].as_i64().is_some_and(|id| referenced.contains(&id)))
-                .collect();
-            withheld_entities = (all_entities_total - kept_entities.len()) as u64;
-            entities = kept_entities;
         }
+        // A relationship names its `knowledge_id`, so an edge over a memory
+        // the caller cannot read leaks that memory's graph; the entity
+        // names on it are extracted from the foreign content. Narrow the
+        // edges to the visible set, then keep only the entities the
+        // surviving edges still reference.
+        // An edge with no chunk behind it belongs to no memory the caller
+        // can be shown owning, so it stays; one whose chunk the caller
+        // cannot read goes with that memory.
+        let open = redact_owner.is_none();
+        let shown = |kid: i64| visible.contains(&kid) || (open && !held_back.contains(&kid));
+        let (kept_edges, dropped_edges): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
+            std::mem::take(&mut edges)
+                .into_iter()
+                .partition(|e| e["knowledge_id"].as_i64().is_none_or(&shown));
+        let ends = |edges: &[serde_json::Value]| -> std::collections::HashSet<i64> {
+            edges
+                .iter()
+                .flat_map(|e| [e["from_entity_id"].as_i64(), e["to_entity_id"].as_i64()])
+                .flatten()
+                .collect()
+        };
+        let (referenced, orphaned) = (ends(&kept_edges), ends(&dropped_edges));
+        let withheld_edges = dropped_edges.len() as u64;
+        let all_entities_total = entities.len();
+        entities.retain(|e| {
+            e["id"]
+                .as_i64()
+                .is_some_and(|id| referenced.contains(&id) || (open && !orphaned.contains(&id)))
+        });
+        let withheld_entities = (all_entities_total - entities.len()) as u64;
+        edges = kept_edges;
         // provenance summary counts per origin/source
         // kind (the Art 50 model-vs-human bridge) + additive format version.
         let mut by_origin: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
@@ -3338,9 +3345,9 @@ pub async fn export(
                 "by_origin": by_origin,
                 "by_source": by_source,
             },
-            // What the §2.7 redaction took out, counted per collection. Absent
-            // keys read as zero, so an operator export (nothing withheld) and a
-            // caller's export are the same shape.
+            // What the §2.7 redaction and the `exportable: false` consent took
+            // out, counted per collection. Absent keys read as zero, so an
+            // operator export and a caller's export are the same shape.
             "withheld": {
                 "knowledge": withheld_knowledge,
                 "proposals": withheld_proposals,

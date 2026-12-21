@@ -140,7 +140,7 @@ fields are the `/recall`-specific ones — `q`/`k` are the `GET /search` equival
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/export` | Portable JSON export |
+| GET | `/export` | Portable JSON export; `format=ump` or `format=ump-md` renders it as UMP records. A row the caller does not own, and a row marked not exportable (`consent.exportable: false`, held back from every caller, the operator included), ships as `{"redacted": true}` and is counted in `withheld`. The edges over a withheld row and the entities only those edges name are left out |
 | POST | `/purge` | Hard, audited deletion by id or owner (demands the `purge` capability) |
 | DELETE | `/memory/{id}` | Hard, audited deletion of one chunk (human-only erasure; the agent tool was removed v1.20.25) |
 | POST | `/dsar` | Locate → export → purge → deletion certificate (supports `dry_run` footprint preview). The **export** arm requires the `dsar_export` capability. Since v1.28.87 every content write is owner-stamped — the acting principal's `sub`, or the fixed `loopback` label for opaque-mode (no-principal) writes — so the locate covers operator-authored ingests; pre-.87 rows with a NULL owner stay stamp-blind by declaration (F7-02) |

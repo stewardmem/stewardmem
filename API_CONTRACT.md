@@ -853,9 +853,13 @@ Unknown/malformed/expired → `unauthorized` (401).
 
 ### Redact semantics
 
-`exportable:false` records are never emitted on non-owner/file paths; PII
-redaction (`[redacted:…]`) applies per the v1.14 principal rules on
-`/ump/recall` and `/ump/memory/{id}` reads.
+`exportable:false` records are never emitted on non-owner/file paths.
+`GET /export` (every format), `GET /ump/manifest` and `GET /ump/file/{id}`
+hold them back from every caller, the operator and the record's owner
+included, and count them in `withheld`. `/export` ships such a record as a
+`{"redacted": true}` stub and leaves out the edges over it and the entities
+only those edges name. PII redaction (`[redacted:…]`) applies per the v1.14
+principal rules on `/ump/recall` and `/ump/memory/{id}` reads.
 
 ### §5.3 injection-resistant rehydration (documented obligations)
 

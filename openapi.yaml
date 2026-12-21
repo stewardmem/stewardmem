@@ -4380,8 +4380,12 @@ paths:
         is replaced wholesale by `{"redacted": true}` (title, source, owner and
         the rest included), and the graph is narrowed to the edges and entities
         the surviving rows reference. A `withheld` object counts what was taken
-        out per collection, so the envelope never under-reports itself. The
-        operator export (loopback/opaque) is unchanged: nothing withheld, every
+        out per collection, so the envelope never under-reports itself. A
+        record marked not exportable (`consent.exportable: false`) is withheld
+        the same way from every caller, the operator and the record's owner
+        included, in every format; the edges over it and the entities only
+        those edges name are left out with it. Apart from such records the
+        operator export (loopback/opaque) withholds nothing and ships every
         row verbatim.
       parameters:
         - in: query

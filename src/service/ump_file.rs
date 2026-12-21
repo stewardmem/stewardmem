@@ -71,18 +71,23 @@ pub fn current_record(
     Ok(page.into_iter().find(|record| record.id == id))
 }
 
+pub fn exportable(ump_meta: Option<&str>) -> bool {
+    UmpMeta::parse(ump_meta)
+        .consent
+        .is_none_or(|consent| consent["exportable"] != false)
+}
+
 fn current_from_row(row: &Row<'_>) -> rusqlite::Result<CurrentRecord> {
     let title: Option<String> = row.get(1)?;
     let content: String = row.get(2)?;
     let meta: Option<String> = row.get(6)?;
-    let consent = UmpMeta::parse(meta.as_deref()).consent;
     Ok(CurrentRecord {
         id: row.get(0)?,
         stamp: sha256_hex(&format!("{}\0{content}", title.unwrap_or_default())),
         domain: row.get(3)?,
         owner: row.get(4)?,
         access_scope: row.get(5)?,
-        exportable: consent.is_none_or(|consent| consent["exportable"] != false),
+        exportable: exportable(meta.as_deref()),
     })
 }
 
