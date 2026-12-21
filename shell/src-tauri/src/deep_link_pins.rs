@@ -1,6 +1,6 @@
 use super::deep_link::{DeepLink, DeepLinkRefusal, MAX_LINK_BYTES, MAX_TEXT_BYTES, SCHEME, parse};
 
-const JOB: &str = "01JF8Z5Q2K7M9N3P4R6S8T0VXW";
+const JOB: &str = "3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53";
 
 fn refused(link: &str) -> DeepLinkRefusal {
     parse(link).expect_err(link)
@@ -118,10 +118,12 @@ fn a_host_outside_the_five_is_refused() {
 fn an_id_outside_its_shape_is_refused() {
     let twenty = format!("stewardmem://record/{}", "1".repeat(20));
     let long_section = format!("stewardmem://settings/{}", "a".repeat(65));
-    let short_job = format!("stewardmem://job/{}", &JOB[..25]);
+    let short_job = format!("stewardmem://job/{}", &JOB[..35]);
     let long_job = format!("stewardmem://job/{JOB}0");
-    let lower_job = format!("stewardmem://job/{}", JOB.to_lowercase());
-    let job_with_i = format!("stewardmem://job/I{}", &JOB[1..]);
+    let upper_job = format!("stewardmem://job/{}", JOB.to_uppercase());
+    let moved_hyphen = format!("stewardmem://job/{}-{}", &JOB[..7], &JOB[9..]);
+    let no_hyphens = format!("stewardmem://job/{}0000", JOB.replace('-', ""));
+    let not_hex = format!("stewardmem://job/g{}", &JOB[1..]);
     for link in [
         "stewardmem://record/../x",
         "stewardmem://record/%2e%2e",
@@ -135,8 +137,11 @@ fn an_id_outside_its_shape_is_refused() {
         "stewardmem://record/1#x",
         short_job.as_str(),
         long_job.as_str(),
-        lower_job.as_str(),
-        job_with_i.as_str(),
+        upper_job.as_str(),
+        moved_hyphen.as_str(),
+        no_hyphens.as_str(),
+        not_hex.as_str(),
+        "stewardmem://job/01JF8Z5Q2K7M9N3P4R6S8T0VXW",
         "stewardmem://settings/Import",
         "stewardmem://settings/",
         "stewardmem://settings/a_b",
@@ -175,7 +180,7 @@ fn a_query_that_is_not_the_one_key_is_refused() {
         "stewardmem://recall?q=a#b",
         "stewardmem://recall?q=caf\u{e9}",
         "stewardmem://record/1?x=1",
-        "stewardmem://job/01JF8Z5Q2K7M9N3P4R6S8T0VXW?q=a",
+        "stewardmem://job/3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53?q=a",
         "stewardmem://settings/import?q=a",
         "stewardmem://capture?q=a",
         "stewardmem://capture",

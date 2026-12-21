@@ -9,7 +9,7 @@ pub const SCHEME: &str = "stewardmem";
 pub const MAX_LINK_BYTES: usize = 2048;
 pub const MAX_TEXT_BYTES: usize = 480;
 const MAX_RECORD_DIGITS: usize = 19;
-const JOB_ID_CHARS: usize = 26;
+const JOB_ID_BYTES: usize = 36;
 const MAX_SECTION_CHARS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -111,11 +111,12 @@ fn is_record_id(id: &str) -> bool {
     (1..=MAX_RECORD_DIGITS).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn is_job_id(id: &str) -> bool {
-    id.len() == JOB_ID_CHARS
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
+pub(crate) fn is_job_id(id: &str) -> bool {
+    id.len() == JOB_ID_BYTES
+        && id.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
 }
 
 fn is_section_id(id: &str) -> bool {

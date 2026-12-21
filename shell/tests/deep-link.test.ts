@@ -35,7 +35,7 @@ const { MAX_TEXT_BYTES, captureFrom, openLink, startDeepLinks } = await import(
 );
 type DeepLink = Parameters<typeof openLink>[0];
 
-const JOB = '01JF8Z5Q2K7M9N3P4R6S8T0VXW';
+const JOB = '3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53';
 
 beforeEach(() => {
 	goto.mockClear();

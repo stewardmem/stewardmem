@@ -187,7 +187,7 @@ The app opens five kinds of link:
 |---|---|
 | `stewardmem://record/<id>` | one memory; the id is 1 to 19 digits |
 | `stewardmem://recall?q=<text>` | Memory, searching for the text |
-| `stewardmem://job/<id>` | the chat, with the job's 26-character id |
+| `stewardmem://job/<id>` | the chat; the id is the job's, 36 characters |
 | `stewardmem://settings/<section>` | Settings at that section; an unknown section opens Settings |
 | `stewardmem://capture?text=<text>` | the chat, with the text in the composer; nothing is sent |
 

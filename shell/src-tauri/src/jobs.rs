@@ -1,0 +1,312 @@
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::lines::{Line, Lines, MAX_LINE_BYTES};
+use crate::sidecar::{self, APP_ORIGIN, OWN_PORTS, PORT};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
+const MAX_HEAD_BYTES: usize = 16 * 1024;
+const MAX_SIZE_LINE_BYTES: usize = 32;
+const MAX_JOBS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub id: String,
+    pub kind: String,
+    pub state: String,
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+    pub message: String,
+    pub source: String,
+    pub error: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobStreamError {
+    FrameTooLarge,
+    FrameInvalid,
+    Unauthorized,
+    Unreachable,
+    Refused,
+    Closed,
+}
+
+impl JobStreamError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::FrameTooLarge => "job_frame_too_large",
+            Self::FrameInvalid => "job_frame_invalid",
+            Self::Unauthorized => "job_stream_unauthorized",
+            Self::Unreachable => "job_stream_unreachable",
+            Self::Refused => "job_stream_refused",
+            Self::Closed => "job_stream_closed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobEvent {
+    Job { job: Job },
+    Ended { code: &'static str },
+}
+
+pub fn dial_port(channel: &str, active: u16) -> Option<u16> {
+    let own = if channel == "mas" {
+        OWN_PORTS.contains(&active)
+    } else {
+        active == PORT
+    };
+    own.then_some(active)
+}
+
+enum Chunk {
+    Size(Vec<u8>),
+    Data(usize),
+    Gap(usize),
+}
+
+pub struct Decoder {
+    chunk: Chunk,
+    lines: Lines,
+    event: String,
+    data: String,
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self {
+            chunk: Chunk::Size(Vec::new()),
+            lines: Lines::default(),
+            event: String::new(),
+            data: String::new(),
+        }
+    }
+}
+
+impl Decoder {
+    pub fn feed(&mut self, bytes: &[u8], sink: &mut impl FnMut(Job)) -> Result<(), JobStreamError> {
+        let mut at = 0;
+        while at < bytes.len() {
+            match &mut self.chunk {
+                Chunk::Size(line) => {
+                    let byte = bytes[at];
+                    at += 1;
+                    if byte != b'\n' {
+                        if line.len() == MAX_SIZE_LINE_BYTES {
+                            return Err(JobStreamError::FrameInvalid);
+                        }
+                        line.push(byte);
+                        continue;
+                    }
+                    match chunk_size(line)? {
+                        0 => return Err(JobStreamError::Closed),
+                        size => self.chunk = Chunk::Data(size),
+                    }
+                }
+                Chunk::Data(left) => {
+                    let take = (*left).min(bytes.len() - at);
+                    *left -= take;
+                    if *left == 0 {
+                        self.chunk = Chunk::Gap(2);
+                    }
+                    for line in self.lines.push(&bytes[at..at + take]) {
+                        if let Some(job) = self.line(line)? {
+                            sink(job);
+                        }
+                    }
+                    at += take;
+                }
+                Chunk::Gap(left) => {
+                    let want = if *left == 2 { b'\r' } else { b'\n' };
+                    if bytes[at] != want {
+                        return Err(JobStreamError::FrameInvalid);
+                    }
+                    at += 1;
+                    *left -= 1;
+                    if *left == 0 {
+                        self.chunk = Chunk::Size(Vec::new());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, line: Line) -> Result<Option<Job>, JobStreamError> {
+        let Line::Text(text) = line else {
+            return Err(JobStreamError::FrameTooLarge);
+        };
+        if text.is_empty() {
+            let data = std::mem::take(&mut self.data);
+            return match std::mem::take(&mut self.event).as_str() {
+                "job" => serde_json::from_str(&data)
+                    .map(Some)
+                    .map_err(|_| JobStreamError::FrameInvalid),
+                "revoked" => Err(JobStreamError::Unauthorized),
+                _ => Ok(None),
+            };
+        }
+        if let Some(name) = text.strip_prefix("event:") {
+            self.event = name.trim_start().to_string();
+        } else if let Some(value) = text.strip_prefix("data:") {
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            if self.data.len() + value.len() + 1 > MAX_LINE_BYTES {
+                return Err(JobStreamError::FrameTooLarge);
+            }
+            if !self.data.is_empty() {
+                self.data.push('\n');
+            }
+            self.data.push_str(value);
+        }
+        Ok(None)
+    }
+}
+
+fn chunk_size(line: &[u8]) -> Result<usize, JobStreamError> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let digits = line.split(|b| *b == b';').next().unwrap_or_default();
+    std::str::from_utf8(digits)
+        .ok()
+        .filter(|digits| (1..=16).contains(&digits.len()))
+        .and_then(|digits| usize::from_str_radix(digits, 16).ok())
+        .ok_or(JobStreamError::FrameInvalid)
+}
+
+pub fn follow(port: u16, bearer: &str, mut sink: impl FnMut(Job)) -> JobStreamError {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) else {
+        return JobStreamError::Unreachable;
+    };
+    let request = format!(
+        "GET /jobs/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {bearer}\r\nAccept: text/event-stream\r\n\r\n"
+    );
+    if stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
+        || stream.write_all(request.as_bytes()).is_err()
+    {
+        return JobStreamError::Unreachable;
+    }
+    let Some((head, mut pending)) = read_head(&mut stream) else {
+        return JobStreamError::Closed;
+    };
+    if let Err(end) = admitted(&head) {
+        return end;
+    }
+    let mut decoder = Decoder::default();
+    let mut buf = [0u8; 8192];
+    loop {
+        if let Err(end) = decoder.feed(&pending, &mut sink) {
+            return end;
+        }
+        pending = match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return JobStreamError::Closed,
+            Ok(n) => buf[..n].to_vec(),
+        };
+    }
+}
+
+fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let rest = raw.split_off(end + 4);
+            return Some((String::from_utf8_lossy(&raw).into_owned(), rest));
+        }
+        if raw.len() > MAX_HEAD_BYTES {
+            return None;
+        }
+        let n = stream.read(&mut buf).ok().filter(|n| *n > 0)?;
+        raw.extend_from_slice(&buf[..n]);
+    }
+}
+
+fn admitted(head: &str) -> Result<(), JobStreamError> {
+    match sidecar::response_status(head) {
+        Some(401 | 403) => return Err(JobStreamError::Unauthorized),
+        Some(200) => {}
+        _ => return Err(JobStreamError::Refused),
+    }
+    let chunked = head.split("\r\n").any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.trim().eq_ignore_ascii_case("chunked")
+        })
+    });
+    if chunked {
+        Ok(())
+    } else {
+        Err(JobStreamError::Refused)
+    }
+}
+
+#[derive(Default)]
+pub struct JobStream {
+    jobs: Mutex<Vec<Job>>,
+    running: AtomicBool,
+    unauthorized: AtomicBool,
+}
+
+impl JobStream {
+    pub fn keep(&self, job: Job) {
+        let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        jobs.retain(|kept| kept.id != job.id);
+        jobs.insert(0, job);
+        jobs.truncate(MAX_JOBS);
+    }
+
+    pub fn list(&self) -> Vec<Job> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+fn emitted(app: &AppHandle, event: JobEvent) {
+    if let Err(error) = app.emit("job", event) {
+        eprintln!("job_emit_failed: {error}");
+    }
+}
+
+pub fn ensure(app: &AppHandle, channel: &str) {
+    let state = app.state::<JobStream>();
+    if state.unauthorized.load(Ordering::SeqCst) || state.running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let port = dial_port(channel, sidecar::active_port());
+    let bearer = crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
+    let (Some(port), Some(bearer)) = (port, bearer) else {
+        state.running.store(false, Ordering::SeqCst);
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let end = follow(port, &bearer, |job| {
+            app.state::<JobStream>().keep(job.clone());
+            emitted(&app, JobEvent::Job { job });
+        });
+        let state = app.state::<JobStream>();
+        state
+            .unauthorized
+            .store(end == JobStreamError::Unauthorized, Ordering::SeqCst);
+        state.running.store(false, Ordering::SeqCst);
+        emitted(&app, JobEvent::Ended { code: end.code() });
+    });
+}
+
+#[tauri::command]
+pub fn jobs_snapshot(state: tauri::State<'_, JobStream>) -> Vec<Job> {
+    state.list()
+}

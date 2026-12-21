@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 const kernelUrl = `http://127.0.0.1:${process.env['E2E_KERNEL_PORT'] ?? 8799}`;
-const JOB = '01JF8Z5Q2K7M9N3P4R6S8T0VXW';
+const JOB = '3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53';
 
 test('the five link shapes land on their pages', async ({ page }) => {
 	const errors: string[] = [];

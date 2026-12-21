@@ -30,12 +30,16 @@
 //!   notarytool wedge lesson); the deadline is generous (a real 8.7k-row
 //!   merge measured ~6 s) but finite.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::jobs_report::{self, Job, JobReportError, Progress};
+use crate::lines::{Line, Lines};
 use crate::sidecar;
 
 /// The only directory an import source may live in (the documented OpenClaw
@@ -181,13 +185,59 @@ pub struct ImportOutcome {
     pub exit_code: Option<i32>,
     /// The last stderr lines (progress/refusal text) — diagnosis only.
     pub stderr_tail: Vec<String>,
+    pub job: Option<String>,
+}
+
+pub(crate) fn open_job(port: u16, bearer: Option<String>) -> Option<Job> {
+    jobs_report::start(port, &bearer?)
+        .inspect_err(|error| eprintln!("{}", error.code()))
+        .ok()
+}
+
+fn noted(result: Result<(), JobReportError>) {
+    if let Err(error) = result {
+        eprintln!("{}", error.code());
+    }
+}
+
+enum Pipe {
+    Out(Vec<u8>),
+    Err(Vec<u8>),
+}
+
+fn pump(mut from: impl Read + Send + 'static, wrap: fn(Vec<u8>) -> Pipe, to: mpsc::Sender<Pipe>) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 || to.send(wrap(buf[..n].to_vec())).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn heard(line: Line, job: Option<&Job>, last: &mut Progress, tail: &mut Vec<String>) {
+    let Line::Text(text) = line else { return };
+    if let (Some(job), Some(progress)) = (job, jobs_report::map_line(&text)) {
+        noted(jobs_report::report(job, &progress));
+        *last = progress;
+    }
+    tail.push(text);
+}
+
+fn shell_job() -> Option<Job> {
+    open_job(
+        sidecar::active_port(),
+        crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok()),
+    )
 }
 
 /// The bounded wait: run the sidecar to completion, cap the wall time.
-fn run_sidecar(
+pub(crate) fn run_sidecar(
     sidecar: &Path,
     args: &[String],
     deadline: Duration,
+    job: Option<Job>,
 ) -> Result<ImportOutcome, String> {
     let started = Instant::now();
     let mut child = std::process::Command::new(sidecar)
@@ -197,64 +247,79 @@ fn run_sidecar(
         .spawn()
         .map_err(|error| format!("import_spawn_failed: {error}"))?;
 
+    let (to, from) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        pump(stdout, Pipe::Out, to.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        pump(stderr, Pipe::Err, to.clone());
+    }
+    drop(to);
+
     let mut stderr_lines: Vec<String> = Vec::new();
     let mut stdout_bytes: Vec<u8> = Vec::new();
-    loop {
-        let elapsed = started.elapsed();
-        if elapsed > deadline {
+    let mut lines = Lines::default();
+    let mut last = Progress::default();
+    let mut drained = false;
+    let status = loop {
+        let Some(left) = deadline.checked_sub(started.elapsed()) else {
             let _ = child.kill();
-            return Err("import_timeout".to_string());
-        }
-        // Drain pipes without blocking forever: read whatever is ready.
-        use std::io::Read;
-        if let Some(stdout) = child.stdout.as_mut() {
-            let mut buf = [0u8; 8192];
-            if let Ok(n) = stdout.read(&mut buf) {
-                stdout_bytes.extend_from_slice(&buf[..n]);
+            if let Some(job) = &job {
+                noted(jobs_report::cancel(job));
             }
+            return Err("import_timeout".to_string());
+        };
+        if drained {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(left.min(Duration::from_millis(120))),
+                Err(error) => return Err(format!("import_wait_failed: {error}")),
+            }
+            continue;
         }
-        if let Some(stderr) = child.stderr.as_mut() {
-            let mut buf = [0u8; 8192];
-            if let Ok(n) = stderr.read(&mut buf) {
-                let chunk = String::from_utf8_lossy(&buf[..n]);
-                for line in chunk.lines() {
-                    stderr_lines.push(line.to_string());
+        match from.recv_timeout(left) {
+            Ok(Pipe::Out(bytes)) => stdout_bytes.extend_from_slice(&bytes),
+            Ok(Pipe::Err(bytes)) => {
+                for line in lines.push(&bytes) {
+                    heard(line, job.as_ref(), &mut last, &mut stderr_lines);
                 }
             }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => drained = true,
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let exit_code = status.code().unwrap_or(-1);
-                let state = if exit_code == 0 {
-                    // The final argv decides the verb; the report's own
-                    // verdict field is the truth the UI renders.
-                    match args.iter().position(|a| a == "--revert-batch") {
-                        Some(_) => "reverted",
-                        None if args.iter().any(|a| a == "--commit-batch") => "committed",
-                        None => "planned",
-                    }
-                } else {
-                    "refused"
-                };
-                let report = if stdout_bytes.is_empty() {
-                    None
-                } else {
-                    serde_json::from_slice(&stdout_bytes).ok()
-                };
-                stderr_lines.truncate(12);
-                return Ok(ImportOutcome {
-                    state: state.to_string(),
-                    report,
-                    exit_code: Some(exit_code),
-                    stderr_tail: stderr_lines,
-                });
-            }
-            Ok(None) => {
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            Err(error) => return Err(format!("import_wait_failed: {error}")),
-        }
+    };
+    if let Some(line) = lines.finish() {
+        heard(line, job.as_ref(), &mut last, &mut stderr_lines);
     }
+    let exit_code = status.code().unwrap_or(-1);
+    if let Some(job) = &job {
+        let error = (exit_code != 0).then(|| format!("import_exit_{exit_code}"));
+        noted(jobs_report::finish(job, &last, error.as_deref()));
+    }
+    let state = if exit_code == 0 {
+        // The final argv decides the verb; the report's own
+        // verdict field is the truth the UI renders.
+        match args.iter().position(|a| a == "--revert-batch") {
+            Some(_) => "reverted",
+            None if args.iter().any(|a| a == "--commit-batch") => "committed",
+            None => "planned",
+        }
+    } else {
+        "refused"
+    };
+    let report = if stdout_bytes.is_empty() {
+        None
+    } else {
+        serde_json::from_slice(&stdout_bytes).ok()
+    };
+    stderr_lines.truncate(12);
+    Ok(ImportOutcome {
+        state: state.to_string(),
+        report,
+        exit_code: Some(exit_code),
+        stderr_tail: stderr_lines,
+        job: job.map(|job| job.id),
+    })
 }
 
 fn import_argv(
@@ -294,7 +359,7 @@ pub fn report(app: &tauri::AppHandle, source_path: &str) -> Result<ImportOutcome
     let args = import_argv(&sidecar, Some(&source), &target, None, None);
     // argv[0] must not ride as an arg: rebuild without the program name.
     let args = args[1..].to_vec();
-    run_sidecar(&sidecar, &args, IMPORT_DEADLINE)
+    run_sidecar(&sidecar, &args, IMPORT_DEADLINE, shell_job())
 }
 
 /// The commit — the batch id comes from the report the user SAW. The tool
@@ -320,7 +385,7 @@ pub fn commit(
         None,
     )[1..]
         .to_vec();
-    run_sidecar(&sidecar, &args, IMPORT_DEADLINE)
+    run_sidecar(&sidecar, &args, IMPORT_DEADLINE, shell_job())
 }
 
 /// The reversal — reads only the target (and the receipt the commit wrote).
@@ -331,7 +396,7 @@ pub fn revert(app: &tauri::AppHandle, batch_id: &str) -> Result<ImportOutcome, S
     let target = resolve_target(app)?;
     let sidecar = resolve_sidecar()?;
     let args = import_argv(&sidecar, None, &target, None, Some(batch_id.trim()))[1..].to_vec();
-    run_sidecar(&sidecar, &args, IMPORT_DEADLINE)
+    run_sidecar(&sidecar, &args, IMPORT_DEADLINE, shell_job())
 }
 
 /// One candidate the Settings surface offers BY NAME. The FULL path rides

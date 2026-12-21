@@ -57,6 +57,10 @@ pub mod heal;
 // store's bytes. cfg(not(mas)): the store build has nothing to import from.
 #[cfg(not(feature = "mas"))]
 pub mod import;
+mod jobs;
+#[cfg(not(feature = "mas"))]
+mod jobs_report;
+mod lines;
 
 // CG-12 — the rerank tier's WRITE path: the 0600 choice marker beside the
 // posture marker, the disclosed model staging, and the two owned postures'
@@ -91,6 +95,10 @@ mod forget_pins;
 mod heal_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod import_pins;
+#[cfg(test)]
+mod jobs_pins;
+#[cfg(all(test, not(feature = "mas")))]
+mod jobs_report_pins;
 #[cfg(test)]
 mod link_pins;
 #[cfg(test)]
@@ -342,6 +350,12 @@ async fn clear_kernel_token() -> Result<(), String> {
         .map_err(|e| e.code().to_string())
 }
 
+fn follow_jobs(app: &tauri::AppHandle, status: &sidecar::StatusDto) {
+    if status.state == "ready" {
+        jobs::ensure(app, build_channel());
+    }
+}
+
 /// III-3 — detect. Reads the sealed provenance and probes `/health`; it never
 /// spawns, never creates a directory, and never kills a listener it did not
 /// start. A refusal is a DTO the gate renders, not a thrown error.
@@ -350,6 +364,7 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
     tauri::async_runtime::spawn_blocking(move || {
         let status = sidecar::status(&app);
         resident::refresh_quit(&app);
+        follow_jobs(&app, &status);
         status
     })
     .await
@@ -372,6 +387,7 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
         let state = app.state::<sidecar::KernelState>();
         let started = sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS);
         resident::refresh_quit(&app);
+        follow_jobs(&app, &started);
         started
     })
     .await
@@ -774,6 +790,7 @@ pub fn run() {
         .manage(sidecar::KernelState::default())
         .manage(resident::Resident::new(build_channel()))
         .manage(deep_link::PendingLink::default())
+        .manage(jobs::JobStream::default())
         .on_window_event(resident::on_window_event)
         .plugin(
             WindowStateBuilder::default()
@@ -945,6 +962,7 @@ pub fn run() {
             build_channel,
             platform_capabilities,
             deep_link::take_deep_link,
+            jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,
             signal_gateway_status,

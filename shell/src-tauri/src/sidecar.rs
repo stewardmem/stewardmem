@@ -722,6 +722,17 @@ fn raw_get(
     origin: &str,
     bearer: Option<&str>,
 ) -> Option<String> {
+    raw_request(port, timeout, &format!("GET {path}"), origin, bearer, None)
+}
+
+pub(crate) fn raw_request(
+    port: u16,
+    timeout: Duration,
+    line: &str,
+    origin: &str,
+    bearer: Option<&str>,
+    json: Option<&str>,
+) -> Option<String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
         return None;
@@ -732,14 +743,20 @@ fn raw_get(
         return None;
     }
 
-    let mut request =
-        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\n");
+    let mut request = format!("{line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\n");
     if let Some(bearer) = bearer {
         // The bearer travels on the loopback stream and NEVER leaves this
         // function: no DTO, no log line, no error message carries it.
         request.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
     }
+    if let Some(json) = json {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            json.len()
+        ));
+    }
     request.push_str("Connection: close\r\n\r\n");
+    request.push_str(json.unwrap_or_default());
     if stream.write_all(request.as_bytes()).is_err() {
         return None;
     }
