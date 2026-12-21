@@ -54,7 +54,8 @@
 				"auth-token in that data folder, and when that file last changed",
 				"the search model, in the Hugging Face cache of this account or, on the store channel, in the data folder",
 				"direct channel: the reranking model in the data folder, when the person turned it on",
-				"direct channel: a store the person imports, inside the OpenClaw workspace or a folder they picked"
+				"direct channel: a store the person imports, inside the OpenClaw workspace or a folder they picked",
+				"direct channel: the text files in a folder the person picked, when they import it; links are not followed"
 			],
 			"writes": [
 				"its own store in the data folder the app gives it: brain.db, one brain-<domain>.db per extra domain, and the copy it makes before it upgrades an old store",

@@ -156,6 +156,16 @@ used, the app records the OpenClaw workspace as a grant of its own
 (`via: legacy_workspace`); a person who removes that grant has removed the
 workspace from the import, and the app does not record it again.
 
+`import_folder` imports a picked folder's text files (direct channel). It
+refuses an id that is not a live grant of the app's own (`grant_not_live`),
+then runs the bundled kernel binary as a client,
+`brain-server --ingest-dir <folder> --progress jsonl`, with only
+`AUTH_TOKEN_FILE` and `BIND_PORT` set. That child walks the folder with the
+walker `brain ingest-dir` uses and posts each file to the running kernel, so
+the server itself never walks the disk. Progress goes to the job row; the
+last stdout line lists what was not read (`refused`, at most 1,000 paths,
+each with its errno; a link is not followed and reads errno 0).
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

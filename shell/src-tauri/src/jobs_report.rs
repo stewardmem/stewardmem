@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::sidecar;
@@ -38,17 +38,29 @@ pub struct Job {
     pub id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Walked {
+    phase: String,
+    done: u64,
+    total: u64,
+}
+
 pub fn map_line(line: &str) -> Option<Progress> {
-    let (phase, counts) = line.strip_prefix("merge: ")?.split_once(' ')?;
-    let (done, total) = counts.split_once('/')?;
-    let (done, total) = (count(done)?, count(total)?);
+    let (phase, done, total) = match line.strip_prefix("merge: ") {
+        Some(merge) => {
+            let (phase, counts) = merge.split_once(' ')?;
+            let (done, total) = counts.split_once('/')?;
+            (phase.to_string(), count(done)?, count(total)?)
+        }
+        None => {
+            let walked: Walked = serde_json::from_str(line).ok()?;
+            (walked.phase, walked.done, walked.total)
+        }
+    };
     let named = (1..=MAX_PHASE_BYTES).contains(&phase.len())
         && phase.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-    (named && done <= total).then(|| Progress {
-        phase: phase.to_string(),
-        done,
-        total,
-    })
+    (named && done <= total).then_some(Progress { phase, done, total })
 }
 
 fn count(text: &str) -> Option<u64> {

@@ -379,6 +379,18 @@ pub fn bootstrap() -> Result<BootOutcome> {
         std::process::exit(code);
     }
 
+    // ── a folder import (client mode, before every boot effect) ──────────
+    // The walker the `brain ingest-dir` command uses, run by the app on a
+    // folder the person granted. It is a CLIENT of the running kernel: it
+    // reads the files and posts each one to the loopback port, so the HTTP
+    // server itself never walks the disk. No store opens, no model loads,
+    // no socket binds. Progress lines go to stderr; the one JSON summary
+    // line is the only stdout.
+    if std::env::args().any(|a| a == "--ingest-dir") {
+        let argv: Vec<String> = std::env::args().skip(1).collect();
+        std::process::exit(crate::ingest_walk::run_client(&argv));
+    }
+
     // ── fail-closed auth configuration ────────────────
     // An explicitly-set-but-broken token file must not silently disable auth
     // (the wrong failure direction); a secret file readable by group/world
@@ -1487,6 +1499,9 @@ pub fn handle_cli_args() {
                 println!(
                     "  brain-server --re-audit     re-anchor the audit chain under hmac256 (v1.27.31), then exit"
                 );
+                println!(
+                    "  brain-server --ingest-dir <folder> --progress jsonl  post a folder's files to the running server, then exit"
+                );
                 println!();
                 println!("Env: BIND_HOST, BIND_PORT, BRAIN_DB_PATH, AUTH_TOKEN_FILE, RUST_LOG");
                 println!(
@@ -1499,6 +1514,7 @@ pub fn handle_cli_args() {
             "--re-embed" | "--re-audit" => {}
             "--import" | "--source" | "--dest" | "--commit-batch" | "--revert-batch"
             | "--dry-run" => {}
+            "--ingest-dir" | "--progress" => {}
             other if other.starts_with('-') => {
                 eprintln!("brain-server: unknown flag '{other}'");
                 eprintln!("  pass --help for usage, or run with no args to start the server");

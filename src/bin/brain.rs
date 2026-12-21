@@ -20,19 +20,13 @@ mod http;
 #[path = "../bin_common/wfm_import.rs"]
 mod wfm_import;
 
+use brain_server::ingest_walk;
 use http::{delete, get, post, url_encode};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::exit;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8765";
-
-/// walk bounds for `ingest-dir`. Guards against pathological vaults
-/// blowing the ingest budget. 50k files / 500 MiB matches the documented RSS ceiling
-/// with headroom for the model + index. ponytail ceiling: a vault larger than
-/// this needs the paid live-sync tier (streaming ingest), not one-shot ingest.
-const MAX_INGEST_FILES: usize = 50_000;
-const MAX_INGEST_BYTES: u64 = 500 * 1024 * 1024;
 
 /// Ground-truth corpus mirrored from `tests/eval.rs` DOCS. Used only by
 /// `brain bench` to map a server result back to its judged doc index so we can
@@ -1393,6 +1387,44 @@ fn cmd_get(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+struct IngestPrinter<'a> {
+    source: Option<&'a str>,
+    domain: Option<&'a str>,
+}
+
+impl ingest_walk::Sink for IngestPrinter<'_> {
+    fn walked(&mut self, _total: usize) {}
+
+    fn file(&mut self, _done: usize, _total: usize, rel: &Path, step: &ingest_walk::Step<'_>) {
+        if json_mode() {
+            return;
+        }
+        let rel = rel.display();
+        match step {
+            ingest_walk::Step::DryRun { target, bytes } => {
+                let meta = self
+                    .source
+                    .map(|s| format!(", source={s}"))
+                    .unwrap_or_default();
+                let meta = self
+                    .domain
+                    .map(|d| format!("{meta}, domain={d}"))
+                    .unwrap_or(meta);
+                println!("  [dry-run] {rel} -> {target} ({bytes} bytes{meta})");
+            }
+            ingest_walk::Step::Ingested(body) => {
+                println!("  ok   {rel} -> {}", summarize_ingest(body));
+            }
+            ingest_walk::Step::Empty => {}
+            ingest_walk::Step::Unread(e) => println!("  skip {rel}: {e}"),
+            ingest_walk::Step::Failed { status, body } => {
+                println!("  fail {rel} ({status}): {}", truncate(body, 120));
+            }
+            ingest_walk::Step::Unsent(e) => println!("  error {rel}: {e}"),
+        }
+    }
+}
+
 fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let path = require_positional(&positionals, "path")?;
@@ -1406,169 +1438,59 @@ fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
         return Err(format!("not a directory: {path}"));
     }
 
-    let ignore = load_brainignore(root);
-    let mut files: Vec<PathBuf> = Vec::new();
-    collect_files(root, root, &ignore, &mut files)?;
-    files.sort();
+    let base = base_url();
+    let token = auth_token();
+    let opts = ingest_walk::Options {
+        base: &base,
+        token: token.as_deref(),
+        dry_run,
+        replace,
+        source: source.as_deref(),
+        domain: domain.as_deref(),
+    };
+    let mut printer = IngestPrinter {
+        source: opts.source,
+        domain: opts.domain,
+    };
+    let tally = ingest_walk::ingest(root, &opts, &mut printer)?;
+    let (ingested, skipped, failed, not_read) = (
+        tally.ingested,
+        tally.skipped,
+        tally.failed,
+        tally.refused_total,
+    );
 
-    // bound the walk so a pathological vault can't blow the ingest
-    // budget. Counts/bytes are total file content, not just markdown.
-    if files.len() > MAX_INGEST_FILES {
-        return Err(format!(
-            "too many files: {} (max {MAX_INGEST_FILES}). Narrow the path or use .brainignore.",
-            files.len()
-        ));
-    }
-    let total_bytes: u64 = files
-        .iter()
-        .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
-        .sum();
-    if total_bytes > MAX_INGEST_BYTES {
-        return Err(format!(
-            "vault too large: {} bytes (max {MAX_INGEST_BYTES}). Narrow the path or use .brainignore.",
-            total_bytes
-        ));
-    }
-
-    if files.is_empty() {
+    if tally.files == 0 && not_read == 0 {
         if !json_mode() {
             println!("no ingestable text/markdown files found in {path}");
         }
         return Ok(());
     }
 
-    let mut ingested = 0;
-    let mut skipped = 0;
-    let mut failed = 0;
-    for f in &files {
-        let rel = f.strip_prefix(root).unwrap_or(f);
-        let ext = f
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let is_markdown = matches!(ext.as_str(), "md" | "markdown");
-        let content = match std::fs::read_to_string(f) {
-            Ok(c) => c,
-            Err(e) => {
-                if !json_mode() {
-                    println!("  skip {}: {e}", rel.display());
-                }
-                skipped += 1;
-                continue;
-            }
-        };
-        if content.trim().is_empty() {
-            skipped += 1;
-            continue;
-        }
-
-        if dry_run {
-            ingested += 1;
-            let target = if is_markdown {
-                "/ingest/markdown"
-            } else {
-                "/ingest/memory"
-            };
-            let meta = source
-                .as_ref()
-                .map(|s| format!(", source={s}"))
-                .unwrap_or_default();
-            let meta = domain
-                .as_ref()
-                .map(|d| format!("{meta}, domain={d}"))
-                .unwrap_or(meta);
-            if !json_mode() {
-                println!(
-                    "  [dry-run] {} -> {} ({} bytes{meta})",
-                    rel.display(),
-                    target,
-                    content.len(),
-                );
-            }
-            continue;
-        }
-
-        let outcome = if is_markdown {
-            let title = derive_title(f);
-            // send the absolute path as source_path so the server can
-            // dedup/replace per-file and surface provenance.
-            let abs = std::fs::canonicalize(f)
-                .unwrap_or_else(|_| f.to_path_buf())
-                .to_string_lossy()
-                .to_string();
-            let mut body = serde_json::json!({
-                "content": content,
-                "title": title,
-                "source_path": abs,
-            });
-            if let Some(d) = &domain {
-                body["domain"] = serde_json::json!(d);
-            }
-            if replace {
-                body["replace"] = serde_json::json!(true);
-            }
-            let body = body.to_string();
-            post(
-                &base_url(),
-                "/ingest/markdown",
-                &[],
-                "application/json",
-                &body,
-                auth_token().as_deref(),
-            )
-            .map(|r| (r.status, r.body))
-        } else {
-            let q = source
-                .as_ref()
-                .map(|s| vec![("source".to_string(), s.clone())])
-                .unwrap_or_default();
-            post(
-                &base_url(),
-                "/ingest/memory",
-                &q,
-                "text/plain",
-                &content,
-                auth_token().as_deref(),
-            )
-            .map(|r| (r.status, r.body))
-        };
-
-        match outcome {
-            Ok((status, body)) => {
-                let ok = status == 200 && !body.contains("\"success\":false");
-                if ok {
-                    ingested += 1;
-                    if !json_mode() {
-                        println!("  ok   {} -> {}", rel.display(), summarize_ingest(&body));
-                    }
-                } else {
-                    failed += 1;
-                    if !json_mode() {
-                        println!(
-                            "  fail {} ({}): {}",
-                            rel.display(),
-                            status,
-                            truncate(&body, 120)
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                failed += 1;
-                if !json_mode() {
-                    println!("  error {}: {e}", rel.display());
-                }
-            }
-        }
-    }
-
     if !json_mode() {
-        println!("\ningest-dir complete: {ingested} ingested, {skipped} skipped, {failed} failed");
+        for refused in &tally.refused {
+            println!(
+                "  not read {}: {}",
+                refused.path.display(),
+                if refused.errno == ingest_walk::NOT_FOLLOWED {
+                    "a link, not followed".to_string()
+                } else {
+                    std::io::Error::from_raw_os_error(refused.errno).to_string()
+                }
+            );
+        }
+        let not_read_note = if not_read > 0 {
+            format!(", {not_read} not read")
+        } else {
+            String::new()
+        };
+        println!(
+            "\ningest-dir complete: {ingested} ingested, {skipped} skipped, {failed} failed{not_read_note}"
+        );
     }
     // all-fail must exit non-zero in BOTH modes — checked before the `--json`
     // ok-envelope emit so a JSON consumer also sees `ok:false` + exit 1.
-    if !files.is_empty() && ingested == 0 && failed > 0 {
+    if tally.files > 0 && ingested == 0 && failed > 0 {
         let msg =
             format!("every file failed: {failed} failed, {skipped} skipped, {ingested} ingested");
         emit_json_err("ingest-dir", "all_files_failed", &msg);
@@ -1578,10 +1500,11 @@ fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
         return emit_json_ok(
             "ingest-dir",
             serde_json::json!({
-                "files": files.len(),
+                "files": tally.files,
                 "ingested": ingested,
                 "skipped": skipped,
                 "failed": failed,
+                "not_read": not_read,
                 "dry_run": dry_run,
             }),
         );
@@ -1619,15 +1542,18 @@ fn cmd_reconcile(args: &[String]) -> Result<(), String> {
     // Reuse ingest-dir's walker + ignore file so the live URI set matches the
     // set ingest-dir would have sent. A URI computed differently here would
     // never match a stored source_path, making reconcile a no-op at best.
-    let ignore = load_brainignore(root);
-    let mut files: Vec<PathBuf> = Vec::new();
-    collect_files(root, root, &ignore, &mut files)?;
-    files.sort();
-
-    if files.len() > MAX_INGEST_FILES {
+    let walk = ingest_walk::walk(root)?;
+    if walk.unreadable > 0 {
         return Err(format!(
-            "too many files: {} (max {MAX_INGEST_FILES}). Narrow the path or use .brainignore.",
-            files.len()
+            "{} entries under {path} could not be read; reconcile needs the whole folder",
+            walk.unreadable
+        ));
+    }
+    let files = walk.files;
+    if files.len() > ingest_walk::MAX_INGEST_FILES {
+        return Err(format!(
+            "too many files: more than {}. Narrow the path or use .brainignore.",
+            ingest_walk::MAX_INGEST_FILES
         ));
     }
 
@@ -6516,170 +6442,6 @@ fn summarize_ingest(body: &str) -> String {
         .unwrap_or_else(|| "done".into())
 }
 
-fn derive_title(path: &Path) -> String {
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("untitled")
-        .to_string();
-    name.replace(['_', '-'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn load_brainignore(root: &Path) -> Vec<String> {
-    let path = root.join(".brainignore");
-    match std::fs::read_to_string(&path) {
-        Ok(c) => c
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| l.to_string())
-            .collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Recursively collect ingestable files, skipping hidden dirs (`.git`, etc.),
-/// applying `.brainignore` patterns, and bounding depth to avoid runaways.
-fn collect_files(
-    root: &Path,
-    dir: &Path,
-    ignore: &[String],
-    out: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    // ponytail: bounded by filesystem depth (~32) rather than a node count;
-    // a symlink loop is prevented by not following symlinked dirs.
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("read_dir {:?}: {e}", dir))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|e| format!("file_type error: {e}"))?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        if file_type.is_dir() {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if ignore_matches(ignore, &path, root) {
-                continue;
-            }
-            collect_files(root, &path, ignore, out)?;
-        } else if file_type.is_file() {
-            if ignore_matches(ignore, &path, root) {
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(
-                ext.as_str(),
-                "md" | "markdown"
-                    | "txt"
-                    | "rst"
-                    | "org"
-                    | "json"
-                    | "csv"
-                    | "log"
-                    | "rs"
-                    | "py"
-                    | "js"
-                    | "ts"
-                    | "go"
-                    | "c"
-                    | "cpp"
-                    | "h"
-                    | "java"
-                    | "sh"
-                    | "yaml"
-                    | "yml"
-                    | "toml"
-                    | "html"
-                    | "htm"
-            ) {
-                out.push(path);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Check whether `path` (relative to `root`) matches any gitignore-style glob.
-fn ignore_matches(patterns: &[String], path: &Path, root: &Path) -> bool {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    patterns
-        .iter()
-        .any(|p| glob_match(p, &rel_str) || glob_match(p, &name))
-}
-
-/// Minimal glob matcher supporting `*` (any chars) and `**` (across `/`).
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let pat: Vec<char> = pattern.chars().collect();
-    let txt: Vec<char> = text.chars().collect();
-    // Recursive backtracking matcher.
-    fn matches(pat: &[char], p: usize, txt: &[char], t: usize) -> bool {
-        let mut pi = p;
-        let mut ti = t;
-        while pi < pat.len() {
-            match pat[pi] {
-                '*' => {
-                    if pi + 1 < pat.len() && pat[pi + 1] == '*' {
-                        // "**": consume following '/' then match rest greedily
-                        if pi + 2 < pat.len() && pat[pi + 2] == '/' {
-                            pi += 3;
-                            let mut ti2 = ti;
-                            while ti2 <= txt.len() {
-                                if matches(pat, pi, txt, ti2) {
-                                    return true;
-                                }
-                                ti2 += 1;
-                            }
-                            return false;
-                        }
-                        // bare "**" as single star
-                        let mut ti2 = ti;
-                        while ti2 <= txt.len() {
-                            if matches(pat, pi + 1, txt, ti2) {
-                                return true;
-                            }
-                            ti2 += 1;
-                        }
-                        return false;
-                    }
-                    // single '*'
-                    let mut ti2 = ti;
-                    while ti2 <= txt.len() {
-                        if matches(pat, pi + 1, txt, ti2) {
-                            return true;
-                        }
-                        ti2 += 1;
-                    }
-                    return false;
-                }
-                c if pi < pat.len() && c == txt.get(ti).copied().unwrap_or('\0') => {
-                    pi += 1;
-                    ti += 1;
-                }
-                _ => return false,
-            }
-        }
-        ti == txt.len()
-    }
-    matches(&pat, 0, &txt, 0)
-}
-
 fn cmd_status() -> Result<(), String> {
     let resp = get(&base_url(), "/stats", &[], auth_token().as_deref())?;
     if resp.status != 200 {
@@ -8357,7 +8119,6 @@ mod tests {
     }
 
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn doc_indices_parse_recall_hits_and_search_results() {
@@ -8426,50 +8187,6 @@ mod tests {
         assert!(text.contains("--json"));
         assert!(text.contains("exit codes:"));
         assert!(!text.contains("all_files_failed"));
-    }
-
-    #[test]
-    fn glob_matches_simple_name() {
-        assert!(glob_match("*.tmp", "foo.tmp"));
-        assert!(!glob_match("*.tmp", "foo.md"));
-    }
-
-    #[test]
-    fn glob_matches_directory_prefix() {
-        // `**/` spans path separators.
-        assert!(glob_match("draft/**", "draft/note.md"));
-        assert!(glob_match("draft/**", "draft/sub/deep.md"));
-        assert!(!glob_match("draft/**", "final/note.md"));
-    }
-
-    #[test]
-    fn glob_matches_exact_name() {
-        assert!(glob_match("secret.md", "secret.md"));
-        assert!(!glob_match("secret.md", "other.md"));
-    }
-
-    #[test]
-    fn ignore_skips_brainignore_entries() {
-        // Patterns are matched against the path relative to the vault root and
-        // against the bare filename. A `.brainignore` entry must suppress both
-        // whole-subtree and per-file matches.
-        let root = Path::new("/vault");
-        let patterns = vec!["drafts/**".to_string(), "*.tmp".to_string()];
-        assert!(ignore_matches(
-            &patterns,
-            Path::new("/vault/drafts/note.md"),
-            root
-        ));
-        assert!(ignore_matches(
-            &patterns,
-            Path::new("/vault/scratch.tmp"),
-            root
-        ));
-        assert!(!ignore_matches(
-            &patterns,
-            Path::new("/vault/keep.md"),
-            root
-        ));
     }
 
     /// floor specs parse from either separator; unknown metrics and

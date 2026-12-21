@@ -318,3 +318,73 @@ fn an_import_past_its_deadline_cancels_its_job() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(seen[0].starts_with(&format!("POST /jobs/{ID}/cancel HTTP/1.1\r\n")));
 }
+
+#[test]
+fn the_folder_walk_progress_line_maps_like_the_merge_line() {
+    assert_eq!(
+        jobs_report::map_line(r#"{"phase":"ingest","done":64,"total":130}"#),
+        Some(Progress {
+            phase: "ingest".to_string(),
+            done: 64,
+            total: 130,
+        })
+    );
+    for line in [
+        r#"{"phase":"ingest","done":131,"total":130}"#,
+        r#"{"phase":"Ingest","done":1,"total":2}"#,
+        r#"{"phase":"ingest","done":-1,"total":2}"#,
+        r#"{"phase":"ingest","done":1}"#,
+        r#"{"phase":"ingest","done":1,"total":2} trailing"#,
+        r#"{"files":3,"ingested":3}"#,
+    ] {
+        assert_eq!(jobs_report::map_line(line), None, "{line}");
+    }
+}
+
+#[test]
+fn the_folder_import_names_its_state_and_keeps_the_final_line() {
+    let (port, seen) = kernel("200 OK", "{}");
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(shell(
+        "echo '{\"phase\":\"walk\",\"done\":2,\"total\":2}' >&2; \
+         echo '{\"phase\":\"ingest\",\"done\":2,\"total\":2}' >&2; \
+         echo '{\"files\":2,\"ingested\":1,\"skipped\":0,\"failed\":0,\"refused\":[{\"path\":\"/r/a\",\"errno\":13}],\"refused_total\":1}'",
+    ));
+    let outcome = import::run_child(
+        command,
+        Duration::from_secs(20),
+        Some(job(port)),
+        "imported",
+    )
+    .expect("ran");
+    assert_eq!(outcome.state, "imported");
+    assert_eq!(
+        outcome
+            .report
+            .as_ref()
+            .map(|report| report["refused"].clone()),
+        Some(json!([{"path": "/r/a", "errno": 13}]))
+    );
+    let seen = requests(&seen);
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(
+        body_of(&seen[2]),
+        json!({"phase": "ingest", "done": 2, "total": 2, "state": "completed"})
+    );
+}
+
+#[test]
+fn a_report_past_its_bound_is_not_parsed() {
+    let outcome = import::run_sidecar(
+        Path::new("/bin/sh"),
+        &shell(&format!(
+            r#"printf '\"'; head -c {} /dev/zero | tr '\0' a; printf '\"\n'"#,
+            import::MAX_REPORT_BYTES
+        )),
+        Duration::from_secs(20),
+        None,
+    )
+    .expect("ran");
+    assert_eq!(outcome.exit_code, Some(0));
+    assert_eq!(outcome.report, None);
+}

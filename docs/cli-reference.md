@@ -48,7 +48,7 @@ on the HTTP API or the client console.
 
 | Command | Purpose |
 |---|---|
-| `brain ingest-dir <path>` [`--dry-run`] [`--replace` \| `-r`] [`--source S`] [`--domain D`] | Ingest a vault directory (`-r` is the short alias of `--replace`) |
+| `brain ingest-dir <path>` [`--dry-run`] [`--replace` \| `-r`] [`--source S`] [`--domain D`] | Ingest a vault directory (`-r` is the short alias of `--replace`). Links are not followed; each one, and each file or folder it cannot read, is listed as not read |
 | `brain reconcile <path>` [`--dry-run`] [`--kind vault`] | Sweep deleted sources |
 | `brain source-delete <id> [--yes]` | Retire a source (`--yes` skips the confirmation prompt) |
 

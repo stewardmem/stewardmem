@@ -229,3 +229,74 @@ mod legacy {
         fs::remove_dir_all(&failing).ok();
     }
 }
+
+#[cfg(not(feature = "mas"))]
+mod folder {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    use super::{FOREIGN, OWN, row};
+    use crate::import::{self, folder_command, folder_run};
+
+    #[test]
+    fn the_core_refuses_to_spawn_for_a_root_that_is_not_a_live_grant() {
+        let ran = Cell::new(false);
+        let live = vec![row(OWN, "/Users/someone/Notes")];
+        for id in [FOREIGN, "not-a-grant", ""] {
+            let outcome = folder_run(&live, id, |_| {
+                ran.set(true);
+                Err("spawned".to_string())
+            });
+            assert_eq!(outcome.err().as_deref(), Some("grant_not_live"), "{id}");
+        }
+        assert!(!ran.get());
+        let outcome = folder_run(&live, OWN, |root| {
+            assert_eq!(root, Path::new("/Users/someone/Notes"));
+            Err("spawned".to_string())
+        });
+        assert_eq!(outcome.err().as_deref(), Some("spawned"));
+    }
+
+    #[test]
+    fn the_folder_import_runs_the_kernel_binary_in_client_mode_with_two_variables() {
+        let spec = folder_command(
+            Path::new("/Applications/StewardMem.app/Contents/MacOS/brain-server"),
+            Path::new("/Users/someone/Notes"),
+            8765,
+            Path::new("/Users/someone/Library/Application Support/app/kernel/auth-token"),
+        );
+        assert_eq!(
+            spec.program,
+            "/Applications/StewardMem.app/Contents/MacOS/brain-server"
+        );
+        assert_eq!(
+            spec.args,
+            [
+                "--ingest-dir",
+                "/Users/someone/Notes",
+                "--progress",
+                "jsonl"
+            ]
+        );
+        assert_eq!(
+            spec.env,
+            [
+                (
+                    "AUTH_TOKEN_FILE".to_string(),
+                    "/Users/someone/Library/Application Support/app/kernel/auth-token".to_string()
+                ),
+                ("BIND_PORT".to_string(), "8765".to_string()),
+            ]
+        );
+        assert_eq!(
+            import::kernel_root("external", Path::new("/data"))
+                .err()
+                .map(|e| e.starts_with("import_target_unresolved")),
+            Some(true)
+        );
+        assert_eq!(
+            import::kernel_root("app", Path::new("/data")).ok(),
+            Some(Path::new("/data/kernel").to_path_buf())
+        );
+    }
+}

@@ -131,8 +131,21 @@ fn validate_source(app: &tauri::AppHandle, source: &str) -> Result<PathBuf, Stri
 /// install root is absent is ALSO unresolved: the marker names a choice,
 /// the install names a fact.
 pub(crate) fn target_for(posture: &str, app_data_dir: &Path) -> Result<PathBuf, String> {
-    let (root, what) = match posture {
-        "app" => (app_data_dir.join("kernel"), "app"),
+    let root = kernel_root(posture, app_data_dir)?;
+    let db = root.join("brain.db");
+    if !db.is_file() {
+        return Err(format!(
+            "import_target_missing: the {posture} posture's kernel has not booted its store \
+             ({}) — the kernel's boot owns store creation; run the kernel first",
+            db.display()
+        ));
+    }
+    Ok(db)
+}
+
+pub(crate) fn kernel_root(posture: &str, app_data_dir: &Path) -> Result<PathBuf, String> {
+    match posture {
+        "app" => Ok(app_data_dir.join("kernel")),
         "service" => {
             let root = app_data_dir.join("service");
             if !root.is_dir() {
@@ -143,35 +156,26 @@ pub(crate) fn target_for(posture: &str, app_data_dir: &Path) -> Result<PathBuf, 
                         .to_string(),
                 );
             }
-            (root, "service")
+            Ok(root)
         }
-        _ => {
-            return Err(
-                "import_target_unresolved: the attached kernel was not started by this app — \
-                 the app cannot vouch for which store an import would land in"
-                    .to_string(),
-            );
-        }
-    };
-    let db = root.join("brain.db");
-    if !db.is_file() {
-        return Err(format!(
-            "import_target_missing: the {what} posture's kernel has not booted its store \
-             ({}) — the kernel's boot owns store creation; run the kernel first",
-            db.display()
-        ));
+        _ => Err(
+            "import_target_unresolved: the attached kernel was not started by this app — \
+             the app cannot vouch for which store an import would land in"
+                .to_string(),
+        ),
     }
-    Ok(db)
+}
+
+fn app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .map_err(|error| format!("app_data_dir: {error}"))
 }
 
 fn resolve_target(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    use tauri::Manager;
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("app_data_dir: {error}"))?;
     let posture = crate::service::posture_load(app).posture;
-    target_for(&posture, &dir)
+    target_for(&posture, &app_data_dir(app)?)
 }
 
 /// The degenerate deployment refuses BY NAME: the fence directory may
@@ -228,6 +232,7 @@ fn noted(result: Result<(), JobReportError>) {
 }
 
 const STDERR_TAIL_LINES: usize = 12;
+pub(crate) const MAX_REPORT_BYTES: usize = 8 * 1024 * 1024;
 
 fn heard(line: Line, job: Option<&Job>, last: &mut Progress, tail: &mut VecDeque<String>) {
     let Line::Text(text) = line else { return };
@@ -255,9 +260,26 @@ pub(crate) fn run_sidecar(
     deadline: Duration,
     job: Option<Job>,
 ) -> Result<ImportOutcome, String> {
+    // The final argv decides the verb; the report's own verdict field is
+    // the truth the UI renders.
+    let done = match args.iter().position(|a| a == "--revert-batch") {
+        Some(_) => "reverted",
+        None if args.iter().any(|a| a == "--commit-batch") => "committed",
+        None => "planned",
+    };
+    let mut command = std::process::Command::new(sidecar);
+    command.args(args);
+    run_child(command, deadline, job, done)
+}
+
+pub(crate) fn run_child(
+    mut command: std::process::Command,
+    deadline: Duration,
+    job: Option<Job>,
+    done: &str,
+) -> Result<ImportOutcome, String> {
     let started = Instant::now();
-    let mut child = std::process::Command::new(sidecar)
-        .args(args)
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -274,6 +296,7 @@ pub(crate) fn run_sidecar(
 
     let mut stderr_lines: VecDeque<String> = VecDeque::with_capacity(STDERR_TAIL_LINES);
     let mut stdout_bytes: Vec<u8> = Vec::new();
+    let mut overflowed = false;
     let mut lines = Lines::default();
     let mut last = Progress::default();
     let mut drained = false;
@@ -294,7 +317,10 @@ pub(crate) fn run_sidecar(
             continue;
         }
         match from.recv_timeout(left) {
-            Ok(Pipe::Out(bytes)) => stdout_bytes.extend_from_slice(&bytes),
+            Ok(Pipe::Out(bytes)) if stdout_bytes.len() + bytes.len() <= MAX_REPORT_BYTES => {
+                stdout_bytes.extend_from_slice(&bytes)
+            }
+            Ok(Pipe::Out(_)) => overflowed = true,
             Ok(Pipe::Err(bytes)) => {
                 for line in lines.push(&bytes) {
                     heard(line, job.as_ref(), &mut last, &mut stderr_lines);
@@ -312,18 +338,8 @@ pub(crate) fn run_sidecar(
         let error = (exit_code != 0).then(|| format!("import_exit_{exit_code}"));
         noted(jobs_report::finish(job, &last, error.as_deref()));
     }
-    let state = if exit_code == 0 {
-        // The final argv decides the verb; the report's own
-        // verdict field is the truth the UI renders.
-        match args.iter().position(|a| a == "--revert-batch") {
-            Some(_) => "reverted",
-            None if args.iter().any(|a| a == "--commit-batch") => "committed",
-            None => "planned",
-        }
-    } else {
-        "refused"
-    };
-    let report = if stdout_bytes.is_empty() {
+    let state = if exit_code == 0 { done } else { "refused" };
+    let report = if stdout_bytes.is_empty() || overflowed {
         None
     } else {
         serde_json::from_slice(&stdout_bytes).ok()
@@ -412,6 +428,72 @@ pub fn revert(app: &tauri::AppHandle, batch_id: &str) -> Result<ImportOutcome, S
     let sidecar = resolve_sidecar()?;
     let args = import_argv(&sidecar, None, &target, None, Some(batch_id.trim()))[1..].to_vec();
     run_sidecar(&sidecar, &args, IMPORT_DEADLINE, shell_job())
+}
+
+const FOLDER_DEADLINE: Duration = Duration::from_secs(3600);
+
+pub(crate) fn folder_command(
+    sidecar: &Path,
+    root: &Path,
+    port: u16,
+    auth_file: &Path,
+) -> sidecar::SidecarCommand {
+    sidecar::SidecarCommand {
+        program: sidecar.display().to_string(),
+        args: vec![
+            "--ingest-dir".to_string(),
+            root.display().to_string(),
+            "--progress".to_string(),
+            "jsonl".to_string(),
+        ],
+        env: vec![
+            (
+                "AUTH_TOKEN_FILE".to_string(),
+                auth_file.display().to_string(),
+            ),
+            ("BIND_PORT".to_string(), port.to_string()),
+        ],
+    }
+}
+
+pub(crate) fn folder_run(
+    live: &[grants::GrantRow],
+    id: &str,
+    run: impl FnOnce(&Path) -> Result<ImportOutcome, String>,
+) -> Result<ImportOutcome, String> {
+    let row = live
+        .iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| "grant_not_live".to_string())?;
+    run(Path::new(&row.root))
+}
+
+fn folder(app: &tauri::AppHandle, id: &str) -> Result<ImportOutcome, String> {
+    let live = grants::held(&grants::ledger_dir(app)?, Kind::Workspace)?;
+    folder_run(&live, id, |root| {
+        let posture = crate::service::posture_load(app).posture;
+        let kernel = kernel_root(&posture, &app_data_dir(app)?)?;
+        let sidecar = resolve_sidecar()?;
+        let spec = folder_command(
+            &sidecar,
+            root,
+            sidecar::active_port(),
+            &kernel.join(sidecar::AUTH_FILE),
+        );
+        run_child(
+            sidecar::build_command(&spec),
+            FOLDER_DEADLINE,
+            shell_job(),
+            "imported",
+        )
+    })
+}
+
+#[tauri::command]
+pub async fn import_folder(app: tauri::AppHandle, id: String) -> Result<ImportOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || folder(&app, &id))
+        .await
+        .map_err(|_| "import_folder_failed".to_string())?
 }
 
 /// One candidate the Settings surface offers BY NAME. The FULL path rides

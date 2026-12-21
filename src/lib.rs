@@ -194,6 +194,7 @@ pub mod hygiene;
 /// `server::router::memory` (`POST /ingest/document`); this module holds the
 /// pure core and the row machinery. See `docs/DOCUMENT_INGESTION_CONTRACT.md`.
 pub mod ingest_document;
+pub mod ingest_walk;
 pub mod integrity;
 pub mod legal_hold;
 pub mod linker;
