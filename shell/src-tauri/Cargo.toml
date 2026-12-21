@@ -45,6 +45,7 @@ tauri-plugin-opener = "2"
 # The launch round (2026-12-10): the window remembers its geometry across
 # launches. Rust-side only — no JS guest bindings, no capability grant.
 tauri-plugin-window-state = "2.5.1"
+tauri-plugin-dialog = "2.9.0"
 # Phase I: `recall.rs` reads the kernel's `/recall` response body rather than
 # trusting a caller-shaped object, so `serde` derives the wire types and
 # `serde_json` parses them. Both are already in this workspace's graph through

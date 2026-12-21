@@ -19,7 +19,8 @@
 				"its own settings in the app config folder, and the size and place of its window",
 				"the kernel's auth-token and brain-server.log in the app data folder",
 				"direct channel: com.stewardmem.shell.service.plist in ~/Library/LaunchAgents, when the person chooses the background service",
-				"direct channel: the reranking model in the app data folder, when the person turns it on"
+				"direct channel: the reranking model in the app data folder, when the person turns it on",
+				"one record per folder the person picked, in grants in the app data folder"
 			],
 			"connects": [
 				"direct channel: its kernel at 127.0.0.1:8765",
@@ -32,7 +33,7 @@
 				"the keychain, for the kernel's token",
 				"the microphone, for Talk and Dictation, after macOS asks",
 				"the clipboard, written when the person copies an answer",
-				"store channel: the files the person picks in an Open panel, read only"
+				"store channel: the files and folders the person picks in an Open panel, read only"
 			],
 			"required_reason_api": [
 				{

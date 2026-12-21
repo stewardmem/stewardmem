@@ -140,6 +140,17 @@ person has switched Live Activities off. A version the app cannot read is
 reported as `os_version_unreadable`, and then both flags are false. A browser
 has neither.
 
+### Folders the person picks
+
+The app reads a folder only after the person picks it in the system's own
+folder panel. `pick_folder` opens the panel from the app, never from the page,
+and records the choice in the kernel as a grant (`POST /grants`). A closed
+panel records nothing. The app keeps its own note of each grant it made, in
+`grants` in the app data folder, and acts only on a grant that is both in that
+note and still live in the kernel: `held_folders` lists those. A grant another
+caller made is shown in the kernel's list and never read by the app. The page
+holds no dialog or file permission.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

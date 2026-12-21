@@ -3,10 +3,11 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::sidecar::{self, APP_ORIGIN};
+use crate::sidecar;
 
 const MAX_PHASE_BYTES: usize = 64;
 const REPORT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
@@ -63,19 +64,17 @@ fn send(
     bearer: &str,
     body: &serde_json::Value,
 ) -> Result<String, JobReportError> {
-    let raw = sidecar::raw_request(
+    let answer = sidecar::exchange(
         port,
         REPORT_TIMEOUT,
         line,
-        APP_ORIGIN,
-        Some(bearer),
+        bearer,
         Some(&body.to_string()),
+        MAX_ANSWER_BYTES,
     )
     .ok_or(JobReportError::Unreachable)?;
-    match sidecar::response_status(&raw) {
-        Some(200..=299) => Ok(raw
-            .split_once("\r\n\r\n")
-            .map_or_else(String::new, |(_, body)| body.to_string())),
+    match answer.status {
+        200..=299 => Ok(answer.body),
         _ => Err(JobReportError::Refused),
     }
 }
@@ -90,7 +89,7 @@ pub fn start(port: u16, bearer: &str) -> Result<Job, JobReportError> {
     let id = serde_json::from_str::<serde_json::Value>(&body)
         .ok()
         .and_then(|answer| answer.get("id")?.as_str().map(str::to_string))
-        .filter(|id| crate::deep_link::is_job_id(id))
+        .filter(|id| crate::deep_link::is_uuid(id))
         .ok_or(JobReportError::Refused)?;
     Ok(Job {
         port,

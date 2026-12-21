@@ -76,6 +76,7 @@ pub mod rerank;
 mod appearance;
 mod capabilities;
 mod deep_link;
+mod grants;
 mod native_text;
 mod resident;
 #[cfg(not(feature = "mas"))]
@@ -92,6 +93,8 @@ mod deep_link_pins;
 mod detect_pins;
 #[cfg(test)]
 mod forget_pins;
+#[cfg(test)]
+mod grants_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod heal_pins;
 #[cfg(all(test, not(feature = "mas")))]
@@ -958,6 +961,7 @@ pub fn run() {
     // `open_external_url` command below, whose scheme allowlist lives
     // HERE, in the Rust core.
     let builder = builder.plugin(tauri_plugin_opener::init());
+    let builder = builder.plugin(tauri_plugin_dialog::init());
     let app = builder
         .invoke_handler(tauri::generate_handler![
             kernel_token,
@@ -972,6 +976,8 @@ pub fn run() {
             build_channel,
             platform_capabilities,
             deep_link::take_deep_link,
+            grants::pick_folder,
+            grants::held_folders,
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,

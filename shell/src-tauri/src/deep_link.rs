@@ -9,7 +9,7 @@ pub const SCHEME: &str = "stewardmem";
 pub const MAX_LINK_BYTES: usize = 2048;
 pub const MAX_TEXT_BYTES: usize = 480;
 const MAX_RECORD_DIGITS: usize = 19;
-const JOB_ID_BYTES: usize = 36;
+const UUID_BYTES: usize = 36;
 const MAX_SECTION_CHARS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -72,7 +72,7 @@ pub fn parse(link: &str) -> Result<DeepLink, DeepLinkRefusal> {
             Ok(DeepLink::Record { id })
         }
         "job" => {
-            let id = id_in(path, is_job_id)?;
+            let id = id_in(path, is_uuid)?;
             no_query(query)?;
             Ok(DeepLink::Job { id })
         }
@@ -111,8 +111,8 @@ fn is_record_id(id: &str) -> bool {
     (1..=MAX_RECORD_DIGITS).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub(crate) fn is_job_id(id: &str) -> bool {
-    id.len() == JOB_ID_BYTES
+pub(crate) fn is_uuid(id: &str) -> bool {
+    id.len() == UUID_BYTES
         && id.bytes().enumerate().all(|(at, b)| match at {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),

@@ -733,6 +733,47 @@ pub(crate) fn raw_request(
     bearer: Option<&str>,
     json: Option<&str>,
 ) -> Option<String> {
+    raw_request_capped(
+        port,
+        timeout,
+        line,
+        origin,
+        bearer,
+        json,
+        MAX_RESPONSE_BYTES,
+    )
+}
+
+pub(crate) struct Answer {
+    pub status: u16,
+    pub body: String,
+}
+
+pub(crate) fn exchange(
+    port: u16,
+    timeout: Duration,
+    line: &str,
+    bearer: &str,
+    json: Option<&str>,
+    cap: usize,
+) -> Option<Answer> {
+    let raw = raw_request_capped(port, timeout, line, APP_ORIGIN, Some(bearer), json, cap)?;
+    let status = response_status(&raw).unwrap_or(0);
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map_or_else(String::new, |(_, body)| body.to_string());
+    Some(Answer { status, body })
+}
+
+fn raw_request_capped(
+    port: u16,
+    timeout: Duration,
+    line: &str,
+    origin: &str,
+    bearer: Option<&str>,
+    json: Option<&str>,
+    cap: usize,
+) -> Option<String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
         return None;
@@ -762,9 +803,7 @@ pub(crate) fn raw_request(
     }
 
     let mut raw = Vec::new();
-    let read = (&mut stream)
-        .take(MAX_RESPONSE_BYTES as u64)
-        .read_to_end(&mut raw);
+    let read = (&mut stream).take(cap as u64).read_to_end(&mut raw);
     if read.is_err() && raw.is_empty() {
         return None;
     }
