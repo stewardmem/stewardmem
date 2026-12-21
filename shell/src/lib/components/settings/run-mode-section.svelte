@@ -90,6 +90,10 @@
 
 	async function apply(kind: 'app' | 'service' | 'external'): Promise<void> {
 		if (!inTauri() || busy) return;
+		if (kind === 'app') {
+			await uninstall();
+			return;
+		}
 		const { invoke } = await import('@tauri-apps/api/core');
 		busy = true;
 		outcome = null;
@@ -110,11 +114,6 @@
 				return;
 			}
 			await invoke('store_service_posture', { posture: kind });
-			if (kind === 'app') {
-				outcome = { kind: 'ok', sentence: m['settings.runmode.current.app']() };
-				posture = { posture: 'app', url: null, chosen: true };
-				return;
-			}
 			const install = (await invoke('service_install')) as InstallDto;
 			if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
 				outcome = {
