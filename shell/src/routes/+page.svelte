@@ -43,6 +43,7 @@
 	import AnswerActions from '#lib/components/chat/AnswerActions.svelte';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
 	import JobStatus from '#lib/components/JobStatus.svelte';
+	import TerminalPanel from '#lib/components/chat/terminal-panel.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import { followKernel, type WireFault } from '#lib/api/client.js';
 	import {
@@ -1745,6 +1746,7 @@
 			</p>
 		{/if}
 	</form>
+	<TerminalPanel />
 
 	<!-- plan 05 — ADD FROM THIS CHAT: the session footer's one act. It
 	     appears only when a conversation exists (nothing to file from an

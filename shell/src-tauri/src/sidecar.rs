@@ -137,7 +137,7 @@ pub const PROVENANCE_REL: &str = "binaries/SIDECAR_PROVENANCE.json";
 pub const CONSENT_FILE: &str = "consent-v1.json";
 pub const AUTH_FILE: &str = "auth-token";
 pub const LOG_FILE: &str = "brain-server.log";
-const SIDECAR_NAME: &str = "brain-server";
+pub const SIDECAR_NAME: &str = "brain-server";
 
 // ── the pure contract types ────────────────────────────────────────────────
 
@@ -1499,9 +1499,16 @@ pub fn build_command(spec: &SidecarCommand) -> Command {
 /// The parent of the running executable + `brain-server`. In the bundle this
 /// is `Contents/MacOS/brain-server`; the pin feeds the fake bundle path.
 pub fn resolve_sidecar_path(exe: &Path) -> PathBuf {
-    exe.parent()
-        .unwrap_or_else(|| Path::new(""))
-        .join(SIDECAR_NAME)
+    resolve_bundled_path(exe, SIDECAR_NAME)
+}
+
+fn resolve_bundled_path(exe: &Path, name: &str) -> PathBuf {
+    exe.parent().unwrap_or_else(|| Path::new("")).join(name)
+}
+
+pub fn bundled(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(resolve_bundled_path(&exe, name)).filter(|path| path.is_file())
 }
 
 // ── the bounded wait and lifecycle ─────────────────────────────────────────

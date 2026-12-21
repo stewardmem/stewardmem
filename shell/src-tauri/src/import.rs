@@ -31,7 +31,6 @@
 //!   merge measured ~6 s) but finite.
 
 use std::collections::VecDeque;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
@@ -40,7 +39,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::jobs_report::{self, Job, JobReportError, Progress};
-use crate::lines::{Line, Lines};
+use crate::lines::{Line, Lines, Pipe, pump};
 use crate::sidecar;
 
 /// The only directory an import source may live in (the documented OpenClaw
@@ -163,12 +162,7 @@ pub(crate) fn ensure_distinct(source: &Path, target: &Path) -> Result<(), String
 }
 
 fn resolve_sidecar() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|error| format!("current_exe: {error}"))?;
-    let sidecar = sidecar::resolve_sidecar_path(&exe);
-    if !sidecar.is_file() {
-        return Err("import_sidecar_missing".to_string());
-    }
-    Ok(sidecar)
+    sidecar::bundled(sidecar::SIDECAR_NAME).ok_or_else(|| "import_sidecar_missing".to_string())
 }
 
 /// What the Settings surface renders. `report` is the tool's OWN JSON
@@ -199,22 +193,6 @@ fn noted(result: Result<(), JobReportError>) {
     if let Err(error) = result {
         eprintln!("{}", error.code());
     }
-}
-
-enum Pipe {
-    Out(Vec<u8>),
-    Err(Vec<u8>),
-}
-
-fn pump(mut from: impl Read + Send + 'static, wrap: fn(Vec<u8>) -> Pipe, to: mpsc::Sender<Pipe>) {
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = from.read(&mut buf) {
-            if n == 0 || to.send(wrap(buf[..n].to_vec())).is_err() {
-                break;
-            }
-        }
-    });
 }
 
 const STDERR_TAIL_LINES: usize = 12;

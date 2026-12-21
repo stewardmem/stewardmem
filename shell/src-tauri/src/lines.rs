@@ -1,3 +1,6 @@
+use std::io::Read;
+use std::sync::mpsc;
+
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +32,6 @@ impl Lines {
         out
     }
 
-    #[cfg(not(feature = "mas"))]
     pub fn finish(&mut self) -> Option<Line> {
         (self.over || !self.pending.is_empty()).then(|| self.take())
     }
@@ -45,4 +47,24 @@ impl Lines {
         self.over = false;
         line
     }
+}
+
+pub enum Pipe {
+    Out(Vec<u8>),
+    Err(Vec<u8>),
+}
+
+pub fn pump(
+    mut from: impl Read + Send + 'static,
+    wrap: fn(Vec<u8>) -> Pipe,
+    to: mpsc::Sender<Pipe>,
+) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 || to.send(wrap(buf[..n].to_vec())).is_err() {
+                break;
+            }
+        }
+    });
 }

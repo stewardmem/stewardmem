@@ -78,7 +78,8 @@ const GERMAN_LOANWORDS = new Set([
 	// UI2 S13: the About pane's ONE version line is placeholders + the brand
 	// + "Kernel" (the German technical term) — identical to en by nature.
 	'settings.about.line',
-	'resident.notice.ok'
+	'resident.notice.ok',
+	'term.title'
 ]);
 // (M3-a: the overview.*/models.* entries retired with their keys — a
 // loanword entry for a key no catalog carries would be dead cover.)
@@ -132,7 +133,8 @@ const FRENCH_LOANWORDS = new Set([
 	// word for minutes — a cognate, not a copy.
 	'today.kind.ticket',
 	'today.minutes',
-	'resident.notice.ok'
+	'resident.notice.ok',
+	'term.title'
 ]);
 
 const SPANISH_LOANWORDS = new Set([
@@ -160,7 +162,8 @@ const SPANISH_LOANWORDS = new Set([
 	// The day sheet (2026-12-13): "Ticket" and "Chat" are the established
 	// Spanish service-desk loanwords — the words the trade uses.
 	'today.kind.ticket',
-	'today.kind.chat'
+	'today.kind.chat',
+	'term.title'
 ]);
 
 const DUTCH_LOANWORDS = new Set([
@@ -207,7 +210,8 @@ const DUTCH_LOANWORDS = new Set([
 	// Dutch service-desk loanwords — the words the trade uses.
 	'today.kind.ticket',
 	'today.kind.chat',
-	'resident.notice.ok'
+	'resident.notice.ok',
+	'term.title'
 ]);
 
 const LOANWORD_LISTS: Readonly<Record<string, ReadonlySet<string>>> = {

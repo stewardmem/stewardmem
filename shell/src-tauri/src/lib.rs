@@ -81,6 +81,7 @@ mod resident;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
 mod talk;
+mod term;
 mod token;
 
 #[cfg(test)]
@@ -113,6 +114,8 @@ mod service_pins;
 mod sidecar_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod single_instance_pins;
+#[cfg(test)]
+mod term_pins;
 #[cfg(test)]
 mod token_pins;
 #[cfg(all(test, not(feature = "mas")))]
@@ -797,6 +800,7 @@ pub fn run() {
         .manage(resident::Resident::new(build_channel()))
         .manage(deep_link::PendingLink::default())
         .manage(jobs::JobStream::default())
+        .manage(term::Terminal::default())
         .on_window_event(resident::on_window_event)
         .plugin(
             WindowStateBuilder::default()
@@ -984,6 +988,10 @@ pub fn run() {
             talk::talk_listen,
             talk::talk_stop,
             talk::talk_available,
+            term::term_commands,
+            term::term_run,
+            term::term_send,
+            term::term_stop,
             #[cfg(not(feature = "mas"))]
             service_install,
             #[cfg(not(feature = "mas"))]
@@ -1030,6 +1038,7 @@ pub fn run() {
             ..
         } => resident::on_reopen(handle, has_visible_windows),
         tauri::RunEvent::Exit => {
+            handle.state::<term::Terminal>().stop();
             // Only the child this process spawned is held; an attached kernel
             // is not ours to stop. A kill failure is the one thing the exit
             // path can still say out loud.

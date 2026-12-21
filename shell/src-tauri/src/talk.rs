@@ -17,7 +17,7 @@ use tauri::Emitter;
 
 /// The event the page listens for.
 pub const EVENT: &str = "talk://event";
-const HELPER: &str = "shell-talk";
+pub const HELPER: &str = "shell-talk";
 /// The most text one event carries; a question longer than this is cut.
 const MAX_TEXT: usize = 4_000;
 
@@ -67,7 +67,7 @@ pub fn parse_line(line: &str) -> Option<TalkEvent> {
 
 /// A language tag such as `en`, `nl-NL` or `pt_BR`, and nothing else: it
 /// starts with a letter, so it can never read as one of the helper's flags.
-fn valid_locale(locale: &str) -> bool {
+pub fn valid_locale(locale: &str) -> bool {
     (2..=16).contains(&locale.len())
         && locale.starts_with(|c: char| c.is_ascii_alphabetic())
         && locale
@@ -76,13 +76,7 @@ fn valid_locale(locale: &str) -> bool {
 }
 
 fn helper_path() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|error| format!("current_exe: {error}"))?;
-    let path = exe.parent().unwrap_or_else(|| Path::new("")).join(HELPER);
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err("talk_unavailable".to_string())
-    }
+    crate::sidecar::bundled(HELPER).ok_or_else(|| "talk_unavailable".to_string())
 }
 
 struct Run {

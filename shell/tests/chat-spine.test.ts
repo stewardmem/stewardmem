@@ -1248,7 +1248,12 @@ describe('the envelope law', () => {
 		// store, the status line under the composer and in the import
 		// section, and 13 keys × five locales → 1_863_937 (+994). Named act,
 		// midpoint moves.
-		const R0_BASELINE = 1_863_937;
+		//
+		// AND AGAIN (M27-3, the terminal panel): the panel under the composer
+		// (the program picker, its one text field, the output lines), its
+		// store, and 14 keys × five locales → 1_866_013 (+2,076), measured on
+		// two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_866_013;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

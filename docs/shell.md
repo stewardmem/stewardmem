@@ -217,12 +217,27 @@ the page; if that stream ends, a second line names why
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
 
+## The terminal
+
+Under the chat composer, the desktop app's **Terminal** runs one of the
+programs inside the app and shows what it prints, line by line. There are two:
+**Bundled kernel version** (`brain-server --version`) and **Talk language**
+(`shell-talk status --locale <language>`). The text field is the language, or,
+while a program runs, one line for it to read; it is never run as a command,
+and nothing outside the app runs. A line of JSON shows as its fields, one per
+line. A line over 1 MiB is left out and named (`term_line_over_cap`), a program
+that ends on a signal is named with the signal and what to do next
+(`term_child_dead`), and an unknown program is refused (`term_command_unknown`).
+The program gets none of the app's environment.
+
 ## What the shell never does
 
 - No business logic: a decision lives in the kernel or it does not exist.
 - No second raw-fetch path: reads go through the generated typed client;
   only the chat spine streams. The desktop app's core holds the job stream;
   the page still streams only the chat.
+- No command line: the terminal runs only the programs inside the app, each
+  with its own fixed arguments.
 - No silent fallback: when the kernel refuses, the surface shows the
   refusal, never a queue that quietly emptied.
 - No offline content presented as live: cached metadata is named as cached,
