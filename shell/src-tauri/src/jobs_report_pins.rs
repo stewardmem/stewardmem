@@ -268,6 +268,27 @@ fn a_refused_import_fails_its_job_by_exit_code() {
 }
 
 #[test]
+fn the_stderr_tail_keeps_the_last_twelve_lines_oldest_first() {
+    let outcome = import::run_sidecar(
+        Path::new("/bin/sh"),
+        &shell(
+            "i=1; while [ $i -le 15 ]; do echo \"import: line $i\" >&2; i=$((i+1)); done; exit 3",
+        ),
+        Duration::from_secs(20),
+        None,
+    )
+    .expect("ran");
+    assert_eq!(outcome.state, "refused");
+    assert_eq!(outcome.exit_code, Some(3));
+    let expected: Vec<String> = (4..=15).map(|n| format!("import: line {n}")).collect();
+    assert_eq!(outcome.stderr_tail, expected);
+    assert_eq!(
+        outcome.stderr_tail.last().map(String::as_str),
+        Some("import: line 15")
+    );
+}
+
+#[test]
 fn a_refused_report_leaves_the_import_running() {
     let (port, seen) = kernel("401 Unauthorized", "");
     let outcome = import::run_sidecar(
