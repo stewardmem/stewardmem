@@ -151,6 +151,11 @@ note and still live in the kernel: `held_folders` lists those. A grant another
 caller made is shown in the kernel's list and never read by the app. The page
 holds no dialog or file permission.
 
+The store import reads a file only inside such a grant. The first time it is
+used, the app records the OpenClaw workspace as a grant of its own
+(`via: legacy_workspace`); a person who removes that grant has removed the
+workspace from the import, and the app does not record it again.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

@@ -8,12 +8,11 @@
 //!
 //! ## The laws
 //!
-//! - **The source is named, documented, and fenced.** The import reads the
-//!   OpenClaw workspace only (`~/.openclaw/workspace/`, the path the D3
-//!   detection already lists by metadata) — a path outside it is refused
-//!   before any process runs. The sidecar itself re-refuses anything its
-//!   laws reject; this fence is the APP's own, so the webview can never
-//!   point the tool at an arbitrary file.
+//! - **The source is fenced by grants.** The import reads a file inside a
+//!   live workspace grant this app made: the OpenClaw workspace, recorded on
+//!   first use, or a folder the person picked. A path outside them is
+//!   refused before any process runs, so the webview can never point the
+//!   tool at an arbitrary file.
 //! - **The target is the app's own kernel store**, resolved the same way
 //!   the service core resolves it (`<app_data_dir>/kernel/brain.db`) and
 //!   required to EXIST (the tool refuses to create a target — the kernel's
@@ -38,12 +37,12 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::grants::{self, Kind};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::lines::{Line, Lines, Pipe, pump};
 use crate::sidecar;
 
-/// The only directory an import source may live in (the documented OpenClaw
-/// workspace the D3 detection lists).
+/// The documented OpenClaw workspace the D3 detection lists.
 fn workspace_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let home = app
@@ -53,28 +52,61 @@ fn workspace_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(home.join(".openclaw").join("workspace"))
 }
 
-/// Fail-closed fence: the source must be an existing regular file INSIDE the
-/// documented workspace. The error strings name the refusal; none quotes the
-/// unvalidated input beyond the path itself (the user chose that path).
-fn validate_source(app: &tauri::AppHandle, source: &str) -> Result<PathBuf, String> {
+pub(crate) fn admit_source(source: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let path = PathBuf::from(source);
     if !path.is_absolute() {
         return Err("import_source_not_absolute".to_string());
     }
-    let workspace = workspace_dir(app)?;
     let canon_source = path
         .canonicalize()
         .map_err(|_| "import_source_missing".to_string())?;
-    let canon_workspace = workspace
-        .canonicalize()
-        .map_err(|_| "import_workspace_missing".to_string())?;
-    if !canon_source.starts_with(&canon_workspace) {
+    if !roots.iter().any(|root| canon_source.starts_with(root)) {
         return Err("import_source_outside_workspace".to_string());
     }
     if !canon_source.is_file() {
         return Err("import_source_not_a_file".to_string());
     }
     Ok(canon_source)
+}
+
+const LEGACY_RECORDED: &str = "legacy_workspace";
+
+pub(crate) fn first_use(
+    ledger: &Path,
+    root: Option<String>,
+    record: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let marker = ledger.join(LEGACY_RECORDED);
+    let Some(root) = root.filter(|_| !marker.exists()) else {
+        return Ok(());
+    };
+    record(&root)?;
+    std::fs::write(&marker, b"").map_err(|_| "grant_ledger_unwritable".to_string())
+}
+
+fn record_workspace(ledger: &Path, root: &str) -> Result<(), String> {
+    match grants::record(ledger, root, Kind::Workspace, LEGACY_RECORDED) {
+        Ok(_) => Ok(()),
+        Err(code) if code == "grant_already_held" => grants::live(Kind::Workspace)?
+            .into_iter()
+            .find(|row| row.root == root && row.via == LEGACY_RECORDED)
+            .ok_or(code)
+            .and_then(|row| grants::mark_own(ledger, &row.id, root)),
+        Err(code) => Err(code),
+    }
+}
+
+fn validate_source(app: &tauri::AppHandle, source: &str) -> Result<PathBuf, String> {
+    let ledger = grants::ledger_dir(app)?;
+    let workspace = workspace_dir(app)
+        .ok()
+        .and_then(|dir| grants::canonical_root(&dir).ok());
+    first_use(&ledger, workspace, |root| record_workspace(&ledger, root))?;
+    let roots: Vec<PathBuf> = grants::held(&ledger, Kind::Workspace)?
+        .into_iter()
+        .map(|row| PathBuf::from(row.root))
+        .collect();
+    admit_source(source, &roots)
 }
 
 /// The import target, resolved from the posture the app can VOUCH for.

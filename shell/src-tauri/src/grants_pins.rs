@@ -138,3 +138,94 @@ fn the_page_holds_no_dialog_or_file_permission() {
     }
     assert!(scanned > 20, "the scan read the shell's sources");
 }
+
+#[cfg(not(feature = "mas"))]
+mod legacy {
+    use std::cell::Cell;
+    use std::fs;
+
+    use super::scratch;
+    use crate::import::{admit_source, first_use};
+
+    #[test]
+    fn the_three_source_refusals_still_fire() {
+        let dir = scratch("refusals");
+        let workspace = dir.join("workspace");
+        fs::create_dir_all(workspace.join("nested")).expect("fixture");
+        fs::write(dir.join("outside.db"), b"x").expect("fixture");
+        let roots = [workspace.canonicalize().expect("fixture")];
+        let refused = |source: &str| admit_source(source, &roots).expect_err("refused");
+        assert_eq!(refused("relative/brain.db"), "import_source_not_absolute");
+        assert_eq!(
+            refused(&dir.join("outside.db").display().to_string()),
+            "import_source_outside_workspace"
+        );
+        assert_eq!(
+            refused(&workspace.join("nested").display().to_string()),
+            "import_source_not_a_file"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_inside_a_second_picked_grant_is_accepted_and_one_beside_it_is_not() {
+        let dir = scratch("second");
+        let workspace = dir.join("workspace");
+        let picked = dir.join("Picked");
+        let twin = dir.join("Picked2");
+        for folder in [&workspace, &picked, &twin] {
+            fs::create_dir_all(folder).expect("fixture");
+        }
+        fs::write(picked.join("notes.db"), b"x").expect("fixture");
+        fs::write(twin.join("notes.db"), b"x").expect("fixture");
+        fs::write(dir.join("beside.db"), b"x").expect("fixture");
+        let roots = [
+            workspace.canonicalize().expect("fixture"),
+            picked.canonicalize().expect("fixture"),
+        ];
+        let inside = picked.join("notes.db");
+        assert_eq!(
+            admit_source(&inside.display().to_string(), &roots).expect("inside a grant"),
+            inside.canonicalize().expect("fixture")
+        );
+        for beside in [twin.join("notes.db"), dir.join("beside.db")] {
+            assert_eq!(
+                admit_source(&beside.display().to_string(), &roots).expect_err("beside"),
+                "import_source_outside_workspace"
+            );
+        }
+        let climbing = picked.join("..").join("beside.db");
+        assert_eq!(
+            admit_source(&climbing.display().to_string(), &roots).expect_err("climbing"),
+            "import_source_outside_workspace"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_legacy_workspace_is_recorded_on_first_use_only() {
+        let ledger = scratch("first-use");
+        let calls = Cell::new(0);
+        let record = |root: &str| {
+            assert_eq!(root, "/Users/ada/.openclaw/workspace");
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        first_use(&ledger, None, record).expect("no workspace: nothing to record");
+        assert_eq!(calls.get(), 0);
+        let root = || Some("/Users/ada/.openclaw/workspace".to_string());
+        first_use(&ledger, root(), record).expect("the first use records");
+        first_use(&ledger, root(), record).expect("a later use records nothing");
+        assert_eq!(calls.get(), 1);
+        let failing = scratch("first-use-down");
+        let down = |_: &str| Err("grant_unreachable".to_string());
+        assert_eq!(
+            first_use(&failing, root(), down).expect_err("the kernel did not answer"),
+            "grant_unreachable"
+        );
+        first_use(&failing, root(), record).expect("the next use records");
+        assert_eq!(calls.get(), 2);
+        fs::remove_dir_all(&ledger).ok();
+        fs::remove_dir_all(&failing).ok();
+    }
+}

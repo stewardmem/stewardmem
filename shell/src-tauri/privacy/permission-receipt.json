@@ -20,7 +20,7 @@
 				"the kernel's auth-token and brain-server.log in the app data folder",
 				"direct channel: com.stewardmem.shell.service.plist in ~/Library/LaunchAgents, when the person chooses the background service",
 				"direct channel: the reranking model in the app data folder, when the person turns it on",
-				"one record per folder the person picked, in grants in the app data folder"
+				"one record per folder grant it made, the OpenClaw workspace or a folder the person picked, in grants in the app data folder"
 			],
 			"connects": [
 				"direct channel: its kernel at 127.0.0.1:8765",
@@ -53,7 +53,8 @@
 				"audit-chain.key beside the store",
 				"auth-token in that data folder, and when that file last changed",
 				"the search model, in the Hugging Face cache of this account or, on the store channel, in the data folder",
-				"direct channel: the reranking model in the data folder, when the person turned it on"
+				"direct channel: the reranking model in the data folder, when the person turned it on",
+				"direct channel: a store the person imports, inside the OpenClaw workspace or a folder they picked"
 			],
 			"writes": [
 				"its own store in the data folder the app gives it: brain.db, one brain-<domain>.db per extra domain, and the copy it makes before it upgrades an old store",
