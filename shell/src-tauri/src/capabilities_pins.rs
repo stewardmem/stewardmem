@@ -2,6 +2,7 @@ use brain_shell_native::{Capabilities, NativeError};
 use serde_json::json;
 
 use super::capabilities::{CapabilitiesRefusal, at_least_27_3, platform_capabilities};
+use super::resident::resident_default;
 
 fn kit(live_activities: bool, needs_macos_27_3: bool) -> Result<Capabilities, NativeError> {
     Ok(Capabilities {
@@ -73,7 +74,7 @@ fn a_version_it_cannot_read_is_no_capability() {
 }
 
 #[test]
-fn the_answer_has_four_fields_and_nothing_else() {
+fn the_answer_has_five_fields_and_nothing_else() {
     let told =
         serde_json::to_value(platform_capabilities("27.3", "mas", kit(true, false))).expect("json");
     assert_eq!(
@@ -83,8 +84,22 @@ fn the_answer_has_four_fields_and_nothing_else() {
             "build_channel": "mas",
             "live_activities": true,
             "siri": true,
+            "resident_default": true,
         })
     );
+}
+
+#[test]
+fn the_resident_default_is_the_resident_modules_for_each_channel() {
+    for channel in ["mas", "direct"] {
+        let told = platform_capabilities("27.3", channel, kit(true, false));
+        assert_eq!(
+            told.resident_default,
+            resident_default(channel),
+            "{channel}"
+        );
+        assert!(told.resident_default, "{channel}");
+    }
 }
 
 #[cfg(target_os = "macos")]

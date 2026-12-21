@@ -15,6 +15,7 @@ const DECISION_AND_DETAIL_ROUTES = [
 	'/decisions',
 	'/decisions/[id]',
 	'/recall/[trace_id]/trace',
+	'/record/[id]',
 	// The settings PAGE (2026-10-30, the dsh-UX round): opened from the
 	// sidebar FOOT and the native StewardMem → Settings… ⌘, item — a
 	// preferences surface, not a panel-list entry (the operator's call:
@@ -343,6 +344,16 @@ const ROUTE_ROWS: readonly RouteRow[] = [
 			// read (trace replay + DSAR are operator surfaces, per the kernel's
 			// own table comment).
 			kernel: { '/recall/{trace_id}/trace': 'Admin' },
+			mutates: null
+		}
+	},
+	{
+		route: '/record/[id]',
+		because:
+			'one memory in its reading shape, the form the mirrored file carries; a ' +
+			'`stewardmem://record/<id>` link lands here (M27-2).',
+		authz: {
+			kernel: { '/ump/file/{id}': 'Read' },
 			mutates: null
 		}
 	},

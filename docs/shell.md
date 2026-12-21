@@ -111,8 +111,9 @@ Settings is a full page at `/settings`, with three categories:
 
 - **General**: the session locale (five languages: English, German,
   Spanish, French, Dutch), how StewardMem runs (the gate's one-time
-  decision, re-runnable as a section, with its detection cards), and the
-  workspace import.
+  decision, re-runnable as a section, with its detection cards), whether
+  closing the window keeps StewardMem in the menu bar, and the workspace
+  import.
 - **About** — version facts and, on the desktop app, the software update.
 - **Advanced**: read-only fact surfaces (the retrieval model's facts, the
   rerank tier's facts, the signal section), and one collapsed **Advanced**
@@ -130,9 +131,10 @@ review queue's readable states are pinned by tests.
 
 ## What this Mac can do
 
-The desktop app answers one command, `platform_capabilities`, with four
-fields: `os_version`, `build_channel` (`direct` or `mas`), `live_activities`
-and `siri`. Both flags are false below macOS 27.3. From 27.3 on
+The desktop app answers one command, `platform_capabilities`, with five
+fields: `os_version`, `build_channel` (`direct` or `mas`), `live_activities`,
+`siri` and `resident_default`, which is true on both channels and is the menu-bar
+setting's default. Both flags are false below macOS 27.3. From 27.3 on
 `live_activities` is the answer macOS itself gives, so it is also false when the
 person has switched Live Activities off. A version the app cannot read is
 reported as `os_version_unreadable`, and then both flags are false. A browser
@@ -165,6 +167,36 @@ with a sandbox. No extension ships yet.
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy
 permissions it uses. A process without a row fails the unit pins.
+
+## The menu bar and `stewardmem://` links
+
+The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
+status line (**No activity**), **Settings…** and **Quit**. Closing the window
+hides it and leaves StewardMem in the menu bar; **Show** or a click on the Dock
+icon brings it back. Settings → General → **Keep in the menu bar** turns this
+off, and then closing the window quits. In the App Store edition the first close
+says once: "StewardMem stays in the menu bar. Quit to stop it." Quit reads
+**Quit and Stop Memory** when the app started the memory itself, and **Quit
+(Memory Keeps Running)** when the memory runs as a background service or was
+already running. In the direct edition a second launch hands its arguments to
+the running app and exits.
+
+The app opens five kinds of link:
+
+| Link | Opens |
+|---|---|
+| `stewardmem://record/<id>` | one memory; the id is 1 to 19 digits |
+| `stewardmem://recall?q=<text>` | Memory, searching for the text |
+| `stewardmem://job/<id>` | the chat, with the job's 26-character id |
+| `stewardmem://settings/<section>` | Settings at that section; an unknown section opens Settings |
+| `stewardmem://capture?text=<text>` | the chat, with the text in the composer; nothing is sent |
+
+Text is at most 480 bytes once decoded, and a whole link at most 2,048 bytes.
+The app's Rust core parses the link and refuses anything else with a code:
+`deep_link_too_long`, `deep_link_scheme_refused`, `deep_link_host_refused`,
+`deep_link_id_invalid`, `deep_link_query_invalid`, `deep_link_query_too_long`
+or `deep_link_capture_empty`. The page receives only the parsed value, and it
+holds no permission over the menu-bar item.
 
 ## What the shell never does
 

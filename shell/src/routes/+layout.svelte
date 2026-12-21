@@ -9,6 +9,10 @@
 	import { loadSystemSymbols } from '#lib/system-symbols.svelte.js';
 	import AppShell from '#lib/components/AppShell.svelte';
 	import KernelGate from '#lib/components/KernelGate.svelte';
+	import ResidentNotice from '#lib/components/ResidentNotice.svelte';
+	import { menuBar } from '#lib/shell/menu-bar.svelte.js';
+	import { startDeepLinks } from '#lib/shell/deep-link.svelte.js';
+	import { onMount } from 'svelte';
 
 	// Native platform feel: <html data-platform> keys the design tokens, and
 	// form controls stay NATIVE (the OS webview draws its own popups/combos).
@@ -28,6 +32,11 @@
 	// D7: the runtime token handoff (Tauri command → memory only).
 	void bootstrapToken();
 
+	onMount(() => {
+		void menuBar.start();
+		return startDeepLinks();
+	});
+
 	let { children } = $props();
 </script>
 
@@ -38,3 +47,4 @@
 		{@render children()}
 	</AppShell>
 </KernelGate>
+<ResidentNotice />

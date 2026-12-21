@@ -233,6 +233,7 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		// echo rendered as read-only facts in every edition.
 		'rerank',
 		'locale',
+		'menu-bar',
 		// 2026-12-17: Settings → Appearance, its own category.
 		'appearance',
 		'runmode',

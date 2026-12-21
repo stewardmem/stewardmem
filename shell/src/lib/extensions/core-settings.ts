@@ -17,6 +17,7 @@ import RunModeSection from '#lib/components/settings/run-mode-section.svelte';
 import ImportSection from '#lib/components/settings/import-section.svelte';
 import IngestSection from '#lib/components/settings/ingest-section.svelte';
 import AppearanceSection from '#lib/components/settings/appearance-section.svelte';
+import MenuBarSection from '#lib/components/settings/menu-bar-section.svelte';
 import type { ExtensionManifest } from './types.js';
 
 export const coreSettings: ExtensionManifest = {
@@ -35,6 +36,7 @@ export const coreSettings: ExtensionManifest = {
 			// ride here for a kernel the app does not own (P-9).
 			{ id: 'rerank', component: RerankSection, category: 'advanced' },
 			{ id: 'locale', component: LocaleSection, category: 'general' },
+			{ id: 'menu-bar', component: MenuBarSection, category: 'general' },
 			// Light or dark, a colour theme, fonts and text size (2026-12-17):
 			// its own pane, as in System Settings.
 			{ id: 'appearance', component: AppearanceSection, category: 'appearance' },

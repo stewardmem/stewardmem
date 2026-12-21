@@ -18,7 +18,7 @@
  * exact-set assertion and the sweep's coverage assertion until both artifacts
  * are given the route — growth is fail-closed on both.
  */
-export const ROUTE_FLOOR = 11;
+export const ROUTE_FLOOR = 12;
 
 /**
  * The measured census. M3-a (2026-10-22, plan `21_CHAT_FIRST_IA`) made the
@@ -48,6 +48,7 @@ export const CENSUS_ROUTES = [
 	'/journey',
 	'/recall',
 	'/recall/[trace_id]/trace',
+	'/record/[id]',
 	'/review',
 	'/settings',
 	'/today'

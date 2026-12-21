@@ -1,0 +1,42 @@
+import { expect, test } from '@playwright/test';
+
+const kernelUrl = `http://127.0.0.1:${process.env['E2E_KERNEL_PORT'] ?? 8799}`;
+const JOB = '01JF8Z5Q2K7M9N3P4R6S8T0VXW';
+
+test('the five link shapes land on their pages', async ({ page }) => {
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+
+	await page.goto('/app/recall?q=R32%20decision%20explorer');
+	await expect(page.getByTestId('recall-input')).toHaveValue('R32 decision explorer');
+	await expect(page.getByTestId('recall-hit').first()).toBeVisible({ timeout: 15_000 });
+
+	await page.goto('/app/settings?section=update');
+	await expect(page.getByTestId('settings-about')).toBeVisible();
+	await expect(page.getByTestId('settings-section-update')).toBeAttached();
+
+	await page.goto('/app/?capture=Call%20Dana');
+	await expect(page.getByTestId('chat-composer')).toHaveValue('Call Dana');
+	await expect(page).toHaveURL(/\/app\/?$/);
+
+	await page.goto(`/app/?job=${JOB}`);
+	await expect(page.getByTestId('chat-composer')).toBeVisible();
+
+	const manifest = (await (await fetch(`${kernelUrl}/ump/manifest?limit=50`)).json()) as {
+		ids: { id: number }[];
+	};
+	expect(manifest.ids.length, 'the bootstrap seeded at least one memory').toBeGreaterThan(0);
+	const ids = manifest.ids.map((entry) => entry.id);
+	const seeded = await Promise.all(
+		ids.map(async (id) => ({ id, body: await (await fetch(`${kernelUrl}/ump/file/${id}`)).text() }))
+	);
+	const seed = seeded.find((file) => file.body.includes('R32 e2e seed'));
+	expect(seed, 'the seeded memory is in the manifest').toBeDefined();
+	await page.goto(`/app/record/${seed?.id}`);
+	await expect(page.getByTestId('record-view')).toContainText('R32 e2e seed');
+
+	await page.goto('/app/record/999999999');
+	await expect(page.getByTestId('record-not-found')).toBeVisible();
+
+	expect(errors).toEqual([]);
+});

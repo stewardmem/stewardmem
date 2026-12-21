@@ -583,12 +583,19 @@ fn the_shell_has_no_shell_plugin() {
     // it the overlay titlebar's drag regions are silently denied (measured on
     // the clean VM: neither the window nor the dialog could move). The law is
     // the EXACT two-permission set: a third permission — or a swap — is a new
-    // named act, never a drift.
-    let mut granted: Vec<&str> = permissions
+    // named act, never a drift. M27-2 added deny entries only, every one of
+    // them the tray's (`resident_pins` holds that set).
+    let (denied, mut granted): (Vec<&str>, Vec<&str>) = permissions
         .iter()
         .map(|value| value.as_str().expect("a permission is a string"))
-        .collect();
+        .partition(|name| name.contains(":deny-"));
     granted.sort_unstable();
+    assert!(
+        denied
+            .iter()
+            .all(|name| name.starts_with("core:tray:deny-")),
+        "{denied:?}"
+    );
     assert_eq!(
         granted,
         vec!["core:default", "core:window:allow-start-dragging"],

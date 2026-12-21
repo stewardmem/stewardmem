@@ -95,6 +95,8 @@
 	import { getLocale } from '$paraglide/runtime.js';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { captureFrom } from '#lib/shell/deep-link.svelte.js';
 
 		interface Turn {
 			id: number;
@@ -271,6 +273,13 @@
 	let composerEl = $state<HTMLTextAreaElement | null>(null);
 	$effect(() => {
 		composerEl?.focus();
+	});
+
+	$effect(() => {
+		if (!page.url.searchParams.has('capture')) return;
+		const captured = captureFrom(page.url.searchParams);
+		if (captured !== null) composer = captured;
+		void goto(resolve('/'), { replaceState: true });
 	});
 
 	// "New chat" in the sidebar bumps the conversation epoch; this surface

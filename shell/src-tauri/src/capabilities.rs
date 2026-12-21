@@ -16,6 +16,7 @@ pub struct PlatformCapabilities {
     pub build_channel: &'static str,
     pub live_activities: bool,
     pub siri: bool,
+    pub resident_default: bool,
 }
 
 pub fn at_least_27_3(version: &str) -> Result<bool, CapabilitiesRefusal> {
@@ -45,6 +46,7 @@ pub fn platform_capabilities(
         build_channel: channel,
         live_activities: held.is_some_and(|kit| kit.live_activities),
         siri: held.is_some(),
+        resident_default: crate::resident::resident_default(channel),
     }
 }
 

@@ -1238,7 +1238,12 @@ describe('the envelope law', () => {
 		// panel, store and button), Talk (the listen-ask-read loop, its button
 		// and failure line), and 12 keys × five locales → 1_858_511 (+4,135).
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_858_511;
+		//
+		// AND AGAIN (M27-2, the resident shell): the Settings back arrow
+		// (1_859_046 at 4656f7c8, +535), then the link router, the menu-bar
+		// setting and its first-close notice, the one-memory page, and 9 keys
+		// × five locales → 1_862_943 (+3,897). Named act, midpoint moves.
+		const R0_BASELINE = 1_862_943;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

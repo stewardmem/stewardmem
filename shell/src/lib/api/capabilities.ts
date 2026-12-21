@@ -6,6 +6,7 @@ export type PlatformCapabilities = {
 	build_channel: BuildChannel;
 	live_activities: boolean;
 	siri: boolean;
+	resident_default: boolean;
 };
 
 let asked: Promise<PlatformCapabilities> | undefined;
@@ -18,5 +19,5 @@ async function ask(): Promise<PlatformCapabilities> {
 	const told = await native<PlatformCapabilities>('platform_capabilities');
 	if (told) return told;
 	const build_channel = await buildChannel();
-	return { os_version: '', build_channel, live_activities: false, siri: false };
+	return { os_version: '', build_channel, live_activities: false, siri: false, resident_default: false };
 }

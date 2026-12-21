@@ -552,6 +552,8 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.origin.invalid': 'law',
 	'settings.origin.hint': 'hint',
 	'settings.locale.label': 'label',
+	'settings.menubar.label': { kind: 'label', max: 4 },
+	'settings.menubar.hint': 'hint',
 	'settings.token.heading': 'label',
 	'settings.token.label': 'label',
 	'settings.token.hint': 'hint',

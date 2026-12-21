@@ -17,9 +17,10 @@
 	// "Add memory" files a PROPOSAL. It never writes a memory: the candidate
 	// waits in Review until a human approves it, which is the product's law
 	// and the reason the button goes to /ingest/proposal and nowhere else.
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { PlusIcon, SearchIcon } from '#lib/icons.js';
 	import { client } from '#lib/api/client.js';
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
@@ -104,8 +105,21 @@
 	});
 	onDestroy(() => setStatusContext(null));
 
-	async function run(event: SubmitEvent): Promise<void> {
+	$effect(() => {
+		const asked = page.url.searchParams.get('q');
+		if (asked === null || asked.trim().length === 0) return;
+		untrack(() => {
+			query = asked;
+			void search();
+		});
+	});
+
+	function run(event: SubmitEvent): void {
 		event.preventDefault();
+		void search();
+	}
+
+	async function search(): Promise<void> {
 		const q = query.trim();
 		if (q.length === 0 || busy) return;
 		busy = true;

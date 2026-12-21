@@ -71,12 +71,18 @@ pub mod rerank;
 
 mod appearance;
 mod capabilities;
+mod deep_link;
 mod native_text;
+mod resident;
+#[cfg(not(feature = "mas"))]
+mod single_instance;
 mod talk;
 mod token;
 
 #[cfg(test)]
 mod capabilities_pins;
+#[cfg(test)]
+mod deep_link_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod detect_pins;
 #[cfg(test)]
@@ -91,10 +97,14 @@ mod link_pins;
 mod recall_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod rerank_pins;
+#[cfg(test)]
+mod resident_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod service_pins;
 #[cfg(test)]
 mod sidecar_pins;
+#[cfg(all(test, not(feature = "mas")))]
+mod single_instance_pins;
 #[cfg(test)]
 mod token_pins;
 #[cfg(all(test, not(feature = "mas")))]
@@ -337,9 +347,13 @@ async fn clear_kernel_token() -> Result<(), String> {
 /// start. A refusal is a DTO the gate renders, not a thrown error.
 #[tauri::command]
 async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, String> {
-    tauri::async_runtime::spawn_blocking(move || sidecar::status(&app))
-        .await
-        .map_err(|error| format!("kernel_status task failed: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = sidecar::status(&app);
+        resident::refresh_quit(&app);
+        status
+    })
+    .await
+    .map_err(|error| format!("kernel_status task failed: {error}"))
 }
 
 /// III-3 — start (consent → token → auth file → spawn → bounded wait). The
@@ -356,7 +370,9 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
             );
         }
         let state = app.state::<sidecar::KernelState>();
-        sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS)
+        let started = sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS);
+        resident::refresh_quit(&app);
+        started
     })
     .await
     .map_err(|error| format!("kernel_start task failed: {error}"))
@@ -741,8 +757,24 @@ struct SignalGatewayStatus {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let builder = tauri::Builder::default();
+    #[cfg(not(feature = "mas"))]
+    let builder = if single_instance::may_register(&context.config().identifier) {
+        builder.plugin(tauri_plugin_single_instance::init(
+            single_instance::hand_over,
+        ))
+    } else {
+        eprintln!(
+            "shell: the single-instance socket belongs to another account; this launch runs without it"
+        );
+        builder
+    };
+    let builder = builder
         .manage(sidecar::KernelState::default())
+        .manage(resident::Resident::new(build_channel()))
+        .manage(deep_link::PendingLink::default())
+        .on_window_event(resident::on_window_event)
         .plugin(
             WindowStateBuilder::default()
                 .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
@@ -780,6 +812,7 @@ pub fn run() {
             appearance::restore(&handle);
             let menu = build_native_menu(&handle)?;
             app.set_menu(menu.clone())?;
+            resident::build_tray(&handle)?;
             // The View menu's surface toggles arrive here; muda has already
             // flipped the item on macOS, so `is_checked()` is the click's
             // new state. The webview applies it and answers with
@@ -787,8 +820,12 @@ pub fn run() {
             // checkmarks true to the store.
             let menu_events = menu.clone();
             app.on_menu_event(move |_app, event| {
+                if resident::on_tray_item(_app, event.id().0.as_str()) {
+                    return;
+                }
                 if event.id().0 == "settings" {
                     use tauri::Emitter;
+                    resident::show_main(_app);
                     if let Err(error) = _app.emit("settings://open", ()) {
                         eprintln!("settings menu event could not reach the webview: {error}");
                     }
@@ -907,6 +944,9 @@ pub fn run() {
             kernel_heal_credential,
             build_channel,
             platform_capabilities,
+            deep_link::take_deep_link,
+            resident::resident_sync,
+            resident::resident_hide,
             signal_gateway_status,
             system_accent,
             system_symbols,
@@ -955,10 +995,17 @@ pub fn run() {
             forget_memory,
             shape_forget_command
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building the shell");
-    app.run(|handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|handle, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Opened { urls } => deep_link::deliver(handle, &urls),
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => resident::on_reopen(handle, has_visible_windows),
+        tauri::RunEvent::Exit => {
             // Only the child this process spawned is held; an attached kernel
             // is not ours to stop. A kill failure is the one thing the exit
             // path can still say out loud.
@@ -966,6 +1013,7 @@ pub fn run() {
                 eprintln!("brain-shell: the spawned kernel could not be killed: {error}");
             }
         }
+        _ => {}
     });
 }
 
