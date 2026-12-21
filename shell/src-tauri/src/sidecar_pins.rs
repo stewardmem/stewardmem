@@ -1563,11 +1563,11 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
 }
 
 /// §2 row 9 — the PRIVACY MANIFEST: tracking false, nothing collected, and
-/// the required-reason rows for the APIs the linked binaries measurably
-/// touch (file timestamps for the mtime watcher + the provenance seal; disk
-/// space for the capacity envelope + the health report). Apple's
-/// ITMS-91053 refuses an upload whose manifest misses a category the binary
-/// uses — this pin is the pre-upload witness.
+/// the required-reason rows for the APIs the store edition's processes
+/// call (C617.1: the size, mode and date of files in the app container;
+/// E174.1: brain-afm's free-space check before it writes a model's prepared
+/// form). Apple's ITMS-91053 refuses an upload whose manifest misses a
+/// category the binary uses — this pin is the pre-upload witness.
 #[test]
 fn the_privacy_manifest_declares_the_required_reason_apis() {
     let manifest = include_str!("../privacy/PrivacyInfo.xcprivacy");
@@ -1589,16 +1589,26 @@ fn the_privacy_manifest_declares_the_required_reason_apis() {
             "the manifest must declare {category} (the kernel's measured usage)"
         );
     }
-    for reason in ["DDA9.1", "3B52.1", "E174.1", "85F4.1"] {
-        assert!(
-            manifest.contains(reason),
-            "the manifest must carry required-reason code {reason}"
-        );
-    }
+    let mut reasons: Vec<&str> = manifest
+        .split("<key>NSPrivacyAccessedAPITypeReasons</key>")
+        .skip(1)
+        .flat_map(|row| {
+            let list = row.split("</array>").next().unwrap_or_default();
+            list.split("<string>")
+                .skip(1)
+                .filter_map(|item| item.split("</string>").next())
+        })
+        .collect();
+    reasons.sort_unstable();
+    assert_eq!(
+        reasons,
+        ["C617.1", "E174.1"],
+        "every declared reason must match Apple's text and a use the store edition ships: C617.1 for the metadata of files in the app container, E174.1 for brain-afm's free-space check"
+    );
     for undeclared in ["SystemBootTime", "ActiveKeyboard", "UserDefaults"] {
         assert!(
             !manifest.contains(undeclared),
-            "{undeclared} is measured ABSENT from the linked binaries — declaring it would be a lie"
+            "no shipped code path calls the {undeclared} APIs — declaring it would be a lie"
         );
     }
 }

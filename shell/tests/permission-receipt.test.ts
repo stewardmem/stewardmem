@@ -88,6 +88,17 @@ test('every_required_reason_is_one_the_privacy_manifest_declares', () => {
 	}
 });
 
+test('every_declared_reason_names_a_use_in_the_receipt', () => {
+	const given = receipt.rows.flatMap((row) => row.required_reason_api);
+	for (const [category, reasons] of declared()) {
+		expect(reasons.length, category).toBeGreaterThan(0);
+		const named = given
+			.filter((entry) => entry.category === category)
+			.flatMap((entry) => entry.reasons);
+		for (const reason of reasons) expect(named, `${category} ${reason}`).toContain(reason);
+	}
+});
+
 test('a_process_that_records_says_so', () => {
 	const records = receipt.rows.filter((row) => row.privacy_api.some((api) => /microphone/i.test(api)));
 	expect(records.map((row) => row.process).sort()).toEqual(['brain-shell', 'shell-talk']);

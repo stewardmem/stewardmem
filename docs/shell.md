@@ -166,7 +166,10 @@ with a sandbox. No extension ships yet.
 
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy
-permissions it uses. A process without a row fails the unit pins.
+permissions it uses. A process without a row fails the unit pins. Its
+`required_reason_api` lists are the codes `PrivacyInfo.xcprivacy` declares for
+that process's uses in the App Store edition, the only edition that carries the
+manifest; every declared code must appear in at least one row.
 
 ## The menu bar and `stewardmem://` links
 

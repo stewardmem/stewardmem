@@ -3,30 +3,32 @@
 <!--
   The App Store privacy manifest (PLAN_MAS_FORK §2 row 9). Placed at
   Contents/Resources/PrivacyInfo.xcprivacy by tauri.appstore.conf.json's
-  macOS.files map.
+  macOS.files map. Only the App Store edition carries it.
 
   NSPrivacyTracking false + empty collected-types is the truthful "Data Not
   Collected" posture: the app is local-first; the kernel is the only backend
-  and it runs on this machine's loopback. The required-reason API rows are
-  the measured closure of what the linked binaries actually touch:
+  and it runs on this machine's loopback. Each required-reason code below is
+  a use the store edition's processes make, matched to Apple's text;
+  permission-receipt.json names the process for each.
 
   FileTimestamp
-    DDA9.1 — timestamps/metadata of files inside the app container: the
-             kernel's auth-token mtime watcher (the rotation-without-restart
-             reload), brain.db and the per-domain DBs, the 0700 data root's
-             mode law
-    3B52.1 — timestamps/metadata of files inside the app bundle: the sealed
-             SIDECAR_PROVENANCE.json read and the Mach-O arch walk
+    C617.1: the size, mode or date of files inside the app container.
+            brain-shell checks the auth-token's mode and the size of
+            brain-server.log; brain-server watches when auth-token last
+            changed; brain-afm reads the size and date of each model file
+            in its cache to see whether the prepared form is current, and
+            the size of each file it loads.
   DiskSpace
-    E174.1 — the kernel's capacity envelope checks space before its writes
-             (the 507 capacity_exceeded refusal)
-    85F4.1 — /health/db reports used/total MB, which the app surfaces
+    E174.1: brain-afm skips writing a model's prepared form when the disk
+            has less free space than that form needs.
 
-  Deliberately NOT declared (measured absent): boot time (nothing reads
-  the kernel boot clock; std::time is process-monotonic), the active
-  keyboard, and the defaults store (no linked binary calls the system
-  defaults API; the webview's sessionStorage is WebKit storage, not the
-  app's).
+  Not declared, measured: DDA9.1 (the import section that shows the
+  stores' dates is compiled out of the store build); boot time (sysinfo
+  links mach_absolute_time into brain-server on a CPU-usage path the kernel
+  never takes, since it asks for memory only); the kernel's statfs and
+  fstatfs calls (SQLite reads the file system's type and read-only flag to
+  choose its locking, never the free space); the active keyboard and the
+  defaults store (no shipped binary calls either).
 -->
 <plist version="1.0">
 <dict>
@@ -43,8 +45,7 @@
 			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
-				<string>DDA9.1</string>
-				<string>3B52.1</string>
+				<string>C617.1</string>
 			</array>
 		</dict>
 		<dict>
@@ -53,7 +54,6 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>E174.1</string>
-				<string>85F4.1</string>
 			</array>
 		</dict>
 	</array>
