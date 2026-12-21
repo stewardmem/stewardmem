@@ -62,9 +62,8 @@
 	<!-- The category rail: the macOS System-Settings shape. A nav landmark
 	     named for the screen reader; the current row carries aria-current. -->
 	<nav aria-label={m['settings.title']()} data-testid="settings-rail" class="sm:pt-2">
-		<button type="button" aria-label="Back" data-testid="settings-back" class="mb-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-hover hover:text-foreground" onclick={() => goto(resolve('/'))}>
-			<ArrowLeftIcon class="size-4" />
-			<span>Back</span>
+		<button type="button" aria-label={m['common.back']()} data-testid="settings-back" class="mb-2 grid size-(--row-h) place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-hover hover:text-foreground" onclick={() => goto(resolve('/'))}>
+			<ArrowLeftIcon class="size-4" aria-hidden="true" />
 		</button>
 		<ul class="grid gap-1 sm:sticky sm:top-2">
 			{#each CATEGORIES as cat (cat.id)}
