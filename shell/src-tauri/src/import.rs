@@ -30,6 +30,7 @@
 //!   notarytool wedge lesson); the deadline is generous (a real 8.7k-row
 //!   merge measured ~6 s) but finite.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -216,13 +217,18 @@ fn pump(mut from: impl Read + Send + 'static, wrap: fn(Vec<u8>) -> Pipe, to: mps
     });
 }
 
-fn heard(line: Line, job: Option<&Job>, last: &mut Progress, tail: &mut Vec<String>) {
+const STDERR_TAIL_LINES: usize = 12;
+
+fn heard(line: Line, job: Option<&Job>, last: &mut Progress, tail: &mut VecDeque<String>) {
     let Line::Text(text) = line else { return };
     if let (Some(job), Some(progress)) = (job, jobs_report::map_line(&text)) {
         noted(jobs_report::report(job, &progress));
         *last = progress;
     }
-    tail.push(text);
+    if tail.len() == STDERR_TAIL_LINES {
+        tail.pop_front();
+    }
+    tail.push_back(text);
 }
 
 fn shell_job() -> Option<Job> {
@@ -256,7 +262,7 @@ pub(crate) fn run_sidecar(
     }
     drop(to);
 
-    let mut stderr_lines: Vec<String> = Vec::new();
+    let mut stderr_lines: VecDeque<String> = VecDeque::with_capacity(STDERR_TAIL_LINES);
     let mut stdout_bytes: Vec<u8> = Vec::new();
     let mut lines = Lines::default();
     let mut last = Progress::default();
@@ -312,12 +318,11 @@ pub(crate) fn run_sidecar(
     } else {
         serde_json::from_slice(&stdout_bytes).ok()
     };
-    stderr_lines.truncate(12);
     Ok(ImportOutcome {
         state: state.to_string(),
         report,
         exit_code: Some(exit_code),
-        stderr_tail: stderr_lines,
+        stderr_tail: stderr_lines.into(),
         job: job.map(|job| job.id),
     })
 }
