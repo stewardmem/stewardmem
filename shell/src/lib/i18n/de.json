@@ -74,6 +74,7 @@
   "jobs.progress": "{phase}: {done} von {total}",
   "jobs.ended": "Fortschrittsmeldungen angehalten ({code})",
   "term.title": "Terminal",
+  "term.close": "Terminal schließen",
   "term.command": "Programm",
   "term.command.kernel_version": "Version des mitgelieferten Kernels",
   "term.command.speech_status": "Sprache für Sprechen",

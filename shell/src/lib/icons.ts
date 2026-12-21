@@ -37,6 +37,7 @@ import ShieldCheck from '@lucide/svelte/icons/shield-check';
 import Split from '@lucide/svelte/icons/split';
 import Square from '@lucide/svelte/icons/square';
 import SquarePen from '@lucide/svelte/icons/square-pen';
+import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 import Trash2 from '@lucide/svelte/icons/trash-2';
 import Volume2 from '@lucide/svelte/icons/volume-2';
 import X from '@lucide/svelte/icons/x';
@@ -77,6 +78,7 @@ export const SquareIcon = icon('stop.fill', Square);
 export const MicrophoneIcon = icon('microphone', Mic);
 /** Talk: a spoken conversation with the chat. */
 export const TalkIcon = icon('waveform', AudioLines);
+export const TerminalIcon = icon('apple.terminal', SquareTerminal);
 export const LockIcon = icon('lock', Lock);
 
 // The row under an answer

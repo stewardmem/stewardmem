@@ -74,6 +74,7 @@
   "jobs.progress": "{phase} : {done} sur {total}",
   "jobs.ended": "Les mises à jour de progression sont arrêtées ({code})",
   "term.title": "Terminal",
+  "term.close": "Fermer le terminal",
   "term.command": "Programme",
   "term.command.kernel_version": "Version du kernel inclus",
   "term.command.speech_status": "Langue de Parler",
