@@ -173,6 +173,100 @@ test('a_ghost_uninstall_is_named_not_installed_without_an_error', async () => {
 	expect(outcome.textContent).toContain('Nothing was installed.');
 });
 
+async function applyInsideTheApp(): Promise<void> {
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByTestId('settings-runmode-app'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await screen.findByTestId('settings-runmode-outcome');
+}
+
+test('applying_inside_the_app_while_the_service_runs_removes_it_as_the_stop_button_does', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.uninstall = {
+		outcome: 'uninstalled',
+		removed: [
+			'the launchd agent (com.stewardmem.shell.service)',
+			'/Users/test/Library/LaunchAgents/com.stewardmem.shell.service.plist'
+		],
+		offered: ['/Users/test/Library/Application Support/com.stewardmem.shell/service'],
+		residue: ['/Users/test/Library/Application Support/com.stewardmem.shell/service']
+	};
+	await applyInsideTheApp();
+
+	const commands = bridge.calls.map((call) => call.command);
+	expect(commands).toContain('service_uninstall');
+	const stored = bridge.calls.findIndex(
+		(call) =>
+			call.command === 'store_service_posture' &&
+			(call.args as { posture: string }).posture === 'app'
+	);
+	expect(stored).toBeGreaterThanOrEqual(0);
+	expect(stored).toBeLessThan(commands.indexOf('service_uninstall'));
+
+	expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain(
+		'com.stewardmem.shell.service.plist'
+	);
+	expect(screen.getByTestId('settings-runmode-offered').textContent).toContain(
+		'/Users/test/Library/Application Support/com.stewardmem.shell/service'
+	);
+	expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Inside the app');
+	expect(screen.queryByRole('button', { name: 'Stop using the background service' })).toBeNull();
+	expect(bridge.removed).toBe(false);
+});
+
+test('applying_inside_the_app_never_says_nothing_is_installed_when_the_removal_was_refused', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.uninstall = {
+		outcome: 'refused',
+		removed: [],
+		offered: [],
+		residue: ['/Users/test/Library/LaunchAgents/com.stewardmem.shell.service.plist'],
+		kind: 'launchctl',
+		error: 'launchctl bootout failed: no such process'
+	};
+	await applyInsideTheApp();
+
+	expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain(
+		'launchctl bootout failed'
+	);
+	const current = screen.getByTestId('settings-runmode-current').textContent ?? '';
+	expect(current).not.toContain('nothing is installed');
+	expect(current).toContain('Background service');
+	expect(screen.getByRole('button', { name: 'Stop using the background service' })).toBeTruthy();
+});
+
+test('applying_inside_the_app_removes_a_service_the_stored_choice_no_longer_names', async () => {
+	bridge.posture = { posture: 'app', url: null, chosen: true };
+	bridge.uninstall = {
+		outcome: 'uninstalled',
+		removed: ['the launchd agent (com.stewardmem.shell.service)'],
+		offered: [],
+		residue: []
+	};
+	await applyInsideTheApp();
+
+	expect(bridge.calls.map((call) => call.command)).toContain('service_uninstall');
+	expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain(
+		'com.stewardmem.shell.service'
+	);
+});
+
+test('applying_inside_the_app_with_nothing_installed_says_so', async () => {
+	bridge.posture = { posture: 'external', url: 'http://127.0.0.1:8765', chosen: true };
+	bridge.uninstall = { outcome: 'notInstalled', removed: [], offered: [], residue: [] };
+	await applyInsideTheApp();
+
+	expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain(
+		'Nothing was installed.'
+	);
+	expect(screen.getByTestId('settings-runmode-current').textContent).toContain(
+		'Inside the app: nothing is installed.'
+	);
+});
+
 /**
  * W-T2 — Change unrolls the SAME report the gate's ONE screen shows: the
  * cards render beside the choice, loaded when the panel opens (never on
