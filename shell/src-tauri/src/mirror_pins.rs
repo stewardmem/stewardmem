@@ -1110,3 +1110,17 @@ fn the_mirror_module_makes_no_spotlight_call() {
         assert!(!source.contains(word), "mirror.rs names {word}");
     }
 }
+
+#[test]
+fn the_mirror_module_writes_no_extended_attribute() {
+    let source = include_str!("mirror.rs").to_lowercase();
+    for word in [
+        "xattr",
+        "com.apple.metadata",
+        "kmditemusertags",
+        "setattrlist",
+        "finderinfo",
+    ] {
+        assert!(!source.contains(word), "mirror.rs names {word}");
+    }
+}
