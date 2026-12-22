@@ -13,9 +13,10 @@ use std::time::Duration;
 use crate::service::{
     APP_BUNDLE_ID, APP_NAME, EnvReload, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE,
     Posture, ProgramRepair, SERVICE_LABEL, ServiceError, ServicePaths, decide_install,
-    enumerate_residue, install_with_paths, kickstart_service, plist_xml, reload_service_env,
-    remove_service_data, repair_moved_program, run_launchctl, save_posture, service_command_spec,
-    service_command_spec_with_rerank, uninstall_with_paths,
+    enumerate_residue, install_with_paths, kickstart_service, lifecycle_turn, listed_pid,
+    plist_xml, port_listener, reload_service_env, remove_service_data, repair_moved_program,
+    run_launchctl, save_posture, service_command_spec, service_command_spec_with_rerank, sole_pid,
+    uninstall_with_paths,
 };
 use crate::sidecar::{
     self, AUTH_FILE, ContractError, KernelState, LOG_FILE, Probe, ProbeOutcome, WaitOutcome,
@@ -98,6 +99,7 @@ impl Recorder {
         };
         Ok(LaunchctlResult {
             ok,
+            stdout: String::new(),
             stderr: String::new(),
         })
     }
@@ -304,6 +306,7 @@ fn install_refuses_before_storage_without_consent() {
         &state,
         false,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -340,6 +343,7 @@ fn install_creates_the_mode_laws_and_bootstraps_our_label_only() {
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -409,6 +413,7 @@ fn version_mismatch_names_both_versions_and_boots_the_agent_out() {
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -445,6 +450,7 @@ fn a_silent_service_is_refused_and_booted_out() {
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -644,6 +650,7 @@ fn reinstall_over_a_live_agent_is_already_installed() {
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -1015,6 +1022,7 @@ fn leg_one(home: &Path, sidecar_bin: &Path, uid: u32) {
         &state,
         true, // the operator's say-so: the witness runs by their hand
         &mut probe_once,
+        &mut port_listener,
         &mut wait,
         &mut sidecar::resolve_token,
         &mut run_launchctl,
@@ -1083,6 +1091,7 @@ fn leg_two(home: &Path, repo_root: &Path, sidecar_bin: &Path, resource_dir: &Pat
         &state,
         true, // the operator's say-so: the witness runs by their hand
         &mut probe_once,
+        &mut port_listener,
         &mut wait,
         &mut sidecar::resolve_token,
         &mut run_launchctl,
@@ -1498,6 +1507,7 @@ fn the_install_refuses_the_port_the_service_kernel_holds_and_leaves_the_plist_al
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -1844,6 +1854,7 @@ fn a_failed_kickstart_is_an_error_that_names_launchctls_stderr() {
             calls.push(args.to_vec());
             Ok(LaunchctlResult {
                 ok: false,
+                stdout: String::new(),
                 stderr: stderr.to_string(),
             })
         },
@@ -1958,4 +1969,526 @@ fn a_kickstarted_service_that_does_not_answer_is_named() {
     );
     assert_eq!(recorder.calls, vec![kickstart_call()]);
     fs::remove_dir_all(&root).ok();
+}
+
+struct FakeLaunchd {
+    loaded: bool,
+    pid: u32,
+    calls: Vec<(&'static str, Vec<String>)>,
+}
+
+impl FakeLaunchd {
+    fn loaded() -> Self {
+        Self {
+            loaded: true,
+            pid: 4_242,
+            calls: Vec::new(),
+        }
+    }
+
+    fn answer(&mut self, who: &'static str, args: &[String]) -> LaunchctlResult {
+        self.calls.push((who, args.to_vec()));
+        let mut stdout = String::new();
+        let refusal = match args.first().map(String::as_str) {
+            Some("bootout") if self.loaded => {
+                self.loaded = false;
+                None
+            }
+            Some("bootstrap") if !self.loaded => {
+                self.loaded = true;
+                self.pid += 1;
+                None
+            }
+            Some("kickstart") if self.loaded => {
+                self.pid += 1;
+                None
+            }
+            Some("print") if self.loaded => None,
+            Some("list") => {
+                stdout = "PID\tStatus\tLabel\n".to_string();
+                if self.loaded {
+                    stdout.push_str(&format!("{}\t0\t{SERVICE_LABEL}\n", self.pid));
+                }
+                None
+            }
+            Some(verb) => Some(format!("{verb} refused by the fake launchd")),
+            None => Some("no verb".to_string()),
+        };
+        LaunchctlResult {
+            ok: refusal.is_none(),
+            stdout,
+            stderr: refusal.unwrap_or_default(),
+        }
+    }
+
+    fn probe(&self) -> ProbeOutcome {
+        if self.loaded {
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            })
+        } else {
+            ProbeOutcome::NotRunning
+        }
+    }
+
+    fn listener(&self) -> Option<u32> {
+        self.loaded.then_some(self.pid)
+    }
+
+    fn wait(&self) -> WaitOutcome {
+        if self.loaded {
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        } else {
+            WaitOutcome::Timeout {
+                waited_ms: 10_000,
+                last: "no response".to_string(),
+            }
+        }
+    }
+}
+
+fn agent_target() -> String {
+    format!("gui/{UID}/{SERVICE_LABEL}")
+}
+
+fn current_plist(paths: &ServicePaths) -> String {
+    let spec =
+        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path())
+}
+
+#[test]
+fn an_install_that_lands_during_a_reload_waits_its_turn_and_names_our_running_service() {
+    use std::sync::{Arc, Barrier, Mutex, mpsc};
+    let (root, paths) = service_with_plist("race-reload-install");
+    rerank_on(&paths, true);
+    let launchd = Arc::new(Mutex::new(FakeLaunchd::loaded()));
+    let window = Arc::new(Barrier::new(2));
+    let (told, heard) = mpsc::channel::<()>();
+
+    let reload = {
+        let (launchd, window, paths) = (Arc::clone(&launchd), Arc::clone(&window), paths.clone());
+        std::thread::spawn(move || {
+            let mut in_window = Some(heard);
+            reload_service_env(
+                &paths,
+                &mut |args: &[String]| {
+                    let answer = launchd.lock().expect("launchd").answer("reload", args);
+                    if args[0] == "bootout"
+                        && let Some(heard) = in_window.take()
+                    {
+                        window.wait();
+                        heard.recv_timeout(Duration::from_millis(500)).ok();
+                    }
+                    Ok(answer)
+                },
+                &mut || Ok(UID),
+                &mut |_expected: &str| launchd.lock().expect("launchd").wait(),
+            )
+        })
+    };
+    let install = {
+        let (launchd, paths) = (Arc::clone(&launchd), paths.clone());
+        std::thread::spawn(move || {
+            window.wait();
+            let state = KernelState::default();
+            let mut told = Some(told);
+            install_with_paths(
+                &paths,
+                &state,
+                true,
+                &mut || launchd.lock().expect("launchd").probe(),
+                &mut || launchd.lock().expect("launchd").listener(),
+                &mut |_expected: &str| launchd.lock().expect("launchd").wait(),
+                &mut || Ok(TOKEN.to_string()),
+                &mut |args: &[String]| {
+                    let answer = launchd.lock().expect("launchd").answer("install", args);
+                    if let Some(told) = told.take() {
+                        told.send(()).ok();
+                    }
+                    Ok(answer)
+                },
+                UID,
+            )
+        })
+    };
+    let reload = reload.join().expect("reload thread");
+    let install = install.join().expect("install thread");
+
+    assert_eq!(
+        reload,
+        EnvReload::Answered {
+            version: "1.0.0".to_string()
+        }
+    );
+    assert_eq!(install.outcome, "alreadyInstalled", "install: {install:?}");
+    assert_eq!(install.kind, None);
+    let calls = launchd.lock().expect("launchd").calls.clone();
+    assert_eq!(
+        calls,
+        vec![
+            ("reload", vec!["bootout".to_string(), agent_target()]),
+            ("reload", vec!["print".to_string(), agent_target()]),
+            (
+                "reload",
+                vec![
+                    "bootstrap".to_string(),
+                    format!("gui/{UID}"),
+                    paths.plist_path().display().to_string(),
+                ]
+            ),
+            ("install", vec!["list".to_string()]),
+            ("install", vec!["print".to_string(), agent_target()]),
+        ]
+    );
+    let plist = fs::read_to_string(paths.plist_path()).expect("plist");
+    assert_eq!(plist, current_plist(&paths));
+    assert!(plist.contains("BRAIN_RERANK_ENABLED"));
+    fs::remove_dir_all(&root).ok();
+}
+
+fn turn_runner(
+    name: &'static str,
+    sender: std::sync::mpsc::Sender<&'static str>,
+) -> impl FnMut(&[String]) -> Result<LaunchctlResult, String> {
+    move |args: &[String]| {
+        sender.send(name).ok();
+        Ok(LaunchctlResult {
+            ok: args.first().map(String::as_str) != Some("print"),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+#[test]
+fn every_lifecycle_call_waits_for_the_one_in_progress() {
+    use std::collections::BTreeSet;
+    use std::sync::mpsc;
+    let ready = || WaitOutcome::Ready {
+        version: "1.0.0".to_string(),
+    };
+    let (sender, heard) = mpsc::channel::<&'static str>();
+    let mut roots = Vec::new();
+    let mut workers = Vec::new();
+    let turn = lifecycle_turn();
+
+    let (root, paths) = service_with_plist("turn-reload");
+    roots.push(root);
+    let mut run = turn_runner("reload", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        drop(reload_service_env(
+            &paths,
+            &mut run,
+            &mut || Ok(UID),
+            &mut |_expected: &str| ready(),
+        ));
+    }));
+
+    let root = temp_root("turn-install");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    roots.push(root);
+    let mut run = turn_runner("install", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        let state = KernelState::default();
+        drop(install_with_paths(
+            &paths,
+            &state,
+            true,
+            &mut || ProbeOutcome::NotRunning,
+            &mut || None,
+            &mut |_expected: &str| ready(),
+            &mut || Ok(TOKEN.to_string()),
+            &mut run,
+            UID,
+        ));
+    }));
+
+    let (root, paths) = service_with_plist("turn-uninstall");
+    roots.push(root);
+    let mut run = turn_runner("uninstall", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        drop(uninstall_with_paths(&paths, &mut run, UID));
+    }));
+
+    let (root, paths) = service_with_plist("turn-kickstart");
+    roots.push(root);
+    let mut run = turn_runner("kickstart", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        drop(kickstart_service(
+            &paths,
+            &mut run,
+            &mut || Ok(UID),
+            &mut |_expected: &str| ready(),
+        ));
+    }));
+
+    let root = temp_root("turn-repair");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    install_plist(
+        &paths,
+        &root.join("Old/StewardMem.app/Contents/MacOS/brain-server"),
+    );
+    roots.push(root);
+    let mut run = turn_runner("repair", sender);
+    workers.push(std::thread::spawn(move || {
+        drop(repair_moved_program(&paths, &mut run, &mut || Ok(UID)));
+    }));
+
+    std::thread::sleep(Duration::from_millis(300));
+    let early: Vec<&str> = heard.try_iter().collect();
+    drop(turn);
+    for worker in workers {
+        worker.join().expect("lifecycle worker");
+    }
+    assert!(
+        early.is_empty(),
+        "launchctl ran while another lifecycle call held its turn: {early:?}"
+    );
+    let ran: BTreeSet<&str> = heard.try_iter().collect();
+    assert_eq!(
+        ran,
+        BTreeSet::from(["install", "kickstart", "reload", "repair", "uninstall"])
+    );
+    for root in roots {
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn an_install_over_the_service_our_agent_runs_is_already_installed() {
+    use std::sync::Mutex;
+    let (root, paths) = service_with_plist("install-over-our-service");
+    rerank_on(&paths, true);
+    let launchd = Mutex::new(FakeLaunchd::loaded());
+    let state = KernelState::default();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || launchd.lock().expect("launchd").probe(),
+        &mut || launchd.lock().expect("launchd").listener(),
+        &mut |_expected: &str| launchd.lock().expect("launchd").wait(),
+        &mut || Ok(TOKEN.to_string()),
+        &mut |args: &[String]| Ok(launchd.lock().expect("launchd").answer("install", args)),
+        UID,
+    );
+    assert_eq!(dto.outcome, "alreadyInstalled", "dto: {dto:?}");
+    assert_eq!((dto.kind, dto.holder), (None, None));
+    assert!(!dto.stopped_app_kernel);
+    assert_eq!(
+        launchd.lock().expect("launchd").calls,
+        vec![
+            ("install", vec!["list".to_string()]),
+            ("install", vec!["print".to_string(), agent_target()]),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(paths.plist_path()).expect("plist"),
+        current_plist(&paths)
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_install_refuses_a_listener_our_agent_does_not_own() {
+    let listed = |rows: &str| format!("PID\tStatus\tLabel\n{rows}");
+    let cases: Vec<(&str, Option<u32>, bool, String)> = vec![
+        (
+            "listener unknown",
+            None,
+            true,
+            listed(&format!("7\t0\t{SERVICE_LABEL}\n")),
+        ),
+        (
+            "agent not running",
+            Some(7),
+            true,
+            listed(&format!("-\t0\t{SERVICE_LABEL}\n")),
+        ),
+        (
+            "another pid",
+            Some(7),
+            true,
+            listed(&format!("8\t0\t{SERVICE_LABEL}\n")),
+        ),
+        (
+            "another label",
+            Some(7),
+            true,
+            listed("7\t0\tcom.brain.server\n"),
+        ),
+        (
+            "a longer label",
+            Some(7),
+            true,
+            listed(&format!("7\t0\t{SERVICE_LABEL}.extra\n")),
+        ),
+        ("list refused", Some(7), false, String::new()),
+    ];
+    for (case, listener, list_ok, stdout) in cases {
+        let (root, paths) = service_with_plist("install-not-ours");
+        let before = fs::read(paths.plist_path()).expect("plist");
+        let state = KernelState::default();
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut waits = 0;
+        let dto = install_with_paths(
+            &paths,
+            &state,
+            true,
+            &mut || {
+                ProbeOutcome::Probe(Probe {
+                    api_version: "1.0.0".to_string(),
+                    body_version: "1.0.0".to_string(),
+                })
+            },
+            &mut || listener,
+            &mut |_expected: &str| {
+                waits += 1;
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+            &mut || Ok(TOKEN.to_string()),
+            &mut |args: &[String]| {
+                calls.push(args.to_vec());
+                Ok(LaunchctlResult {
+                    ok: list_ok,
+                    stdout: stdout.clone(),
+                    stderr: String::new(),
+                })
+            },
+            UID,
+        );
+        assert_eq!(dto.outcome, "refused", "{case}: {dto:?}");
+        assert_eq!(dto.kind.as_deref(), Some("portHeld"), "{case}");
+        assert!(
+            dto.holder
+                .as_deref()
+                .is_some_and(|holder| holder.contains("not started by this app")),
+            "{case}: {dto:?}"
+        );
+        assert_eq!(
+            fs::read(paths.plist_path()).expect("plist"),
+            before,
+            "{case}"
+        );
+        assert!(!paths.service_root.join(AUTH_FILE).exists(), "{case}");
+        let expected: Vec<Vec<String>> = if listener.is_some() {
+            vec![vec!["list".to_string()]]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(calls, expected, "{case}");
+        assert_eq!(waits, 0, "{case}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn an_install_that_finds_our_agent_loaded_waits_for_it_to_answer() {
+    let outcomes = [
+        (
+            WaitOutcome::Timeout {
+                waited_ms: 30_000,
+                last: "no response".to_string(),
+            },
+            "serviceDidNotAnswer",
+        ),
+        (
+            WaitOutcome::Refused(ContractError::VersionMismatch {
+                expected: "1.0.0".to_string(),
+                observed: "0.9.0".to_string(),
+            }),
+            "versionMismatch",
+        ),
+    ];
+    for (outcome, kind) in outcomes {
+        let root = temp_root("install-loaded-silent");
+        let paths = pin_paths(&root);
+        grant_consent(&paths.config_dir);
+        seal_provenance(&paths.resource_dir, "1.0.0");
+        let state = KernelState::default();
+        let mut recorder = Recorder {
+            calls: Vec::new(),
+            ok: true,
+            print_ok: true,
+        };
+        let mut outcome = Some(outcome);
+        let mut expected_versions = Vec::new();
+        let dto = install_with_paths(
+            &paths,
+            &state,
+            true,
+            &mut || ProbeOutcome::NotRunning,
+            &mut || None,
+            &mut |expected: &str| {
+                expected_versions.push(expected.to_string());
+                outcome.take().expect("one wait")
+            },
+            &mut || Ok(TOKEN.to_string()),
+            &mut |args: &[String]| recorder.run(args),
+            UID,
+        );
+        assert_eq!(dto.outcome, "refused", "{kind}: {dto:?}");
+        assert_eq!(dto.kind.as_deref(), Some(kind));
+        assert_eq!(expected_versions, ["1.0.0"], "{kind}");
+        assert_eq!(
+            recorder.calls,
+            vec![vec!["print".to_string(), agent_target()]],
+            "{kind}: an agent this call did not start is never booted out"
+        );
+        if kind == "versionMismatch" {
+            assert_eq!(dto.expected.as_deref(), Some("1.0.0"));
+            assert_eq!(dto.observed.as_deref(), Some("0.9.0"));
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn the_pid_readers_take_exactly_one_answer_and_stay_bounded() {
+    assert_eq!(sole_pid("4242\n"), Some(4242));
+    assert_eq!(sole_pid("4242\n4242\n"), Some(4242));
+    assert_eq!(sole_pid(""), None);
+    assert_eq!(sole_pid("4242\n4243\n"), None);
+    assert_eq!(sole_pid("4242\nnot a pid\n"), None);
+    assert_eq!(sole_pid("-1\n"), None);
+    assert_eq!(sole_pid(&"4242\n".repeat(20_000)), None);
+
+    let row = |pid: &str, label: &str| {
+        format!("PID\tStatus\tLabel\n1\t0\tcom.apple.other\n{pid}\t-15\t{label}\n")
+    };
+    assert_eq!(
+        listed_pid(&row("4242", SERVICE_LABEL), SERVICE_LABEL),
+        Some(4242)
+    );
+    assert_eq!(listed_pid(&row("-", SERVICE_LABEL), SERVICE_LABEL), None);
+    assert_eq!(
+        listed_pid(&row("4242", "com.brain.server"), SERVICE_LABEL),
+        None
+    );
+    assert_eq!(
+        listed_pid(
+            &row("4242", &format!("{SERVICE_LABEL} extra")),
+            SERVICE_LABEL
+        ),
+        None
+    );
+    assert_eq!(
+        listed_pid(&row("4242", &format!("x{SERVICE_LABEL}")), SERVICE_LABEL),
+        None
+    );
+    assert_eq!(listed_pid("", SERVICE_LABEL), None);
+    let long = format!(
+        "{}4242\t0\t{SERVICE_LABEL}\n",
+        "1\t0\tcom.apple.other\n".repeat(20_000)
+    );
+    assert_eq!(listed_pid(&long, SERVICE_LABEL), None);
 }

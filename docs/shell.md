@@ -189,6 +189,19 @@ folders that are not `reading` for the one restart. Only then does it store
 the posture and install the service. A failed read never stops the install.
 Choosing the app posture makes no read.
 
+The app changes its background service in five ways: install, reload (a
+rerank change rewrites the plist), kickstart (the folder restart), uninstall,
+and the repair a moved app makes at launch. They never overlap. Each one waits
+until the one before it has finished, including that one's wait for the
+service to answer, so the window's start check can no longer bootstrap the
+agent in the gap between a reload's bootout and its bootstrap. An install
+that then finds the port held still refuses, unless the process listening on
+it is the one launchd runs under the app's own label (the listener's pid from
+`lsof` equals the pid `launchctl list` shows for
+`com.stewardmem.shell.service`); then it says the service is already
+installed. An install that finds the agent loaded waits for it to answer with
+the sealed version before it says so, and names a service that does not.
+
 Settings › Import lists the folders the person picked, with **Add a
 folder…** and **Import the folders**. Each import ends with one sentence:
 files read (read or empty), not read (refused or failed), and folders that

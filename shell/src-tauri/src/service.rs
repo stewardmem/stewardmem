@@ -39,9 +39,11 @@
 //!    is written unless the consent marker exists (the wizard's gate runs
 //!    first and stays first). `ConsentRefused` fires before any fs write.
 //! 6. **Port exclusivity is physics.** Before anything is written, the
-//!    probe decides: a listener that is not this app's own child REFUSES
-//!    posture B naming what was found, and the wizard offers posture C. A
-//!    held port is never spawned over (the same law the sidecar obeys).
+//!    probe decides: a listener that is neither this app's own child nor
+//!    the process launchd runs under our label (its pid from `lsof` equals
+//!    the pid `launchctl list` shows for the label) REFUSES posture B
+//!    naming what was found, and the wizard offers posture C. A held port
+//!    is never spawned over (the same law the sidecar obeys).
 //! 7. **The version gate is the belt.** After bootstrap, the bounded wait
 //!    health-checks the SERVED version against the sealed provenance; a
 //!    mismatch is refused with BOTH versions named and the failed agent is
@@ -60,6 +62,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 
@@ -171,6 +174,7 @@ pub fn service_install(app: &tauri::AppHandle, state: &KernelState) -> InstallDt
         state,
         consent,
         &mut probe_once,
+        &mut port_listener,
         &mut wait_for_service,
         &mut sidecar::resolve_token,
         &mut run_launchctl,
@@ -576,6 +580,7 @@ pub fn kickstart_service(
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
     wait: WaitFn<'_>,
 ) -> Result<String, ServiceError> {
+    let _turn = lifecycle_turn();
     let expected = sealed_version(paths)?;
     let uid = uid()?;
     match run(&kickstart_args(uid)) {
@@ -601,6 +606,7 @@ fn sealed_version(paths: &ServicePaths) -> Result<String, ServiceError> {
 /// the diagnostic a refusal names.
 pub struct LaunchctlResult {
     pub ok: bool,
+    pub stdout: String,
     pub stderr: String,
 }
 
@@ -608,16 +614,91 @@ pub struct LaunchctlResult {
 /// pins record the calls without touching the machine's launchd.
 pub type LaunchctlRun<'a> = &'a mut dyn FnMut(&[String]) -> Result<LaunchctlResult, String>;
 
+pub type ListenerFn<'a> = &'a mut dyn FnMut() -> Option<u32>;
+
+const MAX_TOOL_OUTPUT_BYTES: usize = 256 * 1024;
+
+const MAX_LISTED_LINES: usize = 8_192;
+
+const LSOF: &str = "/usr/sbin/lsof";
+
+fn bounded_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TOOL_OUTPUT_BYTES)]).into_owned()
+}
+
 /// The real runner: `/bin/launchctl` with argv. No shell, ever.
 pub fn run_launchctl(args: &[String]) -> Result<LaunchctlResult, String> {
     let output = std::process::Command::new(LAUNCHCTL)
         .args(args)
         .output()
         .map_err(|error| format!("could not exec {LAUNCHCTL}: {error}"))?;
+    let stderr = bounded_text(&output.stderr).trim().to_string();
     Ok(LaunchctlResult {
         ok: output.status.success(),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        stdout: bounded_text(&output.stdout),
+        stderr: if output.status.success() || !stderr.is_empty() {
+            stderr
+        } else {
+            output.status.to_string()
+        },
     })
+}
+
+pub fn port_listener() -> Option<u32> {
+    let output = std::process::Command::new(LSOF)
+        .args([
+            "-nP".to_string(),
+            "-t".to_string(),
+            format!("-iTCP:{}", sidecar::PORT),
+            "-sTCP:LISTEN".to_string(),
+        ])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| sole_pid(&bounded_text(&output.stdout)))
+        .flatten()
+}
+
+pub fn sole_pid(listed: &str) -> Option<u32> {
+    let lines: Vec<&str> = listed.lines().take(MAX_LISTED_LINES + 1).collect();
+    if lines.len() > MAX_LISTED_LINES {
+        return None;
+    }
+    let mut pids = lines.iter().map(|line| line.trim().parse::<u32>());
+    let first = pids.next()?.ok()?;
+    pids.all(|pid| pid == Ok(first)).then_some(first)
+}
+
+pub fn listed_pid(listed: &str, label: &str) -> Option<u32> {
+    let lines: Vec<&str> = listed.lines().take(MAX_LISTED_LINES + 1).collect();
+    if lines.len() > MAX_LISTED_LINES {
+        return None;
+    }
+    lines.iter().find_map(
+        |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [pid, _status, listed_label] if listed_label == label => Some(pid.parse::<u32>().ok()),
+            _ => None,
+        },
+    )?
+}
+
+fn agent_pid(run: LaunchctlRun<'_>) -> Option<u32> {
+    run(&["list".to_string()])
+        .ok()
+        .filter(|result| result.ok)
+        .and_then(|result| listed_pid(&result.stdout, SERVICE_LABEL))
+}
+
+fn port_held_by_our_agent(listener: ListenerFn<'_>, run: LaunchctlRun<'_>) -> bool {
+    listener().is_some_and(|holder| agent_pid(run) == Some(holder))
+}
+
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lifecycle_turn() -> MutexGuard<'static, ()> {
+    LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `gui/<uid>/<label>` args for OUR label only. The label is a constant of
@@ -787,11 +868,13 @@ pub fn install_with_paths(
     state: &KernelState,
     consent_granted: bool,
     probe_once: &mut dyn FnMut() -> ProbeOutcome,
+    listener: ListenerFn<'_>,
     wait: WaitFn<'_>,
     resolve_token: &mut dyn FnMut() -> Result<String, ContractError>,
     run: LaunchctlRun<'_>,
     uid: u32,
 ) -> InstallDto {
+    let _turn = lifecycle_turn();
     // 1. Consent before storage — before ANY write, before the root exists.
     if !consent_granted {
         return InstallDto::refused(ServiceError::ConsentRefused);
@@ -802,6 +885,7 @@ pub fn install_with_paths(
     let our_child_alive = sidecar::child_alive(state);
     let mut stopped_app_kernel = false;
     match decide_install(&outcome, our_child_alive) {
+        InstallDecision::Refuse(_) if port_held_by_our_agent(listener, &mut *run) => {}
         InstallDecision::Refuse(error) => return InstallDto::refused(error),
         InstallDecision::Proceed => {}
         InstallDecision::StopOurChild => {
@@ -861,17 +945,23 @@ pub fn install_with_paths(
     //    reload is `repair_moved_program`), but no second bootstrap is
     //    attempted and no refusal is invented.
     if agent_loaded(&mut *run, uid) {
-        return InstallDto {
-            outcome: "alreadyInstalled".to_string(),
-            service_label: Some(SERVICE_LABEL.to_string()),
-            plist_path: Some(plist_path.display().to_string()),
-            stopped_app_kernel,
-            holder: None,
-            expected: None,
-            observed: None,
-            kind: None,
-            error: None,
-        };
+        return answered(wait(&provenance.x_api_version)).map_or_else(
+            |error| InstallDto {
+                stopped_app_kernel,
+                ..InstallDto::refused(error)
+            },
+            |_| InstallDto {
+                outcome: "alreadyInstalled".to_string(),
+                service_label: Some(SERVICE_LABEL.to_string()),
+                plist_path: Some(plist_path.display().to_string()),
+                stopped_app_kernel,
+                holder: None,
+                expected: None,
+                observed: None,
+                kind: None,
+                error: None,
+            },
+        );
     }
 
     // 7. Bootstrap the agent (the verbs install-service.sh proves daily).
@@ -1053,6 +1143,7 @@ pub fn repair_moved_program(
     run: LaunchctlRun<'_>,
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
 ) -> Result<ProgramRepair, ServiceError> {
+    let _turn = lifecycle_turn();
     if load_posture(&paths.config_dir).posture != Posture::BackgroundService.as_str() {
         return Ok(ProgramRepair::NotService);
     }
@@ -1110,6 +1201,7 @@ pub fn reload_service_env(
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
     wait: WaitFn<'_>,
 ) -> EnvReload {
+    let _turn = lifecycle_turn();
     let (uid, expected) = match rewrite_service_plist(paths, uid) {
         Ok(Some(ready)) => ready,
         Ok(None) => return EnvReload::NotInstalled,
@@ -1191,6 +1283,7 @@ pub fn enumerate_residue(paths: &ServicePaths) -> Vec<String> {
 /// deleted — the W-4 law. Clearing the offered data is the separate
 /// `remove_service_data` edge, itself a named act.
 pub fn uninstall_with_paths(paths: &ServicePaths, run: LaunchctlRun<'_>, uid: u32) -> UninstallDto {
+    let _turn = lifecycle_turn();
     let plist_path = paths.plist_path();
     let installed = plist_path.exists();
 
