@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::grants::{GrantRow, chosen, mark_own, own_roots, walkable};
+use crate::grants::{GrantRow, chosen, forget_own, mark_own, own_roots, revoke_line, walkable};
 
 fn scratch(name: &str) -> PathBuf {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -102,6 +102,33 @@ fn a_grant_row_the_picker_did_not_create_is_never_returned() {
             .permissions(),
     );
     assert_eq!(mode & 0o777, 0o600);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_revoke_names_one_grant_and_drops_only_its_note() {
+    assert_eq!(revoke_line(OWN), Ok(format!("DELETE /grants/{OWN}")));
+    for id in [
+        "",
+        "../grants",
+        "0b5c8f6e-2d1a-4c3b-9e7f-1a2b3c4d5e6f HTTP/1.1\r\nX: y",
+        "0b5c8f6e-2d1a-4c3b-9e7f-1a2b3c4d5e6f/report",
+    ] {
+        assert_eq!(revoke_line(id), Err("grant_unknown".to_string()), "{id:?}");
+    }
+    let dir = scratch("revoke");
+    mark_own(&dir, OWN, "/Users/ada/Notes").expect("the ledger takes a row");
+    mark_own(&dir, FOREIGN, "/Users/ada/Code").expect("the ledger takes a row");
+    forget_own(&dir, OWN).expect("the note goes");
+    forget_own(&dir, OWN).expect("a second forget finds nothing and is no fault");
+    assert_eq!(
+        own_roots(&dir),
+        BTreeMap::from([(FOREIGN.to_string(), "/Users/ada/Code".to_string())])
+    );
+    assert_eq!(
+        forget_own(&dir, "../escape"),
+        Err("grant_unknown".to_string())
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

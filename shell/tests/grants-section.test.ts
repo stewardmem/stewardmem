@@ -1,0 +1,184 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { shellRoot } from './fixtures';
+
+const wire = vi.hoisted(() => ({
+	reads: [] as string[],
+	grants: [] as unknown[]
+}));
+
+vi.hoisted(() => {
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (input: RequestInfo | URL) => {
+			const request = input instanceof Request ? input : new Request(String(input));
+			const url = new URL(request.url);
+			wire.reads.push(`${request.method} ${url.pathname}${url.search}`);
+			if (request.method === 'GET' && url.pathname === '/grants') {
+				return new Response(JSON.stringify({ grants: wire.grants }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response('{}', { status: 404 });
+		})
+	);
+});
+
+const core = vi.hoisted(() => ({
+	channel: 'direct' as string,
+	calls: [] as string[],
+	receipt: null as unknown
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+	invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+		const given = args ?? {};
+		const tail = Object.values(given).join(',');
+		core.calls.push(tail ? `${command}:${tail}` : command);
+		if (command === 'kernel_token') return 'grants-section-test-token';
+		if (command === 'kernel_wire_status') return { kind: 'unknown' };
+		if (command === 'build_channel') return core.channel;
+		if (command === 'permission_receipt') return core.receipt;
+		if (command === 'revoke_folder') {
+			wire.grants = (wire.grants as { id: string }[]).filter((grant) => grant.id !== given['id']);
+			return null;
+		}
+		if (command === 'pick_folder') return null;
+		throw new Error(`unexpected command ${command}`);
+	})
+}));
+
+vi.mock('$paraglide/messages.js', () => {
+	const table = new Proxy(
+		{},
+		{
+			get: (_t, key: string) => (params?: Record<string, unknown>) => {
+				const suffix = params ? ` ${Object.values(params).join(' ')}` : '';
+				return `${key}${suffix}`;
+			}
+		}
+	);
+	return { m: table };
+});
+
+import PrivacySection from '../src/lib/components/settings/privacy-section.svelte';
+import ProjectsSection from '../src/lib/components/settings/projects-section.svelte';
+
+const grant = (id: string, root: string, kind: string, light: string | null = null) => ({
+	id,
+	root,
+	kind,
+	via: 'panel',
+	light,
+	light_errno: null,
+	light_at: null,
+	created_at: 1,
+	last_used_at: null,
+	revoked_at: null
+});
+
+const LISTED = [
+	grant('a1', '/Users/u/Notes', 'workspace', 'reading'),
+	grant('e1', '/Users/u/Exports', 'export'),
+	grant('c1', '/Users/u/Code/garden', 'coding', 'blocked')
+];
+
+const receipt = JSON.parse(
+	readFileSync(join(shellRoot, 'src-tauri', 'privacy', 'permission-receipt.json'), 'utf8')
+) as { rows: { process: string; posture: string }[] };
+
+const codeOf = (file: string): string =>
+	readFileSync(join(shellRoot, 'src/lib/components/settings', file), 'utf8')
+		.split('\n')
+		.filter((line) => !line.trim().startsWith('//'))
+		.join('\n');
+
+beforeEach(() => {
+	vi.stubGlobal('__TAURI_INTERNALS__', {});
+	wire.reads.length = 0;
+	wire.grants = [...LISTED];
+	core.calls.length = 0;
+	core.channel = 'direct';
+	core.receipt = receipt;
+});
+
+describe('what StewardMem can read, and what it may change', () => {
+	test('both_lists_render_from_one_stubbed_grant_list', async () => {
+		const privacy = render(PrivacySection);
+		await screen.findByText('/Users/u/Notes');
+		expect(screen.getByText('/Users/u/Exports')).toBeTruthy();
+		expect(screen.queryByText('/Users/u/Code/garden')).toBeNull();
+		privacy.unmount();
+
+		render(ProjectsSection);
+		const project = await screen.findByText('/Users/u/Code/garden');
+		expect(project.closest('li')?.textContent).toContain('settings.import.folders.light.blocked');
+		expect(screen.queryByText('/Users/u/Notes')).toBeNull();
+		expect(wire.reads.every((read) => read === 'GET /grants')).toBe(true);
+		expect(wire.reads.length).toBe(2);
+	});
+
+	test('remove_revokes_that_grant_by_id', async () => {
+		render(PrivacySection);
+		const user = userEvent.setup();
+		const row = (await screen.findByText('/Users/u/Notes')).closest('li');
+		const remove = row?.querySelector('button');
+		expect(remove).toBeTruthy();
+		await user.click(remove as HTMLButtonElement);
+		await vi.waitFor(() => expect(screen.queryByText('/Users/u/Notes')).toBeNull());
+		expect(core.calls.filter((call) => call.startsWith('revoke_folder'))).toEqual([
+			'revoke_folder:a1'
+		]);
+		expect(wire.reads).toEqual(['GET /grants', 'GET /grants']);
+		expect(screen.getByText('/Users/u/Exports')).toBeTruthy();
+	});
+
+	test('add_a_folder_and_add_a_project_pick_through_the_core', async () => {
+		const user = userEvent.setup();
+		const privacy = render(PrivacySection);
+		await screen.findByText('/Users/u/Notes');
+		await user.click(await screen.findByTestId('settings-privacy-add'));
+		privacy.unmount();
+		render(ProjectsSection);
+		await screen.findByText('/Users/u/Code/garden');
+		await user.click(await screen.findByTestId('settings-projects-add'));
+		expect(core.calls.filter((call) => call.startsWith('pick_folder'))).toEqual([
+			'pick_folder:workspace',
+			'pick_folder:coding'
+		]);
+	});
+
+	test('the_store_edition_names_folder_import_direct_only', async () => {
+		core.channel = 'mas';
+		render(PrivacySection);
+		await screen.findByText('/Users/u/Notes');
+		await screen.findByTestId('settings-privacy-store-only');
+		expect(screen.queryByTestId('settings-privacy-add')).toBeNull();
+	});
+
+	test('the_receipt_renders_as_it_stands', async () => {
+		render(PrivacySection);
+		const shown = await screen.findByTestId('settings-privacy-receipt');
+		for (const row of receipt.rows) {
+			expect(shown.textContent).toContain(row.process);
+			expect(shown.textContent).toContain(row.posture);
+		}
+	});
+
+	test('the_sections_ask_the_core_only_for_their_commands', () => {
+		const commands = (file: string) =>
+			[...codeOf(file).matchAll(/(?:native|ask)(?:<[^>]*>)?\(\s*'([^']+)'/g)].map(
+				(found) => found[1]
+			);
+		expect(new Set(commands('grant-list.svelte'))).toEqual(new Set(['pick_folder', 'revoke_folder']));
+		expect(new Set(commands('privacy-section.svelte'))).toEqual(new Set(['permission_receipt']));
+		for (const file of ['grant-list.svelte', 'privacy-section.svelte', 'projects-section.svelte']) {
+			expect(codeOf(file).includes('invoke('), file).toBe(false);
+			expect(codeOf(file).includes('fetch('), file).toBe(false);
+		}
+	});
+});

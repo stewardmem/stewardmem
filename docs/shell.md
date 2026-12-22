@@ -42,8 +42,9 @@ The conversation is the app. Each turn shows what the kernel did with it:
 
 ### Coding runs in the chat
 
-When the operator has registered projects (`BRAIN_CODING_PROJECTS`), the
-kernel checks each chat message before any model runs. A message that asks to
+When projects are registered (Settings › Advanced › **Projects StewardMem may
+change**, or the operator's `BRAIN_CODING_PROJECTS`), the kernel checks each
+chat message before any model runs. A message that asks to
 change a registered project gets a coding block in the transcript instead of
 a memory answer (`CodingRun.svelte`):
 
@@ -184,6 +185,17 @@ files read (read or empty), not read (refused or failed), and folders that
 need the person's OK (`asking` or `blocked`). **Retry those** asks the core
 for the one restart, then imports again only the folders that need an OK or
 had files not read.
+
+Settings › General › **What StewardMem can read** lists every live grant of
+kind `workspace` or `export` (`GET /grants`), with its light, **Remove** and,
+on the direct channel, **Add a folder…**. The store edition says that
+importing a folder is on the direct download. Below the list the permission
+receipt is shown as it stands (`permission_receipt`): what each process reads,
+writes, connects to and asks macOS for. Settings › Advanced › **Projects
+StewardMem may change** lists the `coding` grants the same way, with **Add a
+project…** (a `coding` grant needs Admin). **Remove** calls `revoke_folder`:
+the core sends `DELETE /grants/{id}` for that one id and, when the kernel
+agrees, drops its own note of it.
 
 ### The native kit
 

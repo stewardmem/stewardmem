@@ -666,6 +666,11 @@ fn platform_capabilities() -> capabilities::PlatformCapabilities {
     capabilities::read_platform_capabilities(build_channel())
 }
 
+#[tauri::command]
+fn permission_receipt() -> serde_json::Value {
+    capabilities::permission_receipt()
+}
+
 /// The user's macOS accent, as sRGB bytes: `accent` for rings and controls,
 /// `selection` for filled buttons.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -975,9 +980,11 @@ pub fn run() {
             kernel_heal_credential,
             build_channel,
             platform_capabilities,
+            permission_receipt,
             deep_link::take_deep_link,
             grants::pick_folder,
             grants::held_folders,
+            grants::revoke_folder,
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,

@@ -64,9 +64,9 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   to end (route, run, approval before the first write, the shell
   block), pinned against a stub engine.
   Closed since: one live run against a real engine (evidence §4c),
-  `tool_call` arguments (v1.29.52).
-  Open: projects register only by `BRAIN_CODING_PROJECTS` (no Settings
-  entry); the product does not launch the coding engine; the classifier
+  `tool_call` arguments (v1.29.52), a Settings entry for projects
+  (Advanced, Projects StewardMem may change, 2026-12-22).
+  Open: the product does not launch the coding engine; the classifier
   is unmeasured; T3 reopens only
   if the chat default moves to an MLX tier; the span matcher's six-word
   floor.

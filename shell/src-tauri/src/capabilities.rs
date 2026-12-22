@@ -4,6 +4,7 @@ use brain_shell_native::{Capabilities, NativeError};
 
 const MAX_VERSION_BYTES: usize = 32;
 const UNREADABLE: &str = "os_version_unreadable";
+const PERMISSION_RECEIPT: &str = include_str!("../privacy/permission-receipt.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapabilitiesRefusal {
@@ -60,4 +61,8 @@ pub fn read_platform_capabilities(channel: &'static str) -> PlatformCapabilities
         channel,
         brain_shell_native::capabilities(),
     )
+}
+
+pub fn permission_receipt() -> serde_json::Value {
+    serde_json::from_str(PERMISSION_RECEIPT).unwrap_or_default()
 }

@@ -239,8 +239,10 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		'runmode',
 		'import',
 		'ingest',
+		'privacy',
 		'update',
 		'signal',
+		'projects',
 		'advanced'
 	]);
 	// UI2 S13 — THE THREE-CATEGORY LAW: general, about, advanced. The model

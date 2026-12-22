@@ -209,6 +209,33 @@ pub(crate) fn held(ledger: &Path, kind: Kind) -> Result<Vec<GrantRow>, String> {
     Ok(walkable(live(kind)?, &own_roots(ledger)))
 }
 
+pub(crate) fn revoke_line(id: &str) -> Result<String, String> {
+    if !is_uuid(id) {
+        return Err("grant_unknown".to_string());
+    }
+    Ok(format!("DELETE /grants/{id}"))
+}
+
+pub(crate) fn forget_own(ledger: &Path, id: &str) -> Result<(), String> {
+    if !is_uuid(id) {
+        return Err("grant_unknown".to_string());
+    }
+    match fs::remove_file(ledger.join(format!("{id}{OWN_SUFFIX}"))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err("grant_ledger_unwritable".to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn revoke(ledger: &Path, id: &str) -> Result<(), String> {
+    let answer = ask(&revoke_line(id)?, None, MAX_ROW_BYTES)?;
+    if !(200..300).contains(&answer.status) {
+        return Err(refusal(&answer));
+    }
+    forget_own(ledger, id)
+}
+
 #[cfg(not(feature = "mas"))]
 pub(crate) use sighting::{Light, PENDING, RefusedPath, light, report};
 
@@ -369,6 +396,13 @@ pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFo
     })
     .await
     .map_err(|_| "grant_pick_failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn revoke_folder(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || revoke(&ledger_dir(&app)?, &id))
+        .await
+        .map_err(|_| "grant_revoke_failed".to_string())?
 }
 
 #[tauri::command]

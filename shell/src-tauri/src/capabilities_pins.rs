@@ -113,3 +113,17 @@ fn the_command_reads_this_mac() {
         told.os_version
     );
 }
+
+#[test]
+fn the_permission_receipt_is_served_as_it_stands() {
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../privacy/permission-receipt.json")).expect("receipt");
+    let served = super::capabilities::permission_receipt();
+    assert_eq!(served, file);
+    assert_eq!(served["schema"], 1);
+    assert!(
+        served["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.len() >= 7)
+    );
+}

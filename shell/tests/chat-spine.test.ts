@@ -1258,7 +1258,15 @@ describe('the envelope law', () => {
 		// section (add a folder, import the folders, the per-folder light, the
 		// count sentence and Retry those), and 11 keys × five locales →
 		// 1_867_747 (+1,734), measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_867_747;
+		//
+		// AND AGAIN (M27-4, what StewardMem can read): the terminal's move to
+		// the window's right edge had left main at 1_868_186 (+439, inside the
+		// band); then Settings › General's folder list with Remove and the
+		// permission receipt, Settings › Advanced's projects list, the typed
+		// grant read, and 16 keys × five locales → 1_870_808 (+2,622 over main,
+		// +3,061 over the old midpoint), measured on two builds. Named act,
+		// midpoint moves.
+		const R0_BASELINE = 1_870_808;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

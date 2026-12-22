@@ -41,12 +41,12 @@ impl ResolveError {
     pub fn message(&self) -> String {
         match self {
             Self::NoneRegistered => {
-                "no projects are registered for coding; the operator registers them with BRAIN_CODING_PROJECTS"
+                "no projects are registered for coding; add one in Settings, under Projects StewardMem may change, or the operator registers them with BRAIN_CODING_PROJECTS"
                     .to_owned()
             }
             Self::Unregistered { named } => {
                 format!(
-                    "{named:?} is not a registered project; the operator registers projects with BRAIN_CODING_PROJECTS, or ask from memory instead"
+                    "{named:?} is not a registered project; add it in Settings, under Projects StewardMem may change, or the operator registers projects with BRAIN_CODING_PROJECTS, or ask from memory instead"
                 )
             }
         }
@@ -327,7 +327,7 @@ pub fn route_message(route: &crate::service::chat_route::ChatRoute) -> Option<St
             ))
         }
         ChatRoute::Unregistered { named } => Some(format!(
-            "{named} is not a registered project, so I will not touch it. The operator registers projects with BRAIN_CODING_PROJECTS; or ask me to answer from memory."
+            "{named} is not a registered project, so I will not touch it. Add it in Settings, under Projects StewardMem may change, or the operator registers projects with BRAIN_CODING_PROJECTS; or ask me to answer from memory."
         )),
     }
 }
@@ -377,8 +377,8 @@ mod tests {
         assert!(err.message().contains("BRAIN_CODING_PROJECTS"));
     }
 
-    /// loops-harden item 8: every refusal names the registration that
-    /// exists (`BRAIN_CODING_PROJECTS`), never a settings page.
+    /// loops-harden item 8: every refusal names the registrations that
+    /// exist: the Settings row and the operator's `BRAIN_CODING_PROJECTS`.
     #[test]
     fn the_refusals_name_the_real_registration() {
         let none = resolve_project("x", &[]).expect_err("none");
@@ -389,7 +389,10 @@ mod tests {
         .expect("speaks");
         for text in [none.message(), unreg.message(), named] {
             assert!(text.contains("BRAIN_CODING_PROJECTS"), "{text}");
-            assert!(!text.to_lowercase().contains("settings"), "{text}");
+            assert!(
+                text.contains("Settings, under Projects StewardMem may change"),
+                "{text}"
+            );
         }
     }
 
