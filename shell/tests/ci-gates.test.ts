@@ -313,3 +313,17 @@ test('the_store_lane_carries_exactly_the_two_file_keys', () => {
 		rmSync(scratch, { recursive: true, force: true });
 	}
 });
+
+test('both bundles open a Markdown file as a viewer that never asks to be the default', () => {
+	for (const lane of ['tauri.macos.conf.json', 'tauri.appstore.conf.json']) {
+		const conf = JSON.parse(readFileSync(join(shellRoot, 'src-tauri', lane), 'utf8')) as {
+			bundle: { fileAssociations?: unknown };
+		};
+		expect(conf.bundle.fileAssociations, lane).toEqual([
+			{ ext: ['md'], role: 'Viewer', rank: 'Alternate', contentTypes: ['net.daringfireball.markdown'] }
+		]);
+	}
+	const lib = readFileSync(join(shellRoot, 'src-tauri', 'src', 'deep_link.rs'), 'utf8');
+	expect(lib).toContain('if link.scheme() == "file" {');
+	expect(lib).toContain('crate::mirror::opened(app, link)');
+});

@@ -196,6 +196,13 @@ pub fn hold(app: &AppHandle, link: DeepLink) {
 #[cfg(target_os = "macos")]
 pub fn deliver(app: &AppHandle, links: &[tauri::Url]) {
     for link in links {
+        if link.scheme() == "file" {
+            match crate::mirror::opened(app, link) {
+                Ok(id) => return hold(app, DeepLink::Record { id: id.to_string() }),
+                Err(code) => eprintln!("shell: a file was not opened: {code}"),
+            }
+            continue;
+        }
         match parse(link.as_str()) {
             Ok(parsed) => return hold(app, parsed),
             Err(refusal) => eprintln!("shell: a link was refused: {}", refusal.code()),

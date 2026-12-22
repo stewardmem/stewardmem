@@ -265,6 +265,13 @@ that stream (a dropped event is healed by the manifest), and once an hour.
 The stream reconnects after one second, doubling to thirty; a `revoked`
 frame ends it. Once the copy is stopped, the loop ends at its next wake.
 
+Both bundles declare Markdown (`net.daringfireball.markdown`, `.md`) with
+the role Viewer and the rank Alternate: StewardMem is offered under Open
+With and never asks to be the default. A file opened with the app is
+looked up in `mirror_index.json`; a file of the copy opens its record (the
+`stewardmem://record/<id>` path), and any other file opens nothing
+(`mirror_file_unknown`). The app never reads the file it was handed.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

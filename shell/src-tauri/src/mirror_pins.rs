@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crate::jobs::JobStreamError;
 use crate::mirror::{
     DEBOUNCE, Dirs, Entry, Fetched, HOURLY, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Nudge,
-    Pace, Plan, Source, Trigger, Wire, adopt, follow_changes, load, plan_sync, removable,
-    resolve_inside, save, sync,
+    Pace, Plan, Source, Trigger, Wire, adopt, follow_changes, load, plan_sync, record_at,
+    removable, resolve_inside, save, sync,
 };
 use crate::sidecar::Kernel;
 
@@ -631,7 +631,13 @@ fn a_file_the_person_changed_or_removed_is_written_again_and_nothing_else_is() {
     store.asked.lock().expect("asked").clear();
 
     assert_eq!(run().written, 2);
-    assert_eq!(*store.asked.lock().expect("asked"), [1, 2]);
+    let mut asked = store.asked.lock().expect("asked").clone();
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        [1, 2],
+        "the fetch order under four in flight is not pinned"
+    );
     assert_eq!(
         fs::read_to_string(Path::new(&root).join("garden-1.md")).expect("placed"),
         "# Garden\n"
@@ -1056,4 +1062,36 @@ fn an_index_of_three_and_a_manifest_of_two_removes_exactly_one_file_and_never_to
         assert!(!source.contains(word), "mirror.rs names {word}");
     }
     fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_file_the_index_does_not_name_opens_nothing() {
+    let index = index(
+        OLD,
+        "/Users/ada/Copy",
+        &[(7, "garden-7.md"), (9, "plan-9.md")],
+    );
+    assert_eq!(
+        record_at(Some(&index), Path::new("/Users/ada/Copy/garden-7.md")),
+        Ok(7)
+    );
+    for path in [
+        "/Users/ada/Copy/notes-8.md",
+        "/Users/ada/Copy/garden-7.md.tmp",
+        "/Users/ada/Copy",
+        "/Users/ada/Other/garden-7.md",
+        "/Users/ada/Copy/../Copy/garden-7.md",
+        "/Users/ada/Copyist/garden-7.md",
+        "garden-7.md",
+    ] {
+        assert_eq!(
+            record_at(Some(&index), Path::new(path)),
+            Err("mirror_file_unknown".to_string()),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        record_at(None, Path::new("/Users/ada/Copy/garden-7.md")),
+        Err("mirror_file_unknown".to_string())
+    );
 }

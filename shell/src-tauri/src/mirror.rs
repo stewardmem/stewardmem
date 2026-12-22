@@ -864,6 +864,31 @@ fn start(app: &AppHandle, channel: &str, kick: bool) {
     });
 }
 
+pub fn record_at(index: Option<&Index>, path: &Path) -> Result<i64, String> {
+    let unknown = || "mirror_file_unknown".to_string();
+    let index = index.ok_or_else(unknown)?;
+    let relative = path
+        .strip_prefix(&index.root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or_else(unknown)?;
+    index
+        .files
+        .iter()
+        .find(|(_, kept)| kept.path == relative)
+        .map(|(id, _)| *id)
+        .ok_or_else(unknown)
+}
+
+pub fn opened(app: &AppHandle, url: &tauri::Url) -> Result<i64, String> {
+    let path = url
+        .to_file_path()
+        .map_err(|()| "mirror_file_unknown".to_string())?;
+    let path = path.canonicalize().unwrap_or(path);
+    let dirs = dirs_of(app)?;
+    record_at(load(&dirs.index)?.as_ref(), &path)
+}
+
 pub fn guard_import(dirs: &Dirs, root: &Path) -> Result<(), String> {
     match load(&dirs.index) {
         Ok(Some(index)) if overlaps(Path::new(&index.root), root) => {
