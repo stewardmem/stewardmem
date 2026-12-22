@@ -113,6 +113,7 @@
 				posture = { posture: 'external', url, chosen: true };
 				return;
 			}
+			await invoke('read_folders').catch(() => null);
 			await invoke('store_service_posture', { posture: kind });
 			const install = (await invoke('service_install')) as InstallDto;
 			if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
@@ -296,6 +297,9 @@
 					</div>
 				{/if}
 				{#if choice === 'service'}
+					<p class="text-xs text-muted-foreground" data-testid="settings-runmode-per-app">
+						{m['settings.runmode.perApp']()}
+					</p>
 					<p class="text-xs text-muted-foreground">{m['posture.signal']()}</p>
 				{/if}
 				<div>

@@ -614,6 +614,7 @@
   "settings.runmode.offeredData": "Deine Dienstdaten liegen weiterhin unter {path}.",
   "settings.runmode.removeData": "Löschen",
   "settings.runmode.serviceError": "Abgelehnt: {error}",
+  "settings.runmode.perApp": "macOS merkt sich den Ordnerzugriff pro App. StewardMem liest deine ausgewählten Ordner einmal, bevor der Dienst startet. Wenn macOS fragt, fragt es also nach StewardMem.",
   "posture.card.existing": "Ein vorhandener Dienst verwaltet brain-server {version} unter {path}",
   "posture.card.openclaw": "OpenClaw ist verbunden: seine Konfiguration trägt die Integration.",
   "posture.card.workspace": "{count} Workspace-Datenbanken ({size}): ihre Inhalte werden hier nie geöffnet.",

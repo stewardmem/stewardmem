@@ -237,7 +237,7 @@ pub(crate) fn revoke(ledger: &Path, id: &str) -> Result<(), String> {
 }
 
 #[cfg(not(feature = "mas"))]
-pub(crate) use sighting::{Light, PENDING, RefusedPath, light, report};
+pub(crate) use sighting::{FirstRead, Light, PENDING, RefusedPath, first_reads, light, report};
 
 #[cfg(not(feature = "mas"))]
 pub(crate) mod sighting {
@@ -249,7 +249,7 @@ pub(crate) mod sighting {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
-    use super::{MAX_ROW_BYTES, ask, is_uuid, refusal};
+    use super::{GrantRow, MAX_ROW_BYTES, ask, is_uuid, refusal};
 
     const EPERM: i32 = 1;
     const EACCES: i32 = 13;
@@ -336,6 +336,36 @@ pub(crate) mod sighting {
         Ok(())
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct FirstRead {
+        pub id: String,
+        pub light: Option<Light>,
+        pub unreported: Option<String>,
+    }
+
+    pub(crate) fn first_reads(
+        rows: Vec<GrantRow>,
+        tell: impl Fn(&str, Light, Option<i32>) -> Result<(), String>,
+        pending: &Pending,
+    ) -> Vec<FirstRead> {
+        rows.into_iter()
+            .map(|row| {
+                let seen = light(Path::new(&row.root)).ok();
+                let told = seen.map(|(light, errno)| {
+                    if light != Light::Reading {
+                        pending.ask(&row.id);
+                    }
+                    tell(&row.id, light, errno)
+                });
+                FirstRead {
+                    id: row.id,
+                    light: seen.map(|(light, _)| light),
+                    unreported: told.and_then(Result::err),
+                }
+            })
+            .collect()
+    }
+
     #[derive(Debug, Default)]
     pub struct Pending(Mutex<VecDeque<String>>);
 
@@ -403,6 +433,20 @@ pub async fn revoke_folder(app: AppHandle, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || revoke(&ledger_dir(&app)?, &id))
         .await
         .map_err(|_| "grant_revoke_failed".to_string())?
+}
+
+#[cfg(not(feature = "mas"))]
+#[tauri::command]
+pub async fn read_folders(app: AppHandle) -> Result<Vec<FirstRead>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ledger = ledger_dir(&app)?;
+        let mut rows = held(&ledger, Kind::Workspace)?;
+        rows.extend(held(&ledger, Kind::Coding)?);
+        let tell = |id: &str, light, errno| report(id, light, errno, &[]);
+        Ok(first_reads(rows, tell, &PENDING))
+    })
+    .await
+    .map_err(|_| "grant_read_failed".to_string())?
 }
 
 #[tauri::command]

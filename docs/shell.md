@@ -179,6 +179,14 @@ restarts the kernel once (the service posture: `launchctl kickstart -k`; the
 app posture: stop and start its child), and a second call for the same
 folders does nothing.
 
+macOS remembers folder access per app. So when the person chooses the
+background service in Settings › How StewardMem runs, the app first calls
+`read_folders` (direct channel): it makes the same one read of every
+`workspace` and `coding` folder it holds, reports each light, and marks the
+folders that are not `reading` for the one restart. Only then does it store
+the posture and install the service. A failed read never stops the install.
+Choosing the app posture makes no read.
+
 Settings › Import lists the folders the person picked, with **Add a
 folder…** and **Import the folders**. Each import ends with one sentence:
 files read (read or empty), not read (refused or failed), and folders that

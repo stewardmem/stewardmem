@@ -614,6 +614,7 @@
   "settings.runmode.offeredData": "Je servicedata staat nog op {path}.",
   "settings.runmode.removeData": "Verwijderen",
   "settings.runmode.serviceError": "Geweigerd: {error}",
+  "settings.runmode.perApp": "macOS onthoudt maptoegang per app. StewardMem leest je gekozen mappen één keer voordat de dienst start, dus als macOS iets vraagt, gaat het over StewardMem.",
   "posture.card.existing": "Een bestaande service beheert brain-server {version} op {path}",
   "posture.card.openclaw": "OpenClaw is verbonden: de configuratie draagt de integratie.",
   "posture.card.workspace": "{count} workspace-databases ({size}): de inhoud wordt hier nooit geopend.",

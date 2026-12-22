@@ -614,6 +614,7 @@
   "settings.runmode.offeredData": "Vos données de service sont toujours dans {path}.",
   "settings.runmode.removeData": "Les effacer",
   "settings.runmode.serviceError": "Refusé : {error}",
+  "settings.runmode.perApp": "macOS mémorise l’accès aux dossiers app par app. StewardMem lit une fois les dossiers que vous avez choisis avant le démarrage du service : si macOS pose une question, elle porte sur StewardMem.",
   "posture.card.existing": "Un service existant gère brain-server {version} sur {path}",
   "posture.card.openclaw": "OpenClaw est connecté : sa configuration porte l'intégration.",
   "posture.card.workspace": "{count} bases de données de workspace ({size}) : leur contenu n'est jamais ouvert ici.",

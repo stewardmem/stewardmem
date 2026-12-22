@@ -336,7 +336,8 @@ mod light {
     use std::os::unix::fs::PermissionsExt;
 
     use super::scratch;
-    use crate::grants::sighting::{Light, Pending, light, light_of};
+    use crate::grants::GrantRow;
+    use crate::grants::sighting::{FirstRead, Light, Pending, first_reads, light, light_of};
 
     #[test]
     fn no_light_is_set_without_a_read() {
@@ -381,6 +382,69 @@ mod light {
             light_of(Err(io::Error::other("no errno"))),
             Err("grant_light_unreadable".to_string())
         );
+    }
+
+    #[test]
+    fn the_first_read_lights_each_held_folder_once_and_names_the_rest() {
+        let dir = scratch("first-read");
+        let open = dir.join("open");
+        let shut = dir.join("shut");
+        for folder in [&open, &shut] {
+            fs::create_dir_all(folder).expect("fixture");
+            fs::write(folder.join("note.md"), b"# a note\n").expect("fixture");
+        }
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).expect("fixture mode");
+        let row = |id: &str, root: &std::path::Path, kind: &str| GrantRow {
+            id: id.to_string(),
+            root: root.display().to_string(),
+            kind: kind.to_string(),
+            via: "panel".to_string(),
+            light: None,
+            light_errno: None,
+        };
+        let rows = vec![
+            row("open", &open, "workspace"),
+            row("shut", &shut, "coding"),
+            row("gone", &dir.join("gone"), "workspace"),
+        ];
+        let told = std::cell::RefCell::new(Vec::new());
+        let pending = Pending::default();
+        let read = first_reads(
+            rows,
+            |id, light, errno| {
+                told.borrow_mut().push((id.to_string(), light, errno));
+                if id == "shut" {
+                    return Err("grant_unreachable".to_string());
+                }
+                Ok(())
+            },
+            &pending,
+        );
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).expect("restore");
+        let first = |id: &str, light, unreported: Option<&str>| FirstRead {
+            id: id.to_string(),
+            light,
+            unreported: unreported.map(str::to_string),
+        };
+        assert_eq!(
+            read,
+            vec![
+                first("open", Some(Light::Reading), None),
+                first("shut", Some(Light::Blocked), Some("grant_unreachable")),
+                first("gone", None, None),
+            ]
+        );
+        assert_eq!(
+            told.into_inner(),
+            vec![
+                ("open".to_string(), Light::Reading, None),
+                ("shut".to_string(), Light::Blocked, Some(13)),
+            ]
+        );
+        let ok = || Ok(());
+        assert_eq!(pending.restart_once(&["open".to_string()], ok), Ok(false));
+        assert_eq!(pending.restart_once(&["shut".to_string()], ok), Ok(true));
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

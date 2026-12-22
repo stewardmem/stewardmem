@@ -614,6 +614,7 @@
   "settings.runmode.offeredData": "Your service data is still at {path}.",
   "settings.runmode.removeData": "Delete it",
   "settings.runmode.serviceError": "Refused: {error}",
+  "settings.runmode.perApp": "macOS remembers folder access per app. StewardMem reads your chosen folders once before the service starts, so if macOS asks, it asks about StewardMem.",
   "posture.card.existing": "An existing service manages brain-server {version} at {path}",
   "posture.card.openclaw": "OpenClaw is connected: its config carries the integration.",
   "posture.card.workspace": "{count} workspace databases ({size}): the contents are never opened here.",

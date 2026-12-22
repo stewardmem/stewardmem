@@ -703,6 +703,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.runmode.offeredData': 'verdict',
 	'settings.runmode.removeData': 'label',
 	'settings.runmode.serviceError': { kind: 'label', max: 2 },
+	'settings.runmode.perApp': 'law',
 	// The knowledge ingest doors (2026-12-12): the picker and form bits are
 	// labels and hints; every OUTCOME line is a LAW — the landed facts carry
 	// the kernel's own numbers, the proposed line carries the human gate in
