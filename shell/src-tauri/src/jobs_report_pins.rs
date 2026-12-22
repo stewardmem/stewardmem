@@ -148,7 +148,7 @@ fn a_job_is_asked_for_with_the_bearer_and_reported_by_patch() {
         "202 Accepted",
         r#"{"id":"3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53"}"#,
     );
-    let started = jobs_report::start(port, BEARER).expect("started");
+    let started = jobs_report::start(port, BEARER, "import").expect("started");
     assert_eq!(started, job(port));
     let progress = Progress {
         phase: "knowledge".to_string(),
@@ -179,7 +179,7 @@ fn a_job_is_asked_for_with_the_bearer_and_reported_by_patch() {
 fn a_refused_bearer_is_job_report_refused() {
     let (port, _) = kernel("401 Unauthorized", "");
     assert_eq!(
-        jobs_report::start(port, BEARER),
+        jobs_report::start(port, BEARER, "import"),
         Err(JobReportError::Refused)
     );
     assert_eq!(
@@ -193,7 +193,7 @@ fn a_refused_bearer_is_job_report_refused() {
 fn an_id_outside_the_kernels_shape_is_refused() {
     let (port, _) = kernel("202 Accepted", r#"{"id":"x HTTP/1.1\r\nHost: elsewhere"}"#);
     assert_eq!(
-        jobs_report::start(port, BEARER),
+        jobs_report::start(port, BEARER, "import"),
         Err(JobReportError::Refused)
     );
 }
@@ -201,7 +201,7 @@ fn an_id_outside_the_kernels_shape_is_refused() {
 #[test]
 fn no_kernel_means_no_job_row() {
     assert_eq!(
-        jobs_report::start(closed_port(), BEARER),
+        jobs_report::start(closed_port(), BEARER, "import"),
         Err(JobReportError::Unreachable)
     );
     assert_eq!(

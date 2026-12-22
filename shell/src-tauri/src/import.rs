@@ -221,7 +221,7 @@ pub struct ImportOutcome {
 }
 
 pub(crate) fn open_job(port: u16, bearer: Option<String>) -> Option<Job> {
-    jobs_report::start(port, &bearer?)
+    jobs_report::start(port, &bearer?, "import")
         .inspect_err(|error| eprintln!("{}", error.code()))
         .ok()
 }

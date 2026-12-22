@@ -24,7 +24,8 @@
 				"direct channel: the reranking model in the app data folder, when the person turns it on",
 				"one record per folder grant it made, the OpenClaw workspace or a folder the person picked, in grants in the app data folder",
 				"store channel: one bookmark per folder grant, next to that record, deleted when the grant is removed",
-				"direct channel: mirror_index.json in the app data folder, the list of files it wrote in the folder the person keeps a copy of their records in, and it removes those files, and only those, when the person chooses another folder"
+				"direct channel: mirror_index.json in the app data folder, the list of files it wrote in the folder the person keeps a copy of their records in, and it removes those files, and only those, when the person chooses another folder",
+				"direct channel: the folder the person keeps a copy in (grants of kind export): one Markdown file per record the kernel lets it export, readable by the person alone, written beside its name and renamed into place; a record that is gone has its file removed"
 			],
 			"connects": [
 				"direct channel: its kernel at 127.0.0.1:8765",

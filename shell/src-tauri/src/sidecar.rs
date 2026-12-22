@@ -747,6 +747,7 @@ pub(crate) fn raw_request(
 pub(crate) struct Answer {
     pub status: u16,
     pub body: String,
+    pub whole: bool,
 }
 
 pub(crate) fn exchange(
@@ -757,12 +758,18 @@ pub(crate) fn exchange(
     json: Option<&str>,
     cap: usize,
 ) -> Option<Answer> {
-    let raw = raw_request_capped(port, timeout, line, APP_ORIGIN, Some(bearer), json, cap)?;
+    let raw = raw_bytes(port, timeout, line, APP_ORIGIN, Some(bearer), json, cap)?;
+    let whole = raw.len() < cap;
+    let raw = String::from_utf8_lossy(&raw);
     let status = response_status(&raw).unwrap_or(0);
     let body = raw
         .split_once("\r\n\r\n")
         .map_or_else(String::new, |(_, body)| body.to_string());
-    Some(Answer { status, body })
+    Some(Answer {
+        status,
+        body,
+        whole,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -799,6 +806,19 @@ fn raw_request_capped(
     json: Option<&str>,
     cap: usize,
 ) -> Option<String> {
+    raw_bytes(port, timeout, line, origin, bearer, json, cap)
+        .map(|raw| String::from_utf8_lossy(&raw).into_owned())
+}
+
+fn raw_bytes(
+    port: u16,
+    timeout: Duration,
+    line: &str,
+    origin: &str,
+    bearer: Option<&str>,
+    json: Option<&str>,
+    cap: usize,
+) -> Option<Vec<u8>> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
         return None;
@@ -835,7 +855,7 @@ fn raw_request_capped(
     if raw.is_empty() {
         return None;
     }
-    Some(String::from_utf8_lossy(&raw).to_string())
+    Some(raw)
 }
 
 /// The status code in a raw response's status line.

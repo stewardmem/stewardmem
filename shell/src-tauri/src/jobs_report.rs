@@ -1,10 +1,13 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+#[cfg(not(feature = "mas"))]
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::json;
 
 use crate::sidecar;
 
+#[cfg(not(feature = "mas"))]
 const MAX_PHASE_BYTES: usize = 64;
 const REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
@@ -38,6 +41,7 @@ pub struct Job {
     pub id: String,
 }
 
+#[cfg(not(feature = "mas"))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Walked {
@@ -46,6 +50,7 @@ struct Walked {
     total: u64,
 }
 
+#[cfg(not(feature = "mas"))]
 pub fn map_line(line: &str) -> Option<Progress> {
     let (phase, done, total) = match line.strip_prefix("merge: ") {
         Some(merge) => {
@@ -63,6 +68,7 @@ pub fn map_line(line: &str) -> Option<Progress> {
     (named && done <= total).then_some(Progress { phase, done, total })
 }
 
+#[cfg(not(feature = "mas"))]
 fn count(text: &str) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -91,12 +97,12 @@ fn send(
     }
 }
 
-pub fn start(port: u16, bearer: &str) -> Result<Job, JobReportError> {
+pub fn start(port: u16, bearer: &str, kind: &str) -> Result<Job, JobReportError> {
     let body = send(
         port,
         "POST /jobs",
         bearer,
-        &json!({"kind": "import", "source": "shell"}),
+        &json!({"kind": kind, "source": "shell"}),
     )?;
     let id = serde_json::from_str::<serde_json::Value>(&body)
         .ok()
@@ -129,6 +135,7 @@ pub fn finish(job: &Job, last: &Progress, error: Option<&str>) -> Result<(), Job
     send(job.port, &line, &job.bearer, &body).map(drop)
 }
 
+#[cfg(not(feature = "mas"))]
 pub fn cancel(job: &Job) -> Result<(), JobReportError> {
     let line = format!("POST /jobs/{}/cancel", job.id);
     send(job.port, &line, &job.bearer, &json!({})).map(drop)

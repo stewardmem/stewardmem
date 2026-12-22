@@ -243,7 +243,7 @@ pub(crate) fn app_kernel() -> Result<Kernel, String> {
     Kernel::app().ok_or_else(|| "grant_unreachable".to_string())
 }
 
-fn refusal(answer: &sidecar::Answer) -> String {
+pub(crate) fn refusal_or(answer: &sidecar::Answer, fallback: &str) -> String {
     serde_json::from_str::<serde_json::Value>(&answer.body)
         .ok()
         .and_then(|body| body["error"]["code"].as_str().map(str::to_string))
@@ -251,7 +251,11 @@ fn refusal(answer: &sidecar::Answer) -> String {
             (1..=MAX_CODE_BYTES).contains(&code.len())
                 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
         })
-        .unwrap_or_else(|| "grant_refused".to_string())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn refusal(answer: &sidecar::Answer) -> String {
+    refusal_or(answer, "grant_refused")
 }
 
 fn ask(

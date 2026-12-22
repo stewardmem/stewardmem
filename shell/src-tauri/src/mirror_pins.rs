@@ -1,9 +1,18 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::mirror::{Dirs, Index, Kept, Ledger, adopt, load, removable, save};
+use crate::mirror::{
+    Dirs, Entry, Fetched, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Pace, Plan, Source, Wire,
+    adopt, load, plan_sync, removable, resolve_inside, save, sync,
+};
+use crate::sidecar::Kernel;
 
 const OLD: &str = "0b5c8f6e-2d1a-4c3b-9e7f-1a2b3c4d5e6f";
 const NEW: &str = "7d9e0f1a-3b4c-4d5e-8f6a-7b8c9d0e1f2a";
@@ -30,6 +39,9 @@ fn kept(path: &str) -> Kept {
     Kept {
         path: path.to_string(),
         updated: format!("stamp-of-{path}"),
+        size: 0,
+        modified: 0,
+        mode: 0,
     }
 }
 
@@ -87,8 +99,8 @@ impl Ledger for Fake {
         Ok(self.imported.clone())
     }
 
-    fn holds(&self, _id: &str, _root: &str) -> Result<bool, String> {
-        Ok(true)
+    fn holds(&self, id: &str, _root: &str) -> Result<bool, String> {
+        Ok(id != "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f")
     }
 }
 
@@ -290,4 +302,586 @@ fn the_index_round_trips_and_a_damaged_one_is_named() {
         );
     }
     fs::remove_dir_all(&base).ok();
+}
+
+fn entries(rows: &[(i64, &str)]) -> Vec<Entry> {
+    rows.iter()
+        .map(|(id, updated)| Entry {
+            id: *id,
+            updated: (*updated).to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_same_manifest_twice_plans_nothing() {
+    let manifest = entries(&[(1, "a"), (2, "b")]);
+    let mut index = index(OLD, "/Users/ada/Copy", &[]);
+    assert_eq!(
+        plan_sync(&manifest, &index),
+        Plan {
+            write: vec![1, 2],
+            delete: vec![]
+        }
+    );
+    for (id, updated) in [(1, "a"), (2, "b")] {
+        index.files.insert(
+            id,
+            Kept {
+                updated: updated.to_string(),
+                ..kept(&format!("r-{id}.md"))
+            },
+        );
+    }
+    assert_eq!(plan_sync(&manifest, &index), Plan::default());
+    assert_eq!(plan_sync(&manifest, &index), Plan::default());
+    assert_eq!(
+        plan_sync(&entries(&[(1, "a"), (2, "b2")]), &index),
+        Plan {
+            write: vec![2],
+            delete: vec![]
+        },
+        "a changed record plans one write"
+    );
+}
+
+#[test]
+fn a_manifest_that_shrank_deletes_exactly_the_difference() {
+    let index = index(
+        OLD,
+        "/Users/ada/Copy",
+        &[(1, "a-1.md"), (2, "b-2.md"), (3, "c-3.md")],
+    );
+    let stamped = |ids: &[i64]| {
+        ids.iter()
+            .map(|id| Entry {
+                id: *id,
+                updated: index.files[id].updated.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        plan_sync(&stamped(&[1, 3]), &index),
+        Plan {
+            write: vec![],
+            delete: vec![2]
+        }
+    );
+    assert_eq!(
+        plan_sync(&[], &index),
+        Plan {
+            write: vec![],
+            delete: vec![1, 2, 3]
+        }
+    );
+}
+
+#[test]
+fn resolve_inside_refuses_a_parent_an_absolute_path_and_a_linked_part() {
+    let base = scratch("inside");
+    let root = PathBuf::from(folder(&base, "Copy"));
+    let elsewhere = folder(&base, "Elsewhere");
+    fs::create_dir(root.join("notes")).expect("fixture");
+    std::os::unix::fs::symlink(&elsewhere, root.join("out")).expect("fixture link");
+    std::os::unix::fs::symlink(&root, base.join("Alias")).expect("fixture link");
+
+    assert_eq!(
+        resolve_inside(&root, "garden-1.md"),
+        Ok(root.join("garden-1.md"))
+    );
+    assert_eq!(
+        resolve_inside(&root, "notes/garden-1.md"),
+        Ok(root.join("notes/garden-1.md"))
+    );
+    for relative in [
+        "../garden-1.md",
+        "/etc/passwd",
+        "notes/../../garden-1.md",
+        "",
+        ".",
+        "out",
+        "out/garden-1.md",
+    ] {
+        assert_eq!(
+            resolve_inside(&root, relative),
+            Err("mirror_path_escape".to_string()),
+            "{relative:?}"
+        );
+    }
+    for bad_root in [base.join("Alias"), PathBuf::from("Copy"), root.join("..")] {
+        assert_eq!(
+            resolve_inside(&bad_root, "garden-1.md"),
+            Err("mirror_path_escape".to_string()),
+            "{bad_root:?}"
+        );
+    }
+    fs::remove_dir_all(&base).ok();
+}
+
+#[derive(Default)]
+struct Store {
+    records: Mutex<BTreeMap<i64, (String, String)>>,
+    withheld: u64,
+    asked: Mutex<Vec<i64>>,
+}
+
+impl Store {
+    fn with(records: &[(i64, &str, &str)]) -> Self {
+        let store = Store::default();
+        for (id, name, content) in records {
+            store.put(*id, name, content);
+        }
+        store
+    }
+
+    fn put(&self, id: i64, name: &str, content: &str) {
+        self.records
+            .lock()
+            .expect("records")
+            .insert(id, (name.to_string(), content.to_string()));
+    }
+}
+
+impl Source for Store {
+    fn listing(&self) -> Result<Listing, String> {
+        let records = self.records.lock().expect("records");
+        Ok(Listing {
+            entries: records
+                .iter()
+                .map(|(id, (_, content))| Entry {
+                    id: *id,
+                    updated: format!("{}:{content}", content.len()),
+                })
+                .collect(),
+            withheld: self.withheld,
+        })
+    }
+
+    fn file(&self, id: i64) -> Result<Fetched, String> {
+        self.asked.lock().expect("asked").push(id);
+        let records = self.records.lock().expect("records");
+        let (name, content) = records
+            .get(&id)
+            .ok_or_else(|| "record_not_found".to_string())?;
+        Ok(Fetched {
+            id,
+            name: name.clone(),
+            content: content.clone(),
+        })
+    }
+}
+
+fn listing(root: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root)
+        .expect("the folder lists")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn one_by_one() -> Pace {
+    Pace {
+        in_flight: 1,
+        index_every: 1,
+    }
+}
+
+#[test]
+fn a_file_is_written_beside_then_renamed_into_place_then_indexed() {
+    let base = scratch("order");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    fs::write(Path::new(&root).join("garden-1.md.tmp"), "half a note").expect("a stale tmp");
+    fs::create_dir(Path::new(&root).join("plan-2.md.tmp")).expect("a folder at the tmp name");
+    let store = Store::with(&[
+        (1, "garden-1.md", "# Garden\n\nTomatoes.\n\nurn:ump:1\n"),
+        (2, "plan-2.md", "# Plan\n\nurn:ump:2\n"),
+        (3, "quarter-3.md", "# Quarter\n\nurn:ump:3\n"),
+    ]);
+    let seen = RefCell::new(Vec::new());
+    let ledger = Fake::default();
+
+    let synced = sync(&ledger, &store, &dirs, one_by_one(), |done, total| {
+        let names = listing(&root);
+        let indexed = load(&dirs.index).expect("reads").expect("kept").files.len();
+        seen.borrow_mut().push((done, total, names, indexed));
+    })
+    .expect("the sync runs");
+
+    assert_eq!(synced.written, 2);
+    assert_eq!(synced.refused, [(2, "mirror_file_unwritable".to_string())]);
+    for (done, total, names, indexed) in seen.take() {
+        assert_eq!(total, 3);
+        assert_eq!(
+            indexed,
+            names.iter().filter(|name| name.ends_with(".md")).count(),
+            "after file {done} the index lists what is in place: {names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .all(|name| name.ends_with(".md") || name == "plan-2.md.tmp"),
+            "no half file is left beside a placed one: {names:?}"
+        );
+    }
+    assert_eq!(
+        listing(&root),
+        ["garden-1.md", "plan-2.md.tmp", "quarter-3.md"],
+        "the final name is reached only by renaming the file beside it"
+    );
+    assert_eq!(
+        fs::read_to_string(Path::new(&root).join("garden-1.md")).expect("placed"),
+        "# Garden\n\nTomatoes.\n\nurn:ump:1\n"
+    );
+    let index = load(&dirs.index).expect("reads").expect("kept");
+    assert_eq!(index.files.keys().copied().collect::<Vec<_>>(), [1, 3]);
+    let last = index.last.expect("the sync is noted");
+    assert_eq!((last.withheld, last.unwritten), (0, 1));
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_record_over_one_mebibyte_is_refused_and_counted_never_cut() {
+    let base = scratch("cap");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    let exact = "x".repeat(MAX_FILE_BYTES);
+    let over = "x".repeat(MAX_FILE_BYTES + 1);
+    let store = Store {
+        withheld: 2,
+        ..Store::with(&[(1, "big-1.md", &exact), (2, "bigger-2.md", &over)])
+    };
+
+    let synced =
+        sync(&Fake::default(), &store, &dirs, Pace::default(), |_, _| {}).expect("the sync runs");
+
+    assert_eq!(synced.written, 1);
+    assert_eq!(synced.refused, [(2, "mirror_file_too_large".to_string())]);
+    assert_eq!(listing(&root), ["big-1.md"]);
+    assert_eq!(
+        fs::metadata(Path::new(&root).join("big-1.md"))
+            .expect("placed")
+            .len(),
+        MAX_FILE_BYTES as u64
+    );
+    let last = load(&dirs.index)
+        .expect("reads")
+        .expect("kept")
+        .last
+        .expect("noted");
+    assert_eq!((last.withheld, last.unwritten), (2, 1));
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_sync_for_a_grant_that_is_not_live_writes_nothing() {
+    let base = scratch("dead");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(
+        &dirs.index,
+        &Index::fresh("0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", &root),
+    )
+    .expect("index");
+    let store = Store::with(&[(1, "garden-1.md", "# Garden\n")]);
+    assert_eq!(
+        sync(&Fake::default(), &store, &dirs, Pace::default(), |_, _| {}),
+        Err("grant_not_live".to_string())
+    );
+    assert!(listing(&root).is_empty());
+    assert!(store.asked.lock().expect("asked").is_empty());
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_file_the_person_changed_or_removed_is_written_again_and_nothing_else_is() {
+    let base = scratch("restore");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    fs::write(Path::new(&root).join("garden-1.md"), "left by a crash").expect("an unlisted file");
+    let store = Store::with(&[
+        (1, "garden-1.md", "# Garden\n"),
+        (2, "plan-2.md", "# Plan\n"),
+        (3, "quarter-3.md", "# Quarter\n"),
+    ]);
+    let run = || {
+        sync(&Fake::default(), &store, &dirs, Pace::default(), |_, _| {}).expect("the sync runs")
+    };
+
+    assert_eq!(run().written, 3);
+    assert_eq!(
+        fs::read_to_string(Path::new(&root).join("garden-1.md")).expect("placed"),
+        "# Garden\n"
+    );
+    fs::write(
+        Path::new(&root).join("garden-1.md"),
+        "# Garden, edited by hand\n",
+    )
+    .expect("edit");
+    fs::remove_file(Path::new(&root).join("plan-2.md")).expect("remove");
+    store.asked.lock().expect("asked").clear();
+
+    assert_eq!(run().written, 2);
+    assert_eq!(*store.asked.lock().expect("asked"), [1, 2]);
+    assert_eq!(
+        fs::read_to_string(Path::new(&root).join("garden-1.md")).expect("placed"),
+        "# Garden\n"
+    );
+    store.asked.lock().expect("asked").clear();
+    assert_eq!(run().written, 0);
+    assert!(store.asked.lock().expect("asked").is_empty());
+    fs::remove_dir_all(&base).ok();
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::symlink_metadata(path)
+        .expect("placed")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[test]
+fn a_record_file_is_its_owners_alone_and_a_widened_one_is_written_again() {
+    let base = scratch("mode");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    fs::write(Path::new(&root).join("garden-1.md.tmp"), "a stale tmp").expect("fixture");
+    fs::set_permissions(
+        Path::new(&root).join("garden-1.md.tmp"),
+        fs::Permissions::from_mode(0o666),
+    )
+    .expect("fixture");
+    let store = Store::with(&[
+        (1, "garden-1.md", "# Garden\n"),
+        (2, "plan-2.md", "# Plan\n"),
+    ]);
+    let run = || {
+        sync(&Fake::default(), &store, &dirs, Pace::default(), |_, _| {}).expect("the sync runs")
+    };
+
+    assert_eq!(run().written, 2);
+    for name in ["garden-1.md", "plan-2.md"] {
+        assert_eq!(mode_of(&Path::new(&root).join(name)), 0o600, "{name}");
+    }
+    let index = load(&dirs.index).expect("reads").expect("kept");
+    assert_eq!(
+        index
+            .files
+            .values()
+            .map(|kept| kept.mode & 0o777)
+            .collect::<Vec<_>>(),
+        [0o600, 0o600]
+    );
+
+    fs::set_permissions(
+        Path::new(&root).join("garden-1.md"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .expect("widen");
+    store.asked.lock().expect("asked").clear();
+    assert_eq!(run().written, 1);
+    assert_eq!(*store.asked.lock().expect("asked"), [1]);
+    assert_eq!(mode_of(&Path::new(&root).join("garden-1.md")), 0o600);
+    assert_eq!(run().written, 0);
+    fs::remove_dir_all(&base).ok();
+}
+
+fn stub(routes: Vec<(&'static str, String, String)>) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let head = request_head(&mut stream);
+            let line = head.lines().next().unwrap_or_default().to_string();
+            log.lock().expect("log").push(head);
+            let (status, body) = routes
+                .iter()
+                .find(|(path, _, _)| line.starts_with(&format!("GET {path} ")))
+                .map_or(
+                    ("404 Not Found".to_string(), String::new()),
+                    |(_, status, body)| (status.clone(), body.clone()),
+                );
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).ok();
+        }
+    });
+    (port, seen)
+}
+
+fn request_head(stream: &mut TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+#[test]
+fn the_wire_pages_the_manifest_and_refuses_a_file_past_its_cap() {
+    let ok = "200 OK".to_string();
+    let file = |id: i64, name: &str| {
+        serde_json::json!({ "id": id, "name": name, "content": "# Note\n" }).to_string()
+    };
+    let (port, seen) = stub(vec![
+        (
+            "/ump/manifest?cursor=0&limit=1000",
+            ok.clone(),
+            r#"{"ids":[{"id":1,"updated":"a"},{"id":2,"updated":"b"}],"withheld":1,"next_cursor":2}"#.to_string(),
+        ),
+        (
+            "/ump/manifest?cursor=2&limit=1000",
+            ok.clone(),
+            r#"{"ids":[{"id":5,"updated":"c"}],"withheld":0,"next_cursor":null}"#.to_string(),
+        ),
+        ("/ump/file/1", ok.clone(), file(1, "garden-1.md")),
+        (
+            "/ump/file/2",
+            ok.clone(),
+            serde_json::json!({ "id": 2, "name": "big-2.md", "content": "x".repeat(3 * 1024 * 1024) })
+                .to_string(),
+        ),
+        ("/ump/file/3", ok.clone(), file(3, "../escape-3.md")),
+        ("/ump/file/4", ok.clone(), file(4, "garden-1.md")),
+        (
+            "/ump/file/6",
+            "403 Forbidden".to_string(),
+            r#"{"error":{"code":"record_withheld","message":"held back"}}"#.to_string(),
+        ),
+    ]);
+    let kernel = Kernel {
+        port,
+        bearer: "shell-bearer".to_string(),
+    };
+    let wire = Wire { kernel: &kernel };
+
+    let listed = wire.listing().expect("two pages");
+    assert_eq!(
+        listed
+            .entries
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [1, 2, 5]
+    );
+    assert_eq!(listed.withheld, 1);
+    assert_eq!(
+        wire.file(1),
+        Ok(Fetched {
+            id: 1,
+            name: "garden-1.md".to_string(),
+            content: "# Note\n".to_string()
+        })
+    );
+    assert_eq!(wire.file(2), Err("mirror_file_too_large".to_string()));
+    assert_eq!(wire.file(3), Err("mirror_file_invalid".to_string()));
+    assert_eq!(wire.file(4), Err("mirror_file_invalid".to_string()));
+    assert_eq!(wire.file(6), Err("record_withheld".to_string()));
+    let heads = seen.lock().expect("log");
+    assert!(
+        heads
+            .iter()
+            .all(|head| head.contains("Authorization: Bearer shell-bearer\r\n")),
+        "every request carries the bearer"
+    );
+}
+
+#[test]
+fn a_manifest_that_does_not_move_forward_is_refused() {
+    let ok = "200 OK".to_string();
+    for (first, second) in [
+        (
+            r#"{"ids":[{"id":3,"updated":"a"}],"withheld":0,"next_cursor":3}"#,
+            r#"{"ids":[{"id":3,"updated":"a"}],"withheld":0,"next_cursor":null}"#,
+        ),
+        (
+            r#"{"ids":[{"id":3,"updated":"a"}],"withheld":0,"next_cursor":3}"#,
+            r#"{"ids":[],"withheld":0,"next_cursor":3}"#,
+        ),
+        (
+            r#"{"ids":[{"id":3,"updated":"a"}],"withheld":0,"next_cursor":0}"#,
+            r#"{"ids":[],"withheld":0,"next_cursor":null}"#,
+        ),
+    ] {
+        let (port, _) = stub(vec![
+            (
+                "/ump/manifest?cursor=0&limit=1000",
+                ok.clone(),
+                first.to_string(),
+            ),
+            (
+                "/ump/manifest?cursor=3&limit=1000",
+                ok.clone(),
+                second.to_string(),
+            ),
+        ]);
+        let kernel = Kernel {
+            port,
+            bearer: "shell-bearer".to_string(),
+        };
+        assert_eq!(
+            Wire { kernel: &kernel }.listing(),
+            Err("mirror_manifest_invalid".to_string()),
+            "{first} then {second}"
+        );
+    }
+}
+
+#[test]
+fn the_mirror_module_opens_no_mirrored_file_for_reading() {
+    let source = include_str!("mirror.rs");
+    for token in [
+        "File::open",
+        "fs::read",
+        "read_to_string",
+        "read_to_end",
+        ".read(",
+        "BufReader",
+        "io::Read",
+        "Read}",
+        "Read,",
+    ] {
+        assert!(!source.contains(token), "mirror.rs names {token}");
+    }
+    assert_eq!(source.matches("read_capped(").count(), 1);
+    assert!(source.contains("grants::read_capped(path, MAX_INDEX_BYTES)"));
+    for (at, _) in source.match_indices("load(") {
+        let before = &source[at.saturating_sub(7)..at];
+        let after = &source[at..(at + 18).min(source.len())];
+        assert!(
+            before.ends_with("pub fn ") || after.starts_with("load(&dirs.index)"),
+            "every read of the index names the app data dir's index: {after}"
+        );
+    }
+}
+
+#[test]
+fn the_lane_driver_never_dials_the_live_kernel_or_the_apps_own() {
+    let lane = include_str!("../examples/mirror_lane.rs");
+    assert!(lane.contains(".filter(|port| *port != PORT && !OWN_PORTS.contains(port))"));
+    for absent in [
+        "Kernel::app",
+        "app_kernel",
+        "resolve_platform",
+        "active_port",
+    ] {
+        assert!(!lane.contains(absent), "the lane driver names {absent}");
+    }
 }

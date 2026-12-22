@@ -239,6 +239,24 @@ imported, or that holds or sits inside an imported folder, is never the copy
 the copy the same way: nothing in the copy is read back into memory.
 `mirror_status` answers the folder and the number of files.
 
+A sync pages `GET /ump/manifest` (1,000 ids a page, the cursor must move
+forward) and compares each record's stamp with the one in the list. A record
+that is new or changed, and a file whose size or modified time is not what
+the app wrote (the person edited or removed it), is fetched again with
+`GET /ump/file/{id}`, at most four in flight. Each file is written as
+`<name>.tmp` beside its final name with mode 0600 (the person's alone),
+flushed, then renamed into place; a file whose mode was widened is written
+again at the next sync. The list
+is saved every 1,024 files and at the end, so a crash leaves a whole list
+that names only files that are in place. A record over 1 MiB is refused
+(`mirror_file_too_large`) and counted, never cut. A name the kernel sends
+must be `<slug>-<id>.md`; anything else is `mirror_file_invalid`. A record
+that left the manifest has its file removed by the same rules as above. The
+sync runs only while the `export` grant named in the list is live
+(`grant_not_live`), reports on the job ledger as kind `mirror`, and the
+mirror code opens no file in the folder for reading: it reads sizes and
+times only.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

@@ -58,7 +58,6 @@ pub mod heal;
 #[cfg(not(feature = "mas"))]
 pub mod import;
 mod jobs;
-#[cfg(not(feature = "mas"))]
 mod jobs_report;
 mod lines;
 

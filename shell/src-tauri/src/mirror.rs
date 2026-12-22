@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::deep_link::is_uuid;
 use crate::grants::{self, Kind};
+use crate::jobs_report::{self, Progress};
 use crate::sidecar::Kernel;
 
 const INDEX_FILE: &str = "mirror_index.json";
@@ -16,12 +20,39 @@ const INDEX_VERSION: u32 = 1;
 const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
 const TMP_SUFFIX: &str = ".tmp";
 const INDEX_MODE: u32 = 0o600;
+const FILE_MODE: u32 = 0o600;
+const MODE_BITS: u32 = 0o7777;
+pub const MAX_FILE_BYTES: usize = 1024 * 1024;
+const FILE_ANSWER_BYTES: usize = 2 * MAX_FILE_BYTES + 64 * 1024;
+const PAGE_ANSWER_BYTES: usize = 1024 * 1024;
+const PAGE: usize = 1_000;
+const IN_FLIGHT: usize = 4;
+const INDEX_EVERY: usize = 1_024;
+const MAX_NAME_BYTES: usize = 180;
+const MAX_STAMP_BYTES: usize = 128;
+const KERNEL_TIMEOUT: Duration = Duration::from_secs(30);
+const REPORT_EVERY: u64 = 64;
+const PHASE: &str = "files";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kept {
     pub path: String,
     pub updated: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub modified: u64,
+    #[serde(default)]
+    pub mode: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Last {
+    pub at: i64,
+    pub withheld: u64,
+    pub unwritten: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +62,8 @@ pub struct Index {
     pub grant_id: String,
     pub root: String,
     pub files: BTreeMap<i64, Kept>,
+    #[serde(default)]
+    pub last: Option<Last>,
 }
 
 impl Index {
@@ -40,6 +73,7 @@ impl Index {
             grant_id: grant_id.to_string(),
             root: root.to_string(),
             files: BTreeMap::new(),
+            last: None,
         }
     }
 }
@@ -268,6 +302,411 @@ pub fn adopt(ledger: &impl Ledger, dirs: &Dirs, root: &str) -> Result<(), String
     adopted
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub id: i64,
+    pub updated: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    pub withheld: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fetched {
+    pub id: i64,
+    pub name: String,
+    pub content: String,
+}
+
+pub trait Source: Sync {
+    fn listing(&self) -> Result<Listing, String>;
+    fn file(&self, id: i64) -> Result<Fetched, String>;
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    ids: Vec<Entry>,
+    withheld: u64,
+    next_cursor: Option<i64>,
+}
+
+pub struct Wire<'a> {
+    pub kernel: &'a Kernel,
+}
+
+fn too_large() -> String {
+    "mirror_file_too_large".to_string()
+}
+
+fn unreachable() -> String {
+    "mirror_unreachable".to_string()
+}
+
+fn named(name: &str, id: i64) -> bool {
+    let Some(slug) = name.strip_suffix(&format!("-{id}.md")) else {
+        return false;
+    };
+    name.len() <= MAX_NAME_BYTES
+        && slug
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl Source for Wire<'_> {
+    fn listing(&self) -> Result<Listing, String> {
+        let invalid = || "mirror_manifest_invalid".to_string();
+        let mut listing = Listing::default();
+        let mut cursor = 0;
+        loop {
+            let line = format!("GET /ump/manifest?cursor={cursor}&limit={PAGE}");
+            let answer = self
+                .kernel
+                .exchange(KERNEL_TIMEOUT, &line, None, PAGE_ANSWER_BYTES)
+                .ok_or_else(unreachable)?;
+            if answer.status != 200 {
+                return Err(grants::refusal_or(&answer, "mirror_manifest_refused"));
+            }
+            let page: Page = answer
+                .whole
+                .then(|| serde_json::from_str(&answer.body).ok())
+                .flatten()
+                .filter(|page: &Page| {
+                    page.ids
+                        .iter()
+                        .all(|entry| entry.id > cursor && entry.updated.len() <= MAX_STAMP_BYTES)
+                })
+                .ok_or_else(invalid)?;
+            listing.withheld += page.withheld;
+            listing.entries.extend(page.ids);
+            match page.next_cursor {
+                None => return Ok(listing),
+                Some(next) if next > cursor => cursor = next,
+                Some(_) => return Err(invalid()),
+            }
+        }
+    }
+
+    fn file(&self, id: i64) -> Result<Fetched, String> {
+        let answer = self
+            .kernel
+            .exchange(
+                KERNEL_TIMEOUT,
+                &format!("GET /ump/file/{id}"),
+                None,
+                FILE_ANSWER_BYTES,
+            )
+            .ok_or_else(unreachable)?;
+        if !answer.whole {
+            return Err(too_large());
+        }
+        match answer.status {
+            200 => {}
+            404 => return Err("record_not_found".to_string()),
+            _ => return Err(grants::refusal_or(&answer, "mirror_file_refused")),
+        }
+        serde_json::from_str::<Fetched>(&answer.body)
+            .ok()
+            .filter(|file| file.id == id && named(&file.name, id))
+            .ok_or_else(|| "mirror_file_invalid".to_string())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub write: Vec<i64>,
+    pub delete: Vec<i64>,
+}
+
+pub fn plan_sync(manifest: &[Entry], index: &Index) -> Plan {
+    let current: BTreeMap<i64, &str> = manifest
+        .iter()
+        .map(|entry| (entry.id, entry.updated.as_str()))
+        .collect();
+    Plan {
+        write: current
+            .iter()
+            .filter(|(id, updated)| {
+                index
+                    .files
+                    .get(id)
+                    .is_none_or(|kept| kept.updated != **updated)
+            })
+            .map(|(id, _)| *id)
+            .collect(),
+        delete: index
+            .files
+            .keys()
+            .filter(|id| !current.contains_key(id))
+            .copied()
+            .collect(),
+    }
+}
+
+fn on_disk(path: &Path) -> Option<(u64, u64, u32)> {
+    let meta = fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((
+        meta.len(),
+        u64::try_from(modified.as_nanos()).ok()?,
+        meta.permissions().mode() & MODE_BITS,
+    ))
+}
+
+fn as_on_disk(index: &Index) -> Index {
+    let root = Path::new(&index.root);
+    let mut seen = index.clone();
+    for kept in seen.files.values_mut() {
+        let found = resolve_inside(root, &kept.path)
+            .ok()
+            .and_then(|path| on_disk(&path));
+        if found != Some((kept.size, kept.modified, kept.mode)) {
+            kept.updated.clear();
+        }
+    }
+    seen
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace {
+    pub in_flight: usize,
+    pub index_every: usize,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            in_flight: IN_FLIGHT,
+            index_every: INDEX_EVERY,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Synced {
+    pub written: usize,
+    pub deleted: usize,
+    pub withheld: u64,
+    pub refused: Vec<(i64, String)>,
+}
+
+fn fetch_all(
+    source: &impl Source,
+    ids: &[i64],
+    in_flight: usize,
+    mut take: impl FnMut(i64, Result<Fetched, String>),
+) {
+    let next = AtomicUsize::new(0);
+    let workers = in_flight.clamp(1, IN_FLIGHT).min(ids.len());
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel(workers);
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let next = &next;
+            scope.spawn(move || {
+                while let Some(&id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if tx.send((id, source.file(id))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (id, fetched) in rx {
+            take(id, fetched);
+        }
+    });
+}
+
+fn write_one(index: &Index, file: &Fetched, updated: &str) -> Result<Kept, String> {
+    if file.content.len() > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    let root = Path::new(&index.root);
+    let unwritable = || "mirror_file_unwritable".to_string();
+    let target = resolve_inside(root, &file.name)?;
+    resolve_inside(root, &format!("{}{TMP_SUFFIX}", file.name))?;
+    place(root, &file.name, file.content.as_bytes(), FILE_MODE).map_err(|_| unwritable())?;
+    let (size, modified, mode) = on_disk(&target).ok_or_else(unwritable)?;
+    Ok(Kept {
+        path: file.name.clone(),
+        updated: updated.to_string(),
+        size,
+        modified,
+        mode,
+    })
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or_default()
+}
+
+pub fn sync(
+    ledger: &impl Ledger,
+    source: &impl Source,
+    dirs: &Dirs,
+    pace: Pace,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Synced, String> {
+    let Some(mut index) = load(&dirs.index)? else {
+        return Ok(Synced::default());
+    };
+    if !ledger.holds(&index.grant_id, &index.root)? {
+        return Err("grant_not_live".to_string());
+    }
+    if !fs::symlink_metadata(&index.root).is_ok_and(|meta| meta.is_dir()) {
+        return Err("mirror_folder_missing".to_string());
+    }
+    let listing = source.listing()?;
+    let plan = plan_sync(&listing.entries, &as_on_disk(&index));
+    let stamps: BTreeMap<i64, &str> = listing
+        .entries
+        .iter()
+        .map(|entry| (entry.id, entry.updated.as_str()))
+        .collect();
+    let total = (plan.write.len() + plan.delete.len()) as u64;
+    let mut synced = Synced {
+        withheld: listing.withheld,
+        ..Synced::default()
+    };
+    let mut done = 0;
+    for &id in &plan.delete {
+        match unlink(&index, id) {
+            Ok(_) => {
+                index.files.remove(&id);
+                synced.deleted += 1;
+            }
+            Err(code) => synced.refused.push((id, code)),
+        }
+        done += 1;
+        progress(done, total);
+    }
+    let mut unsaved = 0;
+    fetch_all(source, &plan.write, pace.in_flight, |id, fetched| {
+        let stamp = stamps.get(&id).copied().unwrap_or_default();
+        match fetched.and_then(|file| write_one(&index, &file, stamp)) {
+            Ok(kept) => {
+                let moved = index
+                    .files
+                    .get(&id)
+                    .is_some_and(|old| old.path != kept.path);
+                if moved && let Err(code) = unlink(&index, id) {
+                    synced.refused.push((id, code));
+                }
+                index.files.insert(id, kept);
+                synced.written += 1;
+                unsaved += 1;
+                if unsaved >= pace.index_every && save(&dirs.index, &index).is_ok() {
+                    unsaved = 0;
+                }
+            }
+            Err(code) => synced.refused.push((id, code)),
+        }
+        done += 1;
+        progress(done, total);
+    });
+    index.last = Some(Last {
+        at: now(),
+        withheld: listing.withheld,
+        unwritten: synced.refused.len() as u64,
+    });
+    save(&dirs.index, &index)?;
+    Ok(synced)
+}
+
+fn reported(kernel: &Kernel, dirs: &Dirs) -> Result<Synced, String> {
+    let ledger = Grants {
+        kernel,
+        ledger: &dirs.ledger,
+    };
+    let mut job: Option<Option<jobs_report::Job>> = None;
+    let mut last = Progress::default();
+    let synced = sync(
+        &ledger,
+        &Wire { kernel },
+        dirs,
+        Pace::default(),
+        |done, total| {
+            let open = job.get_or_insert_with(|| {
+                jobs_report::start(kernel.port, &kernel.bearer, "mirror")
+                    .inspect_err(|error| eprintln!("{}", error.code()))
+                    .ok()
+            });
+            last = Progress {
+                phase: PHASE.to_string(),
+                done,
+                total,
+            };
+            if let Some(open) = open
+                && (done % REPORT_EVERY == 0 || done == total)
+                && let Err(error) = jobs_report::report(open, &last)
+            {
+                eprintln!("{}", error.code());
+            }
+        },
+    );
+    if let Some(Some(open)) = &job
+        && let Err(error) =
+            jobs_report::finish(open, &last, synced.as_ref().err().map(String::as_str))
+    {
+        eprintln!("{}", error.code());
+    }
+    synced
+}
+
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn choose_at(
+    kernel: &Kernel,
+    dirs: &Dirs,
+    picked: Option<PathBuf>,
+) -> Result<Option<Status>, String> {
+    let _held = one_at_a_time();
+    let ledger = Grants {
+        kernel,
+        ledger: &dirs.ledger,
+    };
+    let chosen = grants::chosen(picked, |root| {
+        adopt(&ledger, dirs, root).map(|()| root.to_string())
+    })?;
+    chosen.map(|_| status(dirs)).transpose()
+}
+
+pub fn sync_now(kernel: &Kernel, dirs: &Dirs) -> Result<Synced, String> {
+    let _held = one_at_a_time();
+    reported(kernel, dirs)
+}
+
+pub fn stop_now(kernel: &Kernel, dirs: &Dirs) -> Result<Stopped, String> {
+    let _held = one_at_a_time();
+    stop(
+        &Grants {
+            kernel,
+            ledger: &dirs.ledger,
+        },
+        dirs,
+    )
+}
+
 pub fn guard_import(dirs: &Dirs, root: &Path) -> Result<(), String> {
     match load(&dirs.index) {
         Ok(Some(index)) if overlaps(Path::new(&index.root), root) => {
@@ -316,14 +755,15 @@ pub async fn mirror_choose(app: AppHandle) -> Result<Option<Status>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dirs = dirs_of(&app)?;
         let kernel = grants::app_kernel()?;
-        let ledger = Grants {
-            kernel: &kernel,
-            ledger: &dirs.ledger,
-        };
-        let picked = grants::chosen(grants::panel(&app), |root| {
-            adopt(&ledger, &dirs, root).map(|()| root.to_string())
-        })?;
-        picked.map(|_| status(&dirs)).transpose()
+        let chosen = choose_at(&kernel, &dirs, grants::panel(&app))?;
+        if chosen.is_some() {
+            std::thread::spawn(move || {
+                if let Err(code) = sync_now(&kernel, &dirs) {
+                    eprintln!("brain-shell: the copy was not synced: {code}");
+                }
+            });
+        }
+        Ok(chosen)
     })
     .await
     .map_err(|_| "mirror_choose_failed".to_string())?
