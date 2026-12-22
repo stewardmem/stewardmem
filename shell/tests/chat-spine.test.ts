@@ -1271,7 +1271,14 @@ describe('the envelope law', () => {
 		// sentence, the Open Privacy & Security button and its refusal line,
 		// and 3 keys × five locales → 1_871_730 (+922), measured on two
 		// builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_871_730;
+		//
+		// AND AGAIN (2026-12-22, M27-5, a copy of the records as files):
+		// Settings › General's copy section (the folder, the line of files,
+		// last sync and not shown, Choose folder and Stop keeping a copy, the
+		// two sentences before the picker, the store's absence line) and 13
+		// keys × five locales → 1_874_557 (+2,827), measured on two builds.
+		// Named act, midpoint moves.
+		const R0_BASELINE = 1_874_557;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

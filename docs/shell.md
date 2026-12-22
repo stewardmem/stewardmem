@@ -272,6 +272,17 @@ looked up in `mirror_index.json`; a file of the copy opens its record (the
 `stewardmem://record/<id>` path), and any other file opens nothing
 (`mirror_file_unknown`). The app never reads the file it was handed.
 
+Settings › General › **Keep a copy of my records as files** shows the
+folder and one line: the number of files, the time of the last sync, and
+how many records were not shown (the manifest's `withheld`). Two sentences
+come before **Choose folder…**: that any app the person allows can read the
+files and Spotlight indexes their text, and that a file changed there is
+put back at the next sync. **Stop keeping a copy** (`mirror_stop`) removes
+the files StewardMem wrote, revokes the grant and says how many it
+removed and how many it left. The section refreshes when a `mirror` job
+finishes. The store edition shows one line instead: the copy is available
+on the direct download.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

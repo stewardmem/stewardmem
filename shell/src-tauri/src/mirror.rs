@@ -907,6 +907,7 @@ pub struct Status {
     pub available: bool,
     pub root: Option<String>,
     pub files: usize,
+    pub last: Option<Last>,
 }
 
 pub fn status(dirs: &Dirs) -> Result<Status, String> {
@@ -914,6 +915,7 @@ pub fn status(dirs: &Dirs) -> Result<Status, String> {
     Ok(Status {
         available: available(),
         files: index.as_ref().map_or(0, |index| index.files.len()),
+        last: index.as_ref().and_then(|index| index.last.clone()),
         root: index.map(|index| index.root),
     })
 }
@@ -945,6 +947,16 @@ pub async fn mirror_choose(app: AppHandle) -> Result<Option<Status>, String> {
     })
     .await
     .map_err(|_| "mirror_choose_failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn mirror_stop(app: AppHandle) -> Result<Stopped, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dirs = dirs_of(&app)?;
+        stop_now(&grants::app_kernel()?, &dirs)
+    })
+    .await
+    .map_err(|_| "mirror_stop_failed".to_string())?
 }
 
 #[tauri::command]

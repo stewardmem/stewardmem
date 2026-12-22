@@ -1010,6 +1010,7 @@ pub fn run() {
             grants::revoke_folder,
             mirror::mirror_choose,
             mirror::mirror_status,
+            mirror::mirror_stop,
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,

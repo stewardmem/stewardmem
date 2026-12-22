@@ -20,6 +20,7 @@ import AppearanceSection from '#lib/components/settings/appearance-section.svelt
 import MenuBarSection from '#lib/components/settings/menu-bar-section.svelte';
 import PrivacySection from '#lib/components/settings/privacy-section.svelte';
 import ProjectsSection from '#lib/components/settings/projects-section.svelte';
+import MirrorSection from '#lib/components/settings/mirror-section.svelte';
 import type { ExtensionManifest } from './types.js';
 
 export const coreSettings: ExtensionManifest = {
@@ -62,6 +63,7 @@ export const coreSettings: ExtensionManifest = {
 			// section's family: the store's content, arriving by name.
 			{ id: 'ingest', component: IngestSection, category: 'general' },
 			{ id: 'privacy', component: PrivacySection, category: 'general' },
+			{ id: 'mirror', component: MirrorSection, category: 'general' },
 			// UI2 S13: the update surface folds into ABOUT (the version facts'
 			// own pane; the 'updates' category retired). The verdict copy —
 			// refusals naming both versions — is unchanged.

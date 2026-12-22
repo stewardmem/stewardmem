@@ -240,6 +240,7 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		'import',
 		'ingest',
 		'privacy',
+		'mirror',
 		'update',
 		'signal',
 		'projects',
