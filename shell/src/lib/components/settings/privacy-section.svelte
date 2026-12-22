@@ -3,7 +3,8 @@
 	import { onMount } from 'svelte';
 	import GrantList from '#lib/components/settings/grant-list.svelte';
 	import { buildChannel, type BuildChannel } from '#lib/api/channel.js';
-	import { native } from '#lib/shell/native.js';
+	import { platformCapabilities, privacyStep, type PrivacyStep } from '#lib/api/capabilities.js';
+	import { ask, native } from '#lib/shell/native.js';
 
 	type ReceiptRow = {
 		process: string;
@@ -14,11 +15,25 @@
 		privacy_api: string[];
 	};
 
+	const PANE = 'x-apple.systempreferences:com.apple.preference.security?Privacy';
+
 	let channel = $state<BuildChannel | null>(null);
+	let step = $state<PrivacyStep | null>(null);
+	let unopened = $state('');
 	let receipt = $state<ReceiptRow[]>([]);
+
+	async function openPane() {
+		unopened = '';
+		try {
+			await ask('open_external_url', { url: PANE });
+		} catch (error) {
+			unopened = String(error);
+		}
+	}
 
 	onMount(async () => {
 		channel = await buildChannel();
+		if (channel !== 'pwa') step = privacyStep((await platformCapabilities()).os_version);
 		receipt = (await native<{ rows: ReceiptRow[] }>('permission_receipt'))?.rows ?? [];
 	});
 
@@ -33,6 +48,19 @@
 <div class="grid gap-2" data-testid="settings-privacy">
 	<h3 class="text-sm font-semibold">{m['settings.privacy.heading']()}</h3>
 	<p class="text-xs text-muted-foreground">{m['settings.privacy.hint']()}</p>
+	{#if step}
+		<p class="text-xs text-muted-foreground" data-testid="settings-privacy-steps" data-branch={step}>
+			{step === '27.3' ? m['settings.privacy.steps.limit']() : m['settings.privacy.steps.chosen']()}
+		</p>
+		<div>
+			<button type="button" class="text-sm" onclick={openPane} data-testid="settings-privacy-open">
+				{m['settings.privacy.open']()}
+			</button>
+		</div>
+		{#if unopened}
+			<p class="text-sm text-destructive">{m['settings.grants.refused']({ reason: unopened })}</p>
+		{/if}
+	{/if}
 	<GrantList
 		kinds={['workspace', 'export']}
 		add={channel === 'direct' ? 'workspace' : null}

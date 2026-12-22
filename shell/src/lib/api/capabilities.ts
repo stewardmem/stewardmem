@@ -21,3 +21,14 @@ async function ask(): Promise<PlatformCapabilities> {
 	const build_channel = await buildChannel();
 	return { os_version: '', build_channel, live_activities: false, siri: false, resident_default: false };
 }
+
+export type PrivacyStep = 'before-27' | '27.0' | '27.3';
+
+export function privacyStep(osVersion: string): PrivacyStep {
+	const parts = /^(\d{1,4})\.(\d{1,4})(?:\.\d{1,4})?$/.exec(osVersion);
+	if (!parts) return 'before-27';
+	const major = Number(parts[1]);
+	const minor = Number(parts[2]);
+	if (major > 27 || (major === 27 && minor >= 3)) return '27.3';
+	return major === 27 ? '27.0' : 'before-27';
+}

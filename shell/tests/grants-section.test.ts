@@ -30,6 +30,7 @@ vi.hoisted(() => {
 
 const core = vi.hoisted(() => ({
 	channel: 'direct' as string,
+	os: '27.3',
 	calls: [] as string[],
 	receipt: null as unknown
 }));
@@ -48,6 +49,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return null;
 		}
 		if (command === 'pick_folder') return null;
+		if (command === 'open_external_url') return null;
 		throw new Error(`unexpected command ${command}`);
 	})
 }));
@@ -65,6 +67,18 @@ vi.mock('$paraglide/messages.js', () => {
 	return { m: table };
 });
 
+vi.mock('#lib/api/capabilities.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/lib/api/capabilities.js')>()),
+	platformCapabilities: async () => ({
+		os_version: core.os,
+		build_channel: core.channel,
+		live_activities: false,
+		siri: false,
+		resident_default: false
+	})
+}));
+
+import { privacyStep } from '../src/lib/api/capabilities.js';
 import PrivacySection from '../src/lib/components/settings/privacy-section.svelte';
 import ProjectsSection from '../src/lib/components/settings/projects-section.svelte';
 
@@ -103,6 +117,7 @@ beforeEach(() => {
 	wire.grants = [...LISTED];
 	core.calls.length = 0;
 	core.channel = 'direct';
+	core.os = '27.3';
 	core.receipt = receipt;
 });
 
@@ -169,13 +184,75 @@ describe('what StewardMem can read, and what it may change', () => {
 		}
 	});
 
+	test('the_steps_follow_the_macos_version', async () => {
+		for (const [os, branch, text] of [
+			['26.4', 'before-27', 'settings.privacy.steps.chosen'],
+			['27.2', '27.0', 'settings.privacy.steps.chosen'],
+			['27.3', '27.3', 'settings.privacy.steps.limit']
+		] as const) {
+			core.os = os;
+			const shown = render(PrivacySection);
+			const steps = await screen.findByTestId('settings-privacy-steps');
+			expect(steps.dataset['branch'], os).toBe(branch);
+			expect(steps.textContent?.trim(), os).toBe(text);
+			shown.unmount();
+		}
+	});
+
+	test('the_branch_is_read_from_the_version_alone', () => {
+		const table: [string, string][] = [
+			['15.7', 'before-27'],
+			['26.0', 'before-27'],
+			['26.4.1', 'before-27'],
+			['27.0', '27.0'],
+			['27.2.9', '27.0'],
+			['27.3', '27.3'],
+			['27.3.1', '27.3'],
+			['27.10', '27.3'],
+			['28.0', '27.3'],
+			['', 'before-27'],
+			['27', 'before-27'],
+			['27.3 ', 'before-27'],
+			['27.3.1.4', 'before-27'],
+			['x.y', 'before-27'],
+			['99999.1', 'before-27']
+		];
+		for (const [os, branch] of table) expect(privacyStep(os), os).toBe(branch);
+	});
+
+	test('one_button_opens_privacy_and_security_through_the_core', async () => {
+		const user = userEvent.setup();
+		render(PrivacySection);
+		await user.click(await screen.findByTestId('settings-privacy-open'));
+		expect(core.calls.filter((call) => call.startsWith('open_external_url'))).toEqual([
+			'open_external_url:x-apple.systempreferences:com.apple.preference.security?Privacy'
+		]);
+	});
+
+	test('a_browser_shows_no_steps_and_no_screen_names_the_dead_anchor', async () => {
+		const app = render(PrivacySection);
+		await screen.findByTestId('settings-privacy-steps');
+		app.unmount();
+		delete (globalThis as Record<string, unknown>)['__TAURI_INTERNALS__'];
+		render(PrivacySection);
+		await screen.findByText('/Users/u/Notes');
+		expect(screen.queryByTestId('settings-privacy-steps')).toBeNull();
+		expect(screen.queryByTestId('settings-privacy-open')).toBeNull();
+		const catalog = readFileSync(join(shellRoot, 'src/lib/i18n/en.json'), 'utf8');
+		for (const text of [catalog, codeOf('privacy-section.svelte'), codeOf('grant-list.svelte')]) {
+			expect(text.includes('Privacy_AllFiles')).toBe(false);
+		}
+	});
+
 	test('the_sections_ask_the_core_only_for_their_commands', () => {
 		const commands = (file: string) =>
 			[...codeOf(file).matchAll(/(?:native|ask)(?:<[^>]*>)?\(\s*'([^']+)'/g)].map(
 				(found) => found[1]
 			);
 		expect(new Set(commands('grant-list.svelte'))).toEqual(new Set(['pick_folder', 'revoke_folder']));
-		expect(new Set(commands('privacy-section.svelte'))).toEqual(new Set(['permission_receipt']));
+		expect(new Set(commands('privacy-section.svelte'))).toEqual(
+			new Set(['permission_receipt', 'open_external_url'])
+		);
 		for (const file of ['grant-list.svelte', 'privacy-section.svelte', 'projects-section.svelte']) {
 			expect(codeOf(file).includes('invoke('), file).toBe(false);
 			expect(codeOf(file).includes('fetch('), file).toBe(false);

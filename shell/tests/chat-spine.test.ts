@@ -1266,7 +1266,12 @@ describe('the envelope law', () => {
 		// grant read, and 16 keys × five locales → 1_870_808 (+2,622 over main,
 		// +3,061 over the old midpoint), measured on two builds. Named act,
 		// midpoint moves.
-		const R0_BASELINE = 1_870_808;
+		//
+		// AND AGAIN (M27-4, the steps by macOS version): the three-branch
+		// sentence, the Open Privacy & Security button and its refusal line,
+		// and 3 keys × five locales → 1_871_730 (+922), measured on two
+		// builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_871_730;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

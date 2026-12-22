@@ -106,6 +106,8 @@ mod jobs_report_pins;
 #[cfg(test)]
 mod link_pins;
 #[cfg(test)]
+mod open_external_pins;
+#[cfg(test)]
 mod recall_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod rerank_pins;
@@ -289,22 +291,32 @@ async fn kernel_token() -> Option<String> {
     .flatten()
 }
 
+const PRIVACY_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy";
+
+pub(crate) fn admit_external(url: &str) -> Result<(), String> {
+    if url == PRIVACY_PANE {
+        return Ok(());
+    }
+    let parsed = tauri::Url::parse(url).map_err(|e| format!("chat_link_invalid: {url} ({e})"))?;
+    match parsed.scheme() {
+        "http" | "https" | "mailto" => Ok(()),
+        other => Err(format!("chat_link_scheme_refused: {other}")),
+    }
+}
+
 /// W-P4/HT-9 — THE EXTERNAL-LINK SEAM: the only way renderer content
 /// reaches the system browser. The navigation guard (the plugin above)
 /// makes the webview unable to follow a link; this command is the
 /// sanctioned detour, and its scheme allowlist lives HERE, in the Rust
 /// core — the guest may ask, but the core owns the law. `http`/`https`
-/// and `mailto` only; everything else refuses by name. The opener
+/// and `mailto`, and the one Privacy & Security link by its whole text;
+/// everything else refuses by name. The opener
 /// plugin's default permission set is NOT granted to the renderer (the
 /// capability file carries nothing `opener:*`), so there is no second
 /// path that bypasses this check.
 #[tauri::command]
 fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    let parsed = tauri::Url::parse(&url).map_err(|e| format!("chat_link_invalid: {url} ({e})"))?;
-    match parsed.scheme() {
-        "http" | "https" | "mailto" => {}
-        other => return Err(format!("chat_link_scheme_refused: {other}")),
-    }
+    admit_external(&url)?;
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(&url, None::<&str>)
