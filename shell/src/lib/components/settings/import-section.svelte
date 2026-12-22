@@ -82,10 +82,17 @@
 			if ((await invoke('build_channel')) !== 'direct') return;
 			supported = true;
 			// A null answer from the core is the honest empty list, never a crash.
-			candidates = ((await invoke('import_workspace_candidates')) as Candidate[] | null) ?? [];
+			candidates = await invoke('import_workspace_candidates').then(
+				(listed) => (listed as Candidate[] | null) ?? [],
+				(error: unknown) => {
+					const reason = String(error);
+					if (reason !== 'import_workspace_missing') lastRefusal = reason;
+					return [];
+				}
+			);
 		} catch {
-			// The core did not answer: the section stays inert rather than
-			// pretending a workspace it cannot see.
+			// The core did not name its channel: the section stays inert
+			// rather than offering imports the edition may not have.
 			supported = false;
 		}
 	});

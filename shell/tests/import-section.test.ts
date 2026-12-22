@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import userEvent from '@testing-library/user-event';
 import { shellRoot } from './fixtures';
 
@@ -39,6 +40,8 @@ const codeOf = (source: string): string =>
 
 const INVOKED: string[] = [];
 let nextAnswer: unknown = null;
+let channelAnswer: unknown = 'direct';
+let candidatesRefusal: string | null = null;
 
 const HELD = [
 	{ id: 'a', root: '/Users/u/Notes', kind: 'workspace', via: 'panel', light: null, light_errno: null },
@@ -87,12 +90,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'import_folder') return FOLDER_ANSWERS[(args as { id: string }).id];
 		if (command === 'approve_folders') return true;
 		if (command === 'import_workspace_candidates') {
+			if (candidatesRefusal) throw candidatesRefusal;
 			return [
 				{ name: 'brain.db', path: '/home/u/.openclaw/workspace/brain.db', sizeBytes: 197_349_376, modifiedEpoch: 0 },
 				{ name: 'brain-import-dom-x.db', path: '/home/u/.openclaw/workspace/brain-import-dom-x.db', sizeBytes: 8192, modifiedEpoch: 0 }
 			];
 		}
-		if (command === 'build_channel') return 'direct';
+		if (command === 'build_channel') return channelAnswer;
 		return nextAnswer;
 	})
 }));
@@ -134,6 +138,11 @@ const PLANNED_REPORT = {
 		relationships: { to_land: 21103, skipped_chunk_not_landed: 847 }
 	}
 };
+
+beforeEach(() => {
+	channelAnswer = 'direct';
+	candidatesRefusal = null;
+});
 
 const COMMITTED_ANSWER = {
 	state: 'committed',
@@ -293,5 +302,47 @@ describe('the folder import', () => {
 		);
 		expect(codeOf(source).includes('invoke(')).toBe(true);
 		expect([...codeOf(source).matchAll(/invoke\(/g)].length).toBe(1);
+	});
+});
+
+describe('the edition decides the import, not the workspace', () => {
+	beforeEach(() => {
+		INVOKED.length = 0;
+		vi.stubGlobal('__TAURI_INTERNALS__', {});
+	});
+
+	const settled = async (command: string) => {
+		await vi.waitFor(() => expect(INVOKED).toContain(command));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await tick();
+	};
+
+	test('a_missing_workspace_still_offers_the_folder_import', async () => {
+		candidatesRefusal = 'import_workspace_missing';
+		render(ImportSection);
+		await settled('import_workspace_candidates');
+		expect(screen.getByTestId('settings-folders')).toBeTruthy();
+		expect(screen.getByTestId('settings-import-picker')).toBeTruthy();
+		expect(screen.queryByTestId('settings-import-inert')).toBeNull();
+		expect(screen.queryByTestId('settings-import-refused')).toBeNull();
+	});
+
+	test('another_listing_refusal_is_named_and_the_folder_import_stays', async () => {
+		candidatesRefusal = 'home_dir: unknown';
+		render(ImportSection);
+		await settled('import_workspace_candidates');
+		expect(screen.getByTestId('settings-folders')).toBeTruthy();
+		expect(screen.getByTestId('settings-import-refused').textContent).toContain('home_dir: unknown');
+		expect(screen.queryByTestId('settings-import-inert')).toBeNull();
+	});
+
+	test('the_store_edition_renders_the_inert_line_and_no_folder_import', async () => {
+		channelAnswer = 'mas';
+		render(ImportSection);
+		await settled('build_channel');
+		expect(screen.getByTestId('settings-import-inert')).toBeTruthy();
+		expect(screen.queryByTestId('settings-folders')).toBeNull();
+		expect(INVOKED).not.toContain('import_workspace_candidates');
+		expect(INVOKED).not.toContain('held_folders');
 	});
 });
