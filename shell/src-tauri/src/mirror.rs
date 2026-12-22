@@ -4,16 +4,18 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::deep_link::is_uuid;
 use crate::grants::{self, Kind};
+use crate::jobs::{self, Decoder, JobStreamError};
 use crate::jobs_report::{self, Progress};
-use crate::sidecar::Kernel;
+use crate::sidecar::{self, Kernel};
 
 const INDEX_FILE: &str = "mirror_index.json";
 const INDEX_VERSION: u32 = 1;
@@ -33,6 +35,10 @@ const MAX_STAMP_BYTES: usize = 128;
 const KERNEL_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_EVERY: u64 = 64;
 const PHASE: &str = "files";
+pub const DEBOUNCE: Duration = Duration::from_secs(2);
+pub const HOURLY: Duration = Duration::from_secs(60 * 60);
+const RECONNECT_FIRST: Duration = Duration::from_secs(1);
+const RECONNECT_MOST: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -707,6 +713,157 @@ pub fn stop_now(kernel: &Kernel, dirs: &Dirs) -> Result<Stopped, String> {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nudge {
+    Launch,
+    Connected,
+    Change,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trigger {
+    due: Option<Instant>,
+    hourly: Instant,
+}
+
+impl Trigger {
+    pub fn new(now: Instant) -> Self {
+        Trigger {
+            due: None,
+            hourly: now + HOURLY,
+        }
+    }
+
+    pub fn nudge(&mut self, nudge: Nudge, now: Instant) {
+        let at = if nudge == Nudge::Change {
+            now + DEBOUNCE
+        } else {
+            now
+        };
+        self.due = Some(self.due.map_or(at, |due| due.min(at)));
+    }
+
+    pub fn wait(&self, now: Instant) -> Duration {
+        self.due
+            .map_or(self.hourly, |due| due.min(self.hourly))
+            .saturating_duration_since(now)
+    }
+
+    pub fn fire(&mut self, now: Instant) -> bool {
+        let due = self.due.is_some_and(|due| due <= now) || self.hourly <= now;
+        if due {
+            self.due = None;
+            self.hourly = now + HOURLY;
+        }
+        due
+    }
+}
+
+pub fn follow_changes(kernel: &Kernel, mut nudge: impl FnMut(Nudge) -> bool) -> JobStreamError {
+    let mut decoder = Decoder::default();
+    let mut heard = |event: &str, _: &str| {
+        let sent = match event {
+            "pending" => nudge(Nudge::Connected),
+            "change" => nudge(Nudge::Change),
+            "error" => return Err(JobStreamError::Refused),
+            _ => true,
+        };
+        if sent {
+            Ok(())
+        } else {
+            Err(JobStreamError::Closed)
+        }
+    };
+    jobs::follow_path(kernel.port, &kernel.bearer, "/ump/subscribe", |bytes| {
+        decoder.frames(bytes, &mut heard)
+    })
+}
+
+fn changes(kernel: &Kernel, tx: &Sender<Nudge>) {
+    let mut pause = RECONNECT_FIRST;
+    loop {
+        let mut gone = false;
+        let opened = Instant::now();
+        let end = follow_changes(kernel, |nudge| {
+            gone = tx.send(nudge).is_err();
+            !gone
+        });
+        if gone || end == JobStreamError::Unauthorized {
+            return;
+        }
+        pause = if opened.elapsed() >= RECONNECT_MOST {
+            RECONNECT_FIRST
+        } else {
+            (pause * 2).min(RECONNECT_MOST)
+        };
+        std::thread::sleep(pause);
+    }
+}
+
+pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc::Receiver<Nudge>) {
+    let stream = kernel.clone();
+    let nudges = tx.clone();
+    std::thread::spawn(move || changes(&stream, &nudges));
+    let mut trigger = Trigger::new(Instant::now());
+    trigger.nudge(Nudge::Launch, Instant::now());
+    drop(tx);
+    while fs::symlink_metadata(&dirs.index).is_ok() {
+        match rx.recv_timeout(trigger.wait(Instant::now())) {
+            Ok(nudge) => trigger.nudge(nudge, Instant::now()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if trigger.fire(Instant::now())
+            && let Err(code) = sync_now(kernel, dirs)
+        {
+            eprintln!("brain-shell: the copy was not synced: {code}");
+        }
+    }
+}
+
+static RUNNER: Mutex<Option<Sender<Nudge>>> = Mutex::new(None);
+
+fn runner() -> MutexGuard<'static, Option<Sender<Nudge>>> {
+    RUNNER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn ensure(app: &AppHandle, channel: &str) {
+    start(app, channel, false);
+}
+
+fn start(app: &AppHandle, channel: &str, kick: bool) {
+    if !available() {
+        return;
+    }
+    let mut held = runner();
+    if let Some(tx) = held.as_ref()
+        && (!kick || tx.send(Nudge::Launch).is_ok())
+    {
+        return;
+    }
+    let Some(dirs) = dirs_of(app)
+        .ok()
+        .filter(|dirs| fs::symlink_metadata(&dirs.index).is_ok())
+    else {
+        return;
+    };
+    let port = jobs::dial_port(channel, sidecar::active_port());
+    let Some(kernel) = port.and_then(|port| {
+        Kernel::app().map(|kernel| Kernel {
+            port,
+            bearer: kernel.bearer,
+        })
+    }) else {
+        return;
+    };
+    let (tx, rx) = mpsc::channel();
+    *held = Some(tx.clone());
+    std::thread::spawn(move || {
+        follow_folder(&kernel, &dirs, tx, &rx);
+        *runner() = None;
+    });
+}
+
 pub fn guard_import(dirs: &Dirs, root: &Path) -> Result<(), String> {
     match load(&dirs.index) {
         Ok(Some(index)) if overlaps(Path::new(&index.root), root) => {
@@ -757,11 +914,7 @@ pub async fn mirror_choose(app: AppHandle) -> Result<Option<Status>, String> {
         let kernel = grants::app_kernel()?;
         let chosen = choose_at(&kernel, &dirs, grants::panel(&app))?;
         if chosen.is_some() {
-            std::thread::spawn(move || {
-                if let Err(code) = sync_now(&kernel, &dirs) {
-                    eprintln!("brain-shell: the copy was not synced: {code}");
-                }
-            });
+            start(&app, crate::channel(), true);
         }
         Ok(chosen)
     })

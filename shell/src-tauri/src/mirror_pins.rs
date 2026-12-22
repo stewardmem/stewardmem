@@ -8,9 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use std::time::{Duration, Instant};
+
+use crate::jobs::JobStreamError;
 use crate::mirror::{
-    Dirs, Entry, Fetched, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Pace, Plan, Source, Wire,
-    adopt, load, plan_sync, removable, resolve_inside, save, sync,
+    DEBOUNCE, Dirs, Entry, Fetched, HOURLY, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Nudge,
+    Pace, Plan, Source, Trigger, Wire, adopt, follow_changes, load, plan_sync, removable,
+    resolve_inside, save, sync,
 };
 use crate::sidecar::Kernel;
 
@@ -884,4 +888,133 @@ fn the_lane_driver_never_dials_the_live_kernel_or_the_apps_own() {
     ] {
         assert!(!lane.contains(absent), "the lane driver names {absent}");
     }
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+#[test]
+fn a_burst_of_changes_is_one_sync() {
+    let t0 = Instant::now();
+    let mut trigger = Trigger::new(t0);
+    for at in [0, 500, 1_000, 1_900] {
+        trigger.nudge(Nudge::Change, t0 + ms(at));
+    }
+    assert!(!trigger.fire(t0 + DEBOUNCE - ms(1)));
+    assert!(trigger.fire(t0 + DEBOUNCE));
+    assert!(!trigger.fire(t0 + DEBOUNCE + ms(100)));
+    assert_eq!(trigger.wait(t0 + DEBOUNCE), HOURLY);
+
+    trigger.nudge(Nudge::Change, t0 + ms(2_500));
+    assert_eq!(trigger.wait(t0 + ms(2_500)), DEBOUNCE);
+    assert!(!trigger.fire(t0 + ms(2_500) + DEBOUNCE - ms(1)));
+    assert!(trigger.fire(t0 + ms(2_500) + DEBOUNCE));
+}
+
+#[test]
+fn a_reconnect_plans_one_sync_at_once() {
+    let t0 = Instant::now();
+    let mut trigger = Trigger::new(t0);
+    trigger.nudge(Nudge::Connected, t0);
+    assert_eq!(trigger.wait(t0), Duration::ZERO);
+    assert!(trigger.fire(t0));
+    assert!(!trigger.fire(t0));
+
+    trigger.nudge(Nudge::Change, t0 + ms(1_000));
+    trigger.nudge(Nudge::Connected, t0 + ms(1_500));
+    assert!(trigger.fire(t0 + ms(1_500)));
+    assert!(
+        !trigger.fire(t0 + ms(3_100)),
+        "the change already waiting rode the reconnect's sync"
+    );
+
+    trigger.nudge(Nudge::Launch, t0 + ms(4_000));
+    assert!(trigger.fire(t0 + ms(4_000)));
+}
+
+#[test]
+fn an_hour_without_news_plans_one_sync() {
+    let t0 = Instant::now();
+    let mut trigger = Trigger::new(t0);
+    assert_eq!(trigger.wait(t0), HOURLY);
+    assert!(!trigger.fire(t0 + HOURLY - ms(1)));
+    assert!(trigger.fire(t0 + HOURLY));
+    assert!(!trigger.fire(t0 + HOURLY + ms(1)));
+    assert_eq!(trigger.wait(t0 + HOURLY), HOURLY);
+}
+
+fn sse(frames: &'static str) -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let head = request_head(&mut stream);
+        assert!(
+            head.starts_with("GET /ump/subscribe HTTP/1.1\r\n"),
+            "{head}"
+        );
+        let mut answer =
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n"
+                .to_vec();
+        for frame in frames.split_inclusive("\n\n") {
+            answer.extend_from_slice(format!("{:x}\r\n{frame}\r\n", frame.len()).as_bytes());
+        }
+        stream.write_all(&answer).ok();
+        std::thread::sleep(ms(200));
+    });
+    port
+}
+
+#[test]
+fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial() {
+    let kernel = |port| Kernel {
+        port,
+        bearer: "shell-bearer".to_string(),
+    };
+    let mut heard = Vec::new();
+    let end = follow_changes(
+        &kernel(sse(concat!(
+            "event: pending\ndata: {\"ump\":\"1.0\"}\n\n",
+            "event: change\ndata: {\"kind\":\"remember\",\"id\":7}\n\n",
+            ": keep-alive\n\n",
+            "event: change\ndata: {\"kind\":\"forget\",\"id\":3}\n\n",
+            "event: error\ndata: Forbidden\n\n",
+            "event: change\ndata: {\"kind\":\"forget\",\"id\":4}\n\n",
+        ))),
+        |nudge| {
+            heard.push(nudge);
+            true
+        },
+    );
+    assert_eq!(end, JobStreamError::Refused);
+    assert_eq!(heard, [Nudge::Connected, Nudge::Change, Nudge::Change]);
+
+    let mut heard = Vec::new();
+    let end = follow_changes(
+        &kernel(sse(concat!(
+            "event: pending\ndata: {}\n\n",
+            "event: revoked\ndata: {\"revoked\":true,\"at\":1}\n\n",
+        ))),
+        |nudge| {
+            heard.push(nudge);
+            true
+        },
+    );
+    assert_eq!(end, JobStreamError::Unauthorized);
+    assert_eq!(heard, [Nudge::Connected]);
+
+    let end = follow_changes(
+        &kernel(sse(
+            "event: pending\ndata: {}\n\nevent: change\ndata: {}\n\n",
+        )),
+        |_| false,
+    );
+    assert_eq!(
+        end,
+        JobStreamError::Closed,
+        "a runner that is gone ends the stream"
+    );
 }

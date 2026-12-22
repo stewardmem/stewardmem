@@ -373,6 +373,7 @@ async fn clear_kernel_token() -> Result<(), String> {
 fn follow_jobs(app: &tauri::AppHandle, status: &sidecar::StatusDto) {
     if status.state == "ready" {
         jobs::ensure(app, build_channel());
+        mirror::ensure(app, build_channel());
     }
 }
 
@@ -672,6 +673,10 @@ async fn update_install(app: tauri::AppHandle) -> Result<updater::UpdateDto, Str
 /// edition renders no updater surface and never learns an update endpoint.
 #[tauri::command]
 fn build_channel() -> &'static str {
+    channel()
+}
+
+pub(crate) fn channel() -> &'static str {
     if cfg!(feature = "mas") {
         "mas"
     } else {

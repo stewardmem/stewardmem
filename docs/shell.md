@@ -257,6 +257,13 @@ sync runs only while the `export` grant named in the list is live
 mirror code opens no file in the folder for reading: it reads sizes and
 times only.
 
+Once the kernel is ready and a copy is kept, the app follows
+`GET /ump/subscribe` and syncs at launch, two seconds after the first
+change in a burst (the burst is one sync), at once on every reconnect of
+that stream (a dropped event is healed by the manifest), and once an hour.
+The stream reconnects after one second, doubling to thirty; a `revoked`
+frame ends it. Once the copy is stopped, the loop ends at its next wake.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

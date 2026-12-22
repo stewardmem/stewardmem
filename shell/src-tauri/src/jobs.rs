@@ -97,6 +97,20 @@ impl Default for Decoder {
 
 impl Decoder {
     pub fn feed(&mut self, bytes: &[u8], sink: &mut impl FnMut(Job)) -> Result<(), JobStreamError> {
+        self.frames(bytes, &mut |event, data| {
+            if event == "job" {
+                let job = serde_json::from_str(data).map_err(|_| JobStreamError::FrameInvalid)?;
+                sink(job);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn frames(
+        &mut self,
+        bytes: &[u8],
+        sink: &mut impl FnMut(&str, &str) -> Result<(), JobStreamError>,
+    ) -> Result<(), JobStreamError> {
         let mut at = 0;
         while at < bytes.len() {
             match &mut self.chunk {
@@ -122,8 +136,8 @@ impl Decoder {
                         self.chunk = Chunk::Gap(2);
                     }
                     for line in self.lines.push(&bytes[at..at + take]) {
-                        if let Some(job) = self.line(line)? {
-                            sink(job);
+                        if let Some((event, data)) = self.line(line)? {
+                            sink(&event, &data)?;
                         }
                     }
                     at += take;
@@ -144,18 +158,15 @@ impl Decoder {
         Ok(())
     }
 
-    fn line(&mut self, line: Line) -> Result<Option<Job>, JobStreamError> {
+    fn line(&mut self, line: Line) -> Result<Option<(String, String)>, JobStreamError> {
         let Line::Text(text) = line else {
             return Err(JobStreamError::FrameTooLarge);
         };
         if text.is_empty() {
             let data = std::mem::take(&mut self.data);
-            return match std::mem::take(&mut self.event).as_str() {
-                "job" => serde_json::from_str(&data)
-                    .map(Some)
-                    .map_err(|_| JobStreamError::FrameInvalid),
-                "revoked" => Err(JobStreamError::Unauthorized),
-                _ => Ok(None),
+            return match std::mem::take(&mut self.event) {
+                event if event == "revoked" => Err(JobStreamError::Unauthorized),
+                event => Ok(Some((event, data))),
             };
         }
         if let Some(name) = text.strip_prefix("event:") {
@@ -185,12 +196,24 @@ fn chunk_size(line: &[u8]) -> Result<usize, JobStreamError> {
 }
 
 pub fn follow(port: u16, bearer: &str, mut sink: impl FnMut(Job)) -> JobStreamError {
+    let mut decoder = Decoder::default();
+    follow_path(port, bearer, "/jobs/events", |bytes| {
+        decoder.feed(bytes, &mut sink)
+    })
+}
+
+pub fn follow_path(
+    port: u16,
+    bearer: &str,
+    path: &str,
+    mut feed: impl FnMut(&[u8]) -> Result<(), JobStreamError>,
+) -> JobStreamError {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) else {
         return JobStreamError::Unreachable;
     };
     let request = format!(
-        "GET /jobs/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {bearer}\r\nAccept: text/event-stream\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {bearer}\r\nAccept: text/event-stream\r\n\r\n"
     );
     if stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
         || stream.write_all(request.as_bytes()).is_err()
@@ -203,10 +226,9 @@ pub fn follow(port: u16, bearer: &str, mut sink: impl FnMut(Job)) -> JobStreamEr
     if let Err(end) = admitted(&head) {
         return end;
     }
-    let mut decoder = Decoder::default();
     let mut buf = [0u8; 8192];
     loop {
-        if let Err(end) = decoder.feed(&pending, &mut sink) {
+        if let Err(end) = feed(&pending) {
             return end;
         }
         pending = match stream.read(&mut buf) {

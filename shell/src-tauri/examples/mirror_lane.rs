@@ -22,7 +22,9 @@ fn json(value: impl serde::Serialize) -> Result<String, String> {
 
 fn lane(args: &[String]) -> Result<String, String> {
     let [verb, port, data, rest @ ..] = args else {
-        return Err("mirror_lane_usage: <choose FOLDER|sync|stop|status> PORT DATA".to_string());
+        return Err(
+            "mirror_lane_usage: <choose|sync|run|stop|status> PORT DATA [FOLDER]".to_string(),
+        );
     };
     let port: u16 = port
         .parse()
@@ -43,6 +45,11 @@ fn lane(args: &[String]) -> Result<String, String> {
         ("sync", []) => json(mirror::sync_now(&kernel, &dirs)?),
         ("stop", []) => json(mirror::stop_now(&kernel, &dirs)?),
         ("status", []) => json(mirror::status(&dirs)?),
+        ("run", []) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            mirror::follow_folder(&kernel, &dirs, tx, &rx);
+            json("stopped")
+        }
         _ => Err("mirror_lane_usage".to_string()),
     }
 }
