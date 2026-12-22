@@ -235,6 +235,8 @@ pub fn posture_store(
 /// any other label.
 pub const SERVICE_LABEL: &str = "com.stewardmem.shell.service";
 
+pub const APP_BUNDLE_ID: &str = "com.stewardmem.shell";
+
 /// The plist file name inside the user's `Library/LaunchAgents`.
 pub const PLIST_FILE_NAME: &str = "com.stewardmem.shell.service.plist";
 
@@ -446,7 +448,8 @@ fn xml_escape(value: &str) -> String {
 
 /// The LaunchAgent plist, GENERATED at install time. The env is exactly the
 /// spawn allowlist's eight keys (`command_spec`'s output, verbatim), the
-/// program is the bundle's own sidecar at its current absolute path, and no
+/// program is the bundle's own sidecar at its current absolute path, the
+/// agent names the app it belongs to (`AssociatedBundleIdentifiers`), and no
 /// secret rides the file — the token travels by reference.
 pub fn plist_xml(label: &str, program: &Path, env: &[(String, String)], log_path: &Path) -> String {
     let mut out = String::with_capacity(2048);
@@ -456,6 +459,9 @@ pub fn plist_xml(label: &str, program: &Path, env: &[(String, String)], log_path
     out.push_str(&format!(
         "    <key>Label</key>\n    <string>{}</string>\n",
         xml_escape(label)
+    ));
+    out.push_str(&format!(
+        "    <key>AssociatedBundleIdentifiers</key>\n    <array>\n        <string>{APP_BUNDLE_ID}</string>\n    </array>\n"
     ));
     out.push_str("    <key>ProgramArguments</key>\n    <array>\n");
     out.push_str(&format!(

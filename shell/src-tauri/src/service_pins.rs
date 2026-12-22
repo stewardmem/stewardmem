@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::service::{
-    InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE, SERVICE_LABEL, ServiceError,
-    ServicePaths, decide_install, enumerate_residue, install_with_paths, plist_xml,
+    APP_BUNDLE_ID, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE, SERVICE_LABEL,
+    ServiceError, ServicePaths, decide_install, enumerate_residue, install_with_paths, plist_xml,
     remove_service_data, run_launchctl, save_posture, service_command_spec,
     service_command_spec_with_rerank, uninstall_with_paths,
 };
@@ -171,6 +171,33 @@ fn plist_shape_laws_hold() {
     assert!(xml.trim_end().ends_with("</plist>"));
     // No secret rides the file: the token travels by REFERENCE only.
     assert!(!xml.contains(TOKEN), "no token material in the plist");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_plist_names_its_app_and_no_other() {
+    let root = temp_root("plist-app");
+    let paths = pin_paths(&root);
+    let spec = service_command_spec(&paths.sidecar, &paths.service_root);
+    let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
+    assert_eq!(
+        xml.matches("<key>AssociatedBundleIdentifiers</key>")
+            .count(),
+        1
+    );
+    let named = xml
+        .split("<key>AssociatedBundleIdentifiers</key>")
+        .nth(1)
+        .and_then(|rest| rest.split("</array>").next())
+        .unwrap_or_default();
+    assert_eq!(
+        named,
+        "\n    <array>\n        <string>com.stewardmem.shell</string>\n    "
+    );
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+    assert_eq!(conf["identifier"], APP_BUNDLE_ID);
+    assert_eq!(APP_BUNDLE_ID, APP_IDENTIFIER);
     fs::remove_dir_all(&root).ok();
 }
 
