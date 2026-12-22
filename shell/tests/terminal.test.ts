@@ -136,6 +136,21 @@ test('a dead child names its fault and the next action, and a cut line its code'
 	expect(terminal.live).toBeNull();
 });
 
+test('the picker shows the program Run will use from the moment the entries load', async () => {
+	await opened();
+	const picker = screen.getByTestId<HTMLSelectElement>('terminal-command');
+	await waitFor(() => expect(picker.options).toHaveLength(2));
+	expect(picker.value).toBe('kernel_version');
+	expect(picker.selectedOptions[0]?.textContent?.trim()).toBe('Bundled kernel version');
+	await userEvent.click(screen.getByTestId('terminal-run'));
+	await waitFor(() =>
+		expect(bridge.invoked).toContainEqual({
+			command: 'term_run',
+			args: { command: 'kernel_version', param: '' }
+		})
+	);
+});
+
 test('the panel runs only a named command, with the text as its parameter', async () => {
 	await opened();
 	const user = userEvent.setup();
