@@ -28,7 +28,7 @@
 	interface RerankPostureDto {
 		chosen: boolean;
 		staged: boolean;
-		total_bytes: number;
+		totalBytes: number;
 		posture: Posture;
 	}
 
@@ -78,7 +78,7 @@
 			posture = dto.posture;
 			chosen = dto.chosen;
 			staged = dto.staged;
-			disclosedBytes = dto.total_bytes;
+			disclosedBytes = dto.totalBytes;
 			canWrite = dto.posture !== 'external';
 		} catch {
 			posture = null; // an older core or no Tauri: facts only, never a guess

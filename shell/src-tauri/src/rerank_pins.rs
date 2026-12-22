@@ -20,8 +20,8 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 
 use crate::rerank::{
     EnablePlan, MODEL_BASE_URL, MODEL_DIR_REL, MODEL_FILES, MODEL_ONNX_SHA256, MODEL_TOTAL_BYTES,
-    RERANK_MARKER, enable_plan, marker_enabled, marker_json, spawn_env, stage_model_with,
-    staging_complete,
+    RERANK_MARKER, RerankDto, enable_plan, marker_enabled, marker_json, spawn_env,
+    stage_model_with, staging_complete,
 };
 
 // ── the marker (the CHOICE) ────────────────────────────────────────────────
@@ -275,5 +275,38 @@ fn the_onnx_digest_pin_names_the_real_measurement() {
     assert_eq!(
         MODEL_ONNX_SHA256,
         "d03bd791409057b78184fa7726effdf5429114a68a7757939aa0d350761f7697"
+    );
+}
+
+#[test]
+fn the_posture_wire_names_are_the_ones_the_section_reads() {
+    let dto = RerankDto {
+        chosen: false,
+        staged: false,
+        total_bytes: MODEL_TOTAL_BYTES,
+        posture: "app".to_string(),
+        error: None,
+    };
+    let wire = serde_json::to_value(&dto).expect("the posture DTO serializes");
+    let mut keys: Vec<&str> = wire
+        .as_object()
+        .expect("the posture DTO is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["chosen", "error", "posture", "staged", "totalBytes"]);
+    assert_eq!(wire["totalBytes"], MODEL_TOTAL_BYTES);
+
+    let page = include_str!("../../src/lib/components/settings/rerank-section.svelte");
+    for key in ["chosen", "staged", "totalBytes", "posture"] {
+        assert!(
+            page.contains(&format!("dto.{key}")),
+            "the rerank section must read the wire's own name dto.{key}"
+        );
+    }
+    assert!(
+        !page.contains("total_bytes"),
+        "the wire is camelCase; the rerank section must not read total_bytes"
     );
 }
