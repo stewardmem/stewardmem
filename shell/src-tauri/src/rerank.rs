@@ -106,6 +106,10 @@ pub fn spawn_env(config_dir: &Path, data_root: &Path) -> Option<sidecar::RerankE
     }
 }
 
+pub fn boot_wait_ms(config_dir: &Path, data_root: &Path) -> u64 {
+    sidecar::boot_wait_ms(spawn_env(config_dir, data_root).is_some())
+}
+
 /// The staged-file reality: every file present at exactly its pinned size.
 pub fn staging_complete(data_root: &Path) -> bool {
     let dir = data_root.join(MODEL_DIR_REL);
@@ -487,7 +491,7 @@ fn restart(
     }
     let report = sidecar::shutdown(state);
     let consent = false; // consent was granted long ago — the marker exists; start re-reads it
-    let status = sidecar::start(app, state, consent, sidecar::WAIT_MS);
+    let status = sidecar::start(app, state, consent);
     RerankOutcomeDto {
         outcome: "restarted".to_string(),
         posture: Some(posture.to_string()),

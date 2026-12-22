@@ -20,7 +20,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 
 use crate::rerank::{
     EnablePlan, MODEL_BASE_URL, MODEL_DIR_REL, MODEL_FILES, MODEL_ONNX_SHA256, MODEL_TOTAL_BYTES,
-    RERANK_MARKER, RerankDto, enable_plan, marker_enabled, marker_json, spawn_env,
+    RERANK_MARKER, RerankDto, boot_wait_ms, enable_plan, marker_enabled, marker_json, spawn_env,
     stage_model_with, staging_complete,
 };
 
@@ -375,4 +375,43 @@ fn the_service_restart_says_restarted_only_when_the_reloaded_service_answers() {
             .as_deref()
             .is_some_and(|detail| detail.contains("reranking off"))
     );
+}
+
+#[test]
+fn the_start_bound_is_longer_only_while_reranking_is_on() {
+    use crate::sidecar::{RERANK_WAIT_MS, WAIT_MS};
+    let root = scratch("boot-wait");
+    let config_dir = root.join("config");
+    let data_root = root.join("kernel");
+    fs::create_dir_all(&config_dir).unwrap();
+    assert_eq!(boot_wait_ms(&config_dir, &data_root), WAIT_MS);
+    fs::write(config_dir.join(RERANK_MARKER), marker_json(false)).unwrap();
+    assert_eq!(boot_wait_ms(&config_dir, &data_root), WAIT_MS);
+    fs::write(config_dir.join(RERANK_MARKER), marker_json(true)).unwrap();
+    assert_eq!(boot_wait_ms(&config_dir, &data_root), RERANK_WAIT_MS);
+    assert_eq!(boot_wait_ms(&config_dir, Path::new("kernel")), WAIT_MS);
+    assert_eq!(WAIT_MS, 10_000);
+    assert_eq!(RERANK_WAIT_MS, 30_000);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn both_owned_postures_wait_with_the_rerank_aware_bound() {
+    let sidecar = include_str!("sidecar.rs");
+    let service = include_str!("service.rs");
+    assert!(sidecar.contains("crate::rerank::boot_wait_ms(&paths.config_dir, &paths.data_root)"));
+    assert!(
+        service.contains("crate::rerank::boot_wait_ms(&paths.config_dir, &paths.service_root)")
+    );
+    for (name, source) in [
+        ("lib.rs", include_str!("lib.rs")),
+        ("import.rs", include_str!("import.rs")),
+        ("rerank.rs", include_str!("rerank.rs")),
+        ("service.rs", service),
+    ] {
+        assert!(
+            !source.contains("sidecar::WAIT_MS"),
+            "{name} still waits with the fixed bound"
+        );
+    }
 }

@@ -551,10 +551,7 @@ fn restart_kernel(app: &tauri::AppHandle) -> Result<(), String> {
     }
     let state = app.state::<sidecar::KernelState>();
     sidecar::shutdown(&state);
-    match sidecar::start(app, &state, false, sidecar::WAIT_MS)
-        .state
-        .as_str()
-    {
+    match sidecar::start(app, &state, false).state.as_str() {
         "started" => Ok(()),
         _ => Err("grant_restart_failed".to_string()),
     }

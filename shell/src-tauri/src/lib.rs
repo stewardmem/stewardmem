@@ -393,7 +393,7 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
 }
 
 /// III-3 — start (consent → token → auth file → spawn → bounded wait). The
-/// wait runs on the blocking pool, NOT in the webview: the 10 s bound and the
+/// wait runs on the blocking pool, NOT in the webview: the bound and the
 /// timeout kill are only enforceable on this side.
 #[tauri::command]
 async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::StatusDto, String> {
@@ -406,7 +406,7 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
             );
         }
         let state = app.state::<sidecar::KernelState>();
-        let started = sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS);
+        let started = sidecar::start(&app, state.inner(), consent);
         #[cfg(feature = "mas")]
         if matches!(started.state.as_str(), "started" | "alreadyRunning") {
             grants::keep_access(&app);

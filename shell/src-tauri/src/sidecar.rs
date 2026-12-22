@@ -126,6 +126,7 @@ pub const SPAWNED_CORS_ORIGINS: &str = APP_ORIGIN;
 
 /// Bounded start: 10 s total, 200 ms polls, 300 ms per probe (connect + read).
 pub const WAIT_MS: u64 = 10_000;
+pub const RERANK_WAIT_MS: u64 = 30_000;
 pub const POLL_MS: u64 = 200;
 pub const PROBE_TIMEOUT_MS: u64 = 300;
 
@@ -1597,6 +1598,10 @@ pub fn bundled(name: &str) -> Option<PathBuf> {
 
 // ── the bounded wait and lifecycle ─────────────────────────────────────────
 
+pub fn boot_wait_ms(rerank: bool) -> u64 {
+    if rerank { RERANK_WAIT_MS } else { WAIT_MS }
+}
+
 /// Poll the probe until the expected kernel answers or the deadline passes.
 /// The deadline is checked BEFORE each sleep, so `wait_ms` shorter than the
 /// poll interval still returns in bounded time. A refusal during the wait is
@@ -1816,11 +1821,15 @@ pub fn status(app: &AppHandle) -> StatusDto {
 
 /// `kernel_start`: consent → token → auth file → spawn → bounded wait. The
 /// only creator of the data root, and the only caller of `Command::spawn`.
-pub fn start(app: &AppHandle, state: &KernelState, consent: bool, wait_ms: u64) -> StatusDto {
+pub fn start(app: &AppHandle, state: &KernelState, consent: bool) -> StatusDto {
     let paths = match app_paths(app) {
         Ok(paths) => paths,
         Err(error) => return StatusDto::refused(error, None, false),
     };
+    #[cfg(not(feature = "mas"))]
+    let wait_ms = crate::rerank::boot_wait_ms(&paths.config_dir, &paths.data_root);
+    #[cfg(feature = "mas")]
+    let wait_ms = boot_wait_ms(false);
     start_with_paths(&paths, state, consent, wait_ms)
 }
 

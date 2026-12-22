@@ -115,7 +115,10 @@ sits ABOVE the chrome: a refusal renders no nav and no app content.
   `StartTimeout` (with the exit status in `last`) instead of a false "that
   is not a Brain kernel".
 - **Start is bounded in Rust.** Consent → token → auth file → spawn → wait
-  at most 10 s (200 ms polls). The webview never owns the wait. A timeout
+  at most 10 s, or 30 s when reranking is on (200 ms polls). The kernel
+  loads the reranker before it binds the port, which took 2 to 10 s on an
+  M1 Pro under load. The background service's install, reload and restart
+  wait with the same bound. The webview never owns the wait. A timeout
   kills the child this process spawned and names the binary, the data root,
   the wait and the last error.
 - **Attach, never double-start.** A running kernel with the expected version
@@ -153,7 +156,7 @@ with no readable bearer refuses; the PWA bypasses without invoking Tauri.
 | Claim | Evidence | Verdict |
 |---|---|---|
 | Detect reads the kernel's version surface | P1–P3 + the real-sidecar curl (`x-api-version: 1.29.23`, body `{"status":"ok","version":"1.29.23"}`) | green |
-| Start is bounded | P4 + P8 + the 10 s/200 ms/300 ms constants | green |
+| Start is bounded | P4 + P8 + the 10 s (30 s with reranking)/200 ms/300 ms constants | green |
 | A booting kernel is waited for, not refused as foreign | P13 (a stub that answers after the probe timeout is adopted) | green |
 | A held port is never spawned over | P14 (a silent holder refuses at preflight) | green |
 | A matching kernel is attached, never respawned | P15 (attached even with the binary absent; a differing one refuses) | green |

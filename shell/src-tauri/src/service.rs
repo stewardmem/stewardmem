@@ -116,18 +116,21 @@ pub fn repair_after_move(app: &tauri::AppHandle) {
 
 pub fn service_reload_env(app: &tauri::AppHandle) -> EnvReload {
     service_paths(app).map_or_else(EnvReload::Unchanged, |paths| {
-        reload_service_env(&paths, &mut run_launchctl, &mut uid, &mut wait_for_service)
+        reload_service_env(&paths, &mut run_launchctl, &mut uid, &mut |expected| {
+            wait_for_service(&paths, expected)
+        })
     })
 }
 
-fn wait_for_service(expected: &str) -> WaitOutcome {
+fn wait_for_service(paths: &ServicePaths, expected: &str) -> WaitOutcome {
     let probe = || {
         sidecar::probe(
             sidecar::PORT,
             std::time::Duration::from_millis(sidecar::PROBE_TIMEOUT_MS),
         )
     };
-    sidecar::wait_bounded(probe, expected, sidecar::WAIT_MS, sidecar::POLL_MS)
+    let wait_ms = crate::rerank::boot_wait_ms(&paths.config_dir, &paths.service_root);
+    sidecar::wait_bounded(probe, expected, wait_ms, sidecar::POLL_MS)
 }
 
 /// The uid for the launchd `gui/<uid>` domain. The crate forbids unsafe and
@@ -175,7 +178,7 @@ pub fn service_install(app: &tauri::AppHandle, state: &KernelState) -> InstallDt
         consent,
         &mut probe_once,
         &mut port_listener,
-        &mut wait_for_service,
+        &mut |expected| wait_for_service(&paths, expected),
         &mut sidecar::resolve_token,
         &mut run_launchctl,
         service_uid,
@@ -563,7 +566,9 @@ pub fn service_command_spec_with_rerank(
 /// `service_reload_env` (bootout, then bootstrap).
 pub fn service_kickstart(app: &tauri::AppHandle) -> Result<String, ServiceError> {
     let paths = service_paths(app)?;
-    kickstart_service(&paths, &mut run_launchctl, &mut uid, &mut wait_for_service)
+    kickstart_service(&paths, &mut run_launchctl, &mut uid, &mut |expected| {
+        wait_for_service(&paths, expected)
+    })
 }
 
 fn kickstart_args(uid: u32) -> Vec<String> {
