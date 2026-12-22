@@ -1018,3 +1018,42 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
         "a runner that is gone ends the stream"
     );
 }
+
+#[test]
+fn an_index_of_three_and_a_manifest_of_two_removes_exactly_one_file_and_never_to_the_trash() {
+    let base = scratch("erase");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    let store = Store::with(&[
+        (1, "garden-1.md", "# Garden\n"),
+        (2, "plan-2.md", "# Plan\n"),
+        (3, "quarter-3.md", "# Quarter\n"),
+    ]);
+    let run = || {
+        sync(&Fake::default(), &store, &dirs, Pace::default(), |_, _| {}).expect("the sync runs")
+    };
+    assert_eq!(run().written, 3);
+    fs::write(Path::new(&root).join("mine.md"), "the person's own").expect("fixture");
+
+    store.records.lock().expect("records").remove(&2);
+    let synced = run();
+
+    assert_eq!((synced.written, synced.deleted), (0, 1));
+    assert_eq!(listing(&root), ["garden-1.md", "mine.md", "quarter-3.md"]);
+    assert_eq!(
+        load(&dirs.index)
+            .expect("reads")
+            .expect("kept")
+            .files
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [1, 3]
+    );
+    let source = include_str!("mirror.rs").to_lowercase();
+    for word in ["trash", "recycle", "nsworkspace", "filemanager"] {
+        assert!(!source.contains(word), "mirror.rs names {word}");
+    }
+    fs::remove_dir_all(&base).ok();
+}

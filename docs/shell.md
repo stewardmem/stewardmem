@@ -251,7 +251,8 @@ is saved every 1,024 files and at the end, so a crash leaves a whole list
 that names only files that are in place. A record over 1 MiB is refused
 (`mirror_file_too_large`) and counted, never cut. A name the kernel sends
 must be `<slug>-<id>.md`; anything else is `mirror_file_invalid`. A record
-that left the manifest has its file removed by the same rules as above. The
+that left the manifest has its file unlinked by the same rules as above,
+never moved to the Trash: the record was erased on purpose. The
 sync runs only while the `export` grant named in the list is live
 (`grant_not_live`), reports on the job ledger as kind `mirror`, and the
 mirror code opens no file in the folder for reading: it reads sizes and
