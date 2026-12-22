@@ -862,6 +862,8 @@ pub fn run() {
             // the ⌘, selection crosses to the webview, where the frame owns
             // the preferences surface.
             let handle = app.handle().clone();
+            #[cfg(not(feature = "mas"))]
+            service::repair_after_move(&handle);
             // Light or dark as last chosen, before the window is first shown.
             appearance::restore(&handle);
             let menu = build_native_menu(&handle)?;
