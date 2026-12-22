@@ -74,6 +74,7 @@
   "jobs.progress": "{phase}: {done} of {total}",
   "jobs.ended": "Progress updates stopped ({code})",
   "term.title": "Terminal",
+  "term.close": "Close terminal",
   "term.command": "Program",
   "term.command.kernel_version": "Bundled kernel version",
   "term.command.speech_status": "Talk language",

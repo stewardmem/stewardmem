@@ -9,7 +9,8 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import Markdown from '#lib/components/chat/Markdown.svelte';
-	import { ArrowUpIcon, SquareIcon, XIcon } from '#lib/icons.js';
+	import TrailingPane from '#lib/components/TrailingPane.svelte';
+	import { ArrowUpIcon, SquareIcon } from '#lib/icons.js';
 	import { turnSpine, type SpineSupportDecision, type SpineTurn } from '#lib/chat/spine.js';
 	import { closeSideChat } from '#lib/shell/side-chat.svelte.js';
 
@@ -82,27 +83,13 @@
 	}
 </script>
 
-<section
-	class="flex min-h-0 flex-col border-l border-border bg-background"
-	aria-label={m['chat.side.title']()}
+<TrailingPane
+	heading={m['chat.side.title']()}
+	closeLabel={m['chat.side.close']()}
+	closeTestid="side-chat-close"
+	onclose={closeSideChat}
 	data-testid="side-chat"
 >
-	<!-- The window moves from the title, not the close button: a drag region
-	     around a button takes its click (the dialog's S-4 finding). -->
-	<header class="flex shrink-0 items-center justify-between gap-2 px-3 pt-[calc(var(--titlebar-inset)+0.5rem)] pb-2">
-		<h2 class="flex-1 text-sm font-semibold" data-tauri-drag-region>{m['chat.side.title']()}</h2>
-		<Button
-			type="button"
-			variant="ghost"
-			size="icon-xs"
-			aria-label={m['chat.side.close']()}
-			title={m['chat.side.close']()}
-			onclick={closeSideChat}
-			data-testid="side-chat-close"
-		>
-			<XIcon aria-hidden="true" class="size-3.5" />
-		</Button>
-	</header>
 	<div class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-3 pb-3">
 		<blockquote class="line-clamp-4 border-l-2 border-border pl-2 text-xs whitespace-pre-line text-muted-foreground" data-testid="side-chat-context">
 			{context}
@@ -152,4 +139,4 @@
 			</Button>
 		{/if}
 	</div>
-</section>
+</TrailingPane>

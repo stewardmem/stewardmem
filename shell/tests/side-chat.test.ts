@@ -73,3 +73,18 @@ test('escape and the close button close the panel', async () => {
 	await userEvent.click(screen.getByTestId('side-chat-close'));
 	expect(side.sideChat()).toBeNull();
 });
+
+test('the side chat and the terminal share one trailing pane: opening one closes the other', () => {
+	side.showTerminal(true);
+	expect(side.sideChat()).toBeNull();
+	expect(side.terminalShown()).toBe(true);
+	side.closeSideChat();
+	expect(side.terminalShown(), 'closing a side chat that is not open leaves the terminal').toBe(true);
+	side.openSideChat('s-copy', '');
+	expect(side.terminalShown()).toBe(false);
+	side.showTerminal(false);
+	expect(side.sideChat(), 'closing a terminal that is not open leaves the side chat').not.toBeNull();
+	side.closeSideChat();
+	expect(side.sideChat()).toBeNull();
+	expect(side.terminalShown()).toBe(false);
+});

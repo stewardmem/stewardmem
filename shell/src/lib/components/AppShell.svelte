@@ -53,8 +53,11 @@
 		type SessionSummary
 	} from '#lib/shell/sessions.svelte.js';
 	import { relativeTime } from '#lib/shell/relative-time.js';
-	import { sideChat } from '#lib/shell/side-chat.svelte.js';
+	import { sideChat, terminalShown } from '#lib/shell/side-chat.svelte.js';
 	import SideChat from '#lib/components/chat/SideChat.svelte';
+	import { terminal } from '#lib/shell/terminal.svelte.js';
+	import TerminalPanel from '#lib/components/chat/terminal-panel.svelte';
+	import { onMount } from 'svelte';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 	import {
 		currentCredentialEpoch,
@@ -71,6 +74,12 @@
 
 	let { children } = $props();
 	const side = $derived(sideChat());
+	const term = $derived(terminalShown() && terminal.entries.length > 0);
+
+	onMount(() => {
+		const listening = terminal.start();
+		return () => void listening.then((stop) => stop());
+	});
 
 	function onKeydown(event: KeyboardEvent): void {
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -526,7 +535,7 @@
 	// threads hidden drops its track AND the divider (the S-4 sliver law).
 	style="grid-template-columns: {collapsed
 		? '60px minmax(0, 1fr)'
-		: `60px ${layout.width}px 5px minmax(0, 1fr)`}{side ? ' 360px' : ''}"
+		: `60px ${layout.width}px 5px minmax(0, 1fr)`}{side || term ? ' 360px' : ''}"
 >
 	<!-- THE ICON RAIL (the Codex shape, the operator's call 2026-10-30):
 	     permanent, fixed-width, ZERO chrome text — every control is an icon
@@ -896,6 +905,8 @@
 		{#key side.key}
 			<SideChat session={side.key} context={side.context} />
 		{/key}
+	{:else if term}
+		<TerminalPanel />
 	{/if}
 </div>
 

@@ -43,7 +43,6 @@
 	import AnswerActions from '#lib/components/chat/AnswerActions.svelte';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
 	import JobStatus from '#lib/components/JobStatus.svelte';
-	import TerminalPanel from '#lib/components/chat/terminal-panel.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import { followKernel, type WireFault } from '#lib/api/client.js';
 	import {
@@ -77,7 +76,8 @@
 		MicrophoneIcon,
 		PinnedIcon,
 		SquareIcon,
-		TalkIcon
+		TalkIcon,
+		TerminalIcon
 	} from '#lib/icons.js';
 	import { native } from '#lib/shell/native.js';
 	import { startTalk, stopTalk, talk, talkAvailable } from '#lib/shell/talk.svelte.js';
@@ -92,7 +92,8 @@
 		noteFinal
 	} from '#lib/shell/sessions.svelte.js';
 	import { branch, copyChat, fetchTurns, storedAnswerSeq } from '#lib/shell/sessions.svelte.js';
-	import { openSideChat } from '#lib/shell/side-chat.svelte.js';
+	import { openSideChat, showTerminal, terminalShown } from '#lib/shell/side-chat.svelte.js';
+	import { terminal } from '#lib/shell/terminal.svelte.js';
 	import { replayTurns } from '#lib/chat/replay.js';
 	import { getLocale } from '$paraglide/runtime.js';
 	import { goto } from '$app/navigation';
@@ -1667,6 +1668,22 @@
 				<LockIcon aria-hidden="true" class="size-3" />
 				<span>{m['chat.badge.ondevice']()}</span>
 			</span>
+			{#if terminal.entries.length > 0}
+				<Button
+					type="button"
+					variant={terminalShown() ? 'secondary' : 'ghost'}
+					size="icon-sm"
+					class="shrink-0 rounded-full"
+					aria-label={m['term.title']()}
+					title={m['term.title']()}
+					aria-expanded={terminalShown()}
+					aria-controls="terminal-pane"
+					data-testid="terminal-toggle"
+					onclick={() => showTerminal(!terminalShown())}
+				>
+					<TerminalIcon aria-hidden="true" />
+				</Button>
+			{/if}
 			{#if canDictate}
 				<!-- The system's own Dictation, typed into the composer: macOS
 				     listens and draws its microphone, the app never records. -->
@@ -1746,7 +1763,6 @@
 			</p>
 		{/if}
 	</form>
-	<TerminalPanel />
 
 	<!-- plan 05 — ADD FROM THIS CHAT: the session footer's one act. It
 	     appears only when a conversation exists (nothing to file from an

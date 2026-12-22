@@ -264,8 +264,12 @@ a job of its own, and a run past its five-minute limit is cancelled.
 
 ## The terminal
 
-Under the chat composer, the desktop app's **Terminal** runs one of the
-programs inside the app and shows what it prints, line by line. There are two:
+The **Terminal** button in the chat composer opens a pane at the right edge of
+the desktop app's window; the pane's close button, Escape, or the button again
+closes it. The side chat uses the same pane, so opening one closes the other. A
+program keeps running while the pane is closed, and its output is there when
+the pane opens again. The terminal runs one of the programs inside the app and
+shows what it prints, line by line. There are two:
 **Bundled kernel version** (`brain-server --version`) and **Talk language**
 (`shell-talk status --locale <language>`). The text field is the language, or,
 while a program runs, one line for it to read; it is never run as a command,

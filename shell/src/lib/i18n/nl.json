@@ -74,6 +74,7 @@
   "jobs.progress": "{phase}: {done} van {total}",
   "jobs.ended": "Voortgangsmeldingen gestopt ({code})",
   "term.title": "Terminal",
+  "term.close": "Terminal sluiten",
   "term.command": "Programma",
   "term.command.kernel_version": "Versie van de meegeleverde kernel",
   "term.command.speech_status": "Taal voor Praten",

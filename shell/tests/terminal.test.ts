@@ -31,8 +31,28 @@ vi.mock('@tauri-apps/api/core', () => ({
 	})
 }));
 
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/state', () => ({ page: { url: new URL('http://127.0.0.1/'), params: {} } }));
+
+const quiet = vi.fn(async (input: RequestInfo | URL) => {
+	const url = input instanceof Request ? input.url : String(input);
+	const path = new URL(url).pathname;
+	if (path === '/proposals') return Response.json([]);
+	if (path === '/chat/sessions') return Response.json({ sessions: [], total: 0 });
+	return new Response('not found', { status: 404 });
+});
+
+function inApp(app: boolean): void {
+	vi.unstubAllGlobals();
+	vi.stubGlobal('fetch', quiet);
+	if (app) vi.stubGlobal('__TAURI_INTERNALS__', {});
+}
+
+inApp(true);
 const { terminal } = await import('../src/lib/shell/terminal.svelte');
-const TerminalPanel = (await import('../src/lib/components/chat/terminal-panel.svelte')).default;
+const pane = await import('../src/lib/shell/side-chat.svelte');
+const Host = (await import('./ChatInFrameHost.svelte')).default;
 
 function emit(payload: unknown): void {
 	const handler = bridge.handlers.get('term');
@@ -47,24 +67,35 @@ function shown(): string[] {
 	);
 }
 
-async function opened(): Promise<void> {
-	render(TerminalPanel);
-	await waitFor(() => expect(screen.getByTestId('terminal-panel')).toBeTruthy());
+function trailing(): Element | null {
+	return document.querySelector('[data-slot="app-shell"]')?.lastElementChild ?? null;
+}
+
+async function framed(): Promise<HTMLElement> {
+	render(Host);
 	await waitFor(() => expect(bridge.handlers.has('term')).toBe(true));
+	return screen.findByTestId('terminal-toggle');
+}
+
+async function opened(): Promise<void> {
+	await userEvent.click(await framed());
+	await waitFor(() => expect(screen.getByTestId('terminal-panel')).toBeTruthy());
 }
 
 beforeEach(() => {
-	vi.stubGlobal('__TAURI_INTERNALS__', {});
+	inApp(true);
 	terminal.entries = [];
 	terminal.lines = [];
 	terminal.live = null;
+	pane.showTerminal(false);
+	pane.closeSideChat();
 	bridge.handlers.clear();
 	bridge.invoked.length = 0;
 });
 
 afterEach(() => {
 	cleanup();
-	vi.unstubAllGlobals();
+	inApp(false);
 });
 
 test('a JSON body shows its fields one per line, not its raw line', async () => {
@@ -130,16 +161,23 @@ test('the panel runs only a named command, with the text as its parameter', asyn
 	expect(shown()).toEqual(['Not run (term_child_dead)']);
 });
 
-test('the panel shows only where the core answers', async () => {
-	vi.unstubAllGlobals();
-	render(TerminalPanel);
+test('the toggle and the pane show only where the core answers', async () => {
+	inApp(false);
+	render(Host);
+	await screen.findByTestId('chat-composer');
 	await new Promise((resolve) => setTimeout(resolve, 20));
+	pane.showTerminal(true);
+	flushSync();
+	expect(screen.queryByTestId('terminal-toggle')).toBeNull();
 	expect(screen.queryByTestId('terminal-panel')).toBeNull();
 	expect(bridge.invoked).toEqual([]);
 	cleanup();
-	vi.stubGlobal('__TAURI_INTERNALS__', {});
+	pane.showTerminal(false);
+	inApp(true);
 	await opened();
-	expect(bridge.invoked.map((call) => call.command)).toEqual(['term_commands']);
+	expect(
+		bridge.invoked.map((call) => call.command).filter((command) => command.startsWith('term_'))
+	).toEqual(['term_commands']);
 });
 
 test('every program the core may run has a label in all five catalogs', () => {
@@ -159,11 +197,71 @@ test('every program the core may run has a label in all five catalogs', () => {
 	}
 });
 
-test('the panel sits under the composer and opens no stream of its own', () => {
+test('the pane sits at the window trailing edge, not under the composer, and opens no stream of its own', async () => {
+	await opened();
+	const panel = screen.getByTestId('terminal-panel');
+	expect(trailing()).toBe(panel);
+	expect(screen.getByTestId('chat-surface').contains(panel)).toBe(false);
+	expect(document.querySelector('[data-slot="app-shell"]')?.getAttribute('style')).toMatch(
+		/1fr\) 360px;?$/
+	);
 	const page = readFileSync(join(shellRoot, 'src', 'routes', '+page.svelte'), 'utf8');
-	const composerEnd = page.indexOf('<JobStatus />');
-	expect(composerEnd).toBeGreaterThan(-1);
-	expect(page.indexOf('<TerminalPanel />')).toBeGreaterThan(composerEnd);
+	expect(page).not.toContain('<TerminalPanel');
 	const store = readFileSync(join(shellRoot, 'src', 'lib', 'shell', 'terminal.svelte.ts'), 'utf8');
 	expect(store).not.toMatch(/fetch\(|EventSource/);
+});
+
+test('the toggle in the composer opens and closes the pane and names what it controls', async () => {
+	const toggle = await framed();
+	expect(toggle.getAttribute('aria-expanded')).toBe('false');
+	expect(toggle.getAttribute('aria-label')).toBe('Terminal');
+	expect(screen.queryByTestId('terminal-panel')).toBeNull();
+	await userEvent.click(toggle);
+	const panel = await screen.findByTestId('terminal-panel');
+	expect(toggle.getAttribute('aria-expanded')).toBe('true');
+	expect(panel.id).not.toBe('');
+	expect(toggle.getAttribute('aria-controls')).toBe(panel.id);
+	await userEvent.click(toggle);
+	await waitFor(() => expect(screen.queryByTestId('terminal-panel')).toBeNull());
+	expect(toggle.getAttribute('aria-expanded')).toBe('false');
+	await userEvent.click(toggle);
+	expect(document.activeElement).toBe(await screen.findByTestId('terminal-command'));
+	await userEvent.keyboard('{Escape}');
+	await waitFor(() => expect(screen.queryByTestId('terminal-panel')).toBeNull());
+	await userEvent.click(toggle);
+	await userEvent.click(await screen.findByTestId('terminal-close'));
+	await waitFor(() => expect(screen.queryByTestId('terminal-panel')).toBeNull());
+	expect(toggle.getAttribute('aria-expanded')).toBe('false');
+	expect(document.querySelector('[data-slot="app-shell"]')?.getAttribute('style')).not.toContain(
+		'360px'
+	);
+});
+
+test('a closed pane still hears the running program, as the folded panel did', async () => {
+	await opened();
+	emit({ kind: 'started', run: 4, command: 'kernel_version' });
+	await userEvent.click(screen.getByTestId('terminal-close'));
+	await waitFor(() => expect(screen.queryByTestId('terminal-panel')).toBeNull());
+	emit({ kind: 'text', run: 4, text: 'brain-server 1.29.56' });
+	await userEvent.click(screen.getByTestId('terminal-toggle'));
+	await screen.findByTestId('terminal-panel');
+	expect(shown()).toEqual(['brain-server 1.29.56']);
+	expect(screen.getByTestId('terminal-run').textContent?.trim()).toBe('Send');
+});
+
+test('the side chat and the terminal take turns in the one trailing pane', async () => {
+	await opened();
+	const toggle = screen.getByTestId('terminal-toggle');
+	pane.openSideChat('s-copy', 'The first answer.');
+	flushSync();
+	await waitFor(() => expect(trailing()).toBe(screen.getByTestId('side-chat')));
+	expect(screen.queryByTestId('terminal-panel')).toBeNull();
+	expect(toggle.getAttribute('aria-expanded')).toBe('false');
+	await userEvent.click(toggle);
+	await waitFor(() => expect(trailing()).toBe(screen.getByTestId('terminal-panel')));
+	expect(screen.queryByTestId('side-chat')).toBeNull();
+	expect(pane.sideChat()).toBeNull();
+	expect(
+		document.querySelector('[data-slot="app-shell"]')?.getAttribute('style')?.match(/360px/g)
+	).toHaveLength(1);
 });
