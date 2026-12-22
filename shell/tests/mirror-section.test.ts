@@ -125,6 +125,24 @@ describe('keep a copy of my records as files', () => {
 		expect(core.calls.filter((call) => call === 'mirror_stop')).toHaveLength(1);
 	});
 
+	test('a_store_build_without_the_copy_shows_its_absence_line_and_offers_no_folder', async () => {
+		core.status = { available: false, root: null, files: 0, last: null };
+		render(MirrorSection);
+		expect(await screen.findByTestId('settings-mirror-store')).toBeTruthy();
+		expect(screen.queryByTestId('settings-mirror-choose')).toBeNull();
+		expect(screen.queryByTestId('settings-mirror-line')).toBeNull();
+		expect(core.calls).toEqual(['mirror_status']);
+	});
+
+	test('a_store_build_with_the_copy_offers_the_folder', async () => {
+		core.status = { available: true, root: null, files: 0, last: null };
+		core.chosen = kept(0, null);
+		render(MirrorSection);
+		await userEvent.click(await screen.findByTestId('settings-mirror-choose'));
+		expect(screen.queryByTestId('settings-mirror-store')).toBeNull();
+		expect(core.calls).toContain('mirror_choose');
+	});
+
 	test('the_page_without_a_core_shows_nothing', async () => {
 		vi.unstubAllGlobals();
 		render(MirrorSection);

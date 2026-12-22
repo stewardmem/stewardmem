@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crate::jobs::JobStreamError;
 use crate::mirror::{
     DEBOUNCE, Dirs, Entry, Fetched, HOURLY, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Nudge,
-    Pace, Plan, Source, Trigger, Wire, adopt, follow_changes, load, plan_sync, record_at,
-    removable, resolve_inside, save, sync,
+    Pace, Plan, Source, Trigger, Wire, adopt, available, follow_changes, load, mirror_on_store,
+    plan_sync, record_at, removable, resolve_inside, save, sync,
 };
 use crate::sidecar::Kernel;
 
@@ -1122,5 +1122,14 @@ fn the_mirror_module_writes_no_extended_attribute() {
         "finderinfo",
     ] {
         assert!(!source.contains(word), "mirror.rs names {word}");
+    }
+}
+
+#[test]
+fn the_store_lane_keeps_the_copy_off_until_its_probe_passes() {
+    assert!(!mirror_on_store());
+    assert_eq!(available(), cfg!(not(feature = "mas")) || mirror_on_store());
+    if cfg!(feature = "mas") {
+        assert!(!available());
     }
 }

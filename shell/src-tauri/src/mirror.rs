@@ -898,8 +898,12 @@ pub fn guard_import(dirs: &Dirs, root: &Path) -> Result<(), String> {
     }
 }
 
+pub fn mirror_on_store() -> bool {
+    false
+}
+
 pub fn available() -> bool {
-    cfg!(not(feature = "mas"))
+    cfg!(not(feature = "mas")) || mirror_on_store()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
