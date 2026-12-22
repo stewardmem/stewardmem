@@ -187,6 +187,24 @@ folders that are not `reading` for the one restart. Only then does it store
 the posture and install the service. A failed read never stops the install.
 Choosing the app posture makes no read.
 
+Each run mode keeps its own store (`kernel/` for the app's own kernel,
+`service/` for the background service), and grants live in the store. The
+app's notes in `grants` are the record of what the person granted: each note
+holds the folder, its kind and via, and the grant's id in each store the app
+owns. Whenever a kernel the app owns answers (the app's own child in the app
+posture, the service this app installed in the service posture), the core
+brings that store into line once: it records through `POST /grants` each
+noted folder the store has never held, and revokes through
+`DELETE /grants/{id}` each folder the person removed under the other mode.
+After installing the service, Settings asks for the same step
+(`reconcile_folders`). A grant with no note is never moved or revoked, a
+store that took a grant back is not given it again, the external posture is
+never called, and the core logs grant ids, never paths. A note that is too
+large, not UTF-8 or not a canonical folder is skipped and named
+(`grant_note_unreadable`). A note written before this (the folder alone)
+takes its kind from the grant it names once that grant's store answers. The
+store edition has one mode, so nothing moves there.
+
 Settings › Import lists the folders the person picked, with **Add a
 folder…** and **Import the folders**. Each import ends with one sentence:
 files read (read or empty), not read (refused or failed), and folders that
@@ -208,7 +226,8 @@ writes, connects to and asks macOS for. Settings › Advanced › **Projects
 StewardMem may change** lists the `coding` grants the same way, with **Add a
 project…** (a `coding` grant needs Admin). **Remove** calls `revoke_folder`:
 the core sends `DELETE /grants/{id}` for that one id and, when the kernel
-agrees, drops its own note of it.
+agrees, marks its note removed; the note goes once no store the app owns
+holds the grant.
 
 On the store edition a picked folder must outlive a relaunch, so the app
 holds two file entitlements and no others: `files.user-selected.read-write`

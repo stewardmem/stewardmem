@@ -5,9 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::grants::{
-    GrantRow, chosen, forget_own, keep_bookmark, mark_own, own_roots, revoke_line, sync_access,
-    walkable,
+    GrantRow, Kind, Note, chosen, forget_own, keep_bookmark, mark_own, own_roots, revoke_line,
+    sync_access, walkable,
 };
+
+fn note(root: &str) -> Note {
+    Note::new(root, Kind::Workspace, "panel")
+}
 
 fn scratch(name: &str) -> PathBuf {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -82,7 +86,7 @@ fn the_recorded_root_is_canonical_before_it_is_sent() {
 #[test]
 fn a_grant_row_the_picker_did_not_create_is_never_returned() {
     let dir = scratch("ledger");
-    mark_own(&dir, OWN, "/Users/ada/Notes").expect("the ledger takes a row");
+    mark_own(&dir, OWN, &note("/Users/ada/Notes")).expect("the ledger takes a row");
     fs::write(dir.join("not-a-uuid.grant"), "/Users/ada").expect("fixture");
     fs::write(dir.join(format!("{FOREIGN}.bookmark")), "/Users/ada").expect("fixture");
     let own = own_roots(&dir);
@@ -97,7 +101,7 @@ fn a_grant_row_the_picker_did_not_create_is_never_returned() {
     ];
     let kept = walkable(rows, &own);
     assert_eq!(kept, vec![row(OWN, "/Users/ada/Notes")]);
-    assert!(mark_own(&dir, "../escape", "/Users/ada").is_err());
+    assert!(mark_own(&dir, "../escape", &note("/Users/ada")).is_err());
     assert!(!dir.join("../escape.grant").exists());
     let mode = std::os::unix::fs::PermissionsExt::mode(
         &fs::metadata(dir.join(format!("{OWN}.grant")))
@@ -120,8 +124,8 @@ fn a_revoke_names_one_grant_and_drops_only_its_note() {
         assert_eq!(revoke_line(id), Err("grant_unknown".to_string()), "{id:?}");
     }
     let dir = scratch("revoke");
-    mark_own(&dir, OWN, "/Users/ada/Notes").expect("the ledger takes a row");
-    mark_own(&dir, FOREIGN, "/Users/ada/Code").expect("the ledger takes a row");
+    mark_own(&dir, OWN, &note("/Users/ada/Notes")).expect("the ledger takes a row");
+    mark_own(&dir, FOREIGN, &note("/Users/ada/Code")).expect("the ledger takes a row");
     forget_own(&dir, OWN).expect("the note goes");
     forget_own(&dir, OWN).expect("a second forget finds nothing and is no fault");
     assert_eq!(
@@ -144,7 +148,7 @@ fn a_revoked_grant_loses_its_bookmark_and_the_next_sync_starts_no_access() {
         (FOREIGN, "/Users/ada/Code"),
         (MOVED, "/Users/ada/Moved"),
     ] {
-        mark_own(&dir, id, root).expect("the ledger takes a row");
+        mark_own(&dir, id, &note(root)).expect("the ledger takes a row");
         keep_bookmark(&dir, id, &format!("bookmark-of-{id}")).expect("the bookmark is kept");
     }
     let mode = fs::metadata(dir.join(format!("{OWN}.bookmark")))
@@ -560,5 +564,545 @@ mod light {
         }
         assert_eq!(pending.restart_once(&ids(&["id-0"]), restart), Ok(false));
         assert_eq!(pending.restart_once(&ids(&["id-199"]), restart), Ok(true));
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+mod follow {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::scratch;
+    use crate::grants::run_mode::{follow_in, owned_store, reconcile};
+    use crate::grants::{
+        GrantRoutes, GrantRow, Kind, Reconciled, Store, forget_own, held, held_of, keep_bookmark,
+        ledger_in, own_roots, record, revoke,
+    };
+
+    fn grant_row(id: &str, root: &str, kind: &str, via: &str) -> GrantRow {
+        GrantRow {
+            id: id.to_string(),
+            root: root.to_string(),
+            kind: kind.to_string(),
+            via: via.to_string(),
+            light: None,
+            light_errno: None,
+        }
+    }
+
+    struct Fake {
+        tag: u32,
+        rows: RefCell<Vec<GrantRow>>,
+        calls: RefCell<Vec<String>>,
+        made: Cell<u32>,
+    }
+
+    impl Fake {
+        fn new(tag: u32) -> Self {
+            Fake::holding(tag, &[])
+        }
+
+        fn holding(tag: u32, rows: &[(&str, &str, &str)]) -> Self {
+            Fake {
+                tag,
+                rows: RefCell::new(
+                    rows.iter()
+                        .map(|(id, root, kind)| grant_row(id, root, kind, "panel"))
+                        .collect(),
+                ),
+                calls: RefCell::new(Vec::new()),
+                made: Cell::new(0),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.take()
+        }
+
+        fn id_of(&self, root: &str) -> String {
+            self.rows
+                .borrow()
+                .iter()
+                .find(|row| row.root == root)
+                .map(|row| row.id.clone())
+                .expect("the store holds that root")
+        }
+
+        fn held(&self) -> BTreeSet<(String, String, String)> {
+            self.rows
+                .borrow()
+                .iter()
+                .map(|row| (row.root.clone(), row.kind.clone(), row.via.clone()))
+                .collect()
+        }
+    }
+
+    impl GrantRoutes for Fake {
+        fn list_grants(&self, kind: Option<Kind>) -> Result<Vec<GrantRow>, String> {
+            self.calls.borrow_mut().push("GET".to_string());
+            Ok(self
+                .rows
+                .borrow()
+                .iter()
+                .filter(|row| kind.is_none_or(|kind| row.kind == kind.as_str()))
+                .cloned()
+                .collect())
+        }
+
+        fn post_grant(&self, root: &str, kind: Kind, via: &str) -> Result<GrantRow, String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("POST {root} {} {via}", kind.as_str()));
+            if self
+                .rows
+                .borrow()
+                .iter()
+                .any(|row| row.root == root && row.kind == kind.as_str())
+            {
+                return Err("grant_already_held".to_string());
+            }
+            self.made.set(self.made.get() + 1);
+            let id = format!("{:08x}-0000-4000-8000-{:012x}", self.tag, self.made.get());
+            let row = grant_row(&id, root, kind.as_str(), via);
+            self.rows.borrow_mut().push(row.clone());
+            Ok(row)
+        }
+
+        fn delete_grant(&self, id: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("DELETE {id}"));
+            let mut rows = self.rows.borrow_mut();
+            let at = rows
+                .iter()
+                .position(|row| row.id == id)
+                .ok_or_else(|| "not_found".to_string())?;
+            rows.remove(at);
+            Ok(())
+        }
+    }
+
+    fn note_of(ledger: &Path, id: &str) -> serde_json::Value {
+        let text = fs::read_to_string(ledger.join(format!("{id}.grant"))).expect("the note");
+        serde_json::from_str(&text).expect("a note is one JSON object")
+    }
+
+    fn files(ledger: &Path) -> BTreeMap<String, Vec<u8>> {
+        fs::read_dir(ledger)
+            .expect("the ledger")
+            .map(|entry| entry.expect("entry").path())
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .to_string();
+                (name, fs::read(&path).expect("a file"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_granted_under_the_app_posture_is_live_in_the_service_store_after_the_switch() {
+        let ledger = scratch("follow-switch");
+        let app = Fake::new(0xa);
+        let service = Fake::new(0xb);
+        let notes = record(
+            &app,
+            &ledger,
+            Some(Store::Kernel),
+            "/Users/ada/Notes",
+            Kind::Workspace,
+            "panel",
+        )
+        .expect("granted under the app posture");
+        let code = record(
+            &app,
+            &ledger,
+            Some(Store::Kernel),
+            "/Users/ada/Code",
+            Kind::Coding,
+            "panel",
+        )
+        .expect("granted under the app posture");
+        app.calls();
+
+        let done = reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        assert_eq!(
+            service.calls(),
+            [
+                "GET",
+                "POST /Users/ada/Notes workspace panel",
+                "POST /Users/ada/Code coding panel"
+            ]
+        );
+        assert!(app.calls().is_empty(), "the other store is not asked");
+        assert_eq!(service.held(), app.held());
+        let moved = service.id_of("/Users/ada/Notes");
+        assert_ne!(moved, notes.id);
+        assert_eq!(
+            done,
+            Reconciled {
+                recorded: vec![moved.clone(), service.id_of("/Users/ada/Code")],
+                revoked: Vec::new(),
+                refused: Vec::new(),
+            }
+        );
+        let kept = note_of(&ledger, &notes.id);
+        assert_eq!(
+            kept,
+            json!({
+                "root": "/Users/ada/Notes",
+                "kind": "workspace",
+                "via": "panel",
+                "ids": { "kernel": notes.id, "service": moved },
+                "removed": false,
+            })
+        );
+        assert_eq!(
+            note_of(&ledger, &code.id)["ids"],
+            json!({ "kernel": code.id, "service": service.id_of("/Users/ada/Code") })
+        );
+        let walked: Vec<String> = held(&service, &ledger, Kind::Workspace)
+            .expect("listed")
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(walked, std::slice::from_ref(&moved));
+        assert_eq!(
+            held_of(&service, &ledger, Kind::Workspace, &notes.id)
+                .expect("listed")
+                .map(|row| row.id),
+            Some(moved.clone())
+        );
+        assert_eq!(
+            held_of(&app, &ledger, Kind::Workspace, &moved)
+                .expect("listed")
+                .map(|row| row.id),
+            Some(notes.id.clone())
+        );
+        fs::remove_dir_all(&ledger).ok();
+    }
+
+    #[test]
+    fn a_folder_removed_under_the_service_posture_is_revoked_in_the_app_store_at_the_next_app_start()
+     {
+        let ledger = scratch("follow-removed");
+        let app = Fake::new(0xa);
+        let service = Fake::new(0xb);
+        let first = record(
+            &app,
+            &ledger,
+            Some(Store::Kernel),
+            "/Users/ada/Notes",
+            Kind::Workspace,
+            "panel",
+        )
+        .expect("granted under the app posture");
+        keep_bookmark(&ledger, &first.id, "bookmark").expect("the bookmark is kept");
+        reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        let moved = service.id_of("/Users/ada/Notes");
+
+        revoke(&service, &ledger, &moved).expect("removed under the service posture");
+        assert!(service.rows.borrow().is_empty());
+        let kept = note_of(&ledger, &first.id);
+        assert_eq!(kept["removed"], true);
+        assert_eq!(kept["ids"], json!({ "kernel": first.id }));
+        assert!(
+            own_roots(&ledger).is_empty(),
+            "a removed folder is held nowhere"
+        );
+        assert!(
+            held(&app, &ledger, Kind::Workspace)
+                .expect("listed")
+                .is_empty()
+        );
+        app.calls();
+        service.calls();
+
+        let done = reconcile(&app, &ledger, Store::Kernel).expect("the app's kernel answers");
+        assert_eq!(
+            app.calls(),
+            ["GET".to_string(), format!("DELETE {}", first.id)]
+        );
+        assert!(app.rows.borrow().is_empty());
+        assert_eq!(done.revoked, std::slice::from_ref(&first.id));
+        assert!(done.recorded.is_empty() && done.refused.is_empty());
+        assert!(!ledger.join(format!("{}.grant", first.id)).exists());
+        assert!(!ledger.join(format!("{}.bookmark", first.id)).exists());
+
+        reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        assert_eq!(service.calls(), ["GET"]);
+        assert!(
+            service.rows.borrow().is_empty(),
+            "the folder does not come back"
+        );
+        fs::remove_dir_all(&ledger).ok();
+    }
+
+    #[test]
+    fn a_grant_another_caller_made_is_never_moved_or_revoked() {
+        const BOB: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        const SHARED: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+        const BIG: &str = "3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f";
+        const BYTES: &str = "4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a";
+        const CLIMB: &str = "5e6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8a9b";
+        const WIDE: &str = "6f7a8b9c-0d1e-4f2a-9b3c-5d6e7f8a9b0c";
+        const LINKED: &str = "7a8b9c0d-1e2f-4a3b-8c4d-6e7f8a9b0c1d";
+        let base = scratch("follow-foreign");
+        let ledger = base.join("grants");
+        let app = Fake::holding(0xa, &[(BOB, "/Users/bob/Shared", "workspace")]);
+        let service = Fake::holding(0xb, &[(SHARED, "/Users/ada/Notes", "workspace")]);
+        let notes = record(
+            &app,
+            &ledger,
+            Some(Store::Kernel),
+            "/Users/ada/Notes",
+            Kind::Workspace,
+            "panel",
+        )
+        .expect("granted");
+        record(
+            &app,
+            &ledger,
+            Some(Store::Kernel),
+            "/Users/ada/Docs",
+            Kind::Workspace,
+            "panel",
+        )
+        .expect("granted");
+        let planted = |root: &str| {
+            json!({ "root": root, "kind": "workspace", "via": "panel", "ids": {}, "removed": false })
+                .to_string()
+        };
+        fs::write(ledger.join("planted.grant"), planted("/Users/eve")).expect("fixture");
+        let mut big = planted("/Users/eve/Big").into_bytes();
+        big.resize(64 * 1024, b' ');
+        fs::write(ledger.join(format!("{BIG}.grant")), big).expect("fixture");
+        fs::write(
+            ledger.join(format!("{BYTES}.grant")),
+            b"{\"root\":\"/Users/eve\xff\",\"kind\":\"workspace\",\"via\":\"panel\"}",
+        )
+        .expect("fixture");
+        fs::write(
+            ledger.join(format!("{CLIMB}.grant")),
+            planted("/Users/ada/../eve"),
+        )
+        .expect("fixture");
+        fs::write(ledger.join(format!("{WIDE}.grant")), planted("/")).expect("fixture");
+        fs::write(base.join("elsewhere.grant"), planted("/Users/eve/Linked")).expect("fixture");
+        std::os::unix::fs::symlink(
+            base.join("elsewhere.grant"),
+            ledger.join(format!("{LINKED}.grant")),
+        )
+        .expect("fixture link");
+        app.calls();
+
+        let done = reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        assert_eq!(
+            service.calls(),
+            [
+                "GET",
+                "POST /Users/ada/Notes workspace panel",
+                "POST /Users/ada/Docs workspace panel"
+            ]
+        );
+        let unreadable = |id: &str| (id.to_string(), "grant_note_unreadable".to_string());
+        assert_eq!(
+            done.refused.iter().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                (notes.id.clone(), "grant_already_held".to_string()),
+                unreadable(BIG),
+                unreadable(BYTES),
+                unreadable(CLIMB),
+                unreadable(WIDE),
+            ])
+        );
+        assert_eq!(done.recorded, [service.id_of("/Users/ada/Docs")]);
+        assert_eq!(service.id_of("/Users/ada/Notes"), SHARED);
+        assert_eq!(
+            note_of(&ledger, &notes.id)["ids"],
+            json!({ "kernel": notes.id }),
+            "a row another caller made is never adopted"
+        );
+        assert_eq!(
+            held(&service, &ledger, Kind::Workspace)
+                .expect("listed")
+                .into_iter()
+                .map(|row| row.root)
+                .collect::<Vec<_>>(),
+            ["/Users/ada/Docs"]
+        );
+
+        reconcile(&app, &ledger, Store::Kernel).expect("the app's kernel answers");
+        assert_eq!(app.calls(), ["GET"]);
+        assert_eq!(app.id_of("/Users/bob/Shared"), BOB);
+
+        revoke(&app, &ledger, &notes.id).expect("removed under the app posture");
+        assert!(!ledger.join(format!("{}.grant", notes.id)).exists());
+        service.calls();
+        reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        assert_eq!(service.calls(), ["GET"]);
+        assert_eq!(service.id_of("/Users/ada/Notes"), SHARED);
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_external_posture_makes_no_call() {
+        let data = scratch("follow-external");
+        let ledger = ledger_in(&data);
+        let picked = Fake::new(0xa);
+        record(
+            &picked,
+            &ledger,
+            None,
+            "/Users/ada/Notes",
+            Kind::Workspace,
+            "panel",
+        )
+        .expect("granted under the external posture");
+        fs::create_dir_all(data.join("service")).expect("fixture");
+        let wire = Fake::new(0xc);
+        for (posture, child) in [
+            ("external", true),
+            ("external", false),
+            ("app", false),
+            ("", true),
+            ("service ", true),
+        ] {
+            assert!(
+                follow_in(posture, child, &data, &wire).is_none(),
+                "{posture:?}"
+            );
+            assert_eq!(owned_store(posture, child, &data), None, "{posture:?}");
+        }
+        fs::remove_dir_all(data.join("service")).expect("fixture");
+        assert!(
+            follow_in("service", true, &data, &wire).is_none(),
+            "a service this app never installed"
+        );
+        assert!(
+            wire.calls().is_empty(),
+            "a kernel the app does not own was called"
+        );
+
+        assert_eq!(owned_store("app", true, &data), Some(Store::Kernel));
+        fs::create_dir_all(data.join("service")).expect("fixture");
+        assert_eq!(owned_store("service", false, &data), Some(Store::Service));
+        let done = follow_in("app", true, &data, &wire)
+            .expect("the app's own kernel is followed")
+            .expect("it answers");
+        assert_eq!(
+            wire.calls(),
+            ["GET", "POST /Users/ada/Notes workspace panel"]
+        );
+        assert_eq!(done.recorded, [wire.id_of("/Users/ada/Notes")]);
+        fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_note_from_before_4_16_is_read() {
+        const CODE: &str = "8b9c0d1e-2f3a-4b4c-9d5e-7f8a9b0c1d2e";
+        const GONE: &str = "9c0d1e2f-3a4b-4c5d-8e6f-8a9b0c1d2e3f";
+        let ledger = scratch("follow-before");
+        fs::write(ledger.join(format!("{CODE}.grant")), "/Users/ada/Code").expect("fixture");
+        fs::write(ledger.join(format!("{GONE}.grant")), "/Users/ada/Gone").expect("fixture");
+        let app = Fake::holding(0xa, &[(CODE, "/Users/ada/Code", "coding")]);
+        let service = Fake::new(0xb);
+        assert_eq!(
+            own_roots(&ledger),
+            BTreeMap::from([
+                (CODE.to_string(), "/Users/ada/Code".to_string()),
+                (GONE.to_string(), "/Users/ada/Gone".to_string()),
+            ])
+        );
+        assert_eq!(held(&app, &ledger, Kind::Coding).expect("listed").len(), 1);
+        app.calls();
+
+        let done = reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        assert_eq!(
+            service.calls(),
+            ["GET"],
+            "a root alone names no kind to record"
+        );
+        assert_eq!(done, Reconciled::default());
+        assert_eq!(
+            fs::read_to_string(ledger.join(format!("{CODE}.grant"))).expect("the note"),
+            "/Users/ada/Code"
+        );
+
+        reconcile(&app, &ledger, Store::Kernel).expect("the app's kernel answers");
+        assert_eq!(app.calls(), ["GET"]);
+        assert_eq!(
+            note_of(&ledger, CODE),
+            json!({
+                "root": "/Users/ada/Code",
+                "kind": "coding",
+                "via": "panel",
+                "ids": { "kernel": CODE },
+                "removed": false,
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(ledger.join(format!("{GONE}.grant"))).expect("the note"),
+            "/Users/ada/Gone",
+            "a note no row names is left as it is"
+        );
+
+        reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        assert_eq!(
+            service.calls(),
+            ["GET", "POST /Users/ada/Code coding panel"]
+        );
+        forget_own(&ledger, GONE).expect("a root alone has nothing to follow");
+        assert!(!ledger.join(format!("{GONE}.grant")).exists());
+        fs::remove_dir_all(&ledger).ok();
+    }
+
+    #[test]
+    fn a_second_reconcile_changes_nothing() {
+        let ledger = scratch("follow-twice");
+        let app = Fake::new(0xa);
+        let service = Fake::new(0xb);
+        for (root, kind) in [
+            ("/Users/ada/Notes", Kind::Workspace),
+            ("/Users/ada/Code", Kind::Coding),
+            ("/Users/ada/Old", Kind::Workspace),
+        ] {
+            record(&app, &ledger, Some(Store::Kernel), root, kind, "panel").expect("granted");
+        }
+        reconcile(&service, &ledger, Store::Service).expect("the service answers");
+        revoke(&service, &ledger, &service.id_of("/Users/ada/Old")).expect("removed");
+        reconcile(&app, &ledger, Store::Kernel).expect("the app's kernel answers");
+        let before = (
+            files(&ledger),
+            app.rows.borrow().clone(),
+            service.rows.borrow().clone(),
+        );
+        assert_eq!(before.0.len(), 2);
+        app.calls();
+        service.calls();
+
+        for _ in 0..2 {
+            assert_eq!(
+                reconcile(&app, &ledger, Store::Kernel),
+                Ok(Reconciled::default())
+            );
+            assert_eq!(
+                reconcile(&service, &ledger, Store::Service),
+                Ok(Reconciled::default())
+            );
+        }
+        assert_eq!(app.calls(), ["GET", "GET"]);
+        assert_eq!(service.calls(), ["GET", "GET"]);
+        let after = (
+            files(&ledger),
+            app.rows.borrow().clone(),
+            service.rows.borrow().clone(),
+        );
+        assert_eq!(after, before);
+        fs::remove_dir_all(&ledger).ok();
     }
 }

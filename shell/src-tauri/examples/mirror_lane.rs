@@ -39,6 +39,7 @@ fn lane(args: &[String]) -> Result<String, String> {
     match (verb.as_str(), rest) {
         ("choose", [folder]) => json(mirror::choose_at(
             &kernel,
+            None,
             &dirs,
             Some(PathBuf::from(folder)),
         )?),

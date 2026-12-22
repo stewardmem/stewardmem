@@ -386,6 +386,8 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
         let status = sidecar::status(&app);
         resident::refresh_quit(&app);
         follow_jobs(&app, &status);
+        #[cfg(not(feature = "mas"))]
+        grants::follow(&app, &status.state);
         status
     })
     .await
@@ -411,6 +413,8 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
         if matches!(started.state.as_str(), "started" | "alreadyRunning") {
             grants::keep_access(&app);
         }
+        #[cfg(not(feature = "mas"))]
+        grants::follow(&app, &started.state);
         resident::refresh_quit(&app);
         follow_jobs(&app, &started);
         started
@@ -1059,6 +1063,8 @@ pub fn run() {
             import::approve_folders,
             #[cfg(not(feature = "mas"))]
             grants::read_folders,
+            #[cfg(not(feature = "mas"))]
+            grants::reconcile_folders,
             #[cfg(not(feature = "mas"))]
             rerank_posture,
             #[cfg(not(feature = "mas"))]

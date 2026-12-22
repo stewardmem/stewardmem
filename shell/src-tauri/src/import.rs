@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::grants::{self, Kind, Light, RefusedPath};
+use crate::grants::{self, Kind, Light, Note, RefusedPath, Store};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::lines::{Line, Lines, Pipe, pump};
 use crate::sidecar;
@@ -84,15 +84,26 @@ pub(crate) fn first_use(
     std::fs::write(&marker, b"").map_err(|_| "grant_ledger_unwritable".to_string())
 }
 
-fn record_workspace(ledger: &Path, root: &str) -> Result<(), String> {
+fn record_workspace(ledger: &Path, store: Option<Store>, root: &str) -> Result<(), String> {
     let kernel = grants::app_kernel()?;
-    match grants::record(&kernel, ledger, root, Kind::Workspace, LEGACY_RECORDED) {
+    match grants::record(
+        &kernel,
+        ledger,
+        store,
+        root,
+        Kind::Workspace,
+        LEGACY_RECORDED,
+    ) {
         Ok(_) => Ok(()),
         Err(code) if code == "grant_already_held" => grants::live(&kernel, Kind::Workspace)?
             .into_iter()
             .find(|row| row.root == root && row.via == LEGACY_RECORDED)
             .ok_or(code)
-            .and_then(|row| grants::mark_own(ledger, &row.id, root)),
+            .and_then(|row| {
+                let note =
+                    Note::new(root, Kind::Workspace, LEGACY_RECORDED).held_in(store, &row.id);
+                grants::mark_own(ledger, &row.id, &note)
+            }),
         Err(code) => Err(code),
     }
 }
@@ -102,7 +113,10 @@ fn validate_source(app: &tauri::AppHandle, source: &str) -> Result<PathBuf, Stri
     let workspace = workspace_dir(app)
         .ok()
         .and_then(|dir| grants::canonical_root(&dir).ok());
-    first_use(&ledger, workspace, |root| record_workspace(&ledger, root))?;
+    let store = grants::store_of(app);
+    first_use(&ledger, workspace, |root| {
+        record_workspace(&ledger, store, root)
+    })?;
     let roots: Vec<PathBuf> = grants::held(&grants::app_kernel()?, &ledger, Kind::Workspace)?
         .into_iter()
         .map(|row| PathBuf::from(row.root))

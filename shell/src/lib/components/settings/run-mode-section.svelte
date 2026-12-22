@@ -116,6 +116,7 @@
 			await invoke('store_service_posture', { posture: kind });
 			const install = (await invoke('service_install')) as InstallDto;
 			if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
+				await invoke('reconcile_folders').catch(() => null);
 				outcome = {
 					kind: 'ok',
 					sentence:
