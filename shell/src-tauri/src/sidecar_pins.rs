@@ -1533,8 +1533,10 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
         "com.apple.security.app-sandbox",
         "com.apple.security.network.server",
         "com.apple.security.network.client",
-        // 2026-12-17: a file the person picks in an Open panel, read only.
-        "com.apple.security.files.user-selected.read-only",
+        // 2026-12-22: a file or folder the person picks, read and written
+        // (exports), and one bookmark per folder grant past a relaunch.
+        "com.apple.security.files.user-selected.read-write",
+        "com.apple.security.files.bookmarks.app-scope",
         // 2026-12-17: Talk's listener records from the microphone.
         "com.apple.security.device.audio-input",
         "JHB4UNPL3G.com.stewardmem.shell.mas",
@@ -1549,9 +1551,10 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
         "updater",
         "com.apple.security.cs.allow",
         "com.apple.vm",
-        // Picked files are read, never written, and not kept past a quit.
-        "com.apple.security.files.user-selected.read-write",
-        "com.apple.security.files.bookmarks",
+        // Only the one picked-item key: read-only would be a second.
+        "com.apple.security.files.user-selected.read-only",
+        // Only app-scoped bookmarks; never a document-scoped one.
+        "com.apple.security.files.bookmarks.document-scope",
         // Talk needs the microphone only.
         "com.apple.security.device.camera",
     ] {

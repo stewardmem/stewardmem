@@ -265,3 +265,51 @@ test('the_macos_lane_names_the_native_kit_it_compiled', () => {
 	expect(answer('').status).not.toBe(0);
 	rmSync(bin, { recursive: true });
 });
+
+test('the_store_lane_carries_exactly_the_two_file_keys', () => {
+	const plistPath = join(shellRoot, 'src-tauri', 'Entitlements.plist');
+	const plist = readFileSync(plistPath, 'utf8');
+	const granted = plist.replace(/<!--[\s\S]*?-->/g, '');
+	const fileKeys = [...granted.matchAll(/<key>(com\.apple\.security\.files\.[^<]+)<\/key>/g)]
+		.map((found) => found[1])
+		.sort();
+	expect(fileKeys).toEqual([
+		'com.apple.security.files.bookmarks.app-scope',
+		'com.apple.security.files.user-selected.read-write'
+	]);
+	expect(granted).not.toContain('com.apple.security.files.user-selected.read-only');
+
+	const lane = readFileSync(join(shellRoot, '..', 'scripts', 'release-app-store.sh'), 'utf8').split('\n');
+	const at = lane.findIndex((line) => line.startsWith('STORE_FILE_KEYS='));
+	expect(at, 'the lane names the store file keys').toBeGreaterThan(-1);
+	const check = lane.slice(at, at + 4).join('\n');
+	expect(check).toContain('|| fail ');
+	const scratch = mkdtempSync(join(tmpdir(), 'store-file-keys-'));
+	try {
+		const run = (entitlements: string) => {
+			writeFileSync(join(scratch, 'Entitlements.plist'), entitlements);
+			const script = [
+				'set -euo pipefail',
+				`codesign() { cat "${join(scratch, 'Entitlements.plist')}"; }`,
+				'fail() { echo "$1" >&2; exit 1; }',
+				'APP=/nowhere',
+				check
+			].join('\n');
+			return spawnSync('bash', ['-c', script], { encoding: 'utf8' }).status;
+		};
+		expect(run(plist)).toBe(0);
+		const readOnly = plist.replace(
+			'<key>com.apple.security.files.user-selected.read-write</key>',
+			'<key>com.apple.security.files.user-selected.read-only</key>'
+		);
+		expect(run(readOnly)).toBe(1);
+		const third = plist.replace(
+			'<key>com.apple.security.files.bookmarks.app-scope</key>',
+			'<key>com.apple.security.files.bookmarks.app-scope</key>\n\t<true/>\n\t<key>com.apple.security.files.downloads.read-write</key>'
+		);
+		expect(run(third)).toBe(1);
+		expect(run(plist.replace(/<key>com\.apple\.security\.files\.bookmarks\.app-scope<\/key>\s*<true\/>/, ''))).toBe(1);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+});

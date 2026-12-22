@@ -14,14 +14,16 @@
 				"direct channel: ~/.openclaw/openclaw.json, to see whether the brain-server plugin is on",
 				"direct channel: the names, sizes and dates of the stores in ~/.openclaw/workspace, never what is in them",
 				"direct channel: the token file that brain-server service names, and ~/.config/brain-server/auth-token, when the saved token is refused",
-				"direct channel: the list of a folder the person picked and one byte of one file in it, before each import, to tell whether macOS lets the app read it"
+				"direct channel: the list of a folder the person picked and one byte of one file in it, before each import and before the background service starts, to tell whether macOS lets the app read it",
+				"the folders the person picked in Settings (folders it may read, and projects it may change), and nothing outside them"
 			],
 			"writes": [
 				"its own settings in the app config folder, and the size and place of its window",
 				"the kernel's auth-token and brain-server.log in the app data folder",
 				"direct channel: com.stewardmem.shell.service.plist in ~/Library/LaunchAgents, when the person chooses the background service",
 				"direct channel: the reranking model in the app data folder, when the person turns it on",
-				"one record per folder grant it made, the OpenClaw workspace or a folder the person picked, in grants in the app data folder"
+				"one record per folder grant it made, the OpenClaw workspace or a folder the person picked, in grants in the app data folder",
+				"store channel: one bookmark per folder grant, next to that record, deleted when the grant is removed"
 			],
 			"connects": [
 				"direct channel: its kernel at 127.0.0.1:8765",
@@ -34,7 +36,7 @@
 				"the keychain, for the kernel's token",
 				"the microphone, for Talk and Dictation, after macOS asks",
 				"the clipboard, written when the person copies an answer",
-				"store channel: the files and folders the person picks in an Open panel, read only"
+				"store channel: the files and folders the person picks in an Open panel, and one app-scoped bookmark per picked folder so it stays picked after a relaunch"
 			],
 			"required_reason_api": [
 				{

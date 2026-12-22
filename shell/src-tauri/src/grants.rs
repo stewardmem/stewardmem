@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+#[cfg(any(test, feature = "mas"))]
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -15,6 +17,9 @@ use crate::sidecar;
 
 const LEDGER: &str = "grants";
 const OWN_SUFFIX: &str = ".grant";
+const BOOKMARK_SUFFIX: &str = ".bookmark";
+#[cfg(any(test, feature = "mas"))]
+const MAX_BOOKMARK_BYTES: usize = 32 * 1024;
 const MAX_LEDGER_ENTRIES: usize = 4_096;
 const MAX_ROOT_BYTES: usize = 4_096;
 const MAX_CODE_BYTES: usize = 64;
@@ -90,11 +95,8 @@ pub(crate) fn chosen(
     Ok(Some(PickedFolder { root, id }))
 }
 
-pub(crate) fn mark_own(ledger: &Path, id: &str, root: &str) -> Result<(), String> {
-    if !is_uuid(id) || root.len() > MAX_ROOT_BYTES {
-        return Err("grant_ledger_unwritable".to_string());
-    }
-    let path = ledger.join(format!("{id}{OWN_SUFFIX}"));
+fn write_private(ledger: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = ledger.join(name);
     let written = (|| -> std::io::Result<()> {
         fs::create_dir_all(ledger)?;
         fs::set_permissions(ledger, fs::Permissions::from_mode(0o700))?;
@@ -105,20 +107,95 @@ pub(crate) fn mark_own(ledger: &Path, id: &str, root: &str) -> Result<(), String
             .mode(0o600)
             .open(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        file.write_all(root.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()
     })();
     written.map_err(|_| "grant_ledger_unwritable".to_string())
 }
 
-fn read_root(path: &Path) -> Option<String> {
-    let mut root = String::new();
+pub(crate) fn mark_own(ledger: &Path, id: &str, root: &str) -> Result<(), String> {
+    if !is_uuid(id) || root.len() > MAX_ROOT_BYTES {
+        return Err("grant_ledger_unwritable".to_string());
+    }
+    write_private(ledger, &format!("{id}{OWN_SUFFIX}"), root.as_bytes())
+}
+
+fn read_capped(path: &Path, cap: usize) -> Option<String> {
+    let mut text = String::new();
     fs::File::open(path)
         .ok()?
-        .take(MAX_ROOT_BYTES as u64 + 1)
-        .read_to_string(&mut root)
+        .take(cap as u64 + 1)
+        .read_to_string(&mut text)
         .ok()?;
-    (root.len() <= MAX_ROOT_BYTES).then_some(root)
+    (text.len() <= cap).then_some(text)
+}
+
+fn read_root(path: &Path) -> Option<String> {
+    read_capped(path, MAX_ROOT_BYTES)
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn keep_bookmark(ledger: &Path, id: &str, bookmark: &str) -> Result<(), String> {
+    if !is_uuid(id) || bookmark.len() > MAX_BOOKMARK_BYTES {
+        return Err("grant_ledger_unwritable".to_string());
+    }
+    write_private(
+        ledger,
+        &format!("{id}{BOOKMARK_SUFFIX}"),
+        bookmark.as_bytes(),
+    )
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn sync_access(
+    ledger: &Path,
+    live: &[GrantRow],
+    started: &mut BTreeSet<String>,
+    start: impl Fn(&str, &str) -> Result<String, String>,
+    stop: impl Fn(&str),
+) -> Vec<(String, String)> {
+    let bookmark = |id: &str| {
+        is_uuid(id)
+            .then(|| {
+                read_capped(
+                    &ledger.join(format!("{id}{BOOKMARK_SUFFIX}")),
+                    MAX_BOOKMARK_BYTES,
+                )
+            })
+            .flatten()
+    };
+    let gone: Vec<String> = started
+        .iter()
+        .filter(|id| !live.iter().any(|row| &row.id == *id) || bookmark(id).is_none())
+        .cloned()
+        .collect();
+    for id in gone {
+        stop(&id);
+        started.remove(&id);
+    }
+    let mut refused = Vec::new();
+    for row in live.iter().take(MAX_LEDGER_ENTRIES) {
+        if started.contains(&row.id) {
+            continue;
+        }
+        let Some(kept) = bookmark(&row.id) else {
+            refused.push((row.id.clone(), "grant_bookmark_stale".to_string()));
+            continue;
+        };
+        match start(&row.id, &kept) {
+            Ok(path) if path == row.root => {
+                started.insert(row.id.clone());
+            }
+            opened => {
+                stop(&row.id);
+                let code = opened
+                    .err()
+                    .unwrap_or_else(|| "grant_bookmark_stale".to_string());
+                refused.push((row.id.clone(), code));
+            }
+        }
+    }
+    refused
 }
 
 pub(crate) fn own_roots(ledger: &Path) -> BTreeMap<String, String> {
@@ -220,12 +297,15 @@ pub(crate) fn forget_own(ledger: &Path, id: &str) -> Result<(), String> {
     if !is_uuid(id) {
         return Err("grant_unknown".to_string());
     }
-    match fs::remove_file(ledger.join(format!("{id}{OWN_SUFFIX}"))) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err("grant_ledger_unwritable".to_string())
+    for suffix in [BOOKMARK_SUFFIX, OWN_SUFFIX] {
+        match fs::remove_file(ledger.join(format!("{id}{suffix}"))) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err("grant_ledger_unwritable".to_string());
+            }
+            _ => {}
         }
-        _ => Ok(()),
     }
+    Ok(())
 }
 
 pub(crate) fn revoke(ledger: &Path, id: &str) -> Result<(), String> {
@@ -233,7 +313,76 @@ pub(crate) fn revoke(ledger: &Path, id: &str) -> Result<(), String> {
     if !(200..300).contains(&answer.status) {
         return Err(refusal(&answer));
     }
-    forget_own(ledger, id)
+    forget_own(ledger, id)?;
+    #[cfg(feature = "mas")]
+    access::stop(id);
+    Ok(())
+}
+
+#[cfg(feature = "mas")]
+mod access {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::{Mutex, MutexGuard};
+
+    use super::{GrantRow, Kind, canonical_root, held, keep_bookmark, sync_access};
+
+    static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+    fn started() -> MutexGuard<'static, BTreeSet<String>> {
+        STARTED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn stale<T>(_: T) -> String {
+        "grant_bookmark_stale".to_string()
+    }
+
+    pub(crate) fn keep(ledger: &Path, id: &str, root: &str) -> Result<(), String> {
+        let bookmark = brain_shell_native::bookmark_store(root).map_err(stale)?;
+        keep_bookmark(ledger, id, &bookmark)
+    }
+
+    fn release(id: &str) {
+        if let Err(error) = brain_shell_native::access_stop(id) {
+            eprintln!("brain-shell: folder access was not stopped: {}", error.code);
+        }
+    }
+
+    pub(crate) fn stop(id: &str) {
+        if started().remove(id) {
+            release(id);
+        }
+    }
+
+    pub(crate) fn sync(ledger: &Path) -> Result<Vec<(String, String)>, String> {
+        let mut live: Vec<GrantRow> = Vec::new();
+        for kind in [Kind::Workspace, Kind::Export, Kind::Coding] {
+            live.extend(held(ledger, kind)?);
+        }
+        let start = |id: &str, bookmark: &str| {
+            let opened = brain_shell_native::access_start(id, bookmark).map_err(stale)?;
+            let root = canonical_root(Path::new(&opened.path)).map_err(stale)?;
+            if opened.stale {
+                keep(ledger, id, &root)?;
+            }
+            Ok(root)
+        };
+        Ok(sync_access(ledger, &live, &mut started(), start, release))
+    }
+}
+
+#[cfg(feature = "mas")]
+pub(crate) fn keep_access(app: &AppHandle) {
+    match ledger_dir(app).and_then(|ledger| access::sync(&ledger)) {
+        Ok(refused) => {
+            for (id, code) in refused {
+                eprintln!("brain-shell: folder {id}: {code}");
+            }
+        }
+        Err(code) => eprintln!("brain-shell: folder access was not kept: {code}"),
+    }
 }
 
 #[cfg(not(feature = "mas"))]
@@ -421,7 +570,10 @@ pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFo
             .blocking_pick_folder()
             .and_then(|path| path.into_path().ok());
         chosen(picked, |root| {
-            record(&ledger, root, kind, "panel").map(|row| row.id)
+            let row = record(&ledger, root, kind, "panel")?;
+            #[cfg(feature = "mas")]
+            access::keep(&ledger, &row.id, root)?;
+            Ok(row.id)
         })
     })
     .await

@@ -412,6 +412,10 @@ QUARANTINED="$(xattr -rl "$APP" 2>/dev/null | grep -c 'com.apple.quarantine' || 
 # then the match's alone.
 codesign -d --entitlements :- "$APP" 2>/dev/null | grep 'com.apple.security.app-sandbox' >/dev/null \
   || fail "the bundle's entitlements do not carry app-sandbox — the store build is the sandboxed one; refusing to ship an unsandboxed edition."
+STORE_FILE_KEYS="com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write"
+FILE_KEYS="$(codesign -d --entitlements :- "$APP" 2>/dev/null | grep -o 'com\.apple\.security\.files\.[A-Za-z0-9._-]*' | sort -u | paste -sd ' ' - || true)"
+[[ "$FILE_KEYS" == "$STORE_FILE_KEYS" ]] \
+  || fail "the bundle's file entitlements are '$FILE_KEYS'; the store edition carries exactly $STORE_FILE_KEYS."
 codesign -dvv "$APP" 2>&1 | grep 'Authority=Apple Distribution' >/dev/null \
   || fail "the bundle is not signed with the Apple Distribution identity."
 codesign -dvv "$APP" 2>&1 | grep 'Identifier=com.stewardmem.shell.mas' >/dev/null \

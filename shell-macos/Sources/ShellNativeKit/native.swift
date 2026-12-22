@@ -12,7 +12,7 @@ private let maxArgumentBytes = 64 * 1024
 private let maxAnswerBytes = 1024 * 1024
 private let buffersAlive = Atomic<Int>(0)
 
-let ownOperations = ["anchor", "capabilities", "settings.login_items"]
+let ownOperations = ["anchor", "capabilities", "settings.login_items"] + bookmarkOperations
 
 func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
     switch op {
@@ -23,6 +23,8 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
     case "settings.login_items":
         SMAppService.openSystemSettingsLoginItems()
         return [:]
+    case _ where bookmarkOperations.contains(op):
+        return try performBookmark(op, args)
     default:
         return try Kit27.run(op, args)
     }

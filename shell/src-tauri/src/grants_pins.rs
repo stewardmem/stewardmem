@@ -4,7 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::grants::{GrantRow, chosen, forget_own, mark_own, own_roots, revoke_line, walkable};
+use crate::grants::{
+    GrantRow, chosen, forget_own, keep_bookmark, mark_own, own_roots, revoke_line, sync_access,
+    walkable,
+};
 
 fn scratch(name: &str) -> PathBuf {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -128,6 +131,89 @@ fn a_revoke_names_one_grant_and_drops_only_its_note() {
     assert_eq!(
         forget_own(&dir, "../escape"),
         Err("grant_unknown".to_string())
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_revoked_grant_loses_its_bookmark_and_the_next_sync_starts_no_access() {
+    const MOVED: &str = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+    let dir = scratch("bookmarks");
+    for (id, root) in [
+        (OWN, "/Users/ada/Notes"),
+        (FOREIGN, "/Users/ada/Code"),
+        (MOVED, "/Users/ada/Moved"),
+    ] {
+        mark_own(&dir, id, root).expect("the ledger takes a row");
+        keep_bookmark(&dir, id, &format!("bookmark-of-{id}")).expect("the bookmark is kept");
+    }
+    let mode = fs::metadata(dir.join(format!("{OWN}.bookmark")))
+        .expect("the bookmark file")
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+    let calls = std::cell::RefCell::new(Vec::new());
+    let start = |id: &str, bookmark: &str| {
+        calls.borrow_mut().push(format!("start {id}"));
+        assert_eq!(bookmark, format!("bookmark-of-{id}"));
+        Ok(if id == MOVED {
+            "/Users/ada/Elsewhere".to_string()
+        } else {
+            own_roots(&dir)[id].clone()
+        })
+    };
+    let stop = |id: &str| calls.borrow_mut().push(format!("stop {id}"));
+    let live = |ids: &[&str]| {
+        let own = own_roots(&dir);
+        ids.iter()
+            .map(|id| row(id, own.get(*id).map_or("/Users/ada/Notes", String::as_str)))
+            .collect::<Vec<_>>()
+    };
+    let mut started = std::collections::BTreeSet::new();
+    let refused = sync_access(
+        &dir,
+        &live(&[OWN, FOREIGN, MOVED]),
+        &mut started,
+        start,
+        stop,
+    );
+    assert_eq!(
+        calls.take(),
+        [
+            format!("start {OWN}"),
+            format!("start {FOREIGN}"),
+            format!("start {MOVED}"),
+            format!("stop {MOVED}")
+        ]
+    );
+    assert_eq!(
+        refused,
+        [(MOVED.to_string(), "grant_bookmark_stale".to_string())]
+    );
+    assert_eq!(started, [OWN, FOREIGN].map(str::to_string).into());
+
+    forget_own(&dir, OWN).expect("the note and the bookmark go");
+    assert!(!dir.join(format!("{OWN}.bookmark")).exists());
+    assert!(!dir.join(format!("{OWN}.grant")).exists());
+    assert!(dir.join(format!("{FOREIGN}.bookmark")).exists());
+
+    let refused = sync_access(&dir, &live(&[FOREIGN]), &mut started, start, stop);
+    assert_eq!(calls.take(), [format!("stop {OWN}")]);
+    assert!(refused.is_empty());
+    assert_eq!(started, [FOREIGN].map(str::to_string).into());
+
+    let mut relaunched = std::collections::BTreeSet::new();
+    let refused = sync_access(&dir, &live(&[OWN, FOREIGN]), &mut relaunched, start, stop);
+    assert_eq!(calls.take(), [format!("start {FOREIGN}")]);
+    assert_eq!(
+        refused,
+        [(OWN.to_string(), "grant_bookmark_stale".to_string())]
+    );
+    assert_eq!(
+        keep_bookmark(&dir, "../escape", "x"),
+        Err("grant_ledger_unwritable".to_string())
     );
     fs::remove_dir_all(&dir).ok();
 }

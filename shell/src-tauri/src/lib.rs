@@ -404,6 +404,10 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
         }
         let state = app.state::<sidecar::KernelState>();
         let started = sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS);
+        #[cfg(feature = "mas")]
+        if matches!(started.state.as_str(), "started" | "alreadyRunning") {
+            grants::keep_access(&app);
+        }
         resident::refresh_quit(&app);
         follow_jobs(&app, &started);
         started

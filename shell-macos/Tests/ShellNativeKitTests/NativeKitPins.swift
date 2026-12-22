@@ -13,6 +13,21 @@ private func call(_ op: String?, _ args: [CChar]?) -> (status: Int32, answer: [S
 
 private func json(_ text: String) -> [CChar] { Array(text.utf8CString) }
 
+private func object(_ fields: [String: Any]) throws -> [CChar] {
+    json(String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self))
+}
+
+private func scratchFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("smn-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder
+}
+
+private func real(_ path: String?) -> String? {
+    path.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+}
+
 @Suite(.serialized) struct NativeKitPins {
     @Test func an_unknown_operation_is_refused_by_name() {
         for op in ["activity.launch", "", "CAPABILITIES", nil] {
@@ -54,6 +69,53 @@ private func json(_ text: String) -> [CChar] { Array(text.utf8CString) }
 
     @Test func a_missing_out_pointer_is_a_status_and_never_a_write() {
         #expect("capabilities".withCString { smnCall($0, nil, nil) } == 1)
+    }
+
+    @Test func a_bookmark_resolves_to_the_folder_it_was_made_for() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stored = call("bookmark.store", try object(["path": folder.path])).answer
+        let bookmark = try #require((stored["value"] as? [String: Any])?["bookmark"] as? String)
+        let resolved = try #require(
+            call("bookmark.resolve", try object(["bookmark": bookmark])).answer["value"] as? [String: Any])
+        #expect(real(resolved["path"] as? String) == real(folder.path))
+        #expect(resolved["stale"] as? Bool == false)
+    }
+
+    @Test func access_starts_and_stops_by_grant_id() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stored = call("bookmark.store", try object(["path": folder.path])).answer
+        let bookmark = try #require((stored["value"] as? [String: Any])?["bookmark"] as? String)
+        let id = UUID().uuidString.lowercased()
+        let started = try #require(
+            call("access.start", try object(["id": id, "bookmark": bookmark])).answer["value"] as? [String: Any])
+        #expect(real(started["path"] as? String) == real(folder.path))
+        #expect(started["started"] is Bool)
+        let stopped = call("access.stop", try object(["id": id])).answer
+        #expect(stopped["ok"] as? Bool == true)
+        let again = try #require(call("access.stop", try object(["id": id])).answer["value"] as? [String: Any])
+        #expect(again["stopped"] as? Bool == false)
+    }
+
+    @Test func bookmark_arguments_are_refused_by_name() throws {
+        let wrong: [(String, [String: Any])] = [
+            ("bookmark.store", [:]),
+            ("bookmark.store", ["path": "relative/folder"]),
+            ("bookmark.store", ["path": "/" + String(repeating: "a", count: 5_000)]),
+            ("bookmark.resolve", [:]),
+            ("bookmark.resolve", ["bookmark": "not base64 at all"]),
+            ("bookmark.resolve", ["bookmark": String(repeating: "A", count: 40_000)]),
+            ("access.start", ["bookmark": "AAAA"]),
+            ("access.start", ["id": String(repeating: "a", count: 65), "bookmark": "AAAA"]),
+            ("access.stop", [:]),
+        ]
+        for (op, args) in wrong {
+            #expect(call(op, try object(args)).answer["code"] as? String == "native_args_invalid", "\(op) \(args.keys)")
+        }
+        let junk = call("bookmark.resolve", try object(["bookmark": "AAAAAAAA"])).answer
+        #expect(junk["ok"] as? Bool == false)
+        #expect(junk["code"] as? String != "native_args_invalid")
     }
 
     @Test func every_buffer_handed_out_is_given_back() throws {

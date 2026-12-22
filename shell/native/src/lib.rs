@@ -50,6 +50,44 @@ pub fn open_login_items() -> Result<(), NativeError> {
     call("settings.login_items", &json!({})).map(|_| ())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub path: String,
+    pub stale: bool,
+}
+
+fn resolved(told: &Value) -> Result<Resolved, NativeError> {
+    match (&told["path"], &told["stale"]) {
+        (Value::String(path), Value::Bool(stale)) => Ok(Resolved {
+            path: path.clone(),
+            stale: *stale,
+        }),
+        _ => Err("native_out_invalid".into()),
+    }
+}
+
+pub fn bookmark_store(path: &str) -> Result<String, NativeError> {
+    call("bookmark.store", &json!({ "path": path }))?["bookmark"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "native_out_invalid".into())
+}
+
+pub fn bookmark_resolve(bookmark: &str) -> Result<Resolved, NativeError> {
+    resolved(&call("bookmark.resolve", &json!({ "bookmark": bookmark }))?)
+}
+
+pub fn access_start(id: &str, bookmark: &str) -> Result<Resolved, NativeError> {
+    resolved(&call(
+        "access.start",
+        &json!({ "id": id, "bookmark": bookmark }),
+    )?)
+}
+
+pub fn access_stop(id: &str) -> Result<(), NativeError> {
+    call("access.stop", &json!({ "id": id })).map(|_| ())
+}
+
 pub fn buffers_alive() -> Result<u64, NativeError> {
     call("anchor", &json!({}))?["alive"]
         .as_u64()
@@ -96,4 +134,6 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(capabilities(), Err("unsupported_platform".into()));
     assert_eq!(open_login_items(), Err("unsupported_platform".into()));
     assert_eq!(buffers_alive(), Err("unsupported_platform".into()));
+    assert_eq!(bookmark_store("/"), Err("unsupported_platform".into()));
+    assert_eq!(access_stop("a"), Err("unsupported_platform".into()));
 }

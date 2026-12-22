@@ -210,6 +210,19 @@ project…** (a `coding` grant needs Admin). **Remove** calls `revoke_folder`:
 the core sends `DELETE /grants/{id}` for that one id and, when the kernel
 agrees, drops its own note of it.
 
+On the store edition a picked folder must outlive a relaunch, so the app
+holds two file entitlements and no others: `files.user-selected.read-write`
+and `files.bookmarks.app-scope` (the store lane fails on any other
+`com.apple.security.files.*` key). When the person picks a folder there, the
+core keeps a security-scoped bookmark of it beside its note
+(`grants/<id>.bookmark`, mode 0600). Each time the kernel starts, the core
+starts access for every live grant it made; a bookmark that is missing or no
+longer resolves to the grant's folder is refused as `grant_bookmark_stale`
+and logged, never used. **Remove** deletes the bookmark with the note and
+stops the access. The kit carries this as four operations:
+`bookmark.store`, `bookmark.resolve`, `access.start` and `access.stop`.
+Importing a folder stays on the direct download.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them
