@@ -59,7 +59,6 @@
 		}
 	}
 	let offeredPaths = $state<string[]>([]);
-	let removedSummary = $state('');
 
 	function inTauri(): boolean {
 		return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -166,7 +165,6 @@
 				};
 				return;
 			}
-			removedSummary = dto.removed.join(' · ');
 			offeredPaths = dto.offered;
 			posture = { posture: 'app', url: null, chosen: true };
 			outcome = {
@@ -174,7 +172,7 @@
 				sentence:
 					dto.outcome === 'notInstalled'
 						? m['settings.runmode.notInstalled']()
-						: m['settings.runmode.uninstalled']({ removed: removedSummary })
+						: m['settings.runmode.uninstalled']({ removed: dto.removed.join(' · ') })
 			};
 		} catch (error) {
 			outcome = {
@@ -318,11 +316,6 @@
 			</div>
 		{/if}
 
-		{#if removedSummary !== ''}
-			<p class="text-sm text-muted-foreground" data-testid="settings-runmode-removed">
-				{removedSummary}
-			</p>
-		{/if}
 		{#if offeredPaths.length > 0}
 			<div class="grid gap-1" data-testid="settings-runmode-offered">
 				{#each offeredPaths as path (path)}

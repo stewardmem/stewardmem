@@ -217,6 +217,22 @@ test('applying_inside_the_app_while_the_service_runs_removes_it_as_the_stop_butt
 	expect(bridge.removed).toBe(false);
 });
 
+test('a_removed_agent_is_named_once_not_twice', async () => {
+	const plist = '/Users/test/Library/LaunchAgents/com.stewardmem.shell.service.plist';
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.uninstall = {
+		outcome: 'uninstalled',
+		removed: [plist],
+		offered: ['/Users/test/Library/Application Support/com.stewardmem.shell/service'],
+		residue: []
+	};
+	await applyInsideTheApp();
+
+	const shown = screen.getByTestId('settings-runmode').textContent ?? '';
+	expect(shown.split(plist)).toHaveLength(2);
+	expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain(plist);
+});
+
 test('applying_inside_the_app_never_says_nothing_is_installed_when_the_removal_was_refused', async () => {
 	bridge.posture = { posture: 'service', url: null, chosen: true };
 	bridge.uninstall = {

@@ -7,7 +7,7 @@
 	import { showTerminal } from '#lib/shell/side-chat.svelte.js';
 	import { terminal, type TermCommand } from '#lib/shell/terminal.svelte.js';
 
-	let command = $state<TermCommand | null>(null);
+	let command = $state<TermCommand>();
 	let text = $state('');
 	let picker = $state<HTMLSelectElement | null>(null);
 
@@ -52,7 +52,7 @@
 			bind:this={picker}
 			class="w-full text-xs"
 			aria-label={m['term.command']()}
-			bind:value={command}
+			bind:value={() => chosen?.name, (name) => (command = name)}
 			disabled={live}
 			onkeydown={onKeydown}
 			data-testid="terminal-command"

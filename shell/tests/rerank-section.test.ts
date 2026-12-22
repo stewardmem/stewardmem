@@ -44,7 +44,7 @@ let channelAnswer: string = 'direct';
 let rerankPostureAnswer: {
 	chosen: boolean;
 	staged: boolean;
-	total_bytes: number;
+	totalBytes: number;
 	posture: 'app' | 'service' | 'external';
 } | null = null;
 
@@ -158,7 +158,7 @@ describe('rerank section (CG-12)', () => {
 		rerankPostureAnswer = {
 			chosen: false,
 			staged: false,
-			total_bytes: 651_238_061,
+			totalBytes: 651_238_061,
 			posture: 'external'
 		};
 		rerankAnswer = { state: 'ready', model: 'byo:mxbai-rerank-large-v1', topN: 50 };
@@ -195,7 +195,7 @@ describe('rerank section (CG-12)', () => {
 		rerankPostureAnswer = {
 			chosen: false,
 			staged: false,
-			total_bytes: 651_238_061,
+			totalBytes: 651_238_061,
 			posture: 'app'
 		};
 		rerankAnswer = { state: 'off', model: null, topN: 50 };
