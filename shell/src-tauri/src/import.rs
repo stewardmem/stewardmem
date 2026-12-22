@@ -545,7 +545,9 @@ fn restart_kernel(app: &tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     let (posture, _) = owned_kernel(app)?;
     if posture == "service" {
-        return crate::service::service_kickstart().map_err(|error| error.to_string());
+        return crate::service::service_kickstart(app)
+            .map(drop)
+            .map_err(|error| error.to_string());
     }
     let state = app.state::<sidecar::KernelState>();
     sidecar::shutdown(&state);

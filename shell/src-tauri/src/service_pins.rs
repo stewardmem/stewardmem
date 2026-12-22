@@ -13,8 +13,8 @@ use std::time::Duration;
 use crate::service::{
     APP_BUNDLE_ID, APP_NAME, EnvReload, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE,
     Posture, ProgramRepair, SERVICE_LABEL, ServiceError, ServicePaths, decide_install,
-    enumerate_residue, install_with_paths, plist_xml, reload_service_env, remove_service_data,
-    repair_moved_program, run_launchctl, save_posture, service_command_spec,
+    enumerate_residue, install_with_paths, kickstart_service, plist_xml, reload_service_env,
+    remove_service_data, repair_moved_program, run_launchctl, save_posture, service_command_spec,
     service_command_spec_with_rerank, uninstall_with_paths,
 };
 use crate::sidecar::{
@@ -1796,5 +1796,166 @@ fn a_rerank_restart_names_a_service_that_did_not_answer_and_leaves_it_loaded() {
         assert_eq!(reload, EnvReload::Unanswered(expected));
         assert_eq!(recorder.calls, reload_calls(&paths));
     }
+    fs::remove_dir_all(&root).ok();
+}
+
+fn kickstart_call() -> Vec<String> {
+    vec![
+        "kickstart".to_string(),
+        "-k".to_string(),
+        format!("gui/{UID}/{SERVICE_LABEL}"),
+    ]
+}
+
+#[test]
+fn a_kickstart_restarts_our_agent_and_waits_for_the_sealed_version() {
+    let (root, paths) = service_with_plist("kickstart-ok");
+    let before = fs::read(paths.plist_path()).expect("plist");
+    let mut recorder = Recorder::always_ok();
+    let mut expected_versions = Vec::new();
+    let restarted = kickstart_service(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+        &mut |expected: &str| {
+            expected_versions.push(expected.to_string());
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    assert_eq!(restarted, Ok("1.0.0".to_string()));
+    assert_eq!(recorder.calls, vec![kickstart_call()]);
+    assert_eq!(expected_versions, ["1.0.0"]);
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_failed_kickstart_is_an_error_that_names_launchctls_stderr() {
+    let (root, paths) = service_with_plist("kickstart-refused");
+    let stderr =
+        "Could not find service \"com.stewardmem.shell.service\" in domain for user gui: 501";
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut waits = 0;
+    let restarted = kickstart_service(
+        &paths,
+        &mut |args: &[String]| {
+            calls.push(args.to_vec());
+            Ok(LaunchctlResult {
+                ok: false,
+                stderr: stderr.to_string(),
+            })
+        },
+        &mut || Ok(UID),
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    let refused = ServiceError::Launchctl {
+        verb: "kickstart".to_string(),
+        stderr: stderr.to_string(),
+    };
+    assert_eq!(restarted, Err(refused.clone()));
+    assert_eq!(
+        refused.to_string(),
+        format!("launchctl kickstart failed: {stderr}")
+    );
+    assert_eq!(calls, vec![kickstart_call()]);
+    assert_eq!(waits, 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstart_that_cannot_exec_launchctl_is_an_error() {
+    let (root, paths) = service_with_plist("kickstart-no-exec");
+    let mut waits = 0;
+    let restarted = kickstart_service(
+        &paths,
+        &mut |_args: &[String]| Err("could not exec /bin/launchctl".to_string()),
+        &mut || Ok(UID),
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    assert_eq!(
+        restarted,
+        Err(ServiceError::Launchctl {
+            verb: "kickstart".to_string(),
+            stderr: "could not exec /bin/launchctl".to_string(),
+        })
+    );
+    assert_eq!(waits, 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstart_without_a_uid_or_a_seal_runs_no_launchctl() {
+    let (root, paths) = service_with_plist("kickstart-unready");
+    let mut unsealed = paths.clone();
+    unsealed.resource_dir = root.join("unsealed");
+    for (case, case_paths, uid_fails) in [("uid", &paths, true), ("seal", &unsealed, false)] {
+        let mut recorder = Recorder::always_ok();
+        let mut waits = 0;
+        let restarted = kickstart_service(
+            case_paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                if uid_fails {
+                    Err(ServiceError::Launchctl {
+                        verb: "id -u".to_string(),
+                        stderr: "pin".to_string(),
+                    })
+                } else {
+                    Ok(UID)
+                }
+            },
+            &mut |_expected: &str| {
+                waits += 1;
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+        );
+        let error = restarted.expect_err(case);
+        let kind = if uid_fails {
+            "launchctl"
+        } else {
+            "provenanceMissing"
+        };
+        assert_eq!(error.kind(), kind, "{case}: {error}");
+        assert!(recorder.calls.is_empty(), "{case}: {:?}", recorder.calls);
+        assert_eq!(waits, 0, "{case}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstarted_service_that_does_not_answer_is_named() {
+    let (root, paths) = service_with_plist("kickstart-unanswered");
+    let mut recorder = Recorder::always_ok();
+    let restarted = kickstart_service(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 10_000,
+            last: "no response".to_string(),
+        },
+    );
+    assert_eq!(
+        restarted,
+        Err(ServiceError::ServiceDidNotAnswer {
+            waited_ms: 10_000,
+            last: "no response".to_string(),
+        })
+    );
+    assert_eq!(recorder.calls, vec![kickstart_call()]);
     fs::remove_dir_all(&root).ok();
 }

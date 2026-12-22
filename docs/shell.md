@@ -175,9 +175,11 @@ and reads one byte of one file in it. The result is the folder's light:
 (`POST /grants/{id}/report`) with the paths the walk could not read, and it
 is never kept as truth: the next import reads again. A folder that is not
 `reading` is not walked. After the person allows it, `approve_folders`
-restarts the kernel once (the service posture: `launchctl kickstart -k`; the
-app posture: stop and start its child), and a second call for the same
-folders does nothing.
+restarts the kernel once (the service posture: `launchctl kickstart -k`, then
+a bounded wait until the service answers with the sealed version; the app
+posture: stop and start its child), and a second call for the same folders
+does nothing. A restart that fails says why, with launchctl's own message
+when launchctl refused, and the folders stay waiting.
 
 macOS remembers folder access per app. So when the person chooses the
 background service in Settings › How StewardMem runs, the app first calls

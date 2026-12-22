@@ -557,18 +557,41 @@ pub fn service_command_spec_with_rerank(
 /// the kill flag kills and restarts under the SAME label. launchd does not
 /// re-read the plist here, so a changed environment needs
 /// `service_reload_env` (bootout, then bootstrap).
-pub fn service_kickstart() -> Result<(), ServiceError> {
-    let uid = uid()?;
-    let args = vec![
+pub fn service_kickstart(app: &tauri::AppHandle) -> Result<String, ServiceError> {
+    let paths = service_paths(app)?;
+    kickstart_service(&paths, &mut run_launchctl, &mut uid, &mut wait_for_service)
+}
+
+fn kickstart_args(uid: u32) -> Vec<String> {
+    vec![
         "kickstart".to_string(),
         "-k".to_string(),
         format!("gui/{uid}/{SERVICE_LABEL}"),
-    ];
-    run_launchctl(&args)
-        .map(|_| ())
-        .map_err(|stderr| ServiceError::Launchctl {
-            verb: "kickstart".to_string(),
-            stderr,
+    ]
+}
+
+pub fn kickstart_service(
+    paths: &ServicePaths,
+    run: LaunchctlRun<'_>,
+    uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
+    wait: WaitFn<'_>,
+) -> Result<String, ServiceError> {
+    let expected = sealed_version(paths)?;
+    let uid = uid()?;
+    match run(&kickstart_args(uid)) {
+        Ok(result) if result.ok => answered(wait(&expected)),
+        Ok(result) => Err(launchctl_refused("kickstart", result.stderr)),
+        Err(stderr) => Err(launchctl_refused("kickstart", stderr)),
+    }
+}
+
+fn sealed_version(paths: &ServicePaths) -> Result<String, ServiceError> {
+    let manifest = paths.resource_dir.join(sidecar::PROVENANCE_REL);
+    sidecar::load_provenance(&manifest)
+        .map(|provenance| provenance.x_api_version)
+        .map_err(|error| ServiceError::Provenance {
+            path: manifest.display().to_string(),
+            reason: error.to_string(),
         })
 }
 
@@ -1113,15 +1136,10 @@ fn rewrite_service_plist(
     if installed != paths.sidecar.display().to_string() {
         both_in_stewardmem_bundles(Path::new(&installed), &paths.sidecar)?;
     }
-    let manifest = paths.resource_dir.join(sidecar::PROVENANCE_REL);
-    let provenance =
-        sidecar::load_provenance(&manifest).map_err(|error| ServiceError::Provenance {
-            path: manifest.display().to_string(),
-            reason: error.to_string(),
-        })?;
+    let expected = sealed_version(paths)?;
     let uid = uid()?;
     write_service_plist(paths)?;
-    Ok(Some((uid, provenance.x_api_version)))
+    Ok(Some((uid, expected)))
 }
 
 // ── the uninstall edge ─────────────────────────────────────────────────────
