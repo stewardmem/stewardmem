@@ -21,8 +21,10 @@
 //! 2. **The program is the bundle's own sealed sidecar** — the CURRENT
 //!    absolute path at install time. No copy, no staging, nothing that can
 //!    drift. An app update replaces the bundle in place at the same path,
-//!    so the plist's path survives every update; a moved app is repaired by
-//!    re-installing (the plist is regenerated from the current path).
+//!    so the plist's path survives every update; a moved app repairs the
+//!    plist when it next opens (`repair_moved_program`: the plist is
+//!    regenerated from the current path, then the agent is booted out and
+//!    bootstrapped again, because launchd keeps the definition it loaded).
 //! 3. **The env is the spawn allowlist.** The plist's
 //!    `EnvironmentVariables` is byte-for-byte the EIGHT keys that
 //!    `sidecar::command_spec` derives — one allowlist implementation, two
@@ -55,9 +57,9 @@
 //! the sidecar's own raw loopback stream.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -92,6 +94,21 @@ fn service_paths(app: &tauri::AppHandle) -> Result<ServicePaths, ServiceError> {
         sidecar: sidecar::resolve_sidecar_path(&executable),
         resource_dir,
     })
+}
+
+pub fn repair_after_move(app: &tauri::AppHandle) {
+    let repaired = service_paths(app)
+        .and_then(|paths| repair_moved_program(&paths, &mut run_launchctl, &mut uid));
+    match repaired {
+        Ok(ProgramRepair::Repaired { from, to }) => {
+            eprintln!("shell: the service ran {from} and now runs {to}");
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "shell: the service's program was not repaired ({}): {error}",
+            error.kind()
+        ),
+    }
 }
 
 /// The uid for the launchd `gui/<uid>` domain. The crate forbids unsafe and
@@ -237,6 +254,12 @@ pub const SERVICE_LABEL: &str = "com.stewardmem.shell.service";
 
 pub const APP_BUNDLE_ID: &str = "com.stewardmem.shell";
 
+pub const APP_NAME: &str = "StewardMem";
+
+pub const MAX_PLIST_BYTES: u64 = 64 * 1024;
+
+const BOOTOUT_WAIT_MS: u64 = 5_000;
+
 /// The plist file name inside the user's `Library/LaunchAgents`.
 pub const PLIST_FILE_NAME: &str = "com.stewardmem.shell.service.plist";
 
@@ -326,6 +349,7 @@ pub enum ServiceError {
     Provenance { path: String, reason: String },
     TokenUnavailable,
     AgentStillRunning,
+    ForeignProgram { path: String },
 }
 
 impl ServiceError {
@@ -344,6 +368,7 @@ impl ServiceError {
             Self::Provenance { .. } => "provenanceMissing",
             Self::TokenUnavailable => "tokenUnavailable",
             Self::AgentStillRunning => "agentStillRunning",
+            Self::ForeignProgram { .. } => "foreignProgram",
         }
     }
 
@@ -407,6 +432,10 @@ impl std::fmt::Display for ServiceError {
             Self::AgentStillRunning => {
                 write!(f, "the service agent is still running after bootout")
             }
+            Self::ForeignProgram { path } => write!(
+                f,
+                "{path} is not inside a StewardMem app; the service plist was left alone"
+            ),
         }
     }
 }
@@ -796,27 +825,17 @@ pub fn install_with_paths(
     // 5. The plist: generated from the CURRENT bundle path, atomically. The
     //    LaunchAgents directory exists on every macOS home, but a missing
     //    directory is created (a named write-set location), never assumed.
-    if let Err(error) = fs::create_dir_all(&paths.launch_agents_dir) {
-        return InstallDto::refused(ServiceError::Filesystem {
-            path: paths.launch_agents_dir.display().to_string(),
-            reason: error.to_string(),
-        });
-    }
-    let spec =
-        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
-    let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
-    let plist_path = paths.plist_path();
-    if let Err(error) = write_plist_atomic(&plist_path, &xml) {
-        return InstallDto::refused(error);
-    }
+    let plist_path = match write_service_plist(paths) {
+        Ok(plist_path) => plist_path,
+        Err(error) => return InstallDto::refused(error),
+    };
 
     // 6. Idempotency: an agent ALREADY bootstrapped under our label is
-    //    named as such — the plist above was still rewritten (the repair
-    //    semantics: re-installing fixes a stale program path), but no
-    //    second bootstrap is attempted and no refusal is invented.
-    let print_args = vec!["print".to_string(), format!("gui/{uid}/{SERVICE_LABEL}")];
-    let already = run(&print_args).is_ok_and(|result| result.ok);
-    if already {
+    //    named as such — the plist above was still rewritten (the file
+    //    names the current program for launchd's next load; a moved app's
+    //    reload is `repair_moved_program`), but no second bootstrap is
+    //    attempted and no refusal is invented.
+    if agent_loaded(&mut *run, uid) {
         return InstallDto {
             outcome: "alreadyInstalled".to_string(),
             service_label: Some(SERVICE_LABEL.to_string()),
@@ -881,6 +900,143 @@ pub fn install_with_paths(
             refused(ServiceError::ServiceDidNotAnswer { waited_ms, last })
         }
     }
+}
+
+fn write_service_plist(paths: &ServicePaths) -> Result<PathBuf, ServiceError> {
+    fs::create_dir_all(&paths.launch_agents_dir).map_err(|error| ServiceError::Filesystem {
+        path: paths.launch_agents_dir.display().to_string(),
+        reason: error.to_string(),
+    })?;
+    let spec =
+        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
+    let plist_path = paths.plist_path();
+    write_plist_atomic(&plist_path, &xml)?;
+    Ok(plist_path)
+}
+
+fn agent_loaded(run: LaunchctlRun<'_>, uid: u32) -> bool {
+    let print_args = vec!["print".to_string(), format!("gui/{uid}/{SERVICE_LABEL}")];
+    run(&print_args).is_ok_and(|result| result.ok)
+}
+
+fn reload_agent(run: LaunchctlRun<'_>, uid: u32, plist_path: &Path) -> Result<(), ServiceError> {
+    let refused = |verb: &str, stderr: String| ServiceError::Launchctl {
+        verb: verb.to_string(),
+        stderr,
+    };
+    run(&bootout_args(uid)).map_err(|stderr| refused("bootout", stderr))?;
+    let mut polls = 0;
+    while agent_loaded(&mut *run, uid) {
+        if polls == BOOTOUT_WAIT_MS / sidecar::POLL_MS {
+            return Err(ServiceError::AgentStillRunning);
+        }
+        polls += 1;
+        std::thread::sleep(std::time::Duration::from_millis(sidecar::POLL_MS));
+    }
+    match run(&bootstrap_args(uid, plist_path)) {
+        Ok(result) if result.ok => Ok(()),
+        Ok(result) => Err(refused("bootstrap", result.stderr)),
+        Err(stderr) => Err(refused("bootstrap", stderr)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramRepair {
+    NotService,
+    NotInstalled,
+    Current,
+    Repaired { from: String, to: String },
+}
+
+fn xml_unescape(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn plist_program(xml: &str) -> Option<String> {
+    let (_, after) = xml.split_once("<key>ProgramArguments</key>")?;
+    let array = after.trim_start().strip_prefix("<array>")?;
+    let value = array.trim_start().strip_prefix("<string>")?;
+    let (program, _) = value.split_once("</string>")?;
+    Some(xml_unescape(program))
+}
+
+fn in_stewardmem_bundle(program: &Path) -> bool {
+    let plain = program.is_absolute()
+        && program
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+    let tail: Vec<&str> = program
+        .iter()
+        .rev()
+        .take(4)
+        .filter_map(|part| part.to_str())
+        .collect();
+    plain
+        && matches!(tail.as_slice(), [file, "MacOS", "Contents", bundle]
+            if *file == sidecar::SIDECAR_NAME
+                && bundle.starts_with(APP_NAME)
+                && bundle.ends_with(".app"))
+}
+
+fn read_plist_bounded(plist_path: &Path) -> Result<Option<String>, ServiceError> {
+    let refused = |reason: String| ServiceError::Filesystem {
+        path: plist_path.display().to_string(),
+        reason,
+    };
+    let file = match fs::File::open(plist_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(refused(error.to_string())),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_PLIST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| refused(error.to_string()))?;
+    if bytes.len() as u64 > MAX_PLIST_BYTES {
+        return Err(refused("the plist is beyond the size bound".to_string()));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| refused("the plist is not UTF-8 text".to_string()))
+}
+
+pub fn repair_moved_program(
+    paths: &ServicePaths,
+    run: LaunchctlRun<'_>,
+    uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
+) -> Result<ProgramRepair, ServiceError> {
+    if load_posture(&paths.config_dir).posture != Posture::BackgroundService.as_str() {
+        return Ok(ProgramRepair::NotService);
+    }
+    let plist_path = paths.plist_path();
+    let Some(xml) = read_plist_bounded(&plist_path)? else {
+        return Ok(ProgramRepair::NotInstalled);
+    };
+    let from = plist_program(&xml).ok_or_else(|| ServiceError::Filesystem {
+        path: plist_path.display().to_string(),
+        reason: "the plist names no program".to_string(),
+    })?;
+    let to = paths.sidecar.display().to_string();
+    if from == to {
+        return Ok(ProgramRepair::Current);
+    }
+    for program in [Path::new(&from), paths.sidecar.as_path()] {
+        if !in_stewardmem_bundle(program) {
+            return Err(ServiceError::ForeignProgram {
+                path: program.display().to_string(),
+            });
+        }
+    }
+    let uid = uid()?;
+    write_service_plist(paths)?;
+    reload_agent(run, uid, &plist_path)?;
+    Ok(ProgramRepair::Repaired { from, to })
 }
 
 // ── the uninstall edge ─────────────────────────────────────────────────────

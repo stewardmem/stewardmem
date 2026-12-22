@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::service::{
-    APP_BUNDLE_ID, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE, SERVICE_LABEL,
-    ServiceError, ServicePaths, decide_install, enumerate_residue, install_with_paths, plist_xml,
-    remove_service_data, run_launchctl, save_posture, service_command_spec,
-    service_command_spec_with_rerank, uninstall_with_paths,
+    APP_BUNDLE_ID, APP_NAME, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE, Posture,
+    ProgramRepair, SERVICE_LABEL, ServiceError, ServicePaths, decide_install, enumerate_residue,
+    install_with_paths, plist_xml, remove_service_data, repair_moved_program, run_launchctl,
+    save_posture, service_command_spec, service_command_spec_with_rerank, uninstall_with_paths,
 };
 use crate::sidecar::{
     self, AUTH_FILE, ContractError, KernelState, LOG_FILE, Probe, ProbeOutcome, WaitOutcome,
@@ -1284,5 +1284,185 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
         "the OFF plist carries NO rerank key"
     );
 
+    fs::remove_dir_all(&root).ok();
+}
+
+fn install_plist(paths: &ServicePaths, program: &Path) -> Vec<u8> {
+    let spec = service_command_spec(program, &paths.service_root);
+    let xml = plist_xml(SERVICE_LABEL, program, &spec.env, &paths.log_path());
+    fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
+    fs::write(paths.plist_path(), xml).expect("plist");
+    fs::read(paths.plist_path()).expect("plist bytes")
+}
+
+#[test]
+fn a_moved_app_repairs_the_plist_to_its_own_sidecar() {
+    let root = temp_root("moved-app");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let old = root.join("a&b/Applications/StewardMem.app/Contents/MacOS/brain-server");
+    install_plist(&paths, &old);
+    let mut recorder = Recorder::always_ok();
+    let mut uid_calls = 0;
+    let repaired = repair_moved_program(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || {
+            uid_calls += 1;
+            Ok(UID)
+        },
+    );
+    assert_eq!(
+        repaired,
+        Ok(ProgramRepair::Repaired {
+            from: old.display().to_string(),
+            to: paths.sidecar.display().to_string(),
+        })
+    );
+    let spec =
+        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    let expected = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
+    assert_eq!(
+        fs::read_to_string(paths.plist_path()).expect("plist"),
+        expected
+    );
+    let agent = format!("gui/{UID}/{SERVICE_LABEL}");
+    assert_eq!(
+        recorder.calls,
+        vec![
+            vec!["bootout".to_string(), agent.clone()],
+            vec!["print".to_string(), agent],
+            vec![
+                "bootstrap".to_string(),
+                format!("gui/{UID}"),
+                paths.plist_path().display().to_string(),
+            ],
+        ]
+    );
+    assert_eq!(uid_calls, 1);
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+    assert_eq!(conf["productName"], APP_NAME);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_plist_naming_this_sidecar_is_left_byte_identical() {
+    let root = temp_root("current-app");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    fs::write(
+        paths.config_dir.join("rerank-v1.json"),
+        "{\"enabled\": true}",
+    )
+    .expect("rerank marker");
+    let before = install_plist(&paths, &paths.sidecar);
+    let mut recorder = Recorder::always_ok();
+    let repaired = repair_moved_program(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+    );
+    assert_eq!(repaired, Ok(ProgramRepair::Current));
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_plist_naming_a_program_outside_a_stewardmem_bundle_is_refused_and_left_alone() {
+    let root = temp_root("foreign-program");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    for program in [
+        PathBuf::from("/usr/local/bin/brain-server"),
+        root.join("bin/brain-server"),
+        root.join("Other.app/Contents/MacOS/brain-server"),
+        root.join("Applications/StewardMem.app/Contents/MacOS/kernel"),
+        root.join("Applications/StewardMem.app/Contents/MacOS/../../../bin/brain-server"),
+        PathBuf::from("StewardMem.app/Contents/MacOS/brain-server"),
+    ] {
+        let before = install_plist(&paths, &program);
+        let mut recorder = Recorder::always_ok();
+        let repaired = repair_moved_program(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+        );
+        assert_eq!(
+            repaired,
+            Err(ServiceError::ForeignProgram {
+                path: program.display().to_string(),
+            }),
+            "program: {}",
+            program.display()
+        );
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+        assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    }
+    let refusal = ServiceError::ForeignProgram {
+        path: "/usr/local/bin/brain-server".to_string(),
+    };
+    assert_eq!(refusal.kind(), "foreignProgram");
+    assert!(refusal.to_string().contains("/usr/local/bin/brain-server"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_app_run_outside_a_bundle_never_repoints_the_service() {
+    let root = temp_root("unbundled-app");
+    let mut paths = pin_paths(&root);
+    paths.sidecar = root.join("target/debug/brain-server");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let installed = root.join("Applications/StewardMem.app/Contents/MacOS/brain-server");
+    let before = install_plist(&paths, &installed);
+    let mut recorder = Recorder::always_ok();
+    let repaired = repair_moved_program(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+    );
+    assert_eq!(
+        repaired,
+        Err(ServiceError::ForeignProgram {
+            path: paths.sidecar.display().to_string(),
+        })
+    );
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn no_repair_runs_in_the_app_posture() {
+    let root = temp_root("app-posture");
+    let paths = pin_paths(&root);
+    let old = root.join("Applications/StewardMem.app/Contents/MacOS/brain-server");
+    let before = install_plist(&paths, &old);
+    for posture in [
+        None,
+        Some(Posture::AppManaged),
+        Some(Posture::External {
+            url: "http://127.0.0.1:9000".to_string(),
+        }),
+    ] {
+        if let Some(posture) = &posture {
+            save_posture(&paths.config_dir, posture).expect("posture");
+        }
+        let mut recorder = Recorder::always_ok();
+        let mut uid_calls = 0;
+        let repaired = repair_moved_program(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                uid_calls += 1;
+                Ok(UID)
+            },
+        );
+        assert_eq!(repaired, Ok(ProgramRepair::NotService), "{posture:?}");
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+        assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+        assert_eq!(uid_calls, 0);
+    }
     fs::remove_dir_all(&root).ok();
 }
