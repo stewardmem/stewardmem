@@ -634,9 +634,10 @@ async fn rerank_posture(app: tauri::AppHandle) -> Result<rerank::RerankDto, Stri
 
 /// CG-12 — the rerank CHOICE, made real: refuse an external posture (P-9),
 /// stage the disclosed model, write the 0600 marker, restart the owned
-/// kernel (A: stop+start; B: the `AlreadyInstalled` plist repair +
-/// kickstart). A refused or failed flow arms NOTHING — the marker is the
-/// CHOICE, and it is written only once the reality can hold it.
+/// kernel (A: stop+start; B: the plist rewritten, then the agent booted
+/// out and bootstrapped). A refused or failed flow arms NOTHING — the
+/// marker is the CHOICE, and it is written only once the reality can hold
+/// it.
 #[cfg(not(feature = "mas"))]
 #[tauri::command]
 async fn rerank_set_enabled(

@@ -380,7 +380,7 @@ pub fn rerank_posture(app: &tauri::AppHandle) -> RerankDto {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RerankOutcomeDto {
-    pub outcome: String, // "enabled" | "disabled" | "refused" | "failed"
+    pub outcome: String, // "restarted" | "refused" | "failed"
     pub posture: Option<String>,
     pub detail: Option<String>,
     pub error: Option<String>,
@@ -472,38 +472,18 @@ pub fn rerank_set_enabled(
 }
 
 /// The restart per owned posture: A = stop + start the child; B = the
-/// idempotent install (the `AlreadyInstalled` plist repair) + kickstart.
+/// agent's plist rewritten from the marker, then the agent reloaded.
 fn restart(
     posture: &str,
     app: &tauri::AppHandle,
     state: &sidecar::KernelState,
-    _config_dir: &Path,
+    config_dir: &Path,
 ) -> RerankOutcomeDto {
     if posture == "service" {
-        // The repair rewrites the plist from the CURRENT marker (the spec
-        // read happens inside install); the kickstart makes the running
-        // agent re-read it. The DTO carries what actually happened.
-        let install = service::service_install(app, state);
-        if let Err(error) = service::service_kickstart() {
-            return RerankOutcomeDto {
-                outcome: "failed".to_string(),
-                posture: Some(posture.to_string()),
-                detail: Some(format!(
-                    "the plist was repaired (install outcome: {}) but the agent restart failed",
-                    install.outcome
-                )),
-                error: Some(error.to_string()),
-            };
-        }
-        return RerankOutcomeDto {
-            outcome: "restarted".to_string(),
-            posture: Some(posture.to_string()),
-            detail: Some(format!(
-                "plist repaired ({}), agent kickstarted",
-                install.outcome
-            )),
-            error: None,
-        };
+        return service_restart_outcome(
+            service::service_reload_env(app),
+            marker_choice(config_dir),
+        );
     }
     let report = sidecar::shutdown(state);
     let consent = false; // consent was granted long ago — the marker exists; start re-reads it
@@ -516,5 +496,55 @@ fn restart(
             report.kill_error, status.state
         )),
         error: None,
+    }
+}
+
+pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> RerankOutcomeDto {
+    use service::EnvReload;
+    let switch = if rerank_on { "on" } else { "off" };
+    let (outcome, detail, error) = match reload {
+        EnvReload::Answered { version } => (
+            "restarted",
+            format!(
+                "the background service was reloaded with reranking {switch} and answers with API version {version}"
+            ),
+            None,
+        ),
+        EnvReload::NotInstalled => (
+            "failed",
+            "the background service is not installed; its install will carry the choice"
+                .to_string(),
+            None,
+        ),
+        EnvReload::Unchanged(error) => (
+            "failed",
+            "the background service was not changed".to_string(),
+            Some(error),
+        ),
+        EnvReload::NotReloaded(error) => (
+            "failed",
+            format!(
+                "the plist now has reranking {switch}, but the running service was not reloaded and keeps its old setting"
+            ),
+            Some(error),
+        ),
+        EnvReload::Stopped(error) => (
+            "failed",
+            "the background service was stopped and did not start again".to_string(),
+            Some(error),
+        ),
+        EnvReload::Unanswered(error) => (
+            "failed",
+            format!(
+                "the background service was reloaded with reranking {switch} but did not answer as expected"
+            ),
+            Some(error),
+        ),
+    };
+    RerankOutcomeDto {
+        outcome: outcome.to_string(),
+        posture: Some("service".to_string()),
+        detail: Some(detail),
+        error: error.map(|error| error.to_string()),
     }
 }

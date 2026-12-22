@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::service::{
-    APP_BUNDLE_ID, APP_NAME, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE, Posture,
-    ProgramRepair, SERVICE_LABEL, ServiceError, ServicePaths, decide_install, enumerate_residue,
-    install_with_paths, plist_xml, remove_service_data, repair_moved_program, run_launchctl,
-    save_posture, service_command_spec, service_command_spec_with_rerank, uninstall_with_paths,
+    APP_BUNDLE_ID, APP_NAME, EnvReload, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE,
+    Posture, ProgramRepair, SERVICE_LABEL, ServiceError, ServicePaths, decide_install,
+    enumerate_residue, install_with_paths, plist_xml, reload_service_env, remove_service_data,
+    repair_moved_program, run_launchctl, save_posture, service_command_spec,
+    service_command_spec_with_rerank, uninstall_with_paths,
 };
 use crate::sidecar::{
     self, AUTH_FILE, ContractError, KernelState, LOG_FILE, Probe, ProbeOutcome, WaitOutcome,
@@ -1463,6 +1464,337 @@ fn no_repair_runs_in_the_app_posture() {
         assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
         assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
         assert_eq!(uid_calls, 0);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_install_refuses_the_port_the_service_kernel_holds_and_leaves_the_plist_alone() {
+    let root = temp_root("rerank-port-held");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let before = install_plist(&paths, &paths.sidecar);
+    fs::write(
+        paths.config_dir.join("rerank-v1.json"),
+        "{\"enabled\": true}",
+    )
+    .expect("rerank marker");
+    let state = KernelState::default();
+    let mut probe = || {
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        })
+    };
+    let mut wait = |_expected: &str| WaitOutcome::Ready {
+        version: "1.0.0".to_string(),
+    };
+    let mut token = || Ok(TOKEN.to_string());
+    let mut recorder = Recorder::always_ok();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut probe,
+        &mut wait,
+        &mut token,
+        &mut |args: &[String]| recorder.run(args),
+        UID,
+    );
+    assert_eq!(dto.outcome, "refused", "dto: {dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("portHeld"));
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(!String::from_utf8_lossy(&before).contains("BRAIN_RERANK"));
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+fn rerank_on(paths: &ServicePaths, enabled: bool) {
+    fs::write(
+        paths.config_dir.join("rerank-v1.json"),
+        format!("{{\"enabled\": {enabled}}}"),
+    )
+    .expect("rerank marker");
+}
+
+fn reload_calls(paths: &ServicePaths) -> Vec<Vec<String>> {
+    let agent = format!("gui/{UID}/{SERVICE_LABEL}");
+    vec![
+        vec!["bootout".to_string(), agent.clone()],
+        vec!["print".to_string(), agent],
+        vec![
+            "bootstrap".to_string(),
+            format!("gui/{UID}"),
+            paths.plist_path().display().to_string(),
+        ],
+    ]
+}
+
+fn service_with_plist(name: &str) -> (PathBuf, ServicePaths) {
+    let root = temp_root(name);
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    install_plist(&paths, &paths.sidecar);
+    (root, paths)
+}
+
+#[test]
+fn a_rerank_restart_rewrites_the_plist_and_reloads_the_agent() {
+    let (root, paths) = service_with_plist("rerank-reload");
+    for enabled in [true, false] {
+        rerank_on(&paths, enabled);
+        let mut recorder = Recorder::always_ok();
+        let mut uid_calls = 0;
+        let mut expected_versions = Vec::new();
+        let reload = reload_service_env(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                uid_calls += 1;
+                Ok(UID)
+            },
+            &mut |expected: &str| {
+                expected_versions.push(expected.to_string());
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+        );
+        assert_eq!(
+            reload,
+            EnvReload::Answered {
+                version: "1.0.0".to_string()
+            }
+        );
+        let spec = service_command_spec_with_rerank(
+            &paths.sidecar,
+            &paths.service_root,
+            &paths.config_dir,
+        );
+        let plist = fs::read_to_string(paths.plist_path()).expect("plist");
+        assert_eq!(
+            plist,
+            plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path())
+        );
+        assert_eq!(plist.contains("BRAIN_RERANK_ENABLED"), enabled);
+        assert_eq!(recorder.calls, reload_calls(&paths));
+        assert_eq!(uid_calls, 1);
+        assert_eq!(expected_versions, ["1.0.0"]);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_without_an_installed_plist_writes_nothing() {
+    let root = temp_root("rerank-not-installed");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    rerank_on(&paths, true);
+    let mut recorder = Recorder::always_ok();
+    let mut uid_calls = 0;
+    let mut waits = 0;
+    let reload = reload_service_env(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || {
+            uid_calls += 1;
+            Ok(UID)
+        },
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    assert_eq!(reload, EnvReload::NotInstalled);
+    assert!(!paths.plist_path().exists());
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    assert_eq!((uid_calls, waits), (0, 0));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_refused_before_the_write_leaves_the_plist_and_the_agent_alone() {
+    let (root, paths) = service_with_plist("rerank-unchanged");
+    rerank_on(&paths, true);
+    let before = fs::read(paths.plist_path()).expect("plist");
+    let manifest = paths.resource_dir.join(sidecar::PROVENANCE_REL);
+    let unsealed = root.join("unsealed");
+    let foreign = PathBuf::from("/usr/local/bin/brain-server");
+    let cases: Vec<(&str, ServiceError)> = vec![
+        (
+            "provenance",
+            ServiceError::Provenance {
+                path: manifest.display().to_string(),
+                reason: String::new(),
+            },
+        ),
+        (
+            "uid",
+            ServiceError::Launchctl {
+                verb: "id -u".to_string(),
+                stderr: "pin".to_string(),
+            },
+        ),
+        (
+            "foreign",
+            ServiceError::ForeignProgram {
+                path: foreign.display().to_string(),
+            },
+        ),
+    ];
+    for (case, expected) in cases {
+        let mut case_paths = paths.clone();
+        if case == "provenance" {
+            case_paths.resource_dir = unsealed.clone();
+        }
+        if case == "foreign" {
+            install_plist(&paths, &foreign);
+        }
+        let installed = fs::read(paths.plist_path()).expect("plist");
+        let mut recorder = Recorder::always_ok();
+        let mut waits = 0;
+        let reload = reload_service_env(
+            &case_paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                if case == "uid" {
+                    Err(ServiceError::Launchctl {
+                        verb: "id -u".to_string(),
+                        stderr: "pin".to_string(),
+                    })
+                } else {
+                    Ok(UID)
+                }
+            },
+            &mut |_expected: &str| {
+                waits += 1;
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+        );
+        let EnvReload::Unchanged(error) = reload else {
+            panic!("{case}: {reload:?}");
+        };
+        assert_eq!(error.kind(), expected.kind(), "{case}: {error}");
+        if case != "provenance" {
+            assert_eq!(error, expected, "{case}");
+        }
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), installed);
+        assert!(recorder.calls.is_empty(), "{case}: {:?}", recorder.calls);
+        assert_eq!(waits, 0, "{case}");
+    }
+    assert!(!String::from_utf8_lossy(&before).contains("BRAIN_RERANK"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_names_an_agent_that_was_not_reloaded() {
+    let (root, paths) = service_with_plist("rerank-not-reloaded");
+    rerank_on(&paths, true);
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let reload = reload_service_env(
+        &paths,
+        &mut |args: &[String]| {
+            calls.push(args.to_vec());
+            Err("could not exec /bin/launchctl".to_string())
+        },
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Ready {
+            version: "1.0.0".to_string(),
+        },
+    );
+    assert_eq!(
+        reload,
+        EnvReload::NotReloaded(ServiceError::Launchctl {
+            verb: "bootout".to_string(),
+            stderr: "could not exec /bin/launchctl".to_string(),
+        })
+    );
+    assert!(
+        fs::read_to_string(paths.plist_path())
+            .expect("plist")
+            .contains("BRAIN_RERANK_ENABLED")
+    );
+    assert_eq!(calls, reload_calls(&paths)[..1]);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_names_an_agent_that_did_not_start_again() {
+    let (root, paths) = service_with_plist("rerank-stopped");
+    rerank_on(&paths, true);
+    let mut recorder = Recorder {
+        calls: Vec::new(),
+        ok: false,
+        print_ok: false,
+    };
+    let mut waits = 0;
+    let reload = reload_service_env(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    let EnvReload::Stopped(ServiceError::Launchctl { verb, .. }) = &reload else {
+        panic!("{reload:?}");
+    };
+    assert_eq!(verb, "bootstrap");
+    assert_eq!(recorder.calls, reload_calls(&paths));
+    assert_eq!(waits, 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_names_a_service_that_did_not_answer_and_leaves_it_loaded() {
+    let (root, paths) = service_with_plist("rerank-unanswered");
+    rerank_on(&paths, true);
+    let outcomes = [
+        (
+            WaitOutcome::Timeout {
+                waited_ms: 10_000,
+                last: "no response".to_string(),
+            },
+            ServiceError::ServiceDidNotAnswer {
+                waited_ms: 10_000,
+                last: "no response".to_string(),
+            },
+        ),
+        (
+            WaitOutcome::Refused(ContractError::VersionMismatch {
+                expected: "1.0.0".to_string(),
+                observed: "9.9.9".to_string(),
+            }),
+            ServiceError::VersionMismatch {
+                expected: "1.0.0".to_string(),
+                observed: "9.9.9".to_string(),
+            },
+        ),
+    ];
+    for (outcome, expected) in outcomes {
+        let mut recorder = Recorder::always_ok();
+        let mut outcome = Some(outcome);
+        let reload = reload_service_env(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+            &mut |_expected: &str| outcome.take().expect("one wait"),
+        );
+        assert_eq!(reload, EnvReload::Unanswered(expected));
+        assert_eq!(recorder.calls, reload_calls(&paths));
     }
     fs::remove_dir_all(&root).ok();
 }

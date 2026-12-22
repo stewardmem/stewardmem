@@ -310,3 +310,69 @@ fn the_posture_wire_names_are_the_ones_the_section_reads() {
         "the wire is camelCase; the rerank section must not read total_bytes"
     );
 }
+
+#[test]
+fn the_service_restart_reloads_the_agent_and_never_installs_or_kickstarts() {
+    let source = include_str!("rerank.rs");
+    assert!(!source.contains("service_install"));
+    assert!(!source.contains("kickstart"));
+    assert!(source.contains("service::service_reload_env(app)"));
+}
+
+#[test]
+fn the_service_restart_says_restarted_only_when_the_reloaded_service_answers() {
+    use crate::rerank::service_restart_outcome;
+    use crate::service::{EnvReload, ServiceError};
+    let refusal = || ServiceError::Launchctl {
+        verb: "bootstrap".to_string(),
+        stderr: "pin".to_string(),
+    };
+    let answered = service_restart_outcome(
+        EnvReload::Answered {
+            version: "1.0.0".to_string(),
+        },
+        true,
+    );
+    assert_eq!(answered.outcome, "restarted");
+    assert_eq!(answered.posture.as_deref(), Some("service"));
+    assert!(
+        answered
+            .detail
+            .as_deref()
+            .is_some_and(|detail| { detail.contains("reranking on") && detail.contains("1.0.0") })
+    );
+    assert!(answered.error.is_none());
+
+    let not_installed = service_restart_outcome(EnvReload::NotInstalled, true);
+    assert_eq!(not_installed.outcome, "failed");
+    assert!(
+        not_installed
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("not installed"))
+    );
+
+    for (reload, words) in [
+        (EnvReload::Unchanged(refusal()), "was not changed"),
+        (EnvReload::NotReloaded(refusal()), "was not reloaded"),
+        (EnvReload::Stopped(refusal()), "did not start again"),
+        (EnvReload::Unanswered(refusal()), "did not answer"),
+    ] {
+        let dto = service_restart_outcome(reload.clone(), false);
+        assert_eq!(dto.outcome, "failed", "{reload:?}");
+        assert!(
+            dto.detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains(words)),
+            "{reload:?}: {:?}",
+            dto.detail
+        );
+        assert_eq!(dto.error, Some(refusal().to_string()), "{reload:?}");
+    }
+    let off = service_restart_outcome(EnvReload::Unanswered(refusal()), false);
+    assert!(
+        off.detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("reranking off"))
+    );
+}
