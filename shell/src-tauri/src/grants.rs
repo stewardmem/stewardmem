@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::deep_link::is_uuid;
-use crate::sidecar;
+use crate::sidecar::{self, Kernel};
 
 const LEDGER: &str = "grants";
 const OWN_SUFFIX: &str = ".grant";
@@ -120,7 +120,7 @@ pub(crate) fn mark_own(ledger: &Path, id: &str, root: &str) -> Result<(), String
     write_private(ledger, &format!("{id}{OWN_SUFFIX}"), root.as_bytes())
 }
 
-fn read_capped(path: &Path, cap: usize) -> Option<String> {
+pub(crate) fn read_capped(path: &Path, cap: usize) -> Option<String> {
     let mut text = String::new();
     fs::File::open(path)
         .ok()?
@@ -221,16 +221,26 @@ pub(crate) fn walkable(rows: Vec<GrantRow>, own: &BTreeMap<String, String>) -> V
         .collect()
 }
 
+pub(crate) fn ledger_in(data: &Path) -> PathBuf {
+    data.join(LEDGER)
+}
+
 pub(crate) fn ledger_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
-        .map(|dir| dir.join(LEDGER))
+        .map(|dir| ledger_in(&dir))
         .map_err(|_| "grant_ledger_unwritable".to_string())
 }
 
-fn bearer() -> Result<String, String> {
-    crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok())
-        .ok_or_else(|| "grant_unreachable".to_string())
+pub(crate) fn panel(app: &AppHandle) -> Option<PathBuf> {
+    app.dialog()
+        .file()
+        .blocking_pick_folder()
+        .and_then(|path| path.into_path().ok())
+}
+
+pub(crate) fn app_kernel() -> Result<Kernel, String> {
+    Kernel::app().ok_or_else(|| "grant_unreachable".to_string())
 }
 
 fn refusal(answer: &sidecar::Answer) -> String {
@@ -244,21 +254,26 @@ fn refusal(answer: &sidecar::Answer) -> String {
         .unwrap_or_else(|| "grant_refused".to_string())
 }
 
-fn ask(line: &str, json: Option<&str>, cap: usize) -> Result<sidecar::Answer, String> {
-    sidecar::exchange(
-        sidecar::active_port(),
-        KERNEL_TIMEOUT,
-        line,
-        &bearer()?,
-        json,
-        cap,
-    )
-    .ok_or_else(|| "grant_unreachable".to_string())
+fn ask(
+    kernel: &Kernel,
+    line: &str,
+    json: Option<&str>,
+    cap: usize,
+) -> Result<sidecar::Answer, String> {
+    kernel
+        .exchange(KERNEL_TIMEOUT, line, json, cap)
+        .ok_or_else(|| "grant_unreachable".to_string())
 }
 
-pub(crate) fn record(ledger: &Path, root: &str, kind: Kind, via: &str) -> Result<GrantRow, String> {
+pub(crate) fn record(
+    kernel: &Kernel,
+    ledger: &Path,
+    root: &str,
+    kind: Kind,
+    via: &str,
+) -> Result<GrantRow, String> {
     let body = json!({ "root": root, "kind": kind.as_str(), "via": via }).to_string();
-    let answer = ask("POST /grants", Some(&body), MAX_ROW_BYTES)?;
+    let answer = ask(kernel, "POST /grants", Some(&body), MAX_ROW_BYTES)?;
     if answer.status != 201 {
         return Err(refusal(&answer));
     }
@@ -268,8 +283,9 @@ pub(crate) fn record(ledger: &Path, root: &str, kind: Kind, via: &str) -> Result
     Ok(row)
 }
 
-pub(crate) fn live(kind: Kind) -> Result<Vec<GrantRow>, String> {
+pub(crate) fn live(kernel: &Kernel, kind: Kind) -> Result<Vec<GrantRow>, String> {
     let answer = ask(
+        kernel,
         &format!("GET /grants?kind={}", kind.as_str()),
         None,
         MAX_LIST_BYTES,
@@ -282,8 +298,8 @@ pub(crate) fn live(kind: Kind) -> Result<Vec<GrantRow>, String> {
         .map_err(|_| "grant_refused".to_string())
 }
 
-pub(crate) fn held(ledger: &Path, kind: Kind) -> Result<Vec<GrantRow>, String> {
-    Ok(walkable(live(kind)?, &own_roots(ledger)))
+pub(crate) fn held(kernel: &Kernel, ledger: &Path, kind: Kind) -> Result<Vec<GrantRow>, String> {
+    Ok(walkable(live(kernel, kind)?, &own_roots(ledger)))
 }
 
 pub(crate) fn revoke_line(id: &str) -> Result<String, String> {
@@ -308,8 +324,8 @@ pub(crate) fn forget_own(ledger: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn revoke(ledger: &Path, id: &str) -> Result<(), String> {
-    let answer = ask(&revoke_line(id)?, None, MAX_ROW_BYTES)?;
+pub(crate) fn revoke(kernel: &Kernel, ledger: &Path, id: &str) -> Result<(), String> {
+    let answer = ask(kernel, &revoke_line(id)?, None, MAX_ROW_BYTES)?;
     if !(200..300).contains(&answer.status) {
         return Err(refusal(&answer));
     }
@@ -325,7 +341,7 @@ mod access {
     use std::path::Path;
     use std::sync::{Mutex, MutexGuard};
 
-    use super::{GrantRow, Kind, canonical_root, held, keep_bookmark, sync_access};
+    use super::{GrantRow, Kernel, Kind, canonical_root, held, keep_bookmark, sync_access};
 
     static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -356,10 +372,10 @@ mod access {
         }
     }
 
-    pub(crate) fn sync(ledger: &Path) -> Result<Vec<(String, String)>, String> {
+    pub(crate) fn sync(kernel: &Kernel, ledger: &Path) -> Result<Vec<(String, String)>, String> {
         let mut live: Vec<GrantRow> = Vec::new();
         for kind in [Kind::Workspace, Kind::Export, Kind::Coding] {
-            live.extend(held(ledger, kind)?);
+            live.extend(held(kernel, ledger, kind)?);
         }
         let start = |id: &str, bookmark: &str| {
             let opened = brain_shell_native::access_start(id, bookmark).map_err(stale)?;
@@ -375,7 +391,9 @@ mod access {
 
 #[cfg(feature = "mas")]
 pub(crate) fn keep_access(app: &AppHandle) {
-    match ledger_dir(app).and_then(|ledger| access::sync(&ledger)) {
+    let synced = app_kernel()
+        .and_then(|kernel| ledger_dir(app).and_then(|ledger| access::sync(&kernel, &ledger)));
+    match synced {
         Ok(refused) => {
             for (id, code) in refused {
                 eprintln!("brain-shell: folder {id}: {code}");
@@ -398,7 +416,7 @@ pub(crate) mod sighting {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
-    use super::{GrantRow, MAX_ROW_BYTES, ask, is_uuid, refusal};
+    use super::{GrantRow, Kernel, MAX_ROW_BYTES, ask, is_uuid, refusal};
 
     const EPERM: i32 = 1;
     const EACCES: i32 = 13;
@@ -462,6 +480,7 @@ pub(crate) mod sighting {
     }
 
     pub(crate) fn report(
+        kernel: &Kernel,
         id: &str,
         light: Light,
         errno: Option<i32>,
@@ -475,6 +494,7 @@ pub(crate) mod sighting {
             body["errno"] = json!(errno);
         }
         let answer = ask(
+            kernel,
             &format!("POST /grants/{id}/report"),
             Some(&body.to_string()),
             MAX_ROW_BYTES,
@@ -564,13 +584,8 @@ pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFo
     let kind = kind_named(&kind)?;
     tauri::async_runtime::spawn_blocking(move || {
         let ledger = ledger_dir(&app)?;
-        let picked = app
-            .dialog()
-            .file()
-            .blocking_pick_folder()
-            .and_then(|path| path.into_path().ok());
-        chosen(picked, |root| {
-            let row = record(&ledger, root, kind, "panel")?;
+        chosen(panel(&app), |root| {
+            let row = record(&app_kernel()?, &ledger, root, kind, "panel")?;
             #[cfg(feature = "mas")]
             access::keep(&ledger, &row.id, root)?;
             Ok(row.id)
@@ -582,7 +597,7 @@ pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFo
 
 #[tauri::command]
 pub async fn revoke_folder(app: AppHandle, id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || revoke(&ledger_dir(&app)?, &id))
+    tauri::async_runtime::spawn_blocking(move || revoke(&app_kernel()?, &ledger_dir(&app)?, &id))
         .await
         .map_err(|_| "grant_revoke_failed".to_string())?
 }
@@ -592,9 +607,10 @@ pub async fn revoke_folder(app: AppHandle, id: String) -> Result<(), String> {
 pub async fn read_folders(app: AppHandle) -> Result<Vec<FirstRead>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let ledger = ledger_dir(&app)?;
-        let mut rows = held(&ledger, Kind::Workspace)?;
-        rows.extend(held(&ledger, Kind::Coding)?);
-        let tell = |id: &str, light, errno| report(id, light, errno, &[]);
+        let kernel = app_kernel()?;
+        let mut rows = held(&kernel, &ledger, Kind::Workspace)?;
+        rows.extend(held(&kernel, &ledger, Kind::Coding)?);
+        let tell = |id: &str, light, errno| report(&kernel, id, light, errno, &[]);
         Ok(first_reads(rows, tell, &PENDING))
     })
     .await
@@ -604,7 +620,7 @@ pub async fn read_folders(app: AppHandle) -> Result<Vec<FirstRead>, String> {
 #[tauri::command]
 pub async fn held_folders(app: AppHandle, kind: String) -> Result<Vec<GrantRow>, String> {
     let kind = kind_named(&kind)?;
-    tauri::async_runtime::spawn_blocking(move || held(&ledger_dir(&app)?, kind))
+    tauri::async_runtime::spawn_blocking(move || held(&app_kernel()?, &ledger_dir(&app)?, kind))
         .await
         .map_err(|_| "grant_list_failed".to_string())?
 }

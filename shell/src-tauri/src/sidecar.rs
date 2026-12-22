@@ -765,6 +765,31 @@ pub(crate) fn exchange(
     Some(Answer { status, body })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kernel {
+    pub port: u16,
+    pub bearer: String,
+}
+
+impl Kernel {
+    pub fn app() -> Option<Self> {
+        token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok()).map(|bearer| Kernel {
+            port: active_port(),
+            bearer,
+        })
+    }
+
+    pub(crate) fn exchange(
+        &self,
+        timeout: Duration,
+        line: &str,
+        json: Option<&str>,
+        cap: usize,
+    ) -> Option<Answer> {
+        exchange(self.port, timeout, line, &self.bearer, json, cap)
+    }
+}
+
 fn raw_request_capped(
     port: u16,
     timeout: Duration,

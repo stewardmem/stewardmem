@@ -85,9 +85,10 @@ pub(crate) fn first_use(
 }
 
 fn record_workspace(ledger: &Path, root: &str) -> Result<(), String> {
-    match grants::record(ledger, root, Kind::Workspace, LEGACY_RECORDED) {
+    let kernel = grants::app_kernel()?;
+    match grants::record(&kernel, ledger, root, Kind::Workspace, LEGACY_RECORDED) {
         Ok(_) => Ok(()),
-        Err(code) if code == "grant_already_held" => grants::live(Kind::Workspace)?
+        Err(code) if code == "grant_already_held" => grants::live(&kernel, Kind::Workspace)?
             .into_iter()
             .find(|row| row.root == root && row.via == LEGACY_RECORDED)
             .ok_or(code)
@@ -102,7 +103,7 @@ fn validate_source(app: &tauri::AppHandle, source: &str) -> Result<PathBuf, Stri
         .ok()
         .and_then(|dir| grants::canonical_root(&dir).ok());
     first_use(&ledger, workspace, |root| record_workspace(&ledger, root))?;
-    let roots: Vec<PathBuf> = grants::held(&ledger, Kind::Workspace)?
+    let roots: Vec<PathBuf> = grants::held(&grants::app_kernel()?, &ledger, Kind::Workspace)?
         .into_iter()
         .map(|row| PathBuf::from(row.root))
         .collect();
@@ -497,8 +498,10 @@ fn owned_kernel(app: &tauri::AppHandle) -> Result<(String, PathBuf), String> {
 }
 
 fn folder(app: &tauri::AppHandle, id: &str) -> Result<FolderOutcome, String> {
-    let live = grants::held(&grants::ledger_dir(app)?, Kind::Workspace)?;
+    let wire = grants::app_kernel()?;
+    let live = grants::held(&wire, &grants::ledger_dir(app)?, Kind::Workspace)?;
     folder_run(&live, id, |root| {
+        crate::mirror::guard_import(&crate::mirror::dirs_of(app)?, root)?;
         let (_, kernel) = owned_kernel(app)?;
         let spec = folder_command(
             &resolve_sidecar()?,
@@ -520,7 +523,7 @@ fn folder(app: &tauri::AppHandle, id: &str) -> Result<FolderOutcome, String> {
             }
         };
         let refused = run.as_ref().map(refused_of).unwrap_or_default();
-        let unreported = grants::report(id, light, errno, &refused).err();
+        let unreported = grants::report(&wire, id, light, errno, &refused).err();
         Ok(FolderOutcome {
             id: id.to_string(),
             light,

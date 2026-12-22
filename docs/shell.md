@@ -223,6 +223,22 @@ stops the access. The kit carries this as four operations:
 `bookmark.store`, `bookmark.resolve`, `access.start` and `access.stop`.
 Importing a folder stays on the direct download.
 
+### A copy of the records as files
+
+`mirror_choose` (direct channel) opens the same folder panel and records the
+choice as a grant of kind `export`. One `export` grant is live at a time:
+choosing another folder records the new grant first, then removes the files
+StewardMem wrote in the first folder, then revokes the first grant; when the
+first cannot be left, the new grant is taken back. The app's list of what it
+wrote is `mirror_index.json` in the app data folder (mode 0600, rewritten
+whole beside itself and renamed into place). A file is removed only when it
+is in that list, lies inside the folder with no linked part on the way, and
+is a regular file; anything else is left and counted. A folder that is
+imported, or that holds or sits inside an imported folder, is never the copy
+(`mirror_folder_imported`), and a folder import refuses a folder that holds
+the copy the same way: nothing in the copy is read back into memory.
+`mirror_status` answers the folder and the number of files.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

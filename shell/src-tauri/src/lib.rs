@@ -77,6 +77,7 @@ mod appearance;
 mod capabilities;
 mod deep_link;
 mod grants;
+pub mod mirror;
 mod native_text;
 mod resident;
 #[cfg(not(feature = "mas"))]
@@ -105,6 +106,8 @@ mod jobs_pins;
 mod jobs_report_pins;
 #[cfg(test)]
 mod link_pins;
+#[cfg(test)]
+mod mirror_pins;
 #[cfg(test)]
 mod open_external_pins;
 #[cfg(test)]
@@ -1001,6 +1004,8 @@ pub fn run() {
             grants::pick_folder,
             grants::held_folders,
             grants::revoke_folder,
+            mirror::mirror_choose,
+            mirror::mirror_status,
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,
