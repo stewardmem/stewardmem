@@ -7478,12 +7478,7 @@ fn principal_db_conn(flags: &FlagMap) -> Result<rusqlite::Connection, String> {
         .and_then(|o| o.clone())
         .map(PathBuf::from)
         .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
-    rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))
+    brain_server::auth::principals::open_roster(&db)
 }
 
 fn cli_unix_now() -> i64 {
@@ -7536,7 +7531,6 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
                 .join(format!("{name}.token"))
         });
 
-    let token = brain_server::auth::principals::mint_token();
     let now = cli_unix_now();
     let expires_at = ttl_days.map(|d| now + d * 86_400);
     // The roster row FIRST (its hash covers this exact token), the file
@@ -7545,7 +7539,7 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
     // cleanly (the row upserts, the file creates new). The reverse order
     // would strand a live bearer file for a principal no roster row admits,
     // and the create-new refusal would block the re-run.
-    brain_server::auth::principals::grant(
+    brain_server::auth::principals::mint_into(
         &conn,
         &name,
         &role,
@@ -7553,11 +7547,10 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
         &tools,
         &manages,
         routes.as_deref(),
-        &brain_server::auth::principals::hash_token(&token),
+        &out,
         now,
         expires_at,
     )?;
-    brain_server::secret_file::write_owner_only_secret(&out, &token)?;
     if json_mode() {
         return emit_json_ok(
             "principal grant",

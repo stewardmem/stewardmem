@@ -362,6 +362,11 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // `brain-server --version` never logs, opens sockets, or loads the model.
     handle_cli_args();
 
+    if std::env::args().nth(1).as_deref() == Some("--principal-grant") {
+        let argv: Vec<String> = std::env::args().skip(1).collect();
+        std::process::exit(crate::auth::principals::run_grant(&argv));
+    }
+
     // ── the workspace import (offline one-shot, before every boot effect) ──
     // The migrate tool's merge mode, in the kernel's own binary: the schema,
     // the dedupe, the tombstone registry and the audit chain are kernel-side
@@ -1477,6 +1482,9 @@ pub fn public_bind_deprecation_active_from(
 /// a typo (e.g. `brain-server --version` previously launched the server).
 /// Positional args are allowed through (back-compat for any wrapper script).
 pub fn handle_cli_args() {
+    if std::env::args().nth(1).as_deref() == Some("--principal-grant") {
+        return;
+    }
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "-V" | "--version" => {
@@ -1501,6 +1509,9 @@ pub fn handle_cli_args() {
                 );
                 println!(
                     "  brain-server --ingest-dir <folder> --progress jsonl  post a folder's files to the running server, then exit"
+                );
+                println!(
+                    "  brain-server --principal-grant --name N --role R --domain D [--routes r1,r2] --out PATH --db PATH  mint one roster principal into the store named, then exit"
                 );
                 println!();
                 println!("Env: BIND_HOST, BIND_PORT, BRAIN_DB_PATH, AUTH_TOKEN_FILE, RUST_LOG");

@@ -81,6 +81,7 @@ mod native_text;
 mod resident;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
+mod surface;
 mod talk;
 mod term;
 mod token;
@@ -121,6 +122,8 @@ mod service_pins;
 mod sidecar_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod single_instance_pins;
+#[cfg(test)]
+mod surface_pins;
 #[cfg(test)]
 mod term_pins;
 #[cfg(test)]
@@ -388,6 +391,7 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
         follow_jobs(&app, &status);
         #[cfg(not(feature = "mas"))]
         grants::follow(&app, &status.state);
+        surface::follow(&app, &status.state);
         status
     })
     .await
@@ -415,6 +419,7 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
         }
         #[cfg(not(feature = "mas"))]
         grants::follow(&app, &started.state);
+        surface::follow(&app, &started.state);
         resident::refresh_quit(&app);
         follow_jobs(&app, &started);
         started

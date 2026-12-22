@@ -304,6 +304,22 @@ removed and how many it left. The section refreshes when a `mirror` job
 finishes. The store edition shows one line instead: the copy is available
 on the direct download.
 
+### The system surfaces' credential
+
+Spotlight, Shortcuts and Siri reach the kernel with a credential of their
+own, never the app's. The first time the kernel this app runs is ready and
+`surface.token` is not in the app data folder, the core runs the bundled
+`brain-server --principal-grant` once, and names with `--db` the store that
+kernel serves: `kernel/brain.db`, or the `BRAIN_DB_PATH` in the background
+service's plist. The grant is the roster principal `stewardmem-surface`,
+role `surface`, admitted to `/health`, `/ump/recall`, `/ump/memory/{id}` and
+`/ump/remember` and nothing else. Its token is written to `surface.token`,
+mode 0600, and its roster row and audit row land in one transaction. A file
+that exists is never minted again. With a kernel this app did not start, the
+core cannot name the store (`surface_store_unknown`) and runs nothing; a
+token file that is not the person's alone, or that cannot be read, is
+`surface_token_unreadable`.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

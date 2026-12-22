@@ -25,7 +25,7 @@
 //! for [`PrincipalKind::Plugin`] so a JWT `sub` colliding with a roster
 //! name inherits nothing).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::policy::{Action, Principal, PrincipalKind, Scope};
 use crate::server::router::route_guards::OPENAPI_ROUTES;
@@ -187,7 +187,9 @@ pub fn grant(
 ) -> Result<(), String> {
     validate_grant(conn, name, role, domain, tools, manages, routes)?;
     let routes = routes.map(|named| named.join(","));
-    conn.execute(
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("principals table: {e}"))?;
+    tx.execute(
         "INSERT INTO principals(name, role, domain, tools, manages, routes, token_hash, created_at, expires_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(name) DO UPDATE SET
@@ -216,8 +218,8 @@ pub fn grant(
         ],
     )
     .map_err(|e| format!("principals table: {e} (has the migration run?)"))?;
-    crate::audit::record(
-        conn,
+    crate::audit::record_tenant_checked(
+        &tx,
         crate::audit::AuditKind::Auth,
         "operator",
         &format!("principal:{name}"),
@@ -228,8 +230,129 @@ pub fn grant(
             manages.join(","),
             routes.as_deref().unwrap_or("*")
         ),
-    );
-    Ok(())
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("principal grant not audited: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("principal grant not committed: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn mint_into(
+    conn: &Connection,
+    name: &str,
+    role: &str,
+    domain: &str,
+    tools: &[&str],
+    manages: &[&str],
+    routes: Option<&[&str]>,
+    out: &std::path::Path,
+    now: i64,
+    expires_at: Option<i64>,
+) -> Result<(), String> {
+    let token = mint_token();
+    grant(
+        conn,
+        name,
+        role,
+        domain,
+        tools,
+        manages,
+        routes,
+        &hash_token(&token),
+        now,
+        expires_at,
+    )?;
+    crate::secret_file::write_owner_only_secret(out, &token)
+}
+
+pub fn open_roster(db: &std::path::Path) -> Result<Connection, String> {
+    if !db.is_file() {
+        return Err(format!(
+            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
+        ));
+    }
+    Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| format!("open {db:?}: {e}"))
+}
+
+const GRANT_USAGE: &str = "usage: brain-server --principal-grant --name N --role R --domain D \
+     [--routes r1,r2] --out PATH --db PATH";
+
+fn grant_flags(argv: &[String]) -> Result<std::collections::BTreeMap<&str, &str>, String> {
+    let Some(("--principal-grant", pairs)) = argv.split_first().map(|(f, r)| (f.as_str(), r))
+    else {
+        return Err(GRANT_USAGE.to_string());
+    };
+    let mut flags = std::collections::BTreeMap::new();
+    for pair in pairs.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(GRANT_USAGE.to_string());
+        };
+        let known = ["--name", "--role", "--domain", "--routes", "--out", "--db"];
+        let Some(key) = known.iter().find(|k| **k == *flag).map(|k| &k[2..]) else {
+            return Err(GRANT_USAGE.to_string());
+        };
+        if flags.insert(key, value.as_str()).is_some() {
+            return Err(GRANT_USAGE.to_string());
+        }
+    }
+    let absolute = |key: &str| {
+        flags
+            .get(key)
+            .is_some_and(|path| std::path::Path::new(path).is_absolute())
+    };
+    if !absolute("db") {
+        return Err(
+            "principal_store_required: --db names the store this grant writes, as an absolute path"
+                .to_string(),
+        );
+    }
+    if !absolute("out")
+        || ["name", "role", "domain"]
+            .iter()
+            .any(|k| !flags.contains_key(k))
+    {
+        return Err(GRANT_USAGE.to_string());
+    }
+    Ok(flags)
+}
+
+pub fn run_grant(argv: &[String]) -> i32 {
+    let minted = grant_flags(argv).and_then(|flags| {
+        let db = std::path::Path::new(flags["db"]);
+        let conn = open_roster(db)?;
+        let dir = db.parent().unwrap_or_else(|| std::path::Path::new("/"));
+        crate::audit::init_chain_key(dir).map_err(|e| format!("audit chain key: {e}"))?;
+        let routes: Option<Vec<&str>> = flags.get("routes").map(|csv| csv.split(',').collect());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("clock: {e}"))?
+            .as_secs() as i64;
+        mint_into(
+            &conn,
+            flags["name"],
+            flags["role"],
+            flags["domain"],
+            &[],
+            &[],
+            routes.as_deref(),
+            std::path::Path::new(flags["out"]),
+            now,
+            None,
+        )?;
+        Ok(serde_json::json!({ "granted": flags["name"], "token_file": flags["out"] }))
+    });
+    match minted {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
 }
 
 /// Revoke one principal: the kill-switch row (same upsert shape the mesh's
@@ -452,6 +575,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows, 1, "the grant wrote one audited act");
+    }
+
+    #[test]
+    fn a_grant_whose_audit_row_cannot_land_writes_no_roster_row() {
+        let conn = db();
+        conn.execute_batch("DROP TABLE audit_events").expect("drop");
+        let refused = grant(
+            &conn,
+            "edu-plugin",
+            "plugin",
+            "education",
+            &[],
+            &[],
+            None,
+            &hash_token("bearer-one"),
+            1_000,
+            None,
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(list(&conn).expect("list").is_empty());
     }
 
     #[test]

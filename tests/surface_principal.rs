@@ -273,6 +273,92 @@ async fn the_roster_shows_the_routes_and_a_new_grant_replaces_them() {
     assert!(refused_by_name(&narrowed), "{narrowed:?}");
 }
 
+fn bundled_grant(store: Option<&std::path::Path>, out: &std::path::Path) -> Output {
+    let mut grant = Command::new(env!("CARGO_BIN_EXE_brain-server"));
+    grant
+        .args(["--principal-grant", "--name", SURFACE, "--role", "surface"])
+        .args(["--domain", "global", "--routes", &ROUTES.join(",")])
+        .arg("--out")
+        .arg(out);
+    if let Some(store) = store {
+        grant.arg("--db").arg(store);
+    }
+    grant.env_clear().output().expect("brain-server runs")
+}
+
+#[tokio::test]
+async fn the_bundled_kernel_mints_the_surface_into_the_store_it_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let srv = build_server();
+    let out = srv.state.db_path.with_file_name("surface.token");
+    let ran = bundled_grant(Some(&srv.state.db_path), &out);
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    let mode = std::fs::metadata(&out).expect("token file").permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
+    let token = std::fs::read_to_string(&out).expect("token");
+
+    let query = json!({ "query": "Garden plan" });
+    let (status, found) = call(&srv, token.trim(), "POST", "/ump/recall", query).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let export = call(&srv, token.trim(), "GET", "/export", Value::Null).await;
+    assert!(refused_by_name(&export), "{export:?}");
+
+    let conn = srv.state.pool.get().expect("conn");
+    let rows = principals::list(&conn).expect("list");
+    let routes: Vec<String> = ROUTES.iter().map(|r| r.to_string()).collect();
+    assert_eq!(rows[0].name, SURFACE);
+    assert_eq!(rows[0].routes, Some(routes));
+    let audited: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events
+             WHERE kind = 'auth' AND actor = 'operator' AND status = 'ok'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(audited, 1);
+}
+
+#[test]
+fn the_bundled_kernel_mints_nothing_without_the_store_named() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let out = dir.path().join("surface.token");
+    let ran = bundled_grant(None, &out);
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success(), "{said}");
+    assert!(said.contains("principal_store_required"), "{said}");
+    assert!(!out.exists());
+
+    let ran = bundled_grant(Some(std::path::Path::new("brain.db")), &out);
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success(), "{said}");
+    assert!(said.contains("principal_store_required"), "{said}");
+
+    let missing = dir.path().join("brain.db");
+    let ran = bundled_grant(Some(&missing), &out);
+    assert!(!ran.status.success());
+    assert!(!missing.exists() && !out.exists());
+
+    let ran = Command::new(env!("CARGO_BIN_EXE_brain-server"))
+        .args([
+            "--principal-grant",
+            "--name",
+            SURFACE,
+            "--tools",
+            "ump.forget",
+        ])
+        .env_clear()
+        .output()
+        .expect("brain-server runs");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success());
+    assert!(
+        said.contains("usage: brain-server --principal-grant"),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn a_person_and_an_admin_are_not_narrowed_by_a_roster_row_of_their_name() {
     let srv = build_server();
