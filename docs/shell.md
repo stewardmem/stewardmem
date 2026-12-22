@@ -256,7 +256,8 @@ never moved to the Trash: the record was erased on purpose. The
 sync runs only while the `export` grant named in the list is live
 (`grant_not_live`), reports on the job ledger as kind `mirror`, and the
 mirror code opens no file in the folder for reading: it reads sizes and
-times only.
+times only. It makes no Spotlight call: the system's own Markdown importer
+indexes the files where they lie.
 
 Once the kernel is ready and a copy is kept, the app follows
 `GET /ump/subscribe` and syncs at launch, two seconds after the first

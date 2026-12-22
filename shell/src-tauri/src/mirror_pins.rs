@@ -1095,3 +1095,18 @@ fn a_file_the_index_does_not_name_opens_nothing() {
         Err("mirror_file_unknown".to_string())
     );
 }
+
+#[test]
+fn the_mirror_module_makes_no_spotlight_call() {
+    let source = include_str!("mirror.rs").to_lowercase();
+    for word in [
+        "corespotlight",
+        "cssearchable",
+        "spotlight",
+        "mditem",
+        "mdimport",
+        "mdutil",
+    ] {
+        assert!(!source.contains(word), "mirror.rs names {word}");
+    }
+}
