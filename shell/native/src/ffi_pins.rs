@@ -194,3 +194,30 @@ fn the_index_refuses_rows_that_are_not_records() {
         assert_eq!(answer.unwrap_err().code, "native_args_invalid");
     }
 }
+
+#[test]
+fn an_activity_call_names_an_operation_the_kit_has() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    let minute = std::time::Duration::from_secs(60);
+    let content = json!({"phase": "embedding", "done": 1, "total": 2, "waiting": false});
+    let old = crate::capabilities().unwrap().needs_macos_27_3;
+    let expected = if old {
+        "needs_macos_27_3"
+    } else {
+        "native_args_invalid"
+    };
+    for told in [
+        crate::activity_start("42", "import", content.clone(), minute),
+        crate::activity_update("42", content.clone(), minute, false),
+        crate::activity_end("42", content, minute),
+    ] {
+        assert_eq!(told.unwrap_err().code, expected);
+    }
+}
+
+#[test]
+fn the_dock_badge_takes_a_count() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert_eq!(crate::dock_badge(3), Ok(()));
+    assert_eq!(crate::dock_badge(0), Ok(()));
+}

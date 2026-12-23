@@ -687,6 +687,8 @@ fi
 # the parent re-sealed, BEFORE the metallib placement (which re-seals again)
 # and before the identity walk, which demands gjc's set on gjc and refuses
 # it on every other Mach-O.
+node "$SHELL_DIR/scripts/extension.mjs" jobs "$BUNDLE" \
+	|| die "the job status extension could not be built for this app"
 node "$SHELL_DIR/scripts/extension.mjs" place "$BUNDLE" --sign "$SIGNING_IDENTITY" \
 	|| die "the app's extensions could not be placed and sealed"
 

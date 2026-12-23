@@ -48,6 +48,16 @@ private func real(_ path: String?) -> String? {
         if value["needs_macos_27_3"] as? Bool == true { #expect(value["live_activities"] as? Bool == false) }
     }
 
+    @Test func the_dock_badge_is_the_count_and_empty_for_none() throws {
+        for (count, label) in [(0, ""), (1, "1"), (12, "12")] {
+            let answer = call("dock.badge", try object(["count": count])).answer
+            #expect((answer["value"] as? [String: Any])?["label"] as? String == label)
+        }
+        for wrong in [["count": -1], ["count": "3"], [:], ["count": 1, "text": "Plant the beans"]] as [[String: Any]] {
+            #expect(call("dock.badge", try object(wrong)).answer["code"] as? String == "native_args_invalid")
+        }
+    }
+
     @Test func arguments_that_are_not_an_object_are_refused() {
         let wrong: [[CChar]?] = [
             nil, json(""), json("[]"), json("7"), json("{"), [CChar(bitPattern: 0xFF), 0],

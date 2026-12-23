@@ -1,5 +1,7 @@
 #![deny(unsafe_code)]
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 #[cfg(target_os = "macos")]
@@ -126,6 +128,60 @@ pub fn index_clear() -> Result<(), NativeError> {
     call("index.clear", &json!({})).map(|_| ())
 }
 
+fn for_job(id: &str, mut content: Value) -> Value {
+    content["id"] = json!(id);
+    content
+}
+
+pub fn activity_start(
+    id: &str,
+    kind: &str,
+    content: Value,
+    stale_after: Duration,
+) -> Result<(), NativeError> {
+    let mut told = for_job(id, content);
+    told["kind"] = json!(kind);
+    told["stale_after"] = json!(stale_after.as_secs());
+    call("activity.start", &told).map(|_| ())
+}
+
+pub fn activity_update(
+    id: &str,
+    content: Value,
+    stale_after: Duration,
+    alert: bool,
+) -> Result<(), NativeError> {
+    let mut told = for_job(id, content);
+    told["stale_after"] = json!(stale_after.as_secs());
+    told["alert"] = json!(alert);
+    call("activity.update", &told).map(|_| ())
+}
+
+pub fn activity_end(id: &str, last: Value, linger: Duration) -> Result<(), NativeError> {
+    let mut told = for_job(id, last);
+    told["linger"] = json!(linger.as_secs());
+    call("activity.end", &told).map(|_| ())
+}
+
+pub fn activity_end_all() -> Result<(), NativeError> {
+    call("activity.end_all", &json!({})).map(|_| ())
+}
+
+pub fn activity_list() -> Result<Vec<String>, NativeError> {
+    call("activity.list", &json!({}))?["ids"]
+        .as_array()
+        .and_then(|ids| {
+            ids.iter()
+                .map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        })
+        .ok_or_else(|| "native_out_invalid".into())
+}
+
+pub fn dock_badge(count: usize) -> Result<(), NativeError> {
+    call("dock.badge", &json!({ "count": count })).map(|_| ())
+}
+
 pub fn buffers_alive() -> Result<u64, NativeError> {
     call("anchor", &json!({}))?["alive"]
         .as_u64()
@@ -177,6 +233,9 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(index_state(), Err("unsupported_platform".into()));
     assert_eq!(index_clear(), Err("unsupported_platform".into()));
     assert_eq!(surface_off(), Err("unsupported_platform".into()));
+    assert_eq!(activity_list(), Err("unsupported_platform".into()));
+    assert_eq!(activity_end_all(), Err("unsupported_platform".into()));
+    assert_eq!(dock_badge(1), Err("unsupported_platform".into()));
     assert_eq!(
         surface_configure(1, "a", None, None),
         Err("unsupported_platform".into())

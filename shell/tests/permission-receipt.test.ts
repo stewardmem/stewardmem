@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { JOBS } from '../scripts/extension.mjs';
 import { kernelRoot, shellRoot } from './fixtures';
 
 const native = (path: string): string => readFileSync(join(shellRoot, 'src-tauri', path), 'utf8');
@@ -23,7 +24,7 @@ function shipped(): string[] {
 	const lanes = ['tauri.macos.conf.json', 'tauri.appstore.conf.json'].map(
 		(name) => JSON.parse(native(name)) as { bundle: { externalBin: string[] } }
 	);
-	return lanes.flatMap((lane) => lane.bundle.externalBin.map((bin) => bin.replace(/^.*\//, '')));
+	return [JOBS, ...lanes.flatMap((lane) => lane.bundle.externalBin.map((bin) => bin.replace(/^.*\//, '')))];
 }
 
 const storeScript = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
@@ -107,6 +108,26 @@ test('every_row_is_complete_and_names_what_it_touches', () => {
 			expect(new Set(list).size, row.process).toBe(list.length);
 		}
 	}
+});
+
+test('the_extension_holds_nothing_and_touches_nothing', () => {
+	const [row, ...more] = receipt.rows.filter((row) => row.process === JOBS);
+	expect(more).toEqual([]);
+	expect(row?.owner).toBe('shell-macos/Sources/JobsWidget');
+	expect(existsSync(join(kernelRoot, row?.owner ?? ''))).toBe(true);
+	const { reads, writes, connects, privacy_api, required_reason_api } = row ?? {};
+	expect({ reads, writes, connects, privacy_api, required_reason_api }).toEqual({
+		reads: [],
+		writes: [],
+		connects: [],
+		privacy_api: [],
+		required_reason_api: []
+	});
+	const allowed = [...native('Entitlements-extension.plist').matchAll(/<key>(.+)<\/key>/g)].map(([, key]) => key);
+	expect(allowed).toEqual(['com.apple.security.app-sandbox']);
+	const source = readFileSync(join(kernelRoot, 'shell-macos/Sources/JobsWidget/JobsWidget.swift'), 'utf8');
+	const imports = [...source.matchAll(/^import (\w+)$/gm)].map(([, name]) => name);
+	expect(imports.sort()).toEqual(['ShellNativeKit27', 'SwiftUI', 'WidgetKit']);
 });
 
 test('no_process_asks_for_the_two_broad_permissions', () => {

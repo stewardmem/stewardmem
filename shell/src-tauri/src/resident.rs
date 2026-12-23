@@ -4,9 +4,12 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent, Wry};
 
+use crate::jobs::Job;
+use crate::jobs_report::is_phase;
 use crate::sidecar;
 
 pub const MAIN: &str = "main";
+const NO_JOB: &str = "No activity";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
@@ -41,6 +44,29 @@ pub fn quit_label(holds_kernel: bool) -> &'static str {
     }
 }
 
+fn kind_word(kind: &str) -> &str {
+    match kind {
+        "import" => "Import",
+        "reindex" => "Reindex",
+        "coding" => "Coding",
+        _ => "",
+    }
+}
+
+pub fn job_line(job: Option<&Job>) -> String {
+    let Some(job) = job else {
+        return NO_JOB.to_string();
+    };
+    let detail = match job.state.as_str() {
+        "queued" => "Queued".to_string(),
+        "waiting_approval" => "Waiting for approval".to_string(),
+        _ if !is_phase(&job.phase) => "Running".to_string(),
+        _ if job.total == 0 => job.phase.clone(),
+        _ => format!("{}: {} of {}", job.phase, job.done, job.total),
+    };
+    format!("{} · {detail}", kind_word(&job.kind))
+}
+
 pub fn tray_items(holds_kernel: bool) -> [TrayItem; 4] {
     [
         TrayItem {
@@ -50,7 +76,7 @@ pub fn tray_items(holds_kernel: bool) -> [TrayItem; 4] {
         },
         TrayItem {
             id: "job",
-            label: "No activity",
+            label: NO_JOB,
             enabled: false,
         },
         TrayItem {
@@ -83,6 +109,7 @@ impl Resident {
 }
 
 struct QuitItem(MenuItem<Wry>);
+struct JobItem(MenuItem<Wry>);
 
 fn holds_kernel(app: &AppHandle) -> bool {
     sidecar::child_alive(app.state::<sidecar::KernelState>().inner())
@@ -101,6 +128,9 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     if let Some(quit) = items.last() {
         app.manage(QuitItem(quit.clone()));
     }
+    if let Some(job) = items.get(1) {
+        app.manage(JobItem(job.clone()));
+    }
     TrayIconBuilder::with_id(MAIN)
         .icon_templated(tauri::include_image!("icons/tray.png"))
         .tooltip("StewardMem")
@@ -115,6 +145,14 @@ pub fn refresh_quit(app: &AppHandle) {
         && let Err(error) = quit.0.set_text(quit_label(holds_kernel(app)))
     {
         eprintln!("shell: the tray's Quit label was not refreshed: {error}");
+    }
+}
+
+pub fn refresh_job(app: &AppHandle, line: &str) {
+    if let Some(job) = app.try_state::<JobItem>()
+        && let Err(error) = job.0.set_text(line)
+    {
+        eprintln!("shell: the tray's job line was not refreshed: {error}");
     }
 }
 

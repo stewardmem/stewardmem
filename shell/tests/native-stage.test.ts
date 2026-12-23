@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, test, vi } from 'vitest';
 import { kernelRoot, shellRoot } from './fixtures';
-import { place, wrap, wrapJobs } from '../scripts/extension.mjs';
+import { JOBS, editionOf, place, wrap, wrapJobs } from '../scripts/extension.mjs';
 import {
 	kitTarget,
 	mustBeWeak,
@@ -320,9 +320,11 @@ describe('an extension', () => {
 		const staged = fresh('staged-ext');
 		expect(place({ app, staged, sign: '-' })).toEqual([]);
 		expect(existsSync(join(app, 'Contents/PlugIns'))).toBe(false);
-		wrap({ executable: binary, into: staged, ...facts });
+		const made = wrap({ executable: binary, into: staged, ...facts });
+		execFileSync('xattr', ['-w', 'com.apple.quarantine', '0081;0;Safari;', join(made, 'Contents/MacOS/Probe')]);
 		expect(place({ app, staged, sign: '-' })).toEqual(['Probe.appex']);
 		const placed = join(app, 'Contents/PlugIns/Probe.appex');
+		expect(execFileSync('xattr', ['-lr', placed], { encoding: 'utf8' })).not.toContain('com.apple.quarantine');
 		expect(spawnSync('codesign', ['--verify', '--strict', placed]).status).toBe(0);
 		const shown = spawnSync('codesign', ['-d', '--entitlements', '-', '--xml', placed], { encoding: 'utf8' });
 		expect(shown.stdout).toContain('com.apple.security.app-sandbox');
@@ -367,6 +369,21 @@ describe('the status of a running job', () => {
 		expect(refusal(() => wrapJobs({ executable, into: fresh('jobs'), channel: 'beta', ...built }))).toBe('extension_channel_unknown');
 	});
 
+	test.runIf(mac)('takes its edition, version and build from the app it goes into', () => {
+		const app = (id: string) => {
+			const made = join(fresh('edition'), 'Shell.app');
+			mkdirSync(join(made, 'Contents'), { recursive: true });
+			const plist = { CFBundleIdentifier: id, CFBundleShortVersionString: '1.2.3', CFBundleVersion: '202612232100' };
+			writeFileSync(join(made, 'Contents/Info.plist'), JSON.stringify(plist));
+			execFileSync('plutil', ['-convert', 'xml1', join(made, 'Contents/Info.plist')]);
+			return made;
+		};
+		const facts = { version: '1.2.3', build: '202612232100' };
+		expect(editionOf(app('com.stewardmem.shell'))).toEqual({ channel: 'direct', ...facts });
+		expect(editionOf(app('com.stewardmem.shell.mas'))).toEqual({ channel: 'store', ...facts });
+		expect(refusal(() => editionOf(app('com.example.other')))).toBe('extension_channel_unknown');
+	});
+
 	test.runIf(mac)('is refused when it does not start where extensions start', () => {
 		const executable = compiled('plain', []);
 		expect(refusal(() => wrapJobs({ executable, into: fresh('jobs'), channel: 'direct', ...built }))).toBe('extension_entry_missing');
@@ -380,7 +397,8 @@ describe('the status of a running job', () => {
 		for (const locale of ['de', 'en', 'es', 'fr', 'nl']) {
 			const said = read(join(made, `Contents/Resources/${locale}.lproj/Localizable.strings`));
 			const app = JSON.parse(readFileSync(join(shellRoot, `src/lib/i18n/${locale}.json`), 'utf8')) as Record<string, string>;
-			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.state.waiting_approval']) {
+			const states = ['running', 'waiting_approval', 'completed', 'failed'].map((state) => `jobs.state.${state}`);
+			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.stale', ...states]) {
 				expect(said[key], `${locale} ${key}`).toBe(app[key]);
 			}
 			expect(said['jobs.progress']).toMatch(/^%1\$@ ?: %2\$lld \p{L}+ %3\$lld$/u);
@@ -388,6 +406,12 @@ describe('the status of a running job', () => {
 				expect(Object.keys(said).some((known) => known === key || known.startsWith(key)), `${locale} ${key}`).toBe(true);
 			}
 		}
+	});
+
+	test('lends its words to the alert, which looks for it by its own name', () => {
+		const kit = readFileSync(join(kernelRoot, 'shell-macos/Sources/ShellNativeKit27/Activity.swift'), 'utf8');
+		expect(kit).toContain(`"${JOBS}.appex"`);
+		expect(kit).toContain('builtInPlugInsURL');
 	});
 
 	test('is allowed by the app itself', () => {
@@ -413,6 +437,21 @@ describe('the lanes', () => {
 		expect(read('shell/scripts/native.mjs')).not.toContain('--config');
 	});
 
+	test('the extension is built from this tree, and a lane on a runner picks the SDK that has it', () => {
+		expect(read('shell/scripts/extension.mjs')).toMatch(/'build', '-c', 'release', '--arch', 'arm64', '--product', 'JobsWidget'/);
+		const xcode = /^ {6}DEVELOPER_DIR: \S+$/m.exec(read('.github/workflows/shell-macos.yml'))?.[0] ?? '?';
+		for (const [lane, job] of [
+			['.github/workflows/shell.yml', 'bundle-macos'],
+			['.github/workflows/release.yml', 'build-app-macos']
+		] as const) {
+			const text = read(lane);
+			const start = text.indexOf(`\n  ${job}:\n`);
+			const body = text.slice(start, text.indexOf('\n    steps:\n', start));
+			expect(start, lane).toBeGreaterThan(0);
+			expect(body, lane).toContain(`\n    env:\n${xcode}`);
+		}
+	});
+
 	test('every lane that bundles the app stages the kit first and places extensions before the re-seal', () => {
 		for (const [lane, reseal] of [
 			['.github/workflows/shell.yml', 'scripts/seal-gjc-in-app.sh'],
@@ -424,6 +463,13 @@ describe('the lanes', () => {
 			const staged = text.search(/native\.mjs"? stage/);
 			const built = text.lastIndexOf('pnpm tauri build');
 			const placed = text.search(/extension\.mjs"? place/);
+			const made = text.search(/extension\.mjs"? jobs/);
+			expect(made, lane).toBeGreaterThan(built);
+			expect(made, lane).toBeLessThan(placed);
+			const target = (act: string) =>
+				new RegExp(String.raw`extension\.mjs"? ${act}\s+(?:\\\s+)?("[^"]+")`).exec(text)?.[1];
+			expect(target('jobs'), lane).toMatch(/BUNDLE|APP|StewardMem\.app/);
+			expect(target('jobs'), lane).toBe(target('place'));
 			expect(read('shell/scripts/extension.mjs')).toContain('placeAnswers({ app })');
 			expect(staged, lane).toBeGreaterThan(0);
 			expect(staged, lane).toBeLessThan(built);

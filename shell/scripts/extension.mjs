@@ -20,12 +20,18 @@ const CORE = join(REPO_ROOT, 'shell', 'src-tauri');
 const CATALOGS = join(REPO_ROOT, 'shell', 'src', 'lib', 'i18n');
 const STAGED = join(CORE, 'binaries', 'extensions');
 const ENTITLEMENTS = join(CORE, 'Entitlements-extension.plist');
+const SWIFT = join(REPO_ROOT, 'shell-macos');
+export const JOBS = 'StewardMemJobs';
 const EDITIONS = { direct: 'tauri.conf.json', store: 'tauri.appstore.conf.json' };
 const JOB_WORDS = [
 	'jobs.kind.coding',
 	'jobs.kind.import',
 	'jobs.kind.reindex',
 	'jobs.progress',
+	'jobs.stale',
+	'jobs.state.completed',
+	'jobs.state.failed',
+	'jobs.state.running',
 	'jobs.state.waiting_approval'
 ];
 const OURS = '.wrapped-by-extension-mjs';
@@ -33,6 +39,7 @@ const OURS = '.wrapped-by-extension-mjs';
 const isExecutable = (path) => existsSync(path) && machoArchs(path).length > 0;
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const identifierOf = (channel) => readJson(join(CORE, EDITIONS[channel])).identifier;
 
 function writePlist(path, value) {
 	writeFileSync(path, JSON.stringify(value));
@@ -77,8 +84,8 @@ export function wrapJobs({ executable, into, channel, version, build }) {
 	const appex = wrap({
 		executable,
 		into,
-		name: 'StewardMemJobs',
-		id: `${readJson(join(CORE, EDITIONS[channel])).identifier}.jobs`,
+		name: JOBS,
+		id: `${identifierOf(channel)}.jobs`,
 		point: 'com.apple.widgetkit-extension',
 		minimum: '27.3',
 		version,
@@ -97,6 +104,22 @@ export function wrapJobs({ executable, into, channel, version, build }) {
 	return appex;
 }
 
+export function editionOf(app) {
+	const said = (key) => must('plutil', ['-extract', key, 'raw', join(app, 'Contents', 'Info.plist')]);
+	const id = said('CFBundleIdentifier');
+	const channel = Object.keys(EDITIONS).find((edition) => identifierOf(edition) === id);
+	if (channel === undefined) throw new Refusal('extension_channel_unknown', id);
+	return { channel, version: said('CFBundleShortVersionString'), build: said('CFBundleVersion') };
+}
+
+function jobsFor(app) {
+	const edition = editionOf(app);
+	const build = ['build', '-c', 'release', '--arch', 'arm64', '--product', 'JobsWidget'];
+	must('swift', build, { cwd: SWIFT });
+	const products = must('swift', [...build, '--show-bin-path'], { cwd: SWIFT });
+	return wrapJobs({ executable: join(products, 'JobsWidget'), into: STAGED, ...edition });
+}
+
 export function place({ app, sign, staged = STAGED }) {
 	const found = existsSync(staged)
 		? readdirSync(staged).filter((name) => name.endsWith('.appex')).sort()
@@ -106,7 +129,8 @@ export function place({ app, sign, staged = STAGED }) {
 		const placed = join(home, name);
 		mkdirSync(home, { recursive: true });
 		rmSync(placed, { recursive: true, force: true });
-		must('ditto', ['--noextattr', '--noqtn', join(staged, name), placed]);
+		must('ditto', [join(staged, name), placed]);
+		must('xattr', ['-cr', placed]);
 		must('codesign', [
 			'--force', '--options', 'runtime', ...(sign === '-' ? [] : ['--timestamp']),
 			'--entitlements', ENTITLEMENTS, '--sign', sign, placed
@@ -116,10 +140,7 @@ export function place({ app, sign, staged = STAGED }) {
 	return found;
 }
 
-const WRAPPERS = new Map([
-	['wrap', { act: wrap, keys: ['name', 'id', 'point', 'minimum', 'version', 'build'] }],
-	['jobs', { act: wrapJobs, keys: ['channel', 'version', 'build'] }]
-]);
+const FACTS = ['name', 'id', 'point', 'minimum', 'version', 'build'];
 
 function main([command, ...rest]) {
 	const text = { type: 'string' };
@@ -133,23 +154,26 @@ function main([command, ...rest]) {
 			return;
 		}
 	}
-	const wrapper = WRAPPERS.get(command);
-	if (wrapper !== undefined) {
-		const { act, keys } = wrapper;
+	if (command === 'jobs' && rest.length === 1 && !rest[0].startsWith('-')) {
+		mkdirSync(STAGED, { recursive: true });
+		console.log(jobsFor(resolve(rest[0])));
+		return;
+	}
+	if (command === 'wrap') {
 		const { values, positionals } = parseArgs({
 			args: rest,
 			allowPositionals: true,
-			options: Object.fromEntries(keys.map((key) => [key, text]))
+			options: Object.fromEntries(FACTS.map((key) => [key, text]))
 		});
-		if (positionals.length === 1 && keys.every((key) => values[key])) {
+		if (positionals.length === 1 && FACTS.every((key) => values[key])) {
 			mkdirSync(STAGED, { recursive: true });
-			console.log(act({ executable: resolve(positionals[0]), into: STAGED, ...values }));
+			console.log(wrap({ executable: resolve(positionals[0]), into: STAGED, ...values }));
 			return;
 		}
 	}
 	console.error('usage: node shell/scripts/extension.mjs place <app> --sign <identity>|-');
 	console.error('       node shell/scripts/extension.mjs wrap <executable> --name N --id ID --point P --minimum M --version V --build B');
-	console.error('       node shell/scripts/extension.mjs jobs <executable> --channel direct|store --version V --build B');
+	console.error('       node shell/scripts/extension.mjs jobs <app>');
 	process.exit(2);
 }
 

@@ -39,6 +39,12 @@ The conversation is the app. Each turn shows what the kernel did with it:
   groups by day.
 - **Markdown, code, and diagrams** render in place; a forget action rides
   the same surface.
+- **Talk** (desktop app). The Mac listens for one spoken question and sends its
+  words as an ordinary question. A pause ends the question, and ten seconds
+  without speech ends Talk. A speech helper that reports nothing for two
+  minutes, or prints more than its limits (1 MiB in one line, 8 MiB in one run),
+  is stopped and the chat says "Talk stopped." The helper gets none of the app's
+  environment.
 
 ### Coding runs in the chat
 
@@ -499,15 +505,19 @@ extension, and `place` copies every staged extension into the app and signs it
 with a sandbox. One extension is built from this tree, `StewardMemJobs`
 (`shell-macos/Sources/JobsWidget`): on macOS 27.3 it draws the status of a
 running job in the menu bar, from a phase word and two counts, and a click
-opens `stewardmem://job/<id>`. `extension.mjs jobs <executable> --channel
-direct|store` wraps it with the edition's bundle identifier and the words of
-the five catalogs in `shell/src/lib/i18n`. It refuses an executable that does
-not start in `NSExtensionMain`, where every extension Xcode builds starts
-(`extension_entry_missing`). No release lane builds it yet, and nothing in the
-app starts an activity yet. `place` also copies what the system
-reads to know the app's actions, `Metadata.appintents` and the phrases per
-language, into the app's `Resources`; without them no action exists. Every lane
-runs it after the build and seals the app again afterwards.
+opens `stewardmem://job/<id>`. `extension.mjs jobs <app>` builds it from this
+tree and wraps it for that app: the edition, the version and the build number
+come from the app's own `Info.plist` (`extension_channel_unknown` for another
+app), the words from the five catalogs in `shell/src/lib/i18n`. It refuses an
+executable that does not start in `NSExtensionMain`, where every extension Xcode
+builds starts (`extension_entry_missing`). `place` clears the quarantine flag
+before it signs. It also copies what the system reads to know the app's actions,
+`Metadata.appintents` and the phrases per language, into the app's `Resources`;
+without them no action exists. Every lane runs `jobs` and then `place` after the
+build and seals the app again afterwards. The two bundle jobs in CI select the
+Xcode that has the macOS 27.3 SDK, because an older one has no ActivityKit for
+the Mac. The extension has no provisioning profile of its own; whether the App
+Store asks for one is not known yet.
 
 `node shell/scripts/native.mjs siri <app>` is the release gate for the actions:
 each one must be named in the app's metadata, and Apple's
@@ -525,12 +535,13 @@ that holds a binary carries its own: the app's is
 `Contents/Helpers/brain-afm.app`, gets
 `shell/src-tauri/privacy/brain-afm/PrivacyInfo.xcprivacy` from
 `scripts/release-app-store.sh`. Each manifest declares exactly the codes of the
-processes in its bundle.
+processes in its bundle. `StewardMemJobs` uses none, so it carries no manifest.
 
 ## The menu bar and `stewardmem://` links
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
-status line (**No activity**), **Settings…** and **Quit**. Closing the window
+status line (the running import, reindex or coding run as "Import · knowledge:
+12 of 40", or **No activity**), **Settings…** and **Quit**. Closing the window
 hides it and leaves StewardMem in the menu bar; **Show** or a click on the Dock
 icon brings it back. Settings → General → **Keep in the menu bar** turns this
 off, and then closing the window quits. In the App Store edition the first close
@@ -581,6 +592,37 @@ Stopping the background service starts the app's own kernel. In a browser the li
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
 
+On macOS 27.3 and later a running import, reindex or coding run also shows in
+the menu bar as a Live Activity: a phase word, two counts and whether it waits
+for you, never text from a record. The rules are in
+`shell/src-tauri/src/activity.rs`:
+
+- One job at a time. The newest running job takes the place and keeps it until
+  it ends; then the newest job still running takes it.
+- It starts only while the window is visible, and moves at most once a second.
+- When the job stream opens again the core asks the kernel for the job it shows
+  (`GET /jobs/<id>`). A running job keeps its activity, and a job that ended or
+  is gone ends it. At launch the same question ends what an earlier run left in
+  the menu bar.
+- Only a job that waits for your approval alerts, once, with the kind of job and
+  "Waiting for approval" in the language of the system.
+- A finished job stays for 15 minutes and a failed one for 30, each with its
+  last counts; a new job takes their place. A cancelled job, or one the kernel
+  no longer knows, goes at once.
+- What it shows is good for 90 seconds. A job can be quiet for longer, so after
+  70 seconds without news the core asks the kernel for it again and renews the
+  90 seconds. When the app no longer renews it, the menu bar says "No recent
+  update" and shows no count. When the kernel is silent for two minutes the
+  activity ends.
+- Quitting ends it, also when the memory keeps running as a background service.
+- A start that macOS refuses is tried once for each job. With Live Activities
+  switched off in System Settings nothing is tried and no error shows.
+
+The status line of the menu-bar item carries the same job on every version of
+macOS, also while the window is hidden. Below 27.3, or with Live Activities
+switched off, the Dock icon also shows a badge with the number of unfinished
+imports, reindexes and coding runs. A sync the app runs by itself is in neither.
+
 ## Who gets the credential
 
 The app sends the kernel's credential only to a kernel that has just proved it
@@ -596,7 +638,7 @@ another port. Who asks, and when:
 
 | Client | The proof |
 | --- | --- |
-| Job stream, records mirror, Spotlight index, folder grants, import progress, wire diagnosis, credential repair, the store edition's search for its own kernel | on the same connection, right before the request that carries the credential |
+| Job stream, the menu bar's question about its job, records mirror, Spotlight index, folder grants, import progress, wire diagnosis, credential repair, the store edition's search for its own kernel | on the same connection, right before the request that carries the credential |
 | The page, chat and coding runs included | `kernel_proven`, right before each request; the page is handed the token (`kernel_token`) only after a proof |
 | Siri and Shortcuts | right before each request |
 | The folder import (`brain-server --ingest-dir`) | right before each file |

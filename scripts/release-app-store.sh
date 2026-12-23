@@ -335,6 +335,8 @@ codesign --force --options runtime --timestamp \
   --entitlements "$HELPER_ENTITLEMENTS" \
   --sign "$IDENTITY_NAME" "$HELPER" \
   || fail "the brain-afm helper app could not be signed with its own entitlements — check that its profile matches $HELPER_APP_ID."
+node shell/scripts/extension.mjs jobs "$APP" \
+  || fail "the job status extension could not be built for this app."
 node shell/scripts/extension.mjs place "$APP" --sign "$IDENTITY_NAME" \
   || fail "the app's extensions could not be placed and sealed."
 

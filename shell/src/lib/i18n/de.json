@@ -73,6 +73,7 @@
   "jobs.state.failed": "Fehlgeschlagen",
   "jobs.state.cancelled": "Abgebrochen",
   "jobs.progress": "{phase}: {done} von {total}",
+  "jobs.stale": "Stand nicht aktuell",
   "jobs.ended": "Fortschrittsmeldungen angehalten ({code})",
   "term.title": "Terminal",
   "term.close": "Terminal schließen",

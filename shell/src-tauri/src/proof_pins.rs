@@ -13,7 +13,7 @@ use sha2::Sha256;
 
 #[cfg(not(feature = "mas"))]
 use crate::heal::{self, HealReport};
-use crate::jobs::{self, JobStreamError, Streams, Ticket};
+use crate::jobs::{self, Gate, JobStreamError, Streams, Ticket};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::proof::{self, Bearer, KEY_FILE, KeyFile, ProofKey, Trust, UNPROVEN};
 use crate::sidecar::{self, APP_ORIGIN, Kernel, WireOutcome};
@@ -137,6 +137,16 @@ fn kernel_answer(line: &str) -> String {
         json("200 OK", "{\"status\":\"ok\",\"version\":\"1.0.0\"}")
     } else if line.starts_with("GET /jobs/events") || line.starts_with("GET /ump/subscribe") {
         "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n".to_string()
+    } else if line.starts_with(&format!("GET /jobs/{ID}")) {
+        json(
+            "200 OK",
+            &serde_json::json!({
+                "id": ID, "kind": "import", "state": "running", "phase": "knowledge",
+                "done": 1, "total": 2, "message": "", "source": "", "error": "",
+                "created_at": 1, "updated_at": 1, "finished_at": null
+            })
+            .to_string(),
+        )
     } else {
         json("200 OK", &format!("{{\"id\":\"{ID}\"}}"))
     }
@@ -292,6 +302,14 @@ fn clients() -> Vec<Client> {
             };
             crate::mirror::follow_changes(&kernel, Ticket::now(&STREAMS), |_| true)
                 == JobStreamError::Closed
+        }),
+        ("the menu bar's question about its job", |port, bearer| {
+            let kernel = Kernel {
+                port,
+                bearer: bearer.clone(),
+            };
+            let gate = Gate::new(Ticket::now(&STREAMS), |_| true);
+            crate::activity::ask_kernel(&kernel, &gate, ID).is_ok()
         }),
         ("the wire diagnosis", |port, bearer| {
             sidecar::probe_wire(port, WAIT, APP_ORIGIN, Some(bearer)) == WireOutcome::Reachable

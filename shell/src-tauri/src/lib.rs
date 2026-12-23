@@ -73,7 +73,7 @@ mod trust;
 #[cfg(not(feature = "mas"))]
 pub mod rerank;
 
-pub mod activity;
+mod activity;
 mod appearance;
 mod capabilities;
 mod deep_link;
@@ -1127,6 +1127,7 @@ pub fn run() {
         } => resident::on_reopen(handle, has_visible_windows),
         tauri::RunEvent::Exit => {
             handle.state::<term::Terminal>().stop();
+            activity::leave();
             // Only the child this process spawned is held; an attached kernel
             // is not ours to stop. A kill failure is the one thing the exit
             // path can still say out loud.
