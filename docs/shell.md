@@ -382,7 +382,8 @@ else is written. With **Let Spotlight find my records** off the index is
 emptied and stays empty. Emptying needs no kernel, and it happens even when the
 text credential could not be revoked; `surface_set` then still answers with the
 revoke's failure. A run that is under way looks at the settings before every
-record and stops when they have changed.
+record and stops when they have changed. A start waits for a run only when the
+index may hold more than the settings allow, so a new choice is saved at once.
 
 `spotlight_index.json` in the app data folder (mode 0600) holds the row ids
 and stamps that were written, no titles. The ids a run is about to write, and

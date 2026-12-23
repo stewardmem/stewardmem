@@ -409,10 +409,14 @@ pub(crate) fn sync(
     done.map(|()| run.index)
 }
 
+fn may_hold_more(data: &Path, wanted: Wanted) -> bool {
+    load(data).map_or(true, |held| {
+        held.is_some_and(|index| index.holds_more_than(wanted))
+    })
+}
+
 pub(crate) fn obey(shelf: &impl Shelf, data: &Path, wanted: Wanted) -> Result<(), String> {
-    if let Ok(held) = load(data)
-        && held.is_none_or(|index| !index.holds_more_than(wanted))
-    {
+    if !may_hold_more(data, wanted) {
         return Ok(());
     }
     shelf.clear()?;
@@ -505,13 +509,20 @@ fn wanted_in(settings: Settings) -> Wanted {
 
 static WRITING: Mutex<()> = Mutex::new(());
 
-fn writing() -> MutexGuard<'static, ()> {
+pub(crate) fn writing() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn withdraw(data: &Path, settings: Settings) -> Result<(), String> {
+pub(crate) fn withdraw_from(shelf: &impl Shelf, data: &Path, wanted: Wanted) -> Result<(), String> {
+    if !may_hold_more(data, wanted) {
+        return Ok(());
+    }
     let _held = writing();
-    obey(&Mac, data, wanted_in(settings))
+    obey(shelf, data, wanted)
+}
+
+pub(crate) fn withdraw(data: &Path, settings: Settings) -> Result<(), String> {
+    withdraw_from(&Mac, data, wanted_in(settings))
 }
 
 fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {

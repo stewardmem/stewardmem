@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use crate::mirror_pins::stub;
 use crate::sidecar::Kernel;
 use crate::spotlight::{
     CHANGED, Index, QUOTA, REFRESH_SECONDS, Record, Room, Runner, Shelf, Source, Wanted, Wire,
-    index_attributes, index_in, load, obey, record_in, sync,
+    index_attributes, index_in, load, obey, record_in, sync, withdraw_from, writing,
 };
 use crate::surface_pins::scratch;
 
@@ -526,4 +527,43 @@ fn token(path: &Path, bearer: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, bearer).expect("token");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+}
+
+#[test]
+fn a_start_with_nothing_to_withdraw_never_waits_for_a_running_fill() {
+    let dir = scratch("spotlight-running");
+    let library = Library::of(1..=120);
+    let shelves = Shelves::default();
+    let start = |wanted| {
+        let (tx, rx) = mpsc::channel();
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let mac = Shelves::default();
+            let done = withdraw_from(&mac, &dir, wanted);
+            tx.send((done, mac.acts())).ok();
+        });
+        rx
+    };
+    let leaving = Cell::new(None);
+    let still = || {
+        if shelves.acts.borrow().is_empty() {
+            return true;
+        }
+        let same = start(TEXT).recv_timeout(Duration::from_secs(5));
+        assert_eq!(same, Ok((Ok(()), Vec::new())), "a start waits for the fill");
+        let less = start(TITLES);
+        let early = less.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err(), "text may be in the index");
+        leaving.set(Some(less));
+        false
+    };
+    let fill = writing();
+    let done = sync(&library, &shelves, &dir, TEXT, NOW, Duration::ZERO, &still);
+    assert_eq!(done.err().as_deref(), Some(CHANGED));
+    assert!(shelves.shows_text());
+    drop(fill);
+    let less = leaving.take().expect("the fill was asked to stop");
+    let told = less.recv_timeout(Duration::from_secs(5));
+    assert_eq!(told, Ok((Ok(()), vec!["clear".to_string()])));
+    assert_eq!(load(&dir), Ok(Some(Index::default())));
 }
