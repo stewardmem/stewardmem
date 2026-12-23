@@ -4403,52 +4403,25 @@ fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
     } else {
         None
     };
-    // Atomic move: current → prev (verify-only from this moment).
-    std::fs::rename(&current, &prev).map_err(|e| format!("move current key to prev: {e}"))?;
-    // Generate the new seed + write 0600.
     use rand::{TryRng, rngs::SysRng};
     let mut seed = [0u8; 32];
     SysRng
         .try_fill_bytes(&mut seed)
         .map_err(|e| format!("OS entropy source failed: {e}"))?;
-    std::fs::write(&current, seed).map_err(|e| {
-        // roll the rename back — never leave the operator keyless
-        let _ = std::fs::rename(&prev, &current);
-        format!("write new {current:?}: {e} (rename rolled back)")
-    })?;
-    set_mode_0600(&current)?;
     let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
     let new_did = brain_server::handlers::ump::did_key(&sk.verifying_key().to_bytes());
     // Bookkeeping in the DB: generation bump + the hash-chained audit row
     // (the audit chain IS the register — no parallel event store for an
     // identity-scoped act).
-    if let Some(conn) = store {
-        conn.execute(
-            "INSERT INTO schema_meta(key, value) VALUES ('operator_key_generation', '1')
-             ON CONFLICT(key) DO UPDATE SET
-                 value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
-            [],
-        )
-        .map_err(|e| format!("bump key generation: {e}"))?;
-        let generation: String = conn
-            .query_row(
-                "SELECT value FROM schema_meta WHERE key = 'operator_key_generation'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or_else(|_| "?".to_string());
-        let row = brain_server::audit::record(
-            &conn,
-            brain_server::audit::AuditKind::Auth,
-            "operator",
-            "identity:operator-signing-key",
-            brain_server::audit::AuditStatus::Ok,
-            &format!("key_rotation: generation {generation}, new signer {new_did}"),
-        );
-        if row.is_none() {
-            return Err("the rotation audit row failed to write — the rotation is NOT                         evidenced; investigate before relying on the new key"
-                .to_string());
-        }
+    let recorded = match &store {
+        Some(conn) => Some(record_key_rotation(conn, &new_did)?),
+        None => None,
+    };
+    swap_in_operator_key(&current, &prev, &seed)?;
+    if let Some((tx, generation)) = recorded {
+        tx.commit().map_err(|e| {
+            put_back_operator_key(&current, &prev, format!("commit the key rotation: {e}"))
+        })?;
         println!("key generation: {generation}");
     } else {
         println!("note: no DB at {db:?} — generation/audit bookkeeping skipped");
@@ -4461,6 +4434,53 @@ fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
     println!("new signer did: {new_did}");
     println!("re-provision the old generation's cards at leisure; a SECOND rotate orphans them.");
     Ok(())
+}
+
+fn record_key_rotation<'c>(
+    conn: &'c rusqlite::Connection,
+    new_did: &str,
+) -> Result<(rusqlite::Transaction<'c>, String), String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("begin the key rotation: {e}"))?;
+    let generation: String = tx
+        .query_row(
+            "INSERT INTO schema_meta(key, value) VALUES ('operator_key_generation', '1')
+             ON CONFLICT(key) DO UPDATE SET
+                 value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+             RETURNING value",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("bump key generation: {e}"))?;
+    brain_server::audit::record_tenant_checked(
+        &tx,
+        brain_server::audit::AuditKind::Auth,
+        "operator",
+        "identity:operator-signing-key",
+        brain_server::audit::AuditStatus::Ok,
+        &format!("key_rotation: generation {generation}, new signer {new_did}"),
+        brain_server::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("key rotation not audited: {e}; no key was moved"))?;
+    Ok((tx, generation))
+}
+
+fn swap_in_operator_key(current: &Path, prev: &Path, seed: &[u8; 32]) -> Result<(), String> {
+    std::fs::rename(current, prev).map_err(|e| format!("move current key to prev: {e}"))?;
+    std::fs::write(current, seed)
+        .map_err(|e| format!("write new {current:?}: {e}"))
+        .and_then(|()| set_mode_0600(current))
+        .map_err(|e| put_back_operator_key(current, prev, e))
+}
+
+fn put_back_operator_key(current: &Path, prev: &Path, cause: String) -> String {
+    match std::fs::rename(prev, current) {
+        Ok(()) => format!("{cause}. The old key is back at {current:?}; nothing was rotated"),
+        Err(e) => format!(
+            "{cause}. THE OLD KEY COULD NOT BE PUT BACK ({e}): it is at {prev:?} and must be \
+             moved to {current:?} by hand before anything signs"
+        ),
+    }
 }
 
 /// `brain anchor` — the OFF-HOST tamper witness (the "Notary" verb pair).
@@ -6141,7 +6161,7 @@ fn random_hex_token() -> String {
 
 fn cmd_key(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        return Err("usage: brain key <generate|list|prune> [...]".to_string());
+        return Err("usage: brain key <generate|list|prune|rotate> [...]".to_string());
     }
     let sub = args[0].as_str();
     let rest = &args[1..];
@@ -7973,7 +7993,7 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
     let receipt =
         brain_server::packs::uninstall::uninstall_pack(&mut conn, &pack_id, cli_unix_now())?;
     println!(
-        "uninstalled {pack_id}@{}: register row {} marked removed, audit row {:?} — \
+        "uninstalled {pack_id}@{}: register row {} marked removed, audit row {} — \
          the imported DATA stays (erasure: `brain source-delete`, `brain shred`)",
         receipt.version, receipt.register_id, receipt.audit_id
     );

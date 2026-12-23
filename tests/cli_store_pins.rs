@@ -485,6 +485,89 @@ fn key_rotate_refuses_a_stray_word_and_moves_no_key() {
     assert_eq!(count(&stores.named(), "audit_events"), 1);
 }
 
+fn assert_nothing_rotated(stores: &Stores, key: &OperatorKey) {
+    assert_eq!(std::fs::read(key.current()).expect("current"), [7u8; 32]);
+    assert!(!key.previous().exists());
+    let named = stores.named();
+    assert_eq!(count(&named, "audit_events"), 1);
+    assert_eq!(
+        count(&named, "schema_meta WHERE key = 'operator_key_generation'"),
+        0
+    );
+    assert!(chain_holds(&named));
+}
+
+fn refuse_the_rotation(refusal: &str) {
+    let stores = Stores::new();
+    let key = OperatorKey::plant(&stores);
+    Connection::open(stores.named())
+        .expect("open")
+        .execute_batch(refusal)
+        .expect("plant the refusal");
+    let out = key.rotate(&stores, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert_nothing_rotated(&stores, &key);
+}
+
+#[test]
+fn a_key_rotation_that_cannot_be_audited_moves_no_key() {
+    refuse_the_rotation(
+        "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+         BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;",
+    );
+}
+
+#[test]
+fn a_key_rotation_that_cannot_commit_puts_the_old_key_back() {
+    refuse_the_rotation(
+        "CREATE TABLE owed(id INTEGER REFERENCES knowledge(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER refuse_commit AFTER INSERT ON audit_events
+         BEGIN INSERT INTO owed VALUES (-1); END;",
+    );
+}
+
+#[test]
+fn a_key_rotation_that_cannot_move_the_key_records_nothing() {
+    let stores = Stores::new();
+    let key = OperatorKey::plant(&stores);
+    let mode = |bits| {
+        std::fs::set_permissions(&key.0, std::fs::Permissions::from_mode(bits)).expect("chmod")
+    };
+    mode(0o500);
+    let out = key.rotate(&stores, &[]);
+    mode(0o700);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert_nothing_rotated(&stores, &key);
+}
+
+#[test]
+fn a_key_rotation_without_a_store_moves_the_key_and_says_what_it_skipped() {
+    let stores = Stores::new();
+    let key = OperatorKey::plant(&stores);
+    std::fs::remove_file(stores.named()).expect("take the store away");
+    let out = key.rotate(&stores, &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("generation/audit bookkeeping skipped"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(std::fs::read(key.previous()).expect("previous"), [7u8; 32]);
+    assert_ne!(std::fs::read(key.current()).expect("current"), [7u8; 32]);
+    assert!(!stores.named().exists());
+}
+
+#[test]
+fn brain_key_alone_names_every_subcommand() {
+    let stores = Stores::new();
+    let out = stores.brain(&["key"]);
+    assert!(
+        said(&out).contains("generate|list|prune|rotate"),
+        "{}",
+        said(&out)
+    );
+}
+
 #[test]
 fn an_answer_is_bound_with_the_served_stores_key() {
     let stores = Stores::new();
