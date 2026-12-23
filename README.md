@@ -27,16 +27,37 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 
 **On a Mac (easiest):** download the app or the tools installer from [the releases page](https://github.com/stewardmem/stewardmem/releases/latest), then run StewardMem.
 
-**From source (macOS or Linux):**
+**From source (macOS or Linux):** first install the tools the build needs.
+
+- **Build tools.** On a Mac, `xcode-select --install`. On Linux, git and a C compiler (for example `sudo apt install git build-essential`).
+- **Rust 1.98 or newer**, through rustup. Open a new terminal afterwards so `cargo` is found:
+
+  ```sh
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **Node 24, 25 or 26** from [nodejs.org](https://nodejs.org/), then pnpm 12:
+
+  ```sh
+  npm install -g pnpm@12
+  ```
+
+Build and start it:
 
 ```sh
 git clone https://github.com/stewardmem/stewardmem.git
 cd stewardmem
 cargo build --release --features bench --bin brain-server --bin brain --bin mcp
+cd shell
+pnpm install
+pnpm build
+cd ..
 ./target/release/brain-server
 ```
 
-The server listens on `127.0.0.1:8765`, reachable only from your machine. The login token lands in `~/.config/brain-server/auth-token`. On a Mac, `scripts/install-service.sh` does the whole install for you.
+Then open `http://127.0.0.1:8765/app/` in your browser. Start the server from the `stewardmem` folder: it serves the web app from `shell/build`, relative to the folder it starts in. To start it from anywhere else, set `BRAIN_CLIENT_DIST` to the full path of `shell/build`. If the page says "client bundle not installed", the web app is not built or the server cannot find it.
+
+The server listens on `127.0.0.1:8765`, reachable only from your machine. With no token set, it asks for no login. To require one, put a token in a file only you can read and point `AUTH_TOKEN_FILE` at it; [Deployment](docs/deployment.md) shows how. On a Mac, `scripts/install-service.sh` does the whole install for you, the web app included.
 
 **Connect your tools:** the `mcp` binary is an MCP server, so Claude Desktop, Cursor, Windsurf and other MCP clients can use the memory directly. Anything else can talk to the REST API.
 
