@@ -31,7 +31,7 @@ export default defineConfig({
 		// e2e kernel runs on a DEDICATED port (never the operator's live
 		// 8765), while the built page's strict CSP meta pins the default
 		// origin only. The shipped artifact keeps the pin — the spec asserts
-		// it against build/index.html; the TEST context crosses its own
+		// it on the page it is served; the TEST context crosses its own
 		// origin. (Per-project: chromium bypasses; the webkit leg does NOT.)
 		bypassCSP: true
 	},
@@ -40,11 +40,13 @@ export default defineConfig({
 		// replaced underneath it: bake the DEDICATED e2e kernel origin as
 		// the API base (loopback-enforced; see e2e/global-setup.ts), then
 		// preview the fresh output.
-		command: 'pnpm build && pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort',
+		command:
+			'pnpm build && pnpm exec vite preview --config e2e/preview.config.ts --host 127.0.0.1 --port 4173 --strictPort',
 		port: 4173,
 		reuseExistingServer: false,
 		timeout: 120_000,
 		env: {
+			SHELL_BUILD_DIR: 'build-e2e',
 			// Mirrors e2e/global-setup.ts's E2E_KERNEL_PORT so the page's baked
 			// API base always matches the kernel this run booted.
 			VITE_BRAIN_API_BASE: `http://127.0.0.1:${process.env.E2E_KERNEL_PORT ?? 8799}`

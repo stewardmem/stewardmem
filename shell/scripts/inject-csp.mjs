@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const root = join(process.cwd(), 'build');
+const root = join(process.cwd(), process.env.SHELL_BUILD_DIR || 'build');
 
 function htmlFiles(dir) {
 	const out = [];

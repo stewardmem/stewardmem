@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -94,6 +94,39 @@ test('shell_ci_contract_is_fail_closed_clean_runner_and_e2e_gated', () => {
 	expect(playwrightConfig).toContain('bypassCSP: false');
 	expect(readme).toContain('>=24 <27');
 	expect(readme).toContain('Node 24');
+});
+
+test('the_e2e_run_leaves_the_folder_a_kernel_serves_alone', () => {
+	const ignored = readFileSync(join(shellRoot, '.gitignore'), 'utf8').split('\n');
+	const viteConfig = readFileSync(join(shellRoot, 'vite.config.ts'), 'utf8');
+	expect(ignored).toContain('build-e2e/');
+	expect(playwrightConfig).toContain("SHELL_BUILD_DIR: 'build-e2e'");
+	expect(playwrightConfig).toContain('vite preview --config e2e/preview.config.ts');
+	expect(viteConfig).toContain("pages: process.env.SHELL_BUILD_DIR || 'build'");
+
+	const root = mkdtempSync(join(tmpdir(), 'shell-policy-'));
+	try {
+		const page = (folder: string) => join(root, folder, 'index.html');
+		const inject = (folder: string) => {
+			const { status } = spawnSync('node', [join(shellRoot, 'scripts/inject-csp.mjs')], {
+				cwd: root,
+				env: { ...process.env, SHELL_BUILD_DIR: folder }
+			});
+			expect(status).toBe(0);
+		};
+		const carriesPolicy = (folder: string) =>
+			readFileSync(page(folder), 'utf8').includes('Content-Security-Policy');
+		for (const folder of ['build', 'build-e2e']) {
+			mkdirSync(join(root, folder));
+			writeFileSync(page(folder), '<html><head></head></html>');
+		}
+		inject('build-e2e');
+		expect([carriesPolicy('build-e2e'), carriesPolicy('build')]).toEqual([true, false]);
+		inject('');
+		expect(carriesPolicy('build')).toBe(true);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 /**

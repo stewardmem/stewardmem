@@ -39,8 +39,7 @@ export default defineConfig({
 			paths: { base: shellBase },
 			adapter: adapter({
 				fallback: 'index.html',
-				pages: 'build',
-				assets: 'build',
+				pages: process.env.SHELL_BUILD_DIR || 'build',
 				precompress: false,
 				strict: true
 			}),
