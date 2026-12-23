@@ -288,6 +288,7 @@
   "gate.refused.kernelExited": "De lokale kernel stopte tijdens het starten.",
   "gate.refused.stillStarting": "De lokale kernel is na twee minuten nog aan het starten. Er is niets gestopt. Probeer opnieuw om te controleren.",
   "gate.refused.serviceTimeout": "De achtergrondservice antwoordde niet binnen twee minuten. Er is niets gestopt. Probeer opnieuw om te controleren.",
+  "gate.refused.unanswered": "Poort 127.0.0.1:8765 is in gebruik, maar twee minuten lang antwoordde er niets. Het is niet gestopt. Probeer opnieuw om te controleren.",
   "gate.refused.spawnFailed": "De lokale kernel kon niet worden gestart.",
   "gate.refused.statusFailed": "De status van de lokale kernel kon niet worden gelezen.",
   "gate.refused.startFailed": "De lokale kernel kon niet worden gestart.",

@@ -714,3 +714,32 @@ test('a_kernel_that_exited_while_starting_is_named', async () => {
 	expect(refusal.textContent).toContain('stopped while it was starting');
 	expect(refusal.textContent).toContain('exit status: 3');
 });
+
+/**
+ * A held port that does not answer in time is a kernel still loading, not
+ * another program: the gate shows its starting state and keeps reading the
+ * status instead of refusing.
+ */
+test('a_silent_port_is_waited_for_and_never_called_foreign', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	bridge.statusQueue = [status({ state: 'refused', kind: 'unanswered', consentGranted: true })];
+	bridge.status = status({ state: 'ready', version: '1.29.23', consentGranted: true });
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByTestId('kernel-starting'), { timeout: 2_000 });
+	expect(screen.queryByTestId('kernel-refusal')).toBeNull();
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => screen.getByTestId('host-content'), { timeout: 2_000 });
+});
+
+test('a_port_silent_for_two_minutes_is_refused_as_silent', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	bridge.status = status({ state: 'refused', kind: 'unanswered', consentGranted: true });
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByTestId('kernel-starting'), { timeout: 2_000 });
+	for (let step = 0; step < 62; step += 1) await vi.advanceTimersByTimeAsync(2_000);
+	const refusal = screen.getByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('nothing answered');
+	expect(refusal.textContent).not.toContain('does not answer as a Brain kernel');
+});

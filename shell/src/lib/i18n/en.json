@@ -288,6 +288,7 @@
   "gate.refused.kernelExited": "The local kernel stopped while it was starting.",
   "gate.refused.stillStarting": "The local kernel is still starting after two minutes. Nothing was stopped. Retry to check again.",
   "gate.refused.serviceTimeout": "The background service did not answer within two minutes. Nothing was stopped. Retry to check again.",
+  "gate.refused.unanswered": "Port 127.0.0.1:8765 is held, but nothing answered for two minutes. It was not stopped. Retry to check again.",
   "gate.refused.spawnFailed": "The local kernel could not be started.",
   "gate.refused.statusFailed": "The local kernel's state could not be read.",
   "gate.refused.startFailed": "The local kernel could not be started.",

@@ -237,6 +237,9 @@ pub enum ContractError {
     ForeignListener {
         port: u16,
     },
+    Unanswered {
+        port: u16,
+    },
     /// Every port in `OWN_PORTS` is held by something that is not this app's
     /// kernel. Nothing was used or stopped.
     NoFreePort,
@@ -279,6 +282,7 @@ impl ContractError {
             Self::InsecureAuthFile { .. } => "insecureAuthFile",
             Self::Filesystem { .. } => "filesystem",
             Self::ForeignListener { .. } => "foreign",
+            Self::Unanswered { .. } => "unanswered",
             Self::NoFreePort => "noFreePort",
             Self::InconsistentVersions { .. } => "inconsistent",
             Self::VersionMismatch { .. } => "mismatch",
@@ -318,6 +322,10 @@ impl std::fmt::Display for ContractError {
             Self::ForeignListener { port } => write!(
                 f,
                 "the listener on {BIND}:{port} is not a Brain kernel; it was not stopped"
+            ),
+            Self::Unanswered { port } => write!(
+                f,
+                "the port {BIND}:{port} is held but nothing answered in time; it was not stopped"
             ),
             Self::NoFreePort => write!(
                 f,
@@ -542,6 +550,7 @@ impl StatusDto {
             ContractError::ConsentRefused
             | ContractError::TokenUnavailable
             | ContractError::ForeignListener { .. }
+            | ContractError::Unanswered { .. }
             | ContractError::NoFreePort => {}
         }
         dto
@@ -662,19 +671,28 @@ pub fn probe(port: u16, timeout: Duration) -> ProbeOutcome {
     }
 
     let mut raw = Vec::new();
-    if (&mut stream)
+    let ended = (&mut stream)
         .take(MAX_RESPONSE_BYTES as u64)
         .read_to_end(&mut raw)
-        .is_err()
-        && raw.is_empty()
-    {
-        // The peer held the connection and said nothing before the timeout.
-        return ProbeOutcome::Unanswered;
-    }
-    if raw.is_empty() {
+        .is_ok();
+    if raw.is_empty() || !(ended || whole_answer(&raw)) {
+        // Nothing, or an answer cut off by the timeout: silence, not a
+        // wrong answer.
         return ProbeOutcome::Unanswered;
     }
     parse_health(&String::from_utf8_lossy(&raw))
+}
+
+fn whole_answer(raw: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(raw);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    head.split("\r\n")
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .is_some_and(|length| body.len() >= length)
 }
 
 fn parse_health(raw: &str) -> ProbeOutcome {
@@ -1078,6 +1096,19 @@ pub fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// lives HERE, at the preflight, and `wait_bounded` still requires EXACT for
 /// a kernel this process spawned itself (a fresh child answering another
 /// version is a sealing defect, not an upgrade).
+pub const PROBE_ATTEMPTS: usize = 3;
+
+pub fn probe_until_answered(mut probe_once: impl FnMut() -> ProbeOutcome) -> ProbeOutcome {
+    let mut outcome = probe_once();
+    for _ in 1..PROBE_ATTEMPTS {
+        if outcome != ProbeOutcome::Unanswered {
+            break;
+        }
+        outcome = probe_once();
+    }
+    outcome
+}
+
 pub fn preflight(expected: &str, outcome: ProbeOutcome, sidecar: &Path) -> Preflight {
     match outcome {
         ProbeOutcome::Probe(probe) => match decide(expected, &probe) {
@@ -1098,11 +1129,10 @@ pub fn preflight(expected: &str, outcome: ProbeOutcome, sidecar: &Path) -> Prefl
         },
         ProbeOutcome::Foreign => Preflight::Refuse(ContractError::ForeignListener { port: PORT }),
         ProbeOutcome::Unanswered => {
-            // A held port is never spawned over, whatever is holding it. The
-            // refusal is the same shape as a foreign listener's: from outside
-            // the contract, a port that does not answer as a Brain kernel is
-            // not ours to touch.
-            Preflight::Refuse(ContractError::ForeignListener { port: PORT })
+            // A held port is never spawned over, whatever is holding it. A
+            // port that stays silent is named as silent, not as foreign: a
+            // kernel still loading looks exactly like this.
+            Preflight::Refuse(ContractError::Unanswered { port: PORT })
         }
         ProbeOutcome::Inconsistent { header, body } => {
             Preflight::Refuse(ContractError::InconsistentVersions { header, body })
@@ -1900,7 +1930,7 @@ pub fn status(app: &AppHandle) -> StatusDto {
         ProbeOutcome::NotRunning
     };
     #[cfg(not(feature = "mas"))]
-    let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
+    let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
         Preflight::Attach { version } => StatusDto::ready(&version, &paths, consent),
         Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
@@ -1947,7 +1977,7 @@ pub fn start_with_paths(
 
     #[cfg(not(feature = "mas"))]
     {
-        let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
+        let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
         match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
             Preflight::Attach { version } => {
                 StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir))

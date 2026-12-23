@@ -758,10 +758,10 @@ fn a_silent_listener_is_refused_before_any_start() {
     let present = scratch.path().join("brain-server");
     fs::write(&present, b"stub").expect("write stub binary");
     match sidecar::preflight("1.29.23", outcome, &present) {
-        Preflight::Refuse(ContractError::ForeignListener { port: seen }) => {
+        Preflight::Refuse(ContractError::Unanswered { port: seen }) => {
             assert_eq!(seen, PORT);
         }
-        other => panic!("a held port must refuse, got {other:?}"),
+        other => panic!("a held port that is silent must refuse as unanswered, got {other:?}"),
     }
 }
 
@@ -2115,4 +2115,92 @@ fn a_dead_child_is_not_started_by_another_kernels_answer() {
         panic!("the dead child is named: {outcome:?}");
     };
     assert_eq!(exit, "exit status: 1");
+}
+
+fn answering(reply: &'static [u8], hold: Duration) -> (u16, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(reply);
+            std::thread::sleep(hold);
+        }
+    });
+    (port, server)
+}
+
+/// A kernel busy enough to send its head but not its body within the probe's
+/// window gave a cut-off body, and the cut-off body read as "not a Brain
+/// kernel". An answer that never finished is silence.
+#[test]
+fn a_cut_off_health_answer_is_unanswered_not_foreign() {
+    let (port, server) = answering(
+        b"HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\ncontent-length: 40\r\n\r\n{\"status\":\"ok\"",
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        sidecar::probe(port, Duration::from_millis(200)),
+        ProbeOutcome::Unanswered
+    );
+    server.join().ok();
+}
+
+/// A complete answer from a server that keeps the connection open is still
+/// judged on what it said.
+#[test]
+fn a_complete_answer_on_a_kept_connection_is_still_judged() {
+    let (port, server) = answering(
+        b"HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\ncontent-length: 33\r\n\r\n{\"status\":\"ok\",\"version\":\"1.0.0\"}",
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        sidecar::probe(port, Duration::from_millis(200)),
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        })
+    );
+    server.join().ok();
+}
+
+/// The start check asks again while the port is held but silent, and stops
+/// at the first real answer.
+#[test]
+fn the_start_check_asks_a_silent_port_three_times() {
+    let mut answers = vec![
+        ProbeOutcome::Unanswered,
+        ProbeOutcome::Unanswered,
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        }),
+    ]
+    .into_iter();
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        answers.next().expect("an answer")
+    });
+    assert!(matches!(outcome, ProbeOutcome::Probe(_)));
+    assert_eq!(asked, 3);
+
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        ProbeOutcome::Unanswered
+    });
+    assert_eq!((outcome, asked), (ProbeOutcome::Unanswered, 3));
+
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        ProbeOutcome::NotRunning
+    });
+    assert_eq!((outcome, asked), (ProbeOutcome::NotRunning, 1));
+    assert_eq!(
+        ContractError::Unanswered { port: PORT }.kind(),
+        "unanswered"
+    );
 }

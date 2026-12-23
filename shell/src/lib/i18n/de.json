@@ -288,6 +288,7 @@
   "gate.refused.kernelExited": "Der lokale Kernel wurde beendet, während er startete.",
   "gate.refused.stillStarting": "Der lokale Kernel startet nach zwei Minuten immer noch. Nichts wurde beendet. Erneut versuchen, um nachzusehen.",
   "gate.refused.serviceTimeout": "Der Hintergrunddienst hat innerhalb von zwei Minuten nicht geantwortet. Nichts wurde beendet. Erneut versuchen, um nachzusehen.",
+  "gate.refused.unanswered": "Port 127.0.0.1:8765 ist belegt, aber zwei Minuten lang hat nichts geantwortet. Es wurde nicht beendet. Erneut versuchen, um nachzusehen.",
   "gate.refused.spawnFailed": "Der lokale Kernel konnte nicht gestartet werden.",
   "gate.refused.statusFailed": "Der Zustand des lokalen Kernels konnte nicht gelesen werden.",
   "gate.refused.startFailed": "Der lokale Kernel konnte nicht gestartet werden.",

@@ -116,6 +116,8 @@
 				return m['gate.refused.stillStarting']();
 			case 'serviceTimeout':
 				return m['gate.refused.serviceTimeout']();
+			case 'unanswered':
+				return m['gate.refused.unanswered']();
 			case 'spawnFailed':
 				return m['gate.refused.spawnFailed']();
 			case 'statusFailed':
@@ -190,6 +192,10 @@
 				await start(true);
 				return;
 			}
+			if (silent(status)) {
+				if (await answeredWithin(invoke)) await check();
+				return;
+			}
 			gate = refusedFrom(status);
 		} catch (error) {
 			gate = {
@@ -201,6 +207,26 @@
 	}
 
 	type Invoker = typeof import('@tauri-apps/api/core').invoke;
+
+	function silent(status: KernelStatus): boolean {
+		return status.state === 'refused' && status.kind === 'unanswered';
+	}
+
+	/** A held port that does not answer in time is a kernel still loading:
+	 * the status is read again every 2 s, for at most 2 minutes. */
+	async function answeredWithin(invoke: Invoker): Promise<boolean> {
+		const deadline = Date.now() + START_LIMIT_MS;
+		for (;;) {
+			gate = { phase: 'starting' };
+			await new Promise((res) => setTimeout(res, START_POLL_MS));
+			const status = (await invoke('kernel_status')) as KernelStatus;
+			if (!silent(status)) return true;
+			if (Date.now() >= deadline) {
+				gate = refusedFrom(status);
+				return false;
+			}
+		}
+	}
 
 	// W-T2 — the machine's report beside the ONE choice. An older core
 	// without the command is no cards and A stands (today's behavior); the
@@ -381,6 +407,10 @@
 					return;
 				}
 				gate = { phase: 'ready' };
+				return;
+			}
+			if (silent(result)) {
+				if (await answeredWithin(invoke)) await check();
 				return;
 			}
 			gate = refusedFrom(result);
