@@ -201,11 +201,19 @@ it is the one launchd runs under the app's own label (the listener's pid from
 `com.stewardmem.shell.service`); then it says the service is already
 installed. An install that finds the agent loaded waits for it to answer with
 the sealed version before it says so, and names a service that does not.
+Install, reload and kickstart take an answer as the service's only when the
+listener's pid is the agent's; another kernel of the same version is named
+as holding the port. An install stops the app's own kernel whenever it is
+alive, even before it has bound the port. A reload waits up to 30 s for its
+bootout (the kernel drains until its last connection closes); one that
+outlasts that is reported as stopped, since nothing starts the agent again.
 
 Every wait for the service is 30 s, or 60 s while reranking is on. A wait
-that runs out while `launchctl list` still shows the agent's pid is
-`starting`: the kernel is loading (a cold boot of a 4-core VM took 32 to
-38 s with reranking on), so it is never a failure and never booted out. An
+that runs out while `launchctl list` still shows the agent's pid, beside a
+last exit of 0 (it never exited) or of our own stop or kickstart (-15, -9),
+is `starting`: the kernel is loading (a cold boot of a 4-core VM took 32 to
+38 s with reranking on), so it is never a failure and never booted out. A
+pid beside an error exit or an abort is a crash loop, not a start. An
 install boots its agent out only when it answers with another version or
 has exited.
 
