@@ -678,7 +678,7 @@
   "settings.grants.refused": "Dat is niet gelukt: {reason}",
   "settings.privacy.heading": "Wat StewardMem mag lezen",
   "settings.privacy.hint": "StewardMem leest alleen de mappen die hier staan. Verwijder je er een, dan wordt die niet meer gelezen.",
-  "settings.privacy.storeOnly": "Een map importeren kan in de versie die je direct downloadt; de App Store-editie bewaart een kopie van de records als bestanden.",
+  "settings.privacy.storeOnly": "Een map importeren en een kopie van de records als bestanden bewaren kan in de versie die je direct downloadt.",
   "settings.mirror.heading": "Een kopie van mijn records als bestanden bewaren",
   "settings.mirror.disclosure": "Bestanden in deze map kunnen worden gelezen door elke app die je toestaat, en Spotlight indexeert hun tekst.",
   "settings.mirror.copy": "StewardMem schrijft deze map. Een bestand dat je hier wijzigt, wordt bij de volgende synchronisatie teruggezet.",

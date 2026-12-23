@@ -389,3 +389,44 @@ fn a_report_past_its_bound_is_not_parsed() {
     assert_eq!(outcome.exit_code, Some(0));
     assert_eq!(outcome.report, None);
 }
+
+#[test]
+fn copy_ends_the_store_build_holds_the_reporting_items_only() {
+    let mut held = Vec::new();
+    let mut direct_only = false;
+    for line in include_str!("jobs_report.rs").lines() {
+        if line == "#[cfg(not(feature = \"mas\"))]" {
+            direct_only = true;
+        } else if line.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let item = line
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ");
+            if !direct_only && !item.starts_with("use ") {
+                held.push(
+                    item.split(['(', '{', ':', ';'])
+                        .next()
+                        .unwrap_or(item)
+                        .trim(),
+                );
+            }
+            direct_only = false;
+        }
+    }
+    assert_eq!(
+        held,
+        [
+            "const MAX_PHASE_BYTES",
+            "const REPORT_TIMEOUT",
+            "const MAX_ANSWER_BYTES",
+            "struct Progress",
+            "enum JobReportError",
+            "impl JobReportError",
+            "struct Job",
+            "fn is_phase",
+            "fn send",
+            "fn start",
+            "fn report",
+            "fn finish",
+        ]
+    );
+}

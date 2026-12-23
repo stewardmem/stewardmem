@@ -63,7 +63,7 @@ fn index(grant: &str, root: &str, files: &[(i64, &str)]) -> Index {
 #[derive(Default)]
 struct Fake {
     imported: Vec<String>,
-    refuse_revoke: bool,
+    refuse_revoke: &'static [&'static str],
     calls: RefCell<Vec<String>>,
     seen_at_revoke: RefCell<Vec<Vec<String>>>,
     watch: Option<String>,
@@ -96,7 +96,7 @@ impl Ledger for Fake {
     fn revoke(&self, id: &str) -> Result<(), String> {
         self.calls.borrow_mut().push(format!("revoke {id}"));
         self.seen_at_revoke.borrow_mut().push(self.listing());
-        if self.refuse_revoke && id == OLD {
+        if self.refuse_revoke.contains(&id) {
             return Err("grant_unreachable".to_string());
         }
         Ok(())
@@ -161,7 +161,7 @@ fn a_first_folder_that_cannot_be_left_keeps_its_grant_and_the_new_one_is_taken_b
     let dirs = Dirs::under(&base.join("data"));
     save(&dirs.index, &index(OLD, &first, &[(1, "garden-1.md")])).expect("index");
     let ledger = Fake {
-        refuse_revoke: true,
+        refuse_revoke: &[OLD],
         ..Fake::default()
     };
 
@@ -181,6 +181,51 @@ fn a_first_folder_that_cannot_be_left_keeps_its_grant_and_the_new_one_is_taken_b
     assert!(
         kept.files.is_empty(),
         "the removed file left the index: {kept:?}"
+    );
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn copy_ends_name_the_grant_left_behind() {
+    let base = scratch("left-behind");
+    let first = folder(&base, "First");
+    let second = folder(&base, "Second");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &index(OLD, &first, &[])).expect("index");
+    let ledger = Fake {
+        refuse_revoke: &[OLD, NEW],
+        ..Fake::default()
+    };
+
+    assert_eq!(
+        adopt(&ledger, &dirs, &second),
+        Err(format!(
+            "mirror_grant_left: id {NEW}, reason grant_unreachable"
+        ))
+    );
+    let kept = load(&dirs.index).expect("reads").expect("kept");
+    assert_eq!(kept.grant_id, OLD);
+
+    let shut = PathBuf::from(folder(&base, "shut"));
+    let sealed = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).expect("mode");
+    sealed(0o500);
+    let refused = [&[NEW][..], &[]].map(|refuse_revoke| {
+        let ledger = Fake {
+            refuse_revoke,
+            ..Fake::default()
+        };
+        adopt(&ledger, &Dirs::under(&shut), &second)
+    });
+    sealed(0o700);
+    assert_eq!(
+        refused,
+        [
+            Err(format!(
+                "mirror_grant_left: id {NEW}, reason mirror_index_unwritable"
+            )),
+            Err("mirror_index_unwritable".to_string())
+        ],
+        "a grant that was taken back is not said to be left"
     );
     fs::remove_dir_all(&base).ok();
 }

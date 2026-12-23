@@ -287,8 +287,9 @@ had files not read.
 
 Settings › General › **What StewardMem can read** lists every live grant of
 kind `workspace` or `export` (`GET /grants`), with its light, **Remove** and,
-on the direct channel, **Add a folder…**. The store edition says that
-importing a folder is on the direct download. In the app, one sentence chosen
+on the direct channel, **Add a folder…**. The store edition says: "Importing a
+folder and keeping a copy of records as files are available on the direct
+download." In the app, one sentence chosen
 by the macOS version says what to expect (from 27.3, macOS may offer to limit
 StewardMem to folders you choose, and choosing folders is the right answer),
 and **Open Privacy & Security** opens that pane through `open_external_url`,
@@ -321,8 +322,11 @@ Importing a folder stays on the direct download.
 choice as a grant of kind `export`. One `export` grant is live at a time:
 choosing another folder records the new grant first, then removes the files
 StewardMem wrote in the first folder, then revokes the first grant; when the
-first cannot be left, the new grant is taken back. The app's list of what it
-wrote is `mirror_index.json` in the app data folder (mode 0600, rewritten
+first cannot be left, the new grant is taken back. When the kernel does not take
+it back either, the refusal names the access that was left behind and why the
+folder was not used (`mirror_grant_left: id <id>, reason <code>`); the grant
+stays under **What StewardMem can read**, where **Remove** ends it. The app's
+list of what it wrote is `mirror_index.json` in the app data folder (mode 0600, rewritten
 whole beside itself and renamed into place). A file is removed only when it
 is in that list, lies inside the folder with no linked part on the way, and
 is a regular file; anything else is left and counted. A folder that is
@@ -374,8 +378,8 @@ files and Spotlight indexes their text, and that a file changed there is
 put back at the next sync. **Stop keeping a copy** (`mirror_stop`) removes
 the files StewardMem wrote, revokes the grant and says how many it
 removed and how many it left. The section refreshes when a `mirror` job
-finishes. The store edition shows one line instead: the copy is available
-on the direct download.
+finishes. The store edition shows one line instead: "Keeping a copy of records
+as files is available on the direct download."
 
 ### Siri & Spotlight
 

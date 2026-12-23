@@ -678,7 +678,7 @@
   "settings.grants.refused": "No ha funcionado: {reason}",
   "settings.privacy.heading": "Lo que StewardMem puede leer",
   "settings.privacy.hint": "StewardMem solo lee las carpetas de esta lista. Si quitas una, no se vuelve a leer.",
-  "settings.privacy.storeOnly": "Importar una carpeta está disponible en la descarga directa; la edición de la App Store guarda una copia de los registros como archivos.",
+  "settings.privacy.storeOnly": "Importar una carpeta y guardar una copia de los registros como archivos están disponibles en la descarga directa.",
   "settings.mirror.heading": "Guardar una copia de mis registros como archivos",
   "settings.mirror.disclosure": "Cualquier app que permitas puede leer los archivos de esta carpeta, y Spotlight indexará su texto.",
   "settings.mirror.copy": "StewardMem escribe esta carpeta. Un archivo que cambies aquí se restaura en la próxima sincronización.",

@@ -309,13 +309,12 @@ pub fn adopt(ledger: &impl Ledger, dirs: &Dirs, root: &str) -> Result<(), String
         return Err("mirror_folder_imported".to_string());
     }
     let id = ledger.record(root)?;
-    let adopted = old
-        .map_or(Ok(()), |old| leave(ledger, dirs, &old).map(drop))
-        .and_then(|()| save(&dirs.index, &Index::fresh(&id, root)));
-    if adopted.is_err() {
-        ledger.revoke(&id).ok();
-    }
-    adopted
+    old.map_or(Ok(()), |old| leave(ledger, dirs, &old).map(drop))
+        .and_then(|()| save(&dirs.index, &Index::fresh(&id, root)))
+        .map_err(|reason| match ledger.revoke(&id) {
+            Ok(()) => reason,
+            Err(_) => format!("mirror_grant_left: id {id}, reason {reason}"),
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -678,7 +678,7 @@
   "settings.grants.refused": "That did not work: {reason}",
   "settings.privacy.heading": "What StewardMem can read",
   "settings.privacy.hint": "StewardMem reads only the folders listed here. Remove one and it is not read again.",
-  "settings.privacy.storeOnly": "Importing a folder is available on the direct download; the App Store edition keeps a copy of records as files.",
+  "settings.privacy.storeOnly": "Importing a folder and keeping a copy of records as files are available on the direct download.",
   "settings.mirror.heading": "Keep a copy of my records as files",
   "settings.mirror.disclosure": "Files in this folder can be read by any app you allow, and Spotlight will index their text.",
   "settings.mirror.copy": "StewardMem writes this folder. A file you change here is put back at the next sync.",

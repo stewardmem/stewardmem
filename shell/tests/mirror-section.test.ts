@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
@@ -132,6 +133,32 @@ describe('keep a copy of my records as files', () => {
 		expect(screen.queryByTestId('settings-mirror-choose')).toBeNull();
 		expect(screen.queryByTestId('settings-mirror-line')).toBeNull();
 		expect(core.calls).toEqual(['mirror_status']);
+	});
+
+	test('copy_ends_the_store_sentence_names_what_is_absent', () => {
+		const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
+		expect(read('../src-tauri/src/mirror.rs'), 'the sentence says the copy is off').toContain(
+			'pub fn mirror_on_store() -> bool {\n    false\n}'
+		);
+		const direct = {
+			en: ['direct download', 'copy of records as files'],
+			de: ['direkt geladenen Ausgabe', 'Kopie der Einträge als Dateien'],
+			es: ['descarga directa', 'copia de los registros como archivos'],
+			fr: ['version téléchargée directement', 'copie des enregistrements en fichiers'],
+			nl: ['versie die je direct downloadt', 'kopie van de records als bestanden']
+		};
+		const docs = read('../../docs/shell.md').replace(/\s+/g, ' ');
+		for (const [locale, [where, what]] of Object.entries(direct)) {
+			const catalog = JSON.parse(read(`../src/lib/i18n/${locale}.json`)) as Record<string, string>;
+			const both = catalog['settings.privacy.storeOnly'] ?? '';
+			const copy = catalog['settings.mirror.store'] ?? '';
+			for (const sentence of [both, copy]) {
+				expect(sentence, locale).toContain(where);
+				expect(sentence, locale).toContain(what);
+				expect(sentence, locale).not.toMatch(/App.Store/);
+				if (locale === 'en') expect(docs).toContain(sentence);
+			}
+		}
 	});
 
 	test('a_store_build_with_the_copy_offers_the_folder', async () => {
