@@ -40,3 +40,22 @@ test('the five link shapes land on their pages', async ({ page }) => {
 
 	expect(errors).toEqual([]);
 });
+
+test('a_capture_canary_stays_text', async ({ page }) => {
+	const canary = ['<img src=x onerror=alert(1)>', '', '```html', '<script>alert(2)</script>', '```'].join('\n');
+	const fired: string[] = [];
+	page.on('dialog', (dialog) => {
+		fired.push(dialog.message());
+		void dialog.dismiss();
+	});
+	page.on('pageerror', (error) => fired.push(error.message));
+
+	await page.goto(`/app/?${new URLSearchParams({ capture: canary }).toString()}`);
+	await expect(page.getByTestId('chat-composer')).toHaveValue(canary);
+	await expect(page).toHaveURL(/\/app\/?$/);
+	await page.waitForLoadState('networkidle');
+
+	expect(fired).toEqual([]);
+	await expect(page.locator('img[src="x"]')).toHaveCount(0);
+	await expect(page.getByTestId('chat-code-block')).toHaveCount(0);
+});

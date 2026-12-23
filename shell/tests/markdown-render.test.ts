@@ -122,6 +122,35 @@ describe('the markdown document render', () => {
 		const rawText = container.textContent?.includes('<img') ?? false;
 		expect(imgs.length > 0 || rawText).toBe(true);
 	});
+
+	it('mermaid_renders_an_onclick_inert', async () => {
+		const { container } = render(Markdown, {
+			md: [
+				'```mermaid',
+				'%%{init: {"securityLevel": "loose", "dompurifyConfig": {"ADD_ATTR": ["onclick"]}}}%%',
+				'flowchart TB',
+				`  a["<b onclick='alert(1)'>bold words</b>"] --> b`,
+				'  click a call alert(1)',
+				'  click b href "javascript:alert(1)"',
+				'```'
+			].join('\n')
+		});
+		const island = await waitFor(
+			() => {
+				const found = container.querySelector('[data-testid="mermaid-render"]');
+				expect(found).not.toBeNull();
+				return found as HTMLElement;
+			},
+			{ timeout: 10_000 }
+		);
+		expect(island.querySelector('svg b')?.textContent).toBe('bold words');
+		expect([...island.children].map((element) => element.tagName)).toEqual(['svg']);
+		expect(document.querySelectorAll('svg')).toHaveLength(1);
+
+		const attributes = [...document.querySelectorAll('*')].flatMap((element) => [...element.attributes]);
+		expect(attributes.filter(({ name }) => /^on/i.test(name)).map(({ name }) => name)).toEqual([]);
+		expect(attributes.filter(({ value }) => /javascript:/i.test(value)).map(({ name }) => name)).toEqual([]);
+	});
 });
 
 describe('the streaming law', () => {
