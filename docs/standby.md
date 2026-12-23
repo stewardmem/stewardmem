@@ -10,7 +10,7 @@ automatic, and no page claims otherwise.
 All four run against copies. They never touch the live database except to
 read from it.
 
-- `brain standby start --to <dir> [--interval-secs 30] [--passphrase-file PATH]`
+- `brain standby start --to <dir> [--interval-secs 30] [--passphrase-file PATH] [--db PATH]`
   loops: checkpoint the live DB, write an encrypted base image, copy the
   newest WAL chunk encrypted, then write the signed manifest last. A cycle
   interrupted halfway heals on the next cycle. Three failed cycles in a row
@@ -23,7 +23,7 @@ read from it.
   the exact manifest bytes plus artifact hashes) and prints cycle age,
   cycles behind, worst-case RPO, sizes, and integrity. Tampering exits 1.
 - `brain standby promote-check --from <dir> [--passphrase-file PATH]
-  [--expected-signer DID]` rehearses a promote into a temp directory:
+  [--expected-signer DID] [--db PATH]` rehearses a promote into a temp directory:
   decrypt, restore, open, integrity check. Prints measured RTO/RPO and
   PASS or fail.
 

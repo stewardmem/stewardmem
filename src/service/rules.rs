@@ -27,7 +27,7 @@
 //! evaluation seam, and it gets its own round when that seam names its
 //! shape. The door does not guess it.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::packs::RuleRow;
 
@@ -67,6 +67,17 @@ pub fn insert_outcome(
     actor: &str,
     row: &RuleRow,
 ) -> Result<InsertOutcome, String> {
+    if !conn.is_autocommit() {
+        return write_and_audit(conn, actor, row);
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("rules begin: {e}"))?;
+    let outcome = write_and_audit(&tx, actor, row)?;
+    tx.commit().map_err(|e| format!("rules commit: {e}"))?;
+    Ok(outcome)
+}
+
+fn write_and_audit(conn: &Connection, actor: &str, row: &RuleRow) -> Result<InsertOutcome, String> {
     let existing: Option<(i64, i64)> = conn
         .query_row(
             "SELECT id, revision FROM rules
@@ -134,14 +145,21 @@ pub fn insert_outcome(
     // jurisdiction-law writes without mining; the body rides the chain as a
     // hash only. A skipped replay writes no evidence, because nothing
     // happened.
-    crate::audit::record(
+    crate::audit::record_tenant_checked(
         conn,
         crate::audit::AuditKind::Rules,
         actor,
         &format!("rule:{}:{}:{}", row.jurisdiction, row.subject, row.rule_key),
         crate::audit::AuditStatus::Ok,
         &format!("revision:{}", row.revision),
-    );
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| {
+        format!(
+            "rule '{}:{}:{}' not audited: {e}",
+            row.jurisdiction, row.subject, row.rule_key
+        )
+    })?;
     Ok(InsertOutcome::Landed(id))
 }
 
