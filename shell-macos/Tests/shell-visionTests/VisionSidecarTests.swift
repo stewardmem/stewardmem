@@ -231,7 +231,9 @@ final class VisionSidecarTests: XCTestCase {
     /// the protocol doc — the doc and the wire cannot drift silently.
     func testProtocolDocNamesEveryCode() {
         let doc = protocolDoc
-        for code in ["bad_request", "raster_failed", "ocr_page_failed", "ocr_assets_unavailable"] {
+        for code in [
+            "bad_request", "raster_failed", "document_too_large", "ocr_page_failed", "ocr_assets_unavailable",
+        ] {
             XCTAssertTrue(doc.contains("`\(code)`"), "the protocol doc names \(code)")
         }
         XCTAssertTrue(
