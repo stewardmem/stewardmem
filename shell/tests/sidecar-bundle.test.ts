@@ -288,6 +288,13 @@ function makeFixture(): Fixture {
 		'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>brain-shell</string></dict></plist>\n'
 	);
 	writeFileSync(join(bundle, 'Contents', 'Resources', 'note.txt'), 'not a Mach-O either\n');
+	const metadata = join(bundle, 'Contents', 'Resources', 'Metadata.appintents');
+	mkdirSync(metadata);
+	const actions = ['AddJournalRecordIntent', 'FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent'];
+	writeFileSync(
+		join(metadata, 'extract.actionsdata'),
+		JSON.stringify({ actions: Object.fromEntries(actions.map((name) => [name, {}])) })
+	);
 
 	const specs: Array<{ name: string; target: string; bytes: Buffer }> = [
 		{ name: 'brain-server-aarch64-apple-darwin', target: 'aarch64-apple-darwin', bytes: thin('arm64') },
@@ -382,6 +389,21 @@ test('the_walker_finds_every_mach_o_by_path_not_by_line', () => {
 	);
 	expect(census).toHaveLength(2);
 	expect(text).toContain('ok — bundle seal, 2 Mach-O files');
+});
+
+test('the_walker_names_every_action_the_bundle_lost', () => {
+	const fixture = makeFixture();
+	const metadata = join(fixture.bundle, 'Contents/Resources/Metadata.appintents/extract.actionsdata');
+	writeFileSync(metadata, JSON.stringify({ actions: { FindNoteIntent: {}, OpenRecordIntent: {} } }));
+	const short = verify(fixture.bundle, fixture.staged);
+	expect(short.status).toBe(1);
+	for (const name of ['AddJournalRecordIntent', 'OpenAppIntent', 'SaveNoteIntent']) {
+		expect(output(short)).toContain(`FAIL siri_intent_missing ${name}`);
+	}
+	rmSync(metadata);
+	const without = verify(fixture.bundle, fixture.staged);
+	expect(without.status).toBe(1);
+	expect(output(without)).toContain('FAIL siri_intents_unreadable');
 });
 
 test('the_walker_names_the_unsigned_mach_o_and_reds', () => {

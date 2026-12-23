@@ -20,6 +20,7 @@ import {
 	mustBeWeak,
 	placeAnswers,
 	processorArgs,
+	siriFailures,
 	stage,
 	verifyFailures
 } from '../scripts/native.mjs';
@@ -219,6 +220,62 @@ describe('what was staged', () => {
 	);
 });
 
+describe('what Siri reads', () => {
+	const clean = JSON.stringify({ summary: { findingCount: 0 }, findings: [], suppressed: [] });
+	const said = (stdout: string, status = 0) => () => ({ status, stdout, stderr: '', signal: null, error: undefined });
+	const bundle = (name: string) => {
+		const app = join(fresh(name), 'Shell.app');
+		const metadata = join(app, 'Contents/Resources/Metadata.appintents');
+		mkdirSync(metadata, { recursive: true });
+		return { app, file: join(metadata, 'extract.actionsdata') };
+	};
+	const five = ['AddJournalRecordIntent', 'FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent'];
+	const naming = (names: string[], protocols: string[] = []) =>
+		JSON.stringify({ actions: Object.fromEntries(names.map((name) => [name, { systemProtocols: protocols }])) });
+	const tool = ['com.apple.link.systemProtocol.ToolIntent'];
+
+	test('is every action by name, and the analyzer finished with nothing to say', () => {
+		const { app, file } = bundle('names');
+		expect(siriFailures(app, said(clean)).join()).toContain('siri_intents_unreadable');
+		writeFileSync(file, naming(five));
+		expect(siriFailures(app, said(clean))).toEqual([]);
+		writeFileSync(file, naming(five.slice(1)));
+		expect(siriFailures(app, said(clean))).toEqual(['siri_intent_missing AddJournalRecordIntent']);
+		writeFileSync(file, naming(five, tool));
+		expect(siriFailures(app, said(clean))).toEqual(['siri_intent_missing SearchInAppIntent']);
+		writeFileSync(file, naming([...five, 'SearchInAppIntent'], tool));
+		expect(siriFailures(app, said(clean))).toEqual([]);
+
+		const one = { rule: 'SMA202', subject: 'FindNoteIntent.about', message: 'no description' };
+		const told = (change: object) => said(JSON.stringify({ ...JSON.parse(clean), ...change }));
+		for (const loud of [
+			told({ summary: { findingCount: 1 }, findings: [one] }),
+			told({ summary: { findingCount: 1 } }),
+			told({ findings: [one] }),
+			told({ suppressed: [one] }),
+			told({ summary: {} }),
+			said(clean, 1),
+			said('')
+		]) {
+			expect(siriFailures(app, loud).join()).toContain('siri_findings');
+		}
+	});
+
+	const analyzer = mac && spawnSync('xcrun', ['--find', 'sirimetadataanalyzer']).status === 0;
+	test.runIf(analyzer && kitTarget(sdk || '0.0') === 'real')('a planted finding is refused, and the kit has none', () => {
+		const binaries = fresh('siri');
+		stage({ binaries });
+		const { app, file } = bundle('planted');
+		placeAnswers({ app, binaries });
+		expect(siriFailures(app)).toEqual([]);
+		const told = readFileSync(file, 'utf8');
+		const words = 'What the note is about, in a few words.';
+		expect(told).toContain(words);
+		writeFileSync(file, told.replace(words, ''));
+		expect(siriFailures(app).join()).toMatch(/siri_findings: SMA\d+ FindNoteIntent\.about/);
+	});
+});
+
 describe('an extension', () => {
 	const facts = { name: 'Probe', id: 'com.example.app.probe', point: 'com.apple.widgetkit-extension', minimum: '27.3', version: '1.0.0', build: '1' };
 	const binary = join(fresh('bin'), 'probe');
@@ -280,6 +337,21 @@ describe('an extension', () => {
 
 describe('the lanes', () => {
 	const read = (path: string) => readFileSync(join(kernelRoot, path), 'utf8');
+	test('both release lanes ask the analyzer after the last signature, and none hands it a config', () => {
+		for (const [lane, signed] of [
+			['scripts/release-app-sign.sh', 'verify "$BUNDLE" --expect-identity "$SIGNING_IDENTITY"'],
+			['scripts/release-app-store.sh', '--entitlements shell/src-tauri/Entitlements.plist']
+		] as const) {
+			const text = read(lane);
+			const asked = text.search(/native\.mjs"? siri "\$(BUNDLE|APP)"/);
+			expect(asked, lane).toBeGreaterThan(text.lastIndexOf(signed));
+			expect(text, lane).not.toContain('sirimetadataanalyzer');
+		}
+		const calls = [...read('shell/scripts/native.mjs').matchAll(/.*sirimetadataanalyzer.*/g)].map(([line]) => line.trim());
+		expect(calls).toEqual(["return run('xcrun', ['sirimetadataanalyzer', '--format', 'json', bundle]);"]);
+		expect(read('shell/scripts/native.mjs')).not.toContain('--config');
+	});
+
 	test('every lane that bundles the app stages the kit first and places extensions before the re-seal', () => {
 		for (const [lane, reseal] of [
 			['.github/workflows/shell.yml', 'scripts/seal-gjc-in-app.sh'],

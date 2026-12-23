@@ -420,6 +420,12 @@ reads to know the app's actions, `Metadata.appintents` and the phrases per
 language, into the app's `Resources`; without them no action exists. Every lane
 runs it after the build and seals the app again afterwards.
 
+`node shell/scripts/native.mjs siri <app>` is the release gate for the actions:
+each one must be named in the app's metadata, and Apple's
+`sirimetadataanalyzer` must finish with no findings (`siri_findings`). Both
+release lanes run it on the signed app, and `sidecar.mjs verify` checks the
+names in every bundle.
+
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy
 permissions it uses. A process without a row fails the unit pins. Its

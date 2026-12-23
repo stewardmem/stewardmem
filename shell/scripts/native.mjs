@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { output, REPO_ROOT, run, sha256File } from './sidecar.mjs';
+import { intentFailures, output, REPO_ROOT, run, sha256File } from './sidecar.mjs';
 
 const SOURCES = join(REPO_ROOT, 'shell-macos', 'Sources');
 const BINARIES = join(REPO_ROOT, 'shell', 'src-tauri', 'binaries');
@@ -260,7 +260,31 @@ export function placeAnswers({ app, binaries = BINARIES }) {
 	return names;
 }
 
-function main(command) {
+function askTheAnalyzer(bundle) {
+	return run('xcrun', ['sirimetadataanalyzer', '--format', 'json', bundle]);
+}
+
+function verdictIn(text) {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return {};
+	}
+}
+
+export function siriFailures(bundle, analyze = askTheAnalyzer) {
+	const said = analyze(bundle);
+	const { summary, findings = [], suppressed = [] } = verdictIn(said.stdout);
+	const found = [...findings, ...suppressed].map(
+		({ rule, subject, message }) => `siri_findings: ${rule} ${subject} ${message}`
+	);
+	if (found.length === 0 && (said.status !== 0 || summary?.findingCount !== 0)) {
+		found.push(`siri_findings: the analyzer gave no clean verdict: ${output(said).slice(0, 400)}`);
+	}
+	return [...intentFailures(bundle), ...found];
+}
+
+function main(command, bundle) {
 	if (command === 'target') {
 		console.log(kitTarget(sdkInUse()));
 	} else if (command === 'stage') {
@@ -271,15 +295,20 @@ function main(command) {
 		for (const failure of failures) console.error(`FAIL ${failure}`);
 		if (failures.length > 0) process.exit(1);
 		console.log('native kit: the staged files match their record and this tree');
+	} else if (command === 'siri' && bundle !== undefined) {
+		const failures = siriFailures(resolve(bundle));
+		for (const failure of failures) console.error(`FAIL ${failure}`);
+		if (failures.length > 0) process.exit(1);
+		console.log('siri: every action is there and the analyzer has no findings');
 	} else {
-		console.error('usage: node shell/scripts/native.mjs target|stage|verify');
+		console.error('usage: node shell/scripts/native.mjs target|stage|verify|siri <app>');
 		process.exit(2);
 	}
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	try {
-		main(process.argv[2]);
+		main(process.argv[2], process.argv[3]);
 	} catch (error) {
 		console.error(`[native] ${error instanceof Error ? error.message : String(error)}`);
 		process.exit(1);
