@@ -3555,8 +3555,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.43')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.43';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.44')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.44';",
         [],
     )?;
 
@@ -4259,6 +4259,15 @@ pub fn run_migration_with_store_dim(
          );
          CREATE UNIQUE INDEX IF NOT EXISTS folder_grants_live
              ON folder_grants(root, kind) WHERE revoked_at IS NULL;",
+    )?;
+
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS record_topics(
+            record_id  INTEGER NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+            topic      TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (record_id, topic)
+         );",
     )?;
 
     let leftover = crate::service::reindex::drop_leftover_vectors(db)?;

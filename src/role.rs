@@ -126,7 +126,12 @@ pub const CAN_ACTIONS: &[&str] = &[
     // the overview page reads it, and a read principal already reads the
     // corpus these counters describe.
     "console",
+    OWNER_TEXT,
+    RECORD_TOPICS,
 ];
+
+pub const OWNER_TEXT: &str = "owner_text";
+pub const RECORD_TOPICS: &str = "record_topics";
 
 /// The operator-console panel names a role's `panels_default`/`panels_hidden`
 /// reference (client visibility guidance — the server always enforces the
@@ -440,6 +445,9 @@ pub fn effective_filter(sub: &str, manages: &[String], roles: &[Role]) -> Retrie
 /// else, the person, so an owner-bound surface finds nothing. Its reach is
 /// held by the grant's route list instead, and the text of a record it did not
 /// write stays redacted.
+///
+/// `surface-text` asks for the same person and finds the same records, by
+/// title; its `owner_text` shows the text of the owners its grant names.
 pub const SHARED_POOL_ROLES: &[&str] = &[
     "admin",
     "solo",
@@ -447,6 +455,7 @@ pub const SHARED_POOL_ROLES: &[&str] = &[
     "agent",
     "client-auditor",
     "surface",
+    "surface-text",
 ];
 
 // ── the 10 ship-with roles (curated from USE_CASES.md) ─────────────────
@@ -553,7 +562,11 @@ pub const PRESETS_RAW: &[(&str, &str)] = &[
     ),
     (
         "surface",
-        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
+        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool","record_topics"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
+    ),
+    (
+        "surface-text",
+        r#"{"name":"surface-text","description":"The Mac's system surfaces, once the person lets them read: finds records by title and reads the text of the owners its grant names, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","shared_pool","owner_text"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get"]}"#,
     ),
 ];
 
@@ -669,6 +682,11 @@ pub const PRESET_GRANT_HISTORY: &[(&str, &str)] = &[
     (
         "supervisor",
         r#"{"name":"supervisor","description":"Call-center lead: sees only their agents' rows (manages claim), approves/rejects their queue","scopes":["private","domain","team"],"owner_filter":"reports","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export"],"panels_default":["overview","review","recall","security","audit","data","health"],"panels_hidden":["subjects"],"tools_allowed":["ump.recall","ump.get","ump.revise","ump.feedback","ump.remember"]}"#,
+    ),
+    // last in tree at 6e61548c (2026-12-23)
+    (
+        "surface",
+        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
     ),
 ];
 
@@ -814,7 +832,7 @@ mod tests {
     fn a_preset_grant_change_records_the_superseded_grant() {
         assert_eq!(
             current_grant_digest(),
-            "95eb66fee351e581",
+            "76abcccc05d2b3d7",
             "a ship-with preset's grant changed. Append its PREVIOUS shipped JSON \
              to PRESET_GRANT_HISTORY (so `reconcile_presets` upgrades stores \
              seeded with it), then set this digest to the value on the left."
@@ -887,16 +905,17 @@ mod tests {
         );
         assert_eq!(
             all.len(),
-            18,
-            "18 ship-with roles — the 15th and 16th are the C3 vertical staff \
+            19,
+            "19 ship-with roles — the 15th and 16th are the C3 vertical staff \
              (plan 28 §3.2/§3.3): `educator` on the clinician pattern and \
              `advisor` on the recruiter pattern, the kernel's two STAFF \
              postures for the education + finance verticals; the 17th is the \
              scaffold signer (SI0 A-9, 2026-11-29): `scaffold-signer` on the \
              narrowest disposal pattern — read + scaffold_sign, the registry's \
-             one promotion act's own grant. A named act, not a silent bump \
-             act, not a silent bump — the next preset round moves this count \
-             the same way."
+             one promotion act's own grant; the 18th and 19th are the Mac's \
+             system surfaces (M27-6): `surface` reads titles, `surface-text` \
+             the text of the owners its grant names. A named act, not a \
+             silent bump — the next preset round moves this count the same way."
         );
         for r in &all {
             validate(r).unwrap_or_else(|e| panic!("role {} invalid: {e}", r.name));
@@ -962,6 +981,19 @@ mod tests {
                 r.name
             );
         }
+    }
+
+    #[test]
+    fn one_preset_reads_its_named_owners_text_and_one_the_topics() {
+        let declare = |action: &str| -> Vec<String> {
+            presets()
+                .into_iter()
+                .filter(|role| role.can(action))
+                .map(|role| role.name)
+                .collect()
+        };
+        assert_eq!(declare("owner_text"), ["surface-text"]);
+        assert_eq!(declare("record_topics"), ["surface"]);
     }
 
     /// `owner_filter` is a FIELD. The three read-only compliance roles used to

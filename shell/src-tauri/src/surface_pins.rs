@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::grants::Store;
 use crate::sidecar::SidecarCommand;
-use crate::surface::{Minted, ROUTES, bearer, grant_command, mint, store_path};
+use crate::surface::{
+    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, grant_command, mint, revoke_command,
+    save, settings_in, settle_text, store_path, text_grant_command, text_token,
+};
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
 
@@ -77,6 +80,248 @@ fn the_grant_is_exactly_the_bundled_kernels_command_line() {
             "/ump/remember"
         ]
     );
+}
+
+#[test]
+fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
+    let data = scratch("access");
+    let store = Ok(PathBuf::from("/data/kernel/brain.db"));
+    let unknown = Err("surface_store_unknown".to_string());
+    let unreadable = Err("surface_token_unreadable".to_string());
+    assert_eq!(access(&store, Some(8765), &data), unreadable);
+    let token = data.join("surface.token");
+    written(&token, 0o600, TOKEN);
+    let told = access(&store, Some(8765), &data).expect("told");
+    assert_eq!((told.port, told.bearer.as_str()), (8765, TOKEN));
+    assert_eq!(access(&store, None, &data), unknown);
+    let nameless = Err("surface_store_unknown".to_string());
+    assert_eq!(access(&nameless, Some(8765), &data), unknown);
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o640)).expect("mode");
+    assert_eq!(access(&store, Some(8765), &data), unreadable);
+}
+
+#[test]
+fn the_text_grant_and_its_revoke_are_exactly_these_command_lines() {
+    let command = text_grant_command(
+        Path::new("/A/Contents/MacOS/brain-server"),
+        Path::new("/data/kernel/brain.db"),
+        "stewardmem-surface-text-00ff",
+        Path::new("/data/stewardmem-surface-text-00ff.token"),
+    );
+    assert_eq!(
+        command.args,
+        [
+            "--principal-grant",
+            "--name",
+            "stewardmem-surface-text-00ff",
+            "--role",
+            "surface-text",
+            "--domain",
+            "global",
+            "--manages",
+            "loopback",
+            "--routes",
+            "/ump/recall,/ump/memory/{id}",
+            "--out",
+            "/data/stewardmem-surface-text-00ff.token",
+            "--db",
+            "/data/kernel/brain.db",
+        ]
+    );
+    assert_eq!(TEXT_ROUTES, ["/ump/recall", "/ump/memory/{id}"]);
+    let command = revoke_command(
+        Path::new("/A/Contents/MacOS/brain-server"),
+        Path::new("/data/kernel/brain.db"),
+        "stewardmem-surface-text-00ff",
+    );
+    assert_eq!(
+        command.args,
+        [
+            "--principal-revoke",
+            "--name",
+            "stewardmem-surface-text-00ff",
+            "--db",
+            "/data/kernel/brain.db",
+        ]
+    );
+    assert!(command.env.is_empty());
+}
+
+struct Kernel {
+    asked: std::cell::RefCell<Vec<(String, String)>>,
+    refuses: Cell<bool>,
+    names: Cell<u32>,
+}
+
+impl Kernel {
+    fn new() -> Self {
+        Kernel {
+            asked: Default::default(),
+            refuses: Cell::new(false),
+            names: Cell::new(0),
+        }
+    }
+
+    fn settle(&self, dir: &Path, wanted: bool) -> Result<(), String> {
+        settle_text(
+            Path::new("/bin/brain-server"),
+            dir,
+            &Ok(dir.join("brain.db")),
+            wanted,
+            || {
+                self.names.set(self.names.get() + 1);
+                Ok(format!("{:016x}", self.names.get()))
+            },
+            |command| {
+                let name = flag(command, "--name").expect("name").to_string();
+                self.asked
+                    .borrow_mut()
+                    .push((command.args[0].clone(), name));
+                assert!(flag(command, "--db").is_some());
+                if self.refuses.get() {
+                    return Err("stubbed".to_string());
+                }
+                if let Some(out) = flag(command, "--out") {
+                    written(Path::new(out), 0o600, TOKEN);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn asked(&self) -> Vec<(String, String)> {
+        self.asked.take()
+    }
+}
+
+fn act(verb: &str, name: u32) -> (String, String) {
+    (
+        format!("--principal-{verb}"),
+        format!("stewardmem-surface-text-{name:016x}"),
+    )
+}
+
+#[test]
+fn the_text_credential_exists_only_while_a_setting_wants_it() {
+    let dir = scratch("text");
+    written(&dir.join("surface.token"), 0o600, TOKEN);
+    let kernel = Kernel::new();
+    assert_eq!(kernel.settle(&dir, false), Ok(()));
+    assert_eq!(kernel.asked(), []);
+    assert_eq!(text_token(&dir), None);
+
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    assert_eq!(kernel.asked(), [act("grant", 1)]);
+    let held = text_token(&dir).expect("held");
+    assert_eq!(bearer(&held).as_deref(), Ok(TOKEN));
+
+    assert_eq!(kernel.settle(&dir, false), Ok(()));
+    assert_eq!(kernel.asked(), [act("revoke", 1)]);
+    assert_eq!(text_token(&dir), None);
+
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    assert_eq!(kernel.asked(), [act("grant", 2)]);
+    assert_eq!(kernel.settle(&dir, false), Ok(()));
+    let left: Vec<_> = fs::read_dir(&dir)
+        .expect("dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["surface.token"]);
+}
+
+#[test]
+fn a_revoke_that_fails_leaves_no_usable_token_and_is_tried_again() {
+    let dir = scratch("revoke");
+    let kernel = Kernel::new();
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    kernel.refuses.set(true);
+    assert_eq!(kernel.settle(&dir, false), Err("stubbed".to_string()));
+    assert_eq!(text_token(&dir), None);
+    kernel.asked();
+    kernel.refuses.set(false);
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    assert_eq!(kernel.asked(), [act("revoke", 1), act("grant", 2)]);
+    assert!(text_token(&dir).is_some_and(|path| path.ends_with(format!("{}.token", act("", 2).1))));
+}
+
+#[test]
+fn a_text_credential_that_cannot_be_read_is_replaced() {
+    let dir = scratch("text-unreadable");
+    let kernel = Kernel::new();
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    kernel.asked();
+    let held = text_token(&dir).unwrap_or_default();
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o644)).expect("mode");
+    assert_eq!(kernel.settle(&dir, true), Ok(()));
+    assert_eq!(kernel.asked(), [act("revoke", 1), act("grant", 2)]);
+    assert!(text_token(&dir).is_some_and(|path| bearer(&path).is_ok()));
+}
+
+#[test]
+fn no_text_credential_is_minted_or_revoked_without_its_store() {
+    let dir = scratch("text-store");
+    let ran = Cell::new(false);
+    let unknown = Err("surface_store_unknown".to_string());
+    let settle = |wanted| {
+        settle_text(
+            Path::new("/bin/brain-server"),
+            &dir,
+            &unknown,
+            wanted,
+            || Ok("00ff".to_string()),
+            |_| {
+                ran.set(true);
+                Ok(())
+            },
+        )
+    };
+    assert_eq!(settle(true), Err("surface_store_unknown".to_string()));
+    written(
+        &dir.join("stewardmem-surface-text-00ff.token"),
+        0o600,
+        TOKEN,
+    );
+    assert_eq!(settle(false), Err("surface_store_unknown".to_string()));
+    assert_eq!(text_token(&dir), None);
+    assert!(!ran.get());
+}
+
+#[test]
+fn the_settings_show_no_text_until_the_person_says_so() {
+    let dir = scratch("settings");
+    let first = Settings {
+        find: true,
+        text: false,
+        full_answers: false,
+    };
+    assert_eq!(settings_in(&dir), first);
+    assert!(!first.reads_text());
+    for (text, full_answers) in [(true, false), (false, true), (true, true)] {
+        let wanted = Settings {
+            find: false,
+            text,
+            full_answers,
+        };
+        assert_eq!(save(&dir, wanted), Ok(()));
+        assert_eq!(settings_in(&dir), wanted);
+        assert!(wanted.reads_text());
+    }
+    let file = dir.join("surface.json");
+    let mode = fs::metadata(&file).expect("settings").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    for wrong in [
+        "{",
+        r#"{"find":true,"text":true}"#,
+        r#"{"find":true,"text":true,"full_answers":true,"more":1}"#,
+        &format!(
+            "{{\"find\":true,\"text\":true,\"full_answers\":true}}{}",
+            " ".repeat(4096)
+        ),
+    ] {
+        fs::write(&file, wrong).expect("spoil");
+        assert_eq!(settings_in(&dir), first, "{wrong}");
+    }
 }
 
 #[test]

@@ -47,6 +47,72 @@ pub fn capabilities_payload() -> Value {
     })
 }
 
+fn tag_after_write(state: &AppState, written: &super::IngestResponse) {
+    if written.status != "created" {
+        return;
+    }
+    match super::resolve_domain_pool(&state.registry, written.domain.as_deref()) {
+        Ok(pool) => crate::agentloop::tagger::after_write(&pool, written.id),
+        Err(e) => tracing::warn!("record {} has no topics: {}", written.id, e.inner.message),
+    }
+}
+
+struct TextGate {
+    caller: Option<String>,
+    named: Vec<String>,
+    topics: bool,
+}
+
+impl TextGate {
+    fn of(
+        principal: &Option<crate::auth::Principal>,
+        pool: &crate::Pool,
+    ) -> Result<Self, HandlerError> {
+        let mut gate = TextGate {
+            caller: principal_to_owner(principal),
+            named: Vec::new(),
+            topics: false,
+        };
+        if let Some(caller) = principal {
+            let conn = pool.get().map_err(HandlerError::db_down)?;
+            let roles = crate::role::resolve(&conn, &caller.roles)
+                .map_err(|e| HandlerError::internal(format!("role store: {e}")))?;
+            let declares = |action| roles.iter().any(|role| role.can(action));
+            if declares(crate::role::OWNER_TEXT) {
+                gate.named.clone_from(&caller.manages);
+            }
+            gate.topics = declares(crate::role::RECORD_TOPICS);
+        }
+        Ok(gate)
+    }
+
+    fn card(
+        &self,
+        conn: &rusqlite::Connection,
+        id: i64,
+        redacted: bool,
+    ) -> Result<Option<Value>, HandlerError> {
+        if redacted && !self.topics {
+            return Ok(None);
+        }
+        let topics: Vec<String> = crate::service::topics::of(conn, id)
+            .map_err(|e| HandlerError::internal(e.to_string()))?
+            .iter()
+            .map(|topic| crate::gate::sanitize_stored(topic, false, &None))
+            .collect();
+        Ok(Some(json!({ "id": id, "topics": topics })))
+    }
+
+    fn redacts(&self, row: &Value, meta: &UmpMeta) -> bool {
+        let Some(caller) = self.caller.as_deref() else {
+            return false;
+        };
+        let stamped = row["owner"].as_str();
+        stamped.or(meta.owner.as_deref()) != Some(caller)
+            && !stamped.is_some_and(|owner| self.named.iter().any(|named| named == owner))
+    }
+}
+
 pub async fn capabilities() -> Json<Value> {
     Json(capabilities_payload())
 }
@@ -161,6 +227,7 @@ pub async fn remember(
     };
     let id = stored_ump_id(&state.pool, resp.id).await?;
     publish(&state, "remember", resp.id);
+    tag_after_write(&state, &resp);
     Ok(Json(json!({ "id": id, "result": result })))
 }
 
@@ -317,7 +384,7 @@ pub async fn get_memory(
         .to_string();
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);
     let gate_principal = principal.0.clone();
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     let signer = ump::operator_signing_key();
     let pk: Option<[u8; 32]> = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let id_arg = id.clone();
@@ -357,16 +424,7 @@ pub async fn get_memory(
         };
         let meta = UmpMeta::parse(row["ump_meta"].as_str());
         // §2.7: a principal sees other owners' rows redacted (mirrors export).
-        // Owned copy: `sanitize_ump_row_for_read(row)` moves `row` below.
-        let row_owner: Option<String> = row["owner"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| meta.owner.clone());
-        let redact = owner.is_some()
-            && row_owner
-                .as_deref()
-                .map(|o| Some(o) != owner.as_deref())
-                .unwrap_or(true);
+        let redact = text_gate.redacts(&row, &meta);
         let superseded = superseded_by_for(&conn, rid)?;
         // interactive read → sanitize a clone of
         // the row before emit, so bidi/ZW/markdown-ref never reach the LLM
@@ -386,12 +444,16 @@ pub async fn get_memory(
         if !ump::verify_record(&rec, pk.as_ref()) {
             return Ok(None);
         }
-        Ok(Some(rec))
+        let mut answer = json!({ "record": rec });
+        if let Some(card) = text_gate.card(&conn, rid, redact)? {
+            answer["card"] = card;
+        }
+        Ok(Some(answer))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     record
-        .map(|rec| Json(json!({ "record": rec })))
+        .map(Json)
         .ok_or_else(|| HandlerError::not_found(format!("no chunk with id {id}")))
 }
 
@@ -508,7 +570,7 @@ pub async fn recall(
     let scope_owner = req
         .scope
         .and_then(|s| s["owner"].as_str().map(|o| o.to_string()));
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     let signer = ump::operator_signing_key();
     let pk: Option<[u8; 32]> = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let pool = state.pool.clone();
@@ -533,11 +595,7 @@ pub async fn recall(
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| meta.owner.clone());
-            let redact = owner.is_some()
-                && row_owner
-                    .as_deref()
-                    .map(|o| Some(o) != owner.as_deref())
-                    .unwrap_or(true);
+            let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, r.id)?;
             let record = ump::emit_record(
                 &sanitize_ump_row_for_read(row),
@@ -568,12 +626,16 @@ pub async fn recall(
             });
             // Boundary label: every recall record is untrusted retrieved
             // memory — the consumer can see the taint, not infer it.
-            out.push(json!({
+            let mut found = json!({
                 "record": record,
                 "untrusted": true,
                 "signals": signals,
                 "score": score
-            }));
+            });
+            if let Some(card) = text_gate.card(&conn, r.id, redact)? {
+                found["card"] = card;
+            }
+            out.push(found);
         }
         Ok(out)
     })
@@ -647,7 +709,7 @@ pub async fn revise(
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
     super::cap_gate(&cap.0, "write")?;
     let id_arg = req.id.clone();
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     // Resolved before the pool is touched inside the closure (the gate may
     // read the role store; a conn must not be held across a second pool.get).
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);
@@ -672,11 +734,7 @@ pub async fn revise(
                 old_id,
             )?;
             let meta = UmpMeta::parse(row["ump_meta"].as_str());
-            let row_owner = row["owner"].as_str().or(meta.owner.as_deref());
-            let redact = owner.is_some()
-                && row_owner
-                    .map(|o| Some(o) != owner.as_deref())
-                    .unwrap_or(true);
+            let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, old_id)?;
             let base = ump::emit_record(
                 &row,
@@ -739,6 +797,7 @@ pub async fn revise(
         ));
     }
     let resp = ingest_one(&state, &principal.0, new_req, None).await?;
+    tag_after_write(&state, &resp);
     let new_id = resp.id;
     if new_id != old_id {
         // Expire the old chunk so current recall returns the new revision.

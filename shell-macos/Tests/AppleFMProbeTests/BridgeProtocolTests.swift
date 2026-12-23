@@ -121,6 +121,47 @@ struct BrainAfmBridgeTests {
         #expect(replies[0]["code"] as? String == "bad_request")
     }
 
+    @Test("a tag runs on the on-device tier or is refused by name")
+    func tagNamesItsTier() throws {
+        let onDevice = "on_device"
+        let long = String(repeating: "x", count: 16 * 1024 + 1)
+        let wrong: [(names: String, fields: [String: Any])] = [
+            ("tier", ["text": "beans", "limit": 5]),
+            ("tier", ["text": "beans", "limit": 5, "tier": "deep"]),
+            ("limit", ["text": "beans", "limit": 0, "tier": onDevice]),
+            ("limit", ["text": "beans", "limit": 6, "tier": onDevice]),
+            ("text", ["text": " \n", "limit": 5, "tier": onDevice]),
+            ("text", ["text": long, "limit": 5, "tier": onDevice]),
+        ]
+        let replies = try Self.drive(
+            wrong.map { $0.fields.merging(["id": "r", "op": "tag"]) { given, _ in given } })
+        #expect(replies.count == wrong.count)
+        for (reply, refused) in zip(replies, wrong) {
+            #expect(reply["code"] as? String == "bad_request")
+            let message = reply["message"] as? String ?? ""
+            #expect(message.contains(refused.names) && !message.contains("unknown op"), "\(message)")
+        }
+    }
+
+    @Test("a tag answers at most five topics, or that there are none to be had")
+    func tagAnswers() throws {
+        let replies = try Self.drive([
+            [
+                "id": "g1", "op": "tag", "tier": "on_device", "limit": 5,
+                "text": "Garden plan\nPlant the beans in May and mend the fence by the gate.",
+            ]
+        ])
+        #expect(replies.count == 1)
+        let reply = replies[0]
+        #expect(reply["id"] as? String == "g1")
+        if reply["ok"] as? Bool == true {
+            let topics = try #require(reply["topics"] as? [String])
+            #expect((1...5).contains(topics.count), "\(topics)")
+        } else {
+            #expect(reply["code"] as? String == "topics_unavailable", "\(reply)")
+        }
+    }
+
     @Test("changed instructions on a live session are refused, never merged")
     func instructionsAreLocked() async throws {
         // Two turns on one session, the second carrying DIFFERENT

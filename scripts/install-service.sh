@@ -7,8 +7,15 @@
 #
 # Usage: scripts/install-service.sh
 #
-# Idempotent: safe to run repeatedly. Requires the launchd plist at
-# ~/Library/LaunchAgents/com.brain.server.plist (install it once first).
+# Always installs the kernel, the CLIs, the service and the /app web client
+# (run `pnpm install` in shell/ once first). The desktop app is built only
+# where its pinned gjc build, or a gajae-code checkout to make it from
+# ($GJC_SOURCE, else ~/Sites/gajae-code), is present. BRAIN_DESKTOP_APP=1
+# demands the app and BRAIN_DESKTOP_APP=0 leaves it out.
+#
+# Idempotent: safe to run repeatedly. A missing launchd plist at
+# ~/Library/LaunchAgents/com.brain.server.plist is written once; an existing
+# one is only edited key by key.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,7 +51,17 @@ log() { printf '>> %s\n' "$*"; }
 ok()  { printf 'OK  %s\n' "$*"; }
 die() { printf 'ERR %s\n' "$*" >&2; exit 1; }
 
-[[ -f "$PLIST" ]] || die "plist not found: $PLIST -- install the launchd service first."
+# Decided once, up front. A checkout that is present but off its pin still
+# means "this machine builds the app": the gjc step below refuses by name.
+DESKTOP_APP="${BRAIN_DESKTOP_APP:-}"
+if [[ -z "$DESKTOP_APP" ]]; then
+	DESKTOP_APP=0
+	if [[ -f "$REPO/target/gjc/gjc-darwin-arm64.provenance.json" || -n "${GJC_SOURCE:-}" || -e "$HOME/Sites/gajae-code/.git" ]]; then
+		DESKTOP_APP=1
+	fi
+fi
+[[ "$DESKTOP_APP" == "0" || "$DESKTOP_APP" == "1" ]] \
+	|| die "BRAIN_DESKTOP_APP must be 0 or 1 (got: '$DESKTOP_APP')"
 
 # 1. Build the release binary + operator CLIs.
 #    `--features bench,migrate` are empty features (no extra deps) — they only
@@ -96,31 +113,64 @@ BUILD_VERSION="$("$SRC_BIN" --version 2>/dev/null | awk '{print $2}')"
 #     provenance; Tauri then embeds that exact set in the .app. The stage
 #     command intentionally refuses dirty trees because its provenance names
 #     a commit, so local installs must run from a committed checkout.
-# gjc rides inside the app (rp8-replan W6, the operator's decision B), so
-# the stage refuses without the pinned gjc build. Build it when it is absent
-# (scripts/gjc-sidecar.sh refuses by name if its pins cannot be met: the
-# gajae-code checkout, Bun, the Rust toolchain); a stale build is refused by
-# the stage itself.
-if [[ ! -f "$REPO/target/gjc/gjc-darwin-arm64.provenance.json" ]]; then
-	log "no pinned gjc build — building it (scripts/gjc-sidecar.sh)..."
-	"$REPO/scripts/gjc-sidecar.sh" || die "gjc could not be built — the app ships gjc (decision B); fix the named pin and re-run"
+if [[ "$DESKTOP_APP" == "1" ]]; then
+	# gjc rides inside the app (rp8-replan W6, the operator's decision B), so
+	# the stage refuses without the pinned gjc build. Build it when it is absent
+	# (scripts/gjc-sidecar.sh refuses by name if its pins cannot be met: the
+	# gajae-code checkout, Bun, the Rust toolchain); a stale build is refused by
+	# the stage itself.
+	if [[ ! -f "$REPO/target/gjc/gjc-darwin-arm64.provenance.json" ]]; then
+		log "no pinned gjc build — building it (scripts/gjc-sidecar.sh)..."
+		"$REPO/scripts/gjc-sidecar.sh" || die "gjc could not be built — the app ships gjc (decision B); fix the named pin and re-run"
+	fi
+	log "staging version-matched app sidecars..."
+	( cd "$REPO" && node shell/scripts/sidecar.mjs stage )
+	log "building StewardMem.app..."
+	( cd "$REPO/shell" && pnpm tauri build --bundles app --target aarch64-apple-darwin )
+	# gjc's OWN entitlements (decision B): the bundler signed Contents/MacOS/gjc
+	# with the hardened runtime and none, and a Bun binary needs the JIT set.
+	# Re-signed with the identity the bundler used, parent re-sealed.
+	APP_BUILT="$REPO/shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
+	GJC_SIGN_ID="${APPLE_SIGNING_IDENTITY:-$(node -e 'const c=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(c?.bundle?.macOS?.signingIdentity??"-")' "$REPO/shell/src-tauri/tauri.macos.conf.json")}"
+	"$REPO/scripts/seal-gjc-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "gjc in the app could not be sealed with its entitlements"
+	# Talk's listener and the app: the microphone key (TCC reads it on the app).
+	"$REPO/scripts/seal-talk-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "shell-talk in the app could not be sealed with its entitlements"
+else
+	log "desktop app NOT built: no pinned gjc build and no gajae-code checkout, or BRAIN_DESKTOP_APP=0 (the kernel service and /app install without it)"
 fi
-log "staging version-matched app sidecars..."
-( cd "$REPO" && node shell/scripts/sidecar.mjs stage )
-log "building StewardMem.app..."
-( cd "$REPO/shell" && pnpm tauri build --bundles app --target aarch64-apple-darwin )
-# gjc's OWN entitlements (decision B): the bundler signed Contents/MacOS/gjc
-# with the hardened runtime and none, and a Bun binary needs the JIT set.
-# Re-signed with the identity the bundler used, parent re-sealed.
-APP_BUILT="$REPO/shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
-GJC_SIGN_ID="${APPLE_SIGNING_IDENTITY:-$(node -e 'const c=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(c?.bundle?.macOS?.signingIdentity??"-")' "$REPO/shell/src-tauri/tauri.macos.conf.json")}"
-"$REPO/scripts/seal-gjc-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "gjc in the app could not be sealed with its entitlements"
-# Talk's listener and the app: the microphone key (TCC reads it on the app).
-"$REPO/scripts/seal-talk-in-app.sh" "$APP_BUILT" --sign "$GJC_SIGN_ID" || die "shell-talk in the app could not be sealed with its entitlements"
 # Tauri's beforeBuildCommand leaves shell/build in the webview's root posture;
 # the launchd-served /app seat needs the regular /app-prefixed shell build.
 log "building the launchd-served /app client..."
-( cd "$REPO/shell" && pnpm build )
+( cd "$REPO/shell" && pnpm build ) \
+	|| die "the /app client did not build -- install its dependencies first: (cd shell && pnpm install) -- then re-run"
+
+# 1f. A first install has no launchd job yet. Written only when absent, after
+#     the builds; the steps below fill in the environment. WorkingDirectory
+#     is HOME because launchd's default, /, cannot hold a model cache.
+# Seconds to wait for /health in step 4.
+HEALTH_TRIES=90
+if [[ ! -f "$PLIST" ]]; then
+	# A first start downloads the models, the reranker among them, before it
+	# listens. That takes minutes, not seconds.
+	HEALTH_TRIES=1800
+	mkdir -p "$(dirname "$PLIST")" "$HOME/Library/Logs"
+	cat > "$PLIST" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>Label</key><string>${LABEL}</string>
+	<key>ProgramArguments</key><array><string>${DEST_BIN}</string></array>
+	<key>EnvironmentVariables</key><dict/>
+	<key>WorkingDirectory</key><string>${HOME}</string>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>StandardOutPath</key><string>${HOME}/Library/Logs/brain-server.log</string>
+	<key>StandardErrorPath</key><string>${HOME}/Library/Logs/brain-server.err.log</string>
+</dict></plist>
+PLIST_EOF
+	plutil -lint "$PLIST" >/dev/null || die "the new plist does not parse: $PLIST"
+	ok "wrote a new launchd job -> $PLIST"
+fi
 
 # 2. Install server + operator CLIs to ~/.local/bin
 #    (decoupled from the checkout: survives cargo clean).
@@ -342,7 +392,9 @@ APP_INSTALL_DIR="${APP_INSTALL_DIR:-/Applications}"
 # extends.
 SRC_APP="$APP_BUNDLE_DIR/StewardMem.app"
 [[ -d "$SRC_APP" ]] || SRC_APP=""
-if [[ -z "$SRC_APP" ]]; then
+if [[ "$DESKTOP_APP" != "1" ]]; then
+    log "desktop app install skipped (not built this run)"
+elif [[ -z "$SRC_APP" ]]; then
     log "no .app in $APP_BUNDLE_DIR -> desktop app install skipped (build the shell first: cd shell && pnpm tauri build)"
 else
     # The app's gate refuses at launch unless the kernel it finds on the port
@@ -640,7 +692,10 @@ log "waiting for health endpoint..."
 # binary never bound the port.
 WANT_VER="$("$DEST_BIN" --version 2>/dev/null | awk '{print $2}')"
 healthy=0
-for _ in $(seq 1 90); do
+if [[ "$HEALTH_TRIES" != "90" ]]; then
+	log "a first start downloads about 2 GB of models; waiting up to 30 minutes (Ctrl-C leaves the service running)"
+fi
+for _ in $(seq 1 "$HEALTH_TRIES"); do
   body="$(curl -sf -m 2 http://127.0.0.1:8765/health 2>/dev/null || true)"
   if [[ -n "$body" ]]; then
     if [[ -z "$WANT_VER" ]] || grep -q "\"version\":\"$WANT_VER\"" <<<"$body"; then
@@ -652,7 +707,7 @@ done
 if [[ "$healthy" != "1" ]]; then
     # Surface the evidence, not a pointer to it: the last log lines are what
     # the operator needs first (boot panic, migration stall, port held).
-    printf 'ERR /health not ready after 90s (want version %s)\n' "${WANT_VER:-any}" >&2
+    printf 'ERR /health not ready after %ss (want version %s)\n' "$HEALTH_TRIES" "${WANT_VER:-any}" >&2
     printf '---- last brain-server.err.log lines ----\n' >&2
     tail -15 "$HOME/Library/Logs/brain-server.err.log" >&2 2>/dev/null || true
     printf '---- last brain-server.log lines ----\n' >&2

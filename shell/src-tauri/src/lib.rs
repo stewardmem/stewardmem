@@ -1022,6 +1022,8 @@ pub fn run() {
             mirror::mirror_choose,
             mirror::mirror_status,
             mirror::mirror_stop,
+            surface::surface_status,
+            surface::surface_set,
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,

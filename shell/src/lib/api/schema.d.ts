@@ -1895,7 +1895,7 @@ export interface paths {
         };
         /**
          * Read one record by id (v1.17.3 M2)
-         * @description Returns `{record}` with integrity re-verified on read (§5.3); rows whose stored integrity fails verification are treated as absent. Other owners' rows are §2.7-redacted for authenticated principals.
+         * @description Returns `{record}` with integrity re-verified on read (§5.3); rows whose stored integrity fails verification are treated as absent. Other owners' rows are §2.7-redacted for authenticated principals. `card` stands beside the record with its row id and up to five topics from the on-device tagger; it is absent when the text is redacted, unless the caller's role declares `record_topics`.
          */
         get: operations["umpGetMemory"];
         put?: never;
@@ -1957,7 +1957,7 @@ export interface paths {
         put?: never;
         /**
          * Ranked recall with per-result signals (v1.17.3 M2, UMP §3.2)
-         * @description Runs the shared deterministic recall core (`run_recall` — the same pipeline as `/recall`) and renders §3.2 `{results:[{record, signals, score}]}` with the five standard signals (similarity, recency, salience, scope_match, provenance_depth). `filter.kind` maps UMP kinds to brain memory_kinds; `filter.valid_at` maps to the bi-temporal `at` filter. `ranking_hints` is accepted but ignored (no rank steering). Clamped to `max_recall`.
+         * @description Runs the shared deterministic recall core (`run_recall` — the same pipeline as `/recall`) and renders §3.2 `{results:[{record, signals, score}]}` with the five standard signals (similarity, recency, salience, scope_match, provenance_depth). `filter.kind` maps UMP kinds to brain memory_kinds; `filter.valid_at` maps to the bi-temporal `at` filter. `ranking_hints` is accepted but ignored (no rank steering). Clamped to `max_recall`. Each result carries the `card` of `/ump/memory/{id}` under the same rule.
          */
         post: operations["umpRecall"];
         delete?: never;

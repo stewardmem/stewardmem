@@ -4,11 +4,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::grants::{Store, read_capped};
+use crate::jobs;
 use crate::sidecar::{self, SidecarCommand};
 use crate::token::{MAX_TOKEN_CHARS, normalize};
 
@@ -19,10 +22,22 @@ pub(crate) const ROUTES: [&str; 4] = [
     "/ump/memory/{id}",
     "/ump/remember",
 ];
+pub(crate) const TEXT_ROUTES: [&str; 2] = ["/ump/recall", "/ump/memory/{id}"];
 pub(crate) const TOKEN_FILE: &str = "surface.token";
 const ROLE: &str = "surface";
+const TEXT_ROLE: &str = "surface-text";
+const TEXT_PREFIX: &str = "stewardmem-surface-text-";
+const PERSON: &str = "loopback";
+const TOKEN_SUFFIX: &str = ".token";
+const LEAVING_SUFFIX: &str = ".leaving";
+const NAME_DIGITS: usize = 16;
+const SETTINGS_FILE: &str = "surface.json";
+const MAX_SETTINGS_BYTES: usize = 1024;
+const MAX_DATA_ENTRIES: usize = 4_096;
 const STORE_UNKNOWN: &str = "surface_store_unknown";
 const TOKEN_UNREADABLE: &str = "surface_token_unreadable";
+const NOT_REVOKED: &str = "surface_text_not_revoked";
+const UNWRITABLE: &str = "surface_settings_unwritable";
 const GRANT_DEADLINE: Duration = Duration::from_millis(sidecar::WAIT_MS);
 const GRANT_POLL: Duration = Duration::from_millis(sidecar::POLL_MS);
 const MAX_GRANT_SAID: u64 = 4 * 1024;
@@ -35,11 +50,20 @@ pub(crate) enum Minted {
     Minted,
 }
 
+fn roster_command(sidecar: &Path, words: &[&str], store: &Path) -> SidecarCommand {
+    SidecarCommand {
+        program: sidecar.display().to_string(),
+        args: words
+            .iter()
+            .map(|word| word.to_string())
+            .chain(["--db".to_string(), store.display().to_string()])
+            .collect(),
+        env: Vec::new(),
+    }
+}
+
 pub(crate) fn grant_command(sidecar: &Path, store: &Path, out: &Path) -> SidecarCommand {
-    let routes = ROUTES.join(",");
-    let out = out.display().to_string();
-    let store = store.display().to_string();
-    let words: [&str; 13] = [
+    let words = [
         "--principal-grant",
         "--name",
         PRINCIPAL,
@@ -48,17 +72,39 @@ pub(crate) fn grant_command(sidecar: &Path, store: &Path, out: &Path) -> Sidecar
         "--domain",
         "global",
         "--routes",
-        &routes,
+        &ROUTES.join(","),
         "--out",
-        &out,
-        "--db",
-        &store,
+        &out.display().to_string(),
     ];
-    SidecarCommand {
-        program: sidecar.display().to_string(),
-        args: words.iter().map(|word| word.to_string()).collect(),
-        env: Vec::new(),
-    }
+    roster_command(sidecar, &words, store)
+}
+
+pub(crate) fn text_grant_command(
+    sidecar: &Path,
+    store: &Path,
+    name: &str,
+    out: &Path,
+) -> SidecarCommand {
+    let words = [
+        "--principal-grant",
+        "--name",
+        name,
+        "--role",
+        TEXT_ROLE,
+        "--domain",
+        "global",
+        "--manages",
+        PERSON,
+        "--routes",
+        &TEXT_ROUTES.join(","),
+        "--out",
+        &out.display().to_string(),
+    ];
+    roster_command(sidecar, &words, store)
+}
+
+pub(crate) fn revoke_command(sidecar: &Path, store: &Path, name: &str) -> SidecarCommand {
+    roster_command(sidecar, &["--principal-revoke", "--name", name], store)
 }
 
 pub(crate) fn store_path(
@@ -96,14 +142,126 @@ pub(crate) fn bearer(path: &Path) -> Result<String, String> {
         .ok_or_else(|| TOKEN_UNREADABLE.to_string())
 }
 
-fn run(command: &SidecarCommand) -> Result<(), String> {
-    let refused = |why: String| format!("{TOKEN_UNREADABLE}: {why}");
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Access {
+    pub(crate) port: u16,
+    pub(crate) bearer: String,
+}
+
+pub(crate) fn access(
+    store: &Result<PathBuf, String>,
+    port: Option<u16>,
+    data: &Path,
+) -> Result<Access, String> {
+    store.as_ref().map_err(String::clone)?;
+    Ok(Access {
+        port: port.ok_or(STORE_UNKNOWN)?,
+        bearer: bearer(&data.join(TOKEN_FILE))?,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub find: bool,
+    pub text: bool,
+    pub full_answers: bool,
+}
+
+impl Settings {
+    pub(crate) fn reads_text(self) -> bool {
+        self.text || self.full_answers
+    }
+}
+
+pub(crate) fn settings_in(data: &Path) -> Settings {
+    read_capped(&data.join(SETTINGS_FILE), MAX_SETTINGS_BYTES)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Settings {
+            find: true,
+            text: false,
+            full_answers: false,
+        })
+}
+
+pub(crate) fn save(data: &Path, settings: Settings) -> Result<(), String> {
+    serde_json::to_vec(&settings)
+        .map_err(std::io::Error::from)
+        .and_then(|json| crate::mirror::place(data, SETTINGS_FILE, &json, 0o600))
+        .map(drop)
+        .map_err(|_| UNWRITABLE.to_string())
+}
+
+fn text_names(data: &Path, suffix: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(data) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .take(MAX_DATA_ENTRIES)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|file| file.strip_suffix(suffix).map(str::to_string))
+        .filter(|name| {
+            name.strip_prefix(TEXT_PREFIX).is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn text_token(data: &Path) -> Option<PathBuf> {
+    text_names(data, TOKEN_SUFFIX)
+        .first()
+        .map(|name| data.join(format!("{name}{TOKEN_SUFFIX}")))
+}
+
+pub(crate) fn settle_text(
+    sidecar: &Path,
+    data: &Path,
+    store: &Result<PathBuf, String>,
+    wanted: bool,
+    fresh: impl FnOnce() -> Result<String, String>,
+    spawn: impl Fn(&SidecarCommand) -> Result<(), String>,
+) -> Result<(), String> {
+    let stuck = |error: std::io::Error| format!("{NOT_REVOKED}: {error}");
+    let file = |name: &str, suffix: &str| data.join(format!("{name}{suffix}"));
+    for name in text_names(data, TOKEN_SUFFIX) {
+        let live = file(&name, TOKEN_SUFFIX);
+        if !wanted || bearer(&live).is_err() {
+            fs::rename(live, file(&name, LEAVING_SUFFIX)).map_err(stuck)?;
+        }
+    }
+    let mut left = Ok(());
+    for name in text_names(data, LEAVING_SUFFIX) {
+        let revoked = store
+            .clone()
+            .and_then(|store| spawn(&revoke_command(sidecar, &store, &name)))
+            .and_then(|()| fs::remove_file(file(&name, LEAVING_SUFFIX)).map_err(stuck));
+        left = left.and(revoked);
+    }
+    if !wanted {
+        return left;
+    }
+    if let Err(code) = left {
+        eprintln!("brain-shell: an old text credential: {code}");
+    }
+    if text_token(data).is_some() {
+        return Ok(());
+    }
+    let name = format!("{TEXT_PREFIX}{}", fresh()?);
+    let out = file(&name, TOKEN_SUFFIX);
+    spawn(&text_grant_command(sidecar, &store.clone()?, &name, &out))?;
+    bearer(&out).map(drop)
+}
+
+fn run(command: &SidecarCommand, code: &str) -> Result<(), String> {
+    let refused = |why: String| format!("{code}: {why}");
     let mut child = sidecar::build_command(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| refused(format!("the grant did not start ({error})")))?;
+        .map_err(|error| refused(format!("the kernel did not start ({error})")))?;
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -113,7 +271,7 @@ fn run(command: &SidecarCommand) -> Result<(), String> {
                 child.kill().ok();
                 child.wait().ok();
                 return Err(refused(format!(
-                    "the grant ran past {} ms",
+                    "the kernel ran past {} ms",
                     sidecar::WAIT_MS
                 )));
             }
@@ -128,7 +286,7 @@ fn run(command: &SidecarCommand) -> Result<(), String> {
         stderr.take(MAX_GRANT_SAID).read_to_string(&mut said).ok();
     }
     Err(refused(format!(
-        "the grant ended with {status}: {}",
+        "the kernel ended with {status}: {}",
         said.trim()
     )))
 }
@@ -153,14 +311,89 @@ fn service_store(app: &AppHandle) -> Option<PathBuf> {
     crate::service::plist_store(app)
 }
 
-fn ensure(app: &AppHandle) -> Result<Minted, String> {
-    let paths = sidecar::app_paths(app).map_err(|_| STORE_UNKNOWN.to_string())?;
-    let data = app
-        .path()
+static SETTLING: Mutex<()> = Mutex::new(());
+
+fn settling() -> MutexGuard<'static, ()> {
+    SETTLING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Place {
+    sidecar: PathBuf,
+    data: PathBuf,
+    store: Result<PathBuf, String>,
+}
+
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
         .app_data_dir()
-        .map_err(|_| STORE_UNKNOWN.to_string())?;
-    let store = store_path(held(app), &paths.data_root, || service_store(app));
-    mint(&paths.sidecar, &data.join(TOKEN_FILE), store, run)
+        .map_err(|_| STORE_UNKNOWN.to_string())
+}
+
+impl Place {
+    fn of(app: &AppHandle) -> Result<Self, String> {
+        let paths = sidecar::app_paths(app).map_err(|_| STORE_UNKNOWN.to_string())?;
+        Ok(Place {
+            store: store_path(held(app), &paths.data_root, || service_store(app)),
+            sidecar: paths.sidecar,
+            data: data_dir(app)?,
+        })
+    }
+
+    fn mint(&self) -> Result<Minted, String> {
+        let grant = |command: &SidecarCommand| run(command, TOKEN_UNREADABLE);
+        mint(
+            &self.sidecar,
+            &self.data.join(TOKEN_FILE),
+            self.store.clone(),
+            grant,
+        )
+    }
+
+    fn settle_text(&self, wanted: bool) -> Result<(), String> {
+        settle_text(
+            &self.sidecar,
+            &self.data,
+            &self.store,
+            wanted,
+            || {
+                sidecar::generate_token()
+                    .map(|token| token[..NAME_DIGITS].to_string())
+                    .map_err(|_| TOKEN_UNREADABLE.to_string())
+            },
+            |command| {
+                let granting = command.args.iter().any(|word| word == "--out");
+                run(
+                    command,
+                    if granting {
+                        TOKEN_UNREADABLE
+                    } else {
+                        NOT_REVOKED
+                    },
+                )
+            },
+        )
+    }
+
+    fn tell_the_kit(&self) -> Result<(), String> {
+        let port = jobs::dial_port(crate::channel(), sidecar::active_port());
+        let access = access(&self.store, port, &self.data)?;
+        brain_shell_native::surface_configure(access.port, &access.bearer)
+            .map_err(|error| error.code)
+    }
+
+    fn apply(&self, wanted: Settings) -> Result<(), String> {
+        if !wanted.reads_text() {
+            save(&self.data, wanted)?;
+            return self.settle_text(false);
+        }
+        let read_before = settings_in(&self.data).reads_text();
+        self.settle_text(true)?;
+        save(&self.data, wanted).inspect_err(|_| {
+            if !read_before && let Err(code) = self.settle_text(false) {
+                eprintln!("brain-shell: the text credential: {code}");
+            }
+        })
+    }
 }
 
 pub(crate) fn follow(app: &AppHandle, state: &str) {
@@ -170,9 +403,47 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
         return;
     }
     let app = app.clone();
-    std::thread::spawn(move || match ensure(&app) {
-        Ok(Minted::Minted) => eprintln!("brain-shell: the system surfaces' credential was minted"),
-        Ok(Minted::Kept) => {}
-        Err(code) => eprintln!("brain-shell: the system surfaces' credential: {code}"),
+    std::thread::spawn(move || {
+        let _held = settling();
+        let settled = Place::of(&app).and_then(|place| {
+            let minted = place.mint();
+            let settled = place.settle_text(settings_in(&place.data).reads_text());
+            place.tell_the_kit().and(settled).and(minted)
+        });
+        match settled {
+            Ok(Minted::Minted) => {
+                eprintln!("brain-shell: the system surfaces' credential was minted")
+            }
+            Ok(Minted::Kept) => {}
+            Err(code) => eprintln!("brain-shell: the system surfaces' credential: {code}"),
+        }
     });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub settings: Settings,
+}
+
+#[tauri::command]
+pub async fn surface_status(app: AppHandle) -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        data_dir(&app).map(|data| Status {
+            settings: settings_in(&data),
+        })
+    })
+    .await
+    .map_err(|_| "surface_status_failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _held = settling();
+        Place::of(&app)?
+            .apply(settings)
+            .map(|()| Status { settings })
+    })
+    .await
+    .map_err(|_| "surface_set_failed".to_string())?
 }

@@ -8,10 +8,23 @@ backing it up.
 
 ## Service install (macOS)
 
-`scripts/install-service.sh` builds the release binaries, installs them to
-`~/.local/bin`, builds the desktop app and installs it to `/Applications` (see
-the Desktop app note below), relocates the auth token from the launchd plist into a 0600 secret
-file, restarts the service, and waits for `/health`. It is idempotent.
+`scripts/install-service.sh` builds the release binaries and the web app, installs
+the binaries to `~/.local/bin`, writes the launchd job if there is none, restarts
+the service, and waits for `/health`. It is idempotent. Install the
+[build tools](./quickstart.md#prerequisites) first, then run
+`(cd shell && pnpm install)` once.
+
+The desktop app is built only on a machine that has its extra sources: a pinned
+`gjc` build, or a `gajae-code` checkout (`GJC_SOURCE`, else
+`~/Sites/gajae-code`). A fresh clone has neither, so it gets the service and
+`/app` only. `BRAIN_DESKTOP_APP=1` demands the app and `BRAIN_DESKTOP_APP=0`
+leaves it out.
+
+A new launchd job sets no login token, so any program on the machine can use
+the server. To require one, see [Configuration](#configuration). An existing job
+keeps its settings, and a plaintext token in it is moved into a 0600 secret
+file. A first install downloads about 2 GB of models before the server listens,
+so it waits up to 30 minutes for `/health`.
 
 The health wait matches the version `/health` **serves** against the installed
 binary's `--version` — a foreign kernel holding `127.0.0.1:8765` (an app
@@ -34,9 +47,10 @@ This installs:
 - `bench` — the latency/recall harness.
 - `brain-migrate-rehearse` — migration rehearsal / recovery.
 - `brain-connector-stub` (and `brain-connector-gh` when the feature is enabled).
-- `brain-afm`: the on-device chat writer bridge (macOS), placed beside the
-  server so the chat finds it without `BRAIN_AFM_BRIDGE`.
-- `gjc`: the second coding agent used by the bench, built from its pinned
+- `brain-afm` (desktop app builds only): the on-device chat writer bridge
+  (macOS), placed beside the server so the chat finds it without
+  `BRAIN_AFM_BRIDGE`.
+- `gjc` (desktop app builds only): the second coding agent used by the bench, built from its pinned
   source and placed beside the server so `BRAIN_GJC_PATH` can stay unset.
 
 > **Optional:** `brain-connector-crm` (feature `connector-crm`) is built
@@ -50,7 +64,7 @@ This installs:
 > that Gatekeeper uses to SIGKILL on first exec (exit 137). The install script
 > strips it. A manual `cp` does not.
 
-> **Desktop app:** the script builds the StewardMem `.app` itself
+> **Desktop app:** when it builds the app, the script makes the StewardMem `.app` itself
 > (`node shell/scripts/sidecar.mjs stage`, then
 > `cd shell && pnpm tauri build --bundles app --target aarch64-apple-darwin`;
 > the bundle is read from `shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app`
@@ -131,6 +145,40 @@ it the case is cancelled and the route answers `503 gdl_case_wall_cap`. Raw prov
 bearer values, secret paths, and secret-bearing URLs are not emitted.
 
 ---
+
+## Remote access over Tailscale
+
+The server listens on `127.0.0.1` only, so another device cannot reach it at
+the machine's Tailscale address. Keep it that way and put
+[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) in
+front. It forwards HTTPS from your tailnet to the loopback port. On the server:
+
+```bash
+tailscale serve --bg 8765
+```
+
+It prints an `https://<machine>.<tailnet>.ts.net` address (the first time, it
+may ask you to enable HTTPS for the tailnet). Open that address with `/app/` on
+the end. To turn it off:
+
+```bash
+tailscale serve --https=443 off
+```
+
+Before you turn it on:
+
+- **With no token set, the tailnet is the only gate.** Anyone who can reach that
+  machine on your tailnet can read, write and delete the memory. If you share
+  the tailnet, limit access to the machine in your Tailscale access rules.
+- **With a token set, the API works but the web app in a browser does not sign
+  in.** It has no field for a token. API and CLI clients send it as
+  `Authorization: Bearer <token>`.
+- **Do not use `tailscale funnel`.** It publishes the server to the public
+  internet.
+
+For one computer and no Tailscale, an SSH tunnel works too:
+`ssh -L 8765:127.0.0.1:8765 user@server`, then open
+`http://127.0.0.1:8765/app/` on that computer.
 
 ## Public-bind deprecation
 

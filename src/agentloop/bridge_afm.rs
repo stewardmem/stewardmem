@@ -187,6 +187,18 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
+const TAG_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn tag_request(id: &str, text: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "op": "tag",
+        "tier": "on_device",
+        "limit": crate::service::topics::MAX_TOPICS,
+        "text": text,
+    })
+}
+
 /// The live child + the pending-turn table.
 pub struct AfmBridge {
     child: Mutex<Child>,
@@ -428,6 +440,41 @@ impl AfmBridge {
         Err(BridgeError::Unavailable(
             "the bridge closed before answering prewarm".into(),
         ))
+    }
+
+    pub async fn tag(&self, text: &str) -> Result<Vec<String>, BridgeError> {
+        #[derive(Deserialize)]
+        struct Told {
+            topics: Vec<String>,
+        }
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, mut rx) = mpsc::channel::<BridgeEvent>(1);
+        self.pending
+            .lock()
+            .expect("bridge pending lock")
+            .insert(id.clone(), Route::new(tx));
+        let mut told = self.write_line(&tag_request(&id, text)).map(|()| None);
+        if told.is_ok() {
+            told = tokio::time::timeout(TAG_WAIT, rx.recv())
+                .await
+                .map_err(|_| BridgeError::Unavailable("no topics in time".into()));
+        }
+        self.pending
+            .lock()
+            .expect("bridge pending lock")
+            .remove(&id);
+        let told = told?.ok_or_else(|| BridgeError::Unavailable("the bridge closed".into()))?;
+        match told {
+            BridgeEvent::Final { text, .. } => serde_json::from_str::<Told>(&text)
+                .map(|told| told.topics)
+                .map_err(|e| BridgeError::Protocol(format!("topics body: {e}"))),
+            BridgeEvent::Failed { code, message, .. } => Err(BridgeError::Protocol(format!(
+                "{code} {}",
+                message.unwrap_or_default()
+            ))),
+            BridgeEvent::Delta { .. } => Err(BridgeError::Protocol("a delta for a tag".into())),
+        }
     }
 
     /// Cancel an in-flight turn by its SSE-facing request id. The bridge
@@ -780,6 +827,31 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("stub");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
         path
+    }
+
+    #[test]
+    fn a_tag_request_names_the_on_device_tier() {
+        assert_eq!(
+            tag_request("t1", "Garden"),
+            json!({ "id": "t1", "op": "tag", "tier": "on_device", "limit": 5, "text": "Garden" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tag_reads_the_topics_or_the_helpers_code() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let body = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *Garden*) printf '{"id":"%s","ok":true,"topics":["beans","soil"]}\n' "$id" ;;
+    *) printf '{"id":"%s","event":"error","code":"topics_unavailable"}\n' "$id" ;;
+  esac
+done"#;
+        let bridge = AfmBridge::spawn(&stub_bridge(dir.path(), body)).expect("spawn");
+        assert_eq!(bridge.tag("Garden").await.expect("told"), ["beans", "soil"]);
+        let refused = bridge.tag("Shed").await.expect_err("refused").to_string();
+        assert!(refused.contains("topics_unavailable"), "{refused}");
+        assert!(bridge.pending.lock().expect("pending").is_empty());
     }
 
     #[test]

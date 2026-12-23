@@ -43,6 +43,10 @@
 // the same keys with `abstain:false, claims:[]` (the additive defaults —
 // the MLX tier has no guided-generation schema yet) and `tier:"mlx_native"`.
 //
+//   {"id":"g1","op":"tag","tier":"on_device","limit":5,"text":"…"}
+//     → {"id":"g1","ok":true,"topics":["…"]}, or topics_unavailable. Tags
+//       run one after another beside the turns, never on another tier.
+//
 //   {"id":"x1","op":"cancel","target":"t1"}   → abandons that turn's task
 //
 //   {"id":"p1","op":"prewarm","session":"s1","instructions":"…"(optional),
@@ -135,6 +139,14 @@ final class LineOut: @unchecked Sendable {
             try? handle.write(contentsOf: line)
         }
     }
+
+    func refuse(_ id: String, _ error: any Error) {
+        let named = error as? BridgeError
+        send([
+            "id": id, "event": "error", "code": named?.code ?? "generation_failed",
+            "message": named?.message ?? "",
+        ])
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -194,6 +206,7 @@ enum BridgeError: Error {
     /// A session's model is locked at first use (the conversation lives in
     /// ONE ledger); a mismatching later request refuses rather than flips.
     case modelLocked(wanted: String, has: String)
+    case topicsUnavailable(String)
 
     var code: String {
         switch self {
@@ -207,6 +220,7 @@ enum BridgeError: Error {
         case .historyUnseedable: "history_unseedable"
         case .modelExcluded: "model_excluded"
         case .modelLocked: "model_locked"
+        case .topicsUnavailable: "topics_unavailable"
         }
     }
 
@@ -215,7 +229,8 @@ enum BridgeError: Error {
     var message: String? {
         switch self {
         case .modelUnavailable(let m), .generationFailed(let m), .badRequest(let m),
-            .modelExcluded(let m), .guardrailRefused(let m), .escalationFailed(let m):
+            .modelExcluded(let m), .guardrailRefused(let m), .escalationFailed(let m),
+            .topicsUnavailable(let m):
             m
         case .modelLocked(let wanted, let has):
             "session is locked to \(has); refusing \(wanted)"
@@ -656,6 +671,7 @@ struct BrainAfmBridge {
         }
         let sessions = Sessions()
         var capabilities: Capabilities?
+        var tagging: Task<Void, Never>?
 
         // A stream error (not EOF) ends the bridge: the kernel's provider
         // treats child exit as a named failure and re-spawns on the next
@@ -1039,6 +1055,22 @@ struct BrainAfmBridge {
                     ])
                 }
 
+            case "tag":
+                do {
+                    let request = try TopicsRequest(object)
+                    let earlier = tagging
+                    tagging = Task {
+                        await earlier?.value
+                        do {
+                            out.send(["id": id, "ok": true, "topics": try await request.answer()])
+                        } catch {
+                            out.refuse(id, error)
+                        }
+                    }
+                } catch {
+                    out.refuse(id, error)
+                }
+
             case "cancel":
                 if let target = object["target"] as? String {
                     inflight.cancel(target)
@@ -1051,6 +1083,7 @@ struct BrainAfmBridge {
                 ])
             }
         }
+        await tagging?.value
         } catch {
             out.send([
                 "event": "fatal", "code": "generation_failed",

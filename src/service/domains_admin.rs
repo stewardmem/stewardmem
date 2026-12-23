@@ -353,7 +353,7 @@ pub(crate) fn delete_domain_data(
         // Multi-db: the pool IS this domain's own DB. Every table in it is
         // scoped to this domain — clear them all. Order respects FKs:
         // evidence_links → relationship_support → relationships →
-        // knowledge_support → knowledge (FK target) → rest.
+        // knowledge_support → record_topics → knowledge (FK target) → rest.
         // `audit_events` is deliberately NOT deleted: the immutable chain
         // must survive a domain delete.
         tx.execute_batch(
@@ -361,6 +361,7 @@ pub(crate) fn delete_domain_data(
              DELETE FROM relationship_support;
              DELETE FROM relationships;
              DELETE FROM knowledge_support;
+             DELETE FROM record_topics;
              DELETE FROM knowledge;
              DELETE FROM entities;
              DELETE FROM tombstones;

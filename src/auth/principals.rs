@@ -52,7 +52,7 @@ pub struct RosterRow {
     pub revoked: bool,
 }
 
-const ROUTE_BOUND_ROLES: &[&str] = &["surface"];
+const ROUTE_BOUND_ROLES: &[&str] = &["surface", "surface-text"];
 
 #[derive(Debug, Clone)]
 pub struct RosterGrant {
@@ -277,73 +277,119 @@ pub fn open_roster(db: &std::path::Path) -> Result<Connection, String> {
 }
 
 const GRANT_USAGE: &str = "usage: brain-server --principal-grant --name N --role R --domain D \
-     [--routes r1,r2] --out PATH --db PATH";
+     [--manages p1,p2] [--routes r1,r2] --out PATH --db PATH";
+const REVOKE_USAGE: &str = "usage: brain-server --principal-revoke --name N --db PATH";
 
-fn grant_flags(argv: &[String]) -> Result<std::collections::BTreeMap<&str, &str>, String> {
-    let Some(("--principal-grant", pairs)) = argv.split_first().map(|(f, r)| (f.as_str(), r))
-    else {
-        return Err(GRANT_USAGE.to_string());
-    };
-    let mut flags = std::collections::BTreeMap::new();
-    for pair in pairs.chunks(2) {
+type Flags<'a> = std::collections::BTreeMap<&'a str, &'a str>;
+
+fn absolute(flags: &Flags<'_>, key: &str) -> bool {
+    flags
+        .get(key)
+        .is_some_and(|path| std::path::Path::new(path).is_absolute())
+}
+
+fn roster_flags<'a>(
+    argv: &'a [String],
+    known: &[&'static str],
+    usage: &str,
+) -> Result<Flags<'a>, String> {
+    let mut flags = Flags::new();
+    for pair in argv.get(1..).unwrap_or_default().chunks(2) {
         let [flag, value] = pair else {
-            return Err(GRANT_USAGE.to_string());
+            return Err(usage.to_string());
         };
-        let known = ["--name", "--role", "--domain", "--routes", "--out", "--db"];
         let Some(key) = known.iter().find(|k| **k == *flag).map(|k| &k[2..]) else {
-            return Err(GRANT_USAGE.to_string());
+            return Err(usage.to_string());
         };
         if flags.insert(key, value.as_str()).is_some() {
-            return Err(GRANT_USAGE.to_string());
+            return Err(usage.to_string());
         }
     }
-    let absolute = |key: &str| {
-        flags
-            .get(key)
-            .is_some_and(|path| std::path::Path::new(path).is_absolute())
-    };
-    if !absolute("db") {
+    if !absolute(&flags, "db") {
         return Err(
-            "principal_store_required: --db names the store this grant writes, as an absolute path"
+            "principal_store_required: --db names the store this act writes, as an absolute path"
                 .to_string(),
         );
     }
-    if !absolute("out")
+    Ok(flags)
+}
+
+fn roster_of(flags: &Flags<'_>) -> Result<(Connection, i64), String> {
+    let db = std::path::Path::new(flags["db"]);
+    let conn = open_roster(db)?;
+    let dir = db.parent().unwrap_or_else(|| std::path::Path::new("/"));
+    crate::audit::init_chain_key(dir).map_err(|e| format!("audit chain key: {e}"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("clock: {e}"))?
+        .as_secs() as i64;
+    Ok((conn, now))
+}
+
+fn grant_named(argv: &[String]) -> Result<serde_json::Value, String> {
+    let known = [
+        "--name",
+        "--role",
+        "--domain",
+        "--manages",
+        "--routes",
+        "--out",
+        "--db",
+    ];
+    let flags = roster_flags(argv, &known, GRANT_USAGE)?;
+    if !absolute(&flags, "out")
         || ["name", "role", "domain"]
             .iter()
             .any(|k| !flags.contains_key(k))
     {
         return Err(GRANT_USAGE.to_string());
     }
-    Ok(flags)
+    let (conn, now) = roster_of(&flags)?;
+    let named =
+        |key: &str| -> Option<Vec<&str>> { flags.get(key).map(|csv| csv.split(',').collect()) };
+    let role = flags["role"];
+    if flags.contains_key("manages")
+        && !crate::role::load(&conn, role)?.is_some_and(|role| role.can(crate::role::OWNER_TEXT))
+    {
+        return Err(format!(
+            "principal_manages_invalid: role '{role}' does not read its named owners' text"
+        ));
+    }
+    mint_into(
+        &conn,
+        flags["name"],
+        role,
+        flags["domain"],
+        &[],
+        &named("manages").unwrap_or_default(),
+        named("routes").as_deref(),
+        std::path::Path::new(flags["out"]),
+        now,
+        None,
+    )?;
+    Ok(serde_json::json!({ "granted": flags["name"], "token_file": flags["out"] }))
 }
 
-pub fn run_grant(argv: &[String]) -> i32 {
-    let minted = grant_flags(argv).and_then(|flags| {
-        let db = std::path::Path::new(flags["db"]);
-        let conn = open_roster(db)?;
-        let dir = db.parent().unwrap_or_else(|| std::path::Path::new("/"));
-        crate::audit::init_chain_key(dir).map_err(|e| format!("audit chain key: {e}"))?;
-        let routes: Option<Vec<&str>> = flags.get("routes").map(|csv| csv.split(',').collect());
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| format!("clock: {e}"))?
-            .as_secs() as i64;
-        mint_into(
-            &conn,
-            flags["name"],
-            flags["role"],
-            flags["domain"],
-            &[],
-            &[],
-            routes.as_deref(),
-            std::path::Path::new(flags["out"]),
-            now,
-            None,
-        )?;
-        Ok(serde_json::json!({ "granted": flags["name"], "token_file": flags["out"] }))
-    });
-    match minted {
+fn revoke_named(argv: &[String]) -> Result<serde_json::Value, String> {
+    let flags = roster_flags(argv, &["--name", "--db"], REVOKE_USAGE)?;
+    let name = *flags.get("name").ok_or(REVOKE_USAGE)?;
+    let (conn, now) = roster_of(&flags)?;
+    if !list(&conn)?.iter().any(|row| row.name == name) {
+        return Err(format!(
+            "principal_unknown: this store's roster holds no '{name}'"
+        ));
+    }
+    revoke_grant(&conn, name, "turned off", "operator", now)?;
+    Ok(serde_json::json!({ "revoked": name }))
+}
+
+pub fn run_named_act(argv: &[String]) -> Option<i32> {
+    let done = match argv.first().map(String::as_str) {
+        Some("--principal-grant") => grant_named(argv),
+        Some("--principal-revoke") => revoke_named(argv),
+        _ => return None,
+    };
+    Some(match done {
         Ok(line) => {
             println!("{line}");
             0
@@ -352,7 +398,7 @@ pub fn run_grant(argv: &[String]) -> i32 {
             eprintln!("{error}");
             1
         }
-    }
+    })
 }
 
 /// Revoke one principal: the kill-switch row (same upsert shape the mesh's
@@ -371,7 +417,9 @@ pub fn revoke_grant(
     if name.is_empty() {
         return Err("principal name required".to_string());
     }
-    conn.execute(
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("revoked_principals: {e}"))?;
+    tx.execute(
         "INSERT INTO revoked_principals(principal, revoked_at, reason, revoked_by)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(principal) DO UPDATE SET
@@ -381,15 +429,18 @@ pub fn revoke_grant(
         params![name, now, reason, revoked_by],
     )
     .map_err(|e| format!("revoked_principals: {e} (has the migration run?)"))?;
-    crate::audit::record(
-        conn,
+    crate::audit::record_tenant_checked(
+        &tx,
         crate::audit::AuditKind::Auth,
         revoked_by,
         &format!("principal:{name}"),
         crate::audit::AuditStatus::Ok,
         &format!("revoke:{reason}"),
-    );
-    Ok(())
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("principal revoke not audited: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("principal revoke not committed: {e}"))
 }
 
 /// The roster, oldest first, each row carrying its kill-switch state.
@@ -595,6 +646,16 @@ mod tests {
         );
         assert!(refused.is_err(), "{refused:?}");
         assert!(list(&conn).expect("list").is_empty());
+    }
+
+    #[test]
+    fn a_revoke_whose_audit_row_cannot_land_revokes_nothing() {
+        let conn = db();
+        grant_fixture(&conn, "bearer-one");
+        conn.execute_batch("DROP TABLE audit_events").expect("drop");
+        let refused = revoke_grant(&conn, "edu-plugin", "gone", "operator", 2_000);
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(!list(&conn).expect("list")[0].revoked);
     }
 
     #[test]

@@ -88,6 +88,14 @@ pub fn access_stop(id: &str) -> Result<(), NativeError> {
     call("access.stop", &json!({ "id": id })).map(|_| ())
 }
 
+pub fn surface_configure(port: u16, bearer: &str) -> Result<(), NativeError> {
+    call(
+        "surface.configure",
+        &json!({ "port": port, "bearer": bearer }),
+    )
+    .map(|_| ())
+}
+
 pub fn buffers_alive() -> Result<u64, NativeError> {
     call("anchor", &json!({}))?["alive"]
         .as_u64()
@@ -136,4 +144,8 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(buffers_alive(), Err("unsupported_platform".into()));
     assert_eq!(bookmark_store("/"), Err("unsupported_platform".into()));
     assert_eq!(access_stop("a"), Err("unsupported_platform".into()));
+    assert_eq!(
+        surface_configure(1, "a"),
+        Err("unsupported_platform".into())
+    );
 }

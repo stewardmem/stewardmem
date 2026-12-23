@@ -134,7 +134,7 @@ it:** the obvious argument for treating `publish` as deny-only was that
 `workflow-operator` grants exactly `can:["workflow"]`. Two in-tree comments
 claimed otherwise and were wrong.
 
-## The eighteen fixed presets (`src/role.rs::PRESETS_RAW`)
+## The nineteen fixed presets (`src/role.rs::PRESETS_RAW`)
 
 Seeded `INSERT OR IGNORE` at migration, parse-validated by
 `all_presets_parse_and_validate`, then reconciled on every boot
@@ -170,23 +170,40 @@ change until the old grant is appended to the history.
 | `bpo-ops` | Read-only capacity/connector/queue/breach board across all clients |
 | `scaffold-signer` | Reviews a scaffold proposal and its evidence and signs it: `read` and `scaffold_sign` only |
 | `plugin` | A kernel-side plugin principal: one domain's data, explicit tools, no shared pool, no approvals; `read`/`write` |
-| `surface` | The Mac's system surfaces (Spotlight, Shortcuts, Siri): finds any record by title and proposes new ones, never files one; `read`/`write`/`shared_pool`, UMP recall/get/remember tools. Granted only with `--routes`, which names the only routes it may call |
+| `surface` | The Mac's system surfaces (Spotlight, Shortcuts, Siri): finds any record by title and proposes new ones, never files one; `read`/`write`/`shared_pool`/`record_topics`, UMP recall/get/remember tools. Granted only with `--routes`, which names the only routes it may call |
+| `surface-text` | The Mac's system surfaces once the person turns on a setting that shows text: finds any record by title and reads the text of the owners its grant names (`--manages`), and of nobody else; `read`/`shared_pool`/`owner_text`, UMP recall/get tools. Granted only with `--routes` |
 
-The capability vocabulary (`CAN_ACTIONS`) has fourteen entries: `read`,
+The capability vocabulary (`CAN_ACTIONS`) has sixteen entries: `read`,
 `write`, `approve`, `publish`, `reject`, `calibrate`, `release_quarantine`,
-`dsar_export`, `purge`, `admin`, `workflow`, `scaffold_sign`, `shared_pool`
-and `console`.
+`dsar_export`, `purge`, `admin`, `workflow`, `scaffold_sign`, `shared_pool`,
+`console`, `owner_text` and `record_topics`.
 
-`shared_pool` is the one capability that is not a route gate: it is read once,
+`shared_pool` is a capability no route gate reads: it is read once,
 when the record gate is composed, and it is what permits a role to drop the
 record gate's `owner` half (see below). It exists because `owner_filter` is a
 FIELD, and every preset that happened to spell it `"all"` widened — including
 three read-only compliance roles that never needed to. The widening is now an
 explicit, enumerated grant (`SHARED_POOL_ROLES`: `admin`, `solo`,
-`controller`, `agent`, `client-auditor`, `surface`, each with its reason
-recorded in `src/role.rs`), and
+`controller`, `agent`, `client-auditor`, `surface`, `surface-text`, each with
+its reason recorded in `src/role.rs`), and
 `only_declared_roles_widen_the_owner_fence` reds when a preset carries it that
 is not on the list.
+
+`owner_text` is the second capability that no route gate reads. The UMP reads
+answer `"[redacted]"` for the text of a record whose owner is not the caller;
+a role that holds `owner_text` also reads the text of the owners in its own
+`manages` list, matched on the record's stored owner and never on the owner a
+client wrote into the record. Records of any other owner, and records with no
+stored owner, stay redacted. `manages` without the capability changes no text:
+a `supervisor` reads the titles of its reports and no text, as before.
+
+`record_topics` is the third. A record's topics come from its text (one
+request to the on-device model after the record is saved), so they are
+withheld wherever the text is: the UMP reads put a `card` with the row id and
+the topics beside a record only when its text is shown, or when the caller's
+role holds `record_topics`. The answer of every other role is the one it got
+before. `one_preset_reads_its_named_owners_text_and_one_the_topics` names the
+preset that holds each.
 
 ## No-role JWTs vs the role-based shared pool (R85)
 
@@ -205,13 +222,13 @@ unchanged.
 
 A role **usually** narrows: `owner_filter` `self`/`reports` becomes the `owner`
 half of the record gate and the role's `scopes` become the `access_scope` half.
-It is NOT always a restriction, and this file used to claim it was. Six
+It is NOT always a restriction, and this file used to claim it was. Seven
 presets carry `shared_pool` and drop the `owner` half: `admin`, `solo`,
 `controller`, `agent` (the gateway identity, which needs the shared pool to
 work), `client-auditor` (whose documented job IS a cross-owner read of
 exactly one client domain, bounded by the token's own scope domain and by its
-`access_scope` allowlist) and `surface` (which asks on the person's behalf, so
-every record it must find was written by someone else).
+`access_scope` allowlist), `surface` and `surface-text` (which ask on the
+person's behalf, so every record they must find was written by someone else).
 
 Three read-only presets that used to widen no longer do: `dpo` and `bpo-ops`
 are board/DSAR roles whose duties are VERB gates (`dsar_export`, the ops
@@ -221,7 +238,7 @@ narrows by owner and nothing else, so a role can never admit an
 `access_scope` value no role declared.
 
 Do not mistake a no-role JWT for a shared-pool role: no-role means owner-only,
-a `shared_pool` role means cross-owner by explicit grant. Adding a seventh
+a `shared_pool` role means cross-owner by explicit grant. Adding an eighth
 widening role means adding it to `SHARED_POOL_ROLES` with its reason.
 
 ## A grant can name the only routes it may call
@@ -235,15 +252,18 @@ with one audit row under the roster name. The list only narrows: an admitted
 route still passes the action gate, the record gate and `tools_allowed`. An
 empty list, or a route this server does not serve, is refused when the grant is
 made (`principal_routes_invalid`). A grant without `--routes` is not narrowed,
-except for the `surface` role: that role is refused at the grant without the
-list, and a stored `surface` row without one admits nothing.
+except for the `surface` and `surface-text` roles: they are refused at the
+grant without the list, and a stored row of either without one admits nothing.
 Routes on the public list answer anyone and never read the bearer. A JWT whose
 `sub` equals a roster name is not narrowed by that row, and gains nothing from
 it.
 
 The `surface` role finds records it did not write, and reads their titles: the
 UMP routes answer `"[redacted]"` for the text of a record whose owner is
-someone else.
+someone else. The app grants `surface-text` with `--manages loopback`, the
+owner stamp of the person's own records, only while the person has a setting on
+that shows text, and revokes it when the last one goes off. A revoked name
+never works again, so each grant uses a new name.
 
 The **same record gate binds the UMP any-id mutations** (R93): `/ump/revise`,
 `/ump/forget`, and `/ump/feedback` may only target a row the caller's gate
