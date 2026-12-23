@@ -174,11 +174,22 @@ test('the_proof_is_asked_of_the_origin_the_request_goes_to', async () => {
 	]);
 });
 
-test('without_a_token_or_without_the_app_the_page_asks_for_no_proof', async () => {
+test('without_a_token_the_kernel_still_proves_itself_before_it_is_asked_anything', async () => {
 	core.token = async () => null;
-	expect(await (await readers())['a typed read']?.()).toBe('sent');
-	expect(core.log).toEqual([`send ${BASE} null`]);
+	const all = await readers();
+	for (const [name, read] of Object.entries(all)) {
+		core.proven = async () => true;
+		core.log = [];
+		expect(await read(), name).toBe('sent');
+		expect(core.log, name).toEqual([`prove ${BASE}`, `send ${BASE} null`]);
+		core.proven = async () => false;
+		core.log = [];
+		expect(await read(), name).toEqual({ fault: 'unproven' });
+		expect(core.log, name).toEqual([`prove ${BASE}`]);
+	}
+});
 
+test('without_the_app_the_page_asks_for_no_proof', async () => {
 	vi.resetModules();
 	delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 	core.log = [];

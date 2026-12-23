@@ -25,7 +25,6 @@ export function bearerWithheld(): boolean {
 export async function kernelProven(base: string): Promise<boolean> {
 	if (!inShell()) return true;
 	if (withheld) return false;
-	if (!hasBearer()) return true;
 	try {
 		const { invoke } = await import('@tauri-apps/api/core');
 		return (await invoke('kernel_proven', { base })) === true;

@@ -794,6 +794,13 @@ pub enum WireOutcome {
 }
 
 impl WireOutcome {
+    pub(crate) fn told_by(self, proves: impl FnOnce() -> bool) -> Self {
+        match self {
+            Self::NoCredential if !proves() => Self::Unproven,
+            told => told,
+        }
+    }
+
     /// The DTO's `kind`: a stable, machine-readable name for the fault.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -1053,7 +1060,8 @@ pub fn wire_status(port: u16) -> WireDto {
         Duration::from_millis(PROBE_TIMEOUT_MS),
         APP_ORIGIN,
         own_bearer().as_ref(),
-    );
+    )
+    .told_by(|| proof::Trust::Posture.proves(port, Duration::from_millis(PROBE_TIMEOUT_MS)));
     WireDto {
         kind: outcome.kind().to_string(),
         origin: APP_ORIGIN.to_string(),

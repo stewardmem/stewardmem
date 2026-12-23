@@ -639,7 +639,7 @@ another port. Who asks, and when:
 | Client | The proof |
 | --- | --- |
 | Job stream, the menu bar's question about its job, records mirror, Spotlight index, folder grants, import progress, wire diagnosis, credential repair, the store edition's search for its own kernel | on the same connection, right before the request that carries the credential |
-| The page, chat and coding runs included | `kernel_proven`, right before each request; the page is handed the token (`kernel_token`) only after a proof |
+| The page, chat and coding runs included | `kernel_proven`, right before each request, also while no token is stored; the page is handed the token (`kernel_token`) only after a proof |
 | Siri and Shortcuts | right before each request |
 | The folder import (`brain-server --ingest-dir`) | right before each file |
 
@@ -653,7 +653,14 @@ A kernel that gives no proof gets nothing. The page names it (`unproven`), the
 core's clients treat it as a kernel that is not there, and at start the app
 asks how StewardMem should run, with the running kernel preselected. A kernel
 the person runs themself is their own choice (**How StewardMem runs** ›
-external): it is asked for no proof and gets the credential as before.
+external): it is asked for no proof and gets the credential as before. Siri
+and Shortcuts are given none in that mode, because the app cannot name that
+kernel's store. The core never hands them a credential without a key to prove
+the kernel with, and hands both over again after each start and each finished
+install of the background service.
+
+When no token is stored, a listener that gives no proof is still reported as
+`unproven`, not as a missing token.
 
 ## The terminal
 

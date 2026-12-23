@@ -673,17 +673,30 @@ fn the_key_is_made_once_kept_private_and_replaced_when_it_is_not() {
 #[test]
 fn the_kit_is_handed_the_keys_unless_the_user_runs_the_kernel() {
     let held = Trust::Keys(vec![key(KEY), key(OTHER_KEY)]);
-    assert!(held.can_prove() && Trust::External.can_prove());
     assert_eq!(held.kit_keys(), Some(vec![KEY, OTHER_KEY]));
     assert_eq!(Trust::External.kit_keys(), None);
-    assert!(
-        !Trust::Keys(Vec::new()).can_prove(),
-        "the kit is turned off"
-    );
     let surface = include_str!("surface.rs");
     assert_eq!(surface.matches("surface_configure(").count(), 1);
-    assert!(surface.contains("access.filter(|_| trust.can_prove())"));
-    assert!(surface.contains("trust.kit_keys().as_deref(),"));
+    assert!(surface.contains("Some(&keys),"));
+}
+
+#[test]
+fn a_missing_token_is_blamed_only_on_a_kernel_that_proves_itself() {
+    let told = |proven| WireOutcome::NoCredential.told_by(|| proven);
+    assert_eq!(told(true), WireOutcome::NoCredential);
+    assert_eq!(told(false), WireOutcome::Unproven);
+    for outcome in [WireOutcome::Unreachable, WireOutcome::Reachable] {
+        let kept = outcome
+            .clone()
+            .told_by(|| panic!("it asked the port again"));
+        assert_eq!(kept, outcome);
+    }
+    let diagnosis = include_str!("sidecar.rs")
+        .split("pub fn wire_status(port: u16) -> WireDto {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the diagnosis");
+    assert!(diagnosis.contains(".told_by("), "{diagnosis}");
 }
 
 #[test]

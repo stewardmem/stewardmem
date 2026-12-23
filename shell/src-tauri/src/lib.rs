@@ -514,6 +514,7 @@ async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, S
         let installed = service::service_install(&app, state.inner());
         if matches!(installed.outcome.as_str(), "installed" | "alreadyInstalled") {
             rejoin_jobs(&app);
+            surface::follow(&app, "ready");
         }
         resident::refresh_quit(&app);
         installed

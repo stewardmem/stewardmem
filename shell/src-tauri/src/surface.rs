@@ -174,6 +174,19 @@ pub(crate) fn access(
     }))
 }
 
+pub(crate) fn for_the_kit<'a>(
+    store: &Result<PathBuf, String>,
+    port: Option<u16>,
+    data: &Path,
+    trust: &'a proof::Trust,
+) -> Result<Option<(Access, Vec<&'a str>)>, String> {
+    let Some(access) = access(store, port, data)? else {
+        return Ok(None);
+    };
+    let keys = trust.kit_keys().ok_or(STORE_UNKNOWN)?;
+    Ok((!keys.is_empty()).then_some((access, keys)))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -398,17 +411,17 @@ impl Place {
     fn tell_the_kit(&self) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         let trust = proof::Trust::now();
-        let access = access(&self.store, port, &self.data)?;
-        let told = if let Some(access) = access.filter(|_| trust.can_prove()) {
-            brain_shell_native::surface_configure(
-                access.port,
-                &access.bearer,
-                access.text_bearer.as_deref(),
-                trust.kit_keys().as_deref(),
-            )
-        } else {
-            brain_shell_native::surface_off()
-        };
+        let told = for_the_kit(&self.store, port, &self.data, &trust)?.map_or_else(
+            brain_shell_native::surface_off,
+            |(access, keys)| {
+                brain_shell_native::surface_configure(
+                    access.port,
+                    &access.bearer,
+                    access.text_bearer.as_deref(),
+                    Some(&keys),
+                )
+            },
+        );
         told.map_err(|error| error.code)
     }
 

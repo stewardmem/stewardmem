@@ -7,11 +7,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::json;
 
 use crate::grants::Store;
+use crate::proof::{self, Trust};
 use crate::sidecar::SidecarCommand;
 use crate::spotlight::{Record, index_attributes};
 use crate::surface::{
-    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, grant_command, mint, revoke_command,
-    save, settings_in, settle_text, store_path, text_grant_command, text_token, turn,
+    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, for_the_kit, grant_command, mint,
+    revoke_command, save, settings_in, settle_text, store_path, text_grant_command, text_token,
+    turn,
 };
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
@@ -103,6 +105,45 @@ fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
     assert_eq!(access(&nameless, Some(8765), &data), unknown);
     fs::set_permissions(&token, fs::Permissions::from_mode(0o640)).expect("mode");
     assert_eq!(access(&store, Some(8765), &data), unreadable);
+}
+
+#[test]
+fn the_kit_is_never_configured_without_a_key_to_prove_its_kernel() {
+    let data = scratch("keys");
+    written(&data.join("surface.token"), 0o600, TOKEN);
+    let (app, service) = (data.join("kernel"), data.join("service"));
+    let store = Ok(service.join("brain.db"));
+    let keys = |trust: &Trust| {
+        for_the_kit(&store, Some(8765), &data, trust).map(|told| told.map(|(_, keys)| keys.len()))
+    };
+    let ours = || Trust::of_roots(&[&app, &service]);
+    assert_eq!(keys(&ours()), Ok(None), "no key, so the kit is off");
+    proof::prepare_key(&app).expect("the app's key");
+    assert_eq!(keys(&ours()), Ok(Some(1)));
+    proof::prepare_key(&service).expect("the key an install makes");
+    assert_eq!(keys(&ours()), Ok(Some(2)), "told again, it has both");
+    assert_eq!(
+        keys(&Trust::External),
+        Err("surface_store_unknown".to_string()),
+        "the run mode changed after the store was named"
+    );
+}
+
+#[cfg(not(feature = "mas"))]
+#[test]
+fn a_finished_service_install_tells_the_kit_again() {
+    let install = include_str!("lib.rs")
+        .split("async fn service_install(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the command");
+    let done = install
+        .split("if matches!(installed.outcome.as_str(), \"installed\" | \"alreadyInstalled\") {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("what follows a finished install");
+    assert!(done.contains("rejoin_jobs(&app);"), "{done}");
+    assert!(done.contains("surface::follow(&app, \"ready\");"), "{done}");
 }
 
 #[test]

@@ -180,10 +180,6 @@ impl Trust {
         return Trust::of_roots(&[&roots.app]);
     }
 
-    pub(crate) fn can_prove(&self) -> bool {
-        self.settled() != Trust::Keys(Vec::new())
-    }
-
     pub(crate) fn kit_keys(&self) -> Option<Vec<&str>> {
         match self {
             Trust::Keys(keys) => Some(keys.iter().map(|key| key.0.as_str()).collect()),
