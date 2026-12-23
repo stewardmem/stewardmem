@@ -47,6 +47,43 @@ pub fn capabilities_payload() -> Value {
     })
 }
 
+struct TextGate {
+    caller: Option<String>,
+    named: Vec<String>,
+}
+
+impl TextGate {
+    fn of(
+        principal: &Option<crate::auth::Principal>,
+        pool: &crate::Pool,
+    ) -> Result<Self, HandlerError> {
+        let mut named = Vec::new();
+        if let Some(caller) = principal
+            && !caller.manages.is_empty()
+        {
+            let conn = pool.get().map_err(HandlerError::db_down)?;
+            let roles = crate::role::resolve(&conn, &caller.roles)
+                .map_err(|e| HandlerError::internal(format!("role store: {e}")))?;
+            if roles.iter().any(|role| role.can(crate::role::OWNER_TEXT)) {
+                named.clone_from(&caller.manages);
+            }
+        }
+        Ok(TextGate {
+            caller: principal_to_owner(principal),
+            named,
+        })
+    }
+
+    fn redacts(&self, row: &Value, meta: &UmpMeta) -> bool {
+        let Some(caller) = self.caller.as_deref() else {
+            return false;
+        };
+        let stamped = row["owner"].as_str();
+        stamped.or(meta.owner.as_deref()) != Some(caller)
+            && !stamped.is_some_and(|owner| self.named.iter().any(|named| named == owner))
+    }
+}
+
 pub async fn capabilities() -> Json<Value> {
     Json(capabilities_payload())
 }
@@ -317,7 +354,7 @@ pub async fn get_memory(
         .to_string();
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);
     let gate_principal = principal.0.clone();
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     let signer = ump::operator_signing_key();
     let pk: Option<[u8; 32]> = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let id_arg = id.clone();
@@ -357,16 +394,7 @@ pub async fn get_memory(
         };
         let meta = UmpMeta::parse(row["ump_meta"].as_str());
         // §2.7: a principal sees other owners' rows redacted (mirrors export).
-        // Owned copy: `sanitize_ump_row_for_read(row)` moves `row` below.
-        let row_owner: Option<String> = row["owner"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| meta.owner.clone());
-        let redact = owner.is_some()
-            && row_owner
-                .as_deref()
-                .map(|o| Some(o) != owner.as_deref())
-                .unwrap_or(true);
+        let redact = text_gate.redacts(&row, &meta);
         let superseded = superseded_by_for(&conn, rid)?;
         // interactive read → sanitize a clone of
         // the row before emit, so bidi/ZW/markdown-ref never reach the LLM
@@ -508,7 +536,7 @@ pub async fn recall(
     let scope_owner = req
         .scope
         .and_then(|s| s["owner"].as_str().map(|o| o.to_string()));
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     let signer = ump::operator_signing_key();
     let pk: Option<[u8; 32]> = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let pool = state.pool.clone();
@@ -533,11 +561,7 @@ pub async fn recall(
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| meta.owner.clone());
-            let redact = owner.is_some()
-                && row_owner
-                    .as_deref()
-                    .map(|o| Some(o) != owner.as_deref())
-                    .unwrap_or(true);
+            let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, r.id)?;
             let record = ump::emit_record(
                 &sanitize_ump_row_for_read(row),
@@ -647,7 +671,7 @@ pub async fn revise(
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
     super::cap_gate(&cap.0, "write")?;
     let id_arg = req.id.clone();
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     // Resolved before the pool is touched inside the closure (the gate may
     // read the role store; a conn must not be held across a second pool.get).
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);
@@ -672,11 +696,7 @@ pub async fn revise(
                 old_id,
             )?;
             let meta = UmpMeta::parse(row["ump_meta"].as_str());
-            let row_owner = row["owner"].as_str().or(meta.owner.as_deref());
-            let redact = owner.is_some()
-                && row_owner
-                    .map(|o| Some(o) != owner.as_deref())
-                    .unwrap_or(true);
+            let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, old_id)?;
             let base = ump::emit_record(
                 &row,

@@ -320,6 +320,21 @@ core cannot name the store (`surface_store_unknown`) and runs nothing; a
 token file that is not the person's alone, or that cannot be read, is
 `surface_token_unreadable`.
 
+That credential reads titles and no text. A second one reads text, and exists
+only while the person has **Full answers** or **Let Spotlight search the
+text** on. `surface_set` writes the settings to `surface.json` in the app data
+folder and mints or revokes it: `--principal-grant` with the role
+`surface-text`, `--manages loopback` (the owner stamp of the person's own
+records), and the two read routes `/ump/recall` and `/ump/memory/{id}`; when
+both settings are off, `--principal-revoke`, and the file is deleted. Each act
+is one transaction with its audit row. A revoked name never works again, so
+every grant has a new name, `stewardmem-surface-text-` and sixteen random hex
+digits, and the token file is named after it. When the settings go off the file
+is first renamed to end in `.leaving`, which nothing reads, so a revoke that
+fails (`surface_text_not_revoked`) leaves no usable token and is tried again at
+the next launch. A `surface.json` that cannot be read counts as both text
+settings off.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

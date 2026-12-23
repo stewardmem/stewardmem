@@ -698,7 +698,7 @@ fn r48_the_route_tables_are_unchanged() {
         .expect("PRESETS_RAW must still be declared");
     assert_eq!(
         presets.matches("\"name\":").count(),
-        18,
+        19,
         "the role vocabulary moved to 16 presets as a NAMED ACT (C3, plan 28 \
          §3.2/§3.3: the 15th and 16th are the vertical staff — `educator` on \
          the clinician pattern, `advisor` on the recruiter pattern with its \
@@ -707,7 +707,8 @@ fn r48_the_route_tables_are_unchanged() {
          A-9, 2026-11-29: `scaffold-signer` — read + scaffold_sign, the \
          registry's one promotion act's own grant) and to 18 as a NAMED ACT \
          (M27-6: `surface`, the Mac's system surfaces, on SHARED_POOL_ROLES \
-         with its reason); the freeze's arity \
+         with its reason) and to 19 as a NAMED ACT (M27-6: `surface-text`, \
+         the one role that reads its named owners' text); the freeze's arity \
          tracks the named count, never a silent bump"
     );
 }

@@ -4183,11 +4183,11 @@ Final paragraph after the rule.";
             .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
-            roles_seeded, 18,
-            "the 18 ship-with roles are seeded — the 14th is `plugin`, the \
+            roles_seeded, 19,
+            "the 19 ship-with roles are seeded — the 14th is `plugin`, the \
              kernel-side plugin principal (M3-g, plan 27); the 15th and 16th \
              are the vertical staff `educator`/`advisor` (C3, plan 28); the 17th is the scaffold signer (SI0 A-9, 2026-11-29); \
-             the 18th is `surface` (M27-6), the Mac's system surfaces"
+             the 18th and 19th are `surface` and `surface-text` (M27-6), the Mac's system surfaces"
         );
         // the BPO client postures are among them.
         let auditor: String = db

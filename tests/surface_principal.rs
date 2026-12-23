@@ -273,6 +273,231 @@ async fn the_roster_shows_the_routes_and_a_new_grant_replaces_them() {
     assert!(refused_by_name(&narrowed), "{narrowed:?}");
 }
 
+const TEXT: &str = "stewardmem-surface-text-1";
+const TEXT_ROUTES: [&str; 2] = ["/ump/recall", "/ump/memory/{id}"];
+
+fn bundled(args: &[&str]) -> (bool, String) {
+    let ran = Command::new(env!("CARGO_BIN_EXE_brain-server"))
+        .args(args)
+        .env_clear()
+        .output()
+        .expect("brain-server runs");
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    (ran.status.success(), said)
+}
+
+fn bundled_text_grant(srv: &TestServer, name: &str, role: &str) -> (bool, String) {
+    bundled(&[
+        "--principal-grant",
+        "--name",
+        name,
+        "--role",
+        role,
+        "--domain",
+        "global",
+        "--manages",
+        "loopback",
+        "--routes",
+        &TEXT_ROUTES.join(","),
+        "--out",
+        token_file(srv, name).to_str().expect("utf-8"),
+        "--db",
+        srv.state.db_path.to_str().expect("utf-8"),
+    ])
+}
+
+fn text_surface(srv: &TestServer, name: &str) -> String {
+    let (minted, said) = bundled_text_grant(srv, name, "surface-text");
+    assert!(minted, "{said}");
+    let token = std::fs::read_to_string(token_file(srv, name)).expect("token file");
+    token.trim().to_owned()
+}
+
+fn roster(srv: &TestServer, role: &str, manages: &[&str]) -> String {
+    let token = principals::mint_token();
+    principals::grant(
+        &srv.state.pool.get().expect("conn"),
+        &format!("{role}-pin"),
+        role,
+        "global",
+        &[],
+        manages,
+        Some(&TEXT_ROUTES),
+        &principals::hash_token(&token),
+        1_000,
+        None,
+    )
+    .expect("grant");
+    token
+}
+
+async fn told(srv: &TestServer, token: &str, id: i64) -> (String, String) {
+    let (_, held) = call(srv, token, "GET", &format!("/ump/memory/{id}"), Value::Null).await;
+    let query = json!({ "query": "Garden", "limit": 50 });
+    let (_, found) = call(srv, token, "POST", "/ump/recall", query).await;
+    let found = found["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .find(|hit| {
+            hit["record"]["body"]["structured"]["title"]
+                == held["record"]["body"]["structured"]["title"]
+        })
+        .map_or(Value::Null, |hit| hit["record"]["body"]["text"].clone());
+    let read = held["record"]["body"]["text"].clone();
+    let text = |value: Value| value.as_str().unwrap_or("absent").to_owned();
+    (text(read), text(found))
+}
+
+fn garden(srv: &TestServer) -> [(i64, &'static str); 4] {
+    let mine = keep(
+        srv,
+        Some("loopback"),
+        "Garden plan",
+        "Plant the beans in May.",
+    );
+    let hers = keep(
+        srv,
+        Some("ada"),
+        "Garden tools",
+        "The spade is in the shed.",
+    );
+    let old = keep(srv, None, "Garden fence", "Mend the fence by the gate.");
+    let claimed = keep(srv, None, "Garden path", "Sweep the path on Friday.");
+    srv.state
+        .pool
+        .get()
+        .expect("conn")
+        .execute(
+            "UPDATE knowledge SET ump_meta = '{\"owner\":\"loopback\"}' WHERE id = ?1",
+            [claimed],
+        )
+        .expect("claim");
+    [
+        (mine, "Plant the beans in May."),
+        (hers, "The spade is in the shed."),
+        (old, "Mend the fence by the gate."),
+        (claimed, "Sweep the path on Friday."),
+    ]
+}
+
+#[tokio::test]
+async fn the_text_credential_reads_its_named_owners_text_and_no_one_elses() {
+    let srv = build_server();
+    let token = text_surface(&srv, TEXT);
+    let [(mine, beans), others @ ..] = garden(&srv);
+    let shown = (beans.to_owned(), beans.to_owned());
+    assert_eq!(told(&srv, &token, mine).await, shown);
+    for (id, text) in others {
+        let kept = ("[redacted]".to_owned(), "[redacted]".to_owned());
+        assert_eq!(told(&srv, &token, id).await, kept, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_role_that_does_not_declare_it_reads_its_named_owners_titles_as_before() {
+    let srv = build_server();
+    let [(mine, _), ..] = garden(&srv);
+    for role in ["supervisor", "surface", "agent", "qa-specialist"] {
+        let token = roster(&srv, role, &["loopback"]);
+        let kept = ("[redacted]".to_owned(), "[redacted]".to_owned());
+        assert_eq!(told(&srv, &token, mine).await, kept, "{role}");
+    }
+}
+
+#[tokio::test]
+async fn the_text_credential_is_read_only_on_its_two_routes() {
+    let srv = build_server();
+    let token = text_surface(&srv, TEXT);
+    let note = json!({ "body": { "text": "Water the beans." } });
+    for (method, path) in [
+        ("POST", "/ump/remember"),
+        ("POST", "/ump/revise"),
+        ("POST", "/ump/forget"),
+        ("GET", "/ump/manifest"),
+        ("GET", "/export"),
+    ] {
+        let answer = call(&srv, &token, method, path, note.clone()).await;
+        assert!(refused_by_name(&answer), "{method} {path} {answer:?}");
+    }
+    let role = brain_server::role::presets()
+        .into_iter()
+        .find(|role| role.name == "surface-text")
+        .expect("the preset ships");
+    assert_eq!(role.can, ["read", "shared_pool", "owner_text"]);
+    let bare = grant(&srv, "bare", "surface-text", None);
+    let said = String::from_utf8_lossy(&bare.stderr);
+    assert!(
+        !bare.status.success() && said.contains("principal_routes_invalid"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn the_bundled_kernel_names_owners_only_for_a_role_that_reads_their_text() {
+    let srv = build_server();
+    for role in ["surface", "supervisor", "plugin"] {
+        let (minted, said) = bundled_text_grant(&srv, "wide", role);
+        assert!(!minted, "{role}");
+        assert!(said.contains("principal_manages_invalid"), "{role} {said}");
+        assert!(!token_file(&srv, "wide").exists(), "{role}");
+    }
+    let conn = srv.state.pool.get().expect("conn");
+    assert!(principals::list(&conn).expect("list").is_empty());
+}
+
+#[tokio::test]
+async fn the_bundled_kernel_revokes_the_one_credential_it_names() {
+    let srv = build_server();
+    let titles = surface(&srv);
+    let first = text_surface(&srv, TEXT);
+    let store = srv.state.db_path.to_str().expect("utf-8");
+    let refused = |args: &[&str], code: &str| {
+        let (done, said) = bundled(args);
+        assert!(!done && said.contains(code), "{args:?} {said}");
+    };
+    refused(
+        &["--principal-revoke", "--name", TEXT],
+        "principal_store_required",
+    );
+    refused(
+        &["--principal-revoke", "--name", TEXT, "--db", "brain.db"],
+        "principal_store_required",
+    );
+    refused(
+        &["--principal-revoke", "--db", store],
+        "usage: brain-server --principal-revoke",
+    );
+    refused(
+        &["--principal-revoke", "--name", "nobody", "--db", store],
+        "principal_unknown",
+    );
+    let (status, _) = call(&srv, &first, "GET", "/ump/memory/99", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (done, said) = bundled(&["--principal-revoke", "--name", TEXT, "--db", store]);
+    assert!(done, "{said}");
+    let shut = call(&srv, &first, "GET", "/ump/memory/99", Value::Null).await;
+    assert_eq!(shut.0, StatusCode::UNAUTHORIZED, "{shut:?}");
+    let (status, _) = call(&srv, &titles, "GET", "/ump/memory/99", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let second = text_surface(&srv, "stewardmem-surface-text-2");
+    let (status, _) = call(&srv, &second, "GET", "/ump/memory/99", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let conn = srv.state.pool.get().expect("conn");
+    let acts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_events
+             WHERE kind = 'auth' AND actor = 'operator' AND status = 'ok'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(acts, 4);
+}
+
 fn bundled_grant(store: Option<&std::path::Path>, out: &std::path::Path) -> Output {
     let mut grant = Command::new(env!("CARGO_BIN_EXE_brain-server"));
     grant

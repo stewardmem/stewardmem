@@ -923,10 +923,10 @@ disables them:
    tiers propose and never promote; the release approve and promote routes refuse agent
    principals outright.
 
-**The capability vocabulary is closed, and it has fourteen entries** (`CAN_ACTIONS`, `src/role.rs`):
+**The capability vocabulary is closed, and it has fifteen entries** (`CAN_ACTIONS`, `src/role.rs`):
 
 ```
-read · write · approve · publish · reject · calibrate · release_quarantine · dsar_export · purge · admin · workflow · scaffold_sign · shared_pool · console
+read · write · approve · publish · reject · calibrate · release_quarantine · dsar_export · purge · admin · workflow · scaffold_sign · shared_pool · console · owner_text
 ```
 
 `console` lets a role read the operator console's data panels (the role table
@@ -939,8 +939,9 @@ promotion act, held by the `scaffold-signer` preset), and `shared_pool` (the rec
 owner half, read by `effective_filter`). `publish` is its OWN capability, deliberately not
 implied by `approve`: it is granted to the four roles that already carry `approve`, and a
 role that accepts a draft into memory is not thereby granted the right to publish it as an
-external-facing article. `shared_pool` is the one that is NOT a route gate: it is
-the explicit grant behind "this role may read across owners", carried by six presets and
+external-facing article. `owner_text` shows the text of the owners a grant names on the UMP
+reads (`docs/authz.md`), and no route gate reads it. `shared_pool` is not a route gate either: it is
+the explicit grant behind "this role may read across owners", carried by seven presets and
 enumerated in `SHARED_POOL_ROLES` — because `owner_filter` used to widen silently, and a
 read-only compliance preset inheriting that string inherited an Admin-scale read with
 nothing to fail. A role carrying any item outside this list is **rejected at write time**
