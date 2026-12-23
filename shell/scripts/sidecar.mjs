@@ -753,6 +753,26 @@ function identityFailures(details, label, expectedIdentity) {
 	return failures;
 }
 
+const INTENTS = ['AddJournalRecordIntent', 'FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent'];
+const NEWEST_INTENT = 'SearchInAppIntent';
+
+export function intentFailures(bundle) {
+	const path = join(bundle, 'Contents', 'Resources', 'Metadata.appintents', 'extract.actionsdata');
+	let actions;
+	try {
+		actions = Object.entries(JSON.parse(readFileSync(path, 'utf8')).actions);
+	} catch (error) {
+		return [`siri_intents_unreadable ${path}: ${error instanceof Error ? error.message : String(error)}`];
+	}
+	const named = new Set(actions.map(([name]) => name));
+	const newest = actions.some(([, { systemProtocols = [] }]) =>
+		systemProtocols.some((protocol) => protocol.endsWith('.ToolIntent'))
+	);
+	return [...INTENTS, ...(newest ? [NEWEST_INTENT] : [])]
+		.filter((name) => !named.has(name))
+		.map((name) => `siri_intent_missing ${name}`);
+}
+
 function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 	const bundle = resolve(bundleArgument);
 	if (!existsSync(bundle) || !statSync(bundle).isDirectory()) {
@@ -821,6 +841,8 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 			failures.push(`extension_unsigned Contents/PlugIns/${name}: ${output(sealed)}`);
 		}
 	}
+
+	failures.push(...intentFailures(bundle));
 
 	const main = mainExecutable(bundle, entries);
 	if (main === undefined) {

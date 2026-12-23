@@ -1839,7 +1839,7 @@ pub struct AppPaths {
     pub sidecar: PathBuf,
 }
 
-fn app_paths(app: &AppHandle) -> Result<AppPaths, ContractError> {
+pub(crate) fn app_paths(app: &AppHandle) -> Result<AppPaths, ContractError> {
     let resource_dir =
         app.path()
             .resource_dir()

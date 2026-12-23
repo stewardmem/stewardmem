@@ -317,8 +317,8 @@ fn export_audit_segment(
 /// `domain_deleted` audit row INSIDE the same tx (the audit writer
 /// SAVEPOINT-nests, so the transition and its evidence commit or roll back
 /// together — the pre-move code recorded after the commit, leaving a crash
-/// window the audit-per-write law closes; the writer's own fail-safe
-/// posture — drop + alert, never forge — is unchanged).
+/// window the audit-per-write law closes; a row the writer cannot land is
+/// an error here, so the caller's rollback keeps the domain).
 pub(crate) fn delete_domain_data(
     tx: &rusqlite::Transaction<'_>,
     name: &str,
@@ -353,7 +353,7 @@ pub(crate) fn delete_domain_data(
         // Multi-db: the pool IS this domain's own DB. Every table in it is
         // scoped to this domain — clear them all. Order respects FKs:
         // evidence_links → relationship_support → relationships →
-        // knowledge_support → knowledge (FK target) → rest.
+        // knowledge_support → record_topics → knowledge (FK target) → rest.
         // `audit_events` is deliberately NOT deleted: the immutable chain
         // must survive a domain delete.
         tx.execute_batch(
@@ -361,6 +361,7 @@ pub(crate) fn delete_domain_data(
              DELETE FROM relationship_support;
              DELETE FROM relationships;
              DELETE FROM knowledge_support;
+             DELETE FROM record_topics;
              DELETE FROM knowledge;
              DELETE FROM entities;
              DELETE FROM tombstones;
@@ -432,14 +433,16 @@ pub(crate) fn delete_domain_data(
     // record the deletion on the surviving chain (the global
     // chain in shim mode; the domain's own preserved chain in multi-db) —
     // INSIDE the caller's tx, so the evidence is atomic with the erasure.
-    crate::audit::record(
+    crate::audit::record_tenant_checked(
         tx,
         crate::audit::AuditKind::Reconcile,
         "operator",
         name,
         crate::audit::AuditStatus::Ok,
         "domain_deleted",
-    );
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| DomainAdminError::Database(format!("domain delete not audited: {e}")))?;
     Ok(())
 }
 
@@ -1067,6 +1070,93 @@ mod tests {
             crate::audit::hash("acme").to_string(),
             "the event names the deleted domain (hash-only)"
         );
+    }
+
+    async fn a_refused_audit_row_keeps_the_domain(multi_db: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state_with(&dir, multi_db, 4);
+        let pool = state.registry.register("acme").unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO knowledge(id, content, content_hash, owner, domain)
+                 VALUES (1, 'a', 'ha', 'o', 'acme'), (2, 'b', 'hb', 'o', 'acme');
+                 INSERT INTO domain_centroids(domain, centroid, count)
+                 VALUES ('acme', X'AABB', 2);
+                 INSERT INTO entities(id, name) VALUES (1, 'one'), (2, 'two');
+                 INSERT INTO relationships(from_entity_id, to_entity_id, relation_type, knowledge_id)
+                 VALUES (1, 2, 'knows', 1);
+                 INSERT INTO tombstones(knowledge_id) VALUES (1);
+                 CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+                 BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;",
+            )
+            .unwrap();
+        let contents = || {
+            let conn = pool.get().unwrap();
+            [
+                "knowledge",
+                "domain_centroids",
+                "entities",
+                "relationships",
+                "tombstones",
+                "audit_events",
+            ]
+            .map(|table| {
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+            })
+        };
+        let whole = [2, 1, 2, 1, 1, 0];
+        assert_eq!(contents(), whole);
+
+        let refused = delete_domain(
+            State(state.clone()),
+            crate::handlers::auth::OptPrincipal(None),
+            Path("acme".to_string()),
+            Query(crate::handlers::domains::DeleteDomainQuery {
+                confirm: Some("acme".to_string()),
+            }),
+        )
+        .await
+        .map(drop);
+        assert_eq!(contents(), whole, "the refused delete kept every row");
+        let err = refused.expect_err("an unaudited delete is refused");
+        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+        let exported = std::fs::read_dir(dir.path().join("archives")).map_or(0, Iterator::count);
+        assert_eq!(
+            exported,
+            usize::from(multi_db),
+            "the segment exported before the erasure stays on disk"
+        );
+
+        let mut conn = pool.get().unwrap();
+        let tx = conn.transaction().unwrap();
+        let err = delete_domain_data(&tx, "acme", multi_db, Some(dir.path())).unwrap_err();
+        assert!(err.to_string().contains("not audited"), "{err}");
+        drop(tx);
+        conn.execute_batch("DROP TRIGGER refuse_audit").unwrap();
+        drop(conn);
+
+        delete_domain_ok(&state, "acme").await;
+        assert_eq!(contents(), [0, 0, 0, 0, 0, 1]);
+        let detail: String = pool
+            .get()
+            .unwrap()
+            .query_row("SELECT detail_hash FROM audit_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(detail, crate::audit::hash("domain_deleted"));
+    }
+
+    #[tokio::test]
+    async fn a_domain_delete_that_cannot_be_audited_keeps_a_shared_store_whole() {
+        a_refused_audit_row_keeps_the_domain(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_domain_delete_that_cannot_be_audited_keeps_a_domain_file_whole() {
+        a_refused_audit_row_keeps_the_domain(true).await;
     }
 
     #[tokio::test]

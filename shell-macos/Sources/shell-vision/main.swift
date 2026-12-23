@@ -61,6 +61,9 @@ import Vision
 /// determinism tuple.
 let DPI_BAND = 72...600
 
+let MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
+let MAX_REQUEST_LINE_BYTES = 1024 * 1024
+
 // ── the named error codes (the protocol's vocabulary) ────────────────────────
 
 enum SidecarError: Error {
@@ -70,6 +73,7 @@ enum SidecarError: Error {
     /// The bytes are not a PDF CoreGraphics can open, or a requested page
     /// could not be rendered. Exit 3.
     case rasterFailed(String)
+    case documentTooLarge(String)
 }
 
 // ── the request ──────────────────────────────────────────────────────────────
@@ -317,6 +321,11 @@ func process(requestLine: Data, pdfBytes: Data) async -> (reply: [String: Any], 
         return (errorReply(id: NSNull(), error: .badRequest("\(error)")), 2)
     }
 
+    guard pdfBytes.count <= MAX_DOCUMENT_BYTES else {
+        let error = SidecarError.documentTooLarge("a document is at most \(MAX_DOCUMENT_BYTES) bytes")
+        return (errorReply(id: request.id ?? NSNull(), error: error), exitCode(for: error))
+    }
+
     // Open the document FIRST (raster_failed / the page-count validation
     // happen before any recognition work).
     guard let provider = CGDataProvider(data: pdfBytes as CFData),
@@ -424,19 +433,20 @@ func code(of error: SidecarError) -> String {
     switch error {
     case .badRequest: "bad_request"
     case .rasterFailed: "raster_failed"
+    case .documentTooLarge: "document_too_large"
     }
 }
 
 func message(of error: SidecarError) -> String {
     switch error {
-    case .badRequest(let m), .rasterFailed(let m): m
+    case .badRequest(let m), .rasterFailed(let m), .documentTooLarge(let m): m
     }
 }
 
 func exitCode(for error: SidecarError) -> Int32 {
     switch error {
     case .badRequest: 2
-    case .rasterFailed: 3
+    case .rasterFailed, .documentTooLarge: 3
     }
 }
 
@@ -462,21 +472,35 @@ final class ReplyWriter: @unchecked Sendable {
     }
 }
 
+func readInput(upTo limit: Int) throws -> Data {
+    var taken = Data()
+    while taken.count < limit,
+        let more = try FileHandle.standardInput.read(upToCount: limit - taken.count),
+        !more.isEmpty
+    {
+        taken.append(more)
+    }
+    return taken
+}
+
 // ── main: the one-shot lifecycle (the brain-afm @main shape) ─────────────────
 
 @main
 struct ShellVisionSidecar {
-    static func main() async {
-        let all = FileHandle.standardInput.readDataToEndOfFile()
+    static func main() async throws {
+        let head = try readInput(upTo: MAX_REQUEST_LINE_BYTES + 1)
         // Two-body stdin: line one is the request; everything after it is
         // the PDF bytes (the protocol's shape — no base64, no second file).
-        let separatorIndex = all.firstIndex(of: 0x0A)
-        let requestLine = separatorIndex.map { all[all.startIndex..<$0] } ?? Data()
-        let pdfBytes = separatorIndex.map { all[all.index(after: $0)...] } ?? Data()
+        let separatorIndex = head.firstIndex(of: 0x0A)
+        let requestLine = separatorIndex.map { head[head.startIndex..<$0] } ?? Data()
+        var pdfBytes = separatorIndex.map { Data(head[head.index(after: $0)...]) } ?? Data()
+        if separatorIndex != nil {
+            pdfBytes.append(try readInput(upTo: MAX_DOCUMENT_BYTES + 1 - pdfBytes.count))
+        }
 
         let (reply, code) = await process(
             requestLine: Data(requestLine),
-            pdfBytes: Data(pdfBytes)
+            pdfBytes: pdfBytes
         )
         ReplyWriter().write(reply)
         exit(code)

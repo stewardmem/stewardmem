@@ -207,6 +207,17 @@ final class VisionSidecarTests: XCTestCase {
         XCTAssertEqual(reply.object["code"] as? String, "raster_failed")
     }
 
+    func test_a_document_over_the_cap_is_refused() throws {
+        let cap = 64 * 1024 * 1024
+        let over = try run(request: ["id": "big", "op": "ocr"], pdf: Data(count: cap + 1))
+        XCTAssertEqual(over.object["code"] as? String, "document_too_large")
+        XCTAssertEqual(over.object["ok"] as? Bool, false)
+        XCTAssertEqual(over.object["id"] as? String, "big")
+        XCTAssertEqual(over.exitCode, 3)
+        let fits = try run(request: ["id": "fits", "op": "ocr"], pdf: Data(count: cap))
+        XCTAssertEqual(fits.object["code"] as? String, "raster_failed")
+    }
+
     func testTrulyEmptyStdinIsBadRequestWithNullId() throws {
         // NO request line at all: bad_request with "id":null (the protocol's
         // rule — the id cannot be read, so it cannot be echoed).
@@ -220,7 +231,9 @@ final class VisionSidecarTests: XCTestCase {
     /// the protocol doc — the doc and the wire cannot drift silently.
     func testProtocolDocNamesEveryCode() {
         let doc = protocolDoc
-        for code in ["bad_request", "raster_failed", "ocr_page_failed", "ocr_assets_unavailable"] {
+        for code in [
+            "bad_request", "raster_failed", "document_too_large", "ocr_page_failed", "ocr_assets_unavailable",
+        ] {
             XCTAssertTrue(doc.contains("`\(code)`"), "the protocol doc names \(code)")
         }
         XCTAssertTrue(

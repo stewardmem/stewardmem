@@ -81,6 +81,8 @@ mod native_text;
 mod resident;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
+mod spotlight;
+mod surface;
 mod talk;
 mod term;
 mod token;
@@ -121,6 +123,10 @@ mod service_pins;
 mod sidecar_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod single_instance_pins;
+#[cfg(test)]
+mod spotlight_pins;
+#[cfg(test)]
+mod surface_pins;
 #[cfg(test)]
 mod term_pins;
 #[cfg(test)]
@@ -386,6 +392,9 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
         let status = sidecar::status(&app);
         resident::refresh_quit(&app);
         follow_jobs(&app, &status);
+        #[cfg(not(feature = "mas"))]
+        grants::follow(&app, &status.state);
+        surface::follow(&app, &status.state);
         status
     })
     .await
@@ -411,6 +420,9 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
         if matches!(started.state.as_str(), "started" | "alreadyRunning") {
             grants::keep_access(&app);
         }
+        #[cfg(not(feature = "mas"))]
+        grants::follow(&app, &started.state);
+        surface::follow(&app, &started.state);
         resident::refresh_quit(&app);
         follow_jobs(&app, &started);
         started
@@ -686,8 +698,8 @@ pub(crate) fn channel() -> &'static str {
 }
 
 #[tauri::command(async)]
-fn platform_capabilities() -> capabilities::PlatformCapabilities {
-    capabilities::read_platform_capabilities(build_channel())
+fn platform_capabilities(app: tauri::AppHandle) -> capabilities::PlatformCapabilities {
+    capabilities::read_platform_capabilities(build_channel(), surface::spotlight_refusal(&app))
 }
 
 #[tauri::command]
@@ -1014,6 +1026,8 @@ pub fn run() {
             mirror::mirror_choose,
             mirror::mirror_status,
             mirror::mirror_stop,
+            surface::surface_status,
+            surface::surface_set,
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,
@@ -1060,6 +1074,8 @@ pub fn run() {
             import::approve_folders,
             #[cfg(not(feature = "mas"))]
             grants::read_folders,
+            #[cfg(not(feature = "mas"))]
+            grants::reconcile_folders,
             #[cfg(not(feature = "mas"))]
             rerank_posture,
             #[cfg(not(feature = "mas"))]

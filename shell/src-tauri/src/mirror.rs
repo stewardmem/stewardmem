@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::deep_link::is_uuid;
-use crate::grants::{self, Kind};
+use crate::grants::{self, Kind, Store};
 use crate::jobs::{self, Decoder, JobStreamError};
 use crate::jobs_report::{self, Progress};
 use crate::sidecar::{self, Kernel};
@@ -109,15 +109,26 @@ pub trait Ledger {
 pub struct Grants<'a> {
     pub kernel: &'a Kernel,
     pub ledger: &'a Path,
+    pub store: Option<Store>,
 }
 
 impl Ledger for Grants<'_> {
     fn record(&self, root: &str) -> Result<String, String> {
-        grants::record(self.kernel, self.ledger, root, Kind::Export, "panel").map(|row| row.id)
+        grants::record(
+            self.kernel,
+            self.ledger,
+            self.store,
+            root,
+            Kind::Export,
+            "panel",
+        )
+        .map(|row| row.id)
     }
 
     fn revoke(&self, id: &str) -> Result<(), String> {
-        match grants::revoke(self.kernel, self.ledger, id) {
+        let here = grants::held_of(self.kernel, self.ledger, Kind::Export, id)?
+            .map_or_else(|| id.to_string(), |row| row.id);
+        match grants::revoke(self.kernel, self.ledger, &here) {
             Err(code) if code == "not_found" => grants::forget_own(self.ledger, id),
             revoked => revoked,
         }
@@ -131,9 +142,8 @@ impl Ledger for Grants<'_> {
     }
 
     fn holds(&self, id: &str, root: &str) -> Result<bool, String> {
-        Ok(grants::held(self.kernel, self.ledger, Kind::Export)?
-            .iter()
-            .any(|row| row.id == id && row.root == root))
+        Ok(grants::held_of(self.kernel, self.ledger, Kind::Export, id)?
+            .is_some_and(|row| row.root == root))
     }
 }
 
@@ -155,7 +165,7 @@ pub fn load(path: &Path) -> Result<Option<Index>, String> {
         .ok_or_else(corrupt)
 }
 
-fn place(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> std::io::Result<PathBuf> {
+pub(crate) fn place(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> std::io::Result<PathBuf> {
     let target = dir.join(name);
     let tmp = dir.join(format!("{name}{TMP_SUFFIX}"));
     if fs::symlink_metadata(&tmp).is_ok_and(|meta| meta.is_file()) {
@@ -639,6 +649,7 @@ fn reported(kernel: &Kernel, dirs: &Dirs) -> Result<Synced, String> {
     let ledger = Grants {
         kernel,
         ledger: &dirs.ledger,
+        store: None,
     };
     let mut job: Option<Option<jobs_report::Job>> = None;
     let mut last = Progress::default();
@@ -683,6 +694,7 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 
 pub fn choose_at(
     kernel: &Kernel,
+    store: Option<Store>,
     dirs: &Dirs,
     picked: Option<PathBuf>,
 ) -> Result<Option<Status>, String> {
@@ -690,6 +702,7 @@ pub fn choose_at(
     let ledger = Grants {
         kernel,
         ledger: &dirs.ledger,
+        store,
     };
     let chosen = grants::chosen(picked, |root| {
         adopt(&ledger, dirs, root).map(|()| root.to_string())
@@ -708,6 +721,7 @@ pub fn stop_now(kernel: &Kernel, dirs: &Dirs) -> Result<Stopped, String> {
         &Grants {
             kernel,
             ledger: &dirs.ledger,
+            store: None,
         },
         dirs,
     )
@@ -735,11 +749,14 @@ impl Trigger {
     }
 
     pub fn nudge(&mut self, nudge: Nudge, now: Instant) {
-        let at = if nudge == Nudge::Change {
+        self.by(if nudge == Nudge::Change {
             now + DEBOUNCE
         } else {
             now
-        };
+        });
+    }
+
+    pub fn by(&mut self, at: Instant) {
         self.due = Some(self.due.map_or(at, |due| due.min(at)));
     }
 
@@ -779,17 +796,21 @@ pub fn follow_changes(kernel: &Kernel, mut nudge: impl FnMut(Nudge) -> bool) -> 
     })
 }
 
-fn changes(kernel: &Kernel, tx: &Sender<Nudge>) {
+fn changes(kernel: impl Fn() -> Option<Kernel>, tx: &Sender<Nudge>) {
     let mut pause = RECONNECT_FIRST;
-    loop {
-        let mut gone = false;
+    let mut denied = None;
+    while let Some(current) = kernel() {
         let opened = Instant::now();
-        let end = follow_changes(kernel, |nudge| {
-            gone = tx.send(nudge).is_err();
-            !gone
-        });
-        if gone || end == JobStreamError::Unauthorized {
-            return;
+        if denied.as_ref() != Some(&current) {
+            let mut gone = false;
+            let end = follow_changes(&current, |nudge| {
+                gone = tx.send(nudge).is_err();
+                !gone
+            });
+            if gone {
+                return;
+            }
+            denied = (end == JobStreamError::Unauthorized).then_some(current);
         }
         pause = if opened.elapsed() >= RECONNECT_MOST {
             RECONNECT_FIRST
@@ -801,22 +822,43 @@ fn changes(kernel: &Kernel, tx: &Sender<Nudge>) {
 }
 
 pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc::Receiver<Nudge>) {
+    let (index, followed) = (dirs.index.clone(), kernel.clone());
+    let kept = move || {
+        fs::symlink_metadata(&index)
+            .is_ok()
+            .then(|| followed.clone())
+    };
+    follow_while(kept, tx, rx, |kernel| {
+        if let Err(code) = sync_now(kernel, dirs) {
+            eprintln!("brain-shell: the copy was not synced: {code}");
+        }
+        None
+    });
+}
+
+pub(crate) fn follow_while(
+    kernel: impl Fn() -> Option<Kernel> + Clone + Send + 'static,
+    tx: Sender<Nudge>,
+    rx: &mpsc::Receiver<Nudge>,
+    mut act: impl FnMut(&Kernel) -> Option<Duration>,
+) {
     let stream = kernel.clone();
     let nudges = tx.clone();
-    std::thread::spawn(move || changes(&stream, &nudges));
+    std::thread::spawn(move || changes(stream, &nudges));
     let mut trigger = Trigger::new(Instant::now());
     trigger.nudge(Nudge::Launch, Instant::now());
     drop(tx);
-    while fs::symlink_metadata(&dirs.index).is_ok() {
+    while kernel().is_some() {
         match rx.recv_timeout(trigger.wait(Instant::now())) {
             Ok(nudge) => trigger.nudge(nudge, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if trigger.fire(Instant::now())
-            && let Err(code) = sync_now(kernel, dirs)
+            && let Some(current) = kernel()
+            && let Some(again) = act(&current)
         {
-            eprintln!("brain-shell: the copy was not synced: {code}");
+            trigger.by(Instant::now() + again);
         }
     }
 }
@@ -943,7 +985,8 @@ pub async fn mirror_choose(app: AppHandle) -> Result<Option<Status>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dirs = dirs_of(&app)?;
         let kernel = grants::app_kernel()?;
-        let chosen = choose_at(&kernel, &dirs, grants::panel(&app))?;
+        let store = grants::store_of(&app);
+        let chosen = choose_at(&kernel, store, &dirs, grants::panel(&app))?;
         if chosen.is_some() {
             start(&app, crate::channel(), true);
         }

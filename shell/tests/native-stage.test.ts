@@ -12,10 +12,20 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, test } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 import { kernelRoot, shellRoot } from './fixtures';
 import { place, wrap } from '../scripts/extension.mjs';
-import { kitTarget, mustBeWeak, processorArgs, stage, verifyFailures } from '../scripts/native.mjs';
+import {
+	kitTarget,
+	mustBeWeak,
+	placeAnswers,
+	processorArgs,
+	siriFailures,
+	stage,
+	verifyFailures
+} from '../scripts/native.mjs';
+
+vi.setConfig({ testTimeout: 60_000 });
 
 const root = mkdtempSync(join(tmpdir(), 'native-stage-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -47,7 +57,10 @@ describe('the twin', () => {
 
 test('a framework younger than the oldest Mac we support is never required', () => {
 	expect(refusal(() => mustBeWeak(['ActivityKit.framework (weak)', 'Foundation.framework']))).toBe('accepted');
-	expect(refusal(() => mustBeWeak(['ActivityKit.framework']))).toBe('native_framework_not_weak');
+	for (const name of ['ActivityKit', 'GeoToolbox', '_GeoToolbox_AppIntents']) {
+		expect(refusal(() => mustBeWeak([`${name}.framework (weak)`])), name).toBe('accepted');
+		expect(refusal(() => mustBeWeak([`${name}.framework`])), name).toBe('native_framework_not_weak');
+	}
 });
 
 describe('the processor', () => {
@@ -113,7 +126,61 @@ describe('what was staged', () => {
 		expect(record().libraries.join('\n')).not.toContain('ActivityKit');
 		expect(existsSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'))).toBe(true);
 		expect(readdirSync(join(out, 'native')).sort()).toEqual(['libShellNativeKit.a', 'out']);
+		expect(readdirSync(join(out, 'native/out')).sort()).toEqual([
+			'Metadata.appintents',
+			...['de', 'en', 'es', 'fr', 'nl'].map((locale) => `${locale}.lproj`)
+		]);
+		expect(Object.keys(record().artifacts)).toContain('out/nl.lproj/AppShortcuts.strings');
+		const told = JSON.parse(
+			readFileSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'), 'utf8')
+		) as {
+			actions: Record<string, { authenticationPolicy: number; isAuthPolExplicit: boolean }>;
+			autoShortcuts: { actionIdentifier: string; phraseTemplates: { key: string }[]; shortTitle: { key: string } }[];
+		};
+		const phrases = told.autoShortcuts.map((one) => [
+			one.actionIdentifier,
+			one.shortTitle.key,
+			...one.phraseTemplates.map(({ key }) => key)
+		]);
+		expect(phrases).toEqual([
+			['FindNoteIntent', 'Find Note', 'Find my note in ${applicationName}'],
+			['SaveNoteIntent', 'Save Note', 'Save this to ${applicationName}'],
+			['OpenAppIntent', 'Open StewardMem', 'Open ${applicationName}']
+		]);
+		const unlocked = Object.entries(told.actions)
+			.filter(([, action]) => action.authenticationPolicy === 2 && action.isAuthPolExplicit)
+			.map(([name]) => name);
+		expect(unlocked.sort()).toEqual(['AddJournalRecordIntent', 'FindNoteIntent', 'SaveNoteIntent']);
 		expect(verifyFailures({ binaries: out, sdkVersion: '27.2' })).toEqual([]);
+	});
+
+	test.runIf(mac)('the app carries the metadata and the phrases where the system looks for them', () => {
+		const app = join(fresh('answers'), 'Shell.app');
+		const resources = join(app, 'Contents/Resources');
+		mkdirSync(join(resources, 'de.lproj'), { recursive: true });
+		writeFileSync(join(resources, 'de.lproj/old.strings'), 'left by an earlier run');
+		const names = placeAnswers({ app, binaries: out });
+		expect(names).toEqual(readdirSync(join(out, 'native/out')).sort());
+		const listed = (dir: string) => readdirSync(dir, { recursive: true }).map(String).sort();
+		expect(listed(resources)).toEqual(listed(join(out, 'native/out')));
+		expect(refusal(() => placeAnswers({ app, binaries: fresh('none') }))).toBe('native_kit_not_staged');
+	});
+
+	test.runIf(mac)('a phrase that does not name the app, or that no shortcut has, is refused', () => {
+		const package_ = fresh('phrases');
+		cpSync(join(kernelRoot, 'shell-macos/Sources'), join(package_, 'Sources'), { recursive: true });
+		const catalog = readFileSync(join(kernelRoot, 'shell-macos/AppShortcuts.xcstrings'), 'utf8');
+		for (const [good, bad] of [
+			['${applicationName} öffnen', 'Die App öffnen'],
+			['"Open ${applicationName}": {', '"Start ${applicationName}": {']
+		] as const) {
+			expect(catalog).toContain(good);
+			writeFileSync(join(package_, 'AppShortcuts.xcstrings'), catalog.replace(good, bad));
+			const binaries = fresh('phrases-out');
+			const staged = () => stage({ sources: join(package_, 'Sources'), binaries, sdkVersion: '27.2' });
+			expect(refusal(staged), bad).toBe('native_phrase_invalid');
+			expect(existsSync(join(binaries, 'NATIVE_PROVENANCE.json'))).toBe(false);
+		}
 	});
 
 	test.runIf(mac)('a record and a kit that disagree are refused', () => {
@@ -151,6 +218,62 @@ describe('what was staged', () => {
 			expect(names.filter((name) => /^(\/usr\/local|@|\/opt)/.test(name))).toEqual([]);
 		}
 	);
+});
+
+describe('what Siri reads', () => {
+	const clean = JSON.stringify({ summary: { findingCount: 0 }, findings: [], suppressed: [] });
+	const said = (stdout: string, status = 0) => () => ({ status, stdout, stderr: '', signal: null, error: undefined });
+	const bundle = (name: string) => {
+		const app = join(fresh(name), 'Shell.app');
+		const metadata = join(app, 'Contents/Resources/Metadata.appintents');
+		mkdirSync(metadata, { recursive: true });
+		return { app, file: join(metadata, 'extract.actionsdata') };
+	};
+	const five = ['AddJournalRecordIntent', 'FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent'];
+	const naming = (names: string[], protocols: string[] = []) =>
+		JSON.stringify({ actions: Object.fromEntries(names.map((name) => [name, { systemProtocols: protocols }])) });
+	const tool = ['com.apple.link.systemProtocol.ToolIntent'];
+
+	test('is every action by name, and the analyzer finished with nothing to say', () => {
+		const { app, file } = bundle('names');
+		expect(siriFailures(app, said(clean)).join()).toContain('siri_intents_unreadable');
+		writeFileSync(file, naming(five));
+		expect(siriFailures(app, said(clean))).toEqual([]);
+		writeFileSync(file, naming(five.slice(1)));
+		expect(siriFailures(app, said(clean))).toEqual(['siri_intent_missing AddJournalRecordIntent']);
+		writeFileSync(file, naming(five, tool));
+		expect(siriFailures(app, said(clean))).toEqual(['siri_intent_missing SearchInAppIntent']);
+		writeFileSync(file, naming([...five, 'SearchInAppIntent'], tool));
+		expect(siriFailures(app, said(clean))).toEqual([]);
+
+		const one = { rule: 'SMA202', subject: 'FindNoteIntent.about', message: 'no description' };
+		const told = (change: object) => said(JSON.stringify({ ...JSON.parse(clean), ...change }));
+		for (const loud of [
+			told({ summary: { findingCount: 1 }, findings: [one] }),
+			told({ summary: { findingCount: 1 } }),
+			told({ findings: [one] }),
+			told({ suppressed: [one] }),
+			told({ summary: {} }),
+			said(clean, 1),
+			said('')
+		]) {
+			expect(siriFailures(app, loud).join()).toContain('siri_findings');
+		}
+	});
+
+	const analyzer = mac && spawnSync('xcrun', ['--find', 'sirimetadataanalyzer']).status === 0;
+	test.runIf(analyzer && kitTarget(sdk || '0.0') === 'real')('a planted finding is refused, and the kit has none', () => {
+		const binaries = fresh('siri');
+		stage({ binaries });
+		const { app, file } = bundle('planted');
+		placeAnswers({ app, binaries });
+		expect(siriFailures(app)).toEqual([]);
+		const told = readFileSync(file, 'utf8');
+		const words = 'What the note is about, in a few words.';
+		expect(told).toContain(words);
+		writeFileSync(file, told.replace(words, ''));
+		expect(siriFailures(app).join()).toMatch(/siri_findings: SMA\d+ FindNoteIntent\.about/);
+	});
 });
 
 describe('an extension', () => {
@@ -214,6 +337,21 @@ describe('an extension', () => {
 
 describe('the lanes', () => {
 	const read = (path: string) => readFileSync(join(kernelRoot, path), 'utf8');
+	test('both release lanes ask the analyzer after the last signature, and none hands it a config', () => {
+		for (const [lane, signed] of [
+			['scripts/release-app-sign.sh', 'verify "$BUNDLE" --expect-identity "$SIGNING_IDENTITY"'],
+			['scripts/release-app-store.sh', '--entitlements shell/src-tauri/Entitlements.plist']
+		] as const) {
+			const text = read(lane);
+			const asked = text.search(/native\.mjs"? siri "\$(BUNDLE|APP)"/);
+			expect(asked, lane).toBeGreaterThan(text.lastIndexOf(signed));
+			expect(text, lane).not.toContain('sirimetadataanalyzer');
+		}
+		const calls = [...read('shell/scripts/native.mjs').matchAll(/.*sirimetadataanalyzer.*/g)].map(([line]) => line.trim());
+		expect(calls).toEqual(["return run('xcrun', ['sirimetadataanalyzer', '--format', 'json', bundle]);"]);
+		expect(read('shell/scripts/native.mjs')).not.toContain('--config');
+	});
+
 	test('every lane that bundles the app stages the kit first and places extensions before the re-seal', () => {
 		for (const [lane, reseal] of [
 			['.github/workflows/shell.yml', 'scripts/seal-gjc-in-app.sh'],
@@ -225,6 +363,7 @@ describe('the lanes', () => {
 			const staged = text.search(/native\.mjs"? stage/);
 			const built = text.lastIndexOf('pnpm tauri build');
 			const placed = text.search(/extension\.mjs"? place/);
+			expect(read('shell/scripts/extension.mjs')).toContain('placeAnswers({ app })');
 			expect(staged, lane).toBeGreaterThan(0);
 			expect(staged, lane).toBeLessThan(built);
 			expect(placed, lane).toBeGreaterThan(built);

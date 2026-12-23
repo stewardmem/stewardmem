@@ -7,6 +7,8 @@ const bridge = vi.hoisted(() => ({
 	readFails: false,
 	install: { outcome: 'installed' } as unknown,
 	detect: [] as unknown[],
+	reconcileFails: false,
+	status: { state: 'ready' } as unknown,
 	calls: [] as string[]
 }));
 
@@ -37,6 +39,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return [];
 		}
 		if (command === 'service_install') return bridge.install;
+		if (command === 'kernel_status') return bridge.status;
+		if (command === 'reconcile_folders') {
+			if (bridge.reconcileFails) throw new Error('grant_unreachable');
+			return { recorded: [], revoked: [], refused: [] };
+		}
 		if (command === 'service_uninstall') {
 			return { outcome: 'uninstalled', removed: [], offered: [], residue: [] };
 		}
@@ -68,6 +75,8 @@ beforeEach(() => {
 	bridge.readFails = false;
 	bridge.install = { outcome: 'installed' };
 	bridge.detect = [];
+	bridge.reconcileFails = false;
+	bridge.status = { state: 'ready' };
 	bridge.calls = [];
 });
 
@@ -175,4 +184,56 @@ test('the_detection_is_read_again_after_install', async () => {
 	await screen.findByTestId('settings-runmode-outcome');
 	expect(await screen.findByTestId('detection-card-kernel')).toBeTruthy();
 	expect(bridge.calls.filter((call) => call === 'detect_cards')).toHaveLength(2);
+});
+
+test('the_service_store_takes_the_folders_after_the_install', async () => {
+	const user = await choose('service');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	const [read, installed, reconciled] = order('read_folders', 'service_install', 'reconcile_folders');
+	expect(read).toBeGreaterThan(-1);
+	expect(read).toBeLessThan(installed ?? -1);
+	expect(installed).toBeLessThan(reconciled ?? -1);
+	expect(bridge.calls.filter((call) => call === 'reconcile_folders')).toHaveLength(1);
+
+	bridge.calls = [];
+	bridge.reconcileFails = true;
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	const outcome = await screen.findByTestId('settings-runmode-outcome');
+	await vi.waitFor(() => expect(bridge.calls).toContain('reconcile_folders'));
+	expect(outcome.textContent).not.toContain('grant_unreachable');
+
+	bridge.calls = [];
+	bridge.install = { outcome: 'refused', kind: 'portHeld', holder: 'another kernel' };
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() => expect(bridge.calls).toContain('service_install'));
+	await screen.findByTestId('settings-runmode-outcome');
+	expect(bridge.calls).not.toContain('reconcile_folders');
+
+	bridge.calls = [];
+	bridge.install = { outcome: 'installed' };
+	await user.click(screen.getByTestId('settings-runmode-app'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() => expect(bridge.calls).toContain('service_uninstall'));
+	expect(bridge.calls).not.toContain('reconcile_folders');
+});
+
+test('a_service_still_starting_takes_the_folders_once_the_kernel_answers', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	bridge.install = { outcome: 'starting' };
+	bridge.status = { state: 'notRunning' };
+	const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+	render(RunModeSection);
+	await vi.waitFor(() => screen.getByTestId('settings-runmode'));
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByTestId('settings-runmode-service'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() => screen.getByTestId('settings-runmode-outcome'));
+	await vi.waitFor(() => expect(bridge.calls).toContain('kernel_status'));
+	expect(bridge.calls, 'the folders wait for a kernel that answers').not.toContain('reconcile_folders');
+	bridge.status = { state: 'ready' };
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => expect(bridge.calls).toContain('reconcile_folders'));
+	expect(bridge.calls.filter((call) => call === 'reconcile_folders')).toHaveLength(1);
+	vi.useRealTimers();
 });

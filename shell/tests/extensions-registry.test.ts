@@ -241,6 +241,7 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		'ingest',
 		'privacy',
 		'mirror',
+		'system-surfaces',
 		'update',
 		'signal',
 		'projects',

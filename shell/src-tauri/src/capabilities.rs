@@ -18,6 +18,7 @@ pub struct PlatformCapabilities {
     pub live_activities: bool,
     pub siri: bool,
     pub resident_default: bool,
+    pub spotlight: Option<&'static str>,
 }
 
 pub fn at_least_27_3(version: &str) -> Result<bool, CapabilitiesRefusal> {
@@ -37,6 +38,7 @@ pub fn platform_capabilities(
     version: &str,
     channel: &'static str,
     kit: Result<Capabilities, NativeError>,
+    spotlight: Option<&'static str>,
 ) -> PlatformCapabilities {
     let read = at_least_27_3(version);
     let held = kit
@@ -48,10 +50,14 @@ pub fn platform_capabilities(
         live_activities: held.is_some_and(|kit| kit.live_activities),
         siri: held.is_some(),
         resident_default: crate::resident::resident_default(channel),
+        spotlight,
     }
 }
 
-pub fn read_platform_capabilities(channel: &'static str) -> PlatformCapabilities {
+pub fn read_platform_capabilities(
+    channel: &'static str,
+    spotlight: Option<&'static str>,
+) -> PlatformCapabilities {
     let told = Command::new("/usr/bin/sw_vers")
         .arg("-productVersion")
         .output();
@@ -60,6 +66,7 @@ pub fn read_platform_capabilities(channel: &'static str) -> PlatformCapabilities
         version.unwrap_or_default().trim(),
         channel,
         brain_shell_native::capabilities(),
+        spotlight,
     )
 }
 

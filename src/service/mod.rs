@@ -104,6 +104,7 @@ pub mod rules;
 pub mod scaffold;
 pub mod snapshot_probe;
 pub mod suggest;
+pub mod topics;
 pub mod ump_file;
 pub mod ump_ops;
 pub mod webhook_ingest;

@@ -47,6 +47,10 @@
 	let detectReport = $state<DetectDto | null>(null);
 	let detailsOpened = false;
 
+	const ANSWER_POLL_MS = 2_000;
+	const ANSWER_LIMIT_MS = 120_000;
+	const ANSWERED = new Set(['ready', 'started', 'alreadyRunning']);
+
 	// W-T2 — the same report the gate's ONE screen shows, re-run beside the
 	// same choice here. Loaded when Change unrolls (never on mount — the
 	// section's posture read stays the only mount-time probe).
@@ -98,6 +102,23 @@
 		return m['settings.runmode.current.app']();
 	}
 
+	/** The service's store takes the folders only once its kernel answers;
+	 * asked earlier, the reconcile fails without a word. */
+	async function reconcileWhenAnswered(
+		invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
+	): Promise<void> {
+		const deadline = Date.now() + ANSWER_LIMIT_MS;
+		for (;;) {
+			const status = (await invoke('kernel_status').catch(() => null)) as { state?: string } | null;
+			if (status !== null && ANSWERED.has(status.state ?? '')) {
+				await invoke('reconcile_folders').catch(() => null);
+				return;
+			}
+			if (Date.now() >= deadline) return;
+			await new Promise((res) => setTimeout(res, ANSWER_POLL_MS));
+		}
+	}
+
 	async function apply(kind: 'app' | 'service' | 'external'): Promise<void> {
 		if (!inTauri() || busy) return;
 		if (kind === 'app') {
@@ -133,6 +154,8 @@
 			};
 			const sentence = installedSentence[install.outcome];
 			if (sentence !== undefined) {
+				if (install.outcome === 'starting') void reconcileWhenAnswered(invoke);
+				else await invoke('reconcile_folders').catch(() => null);
 				outcome = { kind: 'ok', sentence: sentence() };
 				posture = { posture: 'service', url: null, chosen: true };
 				return;

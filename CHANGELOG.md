@@ -7,7 +7,18 @@ are consistent at that tag.
 **TWO LAYERS, and the headings say which is which.** A RELEASED version's
 section (`## [1.29.28]`) carries the PUBLISHED notes — a `### Release notes`
 block of user-facing bullets, which is what the release page shows. A section
-titled `## [Unreleased]` that sits BELOW a released version is that round's
+titled `## [Unreleased] — 2026-12-23 — the Mac installer works on a fresh clone
+
+- **The bug.** `scripts/install-service.sh` stopped before installing anything
+  unless the machine could also build the desktop app, and it asked for a
+  launchd job that a new machine does not have.
+- **The fix.** The app is built only where its gjc build or a `gajae-code`
+  checkout is present (`BRAIN_DESKTOP_APP=1` or `0` decides it by hand). A
+  missing launchd job is written; an existing one is edited as before. Run
+  `pnpm install` in `shell/` first. A first install waits up to 30 minutes for
+  the model downloads.
+
+## [Unreleased]` that sits BELOW a released version is that round's
 ENGINEERING RECORD: what was built, which drills ran, and what the tree
 measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they

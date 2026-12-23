@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 #[cfg(any(test, feature = "mas"))]
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,12 +23,16 @@ const BOOKMARK_SUFFIX: &str = ".bookmark";
 const MAX_BOOKMARK_BYTES: usize = 32 * 1024;
 const MAX_LEDGER_ENTRIES: usize = 4_096;
 const MAX_ROOT_BYTES: usize = 4_096;
+const MAX_NOTE_BYTES: usize = 16 * 1024;
 const MAX_CODE_BYTES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
 const KERNEL_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+static WRITING: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Workspace,
     Export,
@@ -48,6 +53,108 @@ impl Kind {
             .into_iter()
             .find(|kind| kind.as_str() == raw)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Store {
+    Kernel,
+    Service,
+}
+
+#[cfg(not(feature = "mas"))]
+impl Store {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Store::Kernel => "kernel",
+            Store::Service => "service",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub root: String,
+    pub kind: Kind,
+    pub via: String,
+    pub ids: BTreeMap<Store, String>,
+    pub removed: bool,
+}
+
+impl Note {
+    pub fn new(root: &str, kind: Kind, via: &str) -> Self {
+        Note {
+            root: root.to_string(),
+            kind,
+            via: via.to_string(),
+            ids: BTreeMap::new(),
+            removed: false,
+        }
+    }
+
+    pub(crate) fn held_in(mut self, store: Option<Store>, id: &str) -> Self {
+        self.ids.extend(store.map(|store| (store, id.to_string())));
+        self
+    }
+
+    fn is_sound(&self) -> bool {
+        is_canonical(&self.root) && is_code(&self.via) && self.ids.values().all(|id| is_uuid(id))
+    }
+}
+
+enum Own {
+    Root(String),
+    Note(Note),
+}
+
+impl Own {
+    fn parse(text: &str) -> Option<Own> {
+        if !text.starts_with('{') {
+            return (text.len() <= MAX_ROOT_BYTES).then(|| Own::Root(text.to_string()));
+        }
+        serde_json::from_str::<Note>(text)
+            .ok()
+            .filter(Note::is_sound)
+            .map(Own::Note)
+    }
+
+    fn root(&self) -> &str {
+        match self {
+            Own::Root(root) => root,
+            Own::Note(note) => &note.root,
+        }
+    }
+
+    fn held_ids(&self, file: &str) -> Vec<String> {
+        match self {
+            Own::Note(note) if note.removed => Vec::new(),
+            Own::Note(note) => std::iter::once(file.to_string())
+                .chain(note.ids.values().cloned())
+                .collect(),
+            Own::Root(_) => vec![file.to_string()],
+        }
+    }
+
+    fn names(&self, file: &str, id: &str) -> bool {
+        file == id || matches!(self, Own::Note(note) if note.ids.values().any(|held| held == id))
+    }
+}
+
+fn is_code(text: &str) -> bool {
+    (1..=MAX_CODE_BYTES).contains(&text.len())
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+fn is_canonical(root: &str) -> bool {
+    root.len() <= MAX_ROOT_BYTES
+        && root
+            .strip_prefix('/')
+            .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+fn writing() -> MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -96,28 +203,21 @@ pub(crate) fn chosen(
 }
 
 fn write_private(ledger: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    let path = ledger.join(name);
     let written = (|| -> std::io::Result<()> {
         fs::create_dir_all(ledger)?;
         fs::set_permissions(ledger, fs::Permissions::from_mode(0o700))?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        file.write_all(bytes)?;
-        file.sync_all()
+        let path = crate::mirror::place(ledger, name, bytes, 0o600)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
     })();
     written.map_err(|_| "grant_ledger_unwritable".to_string())
 }
 
-pub(crate) fn mark_own(ledger: &Path, id: &str, root: &str) -> Result<(), String> {
-    if !is_uuid(id) || root.len() > MAX_ROOT_BYTES {
-        return Err("grant_ledger_unwritable".to_string());
-    }
-    write_private(ledger, &format!("{id}{OWN_SUFFIX}"), root.as_bytes())
+pub(crate) fn mark_own(ledger: &Path, id: &str, note: &Note) -> Result<(), String> {
+    let text = serde_json::to_string(note)
+        .ok()
+        .filter(|text| is_uuid(id) && note.is_sound() && text.len() <= MAX_NOTE_BYTES)
+        .ok_or_else(|| "grant_ledger_unwritable".to_string())?;
+    write_private(ledger, &format!("{id}{OWN_SUFFIX}"), text.as_bytes())
 }
 
 pub(crate) fn read_capped(path: &Path, cap: usize) -> Option<String> {
@@ -130,8 +230,34 @@ pub(crate) fn read_capped(path: &Path, cap: usize) -> Option<String> {
     (text.len() <= cap).then_some(text)
 }
 
-fn read_root(path: &Path) -> Option<String> {
-    read_capped(path, MAX_ROOT_BYTES)
+fn notes(ledger: &Path) -> (BTreeMap<String, Own>, Vec<String>) {
+    let mut read = BTreeMap::new();
+    let mut unreadable = Vec::new();
+    let Ok(entries) = fs::read_dir(ledger) else {
+        return (read, unreadable);
+    };
+    for entry in entries.flatten().take(MAX_LEDGER_ENTRIES) {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(OWN_SUFFIX))
+            .filter(|id| is_uuid(id))
+        else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let parsed = read_capped(&entry.path(), MAX_NOTE_BYTES)
+            .as_deref()
+            .and_then(Own::parse);
+        if let Some(own) = parsed {
+            read.insert(id.to_string(), own);
+        } else {
+            unreadable.push(id.to_string());
+        }
+    }
+    (read, unreadable)
 }
 
 #[cfg(any(test, feature = "mas"))]
@@ -199,18 +325,13 @@ pub(crate) fn sync_access(
 }
 
 pub(crate) fn own_roots(ledger: &Path) -> BTreeMap<String, String> {
-    let Ok(entries) = fs::read_dir(ledger) else {
-        return BTreeMap::new();
-    };
-    entries
-        .flatten()
-        .take(MAX_LEDGER_ENTRIES)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let id = name.to_str()?.strip_suffix(OWN_SUFFIX)?.to_string();
-            is_uuid(&id).then_some(())?;
-            Some((id, read_root(&entry.path())?))
+    notes(ledger)
+        .0
+        .iter()
+        .flat_map(|(file, own)| {
+            own.held_ids(file)
+                .into_iter()
+                .map(move |id| (id, own.root().to_string()))
         })
         .collect()
 }
@@ -247,10 +368,7 @@ pub(crate) fn refusal_or(answer: &sidecar::Answer, fallback: &str) -> String {
     serde_json::from_str::<serde_json::Value>(&answer.body)
         .ok()
         .and_then(|body| body["error"]["code"].as_str().map(str::to_string))
-        .filter(|code| {
-            (1..=MAX_CODE_BYTES).contains(&code.len())
-                && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-        })
+        .filter(|code| is_code(code))
         .unwrap_or_else(|| fallback.to_string())
 }
 
@@ -269,41 +387,89 @@ fn ask(
         .ok_or_else(|| "grant_unreachable".to_string())
 }
 
+pub(crate) trait GrantRoutes {
+    fn list_grants(&self, kind: Option<Kind>) -> Result<Vec<GrantRow>, String>;
+    fn post_grant(&self, root: &str, kind: Kind, via: &str) -> Result<GrantRow, String>;
+    fn delete_grant(&self, id: &str) -> Result<(), String>;
+}
+
+impl GrantRoutes for Kernel {
+    fn list_grants(&self, kind: Option<Kind>) -> Result<Vec<GrantRow>, String> {
+        let line = kind.map_or_else(
+            || "GET /grants".to_string(),
+            |kind| format!("GET /grants?kind={}", kind.as_str()),
+        );
+        let answer = ask(self, &line, None, MAX_LIST_BYTES)?;
+        if !(200..300).contains(&answer.status) {
+            return Err(refusal(&answer));
+        }
+        serde_json::from_str::<Listed>(&answer.body)
+            .map(|listed| listed.grants)
+            .map_err(|_| "grant_refused".to_string())
+    }
+
+    fn post_grant(&self, root: &str, kind: Kind, via: &str) -> Result<GrantRow, String> {
+        let body = json!({ "root": root, "kind": kind.as_str(), "via": via }).to_string();
+        let answer = ask(self, "POST /grants", Some(&body), MAX_ROW_BYTES)?;
+        if answer.status != 201 {
+            return Err(refusal(&answer));
+        }
+        serde_json::from_str(&answer.body).map_err(|_| "grant_refused".to_string())
+    }
+
+    fn delete_grant(&self, id: &str) -> Result<(), String> {
+        let answer = ask(self, &revoke_line(id)?, None, MAX_ROW_BYTES)?;
+        if !(200..300).contains(&answer.status) {
+            return Err(refusal(&answer));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn record(
-    kernel: &Kernel,
+    routes: &impl GrantRoutes,
     ledger: &Path,
+    store: Option<Store>,
     root: &str,
     kind: Kind,
     via: &str,
 ) -> Result<GrantRow, String> {
-    let body = json!({ "root": root, "kind": kind.as_str(), "via": via }).to_string();
-    let answer = ask(kernel, "POST /grants", Some(&body), MAX_ROW_BYTES)?;
-    if answer.status != 201 {
-        return Err(refusal(&answer));
-    }
-    let row: GrantRow =
-        serde_json::from_str(&answer.body).map_err(|_| "grant_refused".to_string())?;
-    mark_own(ledger, &row.id, root)?;
+    let row = routes.post_grant(root, kind, via)?;
+    mark_own(
+        ledger,
+        &row.id,
+        &Note::new(root, kind, via).held_in(store, &row.id),
+    )?;
     Ok(row)
 }
 
-pub(crate) fn live(kernel: &Kernel, kind: Kind) -> Result<Vec<GrantRow>, String> {
-    let answer = ask(
-        kernel,
-        &format!("GET /grants?kind={}", kind.as_str()),
-        None,
-        MAX_LIST_BYTES,
-    )?;
-    if !(200..300).contains(&answer.status) {
-        return Err(refusal(&answer));
-    }
-    serde_json::from_str::<Listed>(&answer.body)
-        .map(|listed| listed.grants)
-        .map_err(|_| "grant_refused".to_string())
+pub(crate) fn live(routes: &impl GrantRoutes, kind: Kind) -> Result<Vec<GrantRow>, String> {
+    routes.list_grants(Some(kind))
 }
 
-pub(crate) fn held(kernel: &Kernel, ledger: &Path, kind: Kind) -> Result<Vec<GrantRow>, String> {
-    Ok(walkable(live(kernel, kind)?, &own_roots(ledger)))
+pub(crate) fn held(
+    routes: &impl GrantRoutes,
+    ledger: &Path,
+    kind: Kind,
+) -> Result<Vec<GrantRow>, String> {
+    Ok(walkable(live(routes, kind)?, &own_roots(ledger)))
+}
+
+pub(crate) fn held_of(
+    routes: &impl GrantRoutes,
+    ledger: &Path,
+    kind: Kind,
+    id: &str,
+) -> Result<Option<GrantRow>, String> {
+    let ids = notes(ledger)
+        .0
+        .iter()
+        .find(|(file, own)| own.names(file, id))
+        .map(|(file, own)| own.held_ids(file))
+        .unwrap_or_default();
+    Ok(held(routes, ledger, kind)?
+        .into_iter()
+        .find(|row| ids.contains(&row.id)))
 }
 
 pub(crate) fn revoke_line(id: &str) -> Result<String, String> {
@@ -313,10 +479,7 @@ pub(crate) fn revoke_line(id: &str) -> Result<String, String> {
     Ok(format!("DELETE /grants/{id}"))
 }
 
-pub(crate) fn forget_own(ledger: &Path, id: &str) -> Result<(), String> {
-    if !is_uuid(id) {
-        return Err("grant_unknown".to_string());
-    }
+fn forget_files(ledger: &Path, id: &str) -> Result<(), String> {
     for suffix in [BOOKMARK_SUFFIX, OWN_SUFFIX] {
         match fs::remove_file(ledger.join(format!("{id}{suffix}"))) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -328,12 +491,39 @@ pub(crate) fn forget_own(ledger: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn revoke(kernel: &Kernel, ledger: &Path, id: &str) -> Result<(), String> {
-    let answer = ask(kernel, &revoke_line(id)?, None, MAX_ROW_BYTES)?;
-    if !(200..300).contains(&answer.status) {
-        return Err(refusal(&answer));
+fn settle(ledger: &Path, id: &str, revoked_here: bool) -> Result<(), String> {
+    if !is_uuid(id) {
+        return Err("grant_unknown".to_string());
     }
-    forget_own(ledger, id)?;
+    let _held = writing();
+    let (read, unreadable) = notes(ledger);
+    if unreadable.iter().any(|file| file == id) {
+        return forget_files(ledger, id);
+    }
+    let Some((file, own)) = read.into_iter().find(|(file, own)| own.names(file, id)) else {
+        return Ok(());
+    };
+    let Own::Note(mut note) = own else {
+        return forget_files(ledger, &file);
+    };
+    if revoked_here {
+        note.ids.retain(|_, held| held != id);
+    }
+    note.removed = true;
+    if note.ids.is_empty() {
+        forget_files(ledger, &file)
+    } else {
+        mark_own(ledger, &file, &note)
+    }
+}
+
+pub(crate) fn forget_own(ledger: &Path, id: &str) -> Result<(), String> {
+    settle(ledger, id, false)
+}
+
+pub(crate) fn revoke(routes: &impl GrantRoutes, ledger: &Path, id: &str) -> Result<(), String> {
+    routes.delete_grant(id)?;
+    settle(ledger, id, true)?;
     #[cfg(feature = "mas")]
     access::stop(id);
     Ok(())
@@ -579,6 +769,187 @@ pub(crate) mod sighting {
     }
 }
 
+#[cfg(feature = "mas")]
+pub(crate) fn store_of(_: &AppHandle) -> Option<Store> {
+    None
+}
+
+#[cfg(not(feature = "mas"))]
+pub(crate) use run_mode::{Reconciled, follow, store_of};
+
+#[cfg(not(feature = "mas"))]
+pub(crate) mod run_mode {
+    use std::path::{Path, PathBuf};
+
+    use serde::Serialize;
+    use tauri::{AppHandle, Manager};
+
+    use super::{
+        GrantRoutes, GrantRow, Kind, Note, Own, Store, app_kernel, forget_files, ledger_in,
+        mark_own, notes, writing,
+    };
+    use crate::sidecar::{KernelState, child_alive};
+
+    #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+    pub struct Reconciled {
+        pub recorded: Vec<String>,
+        pub revoked: Vec<String>,
+        pub refused: Vec<(String, String)>,
+    }
+
+    pub(crate) fn owned_store(posture: &str, holds_child: bool, data: &Path) -> Option<Store> {
+        let root = crate::import::kernel_root(posture, data).ok()?;
+        [Store::Kernel, Store::Service]
+            .into_iter()
+            .find(|store| root.ends_with(store.as_str()))
+            .filter(|store| *store == Store::Service || holds_child)
+    }
+
+    pub(crate) fn follow_in(
+        posture: &str,
+        holds_child: bool,
+        data: &Path,
+        routes: &impl GrantRoutes,
+    ) -> Option<Result<Reconciled, String>> {
+        owned_store(posture, holds_child, data)
+            .map(|store| reconcile(routes, &ledger_in(data), store))
+    }
+
+    pub(crate) fn reconcile(
+        routes: &impl GrantRoutes,
+        ledger: &Path,
+        store: Store,
+    ) -> Result<Reconciled, String> {
+        let _held = writing();
+        let live = routes.list_grants(None)?;
+        let (read, unreadable) = notes(ledger);
+        let mut done = Reconciled {
+            refused: unreadable
+                .into_iter()
+                .map(|id| (id, "grant_note_unreadable".to_string()))
+                .collect(),
+            ..Reconciled::default()
+        };
+        for (file, own) in read {
+            let followed = match own {
+                Own::Root(root) => adopt(&live, ledger, store, &file, &root),
+                Own::Note(note) => bring(routes, &live, ledger, store, &file, note, &mut done),
+            };
+            if let Err(code) = followed {
+                done.refused.push((file, code));
+            }
+        }
+        Ok(done)
+    }
+
+    fn adopt(
+        live: &[GrantRow],
+        ledger: &Path,
+        store: Store,
+        file: &str,
+        root: &str,
+    ) -> Result<(), String> {
+        let Some((kind, via)) = live
+            .iter()
+            .find(|row| row.id == file && row.root == root)
+            .and_then(|row| Some((Kind::parse(&row.kind)?, row.via.as_str())))
+        else {
+            return Ok(());
+        };
+        mark_own(
+            ledger,
+            file,
+            &Note::new(root, kind, via).held_in(Some(store), file),
+        )
+    }
+
+    fn bring(
+        routes: &impl GrantRoutes,
+        live: &[GrantRow],
+        ledger: &Path,
+        store: Store,
+        file: &str,
+        mut note: Note,
+        done: &mut Reconciled,
+    ) -> Result<(), String> {
+        match (note.removed, note.ids.get(&store).cloned()) {
+            (false, None) => {
+                let id = match live
+                    .iter()
+                    .find(|row| row.id == file && row.root == note.root)
+                {
+                    Some(row) => row.id.clone(),
+                    None => {
+                        let row = routes.post_grant(&note.root, note.kind, &note.via)?;
+                        done.recorded.push(row.id.clone());
+                        row.id
+                    }
+                };
+                note.ids.insert(store, id);
+                mark_own(ledger, file, &note)
+            }
+            (true, Some(id)) => {
+                if live.iter().any(|row| row.id == id) {
+                    routes.delete_grant(&id)?;
+                    done.revoked.push(id);
+                }
+                note.ids.remove(&store);
+                if note.ids.is_empty() {
+                    forget_files(ledger, file)
+                } else {
+                    mark_own(ledger, file, &note)
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn standing(app: &AppHandle) -> Result<(String, bool, PathBuf), String> {
+        let data = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "grant_ledger_unwritable".to_string())?;
+        let holds_child = child_alive(app.state::<KernelState>().inner());
+        Ok((crate::service::posture_load(app).posture, holds_child, data))
+    }
+
+    pub(crate) fn store_of(app: &AppHandle) -> Option<Store> {
+        let (posture, holds_child, data) = standing(app).ok()?;
+        owned_store(&posture, holds_child, &data)
+    }
+
+    pub(crate) fn followed(app: &AppHandle) -> Result<Reconciled, String> {
+        let (posture, holds_child, data) = standing(app)?;
+        follow_in(&posture, holds_child, &data, &app_kernel()?)
+            .unwrap_or_else(|| Ok(Reconciled::default()))
+    }
+
+    pub(crate) fn tell(done: &Result<Reconciled, String>) {
+        match done {
+            Ok(done) => {
+                for id in &done.recorded {
+                    eprintln!("brain-shell: folder {id}: recorded in this run mode's store");
+                }
+                for id in &done.revoked {
+                    eprintln!("brain-shell: folder {id}: revoked in this run mode's store");
+                }
+                for (id, code) in &done.refused {
+                    eprintln!("brain-shell: folder {id}: {code}");
+                }
+            }
+            Err(code) => eprintln!("brain-shell: the folders did not follow the run mode: {code}"),
+        }
+    }
+
+    pub(crate) fn follow(app: &AppHandle, state: &str) {
+        if !matches!(state, "ready" | "started" | "alreadyRunning") {
+            return;
+        }
+        let app = app.clone();
+        std::thread::spawn(move || tell(&followed(&app)));
+    }
+}
+
 fn kind_named(raw: &str) -> Result<Kind, String> {
     Kind::parse(raw).ok_or_else(|| "grant_kind_invalid".to_string())
 }
@@ -589,7 +960,7 @@ pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFo
     tauri::async_runtime::spawn_blocking(move || {
         let ledger = ledger_dir(&app)?;
         chosen(panel(&app), |root| {
-            let row = record(&app_kernel()?, &ledger, root, kind, "panel")?;
+            let row = record(&app_kernel()?, &ledger, store_of(&app), root, kind, "panel")?;
             #[cfg(feature = "mas")]
             access::keep(&ledger, &row.id, root)?;
             Ok(row.id)
@@ -619,6 +990,18 @@ pub async fn read_folders(app: AppHandle) -> Result<Vec<FirstRead>, String> {
     })
     .await
     .map_err(|_| "grant_read_failed".to_string())?
+}
+
+#[cfg(not(feature = "mas"))]
+#[tauri::command]
+pub async fn reconcile_folders(app: AppHandle) -> Result<Reconciled, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let done = run_mode::followed(&app);
+        run_mode::tell(&done);
+        done
+    })
+    .await
+    .map_err(|_| "grant_reconcile_failed".to_string())?
 }
 
 #[tauri::command]

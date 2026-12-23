@@ -12,7 +12,7 @@ import {
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { must, Refusal } from './native.mjs';
+import { must, placeAnswers, Refusal } from './native.mjs';
 import { machoArchs, REPO_ROOT } from './sidecar.mjs';
 
 const STAGED = join(REPO_ROOT, 'shell', 'src-tauri', 'binaries', 'extensions');
@@ -77,7 +77,9 @@ function main([command, ...rest]) {
 	if (command === 'place') {
 		const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { sign: text } });
 		if (positionals.length === 1 && values.sign) {
-			const placed = place({ app: resolve(positionals[0]), sign: values.sign });
+			const app = resolve(positionals[0]);
+			console.log(`for Siri, Shortcuts and Spotlight: ${placeAnswers({ app }).join(' ')}`);
+			const placed = place({ app, sign: values.sign });
 			console.log(`extensions placed: ${placed.join(' ') || 'none staged'}`);
 			return;
 		}

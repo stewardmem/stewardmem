@@ -1189,6 +1189,21 @@ fn xml_unescape(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
+pub(crate) fn plist_env(xml: &str, key: &str) -> Option<String> {
+    let (_, env) = xml.split_once("<key>EnvironmentVariables</key>")?;
+    let (env, _) = env.split_once("</dict>")?;
+    let (_, after) = env.split_once(&format!("<key>{key}</key>"))?;
+    let value = after.trim_start().strip_prefix("<string>")?;
+    let (value, _) = value.split_once("</string>")?;
+    Some(xml_unescape(value))
+}
+
+pub(crate) fn plist_store(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let paths = service_paths(app).ok()?;
+    let xml = read_plist_bounded(&paths.plist_path()).ok()??;
+    plist_env(&xml, "BRAIN_DB_PATH").map(PathBuf::from)
+}
+
 fn plist_program(xml: &str) -> Option<String> {
     let (_, after) = xml.split_once("<key>ProgramArguments</key>")?;
     let array = after.trim_start().strip_prefix("<array>")?;

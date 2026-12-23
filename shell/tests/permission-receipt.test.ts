@@ -167,6 +167,20 @@ test('every_store_bundle_that_holds_a_binary_carries_a_manifest_matching_the_rec
 	expect(storeScript).toContain('[[ ! -d "$HELPER_MACOS/mlx-swift_Cmlx.bundle/Contents/MacOS" ]]');
 });
 
+test('what_spotlight_and_siri_get_is_written_down_under_the_switches_own_names', () => {
+	const app = receipt.rows.find((row) => row.process === 'brain-shell');
+	const said = (who: string) => app?.privacy_api.filter((api) => api.startsWith(`${who}: `)) ?? [];
+	const names = JSON.parse(readFileSync(join(kernelRoot, 'shell/src/lib/i18n/en.json'), 'utf8')) as Record<string, string>;
+	expect(said('Spotlight')).toEqual([
+		"Spotlight: writes titles, topics and dates to this Mac's system index; " +
+			`text only when ${names['settings.surfaces.text']} is on`
+	]);
+	expect(said('Siri')).toEqual([
+		'Siri: when Full answers is on and Siri is used, the question and the start of a record go to Apple'
+	]);
+	expect(names['settings.surfaces.full']).toMatch(/^Full answers /);
+});
+
 test('a_process_that_records_says_so', () => {
 	const records = receipt.rows.filter((row) => row.privacy_api.some((api) => /microphone/i.test(api)));
 	expect(records.map((row) => row.process).sort()).toEqual(['brain-shell', 'shell-talk']);

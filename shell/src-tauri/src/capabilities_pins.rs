@@ -14,7 +14,7 @@ fn kit(live_activities: bool, needs_macos_27_3: bool) -> Result<Capabilities, Na
 #[test]
 fn the_kit_has_the_last_word_over_the_version() {
     let flags = |answer| {
-        let told = platform_capabilities("27.3", "direct", answer);
+        let told = platform_capabilities("27.3", "direct", answer, None);
         (told.live_activities, told.siri)
     };
     assert_eq!(flags(kit(true, false)), (true, true));
@@ -39,7 +39,7 @@ fn both_capabilities_arrive_with_27_3() {
         ("10.15", false),
     ] {
         assert_eq!(at_least_27_3(version), Ok(held), "{version}");
-        let told = platform_capabilities(version, "direct", kit(true, false));
+        let told = platform_capabilities(version, "direct", kit(true, false), None);
         assert_eq!((told.live_activities, told.siri), (held, held), "{version}");
         assert_eq!(told.os_version, version);
     }
@@ -67,16 +67,16 @@ fn a_version_it_cannot_read_is_no_capability() {
             Err(CapabilitiesRefusal::OsVersionUnreadable),
             "{version:?}"
         );
-        let told = platform_capabilities(version, "direct", kit(true, false));
+        let told = platform_capabilities(version, "direct", kit(true, false), None);
         assert!(!told.live_activities && !told.siri, "{version:?}");
         assert_eq!(told.os_version, "os_version_unreadable", "{version:?}");
     }
 }
 
 #[test]
-fn the_answer_has_five_fields_and_nothing_else() {
-    let told =
-        serde_json::to_value(platform_capabilities("27.3", "mas", kit(true, false))).expect("json");
+fn the_answer_has_six_fields_and_nothing_else() {
+    let told = serde_json::to_value(platform_capabilities("27.3", "mas", kit(true, false), None))
+        .expect("json");
     assert_eq!(
         told,
         json!({
@@ -85,14 +85,17 @@ fn the_answer_has_five_fields_and_nothing_else() {
             "live_activities": true,
             "siri": true,
             "resident_default": true,
+            "spotlight": null,
         })
     );
+    let full = platform_capabilities("27.3", "mas", kit(true, false), Some("spotlight_quota"));
+    assert_eq!(full.spotlight, Some("spotlight_quota"));
 }
 
 #[test]
 fn the_resident_default_is_the_resident_modules_for_each_channel() {
     for channel in ["mas", "direct"] {
-        let told = platform_capabilities("27.3", channel, kit(true, false));
+        let told = platform_capabilities("27.3", channel, kit(true, false), None);
         assert_eq!(
             told.resident_default,
             resident_default(channel),
@@ -105,7 +108,7 @@ fn the_resident_default_is_the_resident_modules_for_each_channel() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_command_reads_this_mac() {
-    let told = super::capabilities::read_platform_capabilities("direct");
+    let told = super::capabilities::read_platform_capabilities("direct", None);
     assert_ne!(told.os_version, "os_version_unreadable");
     assert!(
         at_least_27_3(&told.os_version).is_ok(),

@@ -30,6 +30,9 @@
 //! as the pass cell everywhere, with the literal-200 list as the positive
 //! anchor.
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
+
 use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use brain_server::server::router::route_guards::AUTHZ_GATES;
@@ -4008,7 +4011,6 @@ fn a_plugin_principals_tool_reach_is_exactly_the_roster_row() {
 /// parses, the column lands, the audit detail names it.
 #[test]
 fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let dir = tempfile::TempDir::new().expect("tmp");
     let db = dir.path().join("brain.db");
     {
@@ -4017,7 +4019,7 @@ fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
         brain_server::migration::run_migration(&mut c, 0).expect("migration");
     }
     let out_file = dir.path().join("support-supervisor.token");
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args([
             "principal",
             "grant",
@@ -4048,7 +4050,7 @@ fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
     );
 
     // the roster holds the set, and `principal list` reads it back.
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args(["--json", "principal", "list", "--db"])
         .arg(&db)
         .output()
@@ -4077,7 +4079,7 @@ fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
 
     // a manages entry that is not a principal name is REFUSED — the flag's
     // vocabulary is the principal charset, through the real binary.
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args([
             "principal",
             "grant",

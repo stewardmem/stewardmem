@@ -54,8 +54,7 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   an untouched expired change set is never swept (expiry is lazy); the
   approve holds its write lock across git; `coder print --write` in
   text mode writes no per-effect rows; the seam's read has no size cap;
-  the AFM bridge's reader has no line cap and its stdin write blocks a
-  worker; gjc's bench has no Ctrl-C handler and its audit rows are
+  gjc's bench has no Ctrl-C handler and its audit rows are
   thin; a case ticket carrying a credential key (`password:`) is
   refused by the secret tripwire, as all loop input is. Not verified here: the real AFM bridge and a real gjc run
   under the new sandbox profile.

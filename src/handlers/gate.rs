@@ -1034,6 +1034,7 @@ pub async fn approve_proposal(
     super::authorize_role(&principal.0, &pool, "approve")?;
     let model = Arc::clone(&state.model);
     let alert_state = Arc::clone(&state);
+    let topics_pool = pool.clone();
 
     // capture the actor label before `principal` is
     // moved into the blocking closure below (the closure promotes via
@@ -2280,7 +2281,11 @@ pub async fn approve_proposal(
         span.record("principal", principal_lbl);
     }
 
-    Ok(Json(res?))
+    let approved = res?;
+    if let Some(record) = approved["chunk_id"].as_i64() {
+        crate::agentloop::tagger::after_write(&topics_pool, record);
+    }
+    Ok(Json(approved))
 }
 
 #[derive(Debug, Default, Deserialize)]

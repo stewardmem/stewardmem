@@ -747,6 +747,9 @@ rm -f "$ARTIFACT.sig"
 # where it costs the least.
 echo ">> walking the real-signed bundle for the pinned identity…"
 node "$SHELL_DIR/scripts/sidecar.mjs" verify "$BUNDLE" --expect-identity "$SIGNING_IDENTITY"
+echo ">> asking Apple's analyzer how Siri reads the app's actions…"
+node "$SHELL_DIR/scripts/native.mjs" siri "$BUNDLE" \
+	|| die "siri_findings: the app's actions are not ready for Siri (named above)"
 
 # ── THE NOTARIZATION + STAPLE GATES (III-5 · S-2, the lane's own steps) ────
 #

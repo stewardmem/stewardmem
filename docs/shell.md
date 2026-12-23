@@ -225,6 +225,26 @@ database, a 512 MiB memory watchdog), refuses writes past it with 507 and
 logs an error on every watchdog tick once the reranker loads (620 to 660 MiB
 in the VM). The desktop envelope is 50,000 documents, 2 GiB and 1,024 MiB.
 
+Each run mode keeps its own store (`kernel/` for the app's own kernel,
+`service/` for the background service), and grants live in the store. The
+app's notes in `grants` are the record of what the person granted: each note
+holds the folder, its kind and via, and the grant's id in each store the app
+owns. Whenever a kernel the app owns answers (the app's own child in the app
+posture, the service this app installed in the service posture), the core
+brings that store into line once: it records through `POST /grants` each
+noted folder the store has never held, and revokes through
+`DELETE /grants/{id}` each folder the person removed under the other mode.
+After installing the service, Settings asks for the same step
+(`reconcile_folders`); when the install says the service is still starting,
+it asks once the kernel answers, reading the status every 2 s for at most
+2 minutes. A grant with no note is never moved or revoked, a
+store that took a grant back is not given it again, the external posture is
+never called, and the core logs grant ids, never paths. A note that is too
+large, not UTF-8 or not a canonical folder is skipped and named
+(`grant_note_unreadable`). A note written before this (the folder alone)
+takes its kind from the grant it names once that grant's store answers. The
+store edition has one mode, so nothing moves there.
+
 Settings › Import lists the folders the person picked, with **Add a
 folder…** and **Import the folders**. Each import ends with one sentence:
 files read (read or empty), not read (refused or failed), and folders that
@@ -246,7 +266,8 @@ writes, connects to and asks macOS for. Settings › Advanced › **Projects
 StewardMem may change** lists the `coding` grants the same way, with **Add a
 project…** (a `coding` grant needs Admin). **Remove** calls `revoke_folder`:
 the core sends `DELETE /grants/{id}` for that one id and, when the kernel
-agrees, drops its own note of it.
+agrees, marks its note removed; the note goes once no store the app owns
+holds the grant.
 
 On the store edition a picked folder must outlive a relaunch, so the app
 holds two file entitlements and no others: `files.user-selected.read-write`
@@ -323,6 +344,114 @@ removed and how many it left. The section refreshes when a `mirror` job
 finishes. The store edition shows one line instead: the copy is available
 on the direct download.
 
+### Siri & Spotlight
+
+Settings > General > Siri & Spotlight has four switches and a line that says
+how many records are in Spotlight, or that Spotlight is full and shows titles
+only. **Let Shortcuts and Siri use StewardMem** and **Let Spotlight find my
+records** start on; **Let Spotlight search the text of my records** and **Full
+answers in Shortcuts and Siri** start off. `surface_status` reads them and
+`surface_set` writes them, to `surface.json` in the app data folder. A switch
+that could not be turned goes back, and the reason is named.
+
+With **Let Shortcuts and Siri use StewardMem** off the core mints no first
+credential and hands the kit none (`surface.off`), and **Full answers** counts
+as off. An action that would find or save says that it is turned off
+(`surface_off`); opening StewardMem, a record or a search still works, because
+those only open the app. Spotlight has its own switch. It reads titles with
+the first credential, so if that was never minted it stays empty until the
+actions are turned on once.
+
+### The system surfaces' credential
+
+Spotlight, Shortcuts and Siri reach the kernel with a credential of their
+own, never the app's. The first time the kernel this app runs is ready and
+`surface.token` is not in the app data folder, the core runs the bundled
+`brain-server --principal-grant` once, and names with `--db` the store that
+kernel serves: `kernel/brain.db`, or the `BRAIN_DB_PATH` in the background
+service's plist. The grant is the roster principal `stewardmem-surface`,
+role `surface`, admitted to `/health`, `/ump/recall`, `/ump/memory/{id}` and
+`/ump/remember` and nothing else. Its token is written to `surface.token`,
+mode 0600, and its roster row and audit row land in one transaction. A file
+that exists is never minted again. With a kernel this app did not start, the
+core cannot name the store (`surface_store_unknown`) and runs nothing; a
+token file that is not the person's alone, or that cannot be read, is
+`surface_token_unreadable`.
+
+That credential reads titles, dates and topics, and no text. A second one reads
+text, and exists only while **Full answers in Shortcuts and Siri** or **Let
+Spotlight search the text of my records** is on. `surface_set` mints or revokes
+it: `--principal-grant` with the role
+`surface-text`, `--manages loopback` (the owner stamp of the person's own
+records), and the two read routes `/ump/recall` and `/ump/memory/{id}`; when
+both settings are off, `--principal-revoke`, and the file is deleted. Each act
+is one transaction with its audit row. A revoked name never works again, so
+every grant has a new name, `stewardmem-surface-text-` and sixteen random hex
+digits, and the token file is named after it. When the settings go off the file
+is first renamed to end in `.leaving`, which nothing reads, so a revoke that
+fails (`surface_text_not_revoked`) leaves no usable token and is tried again at
+the next launch. A `surface.json` that cannot be read counts as both text
+settings off.
+
+The Swift kit asks the kernel itself, over loopback, when the system wants a
+record. The core hands it the port and the first credential
+(`surface.configure`) once both are known, and only for a kernel whose store
+it can name; before that every question is `surface_kernel_down`. The kit
+follows no redirect, uses no proxy, reads at most 1 MiB and waits at most ten
+seconds. A record is a `RecordEntity`: the kernel's row id, the title (a record
+without one shows its topics), up to five topics and a date.
+
+Shortcuts and Siri have six actions: open StewardMem, open a record, find a
+note, save a note, search in StewardMem (macOS 27) and add a dated journal entry
+(macOS 26). Three of them need no setup and have a phrase: "Find my note in
+StewardMem", "Save this to StewardMem" and "Open StewardMem", in the app's five
+languages (`shell-macos/AppShortcuts.xcstrings`). A
+shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
+record. A find answers with the title; with **Full answers in Shortcuts and Siri** on, the core also
+hands the kit the text credential, and the answer adds at most the first 200
+characters of the person's own record. Everything saved goes to the review
+queue (`POST /ump/remember`): text, a link or a plain text file, together at
+most 10,000 characters. While the kernel starts, an action waits up to ten
+seconds and then says so.
+
+Topics come from the on-device model. After a record is saved or approved the
+kernel sends its first 2,000 characters to `brain-afm` once (`tag`, on the
+on-device tier only) and keeps the answer in `record_topics`. A refusal is
+`topics_unavailable`; it is not tried again and the record has no topics. The
+answer is kept only if the record still holds the text that was sent.
+Files imported in bulk are not tagged.
+
+### Records in Spotlight
+
+`shell/src-tauri/src/spotlight.rs` keeps this Mac's Spotlight index equal to
+the current records. It lists them the way the folder copy does (`GET
+/ump/manifest`, with the app's own credential), reads each new or changed one
+with the first system credential, and hands the kit its title, topics and date
+(`index.record`). A record that is no longer current is taken out
+(`index.remove`). It runs at launch, two seconds after a change, and every
+hour. A new record without topics is read once more after a minute, because
+the topics arrive after the save. Every record is written again after three
+weeks, before Spotlight drops it, or when macOS asks for it.
+
+With **Let Spotlight search the text of my records** on, the text credential
+adds the first 8 KiB of the text of the person's own records; text the kernel
+withholds is never indexed. Turning it off empties the index before anything
+else is written. With **Let Spotlight find my records** off the index is
+emptied and stays empty. Emptying needs no kernel, and it happens even when the
+text credential could not be revoked; `surface_set` then still answers with the
+revoke's failure. A run that is under way looks at the settings before every
+record and stops when they have changed. A start waits for a run only when the
+index may hold more than the settings allow, so a new choice is saved at once.
+
+`spotlight_index.json` in the app data folder (mode 0600) holds the row ids
+and stamps that were written, no titles. The ids a run is about to write, and
+whether text goes with them, are saved there first, so a run that was cut short
+is cleaned up by the next one. When the kernel starts again with another port
+or token, the index and the kit follow it. When macOS says the app's quota is
+used up (`spotlight_quota`), text makes way for titles first; if titles do not
+fit either, the index keeps what it has until a record leaves. The capability
+receipt then names `spotlight_quota`.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them
@@ -345,7 +474,16 @@ app supports must be linked weakly, or the stage refuses.
 
 `node shell/scripts/extension.mjs wrap` turns a built executable into an app
 extension, and `place` copies every staged extension into the app and signs it
-with a sandbox. No extension ships yet.
+with a sandbox. No extension ships yet. `place` also copies what the system
+reads to know the app's actions, `Metadata.appintents` and the phrases per
+language, into the app's `Resources`; without them no action exists. Every lane
+runs it after the build and seals the app again afterwards.
+
+`node shell/scripts/native.mjs siri <app>` is the release gate for the actions:
+each one must be named in the app's metadata, and Apple's
+`sirimetadataanalyzer` must finish with no findings (`siri_findings`). Both
+release lanes run it on the signed app, and `sidecar.mjs verify` checks the
+names in every bundle.
 
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy

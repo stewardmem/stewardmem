@@ -239,6 +239,7 @@ pub mod shred;
 pub mod sources;
 pub mod sse_reauth;
 pub mod standby;
+pub mod store_key;
 pub mod temporal;
 pub mod trace;
 pub mod transfers;

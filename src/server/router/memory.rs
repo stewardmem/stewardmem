@@ -1515,6 +1515,9 @@ pub async fn ingest_memory(
 
     match timeout(StdDuration::from_secs(60), ingest_future).await {
         Ok(Ok(Ok(resp))) => {
+            for &record in &resp.chunk_ids {
+                crate::agentloop::tagger::after_write(&s.pool, record);
+            }
             let added = resp.entries_added.unwrap_or(0);
             let status = if added == 0 { "unchanged" } else { "success" };
             (

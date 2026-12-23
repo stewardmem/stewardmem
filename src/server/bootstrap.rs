@@ -362,6 +362,11 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // `brain-server --version` never logs, opens sockets, or loads the model.
     handle_cli_args();
 
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = crate::auth::principals::run_named_act(&argv) {
+        std::process::exit(code);
+    }
+
     // ── the workspace import (offline one-shot, before every boot effect) ──
     // The migrate tool's merge mode, in the kernel's own binary: the schema,
     // the dedupe, the tombstone registry and the audit chain are kernel-side
@@ -372,7 +377,6 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // sidecar builds with `--features bench,migrate`).
     #[cfg(feature = "migrate")]
     if std::env::args().any(|a| a == "--import") {
-        let argv: Vec<String> = std::env::args().skip(1).collect();
         let inv =
             crate::migrate_merge::parse_import_argv(&argv).map_err(|e| anyhow::anyhow!("{e}"))?;
         let code = crate::migrate_merge::run_import(&inv)?;
@@ -387,7 +391,6 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // no socket binds. Progress lines go to stderr; the one JSON summary
     // line is the only stdout.
     if std::env::args().any(|a| a == "--ingest-dir") {
-        let argv: Vec<String> = std::env::args().skip(1).collect();
         std::process::exit(crate::ingest_walk::run_client(&argv));
     }
 
@@ -1477,6 +1480,12 @@ pub fn public_bind_deprecation_active_from(
 /// a typo (e.g. `brain-server --version` previously launched the server).
 /// Positional args are allowed through (back-compat for any wrapper script).
 pub fn handle_cli_args() {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--principal-grant" | "--principal-revoke")
+    ) {
+        return;
+    }
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "-V" | "--version" => {
@@ -1501,6 +1510,12 @@ pub fn handle_cli_args() {
                 );
                 println!(
                     "  brain-server --ingest-dir <folder> --progress jsonl  post a folder's files to the running server, then exit"
+                );
+                println!(
+                    "  brain-server --principal-grant --name N --role R --domain D [--manages p1,p2] [--routes r1,r2] --out PATH --db PATH  mint one roster principal into the store named, then exit"
+                );
+                println!(
+                    "  brain-server --principal-revoke --name N --db PATH  revoke one roster principal in the store named, then exit"
                 );
                 println!();
                 println!("Env: BIND_HOST, BIND_PORT, BRAIN_DB_PATH, AUTH_TOKEN_FILE, RUST_LOG");

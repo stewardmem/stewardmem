@@ -1279,13 +1279,12 @@ describe('the envelope law', () => {
 		// keys × five locales → 1_874_557 (+2,827), measured on two builds.
 		// Named act, midpoint moves.
 		//
-		// AND AGAIN (2026-12-23, a slow start is starting, not failed): the
-		// rerank switch's six answer sentences and its re-read after an act,
-		// the start check's wait for a kernel or service still starting, the
-		// run mode's preselection and re-read machine report, and 9 keys ×
-		// five locales → 1_876_257 (+1,700), measured on two builds. Named
-		// act, midpoint moves.
-		const R0_BASELINE = 1_876_257;
+		// AND AGAIN (2026-12-23, M27-6, Siri & Spotlight): Settings ›
+		// General's four switches with a sentence each, the line that says
+		// how much is in Spotlight, the refusal line, and 11 keys × five
+		// locales → 1_876_960 (+2,403), measured on two builds. Named act,
+		// midpoint moves.
+		const R0_BASELINE = 1_876_960;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

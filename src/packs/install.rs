@@ -198,6 +198,29 @@ fn re_install_law(
     }
 }
 
+fn audit_act(
+    tx: &Connection,
+    act: &'static str,
+    kind: crate::audit::AuditKind,
+    actor: &str,
+    target: &str,
+    detail: &str,
+) -> Result<i64, ImportError> {
+    crate::audit::record_tenant_checked(
+        tx,
+        kind,
+        actor,
+        target,
+        crate::audit::AuditStatus::Ok,
+        detail,
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| ImportError {
+        act,
+        message: format!("{target} not audited: {e}"),
+    })
+}
+
 /// Apply the import: one transaction, the acts in law's order, every act
 /// audited. `now` is the caller's clock (unix seconds) so the pins drive
 /// time. The caller has verified the signature and validated the pack —
@@ -239,21 +262,18 @@ pub fn apply(
                 message: e,
             })?;
         }
-        let id = crate::audit::record(
+        audit_refs.push(audit_act(
             &tx,
+            "domain",
             crate::audit::AuditKind::Reconcile,
             "operator",
             &format!("domain:{}", domain.name),
-            crate::audit::AuditStatus::Ok,
             // the create path's own detail, extended with the pack's mark
             &format!(
                 "domain mounted by pack {pack_id}@{version} (label \"{}\", retention {}d)",
                 domain.label, domain.retention_days
             ),
-        );
-        if let Some(id) = id {
-            audit_refs.push(id);
-        }
+        )?);
     }
 
     // 2 · the roles act — the role store's own validate+upsert+audit, the
@@ -267,17 +287,14 @@ pub fn apply(
             act: "roles",
             message: e,
         })?;
-        let id = crate::audit::record(
+        audit_refs.push(audit_act(
             &tx,
+            "roles",
             crate::audit::AuditKind::Reconcile,
             &actor,
             &format!("role:{}", role.name),
-            crate::audit::AuditStatus::Ok,
             &format!("role_upserted by pack {pack_id}@{version}"),
-        );
-        if let Some(id) = id {
-            audit_refs.push(id);
-        }
+        )?);
     }
 
     // 3 · the procedures act — the procedure door's internals
@@ -339,12 +356,12 @@ pub fn apply(
 
     // 5 · the import act: the Plugin audit row, then the register row that
     // carries the plaintext id + version + hashes.
-    let import_audit = crate::audit::record(
+    let import_audit = audit_act(
         &tx,
+        "register",
         crate::audit::AuditKind::Plugin,
         "operator",
         &format!("pack:{pack_id}"),
-        crate::audit::AuditStatus::Ok,
         &format!(
             "import {pack_id}@{version} kinds={} archive_sha3:{} manifest_sha3:{} files:{}",
             pack.manifest
@@ -357,10 +374,8 @@ pub fn apply(
             &manifest_hash[..16.min(manifest_hash.len())],
             file_count
         ),
-    );
-    if let Some(id) = import_audit {
-        audit_refs.push(id);
-    }
+    )?;
+    audit_refs.push(import_audit);
 
     let kinds = pack
         .manifest
@@ -700,6 +715,81 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reconcile, 0, "the failed import's acts rolled back");
+    }
+
+    fn refuse_one_audit_row(refused: &str, act: &str) {
+        let counts = |conn: &Connection| {
+            [
+                "installed_packs",
+                "audit_events",
+                "domain_profiles",
+                "roles",
+                "knowledge",
+                "rules",
+            ]
+            .map(|table| {
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+            })
+        };
+        let mut pack = validated();
+        pack.domain.as_mut().unwrap().profile = Some("call-center".into());
+        pack.roles.push(
+            serde_json::from_value(serde_json::json!({
+                "name": "support-supervisor", "scopes": ["domain"],
+                "owner_filter": "reports", "can": ["read"]
+            }))
+            .unwrap(),
+        );
+        pack.procedures
+            .push(("escalation".into(), serde_json::json!({"steps": ["call"]})));
+        let landed = apply(&mut db(), &pack, "a", "m", 5, 1_000).expect("the pack is good");
+        assert_eq!(landed.audit_refs.len(), 3);
+
+        let mut conn = db();
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+             WHEN {refused} BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;"
+        ))
+        .unwrap();
+        let before = counts(&conn);
+        let err = apply(&mut conn, &pack, "a", "m", 5, 1_000).unwrap_err();
+        assert_eq!(err.act, act);
+        assert!(err.message.contains("not audited"), "{}", err.message);
+        assert_eq!(counts(&conn), before);
+    }
+
+    #[test]
+    fn a_domain_that_cannot_be_audited_rolls_the_whole_import_back() {
+        refuse_one_audit_row(
+            "NEW.kind = 'reconcile' AND NEW.actor = 'operator'",
+            "domain",
+        );
+    }
+
+    #[test]
+    fn a_role_that_cannot_be_audited_rolls_the_whole_import_back() {
+        refuse_one_audit_row(
+            "NEW.kind = 'reconcile' AND NEW.actor <> 'operator'",
+            "roles",
+        );
+    }
+
+    #[test]
+    fn a_procedure_that_cannot_be_audited_rolls_the_whole_import_back() {
+        refuse_one_audit_row("NEW.kind = 'procedure'", "procedures");
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_audited_rolls_the_whole_import_back() {
+        refuse_one_audit_row("NEW.kind = 'rules'", "rules");
+    }
+
+    #[test]
+    fn a_registration_that_cannot_be_audited_rolls_the_whole_import_back() {
+        refuse_one_audit_row("NEW.kind = 'plugin'", "register");
     }
 
     #[test]
