@@ -2379,8 +2379,14 @@ pub(crate) fn resolve_token() -> Result<String, ContractError> {
     if let Some(token) = token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok()) {
         return Ok(token);
     }
+    new_token(token::write_platform)
+}
+
+pub(crate) fn new_token(
+    keep: impl FnOnce(&str) -> Result<(), token::TokenError>,
+) -> Result<String, ContractError> {
     let token = generate_token()?;
-    token::write_platform(&token).map_err(|_| ContractError::TokenUnavailable)?;
+    keep(&token).map_err(|_| ContractError::TokenUnavailable)?;
     Ok(token)
 }
 

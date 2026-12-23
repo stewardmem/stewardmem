@@ -139,10 +139,18 @@ pub enum ForgetRefusal {
     IdMissing,
     /// Present, but blank once trimmed — a string `resolve_row_id` cannot
     /// resolve under any of its three rules.
-    IdMalformed { id: String },
+    IdMalformed {
+        id: String,
+    },
     /// The destructive path was asked for. `requested` is the received value
     /// rendered as JSON, so the refusal names what arrived.
-    HardRefused { requested: String },
+    HardRefused {
+        requested: String,
+    },
+    ExchangeTooLarge {
+        bytes: usize,
+        max: usize,
+    },
 }
 
 impl core::fmt::Display for ForgetRefusal {
@@ -166,6 +174,9 @@ impl core::fmt::Display for ForgetRefusal {
                  only, so it authorizes the soft tombstone path and refuses the erase path — \
                  the gap is the boundary, not an oversight."
             ),
+            ForgetRefusal::ExchangeTooLarge { bytes, max } => {
+                write!(f, "the answer is {bytes} bytes, ceiling {max}")
+            }
         }
     }
 }
@@ -353,6 +364,7 @@ pub fn shape_forget_command(
         id: Some(requested.id.clone()),
         hard: None,
     })?;
+    let exchange = exchange.bounded(|bytes, max| ForgetRefusal::ExchangeTooLarge { bytes, max })?;
     Ok(shape_forget(exchange, &requested))
 }
 

@@ -31,6 +31,8 @@
   "settings.token.label": "Kernel token",
   "settings.token.hint": "Keychain, then environment; never the browser.",
   "settings.token.save": "Save token",
+  "settings.token.rotate": "New token",
+  "settings.token.rotate.hint": "StewardMem makes this token itself.",
   "settings.token.clear": "Clear token",
   "settings.token.status.configured": "A kernel token is configured.",
   "settings.token.status.anonymous": "No token configured; the loopback kernel is unauthenticated.",

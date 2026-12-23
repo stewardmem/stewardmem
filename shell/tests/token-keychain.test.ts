@@ -19,6 +19,7 @@ vi.mock('$app/state', () => ({
 // (III-3 §4.7) — never the token.
 const keychain = vi.hoisted(() => ({
 	stored: null as string | null,
+	channel: 'direct',
 	withheld: false,
 	rotation: null as {
 		kernelSynced: boolean;
@@ -60,6 +61,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 			keychain.stored = args?.token ?? null;
 			return keychain.rotation;
 		}
+		if (command === 'rotate_kernel_token') {
+			keychain.stored = 'made-by-the-core';
+			return keychain.rotation;
+		}
+		if (command === 'build_channel') return keychain.channel;
 		if (command === 'clear_kernel_token') {
 			keychain.stored = null;
 			return null;
@@ -87,6 +93,7 @@ vi.mock('@tauri-apps/api/app', () => ({
 import { invoke } from '@tauri-apps/api/core';
 import { authHeaders, hasBearer, setBearer } from '../src/lib/api/token';
 import { bootstrapToken } from '../src/lib/api/bootstrap';
+import en from '../src/lib/i18n/en.json';
 import { shellRoot } from './fixtures';
 import SettingsPageHost from './SettingsPageHost.svelte';
 import SettingsInFrameHost from './SettingsInFrameHost.svelte';
@@ -125,6 +132,7 @@ function consoleSink(): { calls: string[]; restore: () => void } {
 beforeEach(() => {
 	setTauri();
 	keychain.stored = null;
+	keychain.channel = 'direct';
 	keychain.withheld = false;
 	keychain.rotation = null;
 	setBearer(null);
@@ -270,6 +278,27 @@ test('a_rotation_that_failed_is_not_reported_as_saved', async () => {
 		await screen.findByText(/the running kernel was not updated/)
 	).toBeTruthy();
 	expect(screen.queryByText('Token saved to the login keychain.')).toBeNull();
+});
+
+test('the_store_edition_makes_its_own_token_and_takes_none', async () => {
+	keychain.channel = 'mas';
+	keychain.rotation = { kernelSynced: true, dataRootMissing: false, error: null };
+	const user = userEvent.setup();
+	render(SettingsPageHost);
+	await user.click(screen.getByRole('button', { name: 'Advanced' }));
+	const renew = await screen.findByRole('button', { name: en['settings.token.rotate'] });
+	screen.getByText(en['settings.token.rotate.hint']);
+	expect(screen.queryByLabelText(en['settings.token.label'])).toBeNull();
+	expect(screen.queryByRole('button', { name: en['settings.token.save'] })).toBeNull();
+
+	await user.click(renew);
+	expect(await screen.findByText(en['settings.token.rotated'])).toBeTruthy();
+	const calls = vi.mocked(invoke).mock.calls;
+	expect(calls.filter(([command]) => command === 'rotate_kernel_token')).toEqual([
+		['rotate_kernel_token', undefined]
+	]);
+	expect(calls.some(([command]) => command === 'store_kernel_token')).toBe(false);
+	expect(authHeaders()['Authorization']).toBe('Bearer made-by-the-core');
 });
 
 /**

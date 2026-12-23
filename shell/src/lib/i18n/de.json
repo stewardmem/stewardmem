@@ -31,6 +31,8 @@
   "settings.token.label": "Kernel-Token",
   "settings.token.hint": "Schlüsselbund, dann Umgebung; nie der Browser.",
   "settings.token.save": "Token speichern",
+  "settings.token.rotate": "Neues Token",
+  "settings.token.rotate.hint": "StewardMem erstellt dieses Token selbst.",
   "settings.token.clear": "Token löschen",
   "settings.token.status.configured": "Ein Kernel-Token ist konfiguriert.",
   "settings.token.status.anonymous": "Kein Token; der Loopback-Kernel ist nicht authentifiziert.",

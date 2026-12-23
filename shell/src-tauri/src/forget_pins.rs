@@ -385,7 +385,7 @@ fn the_forget_core_takes_no_principal_and_refuses_one_smuggled_in() {
 /// reachable from a bound, and every arm named by the compiler.
 #[test]
 fn the_forget_refusal_enum_is_total_over_its_bounds() {
-    // No `_` arm: a fourth `ForgetRefusal` variant is a COMPILE ERROR here
+    // No `_` arm: another `ForgetRefusal` variant is a COMPILE ERROR here
     // rather than an unnamed arm, so "total" is a property the compiler holds
     // rather than a count a test maintains.
     fn arm_name(refusal: &ForgetRefusal) -> &'static str {
@@ -393,9 +393,15 @@ fn the_forget_refusal_enum_is_total_over_its_bounds() {
             ForgetRefusal::IdMissing => "id_missing",
             ForgetRefusal::IdMalformed { .. } => "id_malformed",
             ForgetRefusal::HardRefused { .. } => "hard_refused",
+            ForgetRefusal::ExchangeTooLarge { .. } => "exchange_too_large",
         }
     }
-    const DECLARED: [&str; 3] = ["id_missing", "id_malformed", "hard_refused"];
+    const DECLARED: [&str; 4] = [
+        "id_missing",
+        "id_malformed",
+        "hard_refused",
+        "exchange_too_large",
+    ];
 
     // The bounds, held as `Result` so a bound that stopped refusing fails the
     // pin's OWN assertion naming the bound, not a generic unwrap panic.
@@ -414,6 +420,10 @@ fn the_forget_refusal_enum_is_total_over_its_bounds() {
                 id: Some("41".to_string()),
                 hard: Some(json!(true)),
             }),
+        ),
+        (
+            "an answer over the ceiling",
+            shape_forget_command(oversized(1), doc("41")).and(authorize(request("41"))),
         ),
     ];
 
@@ -689,4 +699,22 @@ fn erased_detail(outcome: &ForgetOutcome) -> String {
         ForgetOutcome::ContractViolation(Unreachable { detail, .. }) => detail.clone(),
         other => panic!("expected a contract violation, got {other:?}"),
     }
+}
+
+fn oversized(over: usize) -> WireExchange {
+    WireExchange {
+        status: 200,
+        body: " ".repeat(crate::recall::MAX_EXCHANGE_BYTES + over),
+    }
+}
+
+#[test]
+fn bounded_page_refuses_an_oversized_exchange() {
+    let shaped = |over: usize| shape_forget_command(oversized(over), doc("41"));
+    assert!(matches!(shaped(0), Ok(ForgetOutcome::ContractViolation(_))));
+    let max = crate::recall::MAX_EXCHANGE_BYTES;
+    assert_eq!(
+        json!(shaped(1).expect_err("one byte over")),
+        json!({ "refusal": "exchange_too_large", "bytes": max + 1, "max": max })
+    );
 }

@@ -152,10 +152,10 @@ pub use forget::{
 };
 
 pub use recall::{
-    AuthorizedRecall, DEFAULT_LIMIT, Decision, MAX_DOMAIN_BYTES, MAX_LIMIT, MAX_QUERY_BYTES,
-    MIN_LIMIT, Passage, RecallAnswer, RecallDoc, RecallOutcome, RecallQuery, RecallRefusal,
-    Refused, Searched, Unreachable, WireExchange, authorize, recall_memory, shape_recall,
-    shape_recall_command,
+    AuthorizedRecall, DEFAULT_LIMIT, Decision, MAX_DOMAIN_BYTES, MAX_EXCHANGE_BYTES, MAX_LIMIT,
+    MAX_QUERY_BYTES, MIN_LIMIT, Passage, RecallAnswer, RecallDoc, RecallOutcome, RecallQuery,
+    RecallRefusal, Refused, Searched, Unreachable, WireExchange, authorize, recall_memory,
+    shape_recall, shape_recall_command,
 };
 pub use verify::{
     AuthorizedVerify, MAX_CLAIM_CHARS, MAX_MATCH_RANGES, MIN_CHUNK_ID, NoSuchChunk, Verdict,
@@ -348,13 +348,29 @@ async fn store_kernel_token(
     app: tauri::AppHandle,
     token: String,
 ) -> Result<sidecar::RotationDto, String> {
-    let token = token::normalize(token).map_err(|e| e.code().to_string())?;
+    let token = token::from_page(build_channel(), token).map_err(|e| e.code().to_string())?;
     let for_keychain = token.clone();
     tauri::async_runtime::spawn_blocking(move || token::write_platform(&for_keychain))
         .await
         .map_err(|_| "keychain_write_failed".to_string())?
         .map_err(|e| e.code().to_string())?;
+    rotate_kernel(app, token).await
+}
 
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn rotate_kernel_token(app: tauri::AppHandle) -> Result<sidecar::RotationDto, String> {
+    let token = tauri::async_runtime::spawn_blocking(|| sidecar::new_token(token::write_platform))
+        .await
+        .map_err(|_| "keychain_write_failed".to_string())?
+        .map_err(|error| error.kind().to_string())?;
+    rotate_kernel(app, token).await
+}
+
+async fn rotate_kernel(
+    app: tauri::AppHandle,
+    token: String,
+) -> Result<sidecar::RotationDto, String> {
     // The rotation is fs work, so it runs on the blocking pool too.
     let rotated =
         tauri::async_runtime::spawn_blocking(move || sidecar::rotate_running_auth(&app, &token))
@@ -777,12 +793,19 @@ struct SystemSymbol {
 /// name this macOS does not know is left out and the page draws its fallback.
 /// Empty off macOS. Synchronous for the reason `system_accent` is.
 #[tauri::command]
-fn system_symbols(names: Vec<String>) -> std::collections::BTreeMap<String, SystemSymbol> {
-    names
+fn system_symbols(
+    names: Vec<String>,
+) -> Result<std::collections::BTreeMap<String, SystemSymbol>, &'static str> {
+    if names.len() > MAX_SYMBOL_NAMES {
+        return Err("too_many_names");
+    }
+    Ok(names
         .into_iter()
         .filter_map(|name| draw_symbol(&name).map(|symbol| (name, symbol)))
-        .collect()
+        .collect())
 }
+
+const MAX_SYMBOL_NAMES: usize = 64;
 
 #[cfg(target_os = "macos")]
 fn draw_symbol(name: &str) -> Option<SystemSymbol> {
@@ -1035,6 +1058,8 @@ pub fn run() {
             proof::kernel_proven,
             open_external_url,
             store_kernel_token,
+            #[cfg(feature = "mas")]
+            rotate_kernel_token,
             clear_kernel_token,
             kernel_status,
             kernel_start,
@@ -1142,7 +1167,7 @@ pub fn run() {
 
 #[cfg(all(test, target_os = "macos"))]
 mod symbol_pins {
-    use super::draw_symbol;
+    use super::{MAX_SYMBOL_NAMES, draw_symbol, system_symbols};
 
     /// A misspelled name draws nothing and the app silently shows the drawn
     /// fallback, so every name `icons.ts` asks for is drawn here.
@@ -1162,5 +1187,19 @@ mod symbol_pins {
             assert!(symbol.data.len() > 1000, "{name} carries no drawing");
         }
         assert!(draw_symbol("no.such.symbol").is_none());
+    }
+
+    #[test]
+    fn bounded_page_refuses_too_many_names() {
+        let ask = |count: usize| {
+            system_symbols((0..count).map(|index| format!("no.such.{index}")).collect())
+        };
+        assert!(ask(MAX_SYMBOL_NAMES).is_ok_and(|drawn| drawn.is_empty()));
+        assert_eq!(ask(MAX_SYMBOL_NAMES + 1).err(), Some("too_many_names"));
+        assert_eq!(MAX_SYMBOL_NAMES, 64);
+        let asked = include_str!("../../src/lib/icons.ts")
+            .matches("= icon('")
+            .count();
+        assert!((1..=MAX_SYMBOL_NAMES).contains(&asked), "{asked}");
     }
 }

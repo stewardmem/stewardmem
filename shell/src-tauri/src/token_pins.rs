@@ -11,6 +11,7 @@ use keyring_core::Error as KeyringError;
 use keyring_core::api::CredentialStoreApi;
 use keyring_core::mock;
 
+use super::sidecar;
 use super::token::{self, ACCOUNT, MAX_TOKEN_CHARS, SERVICE, TokenError};
 
 fn mock_store() -> Arc<mock::Store> {
@@ -235,4 +236,57 @@ fn each_edition_keeps_its_own_keychain_entry() {
     assert_eq!(SERVICE, "com.stewardmem.shell.mas/token");
     #[cfg(not(feature = "mas"))]
     assert_eq!(SERVICE, "com.stewardmem.shell/token");
+}
+
+#[test]
+fn bounded_page_refuses_a_token_from_the_page() {
+    let page = || "chosen-by-the-page".to_string();
+    assert_eq!(token::from_page("mas", page()), Err(TokenError::FromPage));
+    assert_eq!(TokenError::FromPage.code(), "token_from_page_refused");
+    assert_eq!(token::from_page("direct", page()), Ok(page()));
+
+    let commands = include_str!("lib.rs");
+    let store = commands
+        .split_once("async fn store_kernel_token(")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the command");
+    let (asked, kept) = store
+        .split_once("token::from_page(build_channel(), token).map_err(|e| e.code().to_string())?;")
+        .expect("the page's token passes the rule");
+    assert!(!asked.contains("write_platform"), "{store}");
+    assert!(kept.contains("write_platform"), "{store}");
+}
+
+#[test]
+fn bounded_page_rotates_in_the_core() {
+    let store = mock_store();
+    let root = std::env::temp_dir().join(format!("brain-shell-rotate-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("a data root");
+    let renew = || {
+        let token = sidecar::new_token(|token| token::write_to(store.as_ref(), token))
+            .expect("the core makes one");
+        let outcome = sidecar::rotate_auth_files(&root, None, &token).expect("the file is written");
+        let told = serde_json::to_string(&sidecar::rotation_dto(&root, &outcome)).expect("json");
+        assert!(!told.contains(&token), "the page is not told the token");
+        assert_eq!(token::read_from(store.as_ref()), Ok(Some(token.clone())));
+        assert_eq!(
+            std::fs::read_to_string(root.join("auth-token")).expect("the kernel's file"),
+            format!("{token}\n")
+        );
+        token
+    };
+    let (first, second) = (renew(), renew());
+    std::fs::remove_dir_all(&root).expect("cleanup");
+    assert_eq!((first.len(), second.len()), (64, 64));
+    assert_ne!(first, second);
+
+    inject_error(&store, "locked keychain");
+    assert!(sidecar::new_token(|token| token::write_to(store.as_ref(), token)).is_err());
+
+    let commands = include_str!("lib.rs");
+    assert!(commands.contains(
+        "#[cfg(feature = \"mas\")]\n#[tauri::command]\nasync fn rotate_kernel_token(app: tauri::AppHandle) ->"
+    ));
+    assert!(commands.contains("#[cfg(feature = \"mas\")]\n            rotate_kernel_token,"));
 }

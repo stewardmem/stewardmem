@@ -36,6 +36,7 @@ pub(crate) enum TokenError {
     ReadFailed,
     WriteFailed,
     ClearFailed,
+    FromPage,
 }
 
 impl TokenError {
@@ -47,6 +48,7 @@ impl TokenError {
             Self::ReadFailed => "keychain_read_failed",
             Self::WriteFailed => "keychain_write_failed",
             Self::ClearFailed => "keychain_clear_failed",
+            Self::FromPage => "token_from_page_refused",
         }
     }
 }
@@ -99,6 +101,13 @@ fn clear_entry(store: &CredentialStore, service: &str) -> Result<(), TokenError>
         Err(KeyringError::NoEntry) => Ok(()),
         Err(_) => Err(TokenError::ClearFailed),
     }
+}
+
+pub(crate) fn from_page(channel: &str, token: String) -> Result<String, TokenError> {
+    if channel == "mas" {
+        return Err(TokenError::FromPage);
+    }
+    normalize(token)
 }
 
 pub(crate) fn normalize(token: String) -> Result<String, TokenError> {

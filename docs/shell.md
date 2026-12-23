@@ -127,7 +127,11 @@ Settings is a full page at `/settings`, with three categories:
   disclosure with the kernel-origin override and the token section.
 
 The kernel token section appears only in the desktop app, where the app can
-hold it; the web seat never asks for it in-page.
+hold it; the web seat never asks for it in-page. The direct edition takes a
+pasted token there, because its kernel may be one you run yourself. The App Store
+edition takes none: **New token** has the app make one, keep it in the keychain
+and hand it to its kernel, and a token sent by the page is refused with
+`token_from_page_refused`.
 
 ## Languages and accessibility
 
@@ -701,6 +705,9 @@ The program gets none of the app's environment.
   the page still streams only the chat.
 - No command line: the terminal runs only the programs inside the app, each
   with its own fixed arguments.
+- No unbounded input from the page: the core classifies an answer of at most
+  4 MiB (`exchange_too_large`) and draws at most 64 icons in one call
+  (`too_many_names`).
 - No silent fallback: when the kernel refuses, the surface shows the
   refusal, never a queue that quietly emptied.
 - No offline content presented as live: cached metadata is named as cached,

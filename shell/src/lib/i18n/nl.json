@@ -31,6 +31,8 @@
   "settings.token.label": "Kerneltoken",
   "settings.token.hint": "Sleutelhanger, dan omgeving; nooit de browser.",
   "settings.token.save": "Token opslaan",
+  "settings.token.rotate": "Nieuw token",
+  "settings.token.rotate.hint": "StewardMem maakt dit token zelf.",
   "settings.token.clear": "Token wissen",
   "settings.token.status.configured": "Er is een kerneltoken ingesteld.",
   "settings.token.status.anonymous": "Geen token; de loopback-kernel is niet geauthenticeerd.",

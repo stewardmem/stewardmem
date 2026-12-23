@@ -559,6 +559,8 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.token.label': 'label',
 	'settings.token.hint': 'hint',
 	'settings.token.save': 'label',
+	'settings.token.rotate': 'label',
+	'settings.token.rotate.hint': 'hint',
 	'settings.token.clear': 'label',
 	'settings.token.status.configured': 'verdict',
 	'settings.token.status.anonymous': 'verdict',

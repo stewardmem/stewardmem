@@ -31,6 +31,8 @@
   "settings.token.label": "Jeton du noyau",
   "settings.token.hint": "Trousseau, puis environnement ; jamais le navigateur.",
   "settings.token.save": "Enregistrer le jeton",
+  "settings.token.rotate": "Nouveau jeton",
+  "settings.token.rotate.hint": "StewardMem crée ce jeton lui-même.",
   "settings.token.clear": "Effacer le jeton",
   "settings.token.status.configured": "Un jeton du noyau est configuré.",
   "settings.token.status.anonymous": "Aucun jeton ; le noyau local n'est pas authentifié.",

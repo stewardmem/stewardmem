@@ -31,6 +31,8 @@
   "settings.token.label": "Token del kernel",
   "settings.token.hint": "Llavero, luego entorno; nunca el navegador.",
   "settings.token.save": "Guardar token",
+  "settings.token.rotate": "Nuevo token",
+  "settings.token.rotate.hint": "StewardMem crea este token.",
   "settings.token.clear": "Borrar token",
   "settings.token.status.configured": "Hay un token del kernel configurado.",
   "settings.token.status.anonymous": "Sin token; el kernel de loopback no está autenticado.",

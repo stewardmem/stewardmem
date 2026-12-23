@@ -266,22 +266,28 @@ fn the_verify_core_takes_no_principal_and_refuses_one_smuggled_in() {
 fn the_verify_refusal_enum_is_total_over_its_bounds() {
     // ---- HALF 1, ENFORCED BY THE COMPILER: every variant has a name ----
     //
-    // There is deliberately no `_ =>` arm. Adding a fourth variant to
+    // There is deliberately no `_ =>` arm. Adding another variant to
     // `VerifyRefusal` is then a COMPILE ERROR here rather than a silently
     // unnamed arm, so "total" here is a property the compiler holds rather than
     // a count a test maintains. This is the strongest form available without
-    // reflection, and reflection is not worth a dependency for a three-arm
-    // enum.
+    // reflection, and reflection is not worth a dependency for so small
+    // an enum.
     fn arm_name(refusal: &VerifyRefusal) -> &'static str {
         match refusal {
             VerifyRefusal::ClaimEmpty => "claim_empty",
             VerifyRefusal::ClaimTooLong { .. } => "claim_too_long",
             VerifyRefusal::ChunkIdNotPositive { .. } => "chunk_id_not_positive",
+            VerifyRefusal::ExchangeTooLarge { .. } => "exchange_too_large",
         }
     }
 
     // The declared table, and the pins that read it.
-    const DECLARED: [&str; 3] = ["claim_empty", "claim_too_long", "chunk_id_not_positive"];
+    const DECLARED: [&str; 4] = [
+        "claim_empty",
+        "claim_too_long",
+        "chunk_id_not_positive",
+        "exchange_too_large",
+    ];
 
     // ---- HALF 2: an input exists for every declared arm ----
     //
@@ -300,6 +306,10 @@ fn the_verify_refusal_enum_is_total_over_its_bounds() {
         (
             "claim over the ceiling",
             authorize(request(1, &"c".repeat(MAX_CLAIM_CHARS + 1))),
+        ),
+        (
+            "an answer over the ceiling",
+            shape_verify_command(oversized(1), doc(1, "k")).and(authorize(request(1, "k"))),
         ),
     ];
 
@@ -657,4 +667,22 @@ fn over_cap_detail(outcome: &VerifyOutcome) -> &str {
         VerifyOutcome::ContractViolation(Unreachable { detail, .. }) => detail.as_str(),
         other => panic!("expected a contract violation, got {other:?}"),
     }
+}
+
+fn oversized(over: usize) -> WireExchange {
+    WireExchange {
+        status: 200,
+        body: " ".repeat(crate::recall::MAX_EXCHANGE_BYTES + over),
+    }
+}
+
+#[test]
+fn bounded_page_refuses_an_oversized_exchange() {
+    let shaped = |over: usize| shape_verify_command(oversized(over), doc(1, "k"));
+    assert!(matches!(shaped(0), Ok(VerifyOutcome::ContractViolation(_))));
+    let max = crate::recall::MAX_EXCHANGE_BYTES;
+    assert_eq!(
+        json!(shaped(1).expect_err("one byte over")),
+        json!({ "refusal": "exchange_too_large", "bytes": max + 1, "max": max })
+    );
 }
