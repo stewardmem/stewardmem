@@ -659,6 +659,12 @@ kernel's store. The core never hands them a credential without a key to prove
 the kernel with, and hands both over again after each start and each finished
 install of the background service.
 
+The App Store edition's kernel has three ports of its own (18765, 28765,
+38765). At start, a program on one of them that gives no proof is passed over,
+whatever version it says it is, and the kernel starts on the next free port. A
+kernel left over from an earlier launch does give a proof: the start waits up
+to 8 seconds for it to leave, because two kernels must not share one store.
+
 When no token is stored, a listener that gives no proof is still reported as
 `unproven`, not as a missing token.
 

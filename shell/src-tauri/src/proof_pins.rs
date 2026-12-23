@@ -773,3 +773,193 @@ fn the_bearer_is_written_to_a_connection_in_two_places_and_both_ask_for_the_proo
     let unproven = jobs_report::start(free_port(), &ours(), "import");
     assert_eq!(unproven, Err(JobReportError::Unreachable));
 }
+
+#[test]
+#[ignore = "the kernel the start pins below run as their child"]
+fn stand_in_kernel() {
+    let told = |name: &str| std::env::var(name).ok();
+    let Some((port, key_file)) = told("BIND_PORT").zip(told("BRAIN_PROOF_KEY_FILE")) else {
+        return;
+    };
+    let parent = rustix::process::getppid();
+    let key = fs::read_to_string(key_file).expect("the key").leak();
+    let _kernel = Listener::kernel(port.parse().expect("a port"), key.trim_end());
+    let began = Instant::now();
+    while rustix::process::getppid() == parent && began.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+static ONE_START: Mutex<()> = Mutex::new(());
+
+struct StoreStart {
+    paths: sidecar::AppPaths,
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+impl StoreStart {
+    fn new(name: &str, first: &str) -> Self {
+        let alone = ONE_START.lock().unwrap_or_else(|held| held.into_inner());
+        let dir = scratch(name);
+        let paths = sidecar::AppPaths {
+            resource_dir: dir.join("resources"),
+            data_root: dir.join("kernel"),
+            config_dir: dir.join("config"),
+            sidecar: dir.join("brain-server"),
+        };
+        let tests = std::env::current_exe().expect("this test program");
+        fs::write(
+            &paths.sidecar,
+            format!(
+                "#!/bin/sh\n{first}\nexec '{}' --ignored --exact proof_pins::stand_in_kernel\n",
+                tests.display()
+            ),
+        )
+        .expect("the stand-in");
+        fs::set_permissions(&paths.sidecar, fs::Permissions::from_mode(0o755)).expect("mode");
+        StoreStart {
+            paths,
+            _alone: alone,
+        }
+    }
+
+    fn on(&self, ports: &[u16]) -> (sidecar::StatusDto, u16) {
+        let state = sidecar::KernelState::default();
+        let sealed = sidecar::Provenance {
+            kernel_version: "1.0.0".to_string(),
+            x_api_version: "1.0.0".to_string(),
+        };
+        let dto = sidecar::start_own_with(
+            &self.paths,
+            &state,
+            &sealed,
+            true,
+            20_000,
+            ports,
+            &mut || Ok(TOKEN.to_string()),
+        );
+        let port = sidecar::active_port();
+        sidecar::shutdown(&state);
+        (dto, port)
+    }
+}
+
+impl Drop for StoreStart {
+    fn drop(&mut self) {
+        if let Some(dir) = self.paths.sidecar.parent() {
+            fs::remove_dir_all(dir).ok();
+        }
+    }
+}
+
+fn passed_over(start: &StoreStart, kind: &str, answer: &Arc<Answer>) {
+    let (listener, free) = (Listener::on(0, answer.clone()), free_port());
+    let (dto, port) = start.on(&[listener.port, free]);
+    assert_eq!(
+        (dto.state.as_str(), port),
+        ("started", free),
+        "{kind}: {dto:?}"
+    );
+    assert!(!listener.told_the_bearer(), "{kind} was told the bearer");
+    assert!(!listener.heard().is_empty(), "{kind} was never asked");
+}
+
+#[test]
+fn a_listener_that_answers_as_brain_sees_no_bearer() {
+    let start = StoreStart::new("start-impostor", "");
+    for (kind, answer) in impostors() {
+        passed_over(&start, kind, &answer);
+    }
+    let (kind, answer) = impostors().swap_remove(0);
+    let listener = Listener::on(0, answer);
+    let (dto, _) = start.on(&[listener.port]);
+    assert_eq!(
+        (dto.state.as_str(), dto.kind.as_deref()),
+        ("refused", Some("noFreePort")),
+        "{kind}: {dto:?}"
+    );
+    assert!(!listener.told_the_bearer(), "{kind} was told the bearer");
+}
+
+fn versioned(header: &'static str, body: &'static str) -> impl Fn(&str) -> String + Send + Sync {
+    move |line| {
+        kernel_answer(line)
+            .replace("x-api-version: 1.0.0", &format!("x-api-version: {header}"))
+            .replace("\"version\":\"1.0.0\"", &format!("\"version\":\"{body}\""))
+    }
+}
+
+#[test]
+fn a_listener_of_another_version_is_passed_over() {
+    let start = StoreStart::new("start-version", "");
+    for (header, body) in [("9.9.9", "9.9.9"), ("0.9.0", "0.9.0"), ("1.0.0", "0.9.0")] {
+        let answer = versioned(header, body);
+        passed_over(
+            &start,
+            &format!("a kernel of {header} and {body}"),
+            &(Arc::new(move |_: u16, line: &str| answer(line)) as Arc<Answer>),
+        );
+    }
+}
+
+#[test]
+fn a_kernel_an_older_app_left_behind_is_waited_for_and_its_port_used_again() {
+    let start = StoreStart::new("start-leftover", "");
+    proof::prepare_key(&start.paths.data_root).expect("the key of the last launch");
+    let key = fs::read_to_string(start.paths.data_root.join(KEY_FILE)).expect("the key");
+    let answer = versioned("0.9.0", "0.9.0");
+    let leftover = Listener::on(
+        0,
+        Arc::new(move |port, line| {
+            nonce_in(line).map_or_else(|| answer(line), |n| told(&proof(key.trim_end(), port, n)))
+        }),
+    );
+    let (port, seen) = (leftover.port, leftover.seen.clone());
+    let leaves = std::thread::spawn(move || {
+        let began = Instant::now();
+        while seen.lock().expect("log").len() < 6 && began.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(leftover);
+    });
+    let (dto, used) = start.on(&[port, free_port()]);
+    leaves.join().expect("it left");
+    assert_eq!((dto.state.as_str(), used), ("started", port), "{dto:?}");
+}
+
+#[test]
+fn a_port_lost_after_the_survey_costs_one_try_and_shows_no_bearer() {
+    let (lost, free) = (free_port(), free_port());
+    let marker = std::env::temp_dir().join(format!("brain-proof-lost-{}", std::process::id()));
+    fs::remove_file(&marker).ok();
+    let start = StoreStart::new(
+        "start-lost",
+        &format!(
+            "if [ \"$BIND_PORT\" = {lost} ]; then : > '{}'; exec /bin/sleep 60; fi",
+            marker.display()
+        ),
+    );
+    let (_, answer) = impostors().swap_remove(0);
+    let taking = std::thread::spawn({
+        let marker = marker.clone();
+        move || {
+            let began = Instant::now();
+            while !marker.exists() && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Listener::on(lost, answer)
+        }
+    });
+    let (dto, port) = start.on(&[lost, free]);
+    let taker = taking.join().expect("the port was taken");
+    assert_eq!((dto.state.as_str(), port), ("started", free), "{dto:?}");
+    assert!(!taker.told_the_bearer());
+    assert!(
+        taker
+            .heard()
+            .iter()
+            .any(|(_, head)| nonce_in(head).is_some()),
+        "its answer was taken for the child's, so it was asked for the proof"
+    );
+    fs::remove_file(&marker).ok();
+}
