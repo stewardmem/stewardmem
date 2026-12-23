@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, test, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, test, vi, beforeEach } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { shellRoot } from './fixtures';
 
@@ -41,6 +41,7 @@ const componentSource = readFileSync(
 const INVOKED: string[] = [];
 const WRITES = ['rerank_set_enabled'];
 let channelAnswer: string = 'direct';
+let actAnswer: string = 'restarted';
 let rerankPostureAnswer: {
 	chosen: boolean;
 	staged: boolean;
@@ -57,7 +58,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return rerankPostureAnswer;
 		}
 		if (command === 'rerank_set_enabled') {
-			return { outcome: 'restarted', detail: null, error: null };
+			return { outcome: actAnswer, detail: null, error: null };
 		}
 		if (command === 'service_posture') {
 			// An older edge: the section tolerates its absence (facts only).
@@ -68,9 +69,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 let rerankAnswer: unknown = { state: 'not-reported' };
+const rerankQueue: unknown[] = [];
 
 vi.mock('#lib/api/kernel-facts.js', () => ({
-	fetchRerankState: vi.fn(async () => rerankAnswer)
+	fetchRerankState: vi.fn(async () => (rerankQueue.length > 0 ? rerankQueue.shift() : rerankAnswer))
 }));
 
 vi.mock('$paraglide/messages.js', () => {
@@ -89,14 +91,26 @@ vi.mock('$paraglide/messages.js', () => {
 });
 
 import RerankSection from '../src/lib/components/settings/rerank-section.svelte';
+import { fetchRerankState } from '#lib/api/kernel-facts.js';
 import { coreSettings } from '../src/lib/extensions/core-settings.js';
 
 beforeEach(() => {
 	INVOKED.length = 0;
 	channelAnswer = 'direct';
+	actAnswer = 'restarted';
 	rerankPostureAnswer = null;
 	rerankAnswer = { state: 'not-reported' };
+	rerankQueue.length = 0;
+	vi.mocked(fetchRerankState).mockClear();
 });
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+function ownedPosture(posture: 'app' | 'service'): void {
+	rerankPostureAnswer = { chosen: false, staged: true, totalBytes: 651_238_061, posture };
+}
 
 describe('rerank section (CG-12)', () => {
 	test('P-10: an older core without the echo renders not-reported — never a guessed state', async () => {
@@ -215,6 +229,74 @@ describe('rerank section (CG-12)', () => {
 		// The mocked kernel still answers `chosen: false` after the act, so the
 		// switch returns to off: it shows the reality, never the click.
 		await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
+	});
+
+	test('every act outcome renders its own sentence, never the failure line for a real reload', async () => {
+		const cases: Array<['app' | 'service', string, string]> = [
+			['service', 'restarted', 'settings.rerank.applied'],
+			['service', 'starting', 'settings.rerank.applied_starting'],
+			['service', 'saved', 'settings.rerank.saved'],
+			['app', 'saved', 'settings.rerank.saved_app'],
+			['service', 'stopped', 'settings.rerank.stopped'],
+			['service', 'refused', 'settings.rerank.external_hint'],
+			['service', 'failed', 'settings.rerank.failed_act']
+		];
+		for (const [posture, act, sentence] of cases) {
+			ownedPosture(posture);
+			actAnswer = act;
+			rerankAnswer = { state: 'off', model: null, topN: 50 };
+			const view = render(RerankSection);
+			const toggle = await view.findByTestId('settings-rerank-toggle');
+			await fireEvent.click(toggle);
+			const line = await view.findByTestId('settings-rerank-outcome');
+			expect(line.textContent?.trim(), `${posture} ${act}`).toBe(sentence);
+			view.unmount();
+		}
+	});
+
+	test('after an act the facts are re-read every 2 s until the kernel settles', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+		ownedPosture('service');
+		actAnswer = 'starting';
+		rerankAnswer = { state: 'off', model: null, topN: 50 };
+		const view = render(RerankSection);
+		const toggle = await view.findByTestId('settings-rerank-toggle');
+		rerankQueue.push(
+			{ state: 'not-reported' },
+			{ state: 'loading', model: null, topN: 50 },
+			{ state: 'ready', model: 'byo:mxbai-rerank-large-v1', topN: 50 }
+		);
+		await fireEvent.click(toggle);
+		await waitFor(() => expect(INVOKED).toContain('rerank_set_enabled'));
+		await vi.advanceTimersByTimeAsync(2_000);
+		await vi.advanceTimersByTimeAsync(2_000);
+		await vi.advanceTimersByTimeAsync(10);
+		expect(view.getByTestId('settings-rerank-state').textContent).toContain(
+			'settings.rerank.ready'
+		);
+		const reads = vi.mocked(fetchRerankState).mock.calls.length;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(vi.mocked(fetchRerankState).mock.calls.length, 'a settled kernel is not read again').toBe(
+			reads
+		);
+	});
+
+	test('the re-read after an act gives up after two minutes', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+		ownedPosture('service');
+		actAnswer = 'starting';
+		rerankQueue.push({ state: 'off', model: null, topN: 50 });
+		rerankAnswer = { state: 'loading', model: null, topN: 50 };
+		const view = render(RerankSection);
+		const toggle = await view.findByTestId('settings-rerank-toggle');
+		await fireEvent.click(toggle);
+		await waitFor(() => expect(INVOKED).toContain('rerank_set_enabled'));
+		for (let step = 0; step < 70; step += 1) await vi.advanceTimersByTimeAsync(2_000);
+		const reads = vi.mocked(fetchRerankState).mock.calls.length;
+		expect(reads, 'the facts are re-read while the kernel loads').toBeGreaterThan(50);
+		expect(reads, 'about one read every 2 s for 2 minutes').toBeLessThanOrEqual(64);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(vi.mocked(fetchRerankState).mock.calls.length).toBe(reads);
 	});
 
 	test('P-9 (structural): the section carries ONE write command, reads beside it', () => {

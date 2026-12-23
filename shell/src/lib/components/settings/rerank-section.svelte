@@ -6,7 +6,9 @@
 	// and the section says so instead of guessing a state (P-10). The READ
 	// lives in `#lib/api/kernel-facts.ts` (the route-parity law); the poll
 	// runs ONLY while the state is `loading` — 1.5 s cadence, stopped at
-	// the terminal states — never a standing request.
+	// the terminal states — never a standing request. After an act the
+	// facts are re-read every 2 s until the kernel is ready, off or failed,
+	// for at most 2 minutes: a restarting kernel reads not-reported first.
 	//
 	// The WRITE (the choice): a 0600 marker beside the posture marker, the
 	// disclosed one-time model download, and a kernel restart — executed by
@@ -48,6 +50,10 @@
 	let outcome = $state<string | null>(null);
 	let mounted = $state(true);
 	let visible = $state(false);
+	let settleRun = 0;
+
+	const SETTLE_POLL_MS = 2_000;
+	const SETTLE_LIMIT_MS = 120_000;
 
 	function reveal(): void {
 		visible = true;
@@ -95,6 +101,38 @@
 		}
 	}
 
+	function settled(state: RerankStateRead['state']): boolean {
+		return state === 'ready' || state === 'off' || state === 'failed';
+	}
+
+	async function settle(): Promise<void> {
+		settleRun += 1;
+		const run = settleRun;
+		const deadline = Date.now() + SETTLE_LIMIT_MS;
+		while (mounted && run === settleRun) {
+			read = await fetchRerankState();
+			if (settled(read.state) || Date.now() >= deadline) return;
+			await new Promise((res) => setTimeout(res, SETTLE_POLL_MS));
+		}
+	}
+
+	function outcomeText(value: string): string {
+		switch (value) {
+			case 'restarted':
+				return m['settings.rerank.applied']();
+			case 'starting':
+				return m['settings.rerank.applied_starting']();
+			case 'saved':
+				return posture === 'service' ? m['settings.rerank.saved']() : m['settings.rerank.saved_app']();
+			case 'stopped':
+				return m['settings.rerank.stopped']();
+			case 'refused':
+				return m['settings.rerank.external_hint']();
+			default:
+				return m['settings.rerank.failed_act']();
+		}
+	}
+
 	/** The switch shows the kernel's reality: a failed act flips it back. */
 	async function onToggle(input: HTMLInputElement): Promise<void> {
 		await setEnabled(input.checked);
@@ -109,10 +147,7 @@
 		try {
 			const result = (await invoke('rerank_set_enabled', { enable })) as RerankOutcomeDto;
 			outcome = result.outcome;
-			// The facts re-read after the restart: the echo is the REALITY.
-			read = await fetchRerankState();
-			const { invoke: inv } = await import('@tauri-apps/api/core');
-			const dto = (await inv('rerank_posture')) as RerankPostureDto;
+			const dto = (await invoke('rerank_posture')) as RerankPostureDto;
 			chosen = dto.chosen;
 			staged = dto.staged;
 		} catch {
@@ -120,6 +155,8 @@
 		} finally {
 			busy = false;
 		}
+		// The facts re-read after the act: the echo is the REALITY.
+		void settle();
 	}
 </script>
 
@@ -175,9 +212,7 @@
 			{/if}
 			{#if outcome}
 				<p class="text-xs text-muted-foreground" data-testid="settings-rerank-outcome">
-					{outcome === 'restarted'
-						? m['settings.rerank.applied']()
-						: m['settings.rerank.failed_act']()}
+					{outcomeText(outcome)}
 				</p>
 			{/if}
 		{/if}
