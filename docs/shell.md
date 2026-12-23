@@ -205,8 +205,18 @@ Install, reload and kickstart take an answer as the service's only when the
 listener's pid is the agent's; another kernel of the same version is named
 as holding the port. An install stops the app's own kernel whenever it is
 alive, even before it has bound the port. A reload waits up to 30 s for its
-bootout (the kernel drains until its last connection closes); one that
-outlasts that is reported as stopped, since nothing starts the agent again.
+bootout; one that outlasts that is reported as stopped, since nothing starts
+the agent again. launchd sends SIGKILL 5 s after SIGTERM for this plist. On
+SIGTERM the kernel ends every open stream (the job, alert and subscribe
+streams, chat and coding answers) so it drains and checkpoints its store
+inside that window.
+
+The start check reads `/health` with a 300 ms window and asks a silent port
+three times. An answer the window cut off counts as silence. A port that
+stays silent is refused as `unanswered`, never as another program; the gate
+shows its starting line and reads the status every 2 s for up to 2 minutes.
+"Foreign" is kept for a listener that answered as something else. An
+install leaves `auth-token` alone when it already holds the token.
 
 Every wait for the service is 30 s, or 60 s while reranking is on. A wait
 that runs out while `launchctl list` still shows the agent's pid, beside a
@@ -541,8 +551,12 @@ Under the chat composer, and in Settings → Import, one status line names the
 newest job and its state, or its phase and count while it runs: "Import ·
 knowledge: 12 of 40", "Reindex · Completed". In the desktop app the app's core
 follows the kernel's job stream (`GET /jobs/events`) and passes each change to
-the page; if that stream ends, a second line names why
-(`job_stream_unauthorized`, for example). In a browser the line shows what
+the page. When the stream closes the core opens it again after 1, 2, 4 and
+8 s, then every 10 s, back to 1 s once the kernel admits it, and at once
+after the rerank switch or a folder restart. It stops after two minutes in
+which `/health` never answered, or at once on a refused bearer or a bad
+frame; then a second line names why (`job_stream_unauthorized`, for
+example). In a browser the line shows what
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
 
