@@ -711,6 +711,34 @@ fn agent_pid(run: LaunchctlRun<'_>) -> Option<u32> {
         .and_then(|result| listed_pid(&result.stdout, SERVICE_LABEL))
 }
 
+pub fn listed_status(listed: &str, label: &str) -> Option<i64> {
+    let lines: Vec<&str> = listed.lines().take(MAX_LISTED_LINES + 1).collect();
+    if lines.len() > MAX_LISTED_LINES {
+        return None;
+    }
+    lines.iter().find_map(
+        |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [_pid, status, listed_label] if listed_label == label => {
+                Some(status.parse::<i64>().ok())
+            }
+            _ => None,
+        },
+    )?
+}
+
+fn agent_still_loading(run: LaunchctlRun<'_>) -> bool {
+    run(&["list".to_string()])
+        .ok()
+        .filter(|result| result.ok)
+        .is_some_and(|result| {
+            listed_pid(&result.stdout, SERVICE_LABEL).is_some()
+                && matches!(
+                    listed_status(&result.stdout, SERVICE_LABEL),
+                    Some(0 | -9 | -15)
+                )
+        })
+}
+
 fn port_held_by_our_agent(listener: ListenerFn<'_>, run: LaunchctlRun<'_>) -> bool {
     listener().is_some_and(|holder| agent_pid(run) == Some(holder))
 }
@@ -1086,7 +1114,7 @@ fn settle(
         }
         Err(error) => error,
     };
-    let running = agent_pid(run).is_some();
+    let running = agent_still_loading(run);
     match error {
         ServiceError::ServiceDidNotAnswer { waited_ms, .. } if timed_out && running => {
             Ok(Started::Starting { waited_ms })

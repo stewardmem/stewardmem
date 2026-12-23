@@ -3129,3 +3129,75 @@ fn an_install_answered_by_another_process_is_refused_and_leaves_our_agent() {
     assert!(!verbs.contains(&"bootout"), "calls: {verbs:?}");
     fs::remove_dir_all(&root).ok();
 }
+
+fn timed_out() -> WaitOutcome {
+    WaitOutcome::Timeout {
+        waited_ms: 60_000,
+        last: "no response".to_string(),
+    }
+}
+
+fn listing(row: String) -> impl FnMut(&[String]) -> Result<LaunchctlResult, String> {
+    move |args: &[String]| {
+        let stdout = if args.first().map(String::as_str) == Some("list") {
+            format!("PID\tStatus\tLabel\n{row}\n")
+        } else {
+            String::new()
+        };
+        Ok(LaunchctlResult {
+            ok: args.first().map(String::as_str) != Some("print"),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+/// An agent in a crash loop, caught at a moment when launchd has started it
+/// again, has a pid beside the last run's failed exit (an error exit, or an
+/// abort). That is not a kernel that is still loading. A pid beside 0 (it
+/// never exited) or beside our own stop or kickstart (-15, -9) is.
+#[test]
+fn an_agent_in_a_crash_loop_is_not_starting() {
+    let (root, paths) = service_with_plist("crash-loop");
+    for status in ["1", "-6", "78"] {
+        let row = format!("{AGENT_PID}\t{status}\t{SERVICE_LABEL}");
+        let restarted = kickstart_service(
+            &paths,
+            &mut || None,
+            &mut listing(row.clone()),
+            &mut || Ok(UID),
+            &mut |_expected: &str| timed_out(),
+        );
+        assert!(
+            !matches!(restarted, Ok(Started::Starting { .. })),
+            "status {status}: {restarted:?}"
+        );
+        let reload = reload_service_env(
+            &paths,
+            &mut || None,
+            &mut listing(row),
+            &mut || Ok(UID),
+            &mut |_expected: &str| timed_out(),
+        );
+        assert!(
+            matches!(reload, EnvReload::Unanswered(_)),
+            "status {status}: {reload:?}"
+        );
+    }
+    for status in ["0", "-9", "-15"] {
+        let row = format!("{AGENT_PID}\t{status}\t{SERVICE_LABEL}");
+        let restarted = kickstart_service(
+            &paths,
+            &mut || None,
+            &mut listing(row),
+            &mut || Ok(UID),
+            &mut |_expected: &str| timed_out(),
+        );
+        assert_eq!(
+            restarted,
+            Ok(Started::Starting { waited_ms: 60_000 }),
+            "status {status}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
