@@ -166,8 +166,13 @@ fn a_401_ends_the_reader_with_no_retry() {
     );
     let mut jobs_seen = Vec::new();
     assert_eq!(
-        jobs::follow(port, "shell-bearer", |job| jobs_seen.push(job)),
-        JobStreamError::Unauthorized
+        jobs::follow_once(
+            port,
+            "shell-bearer",
+            &mut |job| jobs_seen.push(job),
+            &mut || {}
+        ),
+        attempt(JobStreamError::Unauthorized, false)
     );
     assert_eq!(seen.lock().expect("log").len(), 1);
     assert!(jobs_seen.is_empty());
@@ -184,11 +189,18 @@ fn the_reader_hands_each_job_to_its_sink_until_the_stream_ends() {
     body.extend(b"0\r\n\r\n");
     let (port, seen) = kernel(STREAM_HEAD, body);
     let mut jobs_seen = Vec::new();
+    let mut opened = 0;
     assert_eq!(
-        jobs::follow(port, "shell-bearer", |job| jobs_seen.push(job)),
-        JobStreamError::Closed
+        jobs::follow_once(
+            port,
+            "shell-bearer",
+            &mut |job| jobs_seen.push(job),
+            &mut || opened += 1
+        ),
+        attempt(JobStreamError::Closed, true)
     );
     assert_eq!(jobs_seen, vec![job()]);
+    assert_eq!(opened, 1);
     let request = seen.lock().expect("log")[0].clone();
     assert!(
         request.starts_with("GET /jobs/events HTTP/1.1\r\n"),
@@ -203,10 +215,13 @@ fn a_stream_that_is_not_chunked_is_refused() {
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
         b"event: job\n".to_vec(),
     );
-    assert_eq!(jobs::follow(port, "b", |_| {}), JobStreamError::Refused);
     assert_eq!(
-        jobs::follow(closed_port(), "b", |_| {}),
-        JobStreamError::Unreachable
+        jobs::follow_once(port, "b", &mut |_| {}, &mut || {}),
+        attempt(JobStreamError::Refused, false)
+    );
+    assert_eq!(
+        jobs::follow_once(closed_port(), "b", &mut |_| {}, &mut || {}),
+        attempt(JobStreamError::Unreachable, false)
     );
 }
 

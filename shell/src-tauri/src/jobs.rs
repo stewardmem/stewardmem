@@ -196,13 +196,6 @@ fn chunk_size(line: &[u8]) -> Result<usize, JobStreamError> {
         .ok_or(JobStreamError::FrameInvalid)
 }
 
-pub fn follow(port: u16, bearer: &str, mut sink: impl FnMut(Job)) -> JobStreamError {
-    let mut decoder = Decoder::default();
-    follow_path(port, bearer, "/jobs/events", |bytes| {
-        decoder.feed(bytes, &mut sink)
-    })
-}
-
 pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 pub const RETRY_CAP: Duration = Duration::from_secs(10);
 pub const SILENT_LIMIT: Duration = Duration::from_secs(120);

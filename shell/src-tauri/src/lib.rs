@@ -376,6 +376,7 @@ async fn clear_kernel_token() -> Result<(), String> {
         .map_err(|e| e.code().to_string())
 }
 
+#[cfg(not(feature = "mas"))]
 pub(crate) fn rejoin_jobs(app: &tauri::AppHandle) {
     jobs::ensure(app, build_channel());
 }
