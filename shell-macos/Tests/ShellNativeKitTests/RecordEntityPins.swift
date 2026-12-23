@@ -1,3 +1,4 @@
+import CryptoKit
 import AppIntents
 import Foundation
 import Synchronization
@@ -22,12 +23,28 @@ final class StubKernel: URLProtocol, @unchecked Sendable {
     static let told = Mutex<[Told]>([])
     static let answers = Mutex<[String: Answer]>([:])
 
-    static func answering(_ answers: [String: Answer], text: String? = nil) throws -> Surface {
+    static let key = Mutex<String?>(nil)
+
+    static func answering(
+        _ answers: [String: Answer], text: String? = nil, proving: [String]? = nil, holding: String? = nil
+    ) throws -> Surface {
+        key.withLock { $0 = holding }
         told.withLock { $0 = [] }
         Self.answers.withLock { $0 = answers }
         var args: [String: Any] = ["port": 8765, "bearer": "surface-bearer"]
         args["text_bearer"] = text
+        args["proof_keys"] = proving
         return try Surface(args, through: [StubKernel.self])
+    }
+
+    private func proof(for url: URL) -> Answer? {
+        guard url.path == "/proof", let key = Self.key.withLock({ $0 }),
+            let nonce = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+        else { return nil }
+        let told = Data("brain-kernel-proof-v1\n\(url.port ?? 0)\n\(nonce)".utf8)
+        let mac = HMAC<SHA256>.authenticationCode(for: told, using: SymmetricKey(data: Data(key.utf8)))
+        let hex = mac.map { String(format: "%02x", $0) }.joined()
+        return Answer(body: Data("{\"proof\":\"\(hex)\"}".utf8))
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -47,7 +64,7 @@ final class StubKernel: URLProtocol, @unchecked Sendable {
         let told = Told(
             path: url.path, bearer: request.value(forHTTPHeaderField: "Authorization"), body: body)
         Self.told.withLock { $0.append(told) }
-        let answer = Self.answers.withLock { $0[url.path] } ?? Answer(status: 404)
+        let answer = proof(for: url) ?? Self.answers.withLock { $0[url.path] } ?? Answer(status: 404)
         guard !answer.down else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return

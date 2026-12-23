@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::lines::{Line, Lines, MAX_LINE_BYTES};
+use crate::proof::Bearer;
 use crate::sidecar::{self, APP_ORIGIN, OWN_PORTS, PORT};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
@@ -384,7 +385,7 @@ pub fn follow_with_retry(
 
 pub fn follow_once(
     port: u16,
-    bearer: &str,
+    bearer: &Bearer,
     ticket: Ticket,
     sink: &mut dyn FnMut(Job),
     opened: &mut dyn FnMut(),
@@ -403,7 +404,7 @@ pub fn follow_once(
 
 pub fn follow_path(
     port: u16,
-    bearer: &str,
+    bearer: &Bearer,
     path: &str,
     ticket: Ticket,
     mut feed: impl FnMut(&[u8]) -> Result<(), JobStreamError>,
@@ -415,8 +416,11 @@ pub fn follow_path(
     let Some(_registered) = ticket.streams.register(ticket.epoch, &stream) else {
         return JobStreamError::Stopped;
     };
+    let Some(shown) = bearer.shown_on(&mut stream, port, CONNECT_TIMEOUT) else {
+        return JobStreamError::Unreachable;
+    };
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {bearer}\r\nAccept: text/event-stream\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {shown}\r\nAccept: text/event-stream\r\n\r\n"
     );
     if stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
         || stream.write_all(request.as_bytes()).is_err()
@@ -526,8 +530,7 @@ pub fn ensure(app: &AppHandle, channel: &str) {
         *running = Some(ticket.epoch);
     }
     let port = dial_port(channel, sidecar::active_port());
-    let bearer = crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
-    let (Some(port), Some(bearer)) = (port, bearer) else {
+    let (Some(port), Some(bearer)) = (port, sidecar::own_bearer()) else {
         release(&state, &ticket);
         return;
     };

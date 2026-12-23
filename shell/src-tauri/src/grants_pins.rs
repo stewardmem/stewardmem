@@ -375,7 +375,7 @@ mod folder {
     }
 
     #[test]
-    fn the_folder_import_runs_the_kernel_binary_in_client_mode_with_two_variables() {
+    fn the_folder_import_runs_the_kernel_binary_in_client_mode_with_three_variables() {
         let spec = folder_command(
             Path::new("/Applications/StewardMem.app/Contents/MacOS/brain-server"),
             Path::new("/Users/someone/Notes"),
@@ -403,6 +403,10 @@ mod folder {
                     "/Users/someone/Library/Application Support/app/kernel/auth-token".to_string()
                 ),
                 ("BIND_PORT".to_string(), "8765".to_string()),
+                (
+                    "BRAIN_PROOF_KEY_FILE".to_string(),
+                    "/Users/someone/Library/Application Support/app/kernel/proof-key".to_string()
+                ),
             ]
         );
         assert_eq!(

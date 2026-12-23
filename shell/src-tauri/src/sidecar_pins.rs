@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::proof_pins::external;
 use super::sidecar::{
     self, BIND, ContractError, Decision, KernelState, PORT, PROVENANCE_REL, Preflight, Probe,
     ProbeOutcome, WaitOutcome,
@@ -405,7 +406,11 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
     );
 
     let env: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
-    assert_eq!(env.len(), 9, "the env allowlist is exactly nine keys");
+    assert_eq!(env.len(), 10, "the env allowlist is exactly ten keys");
+    assert_eq!(
+        env.get("BRAIN_PROOF_KEY_FILE").map(String::as_str),
+        data_root.join("proof-key").to_str()
+    );
     assert_eq!(env.get("BIND_HOST").map(String::as_str), Some(BIND));
     assert_eq!(env.get("BIND_PORT").map(String::as_str), Some("8765"));
     // The eighth key is this app's webview origin: without it the kernel's
@@ -1392,7 +1397,12 @@ fn a_kernel_that_does_not_allow_this_apps_origin_is_named() {
     // The kernel answers, and the answer carries no allow-origin: the
     // webview would be blocked, so the fault is named, not guessed.
     let (port, server, _seen) = stub_capture(&[HEALTH_REFUSED]);
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(500), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(500),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     server.join().expect("stub thread");
     assert_eq!(
         outcome,
@@ -1408,7 +1418,12 @@ fn a_kernel_that_does_not_allow_this_apps_origin_is_named() {
         HEALTH_ALLOWED,
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
     ]);
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(500), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(500),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     server.join().expect("stub thread");
     assert_eq!(outcome, sidecar::WireOutcome::Reachable);
 }
@@ -1425,7 +1440,7 @@ fn the_wire_probe_names_a_rejected_bearer() {
         port,
         Duration::from_millis(500),
         ORIGIN,
-        Some("the-wrong-bearer"),
+        Some(&external("the-wrong-bearer")),
     );
     server.join().expect("stub thread");
     assert_eq!(outcome, sidecar::WireOutcome::Unauthorized);
@@ -1447,7 +1462,12 @@ fn the_wire_probe_says_unreachable_when_nothing_answers() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         listener.local_addr().expect("addr").port()
     };
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(200), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(200),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     assert_eq!(outcome, sidecar::WireOutcome::Unreachable);
     assert_eq!(outcome.kind(), "unreachable");
 }
@@ -1462,7 +1482,12 @@ fn the_wire_probe_asks_the_origin_from_the_auth_exempt_route() {
         HEALTH_ALLOWED,
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
     ]);
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(500), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(500),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     server.join().expect("stub thread");
     assert_eq!(outcome, sidecar::WireOutcome::Reachable);
 
@@ -1702,12 +1727,12 @@ fn rerank_pin_scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// P-1: OFF = the nine allowlist keys, in the pinned ORDER — the
+/// P-1: OFF = the ten allowlist keys, in the pinned ORDER — the
 /// plist iterates the env in order, so "byte-identical" is an ordered law.
 /// RED against an always-carry mutant (damage-proofed in the evidence: the
 /// wrapper pushing the two keys unconditionally REDS here).
 #[test]
-fn rerank_off_spec_is_the_nine_allowlist_keys_in_order() {
+fn rerank_off_spec_is_the_ten_allowlist_keys_in_order() {
     let scratch = rerank_pin_scratch("off-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1727,16 +1752,17 @@ fn rerank_off_spec_is_the_nine_allowlist_keys_in_order() {
             "RUST_LOG",
             "CORS_ORIGINS",
             "BRAIN_CAPACITY_TARGET",
+            "BRAIN_PROOF_KEY_FILE",
         ],
-        "OFF is the nine allowlist keys, byte-identical and in order"
+        "OFF is the ten allowlist keys, byte-identical and in order"
     );
 }
 
-/// P-2: ON = the nine + EXACTLY the two rerank keys, appended in the pinned
+/// P-2: ON = the ten + EXACTLY the two rerank keys, appended in the pinned
 /// order; the model dir value is ABSOLUTE (the kernel's writable-CWD refusal
 /// makes a relative dir a silent no-op — the env must never carry one).
 #[test]
-fn rerank_on_spec_is_nine_plus_exactly_two_keys_in_order() {
+fn rerank_on_spec_is_ten_plus_exactly_two_keys_in_order() {
     let scratch = rerank_pin_scratch("on-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1759,10 +1785,11 @@ fn rerank_on_spec_is_nine_plus_exactly_two_keys_in_order() {
             "RUST_LOG",
             "CORS_ORIGINS",
             "BRAIN_CAPACITY_TARGET",
+            "BRAIN_PROOF_KEY_FILE",
             "BRAIN_RERANK_ENABLED",
             "BRAIN_RERANK_MODEL_DIR",
         ],
-        "ON is the nine + exactly the two rerank keys, in the pinned order"
+        "ON is the ten + exactly the two rerank keys, in the pinned order"
     );
     let values: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
     assert_eq!(values["BRAIN_RERANK_ENABLED"], "1");
@@ -1791,7 +1818,7 @@ fn only_a_kernel_that_accepts_this_apps_bearer_is_ours() {
     assert!(sidecar::kernel_accepts_bearer(
         port,
         Duration::from_millis(500),
-        Some("our-bearer")
+        Some(&external("our-bearer"))
     ));
     server.join().expect("stub thread");
     let request = seen.lock().expect("seen").join("\n");
@@ -1810,7 +1837,7 @@ fn only_a_kernel_that_accepts_this_apps_bearer_is_ours() {
     assert!(!sidecar::kernel_accepts_bearer(
         port,
         Duration::from_millis(500),
-        Some("our-bearer")
+        Some(&external("our-bearer"))
     ));
     server.join().expect("stub thread");
 
@@ -1870,7 +1897,10 @@ fn the_port_survey_skips_strangers_and_finds_a_leftover() {
 
     let (program, program_thread, seen) = stub_capture(&["HTTP/1.1 404 Not Found\r\n\r\n"]);
     let (other_kernel, other_thread, _) = stub_capture(&[HEALTH, DENIED]);
-    let found = sidecar::survey_own_ports(&[program, other_kernel, free], Some("our-bearer"));
+    let found = sidecar::survey_own_ports(
+        &[program, other_kernel, free],
+        Some(&external("our-bearer")),
+    );
     assert_eq!(found.leftover, None);
     assert_eq!(found.free, vec![free]);
     program_thread.join().expect("stub");
@@ -1881,7 +1911,7 @@ fn the_port_survey_skips_strangers_and_finds_a_leftover() {
     );
 
     let (leftover, thread, _) = stub_capture(&[HEALTH, OK]);
-    let found = sidecar::survey_own_ports(&[leftover, free], Some("our-bearer"));
+    let found = sidecar::survey_own_ports(&[leftover, free], Some(&external("our-bearer")));
     assert_eq!(found.leftover, Some(leftover));
     thread.join().expect("stub");
 }

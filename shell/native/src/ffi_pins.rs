@@ -148,11 +148,23 @@ fn a_folder_bookmark_round_trips_and_access_stops_by_id() {
 fn the_kit_takes_a_kernel_and_refuses_a_bearer_that_is_not_one_word() {
     let _held = ONE_AT_A_TIME.lock().unwrap();
     assert_eq!(crate::surface_off(), Ok(()));
-    assert_eq!(crate::surface_configure(8765, "a-bearer", None), Ok(()));
     assert_eq!(
-        crate::surface_configure(8765, "a-bearer", Some("another")),
+        crate::surface_configure(8765, "a-bearer", None, None),
         Ok(())
     );
+    assert_eq!(
+        crate::surface_configure(8765, "a-bearer", Some("another"), None),
+        Ok(())
+    );
+    let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    assert_eq!(
+        crate::surface_configure(8765, "a-bearer", None, Some(&[key])),
+        Ok(())
+    );
+    for keys in [&[][..], &["short"][..], &[key, ""][..], &[key; 5][..]] {
+        let refused = crate::surface_configure(8765, "a-bearer", None, Some(keys)).unwrap_err();
+        assert_eq!(refused.code, "native_args_invalid", "{keys:?}");
+    }
     for (port, bearer, text) in [
         (0, "a-bearer", None),
         (8765, "", None),
@@ -160,7 +172,7 @@ fn the_kit_takes_a_kernel_and_refuses_a_bearer_that_is_not_one_word() {
         (8765, "a-bearer", Some("")),
         (8765, "a-bearer", Some("two words")),
     ] {
-        let refused = crate::surface_configure(port, bearer, text).unwrap_err();
+        let refused = crate::surface_configure(port, bearer, text, None).unwrap_err();
         assert_eq!(
             refused.code, "native_args_invalid",
             "{port} {bearer} {text:?}"

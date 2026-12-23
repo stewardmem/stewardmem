@@ -236,12 +236,16 @@ program outside a StewardMem bundle as before; an install over a loaded
 agent applies it instead of rewriting the file silently. This is how an
 installed service picks up a key a newer app adds, at the app's next launch.
 
-The service and the app's own kernel get the same nine environment keys.
+The service and the app's own kernel get the same ten environment keys.
 The ninth, added on purpose, is `BRAIN_CAPACITY_TARGET=desktop`: without it
 the kernel runs the small-device envelope (10,000 documents, a 512 MiB
 database, a 512 MiB memory watchdog), refuses writes past it with 507 and
 logs an error on every watchdog tick once the reranker loads (620 to 660 MiB
 in the VM). The desktop envelope is 50,000 documents, 2 GiB and 1,024 MiB.
+The tenth is `BRAIN_PROOF_KEY_FILE`, described under **Who gets the
+credential**. An installed service whose plist lacks it, or whose key file is
+missing or readable by others, gets a new key and one reload at the app's
+next launch.
 
 Each run mode keeps its own store (`kernel/` for the app's own kernel,
 `service/` for the background service), and grants live in the store. The
@@ -568,12 +572,46 @@ example). Before every reconnect, and before each timed sync of the records
 mirror and the Spotlight index, the core checks who holds the port: in the
 service posture the listener's pid must be the agent's pid in `launchctl
 list`, in the app posture the app's own child; an external kernel is the
-user's own choice. Nothing is sent to any other listener. Install,
+user's own choice. Nothing is sent to any other listener, and one that
+passes this check must still prove itself (**Who gets the credential**).
+Install,
 uninstall, a posture change and any stop of the app's own kernel end every
 stream at once; they come back from the next start or status that answers.
 Stopping the background service starts the app's own kernel. In a browser the line shows what
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
+
+## Who gets the credential
+
+The app sends the kernel's credential only to a kernel that has just proved it
+is one this app started. The app gives its own kernels a second secret:
+`proof-key`, 64 random hexadecimal digits in a file only the person can read,
+one in `kernel/` and one in `service/`. The kernel reads it from the path in
+`BRAIN_PROOF_KEY_FILE`. It is never logged and never sent.
+
+`GET /proof?nonce=<64 hexadecimal digits>` needs no credential and answers
+with an HMAC-SHA256 over the port and the nonce. The port is part of it, so a
+program on the kernel's port cannot pass the question on to the real kernel on
+another port. Who asks, and when:
+
+| Client | The proof |
+| --- | --- |
+| Job stream, records mirror, Spotlight index, folder grants, import progress, wire diagnosis, credential repair, the store edition's search for its own kernel | on the same connection, right before the request that carries the credential |
+| The page, chat and coding runs included | `kernel_proven`, right before each request; the page is handed the token (`kernel_token`) only after a proof |
+| Siri and Shortcuts | right before each request |
+| The folder import (`brain-server --ingest-dir`) | right before each file |
+
+Nothing is remembered between requests: another program can take the port
+between two of them without any request failing. For the page, Siri and
+Shortcuts, and the folder import, the proof and the request may use two
+connections, so a program that takes the port in the moment between them could
+still receive that one request.
+
+A kernel that gives no proof gets nothing. The page names it (`unproven`), the
+core's clients treat it as a kernel that is not there, and at start the app
+asks how StewardMem should run, with the running kernel preselected. A kernel
+the person runs themself is their own choice (**How StewardMem runs** ›
+external): it is asked for no proof and gets the credential as before.
 
 ## The terminal
 

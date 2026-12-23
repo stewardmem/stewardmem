@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use brain_shell_lib::mirror::{self, Dirs};
+use brain_shell_lib::proof::{Bearer, Trust};
 use brain_shell_lib::sidecar::{Kernel, OWN_PORTS, PORT};
 
 fn main() {
@@ -33,7 +34,10 @@ fn lane(args: &[String]) -> Result<String, String> {
         .ok_or_else(|| "mirror_lane_port_refused".to_string())?;
     let kernel = Kernel {
         port,
-        bearer: std::env::var("MIRROR_LANE_BEARER").unwrap_or_else(|_| "lane".to_string()),
+        bearer: Bearer::new(
+            std::env::var("MIRROR_LANE_BEARER").unwrap_or_else(|_| "lane".to_string()),
+            Trust::External,
+        ),
     };
     let dirs = Dirs::under(Path::new(data));
     match (verb.as_str(), rest) {

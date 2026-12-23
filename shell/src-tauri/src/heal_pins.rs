@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::heal::{self, HealReport, HealSkip};
+use crate::proof_pins::external;
 use crate::sidecar::{APP_ORIGIN, WireOutcome};
 
 /// What the stub kernel accepts and what it has seen.
@@ -92,11 +93,7 @@ fn prove(port: u16) -> impl Fn(&str) -> WireOutcome {
             port,
             std::time::Duration::from_millis(500),
             APP_ORIGIN,
-            if bearer.is_empty() {
-                None
-            } else {
-                Some(bearer)
-            },
+            (!bearer.is_empty()).then(|| external(bearer)).as_ref(),
         )
     }
 }

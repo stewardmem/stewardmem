@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::mirror::Entry;
 use crate::mirror::Nudge;
 use crate::mirror_pins::stub;
+use crate::proof_pins::external;
 use crate::sidecar::Kernel;
 use crate::spotlight::{
     CHANGED, Index, QUOTA, REFRESH_SECONDS, Record, Room, Runner, Shelf, Source, Wanted, Wire,
@@ -258,7 +259,7 @@ fn a_nudge_carries_the_kernel_that_runs_now() {
     let (tx, rx) = std::sync::mpsc::channel();
     let kernel = |port| Kernel {
         port,
-        bearer: "app-bearer".into(),
+        bearer: external("app-bearer"),
     };
     let mut runner = Runner {
         tx,
@@ -483,7 +484,7 @@ fn text_is_read_with_the_text_credential_and_the_rest_with_the_first() {
     let data = scratch("wire");
     let app = Kernel {
         port,
-        bearer: "app-bearer".into(),
+        bearer: external("app-bearer"),
     };
     let refused = Wire::of(&app, &data).record(1, false);
     assert_eq!(refused, Err("surface_token_unreadable".into()));

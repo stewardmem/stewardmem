@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::proof::Bearer;
 use crate::sidecar;
 
 const MAX_PHASE_BYTES: usize = 64;
@@ -36,7 +37,7 @@ impl JobReportError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub port: u16,
-    pub bearer: String,
+    pub bearer: Bearer,
     pub id: String,
 }
 
@@ -81,7 +82,7 @@ fn count(text: &str) -> Option<u64> {
 fn send(
     port: u16,
     line: &str,
-    bearer: &str,
+    bearer: &Bearer,
     body: &serde_json::Value,
 ) -> Result<String, JobReportError> {
     let answer = sidecar::exchange(
@@ -99,7 +100,7 @@ fn send(
     }
 }
 
-pub fn start(port: u16, bearer: &str, kind: &str) -> Result<Job, JobReportError> {
+pub fn start(port: u16, bearer: &Bearer, kind: &str) -> Result<Job, JobReportError> {
     let body = send(
         port,
         "POST /jobs",
@@ -113,7 +114,7 @@ pub fn start(port: u16, bearer: &str, kind: &str) -> Result<Job, JobReportError>
         .ok_or(JobReportError::Refused)?;
     Ok(Job {
         port,
-        bearer: bearer.to_string(),
+        bearer: bearer.clone(),
         id,
     })
 }

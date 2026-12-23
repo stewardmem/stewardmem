@@ -1,0 +1,744 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+
+#[cfg(not(feature = "mas"))]
+use crate::heal::{self, HealReport};
+use crate::jobs::{self, JobStreamError, Streams, Ticket};
+use crate::jobs_report::{self, Job, JobReportError, Progress};
+use crate::proof::{self, Bearer, KEY_FILE, KeyFile, ProofKey, Trust, UNPROVEN};
+use crate::sidecar::{self, APP_ORIGIN, Kernel, WireOutcome};
+
+const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const OTHER_KEY: &str = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const NONCE: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+const PROOF_8765: &str = "6a3312650789e0e4ed3e1ed3c62213115466aba32f245793930f0cc6afc94fa6";
+const PROOF_8766: &str = "d335f17f85f708b4154f35087d6b092ef49e1733564b57b6d7df044d2fd47f75";
+const TOKEN: &str = "the-shells-own-bearer";
+const ID: &str = "3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53";
+const WAIT: Duration = Duration::from_millis(500);
+
+pub(crate) fn external(token: &str) -> Bearer {
+    Bearer::new(token, Trust::External)
+}
+
+fn key(text: &str) -> ProofKey {
+    ProofKey::parse(text).expect("a key")
+}
+
+fn ours() -> Bearer {
+    Bearer::new(TOKEN, Trust::Keys(vec![key(KEY)]))
+}
+
+fn proof(key: &str, port: u16, nonce: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("any length");
+    mac.update(format!("brain-kernel-proof-v1\n{port}\n{nonce}").as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn json(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nx-api-version: 1.0.0\r\naccess-control-allow-origin: {APP_ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn told(proof: &str) -> String {
+    json("200 OK", &format!("{{\"proof\":\"{proof}\"}}"))
+}
+
+type Answer = dyn Fn(u16, &str) -> String + Send + Sync;
+
+struct Listener {
+    port: u16,
+    seen: Arc<Mutex<Vec<(usize, String)>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    fn on(port: u16, answer: Arc<Answer>) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind loopback");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("addr").port();
+        let seen: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (log, stopped) = (seen.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut count = 0;
+            while !stopped.load(Ordering::SeqCst) {
+                let Ok((stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                count += 1;
+                stream.set_nonblocking(false).expect("blocking");
+                let (log, answer) = (log.clone(), answer.clone());
+                std::thread::spawn(move || serve(stream, count, port, &log, &*answer));
+            }
+        });
+        Listener {
+            port,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn kernel(port: u16, held: &'static str) -> Self {
+        Listener::on(
+            port,
+            Arc::new(move |port, line| {
+                nonce_in(line).map_or_else(|| kernel_answer(line), |n| told(&proof(held, port, n)))
+            }),
+        )
+    }
+
+    fn heard(&self) -> Vec<(usize, String)> {
+        std::thread::sleep(Duration::from_millis(30));
+        self.seen.lock().expect("log").clone()
+    }
+
+    fn told_the_bearer(&self) -> bool {
+        self.heard().iter().any(|(_, head)| {
+            head.to_ascii_lowercase().contains("authorization") || head.contains(TOKEN)
+        })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the listener ends");
+        }
+    }
+}
+
+fn nonce_in(line: &str) -> Option<&str> {
+    line.strip_prefix("GET /proof?nonce=")?.split(' ').next()
+}
+
+fn kernel_answer(line: &str) -> String {
+    if line.starts_with("GET /health") {
+        json("200 OK", "{\"status\":\"ok\",\"version\":\"1.0.0\"}")
+    } else if line.starts_with("GET /jobs/events") || line.starts_with("GET /ump/subscribe") {
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n".to_string()
+    } else {
+        json("200 OK", &format!("{{\"id\":\"{ID}\"}}"))
+    }
+}
+
+fn serve(
+    mut stream: TcpStream,
+    count: usize,
+    port: u16,
+    log: &Mutex<Vec<(usize, String)>>,
+    answer: &Answer,
+) {
+    let mut raw = Vec::new();
+    let mut buf = [0_u8; 4096];
+    loop {
+        while let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+            raw.drain(..end + 4);
+            log.lock().expect("log").push((count, head.clone()));
+            let line = head.lines().next().unwrap_or_default();
+            if stream.write_all(answer(port, line).as_bytes()).is_err() || nonce_in(line).is_none()
+            {
+                return;
+            }
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => raw.extend_from_slice(&buf[..read]),
+        }
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    listener.local_addr().expect("addr").port()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("brain-proof-{name}-{}", std::process::id()));
+    fs::remove_dir_all(&dir).ok();
+    fs::create_dir_all(&dir).expect("scratch");
+    dir
+}
+
+fn impostors() -> Vec<(&'static str, Arc<Answer>)> {
+    let relayed = free_port();
+    vec![
+        (
+            "a kernel without the route",
+            Arc::new(|_, line| {
+                if nonce_in(line).is_some() {
+                    json("404 Not Found", "{}")
+                } else {
+                    kernel_answer(line)
+                }
+            }),
+        ),
+        (
+            "a kernel that asks for the bearer first",
+            Arc::new(|_, line| {
+                if nonce_in(line).is_some() {
+                    json("401 Unauthorized", "{}")
+                } else {
+                    kernel_answer(line)
+                }
+            }),
+        ),
+        (
+            "another key",
+            Arc::new(|port, line| {
+                nonce_in(line)
+                    .map_or_else(|| kernel_answer(line), |n| told(&proof(OTHER_KEY, port, n)))
+            }),
+        ),
+        (
+            "an old proof",
+            Arc::new(|port, line| {
+                nonce_in(line)
+                    .map_or_else(|| kernel_answer(line), |_| told(&proof(KEY, port, NONCE)))
+            }),
+        ),
+        (
+            "a proof from our kernel on another port",
+            Arc::new(move |_, line| {
+                nonce_in(line)
+                    .map_or_else(|| kernel_answer(line), |n| told(&proof(KEY, relayed, n)))
+            }),
+        ),
+        (
+            "the nonce sent back",
+            Arc::new(|_, line| nonce_in(line).map_or_else(|| kernel_answer(line), told)),
+        ),
+        (
+            "no answer to the challenge",
+            Arc::new(|_, line| {
+                nonce_in(line).map_or_else(|| kernel_answer(line), |_| String::new())
+            }),
+        ),
+        (
+            "a proof with a refusing status",
+            Arc::new(|port, line| {
+                nonce_in(line).map_or_else(
+                    || kernel_answer(line),
+                    |n| told(&proof(KEY, port, n)).replace("200 OK", "403 Forbidden"),
+                )
+            }),
+        ),
+    ]
+}
+
+type Client = (&'static str, fn(u16, &Bearer) -> bool);
+
+fn job(port: u16, bearer: &Bearer) -> Job {
+    Job {
+        port,
+        bearer: bearer.clone(),
+        id: ID.to_string(),
+    }
+}
+
+fn clients() -> Vec<Client> {
+    static STREAMS: Streams = Streams::new();
+    let shared: Vec<Client> = vec![
+        (
+            "folder grants, the mirror's pages and Spotlight",
+            |port, bearer| {
+                let kernel = Kernel {
+                    port,
+                    bearer: bearer.clone(),
+                };
+                kernel
+                    .exchange(WAIT, "GET /workflow/grants", None, 4096)
+                    .is_some_and(|answer| answer.status == 200)
+            },
+        ),
+        ("a posted body", |port, bearer| {
+            sidecar::exchange(port, WAIT, "POST /jobs", bearer, Some("{\"k\":1}"), 4096).is_some()
+        }),
+        ("a job's progress", |port, bearer| {
+            jobs_report::report(&job(port, bearer), &Progress::default()).is_ok()
+        }),
+        ("a job's end", |port, bearer| {
+            jobs_report::finish(&job(port, bearer), &Progress::default(), None).is_ok()
+        }),
+        ("the job stream", |port, bearer| {
+            jobs::follow_once(port, bearer, Ticket::now(&STREAMS), &mut |_| {}, &mut || {}).end
+                == JobStreamError::Closed
+        }),
+        ("the mirror's change stream", |port, bearer| {
+            let kernel = Kernel {
+                port,
+                bearer: bearer.clone(),
+            };
+            crate::mirror::follow_changes(&kernel, Ticket::now(&STREAMS), |_| true)
+                == JobStreamError::Closed
+        }),
+        ("the wire diagnosis", |port, bearer| {
+            sidecar::probe_wire(port, WAIT, APP_ORIGIN, Some(bearer)) == WireOutcome::Reachable
+        }),
+        ("the store edition's ownership check", |port, bearer| {
+            sidecar::kernel_accepts_bearer(port, WAIT, Some(bearer))
+        }),
+        ("the store edition's port survey", |port, bearer| {
+            sidecar::survey_own_ports(&[port], Some(bearer)).leftover == Some(port)
+        }),
+    ];
+    #[cfg(not(feature = "mas"))]
+    let direct: Vec<Client> = vec![("the import's job row", |port, bearer| {
+        crate::import::open_job(port, Some(bearer.clone())).is_some()
+    })];
+    #[cfg(feature = "mas")]
+    let direct: Vec<Client> = Vec::new();
+    shared.into_iter().chain(direct).collect()
+}
+
+#[test]
+fn a_listener_that_cannot_prove_itself_never_receives_the_bearer_from_any_client() {
+    for (kind, answer) in impostors() {
+        for (client, send) in clients() {
+            let listener = Listener::on(0, answer.clone());
+            let served = send(listener.port, &ours());
+            assert!(!listener.told_the_bearer(), "{client} told {kind}");
+            assert!(!served, "{client} went on with {kind}");
+            assert!(
+                listener
+                    .heard()
+                    .iter()
+                    .any(|(_, head)| nonce_in(head).is_some()),
+                "{client} did reach {kind}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kernel_that_proves_itself_is_served_on_the_connection_that_proved_it() {
+    for (client, send) in clients() {
+        let kernel = Listener::kernel(0, KEY);
+        assert!(send(kernel.port, &ours()), "{client}");
+        let heard = kernel.heard();
+        let bearer = format!("Authorization: Bearer {TOKEN}");
+        let (count, _) = heard
+            .iter()
+            .find(|(_, head)| head.contains(&bearer))
+            .unwrap_or_else(|| panic!("{client} sent no bearer: {heard:?}"));
+        let on_it: Vec<bool> = heard
+            .iter()
+            .filter(|(at, _)| at == count)
+            .map(|(_, head)| head.starts_with("GET /proof?nonce="))
+            .collect();
+        assert_eq!(on_it, [true, false], "{client}: {heard:?}");
+        assert!(
+            heard
+                .iter()
+                .filter(|(_, head)| head.starts_with("GET /proof"))
+                .all(|(_, head)| !head.contains(TOKEN)),
+            "{client}: the challenge carries no bearer"
+        );
+    }
+}
+
+#[test]
+fn a_port_taken_over_between_two_requests_gets_nothing_though_no_request_failed() {
+    let kernel = Listener::kernel(0, KEY);
+    let port = kernel.port;
+    let client = Kernel {
+        port,
+        bearer: ours(),
+    };
+    let ask = || client.exchange(WAIT, "GET /stats", None, 4096);
+    assert!(ask().is_some());
+    drop(kernel);
+    let taker = Listener::kernel(port, OTHER_KEY);
+    assert!(ask().is_none());
+    assert_eq!(taker.heard().len(), 1);
+    assert!(!taker.told_the_bearer());
+}
+
+#[test]
+fn a_restarted_kernel_is_asked_again_and_served_when_it_proves_itself() {
+    let kernel = Listener::kernel(0, KEY);
+    let port = kernel.port;
+    let client = Kernel {
+        port,
+        bearer: ours(),
+    };
+    let ask = || client.exchange(WAIT, "GET /stats", None, 4096);
+    assert!(ask().is_some());
+    drop(kernel);
+    assert!(ask().is_none(), "nothing listens while the kernel is down");
+    let again = Listener::kernel(port, KEY);
+    assert!(ask().is_some());
+    let heard = again.heard();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!(heard[0].1.starts_with("GET /proof?nonce="));
+    assert!(heard[1].1.contains(TOKEN));
+}
+
+#[test]
+fn the_external_posture_sends_the_bearer_as_it_always_did() {
+    for (client, send) in clients() {
+        let kernel = Listener::on(0, Arc::new(|_, line| kernel_answer(line)));
+        assert!(send(kernel.port, &external(TOKEN)), "{client}");
+        let heard = kernel.heard();
+        assert!(
+            heard
+                .iter()
+                .all(|(_, head)| !head.starts_with("GET /proof")),
+            "{client} asked the user's own kernel for a proof: {heard:?}"
+        );
+        assert!(kernel.told_the_bearer(), "{client}");
+    }
+    let kernel = Listener::on(0, Arc::new(|_, line| kernel_answer(line)));
+    let port = kernel.port;
+    sidecar::exchange(port, WAIT, "POST /jobs", &external(TOKEN), Some("{}"), 4096).expect("told");
+    assert_eq!(
+        kernel.heard(),
+        [(
+            1,
+            format!(
+                "POST /jobs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close"
+            )
+        )]
+    );
+    assert_eq!(
+        proof::handed(Some(TOKEN.into()), &Trust::External, free_port(), WAIT),
+        Ok(Some(TOKEN.to_string())),
+        "the page is handed the token with no kernel there at all"
+    );
+    assert!(proof::proves_base(
+        &Trust::External,
+        "https://kernel.example.org",
+        WAIT
+    ));
+}
+
+#[cfg(not(feature = "mas"))]
+#[test]
+fn a_heal_offers_no_candidate_to_a_listener_that_cannot_prove_itself() {
+    let dir = scratch("heal");
+    let candidate = dir.join("auth-token");
+    fs::write(&candidate, "another-kernels-bearer\n").expect("written");
+    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o600)).expect("mode");
+    for (kind, answer) in impostors() {
+        for current in [None, Some(TOKEN)] {
+            let listener = Listener::on(0, answer.clone());
+            let probe = |bearer: &str| {
+                let bearer = (!bearer.is_empty()).then(|| ours().beside(bearer));
+                sidecar::probe_wire(listener.port, WAIT, APP_ORIGIN, bearer.as_ref())
+            };
+            let mut kept = Vec::new();
+            let report = heal::heal(
+                current,
+                std::slice::from_ref(&candidate),
+                &probe,
+                &mut |token| {
+                    kept.push(token.to_string());
+                    Ok(())
+                },
+            );
+            assert!(!listener.told_the_bearer(), "{kind}");
+            assert!(
+                listener
+                    .heard()
+                    .iter()
+                    .all(|(_, head)| !head.contains("another-kernels-bearer")),
+                "{kind}"
+            );
+            assert!(kept.is_empty(), "{kind}");
+            assert!(
+                matches!(
+                    &report,
+                    HealReport::KernelDown | HealReport::NotCredentialFault { .. }
+                ),
+                "{kind}: {report:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_page_is_handed_the_token_only_while_the_kernel_proves_itself() {
+    let trust = Trust::Keys(vec![key(KEY)]);
+    let hand = |port| proof::handed(Some(TOKEN.to_string()), &trust, port, WAIT);
+    let kernel = Listener::kernel(0, KEY);
+    let port = kernel.port;
+    let base = format!("http://127.0.0.1:{port}");
+    assert_eq!(hand(port), Ok(Some(TOKEN.to_string())));
+    assert!(proof::proves_base(&trust, &base, WAIT));
+    drop(kernel);
+    assert_eq!(hand(port), Err(UNPROVEN.to_string()));
+    let taker = Listener::kernel(port, OTHER_KEY);
+    assert_eq!(hand(port), Err(UNPROVEN.to_string()));
+    assert!(!proof::proves_base(&trust, &base, WAIT));
+    assert!(!taker.told_the_bearer());
+    assert_eq!(proof::handed(None, &trust, port, WAIT), Ok(None));
+}
+
+#[test]
+fn a_base_that_is_not_plain_loopback_is_never_proven() {
+    let kernel = Listener::kernel(0, KEY);
+    let port = kernel.port;
+    let trust = Trust::Keys(vec![key(KEY)]);
+    assert_eq!(proof::port_of("http://127.0.0.1:8765"), Some(8765));
+    for base in [
+        format!("http://localhost:{port}"),
+        format!("http://[::1]:{port}"),
+        format!("https://127.0.0.1:{port}"),
+        format!("http://127.0.0.1:{port}/"),
+        format!("http://127.0.0.1:{port}@evil.example"),
+        format!("http://evil.example:{port}"),
+        "http://127.0.0.1:0".to_string(),
+        "http://127.0.0.1:".to_string(),
+        "http://127.0.0.1".to_string(),
+        "http://127.0.0.1:99999".to_string(),
+        String::new(),
+    ] {
+        assert!(!proof::proves_base(&trust, &base, WAIT), "{base}");
+    }
+    assert!(kernel.heard().is_empty());
+}
+
+#[test]
+fn before_the_apps_folders_are_known_the_apps_bearer_goes_nowhere() {
+    let kernel = Listener::kernel(0, KEY);
+    for (client, send) in clients() {
+        assert!(!send(kernel.port, &Bearer::of_the_app(TOKEN)), "{client}");
+        assert!(
+            !send(kernel.port, &Bearer::new(TOKEN, Trust::Keys(Vec::new()))),
+            "{client}"
+        );
+    }
+    assert!(!kernel.told_the_bearer());
+}
+
+#[test]
+fn an_answer_past_its_bounds_or_its_deadline_is_no_proof() {
+    let long = "x".repeat(8 * 1024);
+    let answers: Vec<(&str, Arc<Answer>)> = vec![
+        ("a long head", {
+            let long = long.clone();
+            Arc::new(move |port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                told(&proof(KEY, port, n))
+                    .replace("x-api-version: 1.0.0", &format!("x-pad: {long}"))
+            })
+        }),
+        (
+            "a long body",
+            Arc::new(move |port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                let proof = proof(KEY, port, n);
+                json(
+                    "200 OK",
+                    &format!("{{\"proof\":\"{proof}\",\"pad\":\"{long}\"}}"),
+                )
+            }),
+        ),
+        (
+            "no length",
+            Arc::new(|port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                told(&proof(KEY, port, n)).replace("content-length", "x-length")
+            }),
+        ),
+        (
+            "two lengths",
+            Arc::new(|port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                told(&proof(KEY, port, n)).replace("x-api-version: 1.0.0", "content-length: 76")
+            }),
+        ),
+        (
+            "bytes after the body",
+            Arc::new(|port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                told(&proof(KEY, port, n)) + "HTTP/1.1 200 OK\r\n\r\n"
+            }),
+        ),
+        (
+            "half a body",
+            Arc::new(|port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                let mut whole = told(&proof(KEY, port, n));
+                whole.truncate(whole.len() - 5);
+                whole
+            }),
+        ),
+        (
+            "an upper case proof",
+            Arc::new(|port, line| {
+                let n = nonce_in(line).unwrap_or_default();
+                told(&proof(KEY, port, n).to_uppercase())
+            }),
+        ),
+    ];
+    for (kind, answer) in answers {
+        let listener = Listener::on(0, answer);
+        let began = Instant::now();
+        assert!(
+            sidecar::exchange(listener.port, WAIT, "GET /stats", &ours(), None, 4096).is_none(),
+            "{kind}"
+        );
+        assert!(began.elapsed() < WAIT * 3, "{kind}");
+        assert!(!listener.told_the_bearer(), "{kind}");
+    }
+}
+
+#[test]
+fn the_proof_is_the_same_one_the_kernel_answers() {
+    let key = key(KEY);
+    assert_eq!(proof(KEY, 8765, NONCE), PROOF_8765);
+    assert!(key.accepts(8765, NONCE, PROOF_8765));
+    assert!(key.accepts(8766, NONCE, PROOF_8766));
+    assert!(!key.accepts(8766, NONCE, PROOF_8765), "bound to the port");
+    assert!(!key.accepts(8765, KEY, PROOF_8765), "bound to the nonce");
+    assert!(!key.accepts(8765, NONCE, &PROOF_8765[..62]));
+    assert!(!key.accepts(8765, NONCE, ""));
+}
+
+#[test]
+fn the_key_is_made_once_kept_private_and_replaced_when_it_is_not() {
+    let root = scratch("key").join("kernel");
+    let path = root.join(KEY_FILE);
+    assert_eq!(ProofKey::read(&root), None);
+    assert_eq!(proof::prepare_key(&root), Ok(KeyFile::Fresh));
+    let first = fs::read_to_string(&path).expect("the key");
+    assert_eq!(first.trim_end().len(), 64);
+    let mode = |path: &PathBuf| fs::metadata(path).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(proof::prepare_key(&root), Ok(KeyFile::Kept));
+    assert_eq!(fs::read_to_string(&path).expect("the key"), first);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("widen");
+    assert_eq!(ProofKey::read(&root), None, "others could have read it");
+    assert_eq!(proof::prepare_key(&root), Ok(KeyFile::Fresh));
+    let second = fs::read_to_string(&path).expect("the key");
+    assert_ne!(second, first);
+    assert_eq!(mode(&path), 0o600);
+
+    let elsewhere = root.join("elsewhere");
+    fs::rename(&path, &elsewhere).expect("moved");
+    std::os::unix::fs::symlink(&elsewhere, &path).expect("link");
+    assert_eq!(ProofKey::read(&root), None, "a link is not a key file");
+    fs::remove_file(&path).expect("unlinked");
+    for broken in ["", "short\n", &KEY.to_uppercase(), &format!("{KEY}{KEY}")] {
+        fs::write(&path, broken).expect("written");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(ProofKey::read(&root), None, "{broken}");
+    }
+    assert_eq!(fs::read_dir(&root).expect("dir").count(), 2);
+    fs::remove_dir_all(root.parent().expect("scratch")).ok();
+}
+
+#[test]
+fn the_kit_is_handed_the_keys_unless_the_user_runs_the_kernel() {
+    let held = Trust::Keys(vec![key(KEY), key(OTHER_KEY)]);
+    assert!(held.can_prove() && Trust::External.can_prove());
+    assert_eq!(held.kit_keys(), Some(vec![KEY, OTHER_KEY]));
+    assert_eq!(Trust::External.kit_keys(), None);
+    assert!(
+        !Trust::Keys(Vec::new()).can_prove(),
+        "the kit is turned off"
+    );
+    let surface = include_str!("surface.rs");
+    assert_eq!(surface.matches("surface_configure(").count(), 1);
+    assert!(surface.contains("access.filter(|_| trust.can_prove())"));
+    assert!(surface.contains("trust.kit_keys().as_deref(),"));
+}
+
+#[test]
+fn neither_the_bearer_nor_the_key_is_ever_printed() {
+    let bearer = ours();
+    let kernel = Kernel {
+        port: 1,
+        bearer: bearer.clone(),
+    };
+    for text in [
+        format!("{bearer:?}"),
+        format!("{kernel:?}"),
+        format!("{:?}", key(KEY)),
+        format!("{:?}", job(1, &bearer)),
+    ] {
+        assert!(!text.contains(TOKEN) && !text.contains(KEY), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+#[test]
+fn only_the_external_choice_leaves_the_proof_out() {
+    let dir = scratch("posture");
+    let (config, app, service) = (dir.join("config"), dir.join("kernel"), dir.join("service"));
+    let trust = || Trust::in_posture(&config, &app, &service);
+    assert_eq!(trust(), Trust::Keys(Vec::new()), "nothing chosen, no key");
+    proof::prepare_key(&app).expect("the app's key");
+    let own = ProofKey::read(&app).expect("read");
+    assert_eq!(trust(), Trust::Keys(vec![own.clone()]));
+    proof::prepare_key(&service).expect("the service's key");
+    let agent = ProofKey::read(&service).expect("read");
+    assert_ne!(own, agent);
+    let choose = |posture| {
+        crate::service::save_posture(
+            &config,
+            &crate::service::Posture::parse(posture, Some("http://127.0.0.1:8765"))
+                .expect("a posture"),
+        )
+        .expect("saved")
+    };
+    choose("service");
+    assert_eq!(trust(), Trust::Keys(vec![own, agent]));
+    choose("external");
+    assert_eq!(trust(), Trust::External);
+    fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_bearer_is_written_to_a_connection_in_two_places_and_both_ask_for_the_proof() {
+    let sources = [
+        ("sidecar.rs", include_str!("sidecar.rs")),
+        ("jobs.rs", include_str!("jobs.rs")),
+    ];
+    for (name, source) in sources {
+        assert_eq!(source.matches("Authorization: Bearer").count(), 1, "{name}");
+        let at = source.find("Authorization: Bearer {shown}").expect(name);
+        let asked = source[..at].rfind(".shown_on(").expect(name);
+        assert!(at - asked < 400, "{name}");
+    }
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(src).expect("src").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with("_pins.rs") || sources.iter().any(|(told, _)| *told == name) {
+            continue;
+        }
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        assert!(!code.contains("Authorization"), "{name}");
+    }
+    let unproven = jobs_report::start(free_port(), &ours(), "import");
+    assert_eq!(unproven, Err(JobReportError::Unreachable));
+}

@@ -924,12 +924,8 @@ fn start(app: &AppHandle, channel: &str, kick: bool) {
         return;
     };
     let port = jobs::dial_port(channel, sidecar::active_port());
-    let Some(kernel) = port.and_then(|port| {
-        Kernel::app().map(|kernel| Kernel {
-            port,
-            bearer: kernel.bearer,
-        })
-    }) else {
+    let Some(kernel) = port.and_then(|port| Kernel::app().map(|kernel| Kernel { port, ..kernel }))
+    else {
         return;
     };
     let ticket = Ticket::now(&jobs::STREAMS);

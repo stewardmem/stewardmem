@@ -18,6 +18,7 @@ use crate::mirror::{
     Pace, Plan, Source, Trigger, Wire, adopt, available, follow_changes, load, mirror_on_store,
     plan_sync, record_at, removable, resolve_inside, save, sync,
 };
+use crate::proof_pins::external;
 use crate::sidecar::Kernel;
 
 const OLD: &str = "0b5c8f6e-2d1a-4c3b-9e7f-1a2b3c4d5e6f";
@@ -782,7 +783,7 @@ fn the_wire_pages_the_manifest_and_refuses_a_file_past_its_cap() {
     ]);
     let kernel = Kernel {
         port,
-        bearer: "shell-bearer".to_string(),
+        bearer: external("shell-bearer"),
     };
     let wire = Wire { kernel: &kernel };
 
@@ -848,7 +849,7 @@ fn a_manifest_that_does_not_move_forward_is_refused() {
         ]);
         let kernel = Kernel {
             port,
-            bearer: "shell-bearer".to_string(),
+            bearer: external("shell-bearer"),
         };
         assert_eq!(
             Wire { kernel: &kernel }.listing(),
@@ -982,7 +983,7 @@ fn sse(frames: &'static str) -> u16 {
 fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial() {
     let kernel = |port| Kernel {
         port,
-        bearer: "shell-bearer".to_string(),
+        bearer: external("shell-bearer"),
     };
     let mut heard = Vec::new();
     let end = follow_changes(
@@ -1036,7 +1037,7 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
 fn a_follower_acts_on_the_kernel_that_runs_now_and_ends_with_it() {
     let kernel = |port| Kernel {
         port,
-        bearer: "shell-bearer".to_string(),
+        bearer: external("shell-bearer"),
     };
     let denied = sse("event: revoked\ndata: {\"revoked\":true,\"at\":1}\n\n");
     let held = std::sync::Arc::new(Mutex::new(Some(kernel(denied))));

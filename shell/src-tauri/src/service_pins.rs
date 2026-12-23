@@ -137,7 +137,7 @@ fn plist_env_is_the_spawn_allowlist_verbatim() {
     let spec = service_command_spec(&paths.sidecar, &paths.service_root);
     let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
 
-    // The NINE documented keys, each with the value command_spec derives.
+    // The TEN documented keys, each with the value command_spec derives.
     let expected: Vec<(&str, String)> = vec![
         ("AUTH_TOKEN_FILE", paths.auth_file().display().to_string()),
         ("BIND_HOST", sidecar::BIND.to_string()),
@@ -151,8 +151,12 @@ fn plist_env_is_the_spawn_allowlist_verbatim() {
         ("RUST_LOG", "warn".to_string()),
         ("CORS_ORIGINS", sidecar::SPAWNED_CORS_ORIGINS.to_string()),
         ("BRAIN_CAPACITY_TARGET", "desktop".to_string()),
+        (
+            "BRAIN_PROOF_KEY_FILE",
+            paths.service_root.join("proof-key").display().to_string(),
+        ),
     ];
-    assert_eq!(spec.env.len(), 9, "the allowlist is nine keys");
+    assert_eq!(spec.env.len(), 10, "the allowlist is ten keys");
     for (name, value) in expected {
         let pair = format!("<key>{name}</key>\n        <string>{value}</string>");
         assert!(
@@ -1433,8 +1437,8 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
     let spec = service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &config_dir);
     assert_eq!(
         spec.env.len(),
-        11,
-        "ON: the nine + exactly the two rerank keys"
+        12,
+        "ON: the ten + exactly the two rerank keys"
     );
     let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
     for (name, value) in &spec.env {
@@ -1445,11 +1449,11 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
         );
     }
 
-    // OFF: no marker → the nine allowlist keys, byte-identical plist shape.
+    // OFF: no marker → the ten allowlist keys, byte-identical plist shape.
     let off_dir = root.join("config-off");
     fs::create_dir_all(&off_dir).unwrap();
     let spec_off = service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &off_dir);
-    assert_eq!(spec_off.env.len(), 9, "OFF: the nine allowlist keys");
+    assert_eq!(spec_off.env.len(), 10, "OFF: the ten allowlist keys");
     let historical = service_command_spec(&paths.sidecar, &paths.service_root);
     assert_eq!(
         spec_off.env, historical.env,
@@ -1472,6 +1476,7 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
 fn install_current_plist(paths: &ServicePaths) -> Vec<u8> {
     fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
     fs::write(paths.plist_path(), current_plist(paths)).expect("plist");
+    crate::proof::prepare_key(&paths.service_root).expect("the proof key");
     fs::read(paths.plist_path()).expect("plist bytes")
 }
 
@@ -1606,6 +1611,61 @@ fn a_plist_naming_this_sidecar_is_left_byte_identical() {
     assert_eq!(repaired, Ok(PlistRepair::Current));
     assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
     assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_agent_without_a_key_to_prove_itself_is_given_one_and_reloaded_once() {
+    use crate::proof::{KEY_FILE, ProofKey};
+    let root = temp_root("agent-key");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let current = install_current_plist(&paths);
+    let key = paths.service_root.join(KEY_FILE);
+    let repair = || {
+        let mut recorder = Recorder::always_ok();
+        let repaired = repair_service_plist(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+        );
+        (repaired.expect("repaired"), recorder.calls.len())
+    };
+    let named = String::from_utf8(current.clone()).expect("text");
+    let older = named.replace(
+        &format!(
+            "        <key>BRAIN_PROOF_KEY_FILE</key>\n        <string>{}</string>\n",
+            key.display()
+        ),
+        "",
+    );
+    assert_ne!(older, named);
+    for (installed, held) in [
+        (older.as_bytes(), false),
+        (&current, false),
+        (&current, true),
+    ] {
+        fs::write(paths.plist_path(), installed).expect("plist");
+        fs::remove_file(&key).expect("the key was there");
+        if held {
+            fs::write(&key, "readable by others").expect("key");
+            fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).expect("mode");
+        }
+        let (repaired, calls) = repair();
+        assert!(
+            matches!(repaired, PlistRepair::Reloaded { .. }),
+            "{repaired:?}"
+        );
+        assert!(calls > 0);
+        assert!(ProofKey::read(&paths.service_root).is_some());
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), current);
+        assert_eq!(repair(), (PlistRepair::Current, 0));
+    }
+    let text = fs::read_to_string(&key).expect("key");
+    assert!(
+        !named.contains(text.trim()),
+        "the plist names the key by path"
+    );
     fs::remove_dir_all(&root).ok();
 }
 
@@ -2733,6 +2793,7 @@ fn an_install_that_finds_our_agent_loaded_waits_for_it_to_answer() {
         seal_provenance(&paths.resource_dir, "1.0.0");
         fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
         fs::write(paths.plist_path(), current_plist(&paths)).expect("plist");
+        crate::proof::prepare_key(&paths.service_root).expect("the proof key");
         let state = KernelState::default();
         let mut recorder = Recorder {
             calls: Vec::new(),
@@ -2783,6 +2844,7 @@ fn an_install_that_finds_our_agent_still_loading_is_starting() {
     seal_provenance(&paths.resource_dir, "1.0.0");
     fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
     fs::write(paths.plist_path(), current_plist(&paths)).expect("plist");
+    crate::proof::prepare_key(&paths.service_root).expect("the proof key");
     let state = KernelState::default();
     let mut launchd = FakeLaunchd::loaded();
     let dto = install_with_paths(

@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::grants::{Store, read_capped};
 use crate::jobs;
+use crate::proof;
 use crate::sidecar::{self, SidecarCommand};
 use crate::spotlight;
 use crate::token::{MAX_TOKEN_CHARS, normalize};
@@ -396,11 +397,14 @@ impl Place {
 
     fn tell_the_kit(&self) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
-        let told = if let Some(access) = access(&self.store, port, &self.data)? {
+        let trust = proof::Trust::now();
+        let access = access(&self.store, port, &self.data)?;
+        let told = if let Some(access) = access.filter(|_| trust.can_prove()) {
             brain_shell_native::surface_configure(
                 access.port,
                 &access.bearer,
                 access.text_bearer.as_deref(),
+                trust.kit_keys().as_deref(),
             )
         } else {
             brain_shell_native::surface_off()

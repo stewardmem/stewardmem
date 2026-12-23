@@ -434,7 +434,7 @@ impl Wire {
         let with = |path: &Path| {
             surface::bearer(path).map(|bearer| Kernel {
                 port: app.port,
-                bearer,
+                bearer: app.bearer.beside(bearer),
             })
         };
         Wire {

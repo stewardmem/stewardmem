@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use crate::grants::{self, Kind, Light, Note, RefusedPath, Store};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::lines::{Line, Lines, Pipe, pump};
+use crate::proof::{self, Bearer};
 use crate::sidecar;
 
 /// The documented OpenClaw workspace the D3 detection lists.
@@ -234,7 +235,7 @@ pub struct ImportOutcome {
     pub job: Option<String>,
 }
 
-pub(crate) fn open_job(port: u16, bearer: Option<String>) -> Option<Job> {
+pub(crate) fn open_job(port: u16, bearer: Option<Bearer>) -> Option<Job> {
     jobs_report::start(port, &bearer?, "import")
         .inspect_err(|error| eprintln!("{}", error.code()))
         .ok()
@@ -262,10 +263,7 @@ fn heard(line: Line, job: Option<&Job>, last: &mut Progress, tail: &mut VecDeque
 }
 
 fn shell_job() -> Option<Job> {
-    open_job(
-        sidecar::active_port(),
-        crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok()),
-    )
+    open_job(sidecar::active_port(), sidecar::own_bearer())
 }
 
 /// The bounded wait: run the sidecar to completion, cap the wall time.
@@ -467,6 +465,13 @@ pub(crate) fn folder_command(
                 auth_file.display().to_string(),
             ),
             ("BIND_PORT".to_string(), port.to_string()),
+            (
+                "BRAIN_PROOF_KEY_FILE".to_string(),
+                auth_file
+                    .with_file_name(proof::KEY_FILE)
+                    .display()
+                    .to_string(),
+            ),
         ],
     }
 }

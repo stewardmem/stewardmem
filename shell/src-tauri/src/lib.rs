@@ -80,6 +80,7 @@ mod deep_link;
 mod grants;
 pub mod mirror;
 mod native_text;
+pub mod proof;
 mod resident;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
@@ -115,6 +116,8 @@ mod link_pins;
 mod mirror_pins;
 #[cfg(test)]
 mod open_external_pins;
+#[cfg(test)]
+mod proof_pins;
 #[cfg(test)]
 mod recall_pins;
 #[cfg(all(test, not(feature = "mas")))]
@@ -294,13 +297,10 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
 /// The keychain read runs on the blocking pool — a login-keychain access can
 /// wait on a system prompt, and a sync command would freeze the UI.
 #[tauri::command]
-async fn kernel_token() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok())
-    })
-    .await
-    .ok()
-    .flatten()
+async fn kernel_token() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(proof::own_token)
+        .await
+        .map_err(|_| "kernel_token_failed".to_string())?
 }
 
 const PRIVACY_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy";
@@ -901,6 +901,7 @@ pub fn run() {
             // the ⌘, selection crosses to the webview, where the frame owns
             // the preferences surface.
             let handle = app.handle().clone();
+            proof::settle(&handle);
             #[cfg(not(feature = "mas"))]
             service::repair_at_launch(&handle);
             // Light or dark as last chosen, before the window is first shown.
@@ -1030,6 +1031,7 @@ pub fn run() {
     let app = builder
         .invoke_handler(tauri::generate_handler![
             kernel_token,
+            proof::kernel_proven,
             open_external_url,
             store_kernel_token,
             clear_kernel_token,

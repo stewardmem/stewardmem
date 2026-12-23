@@ -125,20 +125,23 @@ sits ABOVE the chrome: a refusal renders no nav and no app content.
   while launchd still lists its pid: never a failure, never booted out.
 - **Attach, never double-start.** A running kernel with the expected version
   is adopted — even when the bundled binary is absent, because adopting a
-  running kernel does not need the bundle. A mismatch, a foreign listener or
+  running kernel does not need the bundle. It gets the bearer only after it
+  proves this app started it, or when the person chose it as an external
+  kernel (`docs/shell.md`, "Who gets the credential"). A mismatch, a foreign listener or
   an inconsistent answer is a refusal: no spawn, no second port, no kill.
 - **Env allowlist, no shell.** `env_clear()` + `BIND_HOST=127.0.0.1`,
   `BIND_PORT=8765`, `BRAIN_DATA_ROOT`, `BRAIN_DB_PATH`, `AUTH_TOKEN_FILE`,
   `BRAIN_REQUIRE_AUTH=1`, `RUST_LOG=warn`, `CORS_ORIGINS` (this app's own
-  origin) and `BRAIN_CAPACITY_TARGET=desktop` (the kernel's unset default is
+  origin), `BRAIN_CAPACITY_TARGET=desktop` (the kernel's unset default is
   the small-device envelope, which refuses writes past 10,000 documents or a
-  512 MiB database); no argv, no `sh -c`, no inherited
+  512 MiB database) and `BRAIN_PROOF_KEY_FILE` (the path of the secret the
+  kernel proves itself with); no argv, no `sh -c`, no inherited
   operator credentials. The auth token is the shell's own (keychain →
   `BRAIN_SHELL_TOKEN`); it is never logged and never enters a DTO.
 - **Paths and modes (macOS).** Data root `~/Library/Application
   Support/com.stewardmem.shell/kernel` (0700); consent marker `~/Library/
   Application Support/com.stewardmem.shell/consent-v1.json` (0600, OUTSIDE the
-  data root); `auth-token` and `brain-server.log` 0600; the kernel's
+  data root); `auth-token`, `proof-key` and `brain-server.log` 0600; the kernel's
   `brain.db` is 0600. Consent Cancel returns before the data root is created.
 - **Exit.** `RunEvent::Exit` kills only the child this process spawned; an
   attached kernel is not ours to stop.

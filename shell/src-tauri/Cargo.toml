@@ -55,6 +55,8 @@ tauri-plugin-dialog = "2.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1"
+hmac = "0.13"
+sha2 = "0.11"
 # The clean stop: SIGTERM to the child kernel (std's `Child::kill` is SIGKILL,
 # which skips the store's checkpoint). Already in this graph; the crate
 # forbids `unsafe`, and rustix is the safe call.

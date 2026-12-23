@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::jobs::{self, Admit, Attempt, Decoder, Job, JobStream, JobStreamError, Streams, Ticket};
 use crate::lines::MAX_LINE_BYTES;
+use crate::proof_pins::external;
 use crate::sidecar::{OWN_PORTS, PORT};
 use std::time::Duration;
 
@@ -168,7 +169,7 @@ fn a_401_ends_the_reader_with_no_retry() {
     assert_eq!(
         jobs::follow_once(
             port,
-            "shell-bearer",
+            &external("shell-bearer"),
             ticket(),
             &mut |job| jobs_seen.push(job),
             &mut || {}
@@ -194,7 +195,7 @@ fn the_reader_hands_each_job_to_its_sink_until_the_stream_ends() {
     assert_eq!(
         jobs::follow_once(
             port,
-            "shell-bearer",
+            &external("shell-bearer"),
             ticket(),
             &mut |job| jobs_seen.push(job),
             &mut || opened += 1
@@ -218,11 +219,17 @@ fn a_stream_that_is_not_chunked_is_refused() {
         b"event: job\n".to_vec(),
     );
     assert_eq!(
-        jobs::follow_once(port, "b", ticket(), &mut |_| {}, &mut || {}),
+        jobs::follow_once(port, &external("b"), ticket(), &mut |_| {}, &mut || {}),
         attempt(JobStreamError::Refused, false)
     );
     assert_eq!(
-        jobs::follow_once(closed_port(), "b", ticket(), &mut |_| {}, &mut || {}),
+        jobs::follow_once(
+            closed_port(),
+            &external("b"),
+            ticket(),
+            &mut |_| {},
+            &mut || {}
+        ),
         attempt(JobStreamError::Unreachable, false)
     );
 }
@@ -434,7 +441,15 @@ fn a_listener_that_is_not_the_agent_hears_nothing_from_the_job_stream() {
     let follower = std::thread::spawn(move || {
         let mut asked = 0;
         let end = jobs::follow_with_retry(
-            &mut || jobs::follow_once(port, "shell-bearer", gate.ticket, &mut |_| {}, &mut || {}),
+            &mut || {
+                jobs::follow_once(
+                    port,
+                    &external("shell-bearer"),
+                    gate.ticket,
+                    &mut |_| {},
+                    &mut || {},
+                )
+            },
             &mut || {
                 asked += 1;
                 gate.admit(port)
@@ -474,7 +489,7 @@ fn a_listener_that_is_not_the_agent_hears_nothing_from_the_mirror() {
             move || {
                 Some(crate::sidecar::Kernel {
                     port,
-                    bearer: "shell-bearer".to_string(),
+                    bearer: external("shell-bearer"),
                 })
             },
             gate,
@@ -505,7 +520,15 @@ fn a_stop_ends_an_open_stream_at_once_and_nothing_is_sent_after_it() {
     let gate = service_gate(&OWN, std::process::id());
     let follower = std::thread::spawn(move || {
         jobs::follow_with_retry(
-            &mut || jobs::follow_once(port, "shell-bearer", gate.ticket, &mut |_| {}, &mut || {}),
+            &mut || {
+                jobs::follow_once(
+                    port,
+                    &external("shell-bearer"),
+                    gate.ticket,
+                    &mut |_| {},
+                    &mut || {},
+                )
+            },
             &mut || gate.admit(port),
             &mut || true,
             &mut |_| {},

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::import;
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::lines::{Line, Lines, MAX_LINE_BYTES};
+use crate::proof_pins::external;
 
 const ID: &str = "3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53";
 const BEARER: &str = "shell-bearer";
@@ -72,7 +73,7 @@ fn body_of(request: &str) -> Value {
 fn job(port: u16) -> Job {
     Job {
         port,
-        bearer: BEARER.to_string(),
+        bearer: external(BEARER),
         id: ID.to_string(),
     }
 }
@@ -148,7 +149,7 @@ fn a_job_is_asked_for_with_the_bearer_and_reported_by_patch() {
         "202 Accepted",
         r#"{"id":"3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53"}"#,
     );
-    let started = jobs_report::start(port, BEARER, "import").expect("started");
+    let started = jobs_report::start(port, &external(BEARER), "import").expect("started");
     assert_eq!(started, job(port));
     let progress = Progress {
         phase: "knowledge".to_string(),
@@ -179,7 +180,7 @@ fn a_job_is_asked_for_with_the_bearer_and_reported_by_patch() {
 fn a_refused_bearer_is_job_report_refused() {
     let (port, _) = kernel("401 Unauthorized", "");
     assert_eq!(
-        jobs_report::start(port, BEARER, "import"),
+        jobs_report::start(port, &external(BEARER), "import"),
         Err(JobReportError::Refused)
     );
     assert_eq!(
@@ -193,7 +194,7 @@ fn a_refused_bearer_is_job_report_refused() {
 fn an_id_outside_the_kernels_shape_is_refused() {
     let (port, _) = kernel("202 Accepted", r#"{"id":"x HTTP/1.1\r\nHost: elsewhere"}"#);
     assert_eq!(
-        jobs_report::start(port, BEARER, "import"),
+        jobs_report::start(port, &external(BEARER), "import"),
         Err(JobReportError::Refused)
     );
 }
@@ -201,11 +202,11 @@ fn an_id_outside_the_kernels_shape_is_refused() {
 #[test]
 fn no_kernel_means_no_job_row() {
     assert_eq!(
-        jobs_report::start(closed_port(), BEARER, "import"),
+        jobs_report::start(closed_port(), &external(BEARER), "import"),
         Err(JobReportError::Unreachable)
     );
     assert_eq!(
-        import::open_job(closed_port(), Some(BEARER.to_string())),
+        import::open_job(closed_port(), Some(external(BEARER))),
         None
     );
     let (port, seen) = kernel(
@@ -215,7 +216,7 @@ fn no_kernel_means_no_job_row() {
     assert_eq!(import::open_job(port, None), None);
     assert!(requests(&seen).is_empty());
     assert_eq!(
-        import::open_job(port, Some(BEARER.to_string())),
+        import::open_job(port, Some(external(BEARER))),
         Some(job(port))
     );
 }

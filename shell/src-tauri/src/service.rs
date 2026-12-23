@@ -68,6 +68,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 
+use crate::proof::{self, ProofKey};
 use crate::sidecar::{self, ContractError, KernelState, ProbeOutcome, SidecarCommand, WaitOutcome};
 
 // ── the Tauri edges ────────────────────────────────────────────────────────
@@ -494,7 +495,7 @@ fn xml_escape(value: &str) -> String {
 }
 
 /// The LaunchAgent plist, GENERATED at install time. The env is exactly the
-/// spawn allowlist's nine keys (`command_spec`'s output, verbatim), the
+/// spawn allowlist's ten keys (`command_spec`'s output, verbatim), the
 /// program is the bundle's own sidecar at its current absolute path, the
 /// agent names the app it belongs to (`AssociatedBundleIdentifiers`), and no
 /// secret rides the file — the token travels by reference.
@@ -538,7 +539,7 @@ pub fn plist_xml(label: &str, program: &Path, env: &[(String, String)], log_path
     out
 }
 
-/// The spawn allowlist for the SERVICE kernel: the same nine keys the
+/// The spawn allowlist for the SERVICE kernel: the same ten keys the
 /// app-spawned child gets, pointed at the service root. One allowlist
 /// implementation, two consumers.
 pub fn service_command_spec(sidecar: &Path, service_root: &Path) -> SidecarCommand {
@@ -1188,15 +1189,27 @@ fn write_service_plist(paths: &ServicePaths) -> Result<PathBuf, ServiceError> {
         path: paths.launch_agents_dir.display().to_string(),
         reason: error.to_string(),
     })?;
+    proof::prepare_key(&paths.service_root).map_err(|error| ServiceError::Filesystem {
+        path: paths
+            .service_root
+            .join(proof::KEY_FILE)
+            .display()
+            .to_string(),
+        reason: error.to_string(),
+    })?;
     let plist_path = paths.plist_path();
     write_plist_atomic(&plist_path, &service_plist(paths))?;
     Ok(plist_path)
 }
 
+fn is_current(paths: &ServicePaths, installed: &str) -> bool {
+    installed == service_plist(paths) && ProofKey::read(&paths.service_root).is_some()
+}
+
 fn refresh_service_plist(paths: &ServicePaths) -> Result<(PathBuf, bool), ServiceError> {
     let plist_path = paths.plist_path();
     let installed = read_plist_bounded(&plist_path).ok().flatten();
-    if installed.is_some_and(|xml| xml == service_plist(paths)) {
+    if installed.is_some_and(|xml| is_current(paths, &xml)) {
         return Ok((plist_path, false));
     }
     write_service_plist(paths).map(|plist_path| (plist_path, true))
@@ -1333,7 +1346,7 @@ pub fn repair_service_plist(
     let Some(installed) = read_plist_bounded(&plist_path)? else {
         return Ok(PlistRepair::NotInstalled);
     };
-    if installed == service_plist(paths) {
+    if is_current(paths, &installed) {
         return Ok(PlistRepair::Current);
     }
     let from = plist_program(&installed).ok_or_else(|| ServiceError::Filesystem {

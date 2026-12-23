@@ -74,6 +74,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+#[cfg(any(test, feature = "mas"))]
+use crate::proof::Trust;
+use crate::proof::{self, Bearer};
 use crate::token;
 
 /// The one port the shell's kernel listens on, and the loopback bind it is
@@ -433,6 +436,7 @@ pub struct StatusDto {
     /// The origin the webview must use. `None` in the direct edition, whose
     /// wire keeps its own pinned default and posture.
     pub base: Option<String>,
+    pub proven: Option<bool>,
 }
 
 impl StatusDto {
@@ -450,7 +454,15 @@ impl StatusDto {
             version: None,
             pid: None,
             base: cfg!(feature = "mas").then(|| format!("http://{BIND}:{}", active_port())),
+            proven: None,
         }
+    }
+
+    pub fn told_by(mut self, proves: impl FnOnce() -> bool) -> Self {
+        if matches!(self.state.as_str(), "ready" | "alreadyRunning") {
+            self.proven = Some(proves());
+        }
+        self
     }
 
     /// A matching kernel was found (or the sidecar answered after a start).
@@ -762,7 +774,9 @@ pub enum WireOutcome {
     /// The kernel answers, but NOT to this app's origin: its CORS allowlist
     /// does not include the webview's origin, so the browser engine blocks
     /// the response and the webview sees a bare network failure.
-    OriginNotAllowed { origin: String },
+    OriginNotAllowed {
+        origin: String,
+    },
     /// The kernel answers and allows the origin, but the shell holds no
     /// credential — and the kernel requires one.
     NoCredential,
@@ -771,9 +785,12 @@ pub enum WireOutcome {
     /// The wire works: the kernel answers, allows the origin, and accepts the
     /// bearer.
     Reachable,
+    Unproven,
     /// The kernel answered with something this shell does not recognise. Not
     /// "reachable" — an unrecognised answer is never a pass.
-    Unexpected { status: Option<u16> },
+    Unexpected {
+        status: Option<u16>,
+    },
 }
 
 impl WireOutcome {
@@ -785,6 +802,7 @@ impl WireOutcome {
             Self::NoCredential => "no_credential",
             Self::Unauthorized => "unauthorized",
             Self::Reachable => "ok",
+            Self::Unproven => "unproven",
             Self::Unexpected { .. } => "unexpected",
         }
     }
@@ -797,15 +815,21 @@ pub struct WireDto {
     pub origin: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unsent {
+    Unreachable,
+    Unproven,
+}
+
 /// One raw HTTP GET over the loopback stream, returning the whole response
-/// as text. `None` means the peer said nothing at all.
+/// as text. `Unreachable` means the peer said nothing at all.
 fn raw_get(
     port: u16,
     timeout: Duration,
     path: &str,
     origin: &str,
-    bearer: Option<&str>,
-) -> Option<String> {
+    bearer: Option<&Bearer>,
+) -> Result<String, Unsent> {
     raw_request(port, timeout, &format!("GET {path}"), origin, bearer, None)
 }
 
@@ -814,10 +838,10 @@ pub(crate) fn raw_request(
     timeout: Duration,
     line: &str,
     origin: &str,
-    bearer: Option<&str>,
+    bearer: Option<&Bearer>,
     json: Option<&str>,
-) -> Option<String> {
-    raw_request_capped(
+) -> Result<String, Unsent> {
+    raw_bytes(
         port,
         timeout,
         line,
@@ -826,6 +850,7 @@ pub(crate) fn raw_request(
         json,
         MAX_RESPONSE_BYTES,
     )
+    .map(|raw| String::from_utf8_lossy(&raw).into_owned())
 }
 
 pub(crate) struct Answer {
@@ -838,11 +863,11 @@ pub(crate) fn exchange(
     port: u16,
     timeout: Duration,
     line: &str,
-    bearer: &str,
+    bearer: &Bearer,
     json: Option<&str>,
     cap: usize,
 ) -> Option<Answer> {
-    let raw = raw_bytes(port, timeout, line, APP_ORIGIN, Some(bearer), json, cap)?;
+    let raw = raw_bytes(port, timeout, line, APP_ORIGIN, Some(bearer), json, cap).ok()?;
     let whole = raw.len() < cap;
     let raw = String::from_utf8_lossy(&raw);
     let status = response_status(&raw).unwrap_or(0);
@@ -859,12 +884,12 @@ pub(crate) fn exchange(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kernel {
     pub port: u16,
-    pub bearer: String,
+    pub bearer: Bearer,
 }
 
 impl Kernel {
     pub fn app() -> Option<Self> {
-        token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok()).map(|bearer| Kernel {
+        own_bearer().map(|bearer| Kernel {
             port: active_port(),
             bearer,
         })
@@ -881,17 +906,8 @@ impl Kernel {
     }
 }
 
-fn raw_request_capped(
-    port: u16,
-    timeout: Duration,
-    line: &str,
-    origin: &str,
-    bearer: Option<&str>,
-    json: Option<&str>,
-    cap: usize,
-) -> Option<String> {
-    raw_bytes(port, timeout, line, origin, bearer, json, cap)
-        .map(|raw| String::from_utf8_lossy(&raw).into_owned())
+pub(crate) fn own_bearer() -> Option<Bearer> {
+    token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok()).map(Bearer::of_the_app)
 }
 
 fn raw_bytes(
@@ -899,25 +915,26 @@ fn raw_bytes(
     timeout: Duration,
     line: &str,
     origin: &str,
-    bearer: Option<&str>,
+    bearer: Option<&Bearer>,
     json: Option<&str>,
     cap: usize,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, Unsent> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
-        return None;
-    };
-    if stream.set_read_timeout(Some(timeout)).is_err()
-        || stream.set_write_timeout(Some(timeout)).is_err()
-    {
-        return None;
-    }
+    let mut stream =
+        TcpStream::connect_timeout(&address, timeout).map_err(|_| Unsent::Unreachable)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .map_err(|_| Unsent::Unreachable)?;
 
     let mut request = format!("{line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\n");
     if let Some(bearer) = bearer {
         // The bearer travels on the loopback stream and NEVER leaves this
         // function: no DTO, no log line, no error message carries it.
-        request.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
+        let shown = bearer
+            .shown_on(&mut stream, port, timeout)
+            .ok_or(Unsent::Unproven)?;
+        request.push_str(&format!("Authorization: Bearer {shown}\r\n"));
     }
     if let Some(json) = json {
         request.push_str(&format!(
@@ -927,19 +944,21 @@ fn raw_bytes(
     }
     request.push_str("Connection: close\r\n\r\n");
     request.push_str(json.unwrap_or_default());
-    if stream.write_all(request.as_bytes()).is_err() {
-        return None;
-    }
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| Unsent::Unreachable)?;
 
     let mut raw = Vec::new();
-    let read = (&mut stream).take(cap as u64).read_to_end(&mut raw);
-    if read.is_err() && raw.is_empty() {
-        return None;
-    }
+    (&mut stream)
+        .take(cap as u64)
+        .read_to_end(&mut raw)
+        .map(drop)
+        .or_else(|error| if raw.is_empty() { Err(error) } else { Ok(()) })
+        .map_err(|_| Unsent::Unreachable)?;
     if raw.is_empty() {
-        return None;
+        return Err(Unsent::Unreachable);
     }
-    Some(raw)
+    Ok(raw)
 }
 
 /// The status code in a raw response's status line.
@@ -981,8 +1000,13 @@ pub fn allows_origin(raw: &str, origin: &str) -> bool {
 ///    for an authorization fault.
 /// 2. The **credential** fact is read from `/stats`, an authenticated route:
 ///    200 is a working wire, 401/403 is a rejected bearer.
-pub fn probe_wire(port: u16, timeout: Duration, origin: &str, bearer: Option<&str>) -> WireOutcome {
-    let Some(health) = raw_get(port, timeout, "/health", origin, None) else {
+pub fn probe_wire(
+    port: u16,
+    timeout: Duration,
+    origin: &str,
+    bearer: Option<&Bearer>,
+) -> WireOutcome {
+    let Ok(health) = raw_get(port, timeout, "/health", origin, None) else {
         return WireOutcome::Unreachable;
     };
     if !allows_origin(&health, origin) {
@@ -993,8 +1017,10 @@ pub fn probe_wire(port: u16, timeout: Duration, origin: &str, bearer: Option<&st
     let Some(bearer) = bearer else {
         return WireOutcome::NoCredential;
     };
-    let Some(stats) = raw_get(port, timeout, "/stats", origin, Some(bearer)) else {
-        return WireOutcome::Unreachable;
+    let stats = match raw_get(port, timeout, "/stats", origin, Some(bearer)) {
+        Ok(stats) => stats,
+        Err(Unsent::Unreachable) => return WireOutcome::Unreachable,
+        Err(Unsent::Unproven) => return WireOutcome::Unproven,
     };
     match response_status(&stats) {
         Some(code) if (200..300).contains(&code) => WireOutcome::Reachable,
@@ -1008,11 +1034,11 @@ pub fn probe_wire(port: u16, timeout: Duration, origin: &str, bearer: Option<&st
 /// handed this app's token (its own keychain entry, its own auth file in the
 /// container), so acceptance means "ours", including a kernel left running
 /// by a crash of this app. No bearer is never ours.
-pub fn kernel_accepts_bearer(port: u16, timeout: Duration, bearer: Option<&str>) -> bool {
+pub fn kernel_accepts_bearer(port: u16, timeout: Duration, bearer: Option<&Bearer>) -> bool {
     let Some(bearer) = bearer else {
         return false;
     };
-    let Some(stats) = raw_get(port, timeout, "/stats", APP_ORIGIN, Some(bearer)) else {
+    let Ok(stats) = raw_get(port, timeout, "/stats", APP_ORIGIN, Some(bearer)) else {
         return false;
     };
     matches!(response_status(&stats), Some(code) if (200..300).contains(&code))
@@ -1022,12 +1048,11 @@ pub fn kernel_accepts_bearer(port: u16, timeout: Duration, bearer: Option<&str>)
 /// resolves, generates or stores a credential (a diagnostic must not mutate
 /// the keychain), so an absent credential is reported as absent.
 pub fn wire_status(port: u16) -> WireDto {
-    let bearer = token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
     let outcome = probe_wire(
         port,
         Duration::from_millis(PROBE_TIMEOUT_MS),
         APP_ORIGIN,
-        bearer.as_deref(),
+        own_bearer().as_ref(),
     );
     WireDto {
         kind: outcome.kind().to_string(),
@@ -1611,7 +1636,7 @@ pub fn hex_32(bytes: &[u8; 32]) -> String {
 }
 
 /// The command allowlist. Args are empty by construction; the environment is
-/// exactly the nine documented keys, and `BIND_HOST` is the loopback
+/// exactly the ten documented keys, and `BIND_HOST` is the loopback
 /// literal. The rerank extension lives in [`command_spec_with_rerank`].
 pub fn command_spec(sidecar: &Path, data_root: &Path, auth_file: &Path) -> SidecarCommand {
     SidecarCommand {
@@ -1641,12 +1666,16 @@ pub fn command_spec(sidecar: &Path, data_root: &Path, auth_file: &Path) -> Sidec
             // kernel that is running and healthy (measured 2026-10-20).
             ("CORS_ORIGINS".to_string(), SPAWNED_CORS_ORIGINS.to_string()),
             ("BRAIN_CAPACITY_TARGET".to_string(), "desktop".to_string()),
+            (
+                "BRAIN_PROOF_KEY_FILE".to_string(),
+                data_root.join(proof::KEY_FILE).display().to_string(),
+            ),
         ],
     }
 }
 
 /// CG-12: the rerank tier's spawn-env extension — IFF the choice marker says
-/// on, the spec carries EXACTLY two more keys appended after the nine
+/// on, the spec carries EXACTLY two more keys appended after the ten
 /// (P-2); `None` is the historical shape, byte-identical (P-1). The
 /// extension stays on the ONE allowlist implementation: both consumers (the
 /// app-spawned child here, the service plist in `service.rs`) read the same
@@ -1955,7 +1984,9 @@ pub fn status(app: &AppHandle) -> StatusDto {
     #[cfg(not(feature = "mas"))]
     let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
-        Preflight::Attach { version } => StatusDto::ready(&version, &paths, consent),
+        Preflight::Attach { version } => {
+            StatusDto::ready(&version, &paths, consent).told_by(own_kernel_answers)
+        }
         Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
         Preflight::Refuse(error) => StatusDto::refused(error, Some(&paths), consent),
     }
@@ -1972,7 +2003,11 @@ pub fn start(app: &AppHandle, state: &KernelState, consent: bool) -> StatusDto {
     let wait_ms = crate::rerank::boot_wait_ms(&paths.config_dir, &paths.data_root);
     #[cfg(feature = "mas")]
     let wait_ms = boot_wait_ms(false);
-    start_with_paths(&paths, state, consent, wait_ms)
+    start_with_paths(&paths, state, consent, wait_ms).told_by(own_kernel_answers)
+}
+
+fn own_kernel_answers() -> bool {
+    proof::Trust::Posture.proves(active_port(), proof::PAGE_WAIT)
 }
 
 /// The start path with the paths already resolved. The Tauri edge above is
@@ -2036,6 +2071,7 @@ fn prepare_start(
 ) -> Result<PathBuf, ContractError> {
     consent_gate(&paths.config_dir, &paths.data_root, consent)?;
     let token = resolve()?;
+    proof::prepare_key(&paths.data_root)?;
     prepare_auth_file(&paths.data_root, &token)
 }
 
@@ -2191,7 +2227,7 @@ pub(crate) struct OwnPorts {
 }
 
 #[cfg(any(test, feature = "mas"))]
-pub(crate) fn survey_own_ports(ports: &[u16], bearer: Option<&str>) -> OwnPorts {
+pub(crate) fn survey_own_ports(ports: &[u16], bearer: Option<&Bearer>) -> OwnPorts {
     let timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
     let mut found = OwnPorts {
         leftover: None,
@@ -2255,20 +2291,21 @@ pub(crate) fn start_own_with(
             path: paths.sidecar.display().to_string(),
         });
     }
-    let mut bearer = None;
+    let mut held = None;
     let auth_file = match prepare_start(paths, consent, &mut || {
         let token = resolve()?;
-        bearer = Some(token.clone());
+        held = Some(token.clone());
         Ok(token)
     }) {
         Ok(path) => path,
         Err(error) => return refused(error),
     };
+    let bearer = held.map(|token| Bearer::new(token, Trust::of_roots(&[&paths.data_root])));
 
     // Two kernels must never share one store: an earlier launch's kernel
     // leaves by itself (BRAIN_PARENT_PID), and the start waits for that.
     let deadline = Instant::now() + Duration::from_millis(LEFTOVER_WAIT_MS);
-    let mut survey = survey_own_ports(ports, bearer.as_deref());
+    let mut survey = survey_own_ports(ports, bearer.as_ref());
     while let Some(port) = survey.leftover {
         if Instant::now() >= deadline {
             return refused(ContractError::StartTimeout {
@@ -2279,7 +2316,7 @@ pub(crate) fn start_own_with(
             });
         }
         std::thread::sleep(Duration::from_millis(POLL_MS));
-        survey = survey_own_ports(ports, bearer.as_deref());
+        survey = survey_own_ports(ports, bearer.as_ref());
     }
 
     let mut last = ContractError::NoFreePort;
@@ -2295,7 +2332,7 @@ pub(crate) fn start_own_with(
         let started = dto.state == "started";
         // A cold kernel may be slow on its first authenticated answer, so
         // this proof waits longer than a probe.
-        if started && kernel_accepts_bearer(port, Duration::from_secs(5), bearer.as_deref()) {
+        if started && kernel_accepts_bearer(port, Duration::from_secs(5), bearer.as_ref()) {
             return dto;
         }
         // Whatever answers there is not our child: the port was lost.

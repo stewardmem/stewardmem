@@ -92,8 +92,12 @@ pub fn surface_configure(
     port: u16,
     bearer: &str,
     text_bearer: Option<&str>,
+    proof_keys: Option<&[&str]>,
 ) -> Result<(), NativeError> {
     let mut told = json!({ "port": port, "bearer": bearer });
+    if let Some(proof_keys) = proof_keys {
+        told["proof_keys"] = json!(proof_keys);
+    }
     if let Some(text_bearer) = text_bearer {
         told["text_bearer"] = json!(text_bearer);
     }
@@ -174,7 +178,7 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(index_clear(), Err("unsupported_platform".into()));
     assert_eq!(surface_off(), Err("unsupported_platform".into()));
     assert_eq!(
-        surface_configure(1, "a", None),
+        surface_configure(1, "a", None, None),
         Err("unsupported_platform".into())
     );
 }
