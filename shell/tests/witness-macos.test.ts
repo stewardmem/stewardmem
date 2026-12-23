@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { shellRoot } from './fixtures';
 
 const script = join(shellRoot, '..', 'scripts', 'witness-macos.sh');
@@ -17,29 +17,35 @@ const STUBS = {
 	sleep: 'exit 0'
 };
 
-let stub = '';
-afterEach(() => rmSync(stub, { recursive: true, force: true }));
+const root = mkdtempSync(join(tmpdir(), 'witness-'));
+const bin = join(root, 'bin');
+beforeAll(() => {
+	mkdirSync(bin);
+	for (const [name, body] of Object.entries(STUBS)) {
+		const text = `#!/bin/sh\necho "${name} $*" >> "$STUB/calls"\n${body}\n`;
+		writeFileSync(join(bin, name), text, { mode: 0o755 });
+		expect(spawnSync(join(bin, name), { env: { STUB: root, PATH: '/usr/bin:/bin' } }).error).toBeUndefined();
+	}
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function witness(args: string[], machine: { list?: string; ip?: string; version?: string } = {}) {
-	stub = mkdtempSync(join(tmpdir(), 'witness-'));
+	const stub = mkdtempSync(join(root, 'case-'));
 	const told = { list: listed('stopped'), ip: ADDRESS, version: '27.3', ...machine, calls: '' };
 	for (const [name, text] of Object.entries(told)) writeFileSync(join(stub, name), text);
-	for (const [name, body] of Object.entries(STUBS)) {
-		writeFileSync(join(stub, name), `#!/bin/sh\necho "${name} $*" >> "$STUB/calls"\n${body}\n`);
-		chmodSync(join(stub, name), 0o755);
-	}
-	const env = { STUB: stub, PATH: `${stub}:/usr/bin:/bin`, WITNESS_WAIT_SECONDS: '4' };
+	const env = { STUB: stub, PATH: `${bin}:/usr/bin:/bin`, WITNESS_WAIT_SECONDS: '4' };
 	const ran = spawnSync('/bin/bash', [script, ...args], { env, encoding: 'utf8' });
-	const calls = readFileSync(join(stub, 'calls'), 'utf8').split('\n').filter(Boolean);
+	const called = () => readFileSync(join(stub, 'calls'), 'utf8').split('\n').filter(Boolean);
+	const calls = called();
 	expect(calls.filter((call) => call.startsWith('tart exec') || call.includes('stewardmem-clean'))).toEqual([]);
-	return { ...ran, calls, last: ran.stdout.trimEnd().split('\n').at(-1) };
+	return { ...ran, calls, called, last: ran.stdout.trimEnd().split('\n').at(-1) };
 }
 
-test('a_stopped_witness_is_booted_and_its_address_printed', () => {
+test('a_stopped_witness_is_booted_and_its_address_printed', async () => {
 	const ran = witness([]);
 	expect(ran.status, ran.stderr).toBe(0);
 	expect(ran.last).toBe(ADDRESS);
-	expect(ran.calls).toContain('tart run stewardmem-27-3 --no-graphics');
+	await vi.waitFor(() => expect(ran.called()).toContain('tart run stewardmem-27-3 --no-graphics'));
 	expect(ran.calls.some((call) => call.startsWith('ssh'))).toBe(false);
 });
 
