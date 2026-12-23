@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use std::time::{Duration, Instant};
 
-use crate::jobs::JobStreamError;
+use crate::jobs::{Gate, JobStreamError, Streams, Ticket};
+
+static PINS: Streams = Streams::new();
 use crate::mirror::{
     DEBOUNCE, Dirs, Entry, Fetched, HOURLY, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Nudge,
     Pace, Plan, Source, Trigger, Wire, adopt, available, follow_changes, load, mirror_on_store,
@@ -992,6 +994,7 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
             "event: error\ndata: Forbidden\n\n",
             "event: change\ndata: {\"kind\":\"forget\",\"id\":4}\n\n",
         ))),
+        Ticket::now(&PINS),
         |nudge| {
             heard.push(nudge);
             true
@@ -1006,6 +1009,7 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
             "event: pending\ndata: {}\n\n",
             "event: revoked\ndata: {\"revoked\":true,\"at\":1}\n\n",
         ))),
+        Ticket::now(&PINS),
         |nudge| {
             heard.push(nudge);
             true
@@ -1018,6 +1022,7 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
         &kernel(sse(
             "event: pending\ndata: {}\n\nevent: change\ndata: {}\n\n",
         )),
+        Ticket::now(&PINS),
         |_| false,
     );
     assert_eq!(
@@ -1043,6 +1048,7 @@ fn a_follower_acts_on_the_kernel_that_runs_now_and_ends_with_it() {
     let follower = std::thread::spawn(move || {
         crate::mirror::follow_while(
             move || current.lock().expect("kernel").clone(),
+            Gate::new(Ticket::now(&PINS), |_| true),
             tx,
             &rx,
             |kernel| {

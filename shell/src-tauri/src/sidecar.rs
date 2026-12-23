@@ -1806,6 +1806,7 @@ where
 /// Idempotent: a second call does nothing. An attached kernel (no held child)
 /// is never touched.
 pub fn shutdown(state: &KernelState) -> ShutdownReport {
+    crate::jobs::stop_streams();
     let mut guard = state
         .child
         .lock()
@@ -1855,6 +1856,17 @@ pub fn shutdown_app(app: &AppHandle) -> Option<String> {
 /// True when the child this process spawned is still alive — a start still
 /// booting, or a running app-managed kernel the service posture must stop
 /// before it can take the port. A dead child is reaped and answers false.
+pub fn child_pid(state: &KernelState) -> Option<u32> {
+    let mut guard = state
+        .child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match guard.as_mut().map(Child::try_wait) {
+        Some(Ok(None)) => guard.as_ref().map(Child::id),
+        _ => None,
+    }
+}
+
 pub fn child_alive(state: &KernelState) -> bool {
     let mut guard = state
         .child

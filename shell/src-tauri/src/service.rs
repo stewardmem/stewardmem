@@ -665,11 +665,19 @@ pub fn run_launchctl(args: &[String]) -> Result<LaunchctlResult, String> {
 }
 
 pub fn port_listener() -> Option<u32> {
+    listener_on(sidecar::PORT)
+}
+
+pub fn running_agent() -> Option<u32> {
+    agent_pid(&mut run_launchctl)
+}
+
+pub fn listener_on(port: u16) -> Option<u32> {
     let output = std::process::Command::new(LSOF)
         .args([
             "-nP".to_string(),
             "-t".to_string(),
-            format!("-iTCP:{}", sidecar::PORT),
+            format!("-iTCP:{port}"),
             "-sTCP:LISTEN".to_string(),
         ])
         .output()

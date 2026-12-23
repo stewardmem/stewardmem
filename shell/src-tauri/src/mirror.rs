@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::deep_link::is_uuid;
 use crate::grants::{self, Kind, Store};
-use crate::jobs::{self, Decoder, JobStreamError};
+use crate::jobs::{self, Admit, Decoder, Gate, JobStreamError, Ticket};
 use crate::jobs_report::{self, Progress};
 use crate::sidecar::{self, Kernel};
 
@@ -776,7 +776,11 @@ impl Trigger {
     }
 }
 
-pub fn follow_changes(kernel: &Kernel, mut nudge: impl FnMut(Nudge) -> bool) -> JobStreamError {
+pub fn follow_changes(
+    kernel: &Kernel,
+    ticket: Ticket,
+    mut nudge: impl FnMut(Nudge) -> bool,
+) -> JobStreamError {
     let mut decoder = Decoder::default();
     let mut heard = |event: &str, _: &str| {
         let sent = match event {
@@ -791,23 +795,31 @@ pub fn follow_changes(kernel: &Kernel, mut nudge: impl FnMut(Nudge) -> bool) -> 
             Err(JobStreamError::Closed)
         }
     };
-    jobs::follow_path(kernel.port, &kernel.bearer, "/ump/subscribe", |bytes| {
-        decoder.frames(bytes, &mut heard)
-    })
+    jobs::follow_path(
+        kernel.port,
+        &kernel.bearer,
+        "/ump/subscribe",
+        ticket,
+        |bytes| decoder.frames(bytes, &mut heard),
+    )
 }
 
-fn changes(kernel: impl Fn() -> Option<Kernel>, tx: &Sender<Nudge>) {
+fn changes(kernel: impl Fn() -> Option<Kernel>, gate: &Gate, tx: &Sender<Nudge>) {
     let mut pause = RECONNECT_FIRST;
     let mut denied = None;
     while let Some(current) = kernel() {
         let opened = Instant::now();
-        if denied.as_ref() != Some(&current) {
+        let admit = gate.admit(current.port);
+        if admit == Admit::Stop {
+            return;
+        }
+        if admit == Admit::Send && denied.as_ref() != Some(&current) {
             let mut gone = false;
-            let end = follow_changes(&current, |nudge| {
+            let end = follow_changes(&current, gate.ticket, |nudge| {
                 gone = tx.send(nudge).is_err();
                 !gone
             });
-            if gone {
+            if gone || end == JobStreamError::Stopped {
                 return;
             }
             denied = (end == JobStreamError::Unauthorized).then_some(current);
@@ -821,14 +833,24 @@ fn changes(kernel: impl Fn() -> Option<Kernel>, tx: &Sender<Nudge>) {
     }
 }
 
-pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc::Receiver<Nudge>) {
+pub fn chosen_kernel_gate() -> Gate {
+    Gate::new(Ticket::now(&jobs::STREAMS), |_| true)
+}
+
+pub fn follow_folder(
+    kernel: &Kernel,
+    dirs: &Dirs,
+    gate: Gate,
+    tx: Sender<Nudge>,
+    rx: &mpsc::Receiver<Nudge>,
+) {
     let (index, followed) = (dirs.index.clone(), kernel.clone());
     let kept = move || {
         fs::symlink_metadata(&index)
             .is_ok()
             .then(|| followed.clone())
     };
-    follow_while(kept, tx, rx, |kernel| {
+    follow_while(kept, gate, tx, rx, |kernel| {
         if let Err(code) = sync_now(kernel, dirs) {
             eprintln!("brain-shell: the copy was not synced: {code}");
         }
@@ -838,34 +860,45 @@ pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc:
 
 pub(crate) fn follow_while(
     kernel: impl Fn() -> Option<Kernel> + Clone + Send + 'static,
+    gate: Gate,
     tx: Sender<Nudge>,
     rx: &mpsc::Receiver<Nudge>,
     mut act: impl FnMut(&Kernel) -> Option<Duration>,
 ) {
     let stream = kernel.clone();
     let nudges = tx.clone();
-    std::thread::spawn(move || changes(stream, &nudges));
+    let streaming = gate.clone();
+    std::thread::spawn(move || changes(stream, &streaming, &nudges));
     let mut trigger = Trigger::new(Instant::now());
     trigger.nudge(Nudge::Launch, Instant::now());
     drop(tx);
-    while kernel().is_some() {
+    while kernel().is_some() && !gate.ticket.stopped() {
         match rx.recv_timeout(trigger.wait(Instant::now())) {
             Ok(nudge) => trigger.nudge(nudge, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if trigger.fire(Instant::now())
-            && let Some(current) = kernel()
-            && let Some(again) = act(&current)
-        {
-            trigger.by(Instant::now() + again);
+        if !trigger.fire(Instant::now()) {
+            continue;
+        }
+        let Some(current) = kernel() else {
+            return;
+        };
+        match gate.admit(current.port) {
+            Admit::Stop => return,
+            Admit::Wait => trigger.by(Instant::now() + RECONNECT_MOST),
+            Admit::Send => {
+                if let Some(again) = act(&current) {
+                    trigger.by(Instant::now() + again);
+                }
+            }
         }
     }
 }
 
-static RUNNER: Mutex<Option<Sender<Nudge>>> = Mutex::new(None);
+static RUNNER: Mutex<Option<(Ticket, Sender<Nudge>)>> = Mutex::new(None);
 
-fn runner() -> MutexGuard<'static, Option<Sender<Nudge>>> {
+fn runner() -> MutexGuard<'static, Option<(Ticket, Sender<Nudge>)>> {
     RUNNER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -878,7 +911,8 @@ fn start(app: &AppHandle, channel: &str, kick: bool) {
         return;
     }
     let mut held = runner();
-    if let Some(tx) = held.as_ref()
+    if let Some((ticket, tx)) = held.as_ref()
+        && !ticket.stopped()
         && (!kick || tx.send(Nudge::Launch).is_ok())
     {
         return;
@@ -898,11 +932,17 @@ fn start(app: &AppHandle, channel: &str, kick: bool) {
     }) else {
         return;
     };
+    let ticket = Ticket::now(&jobs::STREAMS);
+    let trusted = app.clone();
+    let gate = Gate::new(ticket, move |port| crate::trust::answers(&trusted, port));
     let (tx, rx) = mpsc::channel();
-    *held = Some(tx.clone());
+    *held = Some((ticket, tx.clone()));
     std::thread::spawn(move || {
-        follow_folder(&kernel, &dirs, tx, &rx);
-        *runner() = None;
+        follow_folder(&kernel, &dirs, gate, tx, &rx);
+        let mut held = runner();
+        if held.as_ref().is_some_and(|(kept, _)| kept.same(&ticket)) {
+            *held = None;
+        }
     });
 }
 

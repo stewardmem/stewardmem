@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ pub enum JobStreamError {
     Unreachable,
     Refused,
     Closed,
+    Stopped,
 }
 
 impl JobStreamError {
@@ -51,6 +52,7 @@ impl JobStreamError {
             Self::Unreachable => "job_stream_unreachable",
             Self::Refused => "job_stream_refused",
             Self::Closed => "job_stream_closed",
+            Self::Stopped => "job_stream_stopped",
         }
     }
 }
@@ -196,6 +198,136 @@ fn chunk_size(line: &[u8]) -> Result<usize, JobStreamError> {
         .ok_or(JobStreamError::FrameInvalid)
 }
 
+struct Open {
+    epoch: u64,
+    next: u64,
+    streams: Vec<(u64, TcpStream)>,
+}
+
+pub struct Streams {
+    open: Mutex<Open>,
+}
+
+impl Streams {
+    pub const fn new() -> Self {
+        Streams {
+            open: Mutex::new(Open {
+                epoch: 0,
+                next: 0,
+                streams: Vec::new(),
+            }),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Open> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn stop(&self) {
+        let mut held = self.held();
+        held.epoch += 1;
+        for (_, stream) in held.streams.drain(..) {
+            stream.shutdown(Shutdown::Both).ok();
+        }
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.held().streams.len()
+    }
+
+    fn register(&self, epoch: u64, stream: &TcpStream) -> Option<Registered<'_>> {
+        let mut held = self.held();
+        if held.epoch != epoch {
+            return None;
+        }
+        let clone = stream.try_clone().ok()?;
+        held.next += 1;
+        let id = held.next;
+        held.streams.push((id, clone));
+        Some(Registered { streams: self, id })
+    }
+}
+
+impl Default for Streams {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct Registered<'a> {
+    streams: &'a Streams,
+    id: u64,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.streams.held().streams.retain(|(id, _)| *id != self.id);
+    }
+}
+
+pub static STREAMS: Streams = Streams::new();
+
+pub fn stop_streams() {
+    STREAMS.stop();
+}
+
+#[derive(Clone, Copy)]
+pub struct Ticket {
+    streams: &'static Streams,
+    epoch: u64,
+}
+
+impl Ticket {
+    pub fn now(streams: &'static Streams) -> Self {
+        Ticket {
+            streams,
+            epoch: streams.held().epoch,
+        }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.streams.held().epoch != self.epoch
+    }
+
+    pub fn same(&self, other: &Ticket) -> bool {
+        std::ptr::eq(self.streams, other.streams) && self.epoch == other.epoch
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admit {
+    Send,
+    Wait,
+    Stop,
+}
+
+pub type Answers = Arc<dyn Fn(u16) -> bool + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Gate {
+    pub ticket: Ticket,
+    answers: Answers,
+}
+
+impl Gate {
+    pub fn new(ticket: Ticket, answers: impl Fn(u16) -> bool + Send + Sync + 'static) -> Self {
+        Gate {
+            ticket,
+            answers: Arc::new(answers),
+        }
+    }
+
+    pub fn admit(&self, port: u16) -> Admit {
+        if self.ticket.stopped() {
+            Admit::Stop
+        } else if (self.answers)(port) {
+            Admit::Send
+        } else {
+            Admit::Wait
+        }
+    }
+}
+
 pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 pub const RETRY_CAP: Duration = Duration::from_secs(10);
 pub const SILENT_LIMIT: Duration = Duration::from_secs(120);
@@ -208,13 +340,25 @@ pub struct Attempt {
 
 pub fn follow_with_retry(
     attempt: &mut dyn FnMut() -> Attempt,
+    admit: &mut dyn FnMut() -> Admit,
     healthy: &mut dyn FnMut() -> bool,
     sleep: &mut dyn FnMut(Duration),
 ) -> JobStreamError {
     let mut wait = RETRY_FIRST;
     let mut silent = Duration::ZERO;
     loop {
-        let Attempt { end, admitted } = attempt();
+        let gate = admit();
+        let Attempt { end, admitted } = match gate {
+            Admit::Stop => return JobStreamError::Stopped,
+            Admit::Wait => Attempt {
+                end: JobStreamError::Unreachable,
+                admitted: false,
+            },
+            Admit::Send => attempt(),
+        };
+        if end == JobStreamError::Stopped {
+            return end;
+        }
         if matches!(
             end,
             JobStreamError::Unauthorized
@@ -226,7 +370,7 @@ pub fn follow_with_retry(
         if admitted {
             wait = RETRY_FIRST;
         }
-        if healthy() {
+        if gate == Admit::Send && healthy() {
             silent = Duration::ZERO;
         } else if silent >= SILENT_LIMIT {
             return end;
@@ -241,12 +385,13 @@ pub fn follow_with_retry(
 pub fn follow_once(
     port: u16,
     bearer: &str,
+    ticket: Ticket,
     sink: &mut dyn FnMut(Job),
     opened: &mut dyn FnMut(),
 ) -> Attempt {
     let mut decoder = Decoder::default();
     let mut admitted = false;
-    let end = follow_path(port, bearer, "/jobs/events", |bytes| {
+    let end = follow_path(port, bearer, "/jobs/events", ticket, |bytes| {
         if !admitted {
             admitted = true;
             opened();
@@ -260,11 +405,15 @@ pub fn follow_path(
     port: u16,
     bearer: &str,
     path: &str,
+    ticket: Ticket,
     mut feed: impl FnMut(&[u8]) -> Result<(), JobStreamError>,
 ) -> JobStreamError {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) else {
         return JobStreamError::Unreachable;
+    };
+    let Some(_registered) = ticket.streams.register(ticket.epoch, &stream) else {
+        return JobStreamError::Stopped;
     };
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {APP_ORIGIN}\r\nAuthorization: Bearer {bearer}\r\nAccept: text/event-stream\r\n\r\n"
@@ -330,7 +479,7 @@ fn admitted(head: &str) -> Result<(), JobStreamError> {
 #[derive(Default)]
 pub struct JobStream {
     jobs: Mutex<Vec<Job>>,
-    running: AtomicBool,
+    running: Mutex<Option<u64>>,
     unauthorized: AtomicBool,
 }
 
@@ -356,18 +505,35 @@ fn emitted(app: &AppHandle, event: JobEvent) {
     }
 }
 
+fn release(state: &JobStream, ticket: &Ticket) {
+    let mut running = state.running.lock().unwrap_or_else(PoisonError::into_inner);
+    if *running == Some(ticket.epoch) {
+        *running = None;
+    }
+}
+
 pub fn ensure(app: &AppHandle, channel: &str) {
     let state = app.state::<JobStream>();
-    if state.unauthorized.load(Ordering::SeqCst) || state.running.swap(true, Ordering::SeqCst) {
+    if state.unauthorized.load(Ordering::SeqCst) {
         return;
+    }
+    let ticket = Ticket::now(&STREAMS);
+    {
+        let mut running = state.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if *running == Some(ticket.epoch) {
+            return;
+        }
+        *running = Some(ticket.epoch);
     }
     let port = dial_port(channel, sidecar::active_port());
     let bearer = crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
     let (Some(port), Some(bearer)) = (port, bearer) else {
-        state.running.store(false, Ordering::SeqCst);
+        release(&state, &ticket);
         return;
     };
     let app = app.clone();
+    let trusted = app.clone();
+    let gate = Gate::new(ticket, move |port| crate::trust::answers(&trusted, port));
     std::thread::spawn(move || {
         let probe_timeout = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
         let end = follow_with_retry(
@@ -375,6 +541,7 @@ pub fn ensure(app: &AppHandle, channel: &str) {
                 follow_once(
                     port,
                     &bearer,
+                    ticket,
                     &mut |job| {
                         app.state::<JobStream>().keep(job.clone());
                         emitted(&app, JobEvent::Job { job: job.clone() });
@@ -382,6 +549,7 @@ pub fn ensure(app: &AppHandle, channel: &str) {
                     &mut || emitted(&app, JobEvent::Open),
                 )
             },
+            &mut || gate.admit(port),
             &mut || {
                 matches!(
                     sidecar::probe(port, probe_timeout),
@@ -391,10 +559,13 @@ pub fn ensure(app: &AppHandle, channel: &str) {
             &mut std::thread::sleep,
         );
         let state = app.state::<JobStream>();
+        release(&state, &ticket);
+        if end == JobStreamError::Stopped {
+            return;
+        }
         state
             .unauthorized
             .store(end == JobStreamError::Unauthorized, Ordering::SeqCst);
-        state.running.store(false, Ordering::SeqCst);
         emitted(&app, JobEvent::Ended { code: end.code() });
     });
 }

@@ -60,6 +60,7 @@ pub mod import;
 mod jobs;
 mod jobs_report;
 mod lines;
+mod trust;
 
 // CG-12 — the rerank tier's WRITE path: the 0600 choice marker beside the
 // posture marker, the disclosed model staging, and the two owned postures'
@@ -379,10 +380,15 @@ async fn clear_kernel_token() -> Result<(), String> {
 #[cfg(not(feature = "mas"))]
 pub(crate) fn rejoin_jobs(app: &tauri::AppHandle) {
     jobs::ensure(app, build_channel());
+    mirror::ensure(app, build_channel());
+}
+
+pub(crate) fn opens_streams(state: &str) -> bool {
+    matches!(state, "ready" | "started" | "alreadyRunning")
 }
 
 fn follow_jobs(app: &tauri::AppHandle, status: &sidecar::StatusDto) {
-    if status.state == "ready" {
+    if opens_streams(&status.state) {
         jobs::ensure(app, build_channel());
         mirror::ensure(app, build_channel());
     }
@@ -500,8 +506,12 @@ async fn kernel_heal_credential(app: tauri::AppHandle) -> Result<heal::HealDto, 
 #[tauri::command]
 async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        jobs::stop_streams();
         let state = app.state::<sidecar::KernelState>();
         let installed = service::service_install(&app, state.inner());
+        if matches!(installed.outcome.as_str(), "installed" | "alreadyInstalled") {
+            rejoin_jobs(&app);
+        }
         resident::refresh_quit(&app);
         installed
     })
@@ -516,6 +526,7 @@ async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, S
 #[tauri::command]
 async fn service_uninstall(app: tauri::AppHandle) -> Result<service::UninstallDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        jobs::stop_streams();
         let removed = service::service_uninstall(&app);
         resident::refresh_quit(&app);
         removed
@@ -556,6 +567,7 @@ async fn store_service_posture(
     url: Option<String>,
 ) -> Result<service::PostureDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        jobs::stop_streams();
         service::posture_store(&app, &posture, url.as_deref())
     })
     .await
