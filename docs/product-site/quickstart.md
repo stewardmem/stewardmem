@@ -1,7 +1,7 @@
 # Quickstart
 
-Five minutes from running server to a verified recall. Commands assume the
-`brain` CLI from [Install](./install.md) is on `$PATH`.
+Five minutes from running server to a verified recall. Build it first with
+[Install](./install.md), and run these commands from the `stewardmem` folder.
 
 > **Repository:** [github.com/stewardmem/stewardmem](https://github.com/stewardmem/stewardmem).
 > Clone it (`git clone https://github.com/stewardmem/stewardmem.git`) or open
@@ -11,9 +11,13 @@ Five minutes from running server to a verified recall. Commands assume the
 ## 1. Run the server
 
 ```sh
-# Build + install the service (see Install).
-scripts/install-service.sh
-brain doctor     # health: config, DB, auth, schema
+./target/release/brain-server
+```
+
+In a second terminal:
+
+```sh
+./target/release/brain doctor     # health: config, DB, auth, schema
 ```
 
 ## 2. Store a memory
@@ -27,19 +31,21 @@ curl -s -X POST http://localhost:8765/ingest/memory \
   -d '{"items":[{"content":"the acme project ships on the first of every month"}]}'
 ```
 
-(The `brain` CLI ingests whole **directories** — `brain ingest-dir ~/notes` — not single
+(The `brain` CLI ingests whole **directories** — `./target/release/brain ingest-dir ~/notes` — not single
 snippets; for one memory use the HTTP endpoint above.)
 
 ## 3. Recall it
 
 ```sh
-brain query "when does acme ship" --k 3
+./target/release/brain query "when does acme ship" --k 3
 ```
 
 Every hit carries per-retriever provenance; add `--explain` to see the fused
 score and decision path.
 
 ## 4. Review the gate (human-in-the-loop)
+
+The approval example needs `jq`.
 
 The server's injection screen runs on every write. If a write is flagged for a
 human decision, it lands in the review queue as a **proposal** and only becomes

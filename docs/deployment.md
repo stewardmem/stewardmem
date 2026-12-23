@@ -132,6 +132,40 @@ bearer values, secret paths, and secret-bearing URLs are not emitted.
 
 ---
 
+## Remote access over Tailscale
+
+The server listens on `127.0.0.1` only, so another device cannot reach it at
+the machine's Tailscale address. Keep it that way and put
+[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) in
+front. It forwards HTTPS from your tailnet to the loopback port. On the server:
+
+```bash
+tailscale serve --bg 8765
+```
+
+It prints an `https://<machine>.<tailnet>.ts.net` address (the first time, it
+may ask you to enable HTTPS for the tailnet). Open that address with `/app/` on
+the end. To turn it off:
+
+```bash
+tailscale serve --https=443 off
+```
+
+Before you turn it on:
+
+- **With no token set, the tailnet is the only gate.** Anyone who can reach that
+  machine on your tailnet can read, write and delete the memory. If you share
+  the tailnet, limit access to the machine in your Tailscale access rules.
+- **With a token set, the API works but the web app in a browser does not sign
+  in.** It has no field for a token. API and CLI clients send it as
+  `Authorization: Bearer <token>`.
+- **Do not use `tailscale funnel`.** It publishes the server to the public
+  internet.
+
+For one computer and no Tailscale, an SSH tunnel works too:
+`ssh -L 8765:127.0.0.1:8765 user@server`, then open
+`http://127.0.0.1:8765/app/` on that computer.
+
 ## Public-bind deprecation
 
 `BIND_PUBLIC=1` (also `true`) remains supported through **2027-04-11** so
