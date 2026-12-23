@@ -189,11 +189,7 @@ async fn killing_the_bridge_mid_chat_loses_no_in_context_answer() {
     );
 
     // ── kill brain-afm mid-chat ──
-    let killed = std::process::Command::new("pkill")
-        .args(["-f", "brain-afm"])
-        .status()
-        .expect("pkill runs");
-    assert!(killed.success(), "the bridge process was killed");
+    common::kill_own_helper();
     // The dead child's reader task notices asynchronously; give it a beat.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
