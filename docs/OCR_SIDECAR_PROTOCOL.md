@@ -19,6 +19,15 @@ bound) applies cleanly to exactly one document. The JSONL *framing*
 mirrors brain-afm's: one writer for stdout, sorted-key JSON, typed replies,
 named error codes — never prose a caller parses.
 
+The kernel writes the request and reads the reply at the same time, and the
+deadline covers both. It accepts at most 16 MiB of stdout
+(`DOCUMENT_HELPER_REPLY_MAX_BYTES`). A sidecar that prints more, does not read
+its input, or never answers is killed and reaped, and the route answers
+`ocr_sidecar_failed`. So does an `ok:true` reply from a sidecar that stopped
+reading before the whole document was delivered; a named refusal keeps its
+name. The `extract-document` child runs under the same rules with its own 30 s
+deadline, and its failure is `invalid_document`.
+
 ## The request
 
 ```json
