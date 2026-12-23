@@ -436,20 +436,32 @@ fn nothing_starts_until_the_kernel_has_said_what_is_left_over() {
 }
 
 #[test]
-fn after_a_relaunch_a_running_job_starts_once() {
-    let board = Board::default();
-    let mut live = board.live();
+fn quitting_and_opening_again_shows_a_job_that_kept_running_once() {
+    static GOING: AtomicBool = AtomicBool::new(false);
     let running = job(FIRST, "running");
-    after(
-        &mut live,
-        Instant::now(),
-        [
-            opened(&[]),
-            Nudge::Job(running.clone()),
-            Nudge::Job(running),
-        ],
-    );
-    assert_eq!(board.acts(), ["start first"]);
+    let mut moved = running.clone();
+    moved.done = 20;
+    let now = Instant::now();
+    let begins = || {
+        let open = opened(std::slice::from_ref(&running));
+        let twice = [running.clone(), running.clone()].map(Nudge::Job);
+        std::iter::once(open).chain(twice)
+    };
+    for (kept, again) in [(false, "start first"), (true, "update 12/40 first")] {
+        GOING.store(false, Ordering::SeqCst);
+        let board = Board::default();
+        let mut before = Live::new(board.clone(), allowed("27.3", true), &GOING);
+        after(&mut before, now, begins());
+        quit(&board, &GOING);
+        let later = now + Duration::from_secs(5);
+        after(&mut before, later, [Nudge::Job(moved.clone())]);
+        assert_eq!(board.acts(), ["start first", "end all"]);
+        if kept {
+            board.held.borrow_mut().push(FIRST.to_string());
+        }
+        after(&mut board.live(), now, begins());
+        assert_eq!(board.acts(), [again]);
+    }
 }
 
 #[test]
