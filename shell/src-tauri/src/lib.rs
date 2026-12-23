@@ -72,6 +72,7 @@ mod lines;
 #[cfg(not(feature = "mas"))]
 pub mod rerank;
 
+pub mod activity;
 mod appearance;
 mod capabilities;
 mod deep_link;
@@ -87,6 +88,8 @@ mod talk;
 mod term;
 mod token;
 
+#[cfg(test)]
+mod activity_pins;
 #[cfg(test)]
 mod capabilities_pins;
 #[cfg(test)]

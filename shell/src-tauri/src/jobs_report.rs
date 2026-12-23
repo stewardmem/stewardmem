@@ -7,7 +7,6 @@ use serde_json::json;
 
 use crate::sidecar;
 
-#[cfg(not(feature = "mas"))]
 const MAX_PHASE_BYTES: usize = 64;
 const REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
@@ -41,6 +40,11 @@ pub struct Job {
     pub id: String,
 }
 
+pub(crate) fn is_phase(text: &str) -> bool {
+    (1..=MAX_PHASE_BYTES).contains(&text.len())
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
 #[cfg(not(feature = "mas"))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,9 +67,7 @@ pub fn map_line(line: &str) -> Option<Progress> {
             (walked.phase, walked.done, walked.total)
         }
     };
-    let named = (1..=MAX_PHASE_BYTES).contains(&phase.len())
-        && phase.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-    (named && done <= total).then_some(Progress { phase, done, total })
+    (is_phase(&phase) && done <= total).then_some(Progress { phase, done, total })
 }
 
 #[cfg(not(feature = "mas"))]
