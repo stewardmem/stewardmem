@@ -9,6 +9,8 @@
 	// the terminal states — never a standing request. After an act the
 	// facts are re-read every 2 s until the kernel is ready, off or failed,
 	// for at most 2 minutes: a restarting kernel reads not-reported first.
+	// An act still starting waits for its own state (ready for on, off for
+	// off) and then says it was applied.
 	//
 	// The WRITE (the choice): a 0600 marker beside the posture marker, the
 	// disclosed one-time model download, and a kernel restart — executed by
@@ -105,13 +107,15 @@
 		return state === 'ready' || state === 'off' || state === 'failed';
 	}
 
-	async function settle(): Promise<void> {
+	async function settle(target?: 'ready' | 'off'): Promise<void> {
 		settleRun += 1;
 		const run = settleRun;
 		const deadline = Date.now() + SETTLE_LIMIT_MS;
 		while (mounted && run === settleRun) {
 			read = await fetchRerankState();
-			if (settled(read.state) || Date.now() >= deadline) return;
+			if (outcome === 'starting' && read.state === target) outcome = 'restarted';
+			const awaiting = outcome === 'starting' && read.state !== 'failed';
+			if ((settled(read.state) && !awaiting) || Date.now() >= deadline) return;
 			await new Promise((res) => setTimeout(res, SETTLE_POLL_MS));
 		}
 	}
@@ -156,7 +160,7 @@
 			busy = false;
 		}
 		// The facts re-read after the act: the echo is the REALITY.
-		void settle();
+		void settle(enable ? 'ready' : 'off');
 	}
 </script>
 

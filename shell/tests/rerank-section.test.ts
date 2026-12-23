@@ -281,6 +281,33 @@ describe('rerank section (CG-12)', () => {
 		);
 	});
 
+	test('a slow act reads as applied once the re-read reaches its target, and only then', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+		const outcomeLine = (view: ReturnType<typeof render>) =>
+			view.getByTestId('settings-rerank-outcome').textContent?.trim();
+		for (const [chosen, reads, after] of [
+			[false, [{ state: 'loading', model: null, topN: 50 }, { state: 'ready', model: 'm', topN: 50 }], 'settings.rerank.applied'],
+			[true, [{ state: 'ready', model: 'm', topN: 50 }, { state: 'off', model: null, topN: 50 }], 'settings.rerank.applied'],
+			[false, [{ state: 'loading', model: null, topN: 50 }, { state: 'failed', model: null, topN: 50 }], 'settings.rerank.applied_starting']
+		] as const) {
+			ownedPosture('service');
+			rerankPostureAnswer = { ...rerankPostureAnswer!, chosen };
+			actAnswer = 'starting';
+			rerankAnswer = reads[reads.length - 1];
+			const view = render(RerankSection);
+			const toggle = await view.findByTestId('settings-rerank-toggle');
+			rerankQueue.length = 0;
+			rerankQueue.push(...reads);
+			await fireEvent.click(toggle);
+			await waitFor(() => expect(outcomeLine(view)).toBe('settings.rerank.applied_starting'));
+			await vi.advanceTimersByTimeAsync(2_000);
+			await vi.advanceTimersByTimeAsync(2_000);
+			await vi.advanceTimersByTimeAsync(10);
+			expect(outcomeLine(view), `${chosen} ${reads[1].state}`).toBe(after);
+			view.unmount();
+		}
+	});
+
 	test('the re-read after an act gives up after two minutes', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
 		ownedPosture('service');
