@@ -384,6 +384,108 @@ fn a_linked_store_is_shredded_with_the_key_beside_the_link() {
 }
 
 #[test]
+fn kb_build_writes_the_published_articles_of_a_migrated_store() {
+    let stores = Stores::new();
+    let named = stores.named();
+    let before = stores.default_folder();
+    Connection::open(&named)
+        .expect("open")
+        .execute(
+            "INSERT INTO knowledge(content, title, source, content_hash, domain, kcs_state, public_slug)
+             VALUES ('Hold the reset button.', 'Reset the meter', 'pin', 'pin-hash', 'support',
+                     'published', 'reset-the-meter')",
+            [],
+        )
+        .expect("publish an article");
+    let site = stores.scratch.path().join("site");
+
+    let out = stores
+        .command()
+        .args(["kb", "build", "--domain", "support", "--out"])
+        .arg(&site)
+        .arg("--db")
+        .arg(&named)
+        .output()
+        .expect("brain runs");
+
+    assert!(out.status.success(), "{}", said(&out));
+    let page = std::fs::read_to_string(site.join("articles/reset-the-meter.html"))
+        .expect("the article page");
+    assert!(page.contains("Hold the reset button."), "{page}");
+    assert!(stores.default_folder() == before);
+}
+
+struct OperatorKey(PathBuf);
+
+impl OperatorKey {
+    fn plant(stores: &Stores) -> Self {
+        let key = Self(stores.scratch.path().join("ump"));
+        write_private(&key.current(), &[7u8; 32]);
+        key
+    }
+
+    fn current(&self) -> PathBuf {
+        self.0.join(brain_server::handlers::ump::OPERATOR_KEY_FILE)
+    }
+
+    fn previous(&self) -> PathBuf {
+        self.0
+            .join(brain_server::handlers::ump::OPERATOR_KEY_PREV_FILE)
+    }
+
+    fn rotate(&self, stores: &Stores, stray: &[&str]) -> Output {
+        stores
+            .command()
+            .env("BRAIN_UMP_KEY_DIR", &self.0)
+            .args(["key", "rotate"])
+            .args(stray)
+            .arg("--db")
+            .arg(stores.named())
+            .output()
+            .expect("brain runs")
+    }
+}
+
+#[test]
+fn key_rotate_works_as_documented() {
+    let stores = Stores::new();
+    let named = stores.named();
+    let before = stores.default_folder();
+    let key = OperatorKey::plant(&stores);
+
+    let out = key.rotate(&stores, &[]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(std::fs::read(key.previous()).expect("previous"), [7u8; 32]);
+    let current = std::fs::read(key.current()).expect("current");
+    assert_eq!(current.len(), 32);
+    assert_ne!(current, [7u8; 32]);
+    let mode = key.current().metadata().expect("mode").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(count(&named, "audit_events"), 2);
+    assert!(chain_holds(&named));
+    assert!(stores.default_folder() == before);
+}
+
+#[test]
+fn key_rotate_refuses_a_stray_word_and_moves_no_key() {
+    let stores = Stores::new();
+    let key = OperatorKey::plant(&stores);
+    for stray in [["rotate"], ["now"]] {
+        let out = key.rotate(&stores, &stray);
+        assert_eq!(out.status.code(), Some(2), "{stray:?}: {}", said(&out));
+        assert!(
+            said(&out).contains("usage: brain key rotate [--db PATH]"),
+            "{stray:?}: {}",
+            said(&out)
+        );
+        assert_eq!(std::fs::read(key.current()).expect("current"), [7u8; 32]);
+        assert!(!key.previous().exists(), "{stray:?}");
+    }
+    assert_eq!(count(&stores.named(), "audit_events"), 1);
+}
+
+#[test]
 fn an_answer_is_bound_with_the_served_stores_key() {
     let stores = Stores::new();
     write_private(

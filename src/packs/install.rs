@@ -703,6 +703,25 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_that_cannot_be_audited_rolls_the_whole_import_back() {
+        let mut conn = db();
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_rules_audit BEFORE INSERT ON audit_events
+             WHEN NEW.kind = 'rules' BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;",
+        )
+        .unwrap();
+        let err = apply(&mut conn, &validated(), "a", "m", 3, 1_000).unwrap_err();
+        assert_eq!(err.act, "rules");
+        assert!(err.message.contains("not audited"), "{}", err.message);
+        assert!(crate::service::rules::list(&conn).unwrap().is_empty());
+        assert!(list_installed(&conn).unwrap().is_empty());
+        let audited: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(audited, 0);
+    }
+
+    #[test]
     fn the_plan_and_the_lines_are_one_vocabulary() {
         let pack = validated();
         let rows = plan(&pack);

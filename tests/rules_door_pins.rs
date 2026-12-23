@@ -105,6 +105,39 @@ fn the_c1_fixture_rows_land_through_the_real_binary_and_the_replay_refuses() {
 }
 
 #[test]
+fn a_rule_whose_audit_row_cannot_land_is_not_written() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let db = migrated_db(dir.path());
+    let insert = |rule_key: &str, revision: &str| {
+        let args = insert_args(rule_key, revision);
+        run(&db, &args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let (code, _, stderr) = insert("ticket_retention", "1");
+    assert_eq!(code, 0, "{stderr}");
+    let conn = rusqlite::Connection::open(&db).expect("open");
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_rules_audit BEFORE INSERT ON audit_events
+         WHEN NEW.kind = 'rules' BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;",
+    )
+    .expect("trigger");
+
+    for (rule_key, revision) in [("ticket_retention", "2"), ("breach_posture", "1")] {
+        let (code, stdout, stderr) = insert(rule_key, revision);
+        assert_eq!(code, 1, "{rule_key} r{revision}: {stdout}{stderr}");
+        assert!(stderr.contains("not audited"), "{stderr}");
+    }
+
+    let rules: Vec<(String, i64)> = conn
+        .prepare("SELECT rule_key, revision FROM rules ORDER BY id")
+        .expect("prepare")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(rules, [("ticket_retention".to_string(), 1)]);
+}
+
+#[test]
 fn a_missing_documented_flag_is_a_usage_error_naming_the_vocabulary() {
     // the daebe7fe lesson, held as a pin: if `--subject` ever leaves the
     // VALUE_FLAGS vocabulary again, THIS is the red that names it — the

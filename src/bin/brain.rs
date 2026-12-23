@@ -4373,8 +4373,8 @@ fn cmd_ump_keygen(args: &[String]) -> Result<String, String> {
 /// background anything — rotation happens when an operator runs this.
 fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
-    if positionals.first().map(|s| s.as_str()) != Some("rotate") {
-        return Err("usage: brain key rotate [--db PATH]".to_string());
+    if !positionals.is_empty() {
+        return usage_err("usage: brain key rotate [--db PATH]".to_string());
     }
     let dir = std::env::var("BRAIN_UMP_KEY_DIR")
         .ok()
@@ -9489,6 +9489,7 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         return Err(format!("no database file at {}", db_path.display()));
     }
 
+    brain_server::register_sqlite_vec::register_sqlite_vec();
     let mut conn = open_store(&db_path)?;
     // Idempotent: guarantees the KCS columns exist on a pre-1.28.23 DB.
     brain_server::migration::run_migration(&mut conn, 1).map_err(|e| format!("migration: {e}"))?;
