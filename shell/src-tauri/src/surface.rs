@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::grants::{Store, read_capped};
+use crate::jobs;
 use crate::sidecar::{self, SidecarCommand};
 use crate::token::{MAX_TOKEN_CHARS, normalize};
 
@@ -139,6 +140,24 @@ pub(crate) fn bearer(path: &Path) -> Result<String, String> {
         .and_then(|_| read_capped(path, MAX_TOKEN_CHARS))
         .and_then(|text| normalize(text).ok())
         .ok_or_else(|| TOKEN_UNREADABLE.to_string())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Access {
+    pub(crate) port: u16,
+    pub(crate) bearer: String,
+}
+
+pub(crate) fn access(
+    store: &Result<PathBuf, String>,
+    port: Option<u16>,
+    data: &Path,
+) -> Result<Access, String> {
+    store.as_ref().map_err(String::clone)?;
+    Ok(Access {
+        port: port.ok_or(STORE_UNKNOWN)?,
+        bearer: bearer(&data.join(TOKEN_FILE))?,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +374,13 @@ impl Place {
         )
     }
 
+    fn tell_the_kit(&self) -> Result<(), String> {
+        let port = jobs::dial_port(crate::channel(), sidecar::active_port());
+        let access = access(&self.store, port, &self.data)?;
+        brain_shell_native::surface_configure(access.port, &access.bearer)
+            .map_err(|error| error.code)
+    }
+
     fn apply(&self, wanted: Settings) -> Result<(), String> {
         if !wanted.reads_text() {
             save(&self.data, wanted)?;
@@ -381,9 +407,8 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
         let _held = settling();
         let settled = Place::of(&app).and_then(|place| {
             let minted = place.mint();
-            place
-                .settle_text(settings_in(&place.data).reads_text())
-                .and(minted)
+            let settled = place.settle_text(settings_in(&place.data).reads_text());
+            place.tell_the_kit().and(settled).and(minted)
         });
         match settled {
             Ok(Minted::Minted) => {

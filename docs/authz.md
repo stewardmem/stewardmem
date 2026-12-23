@@ -170,13 +170,13 @@ change until the old grant is appended to the history.
 | `bpo-ops` | Read-only capacity/connector/queue/breach board across all clients |
 | `scaffold-signer` | Reviews a scaffold proposal and its evidence and signs it: `read` and `scaffold_sign` only |
 | `plugin` | A kernel-side plugin principal: one domain's data, explicit tools, no shared pool, no approvals; `read`/`write` |
-| `surface` | The Mac's system surfaces (Spotlight, Shortcuts, Siri): finds any record by title and proposes new ones, never files one; `read`/`write`/`shared_pool`, UMP recall/get/remember tools. Granted only with `--routes`, which names the only routes it may call |
+| `surface` | The Mac's system surfaces (Spotlight, Shortcuts, Siri): finds any record by title and proposes new ones, never files one; `read`/`write`/`shared_pool`/`record_topics`, UMP recall/get/remember tools. Granted only with `--routes`, which names the only routes it may call |
 | `surface-text` | The Mac's system surfaces once the person turns on a setting that shows text: finds any record by title and reads the text of the owners its grant names (`--manages`), and of nobody else; `read`/`shared_pool`/`owner_text`, UMP recall/get tools. Granted only with `--routes` |
 
-The capability vocabulary (`CAN_ACTIONS`) has fifteen entries: `read`,
+The capability vocabulary (`CAN_ACTIONS`) has sixteen entries: `read`,
 `write`, `approve`, `publish`, `reject`, `calibrate`, `release_quarantine`,
 `dsar_export`, `purge`, `admin`, `workflow`, `scaffold_sign`, `shared_pool`,
-`console` and `owner_text`.
+`console`, `owner_text` and `record_topics`.
 
 `shared_pool` is a capability no route gate reads: it is read once,
 when the record gate is composed, and it is what permits a role to drop the
@@ -196,7 +196,14 @@ a role that holds `owner_text` also reads the text of the owners in its own
 client wrote into the record. Records of any other owner, and records with no
 stored owner, stay redacted. `manages` without the capability changes no text:
 a `supervisor` reads the titles of its reports and no text, as before.
-`one_preset_reads_its_named_owners_text` names the one preset that holds it.
+
+`record_topics` is the third. A record's topics come from its text (one
+request to the on-device model after the record is saved), so they are
+withheld wherever the text is: the UMP reads put a `card` with the row id and
+the topics beside a record only when its text is shown, or when the caller's
+role holds `record_topics`. The answer of every other role is the one it got
+before. `one_preset_reads_its_named_owners_text_and_one_the_topics` names the
+preset that holds each.
 
 ## No-role JWTs vs the role-based shared pool (R85)
 

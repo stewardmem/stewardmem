@@ -127,9 +127,11 @@ pub const CAN_ACTIONS: &[&str] = &[
     // corpus these counters describe.
     "console",
     OWNER_TEXT,
+    RECORD_TOPICS,
 ];
 
 pub const OWNER_TEXT: &str = "owner_text";
+pub const RECORD_TOPICS: &str = "record_topics";
 
 /// The operator-console panel names a role's `panels_default`/`panels_hidden`
 /// reference (client visibility guidance — the server always enforces the
@@ -560,7 +562,7 @@ pub const PRESETS_RAW: &[(&str, &str)] = &[
     ),
     (
         "surface",
-        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
+        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool","record_topics"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
     ),
     (
         "surface-text",
@@ -680,6 +682,11 @@ pub const PRESET_GRANT_HISTORY: &[(&str, &str)] = &[
     (
         "supervisor",
         r#"{"name":"supervisor","description":"Call-center lead: sees only their agents' rows (manages claim), approves/rejects their queue","scopes":["private","domain","team"],"owner_filter":"reports","can":["publish","read","write","approve","reject","calibrate","release_quarantine","dsar_export"],"panels_default":["overview","review","recall","security","audit","data","health"],"panels_hidden":["subjects"],"tools_allowed":["ump.recall","ump.get","ump.revise","ump.feedback","ump.remember"]}"#,
+    ),
+    // last in tree at 6e61548c (2026-12-23)
+    (
+        "surface",
+        r#"{"name":"surface","description":"The Mac's system surfaces: finds and reads records by title and proposes new ones, on the routes its grant names","scopes":["private","domain","team"],"owner_filter":"all","can":["read","write","shared_pool"],"panels_default":["health"],"panels_hidden":null,"tools_allowed":["ump.recall","ump.get","ump.remember"]}"#,
     ),
 ];
 
@@ -825,7 +832,7 @@ mod tests {
     fn a_preset_grant_change_records_the_superseded_grant() {
         assert_eq!(
             current_grant_digest(),
-            "c0ebd8e0794d3558",
+            "76abcccc05d2b3d7",
             "a ship-with preset's grant changed. Append its PREVIOUS shipped JSON \
              to PRESET_GRANT_HISTORY (so `reconcile_presets` upgrades stores \
              seeded with it), then set this digest to the value on the left."
@@ -977,13 +984,16 @@ mod tests {
     }
 
     #[test]
-    fn one_preset_reads_its_named_owners_text() {
-        let declared: Vec<String> = presets()
-            .into_iter()
-            .filter(|role| role.can("owner_text"))
-            .map(|role| role.name)
-            .collect();
-        assert_eq!(declared, ["surface-text"]);
+    fn one_preset_reads_its_named_owners_text_and_one_the_topics() {
+        let declare = |action: &str| -> Vec<String> {
+            presets()
+                .into_iter()
+                .filter(|role| role.can(action))
+                .map(|role| role.name)
+                .collect()
+        };
+        assert_eq!(declare("owner_text"), ["surface-text"]);
+        assert_eq!(declare("record_topics"), ["surface"]);
     }
 
     /// `owner_filter` is a FIELD. The three read-only compliance roles used to

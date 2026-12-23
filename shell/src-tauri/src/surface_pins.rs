@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::grants::Store;
 use crate::sidecar::SidecarCommand;
 use crate::surface::{
-    Minted, ROUTES, Settings, TEXT_ROUTES, bearer, grant_command, mint, revoke_command, save,
-    settings_in, settle_text, store_path, text_grant_command, text_token,
+    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, grant_command, mint, revoke_command,
+    save, settings_in, settle_text, store_path, text_grant_command, text_token,
 };
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
@@ -80,6 +80,24 @@ fn the_grant_is_exactly_the_bundled_kernels_command_line() {
             "/ump/remember"
         ]
     );
+}
+
+#[test]
+fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
+    let data = scratch("access");
+    let store = Ok(PathBuf::from("/data/kernel/brain.db"));
+    let unknown = Err("surface_store_unknown".to_string());
+    let unreadable = Err("surface_token_unreadable".to_string());
+    assert_eq!(access(&store, Some(8765), &data), unreadable);
+    let token = data.join("surface.token");
+    written(&token, 0o600, TOKEN);
+    let told = access(&store, Some(8765), &data).expect("told");
+    assert_eq!((told.port, told.bearer.as_str()), (8765, TOKEN));
+    assert_eq!(access(&store, None, &data), unknown);
+    let nameless = Err("surface_store_unknown".to_string());
+    assert_eq!(access(&nameless, Some(8765), &data), unknown);
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o640)).expect("mode");
+    assert_eq!(access(&store, Some(8765), &data), unreadable);
 }
 
 #[test]

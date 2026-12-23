@@ -124,6 +124,7 @@ const PARITY_TABLES: &[&str] = &[
     "work_target_checkins",
     "jobs",
     "folder_grants",
+    "record_topics",
     "chat_sessions",
     "chat_turns",
     "outbox",

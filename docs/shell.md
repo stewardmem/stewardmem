@@ -320,7 +320,7 @@ core cannot name the store (`surface_store_unknown`) and runs nothing; a
 token file that is not the person's alone, or that cannot be read, is
 `surface_token_unreadable`.
 
-That credential reads titles and no text. A second one reads text, and exists
+That credential reads titles, dates and topics, and no text. A second one reads text, and exists
 only while the person has **Full answers** or **Let Spotlight search the
 text** on. `surface_set` writes the settings to `surface.json` in the app data
 folder and mints or revokes it: `--principal-grant` with the role
@@ -334,6 +334,20 @@ is first renamed to end in `.leaving`, which nothing reads, so a revoke that
 fails (`surface_text_not_revoked`) leaves no usable token and is tried again at
 the next launch. A `surface.json` that cannot be read counts as both text
 settings off.
+
+The Swift kit asks the kernel itself, over loopback, when the system wants a
+record. The core hands it the port and the first credential
+(`surface.configure`) once both are known, and only for a kernel whose store
+it can name; before that every question is `surface_kernel_down`. The kit
+follows no redirect, uses no proxy, reads at most 1 MiB and waits at most ten
+seconds. A record is a `RecordEntity`: the kernel's row id, the title (a record
+without one shows its topics), up to five topics and a date.
+
+Topics come from the on-device model. After a record is saved or approved the
+kernel sends its first 2,000 characters to `brain-afm` once (`tag`, on the
+on-device tier only) and keeps the answer in `record_topics`. A refusal is
+`topics_unavailable`; it is not tried again and the record has no topics.
+Files imported in bulk are not tagged.
 
 ### The native kit
 

@@ -405,6 +405,56 @@ async fn a_role_that_does_not_declare_it_reads_its_named_owners_titles_as_before
     }
 }
 
+async fn answers(srv: &TestServer, token: &str, id: i64) -> [Value; 2] {
+    let (_, held) = call(srv, token, "GET", &format!("/ump/memory/{id}"), Value::Null).await;
+    let query = json!({ "query": "Garden", "limit": 50 });
+    let (_, found) = call(srv, token, "POST", "/ump/recall", query).await;
+    let hit = found["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .find(|hit| hit["record"]["id"] == held["record"]["id"])
+        .cloned()
+        .expect("found");
+    [held, hit]
+}
+
+#[tokio::test]
+async fn the_surface_reads_topics_beside_a_redacted_record_and_no_other_role_does() {
+    let srv = build_server();
+    let [(mine, _), (hers, _), ..] = garden(&srv);
+    for (record, topic) in [(mine, "beans\u{202e}"), (mine, "spring"), (hers, "tools")] {
+        srv.state
+            .pool
+            .get()
+            .expect("conn")
+            .execute(
+                "INSERT INTO record_topics(record_id, topic, created_at) VALUES (?1, ?2, 1)",
+                rusqlite::params![record, topic],
+            )
+            .expect("topic");
+    }
+    let surface = roster(&srv, "surface", &["loopback"]);
+    for (record, topics) in [(mine, json!(["beans", "spring"])), (hers, json!(["tools"]))] {
+        for answer in answers(&srv, &surface, record).await {
+            assert_eq!(answer["record"]["body"]["text"], "[redacted]");
+            assert_eq!(answer["card"], json!({ "id": record, "topics": topics }));
+        }
+    }
+    for role in ["supervisor", "agent", "qa-specialist"] {
+        let token = roster(&srv, role, &["loopback"]);
+        for answer in answers(&srv, &token, mine).await {
+            assert_eq!(answer["record"]["body"]["text"], "[redacted]", "{role}");
+            assert!(answer.get("card").is_none(), "{role} {answer}");
+        }
+    }
+    let text = text_surface(&srv, TEXT);
+    let [held, _] = answers(&srv, &text, mine).await;
+    assert_eq!(held["card"]["topics"], json!(["beans", "spring"]));
+    let [held, _] = answers(&srv, &text, hers).await;
+    assert!(held.get("card").is_none(), "{held}");
+}
+
 #[tokio::test]
 async fn the_text_credential_is_read_only_on_its_two_routes() {
     let srv = build_server();

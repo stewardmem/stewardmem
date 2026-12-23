@@ -12,7 +12,8 @@ private let maxArgumentBytes = 64 * 1024
 private let maxAnswerBytes = 1024 * 1024
 private let buffersAlive = Atomic<Int>(0)
 
-let ownOperations = ["anchor", "capabilities", "settings.login_items"] + bookmarkOperations
+let ownOperations =
+    ["anchor", "capabilities", "settings.login_items"] + bookmarkOperations + surfaceOperations
 
 func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
     switch op {
@@ -25,6 +26,8 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
         return [:]
     case _ where bookmarkOperations.contains(op):
         return try performBookmark(op, args)
+    case "surface.configure":
+        return try performSurface(args)
     default:
         return try Kit27.run(op, args)
     }
