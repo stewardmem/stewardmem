@@ -12,7 +12,7 @@ use crate::capabilities::{self, PlatformCapabilities};
 use crate::deep_link::is_uuid;
 use crate::jobs::{Admit, Gate, Job, JobStream, SILENT_LIMIT};
 use crate::jobs_report::is_phase;
-use crate::resident::MAIN;
+use crate::resident::{self, MAIN};
 use crate::sidecar::Kernel;
 
 pub const OFF: &str = "live_activities_off";
@@ -122,10 +122,12 @@ pub enum Action<'a> {
     Nothing,
 }
 
-fn may_start(job: &Job) -> bool {
-    matches!(job.state.as_str(), "queued" | "running")
-        && KINDS.contains(&job.kind.as_str())
-        && is_uuid(&job.id)
+fn may_show(job: &Job) -> bool {
+    KINDS.contains(&job.kind.as_str()) && ended(&job.state).is_none() && is_uuid(&job.id)
+}
+
+fn newest<'a>(jobs: impl Iterator<Item = &'a Job>) -> Option<&'a Job> {
+    jobs.max_by_key(|job| job.created_at)
 }
 
 fn ended(state: &str) -> Option<Reason> {
@@ -144,12 +146,8 @@ pub fn activity_policy<'a>(
     visible_window: bool,
 ) -> Action<'a> {
     let Some(shown) = previous else {
-        let newest = snapshot
-            .list
-            .iter()
-            .filter(|job| may_start(job))
-            .max_by_key(|job| job.created_at);
-        return newest
+        let running = snapshot.list.iter().filter(|job| job.state != WAITING);
+        return newest(running.filter(|job| may_show(job)))
             .filter(|_| snapshot.allowed.0 && visible_window)
             .map_or(Action::Nothing, Action::Start);
     };
@@ -158,9 +156,6 @@ pub fn activity_policy<'a>(
     };
     if let Some(reason) = ended(&job.state) {
         return Action::End(reason);
-    }
-    if snapshot.now.duration_since(snapshot.heard) >= SILENT_LIMIT {
-        return Action::End(Reason::JobGone);
     }
     let content = Content::of(job);
     if content.waiting && !shown.content.waiting {
@@ -263,16 +258,26 @@ impl<S: LiveSurface> Live<S> {
         }
     }
 
-    fn current(&self) -> Option<Job> {
-        let shown = self.shown.as_ref()?;
-        self.jobs.list().into_iter().find(|job| job.id == shown.job)
+    pub fn carried(&self) -> Option<Job> {
+        let jobs = self.jobs.list();
+        let Some(shown) = &self.shown else {
+            return newest(jobs.iter().filter(|job| may_show(job))).cloned();
+        };
+        jobs.into_iter().find(|job| job.id == shown.job)
     }
 
-    fn told(&mut self, now: Instant) -> Result<Option<Job>, &'static str> {
-        let (Some(shown), Some(ask)) = (&self.shown, &self.ask) else {
-            return Ok(None);
+    pub fn badge(&self) -> usize {
+        if self.allowed.0 {
+            return 0;
+        }
+        self.jobs.list().iter().filter(|job| may_show(job)).count()
+    }
+
+    fn told(&mut self, id: &str, now: Instant) -> Result<Option<Job>, &'static str> {
+        let Some(ask) = &self.ask else {
+            return Err(UNKNOWN);
         };
-        let told = ask(&shown.job)?;
+        let told = ask(id)?;
         self.heard = now;
         Ok(told)
     }
@@ -287,15 +292,19 @@ impl<S: LiveSurface> Live<S> {
     pub fn hear(&mut self, nudge: Nudge, now: Instant) {
         let ask = match nudge {
             Nudge::Job(job) => {
-                if self.shown.as_ref().is_some_and(|shown| shown.job == job.id) {
+                let id = job.id.clone();
+                self.jobs.keep(job);
+                if self.carried().is_some_and(|job| job.id == id) {
                     self.heard = now;
                 }
-                return self.jobs.keep(job);
+                return;
             }
             Nudge::Open(ask) => ask,
         };
         self.ask = Some(ask);
-        let known = self.told(now).unwrap_or_else(|_| self.current());
+        let known = self
+            .carried()
+            .and_then(|job| self.told(&job.id, now).unwrap_or(Some(job)));
         self.jobs = JobStream::default();
         if let Some(job) = known {
             self.jobs.keep(job);
@@ -303,23 +312,23 @@ impl<S: LiveSurface> Live<S> {
     }
 
     pub fn wait(&self) -> Option<Duration> {
-        let shown = self.shown.as_ref()?;
+        let job = self.carried()?;
         let behind = self
-            .current()
-            .is_some_and(|job| Content::of(&job) != shown.content);
+            .shown
+            .as_ref()
+            .is_some_and(|shown| Content::of(&job) != shown.content);
         Some(if behind { UPDATE_EVERY } else { LOOK_EVERY })
     }
 
     fn look(&mut self, now: Instant) {
-        let Some(shown) = self.shown.clone() else {
+        let quiet = now.duration_since(self.heard);
+        let Some(job) = self.carried().filter(|_| quiet >= RENEW_AFTER) else {
             return;
         };
-        if self.heard > shown.sent || now.duration_since(shown.sent) < RENEW_AFTER {
-            return;
-        }
-        match self.told(now) {
+        match self.told(&job.id, now) {
             Ok(Some(job)) => self.jobs.keep(job),
-            Ok(None) => self.forget(&shown.job),
+            Ok(None) => self.forget(&job.id),
+            Err(_) if quiet >= SILENT_LIMIT => self.jobs = JobStream::default(),
             Err(_) => {}
         }
     }
@@ -352,7 +361,6 @@ impl<S: LiveSurface> Live<S> {
                     eprintln!("brain-shell: the menu bar did not take the job: {code}: {message}");
                 }
                 self.shown = self.allowed.0.then(|| Activity::of(job, now));
-                self.heard = now;
             }
             Action::Update(job) | Action::Alert(job) => {
                 let alert = matches!(action, Action::Alert(_));
@@ -360,15 +368,12 @@ impl<S: LiveSurface> Live<S> {
                 self.shown = Some(Activity::of(job, now));
             }
             Action::End(reason) => {
-                let last = self.current().map(|job| Content::of(&job));
+                let last = self.carried().map(|job| Content::of(&job));
                 let Some(shown) = self.shown.take() else {
                     return false;
                 };
                 let last = last.unwrap_or(shown.content);
                 heard(self.surface.end(&shown.job, &last, reason.linger()));
-                if reason == Reason::JobGone {
-                    self.forget(&shown.job);
-                }
             }
         }
         true
@@ -423,6 +428,7 @@ fn window_is_visible(app: &AppHandle) -> bool {
 fn follow(app: &AppHandle, nudges: &Receiver<Nudge>) {
     let able = capabilities::read_platform_capabilities(crate::channel(), None);
     let mut live = Live::new(MenuBar, Allowed::by(&able), &LEAVING);
+    let (mut line, mut badge) = (resident::job_line(None), 0);
     loop {
         let nudge = live.wait().map_or_else(
             || nudges.recv().map_err(RecvTimeoutError::from),
@@ -434,6 +440,13 @@ fn follow(app: &AppHandle, nudges: &Receiver<Nudge>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         live.step(Instant::now(), || window_is_visible(app));
+        let told = std::mem::replace(&mut line, resident::job_line(live.carried().as_ref()));
+        if told != line {
+            resident::refresh_job(app, &line);
+        }
+        if std::mem::replace(&mut badge, live.badge()) != badge {
+            heard(brain_shell_native::dock_badge(badge));
+        }
     }
 }
 

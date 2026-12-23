@@ -202,3 +202,10 @@ fn an_activity_call_names_an_operation_the_kit_has() {
         assert_eq!(told.unwrap_err().code, expected);
     }
 }
+
+#[test]
+fn the_dock_badge_takes_a_count() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert_eq!(crate::dock_badge(3), Ok(()));
+    assert_eq!(crate::dock_badge(0), Ok(()));
+}

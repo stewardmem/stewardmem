@@ -828,3 +828,104 @@ fn what_ended_is_said_in_the_place_of_the_phase() {
         assert_eq!(Content::of(&false_word).phase, "", "{word}");
     }
 }
+
+#[test]
+fn the_tray_carries_the_job_whether_or_not_it_is_in_the_menu_bar() {
+    let now = Instant::now();
+    for (on, visible) in [(true, true), (true, false), (false, true)] {
+        let board = Board::default();
+        let mut live = Live::new(board.clone(), allowed("27.3", on), &STAYING);
+        let mut tell = |nudge: Nudge| {
+            live.hear(nudge, now);
+            live.step(now, || visible);
+            live.carried().map(|job| (job.id, job.done))
+        };
+        assert_eq!(tell(opened(&[])), None);
+        let mut one = job(FIRST, "running");
+        assert_eq!(tell(Nudge::Job(one.clone())), Some((FIRST.to_string(), 12)));
+        one.done = 20;
+        assert_eq!(tell(Nudge::Job(one.clone())), Some((FIRST.to_string(), 20)));
+        let mut own = job(SECOND, "running");
+        own.kind = "mirror".to_string();
+        own.created_at = 300;
+        assert_eq!(tell(Nudge::Job(own)), Some((FIRST.to_string(), 20)));
+        one.state = "waiting_approval".to_string();
+        assert_eq!(tell(Nudge::Job(one.clone())), Some((FIRST.to_string(), 20)));
+        one.state = "completed".to_string();
+        assert_eq!(tell(Nudge::Job(one)), None);
+        assert_eq!(board.acts().is_empty(), !(on && visible));
+    }
+}
+
+#[test]
+fn the_badge_counts_the_jobs_only_where_no_activity_can_show_them() {
+    let now = Instant::now();
+    let mut own = job("5c0d7f21-9a34-4e6b-8d12-0f1e2d3c4b5a", "running");
+    own.kind = "mirror".to_string();
+    let mut waits = job(SECOND, "waiting_approval");
+    waits.kind = "coding".to_string();
+    for (version, on, refusal, counts) in [
+        ("27.3", true, None, [0, 0, 0]),
+        ("27.3", true, Some("live_activities_unavailable"), [0, 0, 0]),
+        ("27.3", true, Some(OFF), [1, 2, 1]),
+        ("27.3", false, None, [1, 2, 1]),
+        ("26.0", true, None, [1, 2, 1]),
+    ] {
+        let board = Board::default();
+        *board.refusal.borrow_mut() = refusal;
+        let mut live = Live::new(board, allowed(version, on), &STAYING);
+        after(&mut live, now, [opened(&[]), Nudge::Job(own.clone())]);
+        assert_eq!(
+            live.badge(),
+            0,
+            "a sync the app runs by itself is not counted"
+        );
+        let steps = [
+            job(FIRST, "running"),
+            waits.clone(),
+            job(FIRST, "completed"),
+        ];
+        let seen = steps.map(|job| {
+            after(&mut live, now, [Nudge::Job(job)]);
+            live.badge()
+        });
+        assert_eq!(seen, counts, "{version} {on} {refusal:?}");
+    }
+}
+
+#[test]
+fn what_the_tray_and_the_badge_say_ends_with_the_kernel_too() {
+    let start = Instant::now();
+    for (answer, by) in [(Err("job_state_unknown"), 120..=130), (Ok(None), 70..=90)] {
+        let told: Told = Arc::new(Mutex::new(Ok(None)));
+        let mut live = Live::new(Board::default(), allowed("26.0", true), &STAYING);
+        let begins = [telling(&told), Nudge::Job(job(FIRST, "running"))];
+        after(&mut live, start, begins);
+        *told.lock().expect("told") = answer;
+        let mut now = start;
+        while let Some(wait) = live.wait() {
+            assert_eq!(live.badge(), 1);
+            now += wait;
+            assert!(now < start + Duration::from_secs(600), "it never ends");
+            live.step(now, || true);
+        }
+        assert!(by.contains(&now.duration_since(start).as_secs()));
+        assert_eq!((live.carried(), live.badge()), (None, 0));
+    }
+}
+
+#[test]
+fn each_step_tells_the_tray_and_the_dock() {
+    let follow = include_str!("activity.rs")
+        .split("\nfn follow(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the worker");
+    let step = follow.find("live.step(").expect("the step");
+    for call in [
+        "resident::refresh_job(app, &line)",
+        "brain_shell_native::dock_badge(badge)",
+    ] {
+        assert!(follow.find(call).is_some_and(|at| at > step), "{call}");
+    }
+}

@@ -174,6 +174,10 @@ pub fn activity_list() -> Result<Vec<String>, NativeError> {
         .ok_or_else(|| "native_out_invalid".into())
 }
 
+pub fn dock_badge(count: usize) -> Result<(), NativeError> {
+    call("dock.badge", &json!({ "count": count })).map(|_| ())
+}
+
 pub fn buffers_alive() -> Result<u64, NativeError> {
     call("anchor", &json!({}))?["alive"]
         .as_u64()
@@ -227,6 +231,7 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(surface_off(), Err("unsupported_platform".into()));
     assert_eq!(activity_list(), Err("unsupported_platform".into()));
     assert_eq!(activity_end_all(), Err("unsupported_platform".into()));
+    assert_eq!(dock_badge(1), Err("unsupported_platform".into()));
     assert_eq!(
         surface_configure(1, "a", None),
         Err("unsupported_platform".into())

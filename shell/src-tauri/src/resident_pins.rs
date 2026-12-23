@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use super::resident::{Close, close_policy, quit_label, resident_default, tray_items};
+use super::resident::{Close, close_policy, job_line, quit_label, resident_default, tray_items};
+use crate::jobs::Job;
 
 #[test]
 fn the_store_channel_hides_and_says_so_the_first_time() {
@@ -44,6 +45,77 @@ fn the_tray_holds_exactly_four_items_and_none_writes() {
         assert_eq!(items[1].label, "No activity");
         assert_eq!(items[3].label, quit_label(holds));
     }
+}
+
+fn running(kind: &str, state: &str, phase: &str, total: u64) -> Job {
+    Job {
+        id: "3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53".to_string(),
+        kind: kind.to_string(),
+        state: state.to_string(),
+        phase: phase.to_string(),
+        done: 12,
+        total,
+        message: "Plant the beans in May.".to_string(),
+        source: "shell".to_string(),
+        error: String::new(),
+        created_at: 1,
+        updated_at: 1,
+        finished_at: None,
+    }
+}
+
+#[test]
+fn the_tray_says_what_the_page_says_and_nothing_a_record_holds() {
+    assert_eq!(job_line(None), "No activity");
+    for (kind, state, phase, total, line) in [
+        (
+            "import",
+            "running",
+            "knowledge",
+            40,
+            "Import · knowledge: 12 of 40",
+        ),
+        ("reindex", "running", "embedding", 0, "Reindex · embedding"),
+        ("coding", "running", "", 40, "Coding · Running"),
+        (
+            "coding",
+            "running",
+            "Plant the beans",
+            40,
+            "Coding · Running",
+        ),
+        ("import", "queued", "knowledge", 40, "Import · Queued"),
+        (
+            "coding",
+            "waiting_approval",
+            "working",
+            40,
+            "Coding · Waiting for approval",
+        ),
+    ] {
+        assert_eq!(job_line(Some(&running(kind, state, phase, total))), line);
+    }
+}
+
+#[test]
+fn the_tray_uses_the_words_of_the_page() {
+    let words: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/lib/i18n/en.json")).expect("the catalog");
+    let word = |key: String| words[key.as_str()].as_str().expect("a word").to_owned();
+    for kind in ["import", "reindex", "coding"] {
+        for state in ["queued", "running", "waiting_approval"] {
+            let line = job_line(Some(&running(kind, state, "", 0)));
+            let kind = word(format!("jobs.kind.{kind}"));
+            let state = word(format!("jobs.state.{state}"));
+            assert_eq!(line, format!("{kind} · {state}"));
+        }
+    }
+    let progress = word("jobs.progress".to_owned())
+        .replace("{phase}", "knowledge")
+        .replace("{done}", "12")
+        .replace("{total}", "40");
+    let line = job_line(Some(&running("import", "running", "knowledge", 40)));
+    assert_eq!(line, format!("Import · {progress}"));
 }
 
 #[test]

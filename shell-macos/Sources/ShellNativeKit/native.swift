@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ServiceManagement
 import Synchronization
 
@@ -14,7 +14,7 @@ private let buffersAlive = Atomic<Int>(0)
 private let activityWait = DispatchTimeInterval.seconds(5)
 
 let ownOperations =
-    ["anchor", "capabilities", "settings.login_items"] + bookmarkOperations + surfaceOperations
+    ["anchor", "capabilities", "dock.badge", "settings.login_items"] + bookmarkOperations + surfaceOperations
     + indexOperations
 
 func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
@@ -23,6 +23,13 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
         return ["alive": buffersAlive.load(ordering: .relaxed)]
     case "capabilities":
         return ["live_activities": Kit27.liveActivities, "needs_macos_27_3": Kit27.needsMacOS273]
+    case "dock.badge":
+        guard args.count == 1, let count = args["count"] as? Int, count >= 0 else {
+            throw refusal("native_args_invalid", "a count is needed")
+        }
+        let label = count == 0 ? "" : String(count)
+        Task { @MainActor in NSApp?.dockTile.badgeLabel = label }
+        return ["label": label]
     case "settings.login_items":
         SMAppService.openSystemSettingsLoginItems()
         return [:]

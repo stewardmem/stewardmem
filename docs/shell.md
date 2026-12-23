@@ -525,7 +525,8 @@ processes in its bundle.
 ## The menu bar and `stewardmem://` links
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
-status line (**No activity**), **Settings…** and **Quit**. Closing the window
+status line (the running import, reindex or coding run as "Import · knowledge:
+12 of 40", or **No activity**), **Settings…** and **Quit**. Closing the window
 hides it and leaves StewardMem in the menu bar; **Show** or a click on the Dock
 icon brings it back. Settings → General → **Keep in the menu bar** turns this
 off, and then closing the window quits. In the App Store edition the first close
@@ -599,6 +600,11 @@ for you, never text from a record. The rules are in
 - Quitting ends it, also when the memory keeps running as a background service.
 - A start that macOS refuses is tried once for each job. With Live Activities
   switched off in System Settings nothing is tried and no error shows.
+
+The status line of the menu-bar item carries the same job on every version of
+macOS, also while the window is hidden. Below 27.3, or with Live Activities
+switched off, the Dock icon also shows a badge with the number of unfinished
+imports, reindexes and coding runs. A sync the app runs by itself is in neither.
 
 ## The terminal
 
