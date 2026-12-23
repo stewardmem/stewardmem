@@ -8,12 +8,37 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod signed_app;
 use signed_app::{build_server, person_token};
 
-/// A job stream held open by the app used to keep the kernel's graceful
-/// shutdown waiting until launchd sent SIGKILL, so the WAL checkpoint after
-/// the drain never ran. Once shutdown is announced every stream ends and the
-/// server finishes at once.
+async fn opened(addr: SocketAddr, token: &str, path: &str) -> tokio::net::TcpStream {
+    let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+    );
+    client.write_all(request.as_bytes()).await.expect("request");
+    let mut seen = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    while !String::from_utf8_lossy(&seen).contains("event: pending") {
+        let read = tokio::time::timeout(Duration::from_secs(20), client.read(&mut chunk))
+            .await
+            .expect("the stream answers in time")
+            .expect("read");
+        assert!(read > 0, "{path} closed before its first event");
+        seen.extend_from_slice(&chunk[..read]);
+    }
+    assert!(
+        String::from_utf8_lossy(&seen).starts_with("HTTP/1.1 200"),
+        "{path}"
+    );
+    client
+}
+
+/// A stream held open by the app (the job stream, the records mirror's
+/// subscription, the alert feed) used to keep the kernel's graceful shutdown
+/// waiting until launchd sent SIGKILL, so the WAL checkpoint after the drain
+/// never ran. Once shutdown is announced every stream ends and the server
+/// finishes at once. One test holds all three: the announcement is
+/// process-wide.
 #[tokio::test]
-async fn an_open_job_stream_ends_when_shutdown_is_announced() {
+async fn open_streams_end_when_shutdown_is_announced() {
     let srv = build_server();
     let token = person_token(&srv, "ada");
     let app = brain_server::server::router::app(srv.state.clone());
@@ -33,22 +58,10 @@ async fn an_open_job_stream_ends_when_shutdown_is_announced() {
         .await
     });
 
-    let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-    let request = format!(
-        "GET /jobs/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
-    );
-    client.write_all(request.as_bytes()).await.expect("request");
-    let mut seen = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    while !String::from_utf8_lossy(&seen).contains("event: pending") {
-        let read = tokio::time::timeout(Duration::from_secs(20), client.read(&mut chunk))
-            .await
-            .expect("the stream answers in time")
-            .expect("read");
-        assert!(read > 0, "the stream closed before its first event");
-        seen.extend_from_slice(&chunk[..read]);
+    let mut clients = Vec::new();
+    for path in ["/jobs/events", "/ump/subscribe", "/events"] {
+        clients.push((path, opened(addr, &token, path).await));
     }
-    assert!(String::from_utf8_lossy(&seen).starts_with("HTTP/1.1 200"));
 
     let announced_at = Instant::now();
     signal.send(()).expect("signal");
@@ -58,7 +71,10 @@ async fn an_open_job_stream_ends_when_shutdown_is_announced() {
         "the server was still draining an open stream after 3 s"
     );
     assert!(announced_at.elapsed() < Duration::from_secs(3));
-    let mut rest = Vec::new();
-    let closed = tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut rest)).await;
-    assert!(closed.is_ok(), "the client saw the stream end");
+    for (path, mut client) in clients {
+        let mut rest = Vec::new();
+        let closed =
+            tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "{path} did not end");
+    }
 }
