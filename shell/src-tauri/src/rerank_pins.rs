@@ -20,8 +20,8 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 
 use crate::rerank::{
     EnablePlan, MODEL_BASE_URL, MODEL_DIR_REL, MODEL_FILES, MODEL_ONNX_SHA256, MODEL_TOTAL_BYTES,
-    RERANK_MARKER, RerankDto, boot_wait_ms, enable_plan, marker_enabled, marker_json, spawn_env,
-    stage_model_with, staging_complete,
+    RERANK_MARKER, RerankDto, RerankOutcomeDto, boot_wait_ms, enable_plan, marker_enabled,
+    marker_json, put_back_on_failure, spawn_env, stage_model_with, staging_complete,
 };
 
 // ── the marker (the CHOICE) ────────────────────────────────────────────────
@@ -483,4 +483,79 @@ fn both_owned_postures_wait_with_the_rerank_aware_bound() {
             "{name} still waits with the fixed bound"
         );
     }
+}
+
+fn act(outcome: &str) -> RerankOutcomeDto {
+    RerankOutcomeDto {
+        outcome: outcome.to_string(),
+        posture: Some("service".to_string()),
+        detail: Some("the reloaded service did not answer".to_string()),
+        error: Some("serviceDidNotAnswer".to_string()),
+    }
+}
+
+/// A restart that failed after the choice was saved puts the old choice
+/// back and restarts once with it, so "Nothing changed" is true. When the
+/// old choice cannot be written back, the answer says the new one is saved.
+#[test]
+fn a_failed_restart_puts_the_previous_choice_back() {
+    let mut stored = Vec::new();
+    let mut restarts = 0;
+    let outcome = put_back_on_failure(
+        act("failed"),
+        || {
+            stored.push(false);
+            Ok(())
+        },
+        || {
+            restarts += 1;
+            act("restarted")
+        },
+    );
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!((stored, restarts), (vec![false], 1));
+    let detail = outcome.detail.expect("detail");
+    assert!(detail.contains("did not answer"), "{detail}");
+    assert!(detail.contains("previous choice was put back"), "{detail}");
+    assert_eq!(outcome.error.as_deref(), Some("serviceDidNotAnswer"));
+
+    let outcome = put_back_on_failure(act("failed"), || Ok(()), || act("failed"));
+    assert_eq!(outcome.outcome, "failed");
+    let detail = outcome.detail.expect("detail");
+    assert!(detail.contains("did not restart"), "{detail}");
+
+    let outcome = put_back_on_failure(
+        act("failed"),
+        || Err("read-only".to_string()),
+        || panic!("no restart without the old choice"),
+    );
+    assert_eq!(outcome.outcome, "saved");
+    assert!(outcome.detail.expect("detail").contains("read-only"));
+
+    for kept in ["restarted", "starting", "saved", "stopped", "refused"] {
+        let outcome = put_back_on_failure(
+            act(kept),
+            || panic!("{kept} keeps the choice"),
+            || panic!("{kept} is not restarted again"),
+        );
+        assert_eq!(outcome.outcome, kept);
+    }
+}
+
+#[test]
+fn every_restart_after_a_saved_choice_can_put_it_back() {
+    let source = include_str!("rerank.rs");
+    let restarts = source
+        .matches("restart(&posture, app, state, &config_dir)")
+        .count();
+    let guarded = source.matches("put_back_on_failure(\n").count()
+        + source.matches("put_back_on_failure(restart(").count();
+    assert_eq!(
+        restarts, 4,
+        "two arms save the choice, restart, and may restart again"
+    );
+    assert!(
+        guarded >= 2,
+        "each restart after a saved choice can put it back"
+    );
 }

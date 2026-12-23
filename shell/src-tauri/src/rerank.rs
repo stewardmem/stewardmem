@@ -459,7 +459,11 @@ pub fn rerank_set_enabled(
                     error: Some(error),
                 };
             }
-            restart(&posture, app, state, &config_dir)
+            put_back_on_failure(
+                restart(&posture, app, state, &config_dir),
+                || marker_store(&config_dir, marker_on),
+                || restart(&posture, app, state, &config_dir),
+            )
         }
         EnablePlan::MarkerRestart | EnablePlan::MarkerOffRestart => {
             if let Err(error) = marker_store(&config_dir, enable) {
@@ -470,8 +474,50 @@ pub fn rerank_set_enabled(
                     error: Some(error),
                 };
             }
-            restart(&posture, app, state, &config_dir)
+            put_back_on_failure(
+                restart(&posture, app, state, &config_dir),
+                || marker_store(&config_dir, marker_on),
+                || restart(&posture, app, state, &config_dir),
+            )
         }
+    }
+}
+
+pub fn put_back_on_failure(
+    outcome: RerankOutcomeDto,
+    store_previous: impl FnOnce() -> Result<(), String>,
+    restart_again: impl FnOnce() -> RerankOutcomeDto,
+) -> RerankOutcomeDto {
+    if outcome.outcome != "failed" {
+        return outcome;
+    }
+    let (verdict, put_back) = match store_previous() {
+        Err(error) => (
+            "saved",
+            format!("the previous choice could not be put back, so the new one is saved: {error}"),
+        ),
+        Ok(()) => {
+            let again = restart_again();
+            let note = match again.outcome.as_str() {
+                "restarted" | "starting" | "saved" => {
+                    "the previous choice was put back".to_string()
+                }
+                _ => format!(
+                    "the previous choice was put back, but the kernel did not restart: {}",
+                    again.error.or(again.detail).unwrap_or(again.outcome)
+                ),
+            };
+            ("failed", note)
+        }
+    };
+    let detail = match outcome.detail {
+        Some(detail) => format!("{detail}; {put_back}"),
+        None => put_back,
+    };
+    RerankOutcomeDto {
+        outcome: verdict.to_string(),
+        detail: Some(detail),
+        ..outcome
     }
 }
 
