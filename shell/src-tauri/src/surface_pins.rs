@@ -94,7 +94,9 @@ fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
     assert_eq!(access(&store, Some(8765), &data), unreadable);
     let token = data.join("surface.token");
     written(&token, 0o600, TOKEN);
-    let told = access(&store, Some(8765), &data).expect("told");
+    let told = access(&store, Some(8765), &data)
+        .expect("told")
+        .expect("on");
     assert_eq!((told.port, told.bearer.as_str()), (8765, TOKEN));
     assert_eq!(access(&store, None, &data), unknown);
     let nameless = Err("surface_store_unknown".to_string());
@@ -111,10 +113,11 @@ fn the_kit_reads_text_only_while_full_answers_are_on() {
     let reader = TOKEN.replace('5', "6");
     written(&data.join("surface.token"), 0o600, TOKEN);
     written(&text, 0o600, &reader);
-    let told = || access(&store, Some(8765), &data).map(|access| access.text_bearer);
+    let told = || access(&store, Some(8765), &data).map(|access| access.expect("on").text_bearer);
     assert_eq!(told(), Ok(None));
     for (searched, full_answers) in [(true, false), (false, true), (true, true), (false, false)] {
         let wanted = Settings {
+            intents: true,
             find: true,
             text: searched,
             full_answers,
@@ -124,6 +127,7 @@ fn the_kit_reads_text_only_while_full_answers_are_on() {
         assert_eq!(told(), Ok(expected), "{wanted:?}");
     }
     let full = Settings {
+        intents: true,
         find: true,
         text: false,
         full_answers: true,
@@ -317,6 +321,7 @@ fn a_text_credential_that_cannot_be_read_is_replaced() {
 fn turning_off_empties_the_index_whatever_the_revoke_says() {
     let dir = scratch("turn");
     let at = |find, text, full_answers| Settings {
+        intents: true,
         find,
         text,
         full_answers,
@@ -328,6 +333,7 @@ fn turning_off_empties_the_index_whatever_the_revoke_says() {
         turn(
             &dir,
             wanted,
+            || panic!("nothing turns the actions on here"),
             |on| {
                 acts.borrow_mut().push(format!("settle {on}"));
                 settled.get().map_err(str::to_string)
@@ -415,6 +421,7 @@ fn no_text_credential_is_minted_or_revoked_without_its_store() {
 fn the_settings_show_no_text_until_the_person_says_so() {
     let dir = scratch("settings");
     let first = Settings {
+        intents: true,
         find: true,
         text: false,
         full_answers: false,
@@ -423,6 +430,7 @@ fn the_settings_show_no_text_until_the_person_says_so() {
     assert!(!first.reads_text());
     for (text, full_answers) in [(true, false), (false, true), (true, true)] {
         let wanted = Settings {
+            intents: true,
             find: false,
             text,
             full_answers,
@@ -436,16 +444,112 @@ fn the_settings_show_no_text_until_the_person_says_so() {
     assert_eq!(mode & 0o777, 0o600);
     for wrong in [
         "{",
-        r#"{"find":true,"text":true}"#,
-        r#"{"find":true,"text":true,"full_answers":true,"more":1}"#,
+        r#"{"find":true,"text":true,"full_answers":true}"#,
+        r#"{"intents":false,"find":true,"text":true,"full_answers":true,"more":1}"#,
         &format!(
-            "{{\"find\":true,\"text\":true,\"full_answers\":true}}{}",
+            "{{\"intents\":false,\"find\":true,\"text\":true,\"full_answers\":true}}{}",
             " ".repeat(4096)
         ),
     ] {
         fs::write(&file, wrong).expect("spoil");
         assert_eq!(settings_in(&dir), first, "{wrong}");
     }
+}
+
+const ON: Settings = Settings {
+    intents: true,
+    find: true,
+    text: false,
+    full_answers: false,
+};
+
+#[test]
+fn intents_off_mints_no_credential() {
+    let dir = scratch("intents-off");
+    let out = dir.join("surface.token");
+    let store = Ok(dir.join("brain.db"));
+    let off = Settings {
+        intents: false,
+        full_answers: true,
+        ..ON
+    };
+    assert!(!off.reads_text(), "nobody is left to answer in full");
+    assert!(Settings { text: true, ..off }.reads_text());
+    let asked = Cell::new(0);
+    let minted = |settings| {
+        mint(
+            Path::new("/bin/brain-server"),
+            &out,
+            store.clone(),
+            settings,
+            |_| {
+                asked.set(asked.get() + 1);
+                written(&out, 0o600, TOKEN);
+                Ok(())
+            },
+        )
+    };
+    assert_eq!(save(&dir, off), Ok(()));
+    assert_eq!(minted(off), Ok(Minted::Kept));
+    assert_eq!((asked.get(), out.exists()), (0, false));
+
+    assert_eq!(minted(ON), Ok(Minted::Minted));
+    let text = dir.join("stewardmem-surface-text-00ff.token");
+    written(&text, 0o600, TOKEN);
+    assert_eq!(access(&store, Some(8765), &dir), Ok(None));
+    let nameless = Err("surface_store_unknown".to_string());
+    assert_eq!(
+        access(&nameless, None, &dir),
+        Ok(None),
+        "off needs no kernel"
+    );
+    assert_eq!(save(&dir, ON), Ok(()));
+    assert!(access(&store, Some(8765), &dir).is_ok_and(|told| told.is_some()));
+}
+
+#[test]
+fn turning_the_actions_on_mints_first_and_off_never_does() {
+    let dir = scratch("intents-turn");
+    let off = Settings {
+        intents: false,
+        ..ON
+    };
+    let acts = std::cell::RefCell::new(Vec::new());
+    let turned = |wanted, minted: Result<(), &'static str>| {
+        let done = turn(
+            &dir,
+            wanted,
+            || {
+                acts.borrow_mut().push("mint".to_string());
+                minted.map_err(str::to_string)
+            },
+            |on| {
+                acts.borrow_mut().push(format!("settle {on}"));
+                Ok(())
+            },
+            || Ok(()),
+        );
+        (done, acts.take())
+    };
+    let full = Settings {
+        full_answers: true,
+        ..off
+    };
+    assert_eq!(turned(off, Ok(())), (Ok(()), vec!["settle false".into()]));
+    assert_eq!(turned(full, Ok(())), (Ok(()), vec!["settle false".into()]));
+    let refused = Err("surface_token_unreadable".to_string());
+    let on = Settings {
+        intents: true,
+        ..full
+    };
+    assert_eq!(
+        turned(on, Err("surface_token_unreadable")),
+        (refused, vec!["mint".into()])
+    );
+    assert_eq!(settings_in(&dir), full, "a refused turn changes nothing");
+    let both = vec!["mint".to_string(), "settle true".to_string()];
+    assert_eq!(turned(on, Ok(())), (Ok(()), both));
+    assert_eq!(turned(full, Ok(())), (Ok(()), vec!["settle false".into()]));
 }
 
 #[test]
@@ -464,6 +568,7 @@ fn a_token_file_that_exists_is_never_minted_again() {
             Path::new("/bin/brain-server"),
             &out,
             Ok(dir.join("brain.db")),
+            ON,
             |_| {
                 spawned.set(spawned.get() + 1);
                 Ok(())
@@ -477,6 +582,7 @@ fn a_token_file_that_exists_is_never_minted_again() {
         Path::new("/bin/brain-server"),
         &out,
         Ok(dir.join("brain.db")),
+        ON,
         |_| {
             spawned.set(spawned.get() + 1);
             Ok(())
@@ -494,6 +600,7 @@ fn the_token_is_read_only_from_an_owner_only_file() {
         Path::new("/bin/brain-server"),
         &out,
         Ok(dir.join("brain.db")),
+        ON,
         |command| {
             written(
                 Path::new(flag(command, "--out").expect("out")),
@@ -515,6 +622,7 @@ fn the_token_is_read_only_from_an_owner_only_file() {
         Path::new("/bin/brain-server"),
         &loose,
         Ok(dir.join("brain.db")),
+        ON,
         |command| {
             written(
                 Path::new(flag(command, "--out").expect("out")),
@@ -530,6 +638,7 @@ fn the_token_is_read_only_from_an_owner_only_file() {
         Path::new("/bin/brain-server"),
         &dir.join("none.token"),
         Ok(dir.join("brain.db")),
+        ON,
         |_| Err("surface_token_unreadable: the grant ended with exit status: 1".to_string()),
     );
     assert!(failed.is_err_and(|code| code.starts_with("surface_token_unreadable")));
@@ -558,6 +667,7 @@ fn every_grant_names_its_store_and_none_runs_without_one() {
         Path::new("/bin/brain-server"),
         &dir.join("surface.token"),
         Ok(store.clone()),
+        ON,
         |command| {
             asked = Some(command.clone());
             Err("surface_token_unreadable: stubbed".to_string())
@@ -573,6 +683,7 @@ fn every_grant_names_its_store_and_none_runs_without_one() {
         Path::new("/bin/brain-server"),
         &dir.join("surface.token"),
         Err("surface_store_unknown".to_string()),
+        ON,
         |_| {
             spawned.set(true);
             Ok(())

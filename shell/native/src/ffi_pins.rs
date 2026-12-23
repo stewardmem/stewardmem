@@ -147,6 +147,7 @@ fn a_folder_bookmark_round_trips_and_access_stops_by_id() {
 #[test]
 fn the_kit_takes_a_kernel_and_refuses_a_bearer_that_is_not_one_word() {
     let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert_eq!(crate::surface_off(), Ok(()));
     assert_eq!(crate::surface_configure(8765, "a-bearer", None), Ok(()));
     assert_eq!(
         crate::surface_configure(8765, "a-bearer", Some("another")),

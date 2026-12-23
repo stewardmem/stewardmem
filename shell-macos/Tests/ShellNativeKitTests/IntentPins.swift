@@ -204,12 +204,29 @@ extension KernelPins {
             #expect(said(SurfaceRefusal.kernelDown.localizedStringResource)
                 == "StewardMem is still starting. Try again in a moment.")
             let asleep = try StubKernel.answering(["/health": StubKernel.Answer(down: true)])
-            Surface.current.withLock { $0 = asleep }
+            Surface.current.withLock { $0 = .success(asleep) }
             defer { Surface.current.withLock { $0 = nil } }
             let waking = Task { try await Surface.ready(within: .seconds(5), every: .milliseconds(5)) }
             try await Task.sleep(for: .milliseconds(40))
             StubKernel.answers.withLock { $0 = ["/health": StubKernel.Answer(body: Data("{}".utf8))] }
             _ = try await waking.value
+        }
+
+        @Test func an_action_says_the_surface_is_off_and_a_spotlight_result_still_opens() async throws {
+            _ = try StubKernel.answering(["/health": StubKernel.Answer(body: Data("{}".utf8))])
+            defer { Surface.current.withLock { $0 = nil } }
+            #expect(answered { try perform("surface.configure", ["port": 9, "bearer": "abc"]) }["ok"] as? Bool == true)
+            #expect(answered { try perform("surface.off", [:]) }["ok"] as? Bool == true)
+            let started = ContinuousClock.now
+            #expect(await code { try await Surface.ready() } == "surface_off")
+            #expect(await code { try await RecordQuery().entities(matching: "garden") } == "surface_off")
+            #expect(ContinuousClock.now - started < .seconds(1))
+            #expect(said(SurfaceRefusal.off.localizedStringResource)
+                == "Shortcuts and Siri are turned off for StewardMem. You can turn them on in its settings.")
+            let bare = try await RecordQuery().entities(for: ["42", "x", "0"])
+            #expect(bare.map(\.id) == ["42"])
+            #expect(bare.allSatisfy { $0.title.isEmpty && $0.topics.isEmpty && $0.observed == nil && !$0.isPersons })
+            #expect(StubKernel.told.withLock { $0.isEmpty })
         }
 
         @available(macOS 26.0, *)

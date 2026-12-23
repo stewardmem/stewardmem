@@ -304,6 +304,24 @@ removed and how many it left. The section refreshes when a `mirror` job
 finishes. The store edition shows one line instead: the copy is available
 on the direct download.
 
+### Siri & Spotlight
+
+Settings > General > Siri & Spotlight has four switches and a line that says
+how many records are in Spotlight, or that Spotlight is full and shows titles
+only. **Let Shortcuts and Siri use StewardMem** and **Let Spotlight find my
+records** start on; **Let Spotlight search the text of my records** and **Full
+answers in Shortcuts and Siri** start off. `surface_status` reads them and
+`surface_set` writes them, to `surface.json` in the app data folder. A switch
+that could not be turned goes back, and the reason is named.
+
+With **Let Shortcuts and Siri use StewardMem** off the core mints no first
+credential and hands the kit none (`surface.off`), and **Full answers** counts
+as off. An action that would find or save says that it is turned off
+(`surface_off`); opening StewardMem, a record or a search still works, because
+those only open the app. Spotlight has its own switch. It reads titles with
+the first credential, so if that was never minted it stays empty until the
+actions are turned on once.
+
 ### The system surfaces' credential
 
 Spotlight, Shortcuts and Siri reach the kernel with a credential of their
@@ -320,10 +338,10 @@ core cannot name the store (`surface_store_unknown`) and runs nothing; a
 token file that is not the person's alone, or that cannot be read, is
 `surface_token_unreadable`.
 
-That credential reads titles, dates and topics, and no text. A second one reads text, and exists
-only while the person has **Full answers** or **Let Spotlight search the
-text** on. `surface_set` writes the settings to `surface.json` in the app data
-folder and mints or revokes it: `--principal-grant` with the role
+That credential reads titles, dates and topics, and no text. A second one reads
+text, and exists only while **Full answers in Shortcuts and Siri** or **Let
+Spotlight search the text of my records** is on. `surface_set` mints or revokes
+it: `--principal-grant` with the role
 `surface-text`, `--manages loopback` (the owner stamp of the person's own
 records), and the two read routes `/ump/recall` and `/ump/memory/{id}`; when
 both settings are off, `--principal-revoke`, and the file is deleted. Each act
@@ -349,7 +367,7 @@ note, save a note, search in StewardMem (macOS 27) and add a dated journal entry
 StewardMem", "Save this to StewardMem" and "Open StewardMem", in the app's five
 languages (`shell-macos/AppShortcuts.xcstrings`). A
 shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
-record. A find answers with the title; with **Full answers** on, the core also
+record. A find answers with the title; with **Full answers in Shortcuts and Siri** on, the core also
 hands the kit the text credential, and the answer adds at most the first 200
 characters of the person's own record. Everything saved goes to the review
 queue (`POST /ump/remember`): text, a link or a plain text file, together at

@@ -7,7 +7,7 @@ private let answerWait: TimeInterval = 10
 private let healthWait: TimeInterval = 2
 private let startWait = Duration.seconds(10)
 
-let surfaceOperations = ["surface.configure"]
+let surfaceOperations = ["surface.configure", "surface.off"]
 
 let redacted = "[redacted]"
 
@@ -17,6 +17,10 @@ struct SurfaceRefusal: Error, Equatable, CustomLocalizedStringResourceConvertibl
 
     static let kernelDown = SurfaceRefusal(
         code: "surface_kernel_down", localizedStringResource: "StewardMem is still starting. Try again in a moment.")
+    static let off = SurfaceRefusal(
+        code: "surface_off",
+        localizedStringResource:
+            "Shortcuts and Siri are turned off for StewardMem. You can turn them on in its settings.")
     static let refused = SurfaceRefusal(
         code: "surface_refused", localizedStringResource: "StewardMem could not do that. Open StewardMem and try there.")
     static let empty = SurfaceRefusal(
@@ -39,7 +43,7 @@ private final class StayPut: NSObject, URLSessionTaskDelegate {
 }
 
 struct Surface: Sendable {
-    static let current = Mutex<Surface?>(nil)
+    static let current = Mutex<Result<Surface, SurfaceRefusal>?>(nil)
 
     private let port: Int
     private let bearer: String
@@ -70,7 +74,7 @@ struct Surface: Sendable {
     ) async throws -> Surface {
         let end = ContinuousClock.now + wait
         repeat {
-            if let surface = current.withLock({ $0 }),
+            if let surface = try current.withLock({ $0 })?.get(),
                 (try? await surface.ask("/health", waiting: healthWait)) != nil
             {
                 return surface
@@ -120,8 +124,9 @@ struct Surface: Sendable {
     }
 }
 
-func performSurface(_ args: [String: Any]) throws -> [String: Any] {
-    let surface = try Surface(args)
-    Surface.current.withLock { $0 = surface }
+func performSurface(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
+    let told: Result<Surface, SurfaceRefusal> =
+        op == "surface.off" ? .failure(.off) : .success(try Surface(args))
+    Surface.current.withLock { $0 = told }
     return [:]
 }

@@ -1278,7 +1278,13 @@ describe('the envelope law', () => {
 		// two sentences before the picker, the store's absence line) and 13
 		// keys × five locales → 1_874_557 (+2,827), measured on two builds.
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_874_557;
+		//
+		// AND AGAIN (2026-12-23, M27-6, Siri & Spotlight): Settings ›
+		// General's four switches with a sentence each, the line that says
+		// how much is in Spotlight, the refusal line, and 11 keys × five
+		// locales → 1_876_960 (+2,403), measured on two builds. Named act,
+		// midpoint moves.
+		const R0_BASELINE = 1_876_960;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

@@ -127,9 +127,10 @@ pub(crate) fn mint(
     sidecar: &Path,
     out: &Path,
     store: Result<PathBuf, String>,
+    settings: Settings,
     spawn: impl FnOnce(&SidecarCommand) -> Result<(), String>,
 ) -> Result<Minted, String> {
-    if fs::symlink_metadata(out).is_ok() {
+    if !settings.intents || fs::symlink_metadata(out).is_ok() {
         return Ok(Minted::Kept);
     }
     spawn(&grant_command(sidecar, &store?, out))?;
@@ -156,29 +157,38 @@ pub(crate) fn access(
     store: &Result<PathBuf, String>,
     port: Option<u16>,
     data: &Path,
-) -> Result<Access, String> {
+) -> Result<Option<Access>, String> {
+    let settings = settings_in(data);
+    if !settings.intents {
+        return Ok(None);
+    }
     store.as_ref().map_err(String::clone)?;
-    Ok(Access {
+    Ok(Some(Access {
         port: port.ok_or(STORE_UNKNOWN)?,
         bearer: bearer(&data.join(TOKEN_FILE))?,
-        text_bearer: settings_in(data)
-            .full_answers
+        text_bearer: settings
+            .answers_in_full()
             .then(|| text_token(data).and_then(|path| bearer(&path).ok()))
             .flatten(),
-    })
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    pub intents: bool,
     pub find: bool,
     pub text: bool,
     pub full_answers: bool,
 }
 
 impl Settings {
+    fn answers_in_full(self) -> bool {
+        self.intents && self.full_answers
+    }
+
     pub(crate) fn reads_text(self) -> bool {
-        self.text || self.full_answers
+        self.text || self.answers_in_full()
     }
 }
 
@@ -186,6 +196,7 @@ pub(crate) fn settings_in(data: &Path) -> Settings {
     read_capped(&data.join(SETTINGS_FILE), MAX_SETTINGS_BYTES)
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Settings {
+            intents: true,
             find: true,
             text: false,
             full_answers: false,
@@ -347,12 +358,13 @@ impl Place {
         })
     }
 
-    fn mint(&self) -> Result<Minted, String> {
+    fn mint(&self, settings: Settings) -> Result<Minted, String> {
         let grant = |command: &SidecarCommand| run(command, TOKEN_UNREADABLE);
         mint(
             &self.sidecar,
             &self.data.join(TOKEN_FILE),
             self.store.clone(),
+            settings,
             grant,
         )
     }
@@ -384,12 +396,14 @@ impl Place {
 
     fn tell_the_kit(&self) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
-        let access = access(&self.store, port, &self.data)?;
-        brain_shell_native::surface_configure(
-            access.port,
-            &access.bearer,
-            access.text_bearer.as_deref(),
-        )
+        match access(&self.store, port, &self.data)? {
+            Some(access) => brain_shell_native::surface_configure(
+                access.port,
+                &access.bearer,
+                access.text_bearer.as_deref(),
+            ),
+            None => brain_shell_native::surface_off(),
+        }
         .map_err(|error| error.code)
     }
 
@@ -405,11 +419,15 @@ impl Place {
 pub(crate) fn turn(
     data: &Path,
     wanted: Settings,
+    mint: impl FnOnce() -> Result<(), String>,
     settle: impl Fn(bool) -> Result<(), String>,
     withdraw: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let before = settings_in(data);
-    let more = wanted.text && !before.text || wanted.full_answers && !before.full_answers;
+    let more = wanted.text && !before.text || wanted.answers_in_full() && !before.answers_in_full();
+    if wanted.intents && !before.intents {
+        mint()?;
+    }
     if more {
         settle(true)?;
     }
@@ -445,7 +463,10 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
             let settings = settings_in(&place.data);
             let withdrawn = spotlight::withdraw(&place.data, settings);
             let (minted, settled) = if first {
-                (place.mint(), place.settle_text(settings.reads_text()))
+                (
+                    place.mint(settings),
+                    place.settle_text(settings.reads_text()),
+                )
             } else {
                 (Ok(Minted::Kept), Ok(()))
             };
@@ -502,6 +523,7 @@ pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, S
         let turned = turn(
             &place.data,
             settings,
+            || place.mint(settings).map(drop),
             |wanted| place.settle_text(wanted),
             || spotlight::withdraw(&place.data, settings),
         );

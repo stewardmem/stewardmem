@@ -65,6 +65,10 @@ public struct RecordEntity: IndexedEntity {
             isPersons: owner.map(persons.contains) == true && record["untrusted"] as? Bool != true)
     }
 
+    init(unread id: String) {
+        self.init(id: id, title: "", topics: [], dates: [], excerpt: nil, isPersons: false)
+    }
+
     init?(indexed told: [String: Any]) {
         guard let id = told["id"] as? String, isRow(id), let title = told["title"] as? String,
             let topics = told["topics"] as? [String], topics.count <= maxTopics
@@ -93,7 +97,11 @@ public struct RecordQuery: EntityStringQuery {
     public init() {}
 
     public func entities(for identifiers: [String]) async throws -> [RecordEntity] {
-        try await Self.records(identifiers, from: Surface.ready())
+        do {
+            return try await Self.records(identifiers, from: Surface.ready())
+        } catch let refusal as SurfaceRefusal where refusal == .off {
+            return identifiers.prefix(maxAsked).filter(isRow).map(RecordEntity.init(unread:))
+        }
     }
 
     public func entities(matching string: String) async throws -> [RecordEntity] {

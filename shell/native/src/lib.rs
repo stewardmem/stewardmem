@@ -100,6 +100,10 @@ pub fn surface_configure(
     call("surface.configure", &told).map(|_| ())
 }
 
+pub fn surface_off() -> Result<(), NativeError> {
+    call("surface.off", &json!({})).map(|_| ())
+}
+
 pub fn index_state() -> Result<bool, NativeError> {
     call("index.state", &json!({}))?["reindex"]
         .as_bool()
@@ -168,6 +172,7 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(access_stop("a"), Err("unsupported_platform".into()));
     assert_eq!(index_state(), Err("unsupported_platform".into()));
     assert_eq!(index_clear(), Err("unsupported_platform".into()));
+    assert_eq!(surface_off(), Err("unsupported_platform".into()));
     assert_eq!(
         surface_configure(1, "a", None),
         Err("unsupported_platform".into())

@@ -27,8 +27,8 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
         return [:]
     case _ where bookmarkOperations.contains(op):
         return try performBookmark(op, args)
-    case "surface.configure":
-        return try performSurface(args)
+    case _ where surfaceOperations.contains(op):
+        return try performSurface(op, args)
     case _ where indexOperations.contains(op):
         return try performIndex(op, args)
     default:
