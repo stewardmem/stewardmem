@@ -384,7 +384,7 @@ pub fn rerank_posture(app: &tauri::AppHandle) -> RerankDto {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RerankOutcomeDto {
-    pub outcome: String, // "restarted" | "refused" | "failed"
+    pub outcome: String, // "restarted" | "starting" | "saved" | "stopped" | "refused" | "failed"
     pub posture: Option<String>,
     pub detail: Option<String>,
     pub error: Option<String>,
@@ -492,14 +492,57 @@ fn restart(
     let report = sidecar::shutdown(state);
     let consent = false; // consent was granted long ago — the marker exists; start re-reads it
     let status = sidecar::start(app, state, consent);
+    app_restart_outcome(posture, &status, report.kill_error.as_deref())
+}
+
+pub fn app_restart_outcome(
+    posture: &str,
+    status: &sidecar::StatusDto,
+    kill_error: Option<&str>,
+) -> RerankOutcomeDto {
+    let version = status.version.as_deref().unwrap_or("unknown");
+    let (outcome, detail, error) = match status.state.as_str() {
+        "started" => (
+            "restarted",
+            format!("the kernel restarted and answers with API version {version}"),
+            None,
+        ),
+        "starting" => (
+            "starting",
+            format!(
+                "the kernel restarted and is still starting after {} ms",
+                status.waited_ms.unwrap_or(0)
+            ),
+            None,
+        ),
+        "alreadyRunning" => (
+            "saved",
+            "another kernel answers on this port; the choice applies when the app next starts its own kernel".to_string(),
+            None,
+        ),
+        state => (
+            "failed",
+            format!(
+                "the kernel did not start again ({state}: {})",
+                status.kind.as_deref().unwrap_or("unknown")
+            ),
+            Some(
+                status
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| state.to_string()),
+            ),
+        ),
+    };
+    let detail = match kill_error {
+        Some(kill) => format!("{detail}; the old kernel could not be stopped: {kill}"),
+        None => detail,
+    };
     RerankOutcomeDto {
-        outcome: "restarted".to_string(),
+        outcome: outcome.to_string(),
         posture: Some(posture.to_string()),
-        detail: Some(format!(
-            "kernel restarted (kill_error: {:?}; kernel state: {})",
-            report.kill_error, status.state
-        )),
-        error: None,
+        detail: Some(detail),
+        error,
     }
 }
 
@@ -515,7 +558,7 @@ pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> R
             None,
         ),
         EnvReload::NotInstalled => (
-            "failed",
+            "saved",
             "the background service is not installed; its install will carry the choice"
                 .to_string(),
             None,
@@ -526,14 +569,14 @@ pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> R
             Some(error),
         ),
         EnvReload::NotReloaded(error) => (
-            "failed",
+            "saved",
             format!(
-                "the plist now has reranking {switch}, but the running service was not reloaded and keeps its old setting"
+                "the plist now has reranking {switch}, but the running service was not reloaded and keeps its old setting until it next starts"
             ),
             Some(error),
         ),
         EnvReload::Stopped(error) => (
-            "failed",
+            "stopped",
             "the background service was stopped and did not start again".to_string(),
             Some(error),
         ),
@@ -543,6 +586,13 @@ pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> R
                 "the background service was reloaded with reranking {switch} but did not answer as expected"
             ),
             Some(error),
+        ),
+        EnvReload::Starting { waited_ms } => (
+            "starting",
+            format!(
+                "the background service was reloaded with reranking {switch} and is still starting after {waited_ms} ms"
+            ),
+            None,
         ),
     };
     RerankOutcomeDto {

@@ -191,7 +191,7 @@ Choosing the app posture makes no read.
 
 The app changes its background service in five ways: install, reload (a
 rerank change rewrites the plist), kickstart (the folder restart), uninstall,
-and the repair a moved app makes at launch. They never overlap. Each one waits
+and the repair at launch. They never overlap. Each one waits
 until the one before it has finished, including that one's wait for the
 service to answer, so the window's start check can no longer bootstrap the
 agent in the gap between a reload's bootout and its bootstrap. An install
@@ -201,6 +201,29 @@ it is the one launchd runs under the app's own label (the listener's pid from
 `com.stewardmem.shell.service`); then it says the service is already
 installed. An install that finds the agent loaded waits for it to answer with
 the sealed version before it says so, and names a service that does not.
+
+Every wait for the service is 30 s, or 60 s while reranking is on. A wait
+that runs out while `launchctl list` still shows the agent's pid is
+`starting`: the kernel is loading (a cold boot of a 4-core VM took 32 to
+38 s with reranking on), so it is never a failure and never booted out. An
+install boots its agent out only when it answers with another version or
+has exited.
+
+The service plist follows one rule: whenever the app writes a plist whose
+bytes differ from the installed file, it reloads the agent (bootout, then
+bootstrap), because launchd keeps the definition it loaded. A byte-identical
+plist is left alone and launchctl is not called. The repair at launch
+applies the rule to every difference, not only a moved app, and refuses a
+program outside a StewardMem bundle as before; an install over a loaded
+agent applies it instead of rewriting the file silently. This is how an
+installed service picks up a key a newer app adds, at the app's next launch.
+
+The service and the app's own kernel get the same nine environment keys.
+The ninth, added on purpose, is `BRAIN_CAPACITY_TARGET=desktop`: without it
+the kernel runs the small-device envelope (10,000 documents, a 512 MiB
+database, a 512 MiB memory watchdog), refuses writes past it with 507 and
+logs an error on every watchdog tick once the reranker loads (620 to 660 MiB
+in the VM). The desktop envelope is 50,000 documents, 2 GiB and 1,024 MiB.
 
 Settings › Import lists the folders the person picked, with **Add a
 folder…** and **Import the folders**. Each import ends with one sentence:

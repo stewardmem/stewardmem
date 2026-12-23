@@ -21,12 +21,14 @@
 //! 2. **The program is the bundle's own sealed sidecar** — the CURRENT
 //!    absolute path at install time. No copy, no staging, nothing that can
 //!    drift. An app update replaces the bundle in place at the same path,
-//!    so the plist's path survives every update; a moved app repairs the
-//!    plist when it next opens (`repair_moved_program`: the plist is
-//!    regenerated from the current path, then the agent is booted out and
-//!    bootstrapped again, because launchd keeps the definition it loaded).
+//!    so the plist's path survives every update. Whenever the app writes a
+//!    plist whose bytes differ from the installed file (a moved app, a
+//!    changed rerank choice, a key a newer app adds), it reloads the agent:
+//!    booted out and bootstrapped again, because launchd keeps the
+//!    definition it loaded. At launch that is `repair_service_plist`; a
+//!    byte-identical plist is left alone and launchctl is never called.
 //! 3. **The env is the spawn allowlist.** The plist's
-//!    `EnvironmentVariables` is byte-for-byte the EIGHT keys that
+//!    `EnvironmentVariables` is byte-for-byte the NINE keys that
 //!    `sidecar::command_spec` derives — one allowlist implementation, two
 //!    consumers (the spawned child and the launchd agent). No secret ever
 //!    rides the plist: the token travels by reference (`AUTH_TOKEN_FILE`).
@@ -99,16 +101,18 @@ fn service_paths(app: &tauri::AppHandle) -> Result<ServicePaths, ServiceError> {
     })
 }
 
-pub fn repair_after_move(app: &tauri::AppHandle) {
+pub fn repair_at_launch(app: &tauri::AppHandle) {
     let repaired = service_paths(app)
-        .and_then(|paths| repair_moved_program(&paths, &mut run_launchctl, &mut uid));
+        .and_then(|paths| repair_service_plist(&paths, &mut run_launchctl, &mut uid));
     match repaired {
-        Ok(ProgramRepair::Repaired { from, to }) => {
-            eprintln!("shell: the service ran {from} and now runs {to}");
+        Ok(PlistRepair::Reloaded { from, to }) => {
+            eprintln!(
+                "shell: the service plist changed and the agent was reloaded ({from} to {to})"
+            );
         }
         Ok(_) => {}
         Err(error) => eprintln!(
-            "shell: the service's program was not repaired ({}): {error}",
+            "shell: the service plist was not repaired ({}): {error}",
             error.kind()
         ),
     }
@@ -486,7 +490,7 @@ fn xml_escape(value: &str) -> String {
 }
 
 /// The LaunchAgent plist, GENERATED at install time. The env is exactly the
-/// spawn allowlist's eight keys (`command_spec`'s output, verbatim), the
+/// spawn allowlist's nine keys (`command_spec`'s output, verbatim), the
 /// program is the bundle's own sidecar at its current absolute path, the
 /// agent names the app it belongs to (`AssociatedBundleIdentifiers`), and no
 /// secret rides the file — the token travels by reference.
@@ -530,7 +534,7 @@ pub fn plist_xml(label: &str, program: &Path, env: &[(String, String)], log_path
     out
 }
 
-/// The spawn allowlist for the SERVICE kernel: the same eight keys the
+/// The spawn allowlist for the SERVICE kernel: the same nine keys the
 /// app-spawned child gets, pointed at the service root. One allowlist
 /// implementation, two consumers.
 pub fn service_command_spec(sidecar: &Path, service_root: &Path) -> SidecarCommand {
@@ -564,7 +568,7 @@ pub fn service_command_spec_with_rerank(
 /// the kill flag kills and restarts under the SAME label. launchd does not
 /// re-read the plist here, so a changed environment needs
 /// `service_reload_env` (bootout, then bootstrap).
-pub fn service_kickstart(app: &tauri::AppHandle) -> Result<String, ServiceError> {
+pub fn service_kickstart(app: &tauri::AppHandle) -> Result<Started, ServiceError> {
     let paths = service_paths(app)?;
     kickstart_service(&paths, &mut run_launchctl, &mut uid, &mut |expected| {
         wait_for_service(&paths, expected)
@@ -584,12 +588,14 @@ pub fn kickstart_service(
     run: LaunchctlRun<'_>,
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
     wait: WaitFn<'_>,
-) -> Result<String, ServiceError> {
+) -> Result<Started, ServiceError> {
     let _turn = lifecycle_turn();
     let expected = sealed_version(paths)?;
     let uid = uid()?;
     match run(&kickstart_args(uid)) {
-        Ok(result) if result.ok => answered(wait(&expected)),
+        Ok(result) if result.ok => {
+            settle(wait(&expected), run).map_err(|unsettled| unsettled.error)
+        }
         Ok(result) => Err(launchctl_refused("kickstart", result.stderr)),
         Err(stderr) => Err(launchctl_refused("kickstart", stderr)),
     }
@@ -793,6 +799,23 @@ impl InstallDto {
         }
     }
 
+    fn already_installed(plist_path: &Path) -> Self {
+        Self {
+            outcome: "alreadyInstalled".to_string(),
+            expected: None,
+            observed: None,
+            ..Self::installed(plist_path, "")
+        }
+    }
+
+    fn starting(plist_path: &Path, version: &str) -> Self {
+        Self {
+            outcome: "starting".to_string(),
+            observed: None,
+            ..Self::installed(plist_path, version)
+        }
+    }
+
     fn installed(plist_path: &Path, version: &str) -> Self {
         Self {
             outcome: "installed".to_string(),
@@ -936,78 +959,97 @@ pub fn install_with_paths(
         });
     }
 
-    // 5. The plist: generated from the CURRENT bundle path, atomically. The
+    // 5. The plist: generated from the CURRENT bundle path, atomically, and
+    //    written only when its bytes differ from the installed file. The
     //    LaunchAgents directory exists on every macOS home, but a missing
     //    directory is created (a named write-set location), never assumed.
-    let plist_path = match write_service_plist(paths) {
-        Ok(plist_path) => plist_path,
+    let (plist_path, changed) = match refresh_service_plist(paths) {
+        Ok(refreshed) => refreshed,
         Err(error) => return InstallDto::refused(error),
     };
 
-    // 6. Idempotency: an agent ALREADY bootstrapped under our label is
-    //    named as such — the plist above was still rewritten (the file
-    //    names the current program for launchd's next load; a moved app's
-    //    reload is `repair_moved_program`), but no second bootstrap is
-    //    attempted and no refusal is invented.
-    if agent_loaded(&mut *run, uid) {
-        return answered(wait(&provenance.x_api_version)).map_or_else(
-            |error| InstallDto {
-                stopped_app_kernel,
-                ..InstallDto::refused(error)
-            },
-            |_| InstallDto {
-                outcome: "alreadyInstalled".to_string(),
-                service_label: Some(SERVICE_LABEL.to_string()),
-                plist_path: Some(plist_path.display().to_string()),
-                stopped_app_kernel,
-                holder: None,
-                expected: None,
-                observed: None,
-                kind: None,
-                error: None,
-            },
-        );
+    // 6. Idempotency: an agent ALREADY bootstrapped under our label from
+    //    the plist this app writes is named as such — no second bootstrap,
+    //    no refusal invented, and an agent this call did not start is never
+    //    booted out. A changed plist reloads the agent instead.
+    let loaded = agent_loaded(&mut *run, uid);
+    if loaded && !changed {
+        let dto = match settle(wait(&provenance.x_api_version), run) {
+            Ok(Started::Answered { .. }) => InstallDto::already_installed(&plist_path),
+            Ok(Started::Starting { .. }) => {
+                InstallDto::starting(&plist_path, &provenance.x_api_version)
+            }
+            Err(unsettled) => InstallDto::refused(unsettled.error),
+        };
+        return InstallDto {
+            stopped_app_kernel,
+            ..dto
+        };
     }
 
-    // 7. Bootstrap the agent (the verbs install-service.sh proves daily).
-    let bootstrap = bootstrap_args(uid, &plist_path);
-    match run(&bootstrap) {
-        Ok(result) if result.ok => {}
-        Ok(result) => {
-            return InstallDto::refused(ServiceError::Launchctl {
-                verb: "bootstrap".to_string(),
-                stderr: result.stderr,
-            });
-        }
-        Err(error) => {
-            return InstallDto::refused(ServiceError::Launchctl {
-                verb: "bootstrap".to_string(),
-                stderr: error,
-            });
-        }
+    // 7. Bootstrap the agent (the verbs install-service.sh proves daily),
+    //    after a bootout when launchd still holds the old definition.
+    let started = if loaded {
+        reload_agent(&mut *run, uid, &plist_path)
+    } else {
+        start_agent(&mut *run, uid, &plist_path)
+    };
+    if let Err(error) = started {
+        return InstallDto {
+            stopped_app_kernel,
+            ..InstallDto::refused(error)
+        };
     }
 
     // 8. The version gate is the belt: the SERVED version against the seal,
-    //    both named on a mismatch, the failed agent booted out (best-effort)
-    //    so the machine is not left flapping on a dead program path.
-    let bootout = |run: LaunchctlRun<'_>| {
-        let _ = run(&bootout_args(uid));
-    };
-    let refused = |error: ServiceError| {
-        let mut dto = InstallDto::refused(error);
-        dto.stopped_app_kernel = stopped_app_kernel;
-        dto
-    };
-    match answered(wait(&provenance.x_api_version)) {
-        Ok(version) => {
-            let mut dto = InstallDto::installed(&plist_path, &version);
-            dto.stopped_app_kernel = stopped_app_kernel;
-            dto
+    //    both named on a mismatch. A mismatched or exited agent is booted out
+    //    (best-effort) so the machine is not left flapping on a dead program
+    //    path; an agent launchd still runs is starting, and stays.
+    let dto = match settle(wait(&provenance.x_api_version), &mut *run) {
+        Ok(Started::Answered { .. }) if loaded => InstallDto::already_installed(&plist_path),
+        Ok(Started::Answered { version }) => InstallDto::installed(&plist_path, &version),
+        Ok(Started::Starting { .. }) => {
+            InstallDto::starting(&plist_path, &provenance.x_api_version)
         }
-        Err(error) => {
-            bootout(run);
-            refused(error)
+        Err(unsettled) => {
+            if unsettled.boot_out {
+                let _ = run(&bootout_args(uid));
+            }
+            InstallDto::refused(unsettled.error)
         }
+    };
+    InstallDto {
+        stopped_app_kernel,
+        ..dto
+    }
+}
+
+struct Unsettled {
+    error: ServiceError,
+    boot_out: bool,
+}
+
+fn settle(outcome: WaitOutcome, run: LaunchctlRun<'_>) -> Result<Started, Unsettled> {
+    let timed_out = matches!(outcome, WaitOutcome::Timeout { .. });
+    let error = match answered(outcome) {
+        Ok(version) => return Ok(Started::Answered { version }),
+        Err(error @ ServiceError::VersionMismatch { .. }) => {
+            return Err(Unsettled {
+                error,
+                boot_out: true,
+            });
+        }
+        Err(error) => error,
+    };
+    let running = agent_pid(run).is_some();
+    match error {
+        ServiceError::ServiceDidNotAnswer { waited_ms, .. } if timed_out && running => {
+            Ok(Started::Starting { waited_ms })
+        }
+        error => Err(Unsettled {
+            error,
+            boot_out: !running,
+        }),
     }
 }
 
@@ -1024,7 +1066,21 @@ fn answered(outcome: WaitOutcome) -> Result<String, ServiceError> {
         WaitOutcome::Timeout { waited_ms, last } => {
             Err(ServiceError::ServiceDidNotAnswer { waited_ms, last })
         }
+        WaitOutcome::Exited {
+            waited_ms,
+            exit,
+            last,
+        } => Err(ServiceError::ServiceDidNotAnswer {
+            waited_ms,
+            last: format!("{last}; exited with {exit}"),
+        }),
     }
+}
+
+fn service_plist(paths: &ServicePaths) -> String {
+    let spec =
+        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path())
 }
 
 fn write_service_plist(paths: &ServicePaths) -> Result<PathBuf, ServiceError> {
@@ -1032,12 +1088,18 @@ fn write_service_plist(paths: &ServicePaths) -> Result<PathBuf, ServiceError> {
         path: paths.launch_agents_dir.display().to_string(),
         reason: error.to_string(),
     })?;
-    let spec =
-        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
-    let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
     let plist_path = paths.plist_path();
-    write_plist_atomic(&plist_path, &xml)?;
+    write_plist_atomic(&plist_path, &service_plist(paths))?;
     Ok(plist_path)
+}
+
+fn refresh_service_plist(paths: &ServicePaths) -> Result<(PathBuf, bool), ServiceError> {
+    let plist_path = paths.plist_path();
+    let installed = read_plist_bounded(&plist_path).ok().flatten();
+    if installed.is_some_and(|xml| xml == service_plist(paths)) {
+        return Ok((plist_path, false));
+    }
+    write_service_plist(paths).map(|plist_path| (plist_path, true))
 }
 
 fn agent_loaded(run: LaunchctlRun<'_>, uid: u32) -> bool {
@@ -1079,11 +1141,11 @@ fn reload_agent(run: LaunchctlRun<'_>, uid: u32, plist_path: &Path) -> Result<()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProgramRepair {
+pub enum PlistRepair {
     NotService,
     NotInstalled,
     Current,
-    Repaired { from: String, to: String },
+    Reloaded { from: String, to: String },
 }
 
 fn xml_unescape(value: &str) -> String {
@@ -1143,28 +1205,34 @@ fn read_plist_bounded(plist_path: &Path) -> Result<Option<String>, ServiceError>
         .map_err(|_| refused("the plist is not UTF-8 text".to_string()))
 }
 
-pub fn repair_moved_program(
+pub fn repair_service_plist(
     paths: &ServicePaths,
     run: LaunchctlRun<'_>,
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
-) -> Result<ProgramRepair, ServiceError> {
+) -> Result<PlistRepair, ServiceError> {
     let _turn = lifecycle_turn();
     if load_posture(&paths.config_dir).posture != Posture::BackgroundService.as_str() {
-        return Ok(ProgramRepair::NotService);
+        return Ok(PlistRepair::NotService);
     }
     let plist_path = paths.plist_path();
-    let Some(from) = installed_program(&plist_path)? else {
-        return Ok(ProgramRepair::NotInstalled);
+    let Some(installed) = read_plist_bounded(&plist_path)? else {
+        return Ok(PlistRepair::NotInstalled);
     };
-    let to = paths.sidecar.display().to_string();
-    if from == to {
-        return Ok(ProgramRepair::Current);
+    if installed == service_plist(paths) {
+        return Ok(PlistRepair::Current);
     }
-    both_in_stewardmem_bundles(Path::new(&from), &paths.sidecar)?;
+    let from = plist_program(&installed).ok_or_else(|| ServiceError::Filesystem {
+        path: plist_path.display().to_string(),
+        reason: "the plist names no program".to_string(),
+    })?;
+    let to = paths.sidecar.display().to_string();
+    if from != to {
+        both_in_stewardmem_bundles(Path::new(&from), &paths.sidecar)?;
+    }
     let uid = uid()?;
     write_service_plist(paths)?;
     reload_agent(run, uid, &plist_path)?;
-    Ok(ProgramRepair::Repaired { from, to })
+    Ok(PlistRepair::Reloaded { from, to })
 }
 
 fn installed_program(plist_path: &Path) -> Result<Option<String>, ServiceError> {
@@ -1197,7 +1265,14 @@ pub enum EnvReload {
     NotReloaded(ServiceError),
     Stopped(ServiceError),
     Unanswered(ServiceError),
+    Starting { waited_ms: u64 },
     Answered { version: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Started {
+    Answered { version: String },
+    Starting { waited_ms: u64 },
 }
 
 pub fn reload_service_env(
@@ -1215,12 +1290,14 @@ pub fn reload_service_env(
     if let Err(error) = stop_agent(&mut *run, uid) {
         return EnvReload::NotReloaded(error);
     }
-    if let Err(error) = start_agent(run, uid, &paths.plist_path()) {
+    if let Err(error) = start_agent(&mut *run, uid, &paths.plist_path()) {
         return EnvReload::Stopped(error);
     }
-    answered(wait(&expected)).map_or_else(EnvReload::Unanswered, |version| EnvReload::Answered {
-        version,
-    })
+    match settle(wait(&expected), run) {
+        Ok(Started::Answered { version }) => EnvReload::Answered { version },
+        Ok(Started::Starting { waited_ms }) => EnvReload::Starting { waited_ms },
+        Err(unsettled) => EnvReload::Unanswered(unsettled.error),
+    }
 }
 
 fn rewrite_service_plist(

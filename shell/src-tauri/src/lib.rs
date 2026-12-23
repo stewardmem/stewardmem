@@ -868,7 +868,7 @@ pub fn run() {
             // the preferences surface.
             let handle = app.handle().clone();
             #[cfg(not(feature = "mas"))]
-            service::repair_after_move(&handle);
+            service::repair_at_launch(&handle);
             // Light or dark as last chosen, before the window is first shown.
             appearance::restore(&handle);
             let menu = build_native_menu(&handle)?;

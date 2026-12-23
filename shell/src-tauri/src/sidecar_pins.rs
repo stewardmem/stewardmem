@@ -380,7 +380,7 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
     );
 
     let env: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
-    assert_eq!(env.len(), 8, "the env allowlist is exactly eight keys");
+    assert_eq!(env.len(), 9, "the env allowlist is exactly nine keys");
     assert_eq!(env.get("BIND_HOST").map(String::as_str), Some(BIND));
     assert_eq!(env.get("BIND_PORT").map(String::as_str), Some("8765"));
     // The eighth key is this app's webview origin: without it the kernel's
@@ -391,6 +391,11 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
         env.get("CORS_ORIGINS").map(String::as_str),
         Some(sidecar::APP_ORIGIN),
         "the spawned kernel must allow this app's own origin"
+    );
+    assert_eq!(
+        env.get("BRAIN_CAPACITY_TARGET").map(String::as_str),
+        Some("desktop"),
+        "the app's kernel runs the desktop capacity envelope, not the Jetson default"
     );
     assert_eq!(
         env.get("BRAIN_DATA_ROOT").map(String::as_str),
@@ -1672,12 +1677,12 @@ fn rerank_pin_scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// P-1: OFF = the historical eight keys, in the historical ORDER — the
+/// P-1: OFF = the nine allowlist keys, in the pinned ORDER — the
 /// plist iterates the env in order, so "byte-identical" is an ordered law.
 /// RED against an always-carry mutant (damage-proofed in the evidence: the
 /// wrapper pushing the two keys unconditionally REDS here).
 #[test]
-fn rerank_off_spec_is_the_historical_eight_keys_in_order() {
+fn rerank_off_spec_is_the_nine_allowlist_keys_in_order() {
     let scratch = rerank_pin_scratch("off-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1696,16 +1701,17 @@ fn rerank_off_spec_is_the_historical_eight_keys_in_order() {
             "BRAIN_REQUIRE_AUTH",
             "RUST_LOG",
             "CORS_ORIGINS",
+            "BRAIN_CAPACITY_TARGET",
         ],
-        "OFF is the historical eight keys, byte-identical and in order"
+        "OFF is the nine allowlist keys, byte-identical and in order"
     );
 }
 
-/// P-2: ON = the eight + EXACTLY the two rerank keys, appended in the pinned
+/// P-2: ON = the nine + EXACTLY the two rerank keys, appended in the pinned
 /// order; the model dir value is ABSOLUTE (the kernel's writable-CWD refusal
 /// makes a relative dir a silent no-op — the env must never carry one).
 #[test]
-fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
+fn rerank_on_spec_is_nine_plus_exactly_two_keys_in_order() {
     let scratch = rerank_pin_scratch("on-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1727,10 +1733,11 @@ fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
             "BRAIN_REQUIRE_AUTH",
             "RUST_LOG",
             "CORS_ORIGINS",
+            "BRAIN_CAPACITY_TARGET",
             "BRAIN_RERANK_ENABLED",
             "BRAIN_RERANK_MODEL_DIR",
         ],
-        "ON is the eight + exactly the two rerank keys, in the pinned order"
+        "ON is the nine + exactly the two rerank keys, in the pinned order"
     );
     let values: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
     assert_eq!(values["BRAIN_RERANK_ENABLED"], "1");
@@ -1921,6 +1928,114 @@ fn a_quit_asks_the_kernel_to_leave_before_it_kills() {
     assert_eq!(clean.code(), Some(7), "the kernel was not asked first");
     let stubborn = stop("trap '' TERM; while :; do sleep 0.05; done");
     assert_eq!(stubborn.signal(), Some(9));
+}
+
+fn loading_paths(scratch: &Scratch) -> sidecar::AppPaths {
+    sidecar::AppPaths {
+        resource_dir: scratch.path().join("resources"),
+        data_root: scratch.path().join("kernel"),
+        config_dir: scratch.path().join("config"),
+        sidecar: scratch.path().join("brain-server"),
+    }
+}
+
+fn held_child(script: &str) -> (KernelState, u32) {
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", script])
+        .spawn()
+        .expect("sh");
+    let pid = child.id();
+    let state = KernelState::default();
+    *state.child.lock().expect("child") = Some(child);
+    (state, pid)
+}
+
+fn sealed(version: &str) -> sidecar::Provenance {
+    sidecar::Provenance {
+        kernel_version: version.to_string(),
+        x_api_version: version.to_string(),
+    }
+}
+
+/// A kernel that dies while it loads ends the wait at once, and the refusal
+/// names how it exited instead of a timeout that never was.
+#[test]
+fn a_kernel_that_exits_while_loading_ends_the_wait_and_names_its_exit() {
+    let scratch = Scratch::new("child-exits");
+    let paths = loading_paths(&scratch);
+    let (state, _) = held_child("exit 3");
+    let started = Instant::now();
+
+    let dto = sidecar::wait_for_child_with(&paths, &state, &sealed("1.29.56"), 5_000, &mut || {
+        ProbeOutcome::NotRunning
+    });
+
+    assert!(
+        started.elapsed() < Duration::from_millis(2_500),
+        "the wait outlived its child: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(dto.state, "refused", "{dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("kernelExited"), "{dto:?}");
+    assert!(
+        dto.last_error
+            .as_deref()
+            .is_some_and(|last| last.contains("exit status: 3")),
+        "the refusal must name the exit: {dto:?}"
+    );
+    assert!(
+        dto.waited_ms.is_some_and(|waited| waited < 5_000),
+        "{dto:?}"
+    );
+}
+
+/// A kernel still loading when the bound runs out is starting, not failed:
+/// it keeps running and the next start waits for it again.
+#[test]
+fn a_kernel_still_loading_at_the_bound_is_starting_and_keeps_running() {
+    let scratch = Scratch::new("child-loading");
+    let paths = loading_paths(&scratch);
+    let (state, pid) = held_child("exec /bin/sleep 30");
+
+    let dto = sidecar::wait_for_child_with(&paths, &state, &sealed("1.29.56"), 300, &mut || {
+        ProbeOutcome::Unanswered
+    });
+
+    let running = state
+        .child
+        .lock()
+        .expect("child")
+        .as_mut()
+        .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+    sidecar::shutdown(&state);
+    assert_eq!(dto.state, "starting", "{dto:?}");
+    assert_eq!(dto.kind, None, "{dto:?}");
+    assert_eq!(dto.pid, Some(pid), "{dto:?}");
+    assert_eq!(dto.expected.as_deref(), Some("1.29.56"), "{dto:?}");
+    assert!(dto.waited_ms.is_some_and(|waited| waited >= 300), "{dto:?}");
+    assert!(running, "a kernel still loading must not be stopped");
+}
+
+/// The store edition keeps a kernel that is still loading, too: its port
+/// loop returns the starting answer before anything is shut down.
+#[test]
+fn the_store_start_keeps_a_kernel_that_is_still_loading() {
+    let source = include_str!("sidecar.rs");
+    let body = source
+        .split_once("pub(crate) fn start_own_with(")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n}\n").map(|(body, _)| body))
+        .expect("start_own_with");
+    let starting = body
+        .find("\"starting\"")
+        .expect("the store start names starting");
+    let first_stop = body
+        .find("shutdown(state)")
+        .expect("the store start stops a child");
+    assert!(
+        starting < first_stop,
+        "a starting kernel must be returned before any shutdown"
+    );
 }
 
 /// The real kernel, driven through the store edition's start. Run with

@@ -320,61 +320,130 @@ fn the_service_restart_reloads_the_agent_and_never_installs_or_kickstarts() {
 }
 
 #[test]
-fn the_service_restart_says_restarted_only_when_the_reloaded_service_answers() {
+fn every_service_reload_names_exactly_one_of_the_six_outcomes() {
     use crate::rerank::service_restart_outcome;
     use crate::service::{EnvReload, ServiceError};
     let refusal = || ServiceError::Launchctl {
         verb: "bootstrap".to_string(),
         stderr: "pin".to_string(),
     };
-    let answered = service_restart_outcome(
-        EnvReload::Answered {
-            version: "1.0.0".to_string(),
-        },
-        true,
-    );
-    assert_eq!(answered.outcome, "restarted");
-    assert_eq!(answered.posture.as_deref(), Some("service"));
-    assert!(
-        answered
-            .detail
-            .as_deref()
-            .is_some_and(|detail| { detail.contains("reranking on") && detail.contains("1.0.0") })
-    );
-    assert!(answered.error.is_none());
-
-    let not_installed = service_restart_outcome(EnvReload::NotInstalled, true);
-    assert_eq!(not_installed.outcome, "failed");
-    assert!(
-        not_installed
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("not installed"))
-    );
-
-    for (reload, words) in [
-        (EnvReload::Unchanged(refusal()), "was not changed"),
-        (EnvReload::NotReloaded(refusal()), "was not reloaded"),
-        (EnvReload::Stopped(refusal()), "did not start again"),
-        (EnvReload::Unanswered(refusal()), "did not answer"),
-    ] {
-        let dto = service_restart_outcome(reload.clone(), false);
-        assert_eq!(dto.outcome, "failed", "{reload:?}");
-        assert!(
-            dto.detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains(words)),
-            "{reload:?}: {:?}",
-            dto.detail
-        );
-        assert_eq!(dto.error, Some(refusal().to_string()), "{reload:?}");
+    let cases = [
+        (
+            EnvReload::Answered {
+                version: "1.0.0".to_string(),
+            },
+            "restarted",
+            "1.0.0",
+            false,
+        ),
+        (
+            EnvReload::Starting { waited_ms: 60_000 },
+            "starting",
+            "still starting",
+            false,
+        ),
+        (EnvReload::NotInstalled, "saved", "not installed", false),
+        (
+            EnvReload::NotReloaded(refusal()),
+            "saved",
+            "was not reloaded",
+            true,
+        ),
+        (
+            EnvReload::Stopped(refusal()),
+            "stopped",
+            "did not start again",
+            true,
+        ),
+        (
+            EnvReload::Unchanged(refusal()),
+            "failed",
+            "was not changed",
+            true,
+        ),
+        (
+            EnvReload::Unanswered(refusal()),
+            "failed",
+            "did not answer",
+            true,
+        ),
+    ];
+    for (reload, outcome, words, carries_error) in cases {
+        for rerank_on in [true, false] {
+            let dto = service_restart_outcome(reload.clone(), rerank_on);
+            assert_eq!(dto.outcome, outcome, "{reload:?}");
+            assert_eq!(dto.posture.as_deref(), Some("service"));
+            let detail = dto.detail.clone().unwrap_or_default();
+            assert!(detail.contains(words), "{reload:?}: {detail}");
+            assert_eq!(
+                dto.error,
+                carries_error.then(|| refusal().to_string()),
+                "{reload:?}"
+            );
+        }
     }
+    let on = service_restart_outcome(EnvReload::Starting { waited_ms: 60_000 }, true);
     let off = service_restart_outcome(EnvReload::Unanswered(refusal()), false);
     assert!(
+        on.detail
+            .is_some_and(|detail| detail.contains("reranking on"))
+    );
+    assert!(
         off.detail
-            .as_deref()
             .is_some_and(|detail| detail.contains("reranking off"))
     );
+}
+
+#[test]
+fn every_app_restart_names_exactly_one_of_the_six_outcomes() {
+    use crate::rerank::app_restart_outcome;
+    use crate::sidecar::{AppPaths, ContractError, StatusDto};
+    let paths = AppPaths {
+        resource_dir: Path::new("/pin/resources").to_path_buf(),
+        data_root: Path::new("/pin/kernel").to_path_buf(),
+        config_dir: Path::new("/pin/config").to_path_buf(),
+        sidecar: Path::new("/pin/brain-server").to_path_buf(),
+    };
+    let exited = ContractError::KernelExited {
+        waited_ms: 900,
+        sidecar: "/pin/brain-server".to_string(),
+        data_root: "/pin/kernel".to_string(),
+        exit: "exit status: 3".to_string(),
+        last: "no response".to_string(),
+    };
+    let cases = [
+        (StatusDto::started("1.0.0", 42, &paths, true), "restarted"),
+        (
+            StatusDto::starting("1.0.0", 42, 60_000, "no response", &paths, true),
+            "starting",
+        ),
+        (StatusDto::already_running("1.0.0", &paths, true), "saved"),
+        (StatusDto::refused(exited, Some(&paths), true), "failed"),
+        (
+            StatusDto::refused(
+                ContractError::VersionMismatch {
+                    expected: "1.0.0".to_string(),
+                    observed: "0.9.0".to_string(),
+                },
+                Some(&paths),
+                true,
+            ),
+            "failed",
+        ),
+    ];
+    for (status, outcome) in cases {
+        let dto = app_restart_outcome("app", &status, None);
+        assert_eq!(dto.outcome, outcome, "{status:?}");
+        assert_eq!(dto.posture.as_deref(), Some("app"));
+        assert!(dto.detail.is_some(), "{status:?}");
+        assert_eq!(dto.error.is_some(), outcome == "failed", "{status:?}");
+    }
+    let killed = app_restart_outcome(
+        "app",
+        &StatusDto::started("1.0.0", 42, &paths, true),
+        Some("EPERM"),
+    );
+    assert!(killed.detail.is_some_and(|detail| detail.contains("EPERM")));
 }
 
 #[test]
@@ -390,8 +459,8 @@ fn the_start_bound_is_longer_only_while_reranking_is_on() {
     fs::write(config_dir.join(RERANK_MARKER), marker_json(true)).unwrap();
     assert_eq!(boot_wait_ms(&config_dir, &data_root), RERANK_WAIT_MS);
     assert_eq!(boot_wait_ms(&config_dir, Path::new("kernel")), WAIT_MS);
-    assert_eq!(WAIT_MS, 10_000);
-    assert_eq!(RERANK_WAIT_MS, 30_000);
+    assert_eq!(WAIT_MS, 30_000);
+    assert_eq!(RERANK_WAIT_MS, 60_000);
     fs::remove_dir_all(&root).ok();
 }
 
