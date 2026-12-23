@@ -66,9 +66,7 @@ fn told(what: &str) -> String {
     let began = Instant::now();
     loop {
         let seen = seen();
-        let line = seen
-            .lines()
-            .find_map(|line| line.strip_prefix(what)?.strip_prefix(' '));
+        let line = seen.lines().find_map(|line| line.strip_prefix(what));
         if let Some(id) = line {
             return id.to_owned();
         }
@@ -179,11 +177,11 @@ async fn a_closed_page_cancels_a_turn_that_is_still_silent() {
         let more = more.expect("the stream begins").expect("read");
         assert!(more > 0, "{}", String::from_utf8_lossy(&read));
     }
-    let turn = told("silent");
-    assert!(!seen().contains("cancel"), "an open page cancels nothing");
+    let cancel = format!("cancel {}", told("silent "));
+    assert!(!seen().contains(&cancel), "an open page cancels nothing");
 
     drop(page);
-    assert_eq!(told("cancel"), turn);
+    assert_eq!(told(&cancel), "");
     serving.abort();
 }
 
@@ -203,7 +201,7 @@ async fn an_answer_that_arrived_before_the_page_closed_is_stored() {
     assert!(first.starts_with(b"event: grounding"), "{first:?}");
 
     std::fs::write(helper().with_extension("answer"), "").expect("the helper may answer");
-    told("final");
+    told(&format!("final {}", told("answered ")));
     std::thread::sleep(Duration::from_millis(500));
     drop(page);
 
