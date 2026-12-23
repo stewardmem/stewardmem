@@ -16,7 +16,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 
 	interface KernelStatus {
-		state: 'ready' | 'notRunning' | 'started' | 'alreadyRunning' | 'refused';
+		state: 'ready' | 'notRunning' | 'started' | 'starting' | 'alreadyRunning' | 'refused';
 		kind?: string | null;
 		expected?: string | null;
 		observed?: string | null;
@@ -34,7 +34,7 @@
 		| { phase: 'checking' }
 		| { phase: 'consent'; dataRoot: string }
 		| { phase: 'posture'; outcome: InstallDto | null; working: boolean }
-		| { phase: 'starting' }
+		| { phase: 'starting'; service?: boolean }
 		| { phase: 'blocked'; reason: string }
 		| { phase: 'ready' }
 		| {
@@ -66,7 +66,12 @@
 		observed?: string | null;
 		kind?: string | null;
 		error?: string | null;
+		dataRoot?: string | null;
 	}
+
+	const START_POLL_MS = 2_000;
+	const START_LIMIT_MS = 120_000;
+	const SETTLED_REFUSALS = new Set(['mismatch', 'inconsistent', 'missingProvenance', 'missingSidecar']);
 
 	let postureChoice = $state<'app' | 'service' | 'external'>('app');
 	let externalUrl = $state('');
@@ -105,6 +110,12 @@
 				return m['gate.refused.insecureAuthFile']();
 			case 'startTimeout':
 				return m['gate.refused.startTimeout']();
+			case 'kernelExited':
+				return m['gate.refused.kernelExited']();
+			case 'stillStarting':
+				return m['gate.refused.stillStarting']();
+			case 'serviceTimeout':
+				return m['gate.refused.serviceTimeout']();
 			case 'spawnFailed':
 				return m['gate.refused.spawnFailed']();
 			case 'statusFailed':
@@ -116,14 +127,14 @@
 		}
 	}
 
-	function refusedFrom(dto: KernelStatus): GateState {
+	function refusedFrom(dto: KernelStatus, dataRoot?: string): GateState {
 		return {
 			phase: 'refused',
 			kind: dto.kind ?? 'unknown',
 			expected: dto.expected ?? undefined,
 			observed: dto.observed ?? undefined,
 			sidecar: dto.sidecar ?? undefined,
-			dataRoot: dto.dataRoot ?? undefined,
+			dataRoot: dataRoot ?? dto.dataRoot ?? undefined,
 			waitedMs: dto.waitedMs ?? undefined,
 			lastError: dto.lastError ?? undefined
 		};
@@ -241,7 +252,25 @@
 	async function startService(invoke: Invoker): Promise<void> {
 		gate = { phase: 'posture', outcome: null, working: true };
 		const install = (await invoke('service_install')) as InstallDto;
-		if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
+		if (
+			install.outcome === 'installed' ||
+			install.outcome === 'alreadyInstalled' ||
+			install.outcome === 'starting'
+		) {
+			await waitForService(invoke, install.dataRoot ?? undefined);
+			return;
+		}
+		// The named refusal renders ON the decision screen — A and C are
+		// still right there, and a held port names its holder.
+		gate = { phase: 'posture', outcome: install, working: false };
+	}
+
+	/** A cold start of the service can outlast the install's own wait, so the
+	 * status is read again every 2 s, for at most 2 minutes. A refusal names
+	 * the service's own data folder. */
+	async function waitForService(invoke: Invoker, dataRoot: string | undefined): Promise<void> {
+		const deadline = Date.now() + START_LIMIT_MS;
+		for (;;) {
 			const status = (await invoke('kernel_status')) as KernelStatus;
 			if (
 				status.state === 'ready' ||
@@ -251,12 +280,23 @@
 				gate = { phase: 'ready' };
 				return;
 			}
-			gate = refusedFrom(status);
-			return;
+			if (status.state === 'refused' && SETTLED_REFUSALS.has(status.kind ?? '')) {
+				gate = refusedFrom(status, dataRoot);
+				return;
+			}
+			if (Date.now() >= deadline) {
+				gate = {
+					phase: 'refused',
+					kind: 'serviceTimeout',
+					dataRoot,
+					waitedMs: START_LIMIT_MS,
+					lastError: status.lastError ?? status.kind ?? status.state
+				};
+				return;
+			}
+			gate = { phase: 'starting', service: true };
+			await new Promise((res) => setTimeout(res, START_POLL_MS));
 		}
-		// The named refusal renders ON the decision screen — A and C are
-		// still right there, and a held port names its holder.
-		gate = { phase: 'posture', outcome: install, working: false };
 	}
 
 	/** The decision screen's Continue: every branch stores the choice FIRST
@@ -308,7 +348,24 @@
 		gate = { phase: 'starting' };
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
-			const result = (await invoke('kernel_start', { consent })) as KernelStatus;
+			// A kernel still loading at the core's bound is `starting`: ask
+			// again (the core waits for the same child) for at most 2 minutes.
+			const deadline = Date.now() + START_LIMIT_MS;
+			let result = (await invoke('kernel_start', { consent })) as KernelStatus;
+			while (result.state === 'starting' && Date.now() < deadline) {
+				await new Promise((res) => setTimeout(res, START_POLL_MS));
+				result = (await invoke('kernel_start', { consent })) as KernelStatus;
+			}
+			if (result.state === 'starting') {
+				gate = {
+					phase: 'refused',
+					kind: 'stillStarting',
+					dataRoot: result.dataRoot ?? undefined,
+					waitedMs: START_LIMIT_MS,
+					lastError: result.lastError ?? undefined
+				};
+				return;
+			}
 			if (result.state === 'started' || result.state === 'alreadyRunning') {
 				followKernel(result);
 				// The Rust side stored the bearer; this is the only token read
@@ -522,7 +579,7 @@
 			{/if}
 			{#if gate.outcome !== null}
 				<div class="mt-4" data-testid="posture-outcome">
-					{#if gate.outcome.outcome === 'portHeld'}
+					{#if gate.outcome.kind === 'portHeld'}
 						<p class="text-sm" role="alert">
 							{m['posture.outcome.portHeld']({ holder: gate.outcome.holder ?? '' })}
 						</p>
@@ -601,7 +658,11 @@
 {:else}
 	<main class="mx-auto w-full max-w-2xl px-5 py-10" aria-busy="true" data-testid="kernel-starting">
 		<p class="text-sm text-muted-foreground">
-			{gate.phase === 'checking' ? m['gate.checking']() : m['gate.starting']()}
+			{gate.phase === 'checking'
+				? m['gate.checking']()
+				: gate.service
+					? m['gate.service_starting']()
+					: m['gate.starting']()}
 		</p>
 	</main>
 {/if}
