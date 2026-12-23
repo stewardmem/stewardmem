@@ -170,7 +170,7 @@ pub(crate) async fn route_outcome(
         .unwrap_or_default();
     let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(tokio_stream::iter(vec![Ok(event)]));
-    Some(Sse::new(stream).into_response())
+    Some(Sse::new(crate::server::shutdown::until_shutdown(stream)).into_response())
 }
 
 /// A refused run's worktree, removed off the async workers (git is a
@@ -717,7 +717,7 @@ pub async fn coding_run(
 
     let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(ReceiverStream::new(tx_rx));
-    Sse::new(stream)
+    Sse::new(crate::server::shutdown::until_shutdown(stream))
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response()
 }

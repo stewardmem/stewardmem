@@ -37,18 +37,26 @@
 //!    refuses; the sidecar never runs unauthenticated. No error, log line or
 //!    DTO ever carries the token.
 //! 6. **Spawn is an allowlist.** `current_exe().parent()/brain-server`, no
-//!    arguments, `env_clear()` + the EIGHT documented variables. No `sh -c`,
+//!    arguments, `env_clear()` + the NINE documented variables. No `sh -c`,
 //!    no user-controlled input, no inherited `BIND_PUBLIC`. The eighth is
 //!    `CORS_ORIGINS`, carrying THIS app's webview origin: without it the
 //!    kernel's CORS layer answers the webview's request without
 //!    `access-control-allow-origin`, the browser engine blocks the response,
 //!    and the webview sees a bare "network failure" for a kernel that is
 //!    running and healthy. The shell knows its own origin; the kernel's
-//!    default policy is untouched for every other deployment.
-//! 7. **The wait is bounded in Rust** (10 s, 200 ms polls, 300 ms per probe),
-//!    not in the webview, so the refusal is enforceable. A timeout kills the
-//!    child this process spawned and names the path, the wait and the last
-//!    error.
+//!    default policy is untouched for every other deployment. The ninth is
+//!    `BRAIN_CAPACITY_TARGET=desktop`: the kernel's unset default is the
+//!    small-device envelope (10,000 documents, a 512 MiB database, a
+//!    512 MiB RSS watchdog), which refuses writes on an ordinary Mac
+//!    library and logs an error on every watchdog tick once the reranker
+//!    is loaded. A Mac runs the desktop envelope (50,000 documents, 2 GiB,
+//!    1,024 MiB RSS).
+//! 7. **The wait is bounded in Rust** (30 s, or 60 s while reranking is on;
+//!    200 ms polls, 300 ms per probe), not in the webview, so the refusal is
+//!    enforceable. A child that exits ends the wait at once and the refusal
+//!    names its exit. A child still running at the bound is `starting`: it
+//!    keeps loading, and the next start waits for it instead of spawning a
+//!    second one.
 //! 8. **Only a child this process owns is killed.** `shutdown` takes the
 //!    managed `Child`; an attached kernel that the shell did not spawn is
 //!    left alone.
@@ -124,8 +132,10 @@ pub const APP_ORIGIN: &str = if cfg!(target_os = "macos") {
 /// may read a response — never who may call it.
 pub const SPAWNED_CORS_ORIGINS: &str = APP_ORIGIN;
 
-/// Bounded start: 10 s total, 200 ms polls, 300 ms per probe (connect + read).
-pub const WAIT_MS: u64 = 10_000;
+/// Bounded start: 30 s total (60 s while reranking is on), 200 ms polls,
+/// 300 ms per probe (connect + read).
+pub const WAIT_MS: u64 = 30_000;
+pub const RERANK_WAIT_MS: u64 = 60_000;
 pub const POLL_MS: u64 = 200;
 pub const PROBE_TIMEOUT_MS: u64 = 300;
 
@@ -227,6 +237,9 @@ pub enum ContractError {
     ForeignListener {
         port: u16,
     },
+    Unanswered {
+        port: u16,
+    },
     /// Every port in `OWN_PORTS` is held by something that is not this app's
     /// kernel. Nothing was used or stopped.
     NoFreePort,
@@ -242,6 +255,13 @@ pub enum ContractError {
         waited_ms: u64,
         sidecar: String,
         data_root: String,
+        last: String,
+    },
+    KernelExited {
+        waited_ms: u64,
+        sidecar: String,
+        data_root: String,
+        exit: String,
         last: String,
     },
     SpawnFailed {
@@ -262,10 +282,12 @@ impl ContractError {
             Self::InsecureAuthFile { .. } => "insecureAuthFile",
             Self::Filesystem { .. } => "filesystem",
             Self::ForeignListener { .. } => "foreign",
+            Self::Unanswered { .. } => "unanswered",
             Self::NoFreePort => "noFreePort",
             Self::InconsistentVersions { .. } => "inconsistent",
             Self::VersionMismatch { .. } => "mismatch",
             Self::StartTimeout { .. } => "startTimeout",
+            Self::KernelExited { .. } => "kernelExited",
             Self::SpawnFailed { .. } => "spawnFailed",
         }
     }
@@ -301,6 +323,10 @@ impl std::fmt::Display for ContractError {
                 f,
                 "the listener on {BIND}:{port} is not a Brain kernel; it was not stopped"
             ),
+            Self::Unanswered { port } => write!(
+                f,
+                "the port {BIND}:{port} is held but nothing answered in time; it was not stopped"
+            ),
             Self::NoFreePort => write!(
                 f,
                 "every port this app's kernel may use is taken: {OWN_PORTS:?}; nothing was stopped"
@@ -322,6 +348,16 @@ impl std::fmt::Display for ContractError {
                 f,
                 "the kernel did not answer within {waited_ms} ms (binary {sidecar}, data root {data_root}); last error: {last}"
             ),
+            Self::KernelExited {
+                waited_ms,
+                sidecar,
+                data_root,
+                exit,
+                last,
+            } => write!(
+                f,
+                "the kernel exited with {exit} after {waited_ms} ms, before it answered (binary {sidecar}, data root {data_root}); last error: {last}"
+            ),
             Self::SpawnFailed { sidecar, reason } => {
                 write!(f, "could not start the bundled kernel {sidecar}: {reason}")
             }
@@ -340,9 +376,19 @@ pub enum Preflight {
 /// The bounded wait's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitOutcome {
-    Ready { version: String },
+    Ready {
+        version: String,
+    },
     Refused(ContractError),
-    Timeout { waited_ms: u64, last: String },
+    Timeout {
+        waited_ms: u64,
+        last: String,
+    },
+    Exited {
+        waited_ms: u64,
+        exit: String,
+        last: String,
+    },
 }
 
 /// The pure command description: no `Command` is built in this type, so a
@@ -430,6 +476,22 @@ impl StatusDto {
         dto
     }
 
+    pub fn starting(
+        expected: &str,
+        pid: u32,
+        waited_ms: u64,
+        last: &str,
+        paths: &AppPaths,
+        consent_granted: bool,
+    ) -> Self {
+        let mut dto = Self::blank("starting", Some(paths), consent_granted);
+        dto.expected = Some(expected.to_string());
+        dto.pid = Some(pid);
+        dto.waited_ms = Some(waited_ms);
+        dto.last_error = Some(last.to_string());
+        dto
+    }
+
     pub fn not_running(expected: &str, paths: &AppPaths, consent_granted: bool) -> Self {
         let mut dto = Self::blank("notRunning", Some(paths), consent_granted);
         dto.expected = Some(expected.to_string());
@@ -473,9 +535,22 @@ impl StatusDto {
                 dto.data_root = Some(data_root.clone());
                 dto.last_error = Some(last.clone());
             }
+            ContractError::KernelExited {
+                waited_ms,
+                sidecar,
+                data_root,
+                exit,
+                last,
+            } => {
+                dto.waited_ms = Some(*waited_ms);
+                dto.sidecar = Some(sidecar.clone());
+                dto.data_root = Some(data_root.clone());
+                dto.last_error = Some(format!("the sidecar exited with {exit}; {last}"));
+            }
             ContractError::ConsentRefused
             | ContractError::TokenUnavailable
             | ContractError::ForeignListener { .. }
+            | ContractError::Unanswered { .. }
             | ContractError::NoFreePort => {}
         }
         dto
@@ -596,19 +671,28 @@ pub fn probe(port: u16, timeout: Duration) -> ProbeOutcome {
     }
 
     let mut raw = Vec::new();
-    if (&mut stream)
+    let ended = (&mut stream)
         .take(MAX_RESPONSE_BYTES as u64)
         .read_to_end(&mut raw)
-        .is_err()
-        && raw.is_empty()
-    {
-        // The peer held the connection and said nothing before the timeout.
-        return ProbeOutcome::Unanswered;
-    }
-    if raw.is_empty() {
+        .is_ok();
+    if raw.is_empty() || !(ended || whole_answer(&raw)) {
+        // Nothing, or an answer cut off by the timeout: silence, not a
+        // wrong answer.
         return ProbeOutcome::Unanswered;
     }
     parse_health(&String::from_utf8_lossy(&raw))
+}
+
+fn whole_answer(raw: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(raw);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    head.split("\r\n")
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .is_some_and(|length| body.len() >= length)
 }
 
 fn parse_health(raw: &str) -> ProbeOutcome {
@@ -1012,6 +1096,19 @@ pub fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// lives HERE, at the preflight, and `wait_bounded` still requires EXACT for
 /// a kernel this process spawned itself (a fresh child answering another
 /// version is a sealing defect, not an upgrade).
+pub const PROBE_ATTEMPTS: usize = 3;
+
+pub fn probe_until_answered(mut probe_once: impl FnMut() -> ProbeOutcome) -> ProbeOutcome {
+    let mut outcome = probe_once();
+    for _ in 1..PROBE_ATTEMPTS {
+        if outcome != ProbeOutcome::Unanswered {
+            break;
+        }
+        outcome = probe_once();
+    }
+    outcome
+}
+
 pub fn preflight(expected: &str, outcome: ProbeOutcome, sidecar: &Path) -> Preflight {
     match outcome {
         ProbeOutcome::Probe(probe) => match decide(expected, &probe) {
@@ -1032,11 +1129,10 @@ pub fn preflight(expected: &str, outcome: ProbeOutcome, sidecar: &Path) -> Prefl
         },
         ProbeOutcome::Foreign => Preflight::Refuse(ContractError::ForeignListener { port: PORT }),
         ProbeOutcome::Unanswered => {
-            // A held port is never spawned over, whatever is holding it. The
-            // refusal is the same shape as a foreign listener's: from outside
-            // the contract, a port that does not answer as a Brain kernel is
-            // not ours to touch.
-            Preflight::Refuse(ContractError::ForeignListener { port: PORT })
+            // A held port is never spawned over, whatever is holding it. A
+            // port that stays silent is named as silent, not as foreign: a
+            // kernel still loading looks exactly like this.
+            Preflight::Refuse(ContractError::Unanswered { port: PORT })
         }
         ProbeOutcome::Inconsistent { header, body } => {
             Preflight::Refuse(ContractError::InconsistentVersions { header, body })
@@ -1126,6 +1222,14 @@ pub fn consent_granted(config_dir: &Path) -> bool {
 /// group/world-readable file is refused, not silently chmodded: the kernel
 /// would refuse to read it, and starting a sidecar that cannot authenticate
 /// is the failure this check exists to prevent.
+fn holds_exactly(path: &Path, wanted: &[u8]) -> bool {
+    let mut held = Vec::with_capacity(wanted.len() + 1);
+    File::open(path)
+        .and_then(|file| file.take(wanted.len() as u64 + 1).read_to_end(&mut held))
+        .is_ok()
+        && held == wanted
+}
+
 pub fn prepare_auth_file(data_root: &Path, token: &str) -> Result<PathBuf, ContractError> {
     fs::create_dir_all(data_root).map_err(|error| ContractError::Filesystem {
         path: data_root.display().to_string(),
@@ -1147,6 +1251,9 @@ pub fn prepare_auth_file(data_root: &Path, token: &str) -> Result<PathBuf, Contr
                     path: path.display().to_string(),
                     mode,
                 });
+            }
+            if holds_exactly(&path, format!("{token}\n").as_bytes()) {
+                return Ok(path);
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1504,7 +1611,7 @@ pub fn hex_32(bytes: &[u8; 32]) -> String {
 }
 
 /// The command allowlist. Args are empty by construction; the environment is
-/// exactly the historical eight keys, and `BIND_HOST` is the loopback
+/// exactly the nine documented keys, and `BIND_HOST` is the loopback
 /// literal. The rerank extension lives in [`command_spec_with_rerank`].
 pub fn command_spec(sidecar: &Path, data_root: &Path, auth_file: &Path) -> SidecarCommand {
     SidecarCommand {
@@ -1533,13 +1640,14 @@ pub fn command_spec(sidecar: &Path, data_root: &Path, auth_file: &Path) -> Sidec
             // engine and the app reports "could not reach the kernel" for a
             // kernel that is running and healthy (measured 2026-10-20).
             ("CORS_ORIGINS".to_string(), SPAWNED_CORS_ORIGINS.to_string()),
+            ("BRAIN_CAPACITY_TARGET".to_string(), "desktop".to_string()),
         ],
     }
 }
 
 /// CG-12: the rerank tier's spawn-env extension — IFF the choice marker says
-/// on, the spec carries EXACTLY two more keys appended after the historical
-/// eight (P-2); `None` is the historical shape, byte-identical (P-1). The
+/// on, the spec carries EXACTLY two more keys appended after the nine
+/// (P-2); `None` is the historical shape, byte-identical (P-1). The
 /// extension stays on the ONE allowlist implementation: both consumers (the
 /// app-spawned child here, the service plist in `service.rs`) read the same
 /// marker and go through this one constructor.
@@ -1597,20 +1705,48 @@ pub fn bundled(name: &str) -> Option<PathBuf> {
 
 // ── the bounded wait and lifecycle ─────────────────────────────────────────
 
+pub fn boot_wait_ms(rerank: bool) -> u64 {
+    if rerank { RERANK_WAIT_MS } else { WAIT_MS }
+}
+
 /// Poll the probe until the expected kernel answers or the deadline passes.
 /// The deadline is checked BEFORE each sleep, so `wait_ms` shorter than the
 /// poll interval still returns in bounded time. A refusal during the wait is
 /// returned immediately (a stale sidecar may boot and answer wrongly).
-pub fn wait_bounded<F>(mut probe_once: F, expected: &str, wait_ms: u64, poll_ms: u64) -> WaitOutcome
+pub fn wait_bounded<F>(probe_once: F, expected: &str, wait_ms: u64, poll_ms: u64) -> WaitOutcome
 where
     F: FnMut() -> ProbeOutcome,
+{
+    wait_bounded_while(probe_once, || None, expected, wait_ms, poll_ms)
+}
+
+/// The bounded wait for a process this app holds: `exited` names the exit
+/// once the process is gone, and that ends the wait at once.
+pub fn wait_bounded_while<F, G>(
+    mut probe_once: F,
+    mut exited: G,
+    expected: &str,
+    wait_ms: u64,
+    poll_ms: u64,
+) -> WaitOutcome
+where
+    F: FnMut() -> ProbeOutcome,
+    G: FnMut() -> Option<String>,
 {
     let port = active_port();
     let started = Instant::now();
     let deadline = started + Duration::from_millis(wait_ms);
     let mut last = format!("no response on {BIND}:{port}");
     loop {
-        match probe_once() {
+        let heard = probe_once();
+        if let Some(exit) = exited() {
+            return WaitOutcome::Exited {
+                waited_ms: started.elapsed().as_millis() as u64,
+                exit,
+                last,
+            };
+        }
+        match heard {
             ProbeOutcome::Probe(probe) => match decide(expected, &probe) {
                 Decision::Ready => {
                     return WaitOutcome::Ready {
@@ -1640,9 +1776,8 @@ where
                 // SILENCE is not a verdict: the child we spawned may still be
                 // booting (it binds the port before it can answer a cold
                 // start), and a child that died on boot says nothing either.
-                // Both keep the wait alive until the deadline, which is what
-                // turns a crash into a named StartTimeout instead of a false
-                // "that is not a Brain kernel".
+                // Neither is "that is not a Brain kernel": the exit check
+                // above names a dead child, and a live one keeps the wait.
                 last = format!("the port {BIND}:{port} is held but nothing answered");
             }
             ProbeOutcome::Inconsistent { header, body } => {
@@ -1671,6 +1806,7 @@ where
 /// Idempotent: a second call does nothing. An attached kernel (no held child)
 /// is never touched.
 pub fn shutdown(state: &KernelState) -> ShutdownReport {
+    crate::jobs::stop_streams();
     let mut guard = state
         .child
         .lock()
@@ -1720,6 +1856,17 @@ pub fn shutdown_app(app: &AppHandle) -> Option<String> {
 /// True when the child this process spawned is still alive — a start still
 /// booting, or a running app-managed kernel the service posture must stop
 /// before it can take the port. A dead child is reaped and answers false.
+pub fn child_pid(state: &KernelState) -> Option<u32> {
+    let mut guard = state
+        .child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match guard.as_mut().map(Child::try_wait) {
+        Some(Ok(None)) => guard.as_ref().map(Child::id),
+        _ => None,
+    }
+}
+
 pub fn child_alive(state: &KernelState) -> bool {
     let mut guard = state
         .child
@@ -1806,7 +1953,7 @@ pub fn status(app: &AppHandle) -> StatusDto {
         ProbeOutcome::NotRunning
     };
     #[cfg(not(feature = "mas"))]
-    let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
+    let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
         Preflight::Attach { version } => StatusDto::ready(&version, &paths, consent),
         Preflight::Start => StatusDto::not_running(&provenance.x_api_version, &paths, consent),
@@ -1816,11 +1963,15 @@ pub fn status(app: &AppHandle) -> StatusDto {
 
 /// `kernel_start`: consent → token → auth file → spawn → bounded wait. The
 /// only creator of the data root, and the only caller of `Command::spawn`.
-pub fn start(app: &AppHandle, state: &KernelState, consent: bool, wait_ms: u64) -> StatusDto {
+pub fn start(app: &AppHandle, state: &KernelState, consent: bool) -> StatusDto {
     let paths = match app_paths(app) {
         Ok(paths) => paths,
         Err(error) => return StatusDto::refused(error, None, false),
     };
+    #[cfg(not(feature = "mas"))]
+    let wait_ms = crate::rerank::boot_wait_ms(&paths.config_dir, &paths.data_root);
+    #[cfg(feature = "mas")]
+    let wait_ms = boot_wait_ms(false);
     start_with_paths(&paths, state, consent, wait_ms)
 }
 
@@ -1849,7 +2000,7 @@ pub fn start_with_paths(
 
     #[cfg(not(feature = "mas"))]
     {
-        let outcome = probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS));
+        let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
         match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
             Preflight::Attach { version } => {
                 StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir))
@@ -1957,13 +2108,27 @@ pub fn on_own_port(mut spec: SidecarCommand, port: u16, parent: u32) -> SidecarC
     spec
 }
 
-/// Wait for the held child to answer. Every ending other than "answered as
-/// the sealed version" stops the child and names why.
+/// Wait for the held child to answer. A child still loading at the bound is
+/// `starting` and keeps running; every other ending that is not "answered
+/// as the sealed version" stops the child and names why.
 fn wait_for_child(
     paths: &AppPaths,
     state: &KernelState,
     provenance: &Provenance,
     wait_ms: u64,
+) -> StatusDto {
+    let port = active_port();
+    wait_for_child_with(paths, state, provenance, wait_ms, &mut || {
+        probe(port, Duration::from_millis(PROBE_TIMEOUT_MS))
+    })
+}
+
+pub(crate) fn wait_for_child_with(
+    paths: &AppPaths,
+    state: &KernelState,
+    provenance: &Provenance,
+    wait_ms: u64,
+    probe_once: &mut dyn FnMut() -> ProbeOutcome,
 ) -> StatusDto {
     let pid = state
         .child
@@ -1971,10 +2136,17 @@ fn wait_for_child(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .map_or(0, Child::id);
-    let port = active_port();
     let consent = consent_granted(&paths.config_dir);
-    let error = match wait_bounded(
-        || probe(port, Duration::from_millis(PROBE_TIMEOUT_MS)),
+    let exited = |waited_ms, exit, last| ContractError::KernelExited {
+        waited_ms,
+        sidecar: paths.sidecar.display().to_string(),
+        data_root: paths.data_root.display().to_string(),
+        exit,
+        last,
+    };
+    let error = match wait_bounded_while(
+        probe_once,
+        || child_gone(state),
         &provenance.x_api_version,
         wait_ms,
         POLL_MS,
@@ -1983,13 +2155,23 @@ fn wait_for_child(
             return StatusDto::started(&version, pid, paths, consent);
         }
         WaitOutcome::Refused(error) => error,
-        WaitOutcome::Timeout { waited_ms, last } => ContractError::StartTimeout {
+        WaitOutcome::Exited {
             waited_ms,
-            sidecar: paths.sidecar.display().to_string(),
-            data_root: paths.data_root.display().to_string(),
-            last: child_exit(state).map_or(last.clone(), |exit| {
-                format!("{last}; the sidecar exited with {exit}")
-            }),
+            exit,
+            last,
+        } => exited(waited_ms, exit, last),
+        WaitOutcome::Timeout { waited_ms, last } => match child_gone(state) {
+            Some(exit) => exited(waited_ms, exit, last),
+            None => {
+                return StatusDto::starting(
+                    &provenance.x_api_version,
+                    pid,
+                    waited_ms,
+                    &last,
+                    paths,
+                    consent,
+                );
+            }
         },
     };
     let report = shutdown(state);
@@ -2107,6 +2289,9 @@ pub(crate) fn start_own_with(
             return refused(error);
         }
         let dto = wait_for_child(paths, state, provenance, wait_ms);
+        if dto.state == "starting" {
+            return dto;
+        }
         let started = dto.state == "started";
         // A cold kernel may be slow on its first authenticated answer, so
         // this proof waits longer than a probe.
@@ -2161,14 +2346,21 @@ fn open_log(data_root: &Path) -> Result<File, ContractError> {
     Ok(file)
 }
 
-fn child_exit(state: &KernelState) -> Option<ExitStatus> {
+fn child_gone(state: &KernelState) -> Option<String> {
     let mut guard = state
         .child
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard
-        .as_mut()
-        .and_then(|child| child.try_wait().ok().flatten())
+    guard.as_mut().map_or_else(
+        || Some("no kernel process is held".to_string()),
+        |child| {
+            child
+                .try_wait()
+                .ok()
+                .flatten()
+                .map(|status| status.to_string())
+        },
+    )
 }
 
 /// Append a kill failure to the refusal's diagnostic. The refusal's own

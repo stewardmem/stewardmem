@@ -353,6 +353,31 @@ fn a_world_readable_auth_file_refuses() {
     assert_eq!(mode(&fresh), 0o600);
 }
 
+/// A running kernel may be reading the auth file when an install runs again
+/// (login: the agent loads while the app's start check installs). A file
+/// that already holds the token is left as it is: not opened for writing,
+/// never truncated.
+#[test]
+fn an_auth_file_that_already_holds_the_token_is_not_written() {
+    let scratch = Scratch::new("auth-same");
+    let data_root = scratch.path().join("kernel");
+    let path = sidecar::prepare_auth_file(&data_root, "same-token").expect("first write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("read-only");
+
+    let again = sidecar::prepare_auth_file(&data_root, "same-token")
+        .expect("the same bytes are not written again");
+    assert_eq!(again, path);
+    assert_eq!(fs::read_to_string(&path).expect("read"), "same-token\n");
+
+    assert!(
+        sidecar::prepare_auth_file(&data_root, "other-token").is_err(),
+        "different bytes are written, and a read-only file refuses them"
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("writable");
+    sidecar::prepare_auth_file(&data_root, "other-token").expect("rewrite");
+    assert_eq!(fs::read_to_string(&path).expect("read"), "other-token\n");
+}
+
 // ── P8 ─────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -380,7 +405,7 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
     );
 
     let env: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
-    assert_eq!(env.len(), 8, "the env allowlist is exactly eight keys");
+    assert_eq!(env.len(), 9, "the env allowlist is exactly nine keys");
     assert_eq!(env.get("BIND_HOST").map(String::as_str), Some(BIND));
     assert_eq!(env.get("BIND_PORT").map(String::as_str), Some("8765"));
     // The eighth key is this app's webview origin: without it the kernel's
@@ -391,6 +416,11 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
         env.get("CORS_ORIGINS").map(String::as_str),
         Some(sidecar::APP_ORIGIN),
         "the spawned kernel must allow this app's own origin"
+    );
+    assert_eq!(
+        env.get("BRAIN_CAPACITY_TARGET").map(String::as_str),
+        Some("desktop"),
+        "the app's kernel runs the desktop capacity envelope, not the Jetson default"
     );
     assert_eq!(
         env.get("BRAIN_DATA_ROOT").map(String::as_str),
@@ -753,10 +783,10 @@ fn a_silent_listener_is_refused_before_any_start() {
     let present = scratch.path().join("brain-server");
     fs::write(&present, b"stub").expect("write stub binary");
     match sidecar::preflight("1.29.23", outcome, &present) {
-        Preflight::Refuse(ContractError::ForeignListener { port: seen }) => {
+        Preflight::Refuse(ContractError::Unanswered { port: seen }) => {
             assert_eq!(seen, PORT);
         }
-        other => panic!("a held port must refuse, got {other:?}"),
+        other => panic!("a held port that is silent must refuse as unanswered, got {other:?}"),
     }
 }
 
@@ -1672,12 +1702,12 @@ fn rerank_pin_scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// P-1: OFF = the historical eight keys, in the historical ORDER — the
+/// P-1: OFF = the nine allowlist keys, in the pinned ORDER — the
 /// plist iterates the env in order, so "byte-identical" is an ordered law.
 /// RED against an always-carry mutant (damage-proofed in the evidence: the
 /// wrapper pushing the two keys unconditionally REDS here).
 #[test]
-fn rerank_off_spec_is_the_historical_eight_keys_in_order() {
+fn rerank_off_spec_is_the_nine_allowlist_keys_in_order() {
     let scratch = rerank_pin_scratch("off-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1696,16 +1726,17 @@ fn rerank_off_spec_is_the_historical_eight_keys_in_order() {
             "BRAIN_REQUIRE_AUTH",
             "RUST_LOG",
             "CORS_ORIGINS",
+            "BRAIN_CAPACITY_TARGET",
         ],
-        "OFF is the historical eight keys, byte-identical and in order"
+        "OFF is the nine allowlist keys, byte-identical and in order"
     );
 }
 
-/// P-2: ON = the eight + EXACTLY the two rerank keys, appended in the pinned
+/// P-2: ON = the nine + EXACTLY the two rerank keys, appended in the pinned
 /// order; the model dir value is ABSOLUTE (the kernel's writable-CWD refusal
 /// makes a relative dir a silent no-op — the env must never carry one).
 #[test]
-fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
+fn rerank_on_spec_is_nine_plus_exactly_two_keys_in_order() {
     let scratch = rerank_pin_scratch("on-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1727,10 +1758,11 @@ fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
             "BRAIN_REQUIRE_AUTH",
             "RUST_LOG",
             "CORS_ORIGINS",
+            "BRAIN_CAPACITY_TARGET",
             "BRAIN_RERANK_ENABLED",
             "BRAIN_RERANK_MODEL_DIR",
         ],
-        "ON is the eight + exactly the two rerank keys, in the pinned order"
+        "ON is the nine + exactly the two rerank keys, in the pinned order"
     );
     let values: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
     assert_eq!(values["BRAIN_RERANK_ENABLED"], "1");
@@ -1923,6 +1955,114 @@ fn a_quit_asks_the_kernel_to_leave_before_it_kills() {
     assert_eq!(stubborn.signal(), Some(9));
 }
 
+fn loading_paths(scratch: &Scratch) -> sidecar::AppPaths {
+    sidecar::AppPaths {
+        resource_dir: scratch.path().join("resources"),
+        data_root: scratch.path().join("kernel"),
+        config_dir: scratch.path().join("config"),
+        sidecar: scratch.path().join("brain-server"),
+    }
+}
+
+fn held_child(script: &str) -> (KernelState, u32) {
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", script])
+        .spawn()
+        .expect("sh");
+    let pid = child.id();
+    let state = KernelState::default();
+    *state.child.lock().expect("child") = Some(child);
+    (state, pid)
+}
+
+fn sealed(version: &str) -> sidecar::Provenance {
+    sidecar::Provenance {
+        kernel_version: version.to_string(),
+        x_api_version: version.to_string(),
+    }
+}
+
+/// A kernel that dies while it loads ends the wait at once, and the refusal
+/// names how it exited instead of a timeout that never was.
+#[test]
+fn a_kernel_that_exits_while_loading_ends_the_wait_and_names_its_exit() {
+    let scratch = Scratch::new("child-exits");
+    let paths = loading_paths(&scratch);
+    let (state, _) = held_child("exit 3");
+    let started = Instant::now();
+
+    let dto = sidecar::wait_for_child_with(&paths, &state, &sealed("1.29.56"), 5_000, &mut || {
+        ProbeOutcome::NotRunning
+    });
+
+    assert!(
+        started.elapsed() < Duration::from_millis(2_500),
+        "the wait outlived its child: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(dto.state, "refused", "{dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("kernelExited"), "{dto:?}");
+    assert!(
+        dto.last_error
+            .as_deref()
+            .is_some_and(|last| last.contains("exit status: 3")),
+        "the refusal must name the exit: {dto:?}"
+    );
+    assert!(
+        dto.waited_ms.is_some_and(|waited| waited < 5_000),
+        "{dto:?}"
+    );
+}
+
+/// A kernel still loading when the bound runs out is starting, not failed:
+/// it keeps running and the next start waits for it again.
+#[test]
+fn a_kernel_still_loading_at_the_bound_is_starting_and_keeps_running() {
+    let scratch = Scratch::new("child-loading");
+    let paths = loading_paths(&scratch);
+    let (state, pid) = held_child("exec /bin/sleep 30");
+
+    let dto = sidecar::wait_for_child_with(&paths, &state, &sealed("1.29.56"), 300, &mut || {
+        ProbeOutcome::Unanswered
+    });
+
+    let running = state
+        .child
+        .lock()
+        .expect("child")
+        .as_mut()
+        .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+    sidecar::shutdown(&state);
+    assert_eq!(dto.state, "starting", "{dto:?}");
+    assert_eq!(dto.kind, None, "{dto:?}");
+    assert_eq!(dto.pid, Some(pid), "{dto:?}");
+    assert_eq!(dto.expected.as_deref(), Some("1.29.56"), "{dto:?}");
+    assert!(dto.waited_ms.is_some_and(|waited| waited >= 300), "{dto:?}");
+    assert!(running, "a kernel still loading must not be stopped");
+}
+
+/// The store edition keeps a kernel that is still loading, too: its port
+/// loop returns the starting answer before anything is shut down.
+#[test]
+fn the_store_start_keeps_a_kernel_that_is_still_loading() {
+    let source = include_str!("sidecar.rs");
+    let body = source
+        .split_once("pub(crate) fn start_own_with(")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n}\n").map(|(body, _)| body))
+        .expect("start_own_with");
+    let starting = body
+        .find("\"starting\"")
+        .expect("the store start names starting");
+    let first_stop = body
+        .find("shutdown(state)")
+        .expect("the store start stops a child");
+    assert!(
+        starting < first_stop,
+        "a starting kernel must be returned before any shutdown"
+    );
+}
+
 /// The real kernel, driven through the store edition's start. Run with
 /// WITNESS_KERNEL=<a built brain-server>. It uses temp data and test ports.
 #[test]
@@ -1978,4 +2118,114 @@ fn own_port_machine_witness() {
         "tracing is in the log"
     );
     assert!(log.contains("Checkpointing WAL"), "the store was closed");
+}
+
+/// A child that died is not started because someone else answered on the
+/// port: the exit is checked before any answer is taken.
+#[test]
+fn a_dead_child_is_not_started_by_another_kernels_answer() {
+    let outcome = sidecar::wait_bounded_while(
+        || {
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            })
+        },
+        || Some("exit status: 1".to_string()),
+        "1.0.0",
+        1_000,
+        10,
+    );
+    let WaitOutcome::Exited { exit, .. } = outcome else {
+        panic!("the dead child is named: {outcome:?}");
+    };
+    assert_eq!(exit, "exit status: 1");
+}
+
+fn answering(reply: &'static [u8], hold: Duration) -> (u16, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(reply);
+            std::thread::sleep(hold);
+        }
+    });
+    (port, server)
+}
+
+/// A kernel busy enough to send its head but not its body within the probe's
+/// window gave a cut-off body, and the cut-off body read as "not a Brain
+/// kernel". An answer that never finished is silence.
+#[test]
+fn a_cut_off_health_answer_is_unanswered_not_foreign() {
+    let (port, server) = answering(
+        b"HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\ncontent-length: 40\r\n\r\n{\"status\":\"ok\"",
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        sidecar::probe(port, Duration::from_millis(200)),
+        ProbeOutcome::Unanswered
+    );
+    server.join().ok();
+}
+
+/// A complete answer from a server that keeps the connection open is still
+/// judged on what it said.
+#[test]
+fn a_complete_answer_on_a_kept_connection_is_still_judged() {
+    let (port, server) = answering(
+        b"HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\ncontent-length: 33\r\n\r\n{\"status\":\"ok\",\"version\":\"1.0.0\"}",
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        sidecar::probe(port, Duration::from_millis(200)),
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        })
+    );
+    server.join().ok();
+}
+
+/// The start check asks again while the port is held but silent, and stops
+/// at the first real answer.
+#[test]
+fn the_start_check_asks_a_silent_port_three_times() {
+    let mut answers = vec![
+        ProbeOutcome::Unanswered,
+        ProbeOutcome::Unanswered,
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        }),
+    ]
+    .into_iter();
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        answers.next().expect("an answer")
+    });
+    assert!(matches!(outcome, ProbeOutcome::Probe(_)));
+    assert_eq!(asked, 3);
+
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        ProbeOutcome::Unanswered
+    });
+    assert_eq!((outcome, asked), (ProbeOutcome::Unanswered, 3));
+
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        ProbeOutcome::NotRunning
+    });
+    assert_eq!((outcome, asked), (ProbeOutcome::NotRunning, 1));
+    assert_eq!(
+        ContractError::Unanswered { port: PORT }.kind(),
+        "unanswered"
+    );
 }

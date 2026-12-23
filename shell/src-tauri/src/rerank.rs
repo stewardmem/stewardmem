@@ -106,6 +106,10 @@ pub fn spawn_env(config_dir: &Path, data_root: &Path) -> Option<sidecar::RerankE
     }
 }
 
+pub fn boot_wait_ms(config_dir: &Path, data_root: &Path) -> u64 {
+    sidecar::boot_wait_ms(spawn_env(config_dir, data_root).is_some())
+}
+
 /// The staged-file reality: every file present at exactly its pinned size.
 pub fn staging_complete(data_root: &Path) -> bool {
     let dir = data_root.join(MODEL_DIR_REL);
@@ -380,7 +384,7 @@ pub fn rerank_posture(app: &tauri::AppHandle) -> RerankDto {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RerankOutcomeDto {
-    pub outcome: String, // "enabled" | "disabled" | "refused" | "failed"
+    pub outcome: String, // "restarted" | "starting" | "saved" | "stopped" | "refused" | "failed"
     pub posture: Option<String>,
     pub detail: Option<String>,
     pub error: Option<String>,
@@ -455,7 +459,11 @@ pub fn rerank_set_enabled(
                     error: Some(error),
                 };
             }
-            restart(&posture, app, state, &config_dir)
+            put_back_on_failure(
+                restart(&posture, app, state, &config_dir),
+                || marker_store(&config_dir, marker_on),
+                || restart(&posture, app, state, &config_dir),
+            )
         }
         EnablePlan::MarkerRestart | EnablePlan::MarkerOffRestart => {
             if let Err(error) = marker_store(&config_dir, enable) {
@@ -466,55 +474,177 @@ pub fn rerank_set_enabled(
                     error: Some(error),
                 };
             }
-            restart(&posture, app, state, &config_dir)
+            put_back_on_failure(
+                restart(&posture, app, state, &config_dir),
+                || marker_store(&config_dir, marker_on),
+                || restart(&posture, app, state, &config_dir),
+            )
         }
     }
 }
 
+pub fn put_back_on_failure(
+    outcome: RerankOutcomeDto,
+    store_previous: impl FnOnce() -> Result<(), String>,
+    restart_again: impl FnOnce() -> RerankOutcomeDto,
+) -> RerankOutcomeDto {
+    if outcome.outcome != "failed" {
+        return outcome;
+    }
+    let (verdict, put_back) = match store_previous() {
+        Err(error) => (
+            "saved",
+            format!("the previous choice could not be put back, so the new one is saved: {error}"),
+        ),
+        Ok(()) => {
+            let again = restart_again();
+            let note = match again.outcome.as_str() {
+                "restarted" | "starting" | "saved" => {
+                    "the previous choice was put back".to_string()
+                }
+                _ => format!(
+                    "the previous choice was put back, but the kernel did not restart: {}",
+                    again.error.or(again.detail).unwrap_or(again.outcome)
+                ),
+            };
+            ("failed", note)
+        }
+    };
+    let detail = match outcome.detail {
+        Some(detail) => format!("{detail}; {put_back}"),
+        None => put_back,
+    };
+    RerankOutcomeDto {
+        outcome: verdict.to_string(),
+        detail: Some(detail),
+        ..outcome
+    }
+}
+
 /// The restart per owned posture: A = stop + start the child; B = the
-/// idempotent install (the `AlreadyInstalled` plist repair) + kickstart.
+/// agent's plist rewritten from the marker, then the agent reloaded.
 fn restart(
     posture: &str,
     app: &tauri::AppHandle,
     state: &sidecar::KernelState,
-    _config_dir: &Path,
+    config_dir: &Path,
 ) -> RerankOutcomeDto {
     if posture == "service" {
-        // The repair rewrites the plist from the CURRENT marker (the spec
-        // read happens inside install); the kickstart makes the running
-        // agent re-read it. The DTO carries what actually happened.
-        let install = service::service_install(app, state);
-        if let Err(error) = service::service_kickstart() {
-            return RerankOutcomeDto {
-                outcome: "failed".to_string(),
-                posture: Some(posture.to_string()),
-                detail: Some(format!(
-                    "the plist was repaired (install outcome: {}) but the agent restart failed",
-                    install.outcome
-                )),
-                error: Some(error.to_string()),
-            };
-        }
-        return RerankOutcomeDto {
-            outcome: "restarted".to_string(),
-            posture: Some(posture.to_string()),
-            detail: Some(format!(
-                "plist repaired ({}), agent kickstarted",
-                install.outcome
-            )),
-            error: None,
-        };
+        return service_restart_outcome(
+            service::service_reload_env(app),
+            marker_choice(config_dir),
+        );
     }
     let report = sidecar::shutdown(state);
     let consent = false; // consent was granted long ago — the marker exists; start re-reads it
-    let status = sidecar::start(app, state, consent, sidecar::WAIT_MS);
+    let status = sidecar::start(app, state, consent);
+    app_restart_outcome(posture, &status, report.kill_error.as_deref())
+}
+
+pub fn app_restart_outcome(
+    posture: &str,
+    status: &sidecar::StatusDto,
+    kill_error: Option<&str>,
+) -> RerankOutcomeDto {
+    let version = status.version.as_deref().unwrap_or("unknown");
+    let (outcome, detail, error) = match status.state.as_str() {
+        "started" => (
+            "restarted",
+            format!("the kernel restarted and answers with API version {version}"),
+            None,
+        ),
+        "starting" => (
+            "starting",
+            format!(
+                "the kernel restarted and is still starting after {} ms",
+                status.waited_ms.unwrap_or(0)
+            ),
+            None,
+        ),
+        "alreadyRunning" => (
+            "saved",
+            "another kernel answers on this port; the choice applies when the app next starts its own kernel".to_string(),
+            None,
+        ),
+        state => (
+            "failed",
+            format!(
+                "the kernel did not start again ({state}: {})",
+                status.kind.as_deref().unwrap_or("unknown")
+            ),
+            Some(
+                status
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| state.to_string()),
+            ),
+        ),
+    };
+    let detail = match kill_error {
+        Some(kill) => format!("{detail}; the old kernel could not be stopped: {kill}"),
+        None => detail,
+    };
     RerankOutcomeDto {
-        outcome: "restarted".to_string(),
+        outcome: outcome.to_string(),
         posture: Some(posture.to_string()),
-        detail: Some(format!(
-            "kernel restarted (kill_error: {:?}; kernel state: {})",
-            report.kill_error, status.state
-        )),
-        error: None,
+        detail: Some(detail),
+        error,
+    }
+}
+
+pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> RerankOutcomeDto {
+    use service::EnvReload;
+    let switch = if rerank_on { "on" } else { "off" };
+    let (outcome, detail, error) = match reload {
+        EnvReload::Answered { version } => (
+            "restarted",
+            format!(
+                "the background service was reloaded with reranking {switch} and answers with API version {version}"
+            ),
+            None,
+        ),
+        EnvReload::NotInstalled => (
+            "saved",
+            "the background service is not installed; its install will carry the choice"
+                .to_string(),
+            None,
+        ),
+        EnvReload::Unchanged(error) => (
+            "failed",
+            "the background service was not changed".to_string(),
+            Some(error),
+        ),
+        EnvReload::NotReloaded(error) => (
+            "saved",
+            format!(
+                "the plist now has reranking {switch}, but the running service was not reloaded and keeps its old setting until it next starts"
+            ),
+            Some(error),
+        ),
+        EnvReload::Stopped(error) => (
+            "stopped",
+            "the background service was stopped and did not start again".to_string(),
+            Some(error),
+        ),
+        EnvReload::Unanswered(error) => (
+            "failed",
+            format!(
+                "the background service was reloaded with reranking {switch} but did not answer as expected"
+            ),
+            Some(error),
+        ),
+        EnvReload::Starting { waited_ms } => (
+            "starting",
+            format!(
+                "the background service was reloaded with reranking {switch} and is still starting after {waited_ms} ms"
+            ),
+            None,
+        ),
+    };
+    RerankOutcomeDto {
+        outcome: outcome.to_string(),
+        posture: Some("service".to_string()),
+        detail: Some(detail),
+        error: error.map(|error| error.to_string()),
     }
 }

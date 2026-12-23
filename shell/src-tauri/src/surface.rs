@@ -408,11 +408,15 @@ impl Place {
         told.map_err(|error| error.code)
     }
 
-    fn keep_the_index(&self, changed: bool) {
+    fn keep_the_index(&self, app: &AppHandle, changed: bool) {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         if let (Ok(_), Some(port), Some(kernel)) = (&self.store, port, sidecar::Kernel::app()) {
             let kernel = sidecar::Kernel { port, ..kernel };
-            spotlight::follow(kernel, self.data.clone(), changed);
+            let trusted = app.clone();
+            let gate = jobs::Gate::new(jobs::Ticket::now(&jobs::STREAMS), move |port| {
+                crate::trust::answers(&trusted, port)
+            });
+            spotlight::follow(kernel, self.data.clone(), changed, gate);
         }
     }
 }
@@ -472,7 +476,7 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
                 (Ok(Minted::Kept), Ok(()))
             };
             let told = place.tell_the_kit();
-            place.keep_the_index(false);
+            place.keep_the_index(&app, false);
             told.and(settled).and(withdrawn).and(minted)
         });
         match settled {
@@ -531,7 +535,7 @@ pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, S
         if let Err(code) = place.tell_the_kit() {
             eprintln!("brain-shell: the system surfaces' credential: {code}");
         }
-        place.keep_the_index(true);
+        place.keep_the_index(&app, true);
         turned.map(|()| Status::of(&place.data))
     })
     .await

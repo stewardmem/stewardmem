@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::import::{ensure_distinct, target_for};
+use crate::import::{app_restart_result, ensure_distinct, target_for};
 
 // ── the harness ─────────────────────────────────────────────────────────────
 
@@ -142,4 +142,19 @@ fn the_target_comparison_survives_a_symlinked_target_path() {
     let error = ensure_distinct(&source, &link).expect_err("an alias of the target is the target");
     assert!(error.starts_with("import_source_is_target"), "got {error}");
     fs::remove_dir_all(&dir).expect("the pin cleans its fixture");
+}
+
+/// A folder grant restarts the app's kernel. One still loading at the bound
+/// is starting, which is a restart that happened, not a failure.
+#[test]
+fn a_grant_restart_that_leaves_the_kernel_starting_succeeds() {
+    assert_eq!(app_restart_result("started"), Ok(()));
+    assert_eq!(app_restart_result("starting"), Ok(()));
+    for state in ["refused", "alreadyRunning", "notRunning", ""] {
+        assert_eq!(
+            app_restart_result(state),
+            Err("grant_restart_failed".to_string()),
+            "{state}"
+        );
+    }
 }

@@ -263,6 +263,7 @@ fn a_nudge_carries_the_kernel_that_runs_now() {
     let mut runner = Runner {
         tx,
         kernel: kernel(8765),
+        ticket: crate::jobs::Ticket::now(&crate::jobs::STREAMS),
     };
     assert!(runner.tell(kernel(8765), false));
     assert!(rx.try_recv().is_err(), "the same kernel is no news");

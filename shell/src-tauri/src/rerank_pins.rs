@@ -20,8 +20,8 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 
 use crate::rerank::{
     EnablePlan, MODEL_BASE_URL, MODEL_DIR_REL, MODEL_FILES, MODEL_ONNX_SHA256, MODEL_TOTAL_BYTES,
-    RERANK_MARKER, RerankDto, enable_plan, marker_enabled, marker_json, spawn_env,
-    stage_model_with, staging_complete,
+    RERANK_MARKER, RerankDto, RerankOutcomeDto, boot_wait_ms, enable_plan, marker_enabled,
+    marker_json, put_back_on_failure, spawn_env, stage_model_with, staging_complete,
 };
 
 // ── the marker (the CHOICE) ────────────────────────────────────────────────
@@ -308,5 +308,254 @@ fn the_posture_wire_names_are_the_ones_the_section_reads() {
     assert!(
         !page.contains("total_bytes"),
         "the wire is camelCase; the rerank section must not read total_bytes"
+    );
+}
+
+#[test]
+fn the_service_restart_reloads_the_agent_and_never_installs_or_kickstarts() {
+    let source = include_str!("rerank.rs");
+    assert!(!source.contains("service_install"));
+    assert!(!source.contains("kickstart"));
+    assert!(source.contains("service::service_reload_env(app)"));
+}
+
+#[test]
+fn every_service_reload_names_exactly_one_of_the_six_outcomes() {
+    use crate::rerank::service_restart_outcome;
+    use crate::service::{EnvReload, ServiceError};
+    let refusal = || ServiceError::Launchctl {
+        verb: "bootstrap".to_string(),
+        stderr: "pin".to_string(),
+    };
+    let cases = [
+        (
+            EnvReload::Answered {
+                version: "1.0.0".to_string(),
+            },
+            "restarted",
+            "1.0.0",
+            false,
+        ),
+        (
+            EnvReload::Starting { waited_ms: 60_000 },
+            "starting",
+            "still starting",
+            false,
+        ),
+        (EnvReload::NotInstalled, "saved", "not installed", false),
+        (
+            EnvReload::NotReloaded(refusal()),
+            "saved",
+            "was not reloaded",
+            true,
+        ),
+        (
+            EnvReload::Stopped(refusal()),
+            "stopped",
+            "did not start again",
+            true,
+        ),
+        (
+            EnvReload::Unchanged(refusal()),
+            "failed",
+            "was not changed",
+            true,
+        ),
+        (
+            EnvReload::Unanswered(refusal()),
+            "failed",
+            "did not answer",
+            true,
+        ),
+    ];
+    for (reload, outcome, words, carries_error) in cases {
+        for rerank_on in [true, false] {
+            let dto = service_restart_outcome(reload.clone(), rerank_on);
+            assert_eq!(dto.outcome, outcome, "{reload:?}");
+            assert_eq!(dto.posture.as_deref(), Some("service"));
+            let detail = dto.detail.clone().unwrap_or_default();
+            assert!(detail.contains(words), "{reload:?}: {detail}");
+            assert_eq!(
+                dto.error,
+                carries_error.then(|| refusal().to_string()),
+                "{reload:?}"
+            );
+        }
+    }
+    let on = service_restart_outcome(EnvReload::Starting { waited_ms: 60_000 }, true);
+    let off = service_restart_outcome(EnvReload::Unanswered(refusal()), false);
+    assert!(
+        on.detail
+            .is_some_and(|detail| detail.contains("reranking on"))
+    );
+    assert!(
+        off.detail
+            .is_some_and(|detail| detail.contains("reranking off"))
+    );
+}
+
+#[test]
+fn every_app_restart_names_exactly_one_of_the_six_outcomes() {
+    use crate::rerank::app_restart_outcome;
+    use crate::sidecar::{AppPaths, ContractError, StatusDto};
+    let paths = AppPaths {
+        resource_dir: Path::new("/pin/resources").to_path_buf(),
+        data_root: Path::new("/pin/kernel").to_path_buf(),
+        config_dir: Path::new("/pin/config").to_path_buf(),
+        sidecar: Path::new("/pin/brain-server").to_path_buf(),
+    };
+    let exited = ContractError::KernelExited {
+        waited_ms: 900,
+        sidecar: "/pin/brain-server".to_string(),
+        data_root: "/pin/kernel".to_string(),
+        exit: "exit status: 3".to_string(),
+        last: "no response".to_string(),
+    };
+    let cases = [
+        (StatusDto::started("1.0.0", 42, &paths, true), "restarted"),
+        (
+            StatusDto::starting("1.0.0", 42, 60_000, "no response", &paths, true),
+            "starting",
+        ),
+        (StatusDto::already_running("1.0.0", &paths, true), "saved"),
+        (StatusDto::refused(exited, Some(&paths), true), "failed"),
+        (
+            StatusDto::refused(
+                ContractError::VersionMismatch {
+                    expected: "1.0.0".to_string(),
+                    observed: "0.9.0".to_string(),
+                },
+                Some(&paths),
+                true,
+            ),
+            "failed",
+        ),
+    ];
+    for (status, outcome) in cases {
+        let dto = app_restart_outcome("app", &status, None);
+        assert_eq!(dto.outcome, outcome, "{status:?}");
+        assert_eq!(dto.posture.as_deref(), Some("app"));
+        assert!(dto.detail.is_some(), "{status:?}");
+        assert_eq!(dto.error.is_some(), outcome == "failed", "{status:?}");
+    }
+    let killed = app_restart_outcome(
+        "app",
+        &StatusDto::started("1.0.0", 42, &paths, true),
+        Some("EPERM"),
+    );
+    assert!(killed.detail.is_some_and(|detail| detail.contains("EPERM")));
+}
+
+#[test]
+fn the_start_bound_is_longer_only_while_reranking_is_on() {
+    use crate::sidecar::{RERANK_WAIT_MS, WAIT_MS};
+    let root = scratch("boot-wait");
+    let config_dir = root.join("config");
+    let data_root = root.join("kernel");
+    fs::create_dir_all(&config_dir).unwrap();
+    assert_eq!(boot_wait_ms(&config_dir, &data_root), WAIT_MS);
+    fs::write(config_dir.join(RERANK_MARKER), marker_json(false)).unwrap();
+    assert_eq!(boot_wait_ms(&config_dir, &data_root), WAIT_MS);
+    fs::write(config_dir.join(RERANK_MARKER), marker_json(true)).unwrap();
+    assert_eq!(boot_wait_ms(&config_dir, &data_root), RERANK_WAIT_MS);
+    assert_eq!(boot_wait_ms(&config_dir, Path::new("kernel")), WAIT_MS);
+    assert_eq!(WAIT_MS, 30_000);
+    assert_eq!(RERANK_WAIT_MS, 60_000);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn both_owned_postures_wait_with_the_rerank_aware_bound() {
+    let sidecar = include_str!("sidecar.rs");
+    let service = include_str!("service.rs");
+    assert!(sidecar.contains("crate::rerank::boot_wait_ms(&paths.config_dir, &paths.data_root)"));
+    assert!(
+        service.contains("crate::rerank::boot_wait_ms(&paths.config_dir, &paths.service_root)")
+    );
+    for (name, source) in [
+        ("lib.rs", include_str!("lib.rs")),
+        ("import.rs", include_str!("import.rs")),
+        ("rerank.rs", include_str!("rerank.rs")),
+        ("service.rs", service),
+    ] {
+        assert!(
+            !source.contains("sidecar::WAIT_MS"),
+            "{name} still waits with the fixed bound"
+        );
+    }
+}
+
+fn act(outcome: &str) -> RerankOutcomeDto {
+    RerankOutcomeDto {
+        outcome: outcome.to_string(),
+        posture: Some("service".to_string()),
+        detail: Some("the reloaded service did not answer".to_string()),
+        error: Some("serviceDidNotAnswer".to_string()),
+    }
+}
+
+/// A restart that failed after the choice was saved puts the old choice
+/// back and restarts once with it, so "Nothing changed" is true. When the
+/// old choice cannot be written back, the answer says the new one is saved.
+#[test]
+fn a_failed_restart_puts_the_previous_choice_back() {
+    let mut stored = Vec::new();
+    let mut restarts = 0;
+    let outcome = put_back_on_failure(
+        act("failed"),
+        || {
+            stored.push(false);
+            Ok(())
+        },
+        || {
+            restarts += 1;
+            act("restarted")
+        },
+    );
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!((stored, restarts), (vec![false], 1));
+    let detail = outcome.detail.expect("detail");
+    assert!(detail.contains("did not answer"), "{detail}");
+    assert!(detail.contains("previous choice was put back"), "{detail}");
+    assert_eq!(outcome.error.as_deref(), Some("serviceDidNotAnswer"));
+
+    let outcome = put_back_on_failure(act("failed"), || Ok(()), || act("failed"));
+    assert_eq!(outcome.outcome, "failed");
+    let detail = outcome.detail.expect("detail");
+    assert!(detail.contains("did not restart"), "{detail}");
+
+    let outcome = put_back_on_failure(
+        act("failed"),
+        || Err("read-only".to_string()),
+        || panic!("no restart without the old choice"),
+    );
+    assert_eq!(outcome.outcome, "saved");
+    assert!(outcome.detail.expect("detail").contains("read-only"));
+
+    for kept in ["restarted", "starting", "saved", "stopped", "refused"] {
+        let outcome = put_back_on_failure(
+            act(kept),
+            || panic!("{kept} keeps the choice"),
+            || panic!("{kept} is not restarted again"),
+        );
+        assert_eq!(outcome.outcome, kept);
+    }
+}
+
+#[test]
+fn every_restart_after_a_saved_choice_can_put_it_back() {
+    let source = include_str!("rerank.rs");
+    let restarts = source
+        .matches("restart(&posture, app, state, &config_dir)")
+        .count();
+    let guarded = source.matches("put_back_on_failure(\n").count()
+        + source.matches("put_back_on_failure(restart(").count();
+    assert_eq!(
+        restarts, 4,
+        "two arms save the choice, restart, and may restart again"
+    );
+    assert!(
+        guarded >= 2,
+        "each restart after a saved choice can put it back"
     );
 }

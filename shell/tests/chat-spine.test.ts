@@ -1284,7 +1284,21 @@ describe('the envelope law', () => {
 		// how much is in Spotlight, the refusal line, and 11 keys × five
 		// locales → 1_876_960 (+2,403), measured on two builds. Named act,
 		// midpoint moves.
-		const R0_BASELINE = 1_876_960;
+		//
+		// AND AGAIN (2026-12-23, a slow start is starting, not failed, merged
+		// over main): the rerank switch's six answer sentences and its re-read
+		// after an act, the start check's wait for a kernel or service still
+		// starting, the run mode's preselection, re-read machine report and
+		// its wait to take the folders until the service answers, and 9 keys
+		// × five locales → 1_878_659 (+1,699), measured on two builds. Named
+		// act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, the bearer only to our own kernel): the
+		// start check's start shared with the run mode, which now starts the
+		// app's own kernel after Stop and says so, the rerank sentence that
+		// turns to applied, and 3 keys × five locales → 1_879_442 (+783),
+		// measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_879_442;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

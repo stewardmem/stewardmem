@@ -9,14 +9,14 @@
 	// never blocks the page.
 	import { onMount } from 'svelte';
 	import { m } from '$paraglide/messages.js';
-	import { refreshBearer } from '#lib/api/bootstrap.js';
+	import { startAppKernel, START_LIMIT_MS, START_POLL_MS } from '#lib/shell/app-kernel.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 
 	interface KernelStatus {
-		state: 'ready' | 'notRunning' | 'started' | 'alreadyRunning' | 'refused';
+		state: 'ready' | 'notRunning' | 'started' | 'starting' | 'alreadyRunning' | 'refused';
 		kind?: string | null;
 		expected?: string | null;
 		observed?: string | null;
@@ -34,7 +34,7 @@
 		| { phase: 'checking' }
 		| { phase: 'consent'; dataRoot: string }
 		| { phase: 'posture'; outcome: InstallDto | null; working: boolean }
-		| { phase: 'starting' }
+		| { phase: 'starting'; service?: boolean }
 		| { phase: 'blocked'; reason: string }
 		| { phase: 'ready' }
 		| {
@@ -66,7 +66,10 @@
 		observed?: string | null;
 		kind?: string | null;
 		error?: string | null;
+		dataRoot?: string | null;
 	}
+
+	const SETTLED_REFUSALS = new Set(['mismatch', 'inconsistent', 'missingProvenance', 'missingSidecar']);
 
 	let postureChoice = $state<'app' | 'service' | 'external'>('app');
 	let externalUrl = $state('');
@@ -105,6 +108,14 @@
 				return m['gate.refused.insecureAuthFile']();
 			case 'startTimeout':
 				return m['gate.refused.startTimeout']();
+			case 'kernelExited':
+				return m['gate.refused.kernelExited']();
+			case 'stillStarting':
+				return m['gate.refused.stillStarting']();
+			case 'serviceTimeout':
+				return m['gate.refused.serviceTimeout']();
+			case 'unanswered':
+				return m['gate.refused.unanswered']();
 			case 'spawnFailed':
 				return m['gate.refused.spawnFailed']();
 			case 'statusFailed':
@@ -116,14 +127,14 @@
 		}
 	}
 
-	function refusedFrom(dto: KernelStatus): GateState {
+	function refusedFrom(dto: KernelStatus, dataRoot?: string): GateState {
 		return {
 			phase: 'refused',
 			kind: dto.kind ?? 'unknown',
 			expected: dto.expected ?? undefined,
 			observed: dto.observed ?? undefined,
 			sidecar: dto.sidecar ?? undefined,
-			dataRoot: dto.dataRoot ?? undefined,
+			dataRoot: dataRoot ?? dto.dataRoot ?? undefined,
 			waitedMs: dto.waitedMs ?? undefined,
 			lastError: dto.lastError ?? undefined
 		};
@@ -179,6 +190,10 @@
 				await start(true);
 				return;
 			}
+			if (silent(status)) {
+				if (await answeredWithin(invoke)) await check();
+				return;
+			}
 			gate = refusedFrom(status);
 		} catch (error) {
 			gate = {
@@ -190,6 +205,26 @@
 	}
 
 	type Invoker = typeof import('@tauri-apps/api/core').invoke;
+
+	function silent(status: KernelStatus): boolean {
+		return status.state === 'refused' && status.kind === 'unanswered';
+	}
+
+	/** A held port that does not answer in time is a kernel still loading:
+	 * the status is read again every 2 s, for at most 2 minutes. */
+	async function answeredWithin(invoke: Invoker): Promise<boolean> {
+		const deadline = Date.now() + START_LIMIT_MS;
+		for (;;) {
+			gate = { phase: 'starting' };
+			await new Promise((res) => setTimeout(res, START_POLL_MS));
+			const status = (await invoke('kernel_status')) as KernelStatus;
+			if (!silent(status)) return true;
+			if (Date.now() >= deadline) {
+				gate = refusedFrom(status);
+				return false;
+			}
+		}
+	}
 
 	// W-T2 — the machine's report beside the ONE choice. An older core
 	// without the command is no cards and A stands (today's behavior); the
@@ -238,10 +273,30 @@
 	/** Posture B's start: install is IDEMPOTENT (an already-bootstrapped
 	 * agent comes back named as such), and the app then ATTACHES — it never
 	 * spawns a kernel of its own while the service owns the port. */
-	async function startService(invoke: Invoker): Promise<void> {
-		gate = { phase: 'posture', outcome: null, working: true };
+	async function startService(invoke: Invoker, choosing = false): Promise<void> {
+		gate = choosing
+			? { phase: 'posture', outcome: null, working: true }
+			: { phase: 'starting', service: true };
 		const install = (await invoke('service_install')) as InstallDto;
-		if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
+		if (
+			install.outcome === 'installed' ||
+			install.outcome === 'alreadyInstalled' ||
+			install.outcome === 'starting'
+		) {
+			await waitForService(invoke, install.dataRoot ?? undefined);
+			return;
+		}
+		// The named refusal renders ON the decision screen — A and C are
+		// still right there, and a held port names its holder.
+		gate = { phase: 'posture', outcome: install, working: false };
+	}
+
+	/** A cold start of the service can outlast the install's own wait, so the
+	 * status is read again every 2 s, for at most 2 minutes. A refusal names
+	 * the service's own data folder. */
+	async function waitForService(invoke: Invoker, dataRoot: string | undefined): Promise<void> {
+		const deadline = Date.now() + START_LIMIT_MS;
+		for (;;) {
 			const status = (await invoke('kernel_status')) as KernelStatus;
 			if (
 				status.state === 'ready' ||
@@ -251,12 +306,23 @@
 				gate = { phase: 'ready' };
 				return;
 			}
-			gate = refusedFrom(status);
-			return;
+			if (status.state === 'refused' && SETTLED_REFUSALS.has(status.kind ?? '')) {
+				gate = refusedFrom(status, dataRoot);
+				return;
+			}
+			if (Date.now() >= deadline) {
+				gate = {
+					phase: 'refused',
+					kind: 'serviceTimeout',
+					dataRoot,
+					waitedMs: START_LIMIT_MS,
+					lastError: status.lastError ?? status.kind ?? status.state
+				};
+				return;
+			}
+			gate = { phase: 'starting', service: true };
+			await new Promise((res) => setTimeout(res, START_POLL_MS));
 		}
-		// The named refusal renders ON the decision screen — A and C are
-		// still right there, and a held port names its holder.
-		gate = { phase: 'posture', outcome: install, working: false };
 	}
 
 	/** The decision screen's Continue: every branch stores the choice FIRST
@@ -274,7 +340,7 @@
 		}
 		if (postureChoice === 'service') {
 			await invoke('store_service_posture', { posture: 'service' });
-			await startService(invoke);
+			await startService(invoke, true);
 			return;
 		}
 		const url = externalUrl.trim();
@@ -308,14 +374,25 @@
 		gate = { phase: 'starting' };
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
-			const result = (await invoke('kernel_start', { consent })) as KernelStatus;
-			if (result.state === 'started' || result.state === 'alreadyRunning') {
-				followKernel(result);
+			// A kernel still loading at the core's bound is `starting`: ask
+			// again (the core waits for the same child) for at most 2 minutes.
+			const started = await startAppKernel<KernelStatus>(invoke, consent);
+			const result = started.status;
+			if (started.kind === 'stillStarting') {
+				gate = {
+					phase: 'refused',
+					kind: 'stillStarting',
+					dataRoot: result.dataRoot ?? undefined,
+					waitedMs: START_LIMIT_MS,
+					lastError: result.lastError ?? undefined
+				};
+				return;
+			}
+			if (started.kind === 'started' || started.kind === 'tokenUnavailable') {
 				// The Rust side stored the bearer; this is the only token read
 				// after a start. A start that could not make the token readable
 				// refuses rather than rendering an app that cannot authenticate.
-				const readable = await refreshBearer();
-				if (!readable) {
+				if (started.kind === 'tokenUnavailable') {
 					gate = {
 						phase: 'refused',
 						kind: 'tokenUnavailable',
@@ -324,6 +401,10 @@
 					return;
 				}
 				gate = { phase: 'ready' };
+				return;
+			}
+			if (silent(result)) {
+				if (await answeredWithin(invoke)) await check();
 				return;
 			}
 			gate = refusedFrom(result);
@@ -522,7 +603,7 @@
 			{/if}
 			{#if gate.outcome !== null}
 				<div class="mt-4" data-testid="posture-outcome">
-					{#if gate.outcome.outcome === 'portHeld'}
+					{#if gate.outcome.kind === 'portHeld'}
 						<p class="text-sm" role="alert">
 							{m['posture.outcome.portHeld']({ holder: gate.outcome.holder ?? '' })}
 						</p>
@@ -601,7 +682,11 @@
 {:else}
 	<main class="mx-auto w-full max-w-2xl px-5 py-10" aria-busy="true" data-testid="kernel-starting">
 		<p class="text-sm text-muted-foreground">
-			{gate.phase === 'checking' ? m['gate.checking']() : m['gate.starting']()}
+			{gate.phase === 'checking'
+				? m['gate.checking']()
+				: gate.service
+					? m['gate.service_starting']()
+					: m['gate.starting']()}
 		</p>
 	</main>
 {/if}

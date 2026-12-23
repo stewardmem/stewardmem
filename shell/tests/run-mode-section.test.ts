@@ -5,13 +5,33 @@ import userEvent from '@testing-library/user-event';
 const bridge = vi.hoisted(() => ({
 	posture: { posture: 'app', url: null, chosen: true } as unknown,
 	readFails: false,
+	install: { outcome: 'installed' } as unknown,
+	detect: [] as unknown[],
 	reconcileFails: false,
-	install: 'installed',
+	status: { state: 'ready' } as unknown,
+	starts: [{ state: 'started', consentGranted: true }] as unknown[],
+	startConsent: [] as unknown[],
 	calls: [] as string[]
 }));
 
+/** The machine's report with or without a kernel answering on 8765. */
+function report(kernelRunning: boolean): unknown {
+	return {
+		existing: null,
+		openclaw: null,
+		workspace: null,
+		kernelOnPort: {
+			running: kernelRunning,
+			version: kernelRunning ? '1.29.56' : null,
+			holder: null,
+			evidence: "GET /health on 127.0.0.1:8765, the app's own probe"
+		},
+		updates: []
+	};
+}
+
 vi.mock('@tauri-apps/api/core', () => ({
-	invoke: vi.fn(async (command: string) => {
+	invoke: vi.fn(async (command: string, args?: { consent?: boolean }) => {
 		bridge.calls.push(command);
 		if (command === 'build_channel') return 'direct';
 		if (command === 'service_posture') return bridge.posture;
@@ -20,7 +40,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 			if (bridge.readFails) throw new Error('grant_unreachable');
 			return [];
 		}
-		if (command === 'service_install') return { outcome: bridge.install, holder: 'another kernel' };
+		if (command === 'service_install') return bridge.install;
+		if (command === 'kernel_start') {
+			bridge.startConsent.push(args?.consent);
+			return bridge.starts.length > 1 ? bridge.starts.shift() : bridge.starts[0];
+		}
+		if (command === 'kernel_token') return 'app-bearer';
+		if (command === 'kernel_status') return bridge.status;
 		if (command === 'reconcile_folders') {
 			if (bridge.reconcileFails) throw new Error('grant_unreachable');
 			return { recorded: [], revoked: [], refused: [] };
@@ -28,7 +54,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'service_uninstall') {
 			return { outcome: 'uninstalled', removed: [], offered: [], residue: [] };
 		}
-		if (command === 'detect_cards') throw new Error('no cards here');
+		if (command === 'detect_cards') {
+			const next = bridge.detect.length > 1 ? bridge.detect.shift() : bridge.detect[0];
+			if (next === undefined) throw new Error('no cards here');
+			return next;
+		}
 		throw new Error(`unexpected command ${command}`);
 	})
 }));
@@ -50,8 +80,12 @@ beforeEach(() => {
 	(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 	bridge.posture = { posture: 'app', url: null, chosen: true };
 	bridge.readFails = false;
+	bridge.install = { outcome: 'installed' };
+	bridge.detect = [];
 	bridge.reconcileFails = false;
-	bridge.install = 'installed';
+	bridge.status = { state: 'ready' };
+	bridge.starts = [{ state: 'started', consentGranted: true }];
+	bridge.startConsent = [];
 	bridge.calls = [];
 });
 
@@ -103,6 +137,64 @@ test('the_service_choice_says_macos_remembers_access_per_app', async () => {
 	expect(bridge.calls).not.toContain('read_folders');
 });
 
+test('the_change_panel_preselects_the_current_mode', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	expect((screen.getByTestId('settings-runmode-service') as HTMLInputElement).checked).toBe(true);
+	expect((screen.getByTestId('settings-runmode-app') as HTMLInputElement).checked).toBe(false);
+});
+
+test('a_held_port_names_its_holder', async () => {
+	bridge.install = {
+		outcome: 'refused',
+		kind: 'portHeld',
+		holder: 'a listener that answered nothing',
+		error: 'the port 127.0.0.1:8765 is held by a listener that answered nothing'
+	};
+	const user = await choose('service');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	const outcome = await screen.findByTestId('settings-runmode-outcome');
+	expect(outcome.textContent).toContain('a listener that answered nothing');
+	expect(outcome.textContent).toContain('is using the port StewardMem needs');
+});
+
+test('a_service_still_starting_is_installed_and_named_as_starting', async () => {
+	bridge.install = { outcome: 'starting' };
+	const user = await choose('service');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	const outcome = await screen.findByTestId('settings-runmode-outcome');
+	expect(outcome.textContent).toContain('still starting');
+	expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Background service');
+});
+
+test('the_detection_is_read_again_after_uninstall', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.detect = [report(true), report(false)];
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	await screen.findByTestId('detection-card-kernel');
+	await user.click(screen.getByRole('button', { name: 'Stop using the background service' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	await vi.waitFor(() => expect(screen.queryByTestId('detection-card-kernel')).toBeNull());
+	expect(bridge.calls.filter((call) => call === 'detect_cards')).toHaveLength(2);
+});
+
+test('the_detection_is_read_again_after_install', async () => {
+	bridge.detect = [report(false), report(true)];
+	const user = await choose('service');
+	await vi.waitFor(() => expect(bridge.calls).toContain('detect_cards'));
+	expect(screen.queryByTestId('detection-card-kernel')).toBeNull();
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	expect(await screen.findByTestId('detection-card-kernel')).toBeTruthy();
+	expect(bridge.calls.filter((call) => call === 'detect_cards')).toHaveLength(2);
+});
+
 test('the_service_store_takes_the_folders_after_the_install', async () => {
 	const user = await choose('service');
 	await user.click(screen.getByRole('button', { name: 'Apply' }));
@@ -121,16 +213,92 @@ test('the_service_store_takes_the_folders_after_the_install', async () => {
 	expect(outcome.textContent).not.toContain('grant_unreachable');
 
 	bridge.calls = [];
-	bridge.install = 'portHeld';
+	bridge.install = { outcome: 'refused', kind: 'portHeld', holder: 'another kernel' };
 	await user.click(screen.getByRole('button', { name: 'Apply' }));
 	await vi.waitFor(() => expect(bridge.calls).toContain('service_install'));
 	await screen.findByTestId('settings-runmode-outcome');
 	expect(bridge.calls).not.toContain('reconcile_folders');
 
 	bridge.calls = [];
-	bridge.install = 'installed';
+	bridge.install = { outcome: 'installed' };
 	await user.click(screen.getByTestId('settings-runmode-app'));
 	await user.click(screen.getByRole('button', { name: 'Apply' }));
 	await vi.waitFor(() => expect(bridge.calls).toContain('service_uninstall'));
 	expect(bridge.calls).not.toContain('reconcile_folders');
+});
+
+test('a_service_still_starting_takes_the_folders_once_the_kernel_answers', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	bridge.install = { outcome: 'starting' };
+	bridge.status = { state: 'notRunning' };
+	const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+	render(RunModeSection);
+	await vi.waitFor(() => screen.getByTestId('settings-runmode'));
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByTestId('settings-runmode-service'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() => screen.getByTestId('settings-runmode-outcome'));
+	await vi.waitFor(() => expect(bridge.calls).toContain('kernel_status'));
+	expect(bridge.calls, 'the folders wait for a kernel that answers').not.toContain('reconcile_folders');
+	bridge.status = { state: 'ready' };
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => expect(bridge.calls).toContain('reconcile_folders'));
+	expect(bridge.calls.filter((call) => call === 'reconcile_folders')).toHaveLength(1);
+	vi.useRealTimers();
+});
+
+const checked = (value: 'app' | 'service') =>
+	(screen.getByTestId(`settings-runmode-${value}`) as HTMLInputElement).checked;
+
+test('the_selected_mode_follows_the_posture_after_uninstall_and_install', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	expect(checked('service')).toBe(true);
+
+	await user.click(screen.getByRole('button', { name: 'Stop using the background service' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	await vi.waitFor(() => expect(checked('app')).toBe(true));
+	expect(checked('service')).toBe(false);
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByText('Change'));
+	expect(checked('app')).toBe(true);
+
+	await user.click(screen.getByTestId('settings-runmode-service'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Background service')
+	);
+	expect(checked('service')).toBe(true);
+});
+
+/**
+ * After "Stop using the background service" no kernel ran until the app was
+ * opened again. The section now starts the app's own kernel the way the
+ * start check does (consent given, a starting line while it loads), and the
+ * kernel's streams open from that start.
+ */
+test('stopping_the_service_starts_the_apps_own_kernel', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.starts = [
+		{ state: 'starting', consentGranted: true },
+		{ state: 'started', consentGranted: true }
+	];
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByRole('button', { name: 'Stop using the background service' }));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('settings-runmode-kernel').textContent).toContain('Starting')
+	);
+	await vi.waitFor(
+		() => expect(screen.getByTestId('settings-runmode-kernel').textContent).toContain('running'),
+		{ timeout: 4_000 }
+	);
+	expect(bridge.calls.indexOf('service_uninstall')).toBeLessThan(bridge.calls.indexOf('kernel_start'));
+	expect(bridge.startConsent.every((consent) => consent === true)).toBe(true);
+	expect(bridge.calls).toContain('kernel_token');
 });

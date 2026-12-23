@@ -12,6 +12,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
 	import type { DetectDto } from '#lib/detection.js';
+	import { startAppKernel } from '#lib/shell/app-kernel.js';
 
 	interface PostureDto {
 		posture: 'app' | 'service' | 'external';
@@ -45,11 +46,18 @@
 	let externalInvalid = $state(false);
 	let outcome = $state<{ kind: 'ok' | 'refused'; sentence: string } | null>(null);
 	let detectReport = $state<DetectDto | null>(null);
+	let ownKernel = $state<string | null>(null);
+	let detailsOpened = false;
+
+	const ANSWER_POLL_MS = 2_000;
+	const ANSWER_LIMIT_MS = 120_000;
+	const ANSWERED = new Set(['ready', 'started', 'alreadyRunning']);
 
 	// W-T2 — the same report the gate's ONE screen shows, re-run beside the
 	// same choice here. Loaded when Change unrolls (never on mount — the
 	// section's posture read stays the only mount-time probe).
 	async function loadDetections(): Promise<void> {
+		detailsOpened = true;
 		if (!inTauri() || detectReport !== null) return;
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
@@ -59,6 +67,14 @@
 		}
 	}
 	let offeredPaths = $state<string[]>([]);
+
+	/** An install or uninstall changes what answers on the port, so the
+	 * report shown beside the choice is read again. */
+	async function refreshDetections(): Promise<void> {
+		if (!detailsOpened) return;
+		detectReport = null;
+		await loadDetections();
+	}
 
 	function inTauri(): boolean {
 		return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -71,6 +87,7 @@
 			if ((await invoke('build_channel')) !== 'direct') return;
 			supported = true;
 			posture = (await invoke('service_posture')) as PostureDto;
+			choice = posture.posture;
 			if (posture.posture === 'external' && posture.url) externalUrl = posture.url;
 		} catch {
 			// The core did not answer: the section stays inert rather than
@@ -85,6 +102,47 @@
 			return m['settings.runmode.current.external']({ url: p.url });
 		}
 		return m['settings.runmode.current.app']();
+	}
+
+	/** The service's store takes the folders only once its kernel answers;
+	 * asked earlier, the reconcile fails without a word. */
+	async function reconcileWhenAnswered(
+		invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
+	): Promise<void> {
+		const deadline = Date.now() + ANSWER_LIMIT_MS;
+		for (;;) {
+			const status = (await invoke('kernel_status').catch(() => null)) as { state?: string } | null;
+			if (status !== null && ANSWERED.has(status.state ?? '')) {
+				await invoke('reconcile_folders').catch(() => null);
+				return;
+			}
+			if (Date.now() >= deadline) return;
+			await new Promise((res) => setTimeout(res, ANSWER_POLL_MS));
+		}
+	}
+
+	/** After the service is gone the app runs its own kernel, started the
+	 * way the start check starts it; its streams open from that start. */
+	async function startOwnKernel(invoke: Parameters<typeof startAppKernel>[0]): Promise<void> {
+		ownKernel = m['settings.runmode.appStarting']();
+		try {
+			const started = await startAppKernel(invoke, true);
+			ownKernel =
+				started.kind === 'started'
+					? m['settings.runmode.appStarted']()
+					: m['settings.runmode.appNotStarted']({
+							error: started.status.lastError ?? started.status.kind ?? started.kind
+						});
+		} catch (error) {
+			ownKernel = m['settings.runmode.appNotStarted']({
+				error: error instanceof Error ? error.message : String(error)
+			});
+		}
+	}
+
+	function settle(next: PostureDto): void {
+		posture = next;
+		choice = next.posture;
 	}
 
 	async function apply(kind: 'app' | 'service' | 'external'): Promise<void> {
@@ -109,26 +167,27 @@
 					kind: 'ok',
 					sentence: m['settings.runmode.current.external']({ url })
 				};
-				posture = { posture: 'external', url, chosen: true };
+				settle({ posture: 'external', url, chosen: true });
 				return;
 			}
 			await invoke('read_folders').catch(() => null);
 			await invoke('store_service_posture', { posture: kind });
 			const install = (await invoke('service_install')) as InstallDto;
-			if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
-				await invoke('reconcile_folders').catch(() => null);
-				outcome = {
-					kind: 'ok',
-					sentence:
-						install.outcome === 'installed'
-							? m['posture.outcome.installed']()
-							: m['posture.outcome.alreadyInstalled']()
-				};
-				posture = { posture: 'service', url: null, chosen: true };
+			const installedSentence: Record<string, () => string> = {
+				installed: () => m['posture.outcome.installed'](),
+				alreadyInstalled: () => m['posture.outcome.alreadyInstalled'](),
+				starting: () => m['posture.outcome.starting']()
+			};
+			const sentence = installedSentence[install.outcome];
+			if (sentence !== undefined) {
+				if (install.outcome === 'starting') void reconcileWhenAnswered(invoke);
+				else await invoke('reconcile_folders').catch(() => null);
+				outcome = { kind: 'ok', sentence: sentence() };
+				settle({ posture: 'service', url: null, chosen: true });
 				return;
 			}
 			outcome =
-				install.outcome === 'portHeld'
+				install.kind === 'portHeld'
 					? {
 							kind: 'refused',
 							sentence: m['posture.outcome.portHeld']({ holder: install.holder ?? '' })
@@ -148,6 +207,7 @@
 			};
 		} finally {
 			busy = false;
+			if (kind === 'service') void refreshDetections();
 		}
 	}
 
@@ -167,7 +227,8 @@
 				return;
 			}
 			offeredPaths = dto.offered;
-			posture = { posture: 'app', url: null, chosen: true };
+			settle({ posture: 'app', url: null, chosen: true });
+			void startOwnKernel(invoke);
 			outcome = {
 				kind: 'ok',
 				sentence:
@@ -184,6 +245,7 @@
 			};
 		} finally {
 			busy = false;
+			void refreshDetections();
 		}
 	}
 
@@ -340,6 +402,11 @@
 				data-testid="settings-runmode-outcome"
 			>
 				{outcome.sentence}
+			</p>
+		{/if}
+		{#if ownKernel !== null}
+			<p class="text-sm" role="status" aria-live="polite" data-testid="settings-runmode-kernel">
+				{ownKernel}
 			</p>
 		{/if}
 	</div>

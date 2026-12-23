@@ -558,16 +558,22 @@ pub async fn import_folder(app: tauri::AppHandle, id: String) -> Result<FolderOu
 fn restart_kernel(app: &tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     let (posture, _) = owned_kernel(app)?;
-    if posture == "service" {
-        return crate::service::service_kickstart().map_err(|error| error.to_string());
-    }
-    let state = app.state::<sidecar::KernelState>();
-    sidecar::shutdown(&state);
-    match sidecar::start(app, &state, false, sidecar::WAIT_MS)
-        .state
-        .as_str()
-    {
-        "started" => Ok(()),
+    let restarted = if posture == "service" {
+        crate::service::service_kickstart(app)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    } else {
+        let state = app.state::<sidecar::KernelState>();
+        sidecar::shutdown(&state);
+        app_restart_result(&sidecar::start(app, &state, false).state)
+    };
+    crate::rejoin_jobs(app);
+    restarted
+}
+
+pub(crate) fn app_restart_result(state: &str) -> Result<(), String> {
+    match state {
+        "started" | "starting" => Ok(()),
         _ => Err("grant_restart_failed".to_string()),
     }
 }

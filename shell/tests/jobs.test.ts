@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { shellRoot } from './fixtures';
 
@@ -101,6 +101,16 @@ test('the core naming the end of its stream is one status line', async () => {
 	expect(screen.getByTestId('job-ended').textContent?.trim()).toBe(
 		'Progress updates stopped (job_stream_unauthorized)'
 	);
+});
+
+test('a stream the core opens again clears the stopped line before any job arrives', async () => {
+	await jobs.start();
+	render(JobStatus);
+	emit({ kind: 'ended', code: 'job_stream_closed' });
+	expect(screen.getByTestId('job-ended')).toBeTruthy();
+	emit({ kind: 'open' });
+	await waitFor(() => expect(screen.queryByTestId('job-ended')).toBeNull());
+	expect(jobs.ended).toBeNull();
 });
 
 test('the composer and the import section place the line, and the page opens no stream of its own', () => {

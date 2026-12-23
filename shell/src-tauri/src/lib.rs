@@ -60,6 +60,7 @@ pub mod import;
 mod jobs;
 mod jobs_report;
 mod lines;
+mod trust;
 
 // CG-12 — the rerank tier's WRITE path: the 0600 choice marker beside the
 // posture marker, the disclosed model staging, and the two owned postures'
@@ -379,8 +380,18 @@ async fn clear_kernel_token() -> Result<(), String> {
         .map_err(|e| e.code().to_string())
 }
 
+#[cfg(not(feature = "mas"))]
+pub(crate) fn rejoin_jobs(app: &tauri::AppHandle) {
+    jobs::ensure(app, build_channel());
+    mirror::ensure(app, build_channel());
+}
+
+pub(crate) fn opens_streams(state: &str) -> bool {
+    matches!(state, "ready" | "started" | "alreadyRunning")
+}
+
 fn follow_jobs(app: &tauri::AppHandle, status: &sidecar::StatusDto) {
-    if status.state == "ready" {
+    if opens_streams(&status.state) {
         jobs::ensure(app, build_channel());
         mirror::ensure(app, build_channel());
     }
@@ -405,7 +416,7 @@ async fn kernel_status(app: tauri::AppHandle) -> Result<sidecar::StatusDto, Stri
 }
 
 /// III-3 — start (consent → token → auth file → spawn → bounded wait). The
-/// wait runs on the blocking pool, NOT in the webview: the 10 s bound and the
+/// wait runs on the blocking pool, NOT in the webview: the bound and the
 /// timeout kill are only enforceable on this side.
 #[tauri::command]
 async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::StatusDto, String> {
@@ -418,7 +429,7 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
             );
         }
         let state = app.state::<sidecar::KernelState>();
-        let started = sidecar::start(&app, state.inner(), consent, sidecar::WAIT_MS);
+        let started = sidecar::start(&app, state.inner(), consent);
         #[cfg(feature = "mas")]
         if matches!(started.state.as_str(), "started" | "alreadyRunning") {
             grants::keep_access(&app);
@@ -498,8 +509,12 @@ async fn kernel_heal_credential(app: tauri::AppHandle) -> Result<heal::HealDto, 
 #[tauri::command]
 async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        jobs::stop_streams();
         let state = app.state::<sidecar::KernelState>();
         let installed = service::service_install(&app, state.inner());
+        if matches!(installed.outcome.as_str(), "installed" | "alreadyInstalled") {
+            rejoin_jobs(&app);
+        }
         resident::refresh_quit(&app);
         installed
     })
@@ -514,6 +529,7 @@ async fn service_install(app: tauri::AppHandle) -> Result<service::InstallDto, S
 #[tauri::command]
 async fn service_uninstall(app: tauri::AppHandle) -> Result<service::UninstallDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        jobs::stop_streams();
         let removed = service::service_uninstall(&app);
         resident::refresh_quit(&app);
         removed
@@ -554,6 +570,7 @@ async fn store_service_posture(
     url: Option<String>,
 ) -> Result<service::PostureDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        jobs::stop_streams();
         service::posture_store(&app, &posture, url.as_deref())
     })
     .await
@@ -649,9 +666,10 @@ async fn rerank_posture(app: tauri::AppHandle) -> Result<rerank::RerankDto, Stri
 
 /// CG-12 — the rerank CHOICE, made real: refuse an external posture (P-9),
 /// stage the disclosed model, write the 0600 marker, restart the owned
-/// kernel (A: stop+start; B: the `AlreadyInstalled` plist repair +
-/// kickstart). A refused or failed flow arms NOTHING — the marker is the
-/// CHOICE, and it is written only once the reality can hold it.
+/// kernel (A: stop+start; B: the plist rewritten, then the agent booted
+/// out and bootstrapped). A refused or failed flow arms NOTHING — the
+/// marker is the CHOICE, and it is written only once the reality can hold
+/// it.
 #[cfg(not(feature = "mas"))]
 #[tauri::command]
 async fn rerank_set_enabled(
@@ -660,7 +678,9 @@ async fn rerank_set_enabled(
 ) -> Result<rerank::RerankOutcomeDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<sidecar::KernelState>();
-        rerank::rerank_set_enabled(&app, state.inner(), enable)
+        let outcome = rerank::rerank_set_enabled(&app, state.inner(), enable);
+        rejoin_jobs(&app);
+        outcome
     })
     .await
     .map_err(|error| format!("rerank_set_enabled task failed: {error}"))
@@ -882,7 +902,7 @@ pub fn run() {
             // the preferences surface.
             let handle = app.handle().clone();
             #[cfg(not(feature = "mas"))]
-            service::repair_after_move(&handle);
+            service::repair_at_launch(&handle);
             // Light or dark as last chosen, before the window is first shown.
             appearance::restore(&handle);
             let menu = build_native_menu(&handle)?;

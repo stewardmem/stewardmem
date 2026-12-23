@@ -557,6 +557,7 @@ fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
 pub(crate) struct Runner {
     pub(crate) tx: Sender<Nudge>,
     pub(crate) kernel: Kernel,
+    pub(crate) ticket: crate::jobs::Ticket,
 }
 
 impl Runner {
@@ -577,26 +578,34 @@ fn running() -> Option<Kernel> {
     runner().as_ref().map(|runner| runner.kernel.clone())
 }
 
-pub(crate) fn follow(kernel: Kernel, data: PathBuf, changed: bool) {
+pub(crate) fn follow(kernel: Kernel, data: PathBuf, changed: bool, gate: crate::jobs::Gate) {
     let mut held = runner();
     if let Some(runner) = held.as_mut()
+        && !runner.ticket.stopped()
         && runner.tell(kernel.clone(), changed)
     {
         return;
     }
+    let ticket = gate.ticket;
     let (tx, rx) = mpsc::channel();
     *held = Some(Runner {
         tx: tx.clone(),
         kernel,
+        ticket,
     });
     std::thread::spawn(move || {
-        mirror::follow_while(running, tx, &rx, |kernel| match sync_now(kernel, &data) {
-            Ok(again) => again,
-            Err(code) => {
-                eprintln!("brain-shell: the Spotlight index was not synced: {code}");
-                None
+        mirror::follow_while(running, gate, tx, &rx, |kernel| {
+            match sync_now(kernel, &data) {
+                Ok(again) => again,
+                Err(code) => {
+                    eprintln!("brain-shell: the Spotlight index was not synced: {code}");
+                    None
+                }
             }
         });
-        *runner() = None;
+        let mut held = runner();
+        if held.as_ref().is_some_and(|kept| kept.ticket.same(&ticket)) {
+            *held = None;
+        }
     });
 }

@@ -710,6 +710,10 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.rerank.disclose': 'hint',
 	'settings.rerank.applied': 'verdict',
 	'settings.rerank.failed_act': 'verdict',
+	'settings.rerank.applied_starting': 'verdict',
+	'settings.rerank.saved': 'verdict',
+	'settings.rerank.saved_app': 'verdict',
+	'settings.rerank.stopped': 'verdict',
 	// The wizard's Settings surface (the W-2 round): every transition's
 	// outcome sentence is a verdict, the actions are labels, and the
 	// uninstall's removal list + offered data path ride params.
@@ -722,6 +726,9 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.runmode.uninstall': { kind: 'label', max: 5 },
 	'settings.runmode.notInstalled': { kind: 'verdict', max: 3 },
 	'settings.runmode.uninstalled': { kind: 'label', max: 2 },
+	'settings.runmode.appStarting': 'verdict',
+	'settings.runmode.appStarted': 'verdict',
+	'settings.runmode.appNotStarted': 'verdict',
 	'settings.runmode.removed': 'label',
 	'settings.runmode.removeFailed': 'verdict',
 	'settings.runmode.offeredData': 'verdict',

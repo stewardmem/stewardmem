@@ -175,9 +175,11 @@ and reads one byte of one file in it. The result is the folder's light:
 (`POST /grants/{id}/report`) with the paths the walk could not read, and it
 is never kept as truth: the next import reads again. A folder that is not
 `reading` is not walked. After the person allows it, `approve_folders`
-restarts the kernel once (the service posture: `launchctl kickstart -k`; the
-app posture: stop and start its child), and a second call for the same
-folders does nothing.
+restarts the kernel once (the service posture: `launchctl kickstart -k`, then
+a bounded wait until the service answers with the sealed version; the app
+posture: stop and start its child), and a second call for the same folders
+does nothing. A restart that fails says why, with launchctl's own message
+when launchctl refused, and the folders stay waiting.
 
 macOS remembers folder access per app. So when the person chooses the
 background service in Settings › How StewardMem runs, the app first calls
@@ -186,6 +188,60 @@ background service in Settings › How StewardMem runs, the app first calls
 folders that are not `reading` for the one restart. Only then does it store
 the posture and install the service. A failed read never stops the install.
 Choosing the app posture makes no read.
+
+The app changes its background service in five ways: install, reload (a
+rerank change rewrites the plist), kickstart (the folder restart), uninstall,
+and the repair at launch. They never overlap. Each one waits
+until the one before it has finished, including that one's wait for the
+service to answer, so the window's start check can no longer bootstrap the
+agent in the gap between a reload's bootout and its bootstrap. An install
+that then finds the port held still refuses, unless the process listening on
+it is the one launchd runs under the app's own label (the listener's pid from
+`lsof` equals the pid `launchctl list` shows for
+`com.stewardmem.shell.service`); then it says the service is already
+installed. An install that finds the agent loaded waits for it to answer with
+the sealed version before it says so, and names a service that does not.
+Install, reload and kickstart take an answer as the service's only when the
+listener's pid is the agent's; another kernel of the same version is named
+as holding the port. An install stops the app's own kernel whenever it is
+alive, even before it has bound the port. A reload waits up to 30 s for its
+bootout; one that outlasts that is reported as stopped, since nothing starts
+the agent again. launchd sends SIGKILL 5 s after SIGTERM for this plist. On
+SIGTERM the kernel ends every open stream (the job, alert and subscribe
+streams, chat and coding answers) so it drains and checkpoints its store
+inside that window.
+
+The start check reads `/health` with a 300 ms window and asks a silent port
+three times. An answer the window cut off counts as silence. A port that
+stays silent is refused as `unanswered`, never as another program; the gate
+shows its starting line and reads the status every 2 s for up to 2 minutes.
+"Foreign" is kept for a listener that answered as something else. An
+install leaves `auth-token` alone when it already holds the token.
+
+Every wait for the service is 30 s, or 60 s while reranking is on. A wait
+that runs out while `launchctl list` still shows the agent's pid, beside a
+last exit of 0 (it never exited) or of our own stop or kickstart (-15, -9),
+is `starting`: the kernel is loading (a cold boot of a 4-core VM took 32 to
+38 s with reranking on), so it is never a failure and never booted out. A
+pid beside an error exit or an abort is a crash loop, not a start. An
+install boots its agent out only when it answers with another version or
+has exited.
+
+The service plist follows one rule: whenever the app writes a plist whose
+bytes differ from the installed file, it reloads the agent (bootout, then
+bootstrap), because launchd keeps the definition it loaded. A byte-identical
+plist is left alone and launchctl is not called. The repair at launch
+applies the rule to every difference, not only a moved app, and refuses a
+program outside a StewardMem bundle as before; an install over a loaded
+agent applies it instead of rewriting the file silently. This is how an
+installed service picks up a key a newer app adds, at the app's next launch.
+
+The service and the app's own kernel get the same nine environment keys.
+The ninth, added on purpose, is `BRAIN_CAPACITY_TARGET=desktop`: without it
+the kernel runs the small-device envelope (10,000 documents, a 512 MiB
+database, a 512 MiB memory watchdog), refuses writes past it with 507 and
+logs an error on every watchdog tick once the reranker loads (620 to 660 MiB
+in the VM). The desktop envelope is 50,000 documents, 2 GiB and 1,024 MiB.
 
 Each run mode keeps its own store (`kernel/` for the app's own kernel,
 `service/` for the background service), and grants live in the store. The
@@ -197,7 +253,9 @@ brings that store into line once: it records through `POST /grants` each
 noted folder the store has never held, and revokes through
 `DELETE /grants/{id}` each folder the person removed under the other mode.
 After installing the service, Settings asks for the same step
-(`reconcile_folders`). A grant with no note is never moved or revoked, a
+(`reconcile_folders`); when the install says the service is still starting,
+it asks once the kernel answers, reading the status every 2 s for at most
+2 minutes. A grant with no note is never moved or revoked, a
 store that took a grant back is not given it again, the external posture is
 never called, and the core logs grant ids, never paths. A note that is too
 large, not UTF-8 or not a canonical folder is skipped and named
@@ -501,8 +559,19 @@ Under the chat composer, and in Settings → Import, one status line names the
 newest job and its state, or its phase and count while it runs: "Import ·
 knowledge: 12 of 40", "Reindex · Completed". In the desktop app the app's core
 follows the kernel's job stream (`GET /jobs/events`) and passes each change to
-the page; if that stream ends, a second line names why
-(`job_stream_unauthorized`, for example). In a browser the line shows what
+the page. When the stream closes the core opens it again after 1, 2, 4 and
+8 s, then every 10 s, back to 1 s once the kernel admits it, and at once
+after the rerank switch or a folder restart. It stops after two minutes in
+which `/health` never answered, or at once on a refused bearer or a bad
+frame; then a second line names why (`job_stream_unauthorized`, for
+example). Before every reconnect, and before each timed sync of the records
+mirror and the Spotlight index, the core checks who holds the port: in the
+service posture the listener's pid must be the agent's pid in `launchctl
+list`, in the app posture the app's own child; an external kernel is the
+user's own choice. Nothing is sent to any other listener. Install,
+uninstall, a posture change and any stop of the app's own kernel end every
+stream at once; they come back from the next start or status that answers.
+Stopping the background service starts the app's own kernel. In a browser the line shows what
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
 
