@@ -131,5 +131,11 @@ let package = Package(
             name: "ShellNativeKit27",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        .executableTarget(
+            name: "JobsWidget",
+            dependencies: ["ShellNativeKit27"],
+            swiftSettings: [.swiftLanguageMode(.v6)],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])]
+        ),
     ])
 )

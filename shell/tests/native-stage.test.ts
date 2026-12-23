@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, test, vi } from 'vitest';
 import { kernelRoot, shellRoot } from './fixtures';
-import { place, wrap } from '../scripts/extension.mjs';
+import { place, wrap, wrapJobs } from '../scripts/extension.mjs';
 import {
 	kitTarget,
 	mustBeWeak,
@@ -332,6 +332,67 @@ describe('an extension', () => {
 		rmSync(placed, { recursive: true });
 		cpSync(join(staged, 'Probe.appex'), placed, { recursive: true });
 		expect(walk()).toContain('extension_unsigned Contents/PlugIns/Probe.appex');
+	});
+});
+
+describe('the status of a running job', () => {
+	const read = (path: string) =>
+		JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', path], { encoding: 'utf8' })) as Record<string, unknown>;
+	const dir = fresh('jobs-bin');
+	const compiled = (name: string, flags: string[]) => {
+		writeFileSync(join(dir, 'a.c'), 'int main(void) { return 0; }\n');
+		const out = join(dir, name);
+		execFileSync('xcrun', ['clang', join(dir, 'a.c'), '-framework', 'Foundation', ...flags, '-o', out]);
+		return out;
+	};
+	const built = { version: '1.0.0', build: '7' };
+
+	test.runIf(mac)('is one extension per edition, and only macOS 27.3 loads it', () => {
+		const executable = compiled('starts', ['-Wl,-e,_NSExtensionMain']);
+		for (const [channel, id] of [
+			['direct', 'com.stewardmem.shell.jobs'],
+			['store', 'com.stewardmem.shell.mas.jobs']
+		] as const) {
+			const made = wrapJobs({ executable, into: fresh('jobs'), channel, ...built });
+			expect(made.endsWith('/StewardMemJobs.appex')).toBe(true);
+			expect(read(join(made, 'Contents/Info.plist')), channel).toMatchObject({
+				CFBundleIdentifier: id,
+				CFBundlePackageType: 'XPC!',
+				CFBundleVersion: '7',
+				LSMinimumSystemVersion: '27.3',
+				NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' },
+				NSSupportsLiveActivities: true
+			});
+		}
+		expect(refusal(() => wrapJobs({ executable, into: fresh('jobs'), channel: 'beta', ...built }))).toBe('extension_channel_unknown');
+	});
+
+	test.runIf(mac)('is refused when it does not start where extensions start', () => {
+		const executable = compiled('plain', []);
+		expect(refusal(() => wrapJobs({ executable, into: fresh('jobs'), channel: 'direct', ...built }))).toBe('extension_entry_missing');
+	});
+
+	test.runIf(mac)('says in five languages what the app says', () => {
+		const made = wrapJobs({ executable: compiled('words', ['-Wl,-e,_NSExtensionMain']), into: fresh('jobs'), channel: 'direct', ...built });
+		const source = readFileSync(join(kernelRoot, 'shell-macos/Sources/JobsWidget/JobsWidget.swift'), 'utf8');
+		const asked = [...source.matchAll(/"(jobs\.[\w.]+)"/g)].map(([, key]) => key ?? '');
+		expect(asked.length).toBeGreaterThan(1);
+		for (const locale of ['de', 'en', 'es', 'fr', 'nl']) {
+			const said = read(join(made, `Contents/Resources/${locale}.lproj/Localizable.strings`));
+			const app = JSON.parse(readFileSync(join(shellRoot, `src/lib/i18n/${locale}.json`), 'utf8')) as Record<string, string>;
+			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.state.waiting_approval']) {
+				expect(said[key], `${locale} ${key}`).toBe(app[key]);
+			}
+			expect(said['jobs.progress']).toMatch(/^%1\$@ ?: %2\$lld \p{L}+ %3\$lld$/u);
+			for (const key of asked) {
+				expect(Object.keys(said).some((known) => known === key || known.startsWith(key)), `${locale} ${key}`).toBe(true);
+			}
+		}
+	});
+
+	test('is allowed by the app itself', () => {
+		const plist = readFileSync(join(shellRoot, 'src-tauri/Info.plist'), 'utf8');
+		expect(plist).toMatch(/<key>NSSupportsLiveActivities<\/key>\s*<true\/>/);
 	});
 });
 

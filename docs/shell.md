@@ -434,7 +434,15 @@ app supports must be linked weakly, or the stage refuses.
 
 `node shell/scripts/extension.mjs wrap` turns a built executable into an app
 extension, and `place` copies every staged extension into the app and signs it
-with a sandbox. No extension ships yet. `place` also copies what the system
+with a sandbox. One extension is built from this tree, `StewardMemJobs`
+(`shell-macos/Sources/JobsWidget`): on macOS 27.3 it draws the status of a
+running job in the menu bar, from a phase word and two counts, and a click
+opens `stewardmem://job/<id>`. `extension.mjs jobs <executable> --channel
+direct|store` wraps it with the edition's bundle identifier and the words of
+the five catalogs in `shell/src/lib/i18n`. It refuses an executable that does
+not start in `NSExtensionMain`, where every extension Xcode builds starts
+(`extension_entry_missing`). No release lane builds it yet, and nothing in the
+app starts an activity yet. `place` also copies what the system
 reads to know the app's actions, `Metadata.appintents` and the phrases per
 language, into the app's `Resources`; without them no action exists. Every lane
 runs it after the build and seals the app again afterwards.
