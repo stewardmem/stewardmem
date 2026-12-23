@@ -57,7 +57,7 @@ cd ..
 
 Then open `http://127.0.0.1:8765/app/` in your browser. Start the server from the `stewardmem` folder: it serves the web app from `shell/build`, relative to the folder it starts in. To start it from anywhere else, set `BRAIN_CLIENT_DIST` to the full path of `shell/build`. If the page says "client bundle not installed", the web app is not built or the server cannot find it.
 
-The server listens on `127.0.0.1:8765`, reachable only from your machine. With no token set, it asks for no login. To require one, put a token in a file only you can read and point `AUTH_TOKEN_FILE` at it; [Deployment](docs/deployment.md) shows how. To reach it from another device, see [Remote access over Tailscale](docs/deployment.md#remote-access-over-tailscale). To run it as a service on a Mac, see [Deployment](docs/deployment.md); `scripts/install-service.sh` also builds the desktop app, which needs more tools than the ones above.
+The server listens on `127.0.0.1:8765`, reachable only from your machine. With no token set, it asks for no login. To require one, put a token in a file only you can read and point `AUTH_TOKEN_FILE` at it; [Deployment](docs/deployment.md) shows how. To reach it from another device, see [Remote access over Tailscale](docs/deployment.md#remote-access-over-tailscale). To run it as a service on a Mac, run `scripts/install-service.sh` after the steps above; [Deployment](docs/deployment.md#service-install-macos) says what it installs.
 
 **Connect your tools:** the `mcp` binary is an MCP server, so Claude Desktop, Cursor, Windsurf and other MCP clients can use the memory directly. Anything else can talk to the REST API.
 

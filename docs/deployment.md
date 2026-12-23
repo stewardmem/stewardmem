@@ -8,10 +8,23 @@ backing it up.
 
 ## Service install (macOS)
 
-`scripts/install-service.sh` builds the release binaries, installs them to
-`~/.local/bin`, builds the desktop app and installs it to `/Applications` (see
-the Desktop app note below), relocates the auth token from the launchd plist into a 0600 secret
-file, restarts the service, and waits for `/health`. It is idempotent.
+`scripts/install-service.sh` builds the release binaries and the web app, installs
+the binaries to `~/.local/bin`, writes the launchd job if there is none, restarts
+the service, and waits for `/health`. It is idempotent. Install the
+[build tools](./quickstart.md#prerequisites) first, then run
+`(cd shell && pnpm install)` once.
+
+The desktop app is built only on a machine that has its extra sources: a pinned
+`gjc` build, or a `gajae-code` checkout (`GJC_SOURCE`, else
+`~/Sites/gajae-code`). A fresh clone has neither, so it gets the service and
+`/app` only. `BRAIN_DESKTOP_APP=1` demands the app and `BRAIN_DESKTOP_APP=0`
+leaves it out.
+
+A new launchd job sets no login token, so any program on the machine can use
+the server. To require one, see [Configuration](#configuration). An existing job
+keeps its settings, and a plaintext token in it is moved into a 0600 secret
+file. A first install downloads about 2 GB of models before the server listens,
+so it waits up to 30 minutes for `/health`.
 
 The health wait matches the version `/health` **serves** against the installed
 binary's `--version` — a foreign kernel holding `127.0.0.1:8765` (an app
@@ -34,9 +47,10 @@ This installs:
 - `bench` — the latency/recall harness.
 - `brain-migrate-rehearse` — migration rehearsal / recovery.
 - `brain-connector-stub` (and `brain-connector-gh` when the feature is enabled).
-- `brain-afm`: the on-device chat writer bridge (macOS), placed beside the
-  server so the chat finds it without `BRAIN_AFM_BRIDGE`.
-- `gjc`: the second coding agent used by the bench, built from its pinned
+- `brain-afm` (desktop app builds only): the on-device chat writer bridge
+  (macOS), placed beside the server so the chat finds it without
+  `BRAIN_AFM_BRIDGE`.
+- `gjc` (desktop app builds only): the second coding agent used by the bench, built from its pinned
   source and placed beside the server so `BRAIN_GJC_PATH` can stay unset.
 
 > **Optional:** `brain-connector-crm` (feature `connector-crm`) is built
@@ -50,7 +64,7 @@ This installs:
 > that Gatekeeper uses to SIGKILL on first exec (exit 137). The install script
 > strips it. A manual `cp` does not.
 
-> **Desktop app:** the script builds the StewardMem `.app` itself
+> **Desktop app:** when it builds the app, the script makes the StewardMem `.app` itself
 > (`node shell/scripts/sidecar.mjs stage`, then
 > `cd shell && pnpm tauri build --bundles app --target aarch64-apple-darwin`;
 > the bundle is read from `shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app`

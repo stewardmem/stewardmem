@@ -60,9 +60,8 @@ Open `http://127.0.0.1:8765/app/`. In a second terminal, from the same folder:
 ./target/release/brain status
 ```
 
-To run it as a launchd service on macOS, see
-[Deployment](../deployment.md). `scripts/install-service.sh` also builds the
-desktop app, which needs tools beyond the list above.
+To run it as a launchd service on macOS, run `scripts/install-service.sh`
+(see [Deployment](../deployment.md#service-install-macos)).
 
 - Live DB: `~/.openclaw/workspace/brain.db` (override `BRAIN_DB_PATH`).
 - Logs: `~/Library/Logs/brain-server.{log,err.log}`.

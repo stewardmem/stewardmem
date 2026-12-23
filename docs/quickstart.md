@@ -191,10 +191,12 @@ For a persistent install managed by launchd, there is an install script:
 scripts/install-service.sh
 ```
 
-It is more than a server install: it also builds the macOS desktop app, which
-needs tools beyond the list above. To run the server and the web app only, the
-steps above are enough. See [Deployment](./deployment.md) for the service setup
-and the client GUI.
+Run `(cd shell && pnpm install)` once first; the build above already did. On a
+fresh clone it installs the server, the command line tools and the web app as a
+service, and skips the desktop app. A first install downloads about 2 GB of
+models. The new service sets no login token, and it has no on-device chat
+writer, which comes with the desktop app build. See
+[Deployment](./deployment.md#service-install-macos).
 
 ---
 
