@@ -53,6 +53,28 @@ test('i18n_catalog_keys_are_parity_complete_en_de_fr_es_nl', () => {
 	}
 });
 
+test('app_shortcut_phrases_exist_in_every_locale_and_name_the_app', () => {
+	const kit = join(i18nDir, '..', '..', '..', '..', 'shell-macos');
+	const source = readFileSync(join(kit, 'Sources/ShellNativeKit/Shortcuts.swift'), 'utf8');
+	const spoken = [...source.matchAll(/phrases: \[([^\]]*)\]/g)]
+		.flatMap(([, list]) => [...(list ?? '').matchAll(/"([^"]*)"/g)])
+		.map(([, phrase]) => (phrase ?? '').replace('\\(.applicationName)', '${applicationName}'));
+	expect(spoken).toHaveLength(3);
+	const catalog = JSON.parse(readFileSync(join(kit, 'AppShortcuts.xcstrings'), 'utf8')) as {
+		strings: Record<string, { localizations: Record<string, { stringUnit: { value: string } }> }>;
+	};
+	expect(Object.keys(catalog.strings).sort()).toEqual([...spoken].sort());
+	for (const [phrase, { localizations }] of Object.entries(catalog.strings)) {
+		expect(Object.keys(localizations).sort(), phrase).toEqual([...LOCALES].sort());
+		expect(localizations.en?.stringUnit.value).toBe(phrase);
+		for (const [locale, { stringUnit }] of Object.entries(localizations)) {
+			expect(stringUnit.value.split('${applicationName}'), `${locale}: ${phrase}`).toHaveLength(2);
+			expect(dashFailure(locale, phrase, stringUnit.value)).toBeNull();
+			expect(hotAirFailure(locale, phrase, stringUnit.value)).toBeNull();
+		}
+	}
+});
+
 /**
  * AA-3 (improve12) — the AI-disclosure key set exists in EVERY locale. The
  * Art 50(1) plain-language interaction statement is a disclosure only if

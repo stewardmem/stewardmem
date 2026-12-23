@@ -9,6 +9,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -21,7 +22,9 @@ const KIT = 'ShellNativeKit';
 const TWIN = { real: 'ShellNativeKit27', stub: 'ShellNativeKit27Stub' };
 const ARCHIVE = `lib${KIT}.a`;
 const RECORD = 'NATIVE_PROVENANCE.json';
-const TRIPLE = 'arm64-apple-macos15.0';
+const PHRASES = 'AppShortcuts.xcstrings';
+const FLOOR = '15.0';
+const TRIPLE = `arm64-apple-macos${FLOOR}`;
 const ONLY_IN_THE_REAL_KIT = 'ActivityKit.framework';
 const NEWER_THAN_THE_FLOOR = [
 	ONLY_IN_THE_REAL_KIT,
@@ -64,7 +67,7 @@ export function processorArgs(paths, xcode) {
 		'--sdk-root', paths.sdk,
 		'--xcode-version', xcode,
 		'--platform-family', 'macOS',
-		'--deployment-target', '15.0',
+		'--deployment-target', FLOOR,
 		'--bundle-identifier', 'com.stewardmem.shell',
 		'--output', paths.output,
 		'--target-triple', TRIPLE,
@@ -72,8 +75,7 @@ export function processorArgs(paths, xcode) {
 		'--source-file-list', paths.sourceList,
 		'--swift-const-vals-list', paths.constList,
 		'--compile-time-extraction',
-		'--deployment-aware-processing',
-		'--no-app-shortcuts-localization'
+		'--deployment-aware-processing'
 	];
 }
 
@@ -83,15 +85,38 @@ const swiftFiles = (dir) =>
 		.sort()
 		.map((name) => join(dir, name));
 
+const phrasesBeside = (sources) => join(sources, '..', PHRASES);
+
 function sourceHashes(sources, target) {
-	return Object.fromEntries(
-		[KIT, TWIN[target]].flatMap((module) =>
-			swiftFiles(join(sources, module)).map((path) => [
-				path.slice(sources.length + 1),
-				sha256File(path)
-			])
-		)
+	const swift = [KIT, TWIN[target]].flatMap((module) =>
+		swiftFiles(join(sources, module)).map((path) => [path.slice(sources.length + 1), sha256File(path)])
 	);
+	return Object.fromEntries([...swift, [PHRASES, sha256File(phrasesBeside(sources))]]);
+}
+
+const filesUnder = (dir) =>
+	readdirSync(dir, { recursive: true })
+		.map((name) => join(dir, name))
+		.filter((path) => statSync(path).isFile())
+		.sort();
+
+function stagePhrases(catalog, out) {
+	must('xcrun', ['xcstringstool', 'compile', catalog, '--output-directory', out]);
+	for (const path of filesUnder(out).filter((name) => name.endsWith('.strings'))) {
+		const checked = run('xcrun', [
+			'appshortcutstringsprocessor', '--source-file', path,
+			'--input-data-path', join(out, 'Metadata.appintents'),
+			'--platform-family', 'macOS', '--deployment-target', FLOOR
+		]);
+		if (!checked.stdout.startsWith('[')) {
+			throw new Refusal('native_tool_failed', `appshortcutstringsprocessor: ${output(checked)}`);
+		}
+		const wrong = JSON.parse(checked.stdout).filter(({ status }) => status !== 'success');
+		if (checked.status !== 0 || wrong.length > 0) {
+			const why = wrong.map(({ key, message }) => `${key}: ${message}`).join('; ');
+			throw new Refusal('native_phrase_invalid', `${path.slice(out.length + 1)}: ${why}`);
+		}
+	}
 }
 
 function linkedLibraries(archive, build) {
@@ -165,13 +190,13 @@ export function stage({
 		if (!existsSync(at('out/Metadata.appintents/extract.actionsdata'))) {
 			throw new Refusal('native_metadata_missing', 'the processor exited 0 and wrote nothing');
 		}
+		stagePhrases(phrasesBeside(sources), at('out'));
 		must('xcrun', ['libtool', '-static', '-o', at(ARCHIVE), kit, twin]);
 		const libraries = linkedLibraries(at(ARCHIVE), build);
 		mustBeWeak(libraries);
 		mkdirSync(staged);
 		copyFileSync(at(ARCHIVE), join(staged, ARCHIVE));
 		renameSync(at('out'), join(staged, 'out'));
-		const metadata = join(staged, 'out', 'Metadata.appintents');
 		const written = {
 			target,
 			sdk: sdkVersion,
@@ -179,9 +204,7 @@ export function stage({
 			libraries,
 			sources: sourceHashes(sources, target),
 			artifacts: Object.fromEntries(
-				[join(staged, ARCHIVE), ...readdirSync(metadata).sort().map((name) => join(metadata, name))].map(
-					(path) => [path.slice(staged.length + 1), sha256File(path)]
-				)
+				filesUnder(staged).map((path) => [path.slice(staged.length + 1), sha256File(path)])
 			)
 		};
 		writeFileSync(record, `${JSON.stringify(written, null, 2)}\n`);
@@ -220,6 +243,21 @@ export function verifyFailures({
 		if (!existsSync(file) || sha256File(file) !== sha256) failures.push(`native_kit_changed: ${name}`);
 	}
 	return failures;
+}
+
+export function placeAnswers({ app, binaries = BINARIES }) {
+	const out = join(binaries, 'native', 'out');
+	if (!existsSync(join(out, 'Metadata.appintents', 'extract.actionsdata'))) {
+		throw new Refusal('native_kit_not_staged', out);
+	}
+	const names = readdirSync(out).sort();
+	const resources = join(app, 'Contents', 'Resources');
+	mkdirSync(resources, { recursive: true });
+	for (const name of names) {
+		rmSync(join(resources, name), { recursive: true, force: true });
+		must('ditto', ['--noextattr', '--noqtn', join(out, name), join(resources, name)]);
+	}
+	return names;
 }
 
 function main(command) {

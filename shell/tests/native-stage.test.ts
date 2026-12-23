@@ -12,10 +12,19 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, test } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 import { kernelRoot, shellRoot } from './fixtures';
 import { place, wrap } from '../scripts/extension.mjs';
-import { kitTarget, mustBeWeak, processorArgs, stage, verifyFailures } from '../scripts/native.mjs';
+import {
+	kitTarget,
+	mustBeWeak,
+	placeAnswers,
+	processorArgs,
+	stage,
+	verifyFailures
+} from '../scripts/native.mjs';
+
+vi.setConfig({ testTimeout: 60_000 });
 
 const root = mkdtempSync(join(tmpdir(), 'native-stage-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -116,14 +125,61 @@ describe('what was staged', () => {
 		expect(record().libraries.join('\n')).not.toContain('ActivityKit');
 		expect(existsSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'))).toBe(true);
 		expect(readdirSync(join(out, 'native')).sort()).toEqual(['libShellNativeKit.a', 'out']);
+		expect(readdirSync(join(out, 'native/out')).sort()).toEqual([
+			'Metadata.appintents',
+			...['de', 'en', 'es', 'fr', 'nl'].map((locale) => `${locale}.lproj`)
+		]);
+		expect(Object.keys(record().artifacts)).toContain('out/nl.lproj/AppShortcuts.strings');
 		const told = JSON.parse(
 			readFileSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'), 'utf8')
-		) as { actions: Record<string, { authenticationPolicy: number; isAuthPolExplicit: boolean }> };
+		) as {
+			actions: Record<string, { authenticationPolicy: number; isAuthPolExplicit: boolean }>;
+			autoShortcuts: { actionIdentifier: string; phraseTemplates: { key: string }[]; shortTitle: { key: string } }[];
+		};
+		const phrases = told.autoShortcuts.map((one) => [
+			one.actionIdentifier,
+			one.shortTitle.key,
+			...one.phraseTemplates.map(({ key }) => key)
+		]);
+		expect(phrases).toEqual([
+			['FindNoteIntent', 'Find Note', 'Find my note in ${applicationName}'],
+			['SaveNoteIntent', 'Save Note', 'Save this to ${applicationName}'],
+			['OpenAppIntent', 'Open StewardMem', 'Open ${applicationName}']
+		]);
 		const unlocked = Object.entries(told.actions)
 			.filter(([, action]) => action.authenticationPolicy === 2 && action.isAuthPolExplicit)
 			.map(([name]) => name);
 		expect(unlocked.sort()).toEqual(['AddJournalRecordIntent', 'FindNoteIntent', 'SaveNoteIntent']);
 		expect(verifyFailures({ binaries: out, sdkVersion: '27.2' })).toEqual([]);
+	});
+
+	test.runIf(mac)('the app carries the metadata and the phrases where the system looks for them', () => {
+		const app = join(fresh('answers'), 'Shell.app');
+		const resources = join(app, 'Contents/Resources');
+		mkdirSync(join(resources, 'de.lproj'), { recursive: true });
+		writeFileSync(join(resources, 'de.lproj/old.strings'), 'left by an earlier run');
+		const names = placeAnswers({ app, binaries: out });
+		expect(names).toEqual(readdirSync(join(out, 'native/out')).sort());
+		const listed = (dir: string) => readdirSync(dir, { recursive: true }).map(String).sort();
+		expect(listed(resources)).toEqual(listed(join(out, 'native/out')));
+		expect(refusal(() => placeAnswers({ app, binaries: fresh('none') }))).toBe('native_kit_not_staged');
+	});
+
+	test.runIf(mac)('a phrase that does not name the app, or that no shortcut has, is refused', () => {
+		const package_ = fresh('phrases');
+		cpSync(join(kernelRoot, 'shell-macos/Sources'), join(package_, 'Sources'), { recursive: true });
+		const catalog = readFileSync(join(kernelRoot, 'shell-macos/AppShortcuts.xcstrings'), 'utf8');
+		for (const [good, bad] of [
+			['${applicationName} öffnen', 'Die App öffnen'],
+			['"Open ${applicationName}": {', '"Start ${applicationName}": {']
+		] as const) {
+			expect(catalog).toContain(good);
+			writeFileSync(join(package_, 'AppShortcuts.xcstrings'), catalog.replace(good, bad));
+			const binaries = fresh('phrases-out');
+			const staged = () => stage({ sources: join(package_, 'Sources'), binaries, sdkVersion: '27.2' });
+			expect(refusal(staged), bad).toBe('native_phrase_invalid');
+			expect(existsSync(join(binaries, 'NATIVE_PROVENANCE.json'))).toBe(false);
+		}
 	});
 
 	test.runIf(mac)('a record and a kit that disagree are refused', () => {
@@ -235,6 +291,7 @@ describe('the lanes', () => {
 			const staged = text.search(/native\.mjs"? stage/);
 			const built = text.lastIndexOf('pnpm tauri build');
 			const placed = text.search(/extension\.mjs"? place/);
+			expect(read('shell/scripts/extension.mjs')).toContain('placeAnswers({ app })');
 			expect(staged, lane).toBeGreaterThan(0);
 			expect(staged, lane).toBeLessThan(built);
 			expect(placed, lane).toBeGreaterThan(built);

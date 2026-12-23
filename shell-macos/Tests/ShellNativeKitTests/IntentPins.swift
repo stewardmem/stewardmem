@@ -218,6 +218,7 @@ extension KernelPins {
             #expect(FindNoteIntent.supportedModes == .background)
             #expect(SaveNoteIntent.supportedModes == .background)
             #expect(AddJournalRecordIntent.supportedModes == .background)
+            #expect(OpenAppIntent.supportedModes == .background)
         }
     }
 }

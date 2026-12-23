@@ -343,8 +343,11 @@ follows no redirect, uses no proxy, reads at most 1 MiB and waits at most ten
 seconds. A record is a `RecordEntity`: the kernel's row id, the title (a record
 without one shows its topics), up to five topics and a date.
 
-Shortcuts and Siri have five actions: open a record, find a note, save a note,
-search in StewardMem (macOS 27) and add a dated journal entry (macOS 26). A
+Shortcuts and Siri have six actions: open StewardMem, open a record, find a
+note, save a note, search in StewardMem (macOS 27) and add a dated journal entry
+(macOS 26). Three of them need no setup and have a phrase: "Find my note in
+StewardMem", "Save this to StewardMem" and "Open StewardMem", in the app's five
+languages (`shell-macos/AppShortcuts.xcstrings`). A
 shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
 record. A find answers with the title; with **Full answers** on, the core also
 hands the kit the text credential, and the answer adds at most the first 200
@@ -412,7 +415,10 @@ app supports must be linked weakly, or the stage refuses.
 
 `node shell/scripts/extension.mjs wrap` turns a built executable into an app
 extension, and `place` copies every staged extension into the app and signs it
-with a sandbox. No extension ships yet.
+with a sandbox. No extension ships yet. `place` also copies what the system
+reads to know the app's actions, `Metadata.appintents` and the phrases per
+language, into the app's `Resources`; without them no action exists. Every lane
+runs it after the build and seals the app again afterwards.
 
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy
