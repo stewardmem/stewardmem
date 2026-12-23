@@ -11,7 +11,7 @@ use crate::sidecar::SidecarCommand;
 use crate::spotlight::{Record, index_attributes};
 use crate::surface::{
     Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, grant_command, mint, revoke_command,
-    save, settings_in, settle_text, store_path, text_grant_command, text_token,
+    save, settings_in, settle_text, store_path, text_grant_command, text_token, turn,
 };
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
@@ -311,6 +311,75 @@ fn a_text_credential_that_cannot_be_read_is_replaced() {
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     assert_eq!(kernel.asked(), [act("revoke", 1), act("grant", 2)]);
     assert!(text_token(&dir).is_some_and(|path| bearer(&path).is_ok()));
+}
+
+#[test]
+fn turning_off_empties_the_index_whatever_the_revoke_says() {
+    let dir = scratch("turn");
+    let at = |find, text, full_answers| Settings {
+        find,
+        text,
+        full_answers,
+    };
+    let acts = std::cell::RefCell::new(Vec::new());
+    let settled = Cell::new(Ok(()));
+    let turned = |wanted, settle: Result<(), &'static str>, shed: Result<(), &'static str>| {
+        settled.set(settle);
+        turn(
+            &dir,
+            wanted,
+            |on| {
+                acts.borrow_mut().push(format!("settle {on}"));
+                settled.get().map_err(str::to_string)
+            },
+            || {
+                acts.borrow_mut()
+                    .push(format!("shed under {:?}", settings_in(&dir) == wanted));
+                shed.map_err(str::to_string)
+            },
+        )
+    };
+    let stuck = Err("surface_text_not_revoked".to_string());
+    assert_eq!(turned(at(true, true, false), Ok(()), Ok(())), Ok(()));
+    assert_eq!(acts.take(), ["settle true", "shed under true"]);
+
+    let off = at(true, false, false);
+    assert_eq!(turned(off, Err("surface_text_not_revoked"), Ok(())), stuck);
+    assert_eq!(acts.take(), ["shed under true", "settle false"]);
+    assert_eq!(settings_in(&dir), off);
+
+    let refused = Err("surface_token_unreadable".to_string());
+    let on = at(true, true, true);
+    assert_eq!(turned(on, Err("surface_token_unreadable"), Ok(())), refused);
+    assert_eq!(acts.take(), ["settle true"]);
+    assert_eq!(settings_in(&dir), off, "nothing is turned on by halves");
+
+    assert_eq!(turned(on, Ok(()), Ok(())), Ok(()));
+    for less in [at(true, false, true), at(false, false, true)] {
+        acts.take();
+        assert_eq!(
+            turned(less, Err("surface_token_unreadable"), Ok(())),
+            refused
+        );
+        assert_eq!(acts.take(), ["shed under true", "settle true"]);
+        assert_eq!(settings_in(&dir), less);
+    }
+    assert_eq!(
+        turned(
+            at(false, false, false),
+            Err("surface_text_not_revoked"),
+            Err("spotlight_unavailable")
+        ),
+        stuck
+    );
+    assert_eq!(
+        turned(
+            at(false, false, false),
+            Ok(()),
+            Err("spotlight_unavailable")
+        ),
+        Err("spotlight_unavailable".to_string())
+    );
 }
 
 #[test]

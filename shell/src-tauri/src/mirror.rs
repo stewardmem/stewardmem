@@ -796,17 +796,21 @@ pub fn follow_changes(kernel: &Kernel, mut nudge: impl FnMut(Nudge) -> bool) -> 
     })
 }
 
-fn changes(kernel: &Kernel, tx: &Sender<Nudge>) {
+fn changes(kernel: impl Fn() -> Option<Kernel>, tx: &Sender<Nudge>) {
     let mut pause = RECONNECT_FIRST;
-    loop {
-        let mut gone = false;
+    let mut denied = None;
+    while let Some(current) = kernel() {
         let opened = Instant::now();
-        let end = follow_changes(kernel, |nudge| {
-            gone = tx.send(nudge).is_err();
-            !gone
-        });
-        if gone || end == JobStreamError::Unauthorized {
-            return;
+        if denied.as_ref() != Some(&current) {
+            let mut gone = false;
+            let end = follow_changes(&current, |nudge| {
+                gone = tx.send(nudge).is_err();
+                !gone
+            });
+            if gone {
+                return;
+            }
+            denied = (end == JobStreamError::Unauthorized).then_some(current);
         }
         pause = if opened.elapsed() >= RECONNECT_MOST {
             RECONNECT_FIRST
@@ -818,8 +822,13 @@ fn changes(kernel: &Kernel, tx: &Sender<Nudge>) {
 }
 
 pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc::Receiver<Nudge>) {
-    let kept = || fs::symlink_metadata(&dirs.index).is_ok();
-    follow_while(kernel, tx, rx, kept, || {
+    let (index, followed) = (dirs.index.clone(), kernel.clone());
+    let kept = move || {
+        fs::symlink_metadata(&index)
+            .is_ok()
+            .then(|| followed.clone())
+    };
+    follow_while(kept, tx, rx, |kernel| {
         if let Err(code) = sync_now(kernel, dirs) {
             eprintln!("brain-shell: the copy was not synced: {code}");
         }
@@ -828,26 +837,26 @@ pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc:
 }
 
 pub(crate) fn follow_while(
-    kernel: &Kernel,
+    kernel: impl Fn() -> Option<Kernel> + Clone + Send + 'static,
     tx: Sender<Nudge>,
     rx: &mpsc::Receiver<Nudge>,
-    wanted: impl Fn() -> bool,
-    mut act: impl FnMut() -> Option<Duration>,
+    mut act: impl FnMut(&Kernel) -> Option<Duration>,
 ) {
     let stream = kernel.clone();
     let nudges = tx.clone();
-    std::thread::spawn(move || changes(&stream, &nudges));
+    std::thread::spawn(move || changes(stream, &nudges));
     let mut trigger = Trigger::new(Instant::now());
     trigger.nudge(Nudge::Launch, Instant::now());
     drop(tx);
-    while wanted() {
+    while kernel().is_some() {
         match rx.recv_timeout(trigger.wait(Instant::now())) {
             Ok(nudge) => trigger.nudge(nudge, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if trigger.fire(Instant::now())
-            && let Some(again) = act()
+            && let Some(current) = kernel()
+            && let Some(again) = act(&current)
         {
             trigger.by(Instant::now() + again);
         }

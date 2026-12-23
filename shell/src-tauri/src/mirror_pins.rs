@@ -1028,6 +1028,43 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
 }
 
 #[test]
+fn a_follower_acts_on_the_kernel_that_runs_now_and_ends_with_it() {
+    let kernel = |port| Kernel {
+        port,
+        bearer: "shell-bearer".to_string(),
+    };
+    let denied = sse("event: revoked\ndata: {\"revoked\":true,\"at\":1}\n\n");
+    let held = std::sync::Arc::new(Mutex::new(Some(kernel(denied))));
+    let next = kernel(sse("event: pending\ndata: {}\n\n"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (acted, acts) = std::sync::mpsc::channel();
+    let current = held.clone();
+    let nudges = tx.clone();
+    let follower = std::thread::spawn(move || {
+        crate::mirror::follow_while(
+            move || current.lock().expect("kernel").clone(),
+            tx,
+            &rx,
+            |kernel| {
+                acted.send(kernel.port).ok();
+                None
+            },
+        );
+    });
+    let wait = std::time::Duration::from_secs(20);
+    assert_eq!(acts.recv_timeout(wait), Ok(denied));
+    let port = next.port;
+    *held.lock().expect("kernel") = Some(next);
+    nudges.send(Nudge::Launch).expect("a runner");
+    assert_eq!(acts.recv_timeout(wait), Ok(port));
+    assert_eq!(acts.recv_timeout(wait), Ok(port), "its own change stream");
+    *held.lock().expect("kernel") = None;
+    nudges.send(Nudge::Launch).expect("a runner");
+    follower.join().expect("the follower ends");
+    assert!(acts.try_recv().is_err());
+}
+
+#[test]
 fn an_index_of_three_and_a_manifest_of_two_removes_exactly_one_file_and_never_to_the_trash() {
     let base = scratch("erase");
     let root = folder(&base, "Copy");

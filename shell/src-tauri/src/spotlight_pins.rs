@@ -6,11 +6,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::mirror::Entry;
+use crate::mirror::Nudge;
 use crate::mirror_pins::stub;
 use crate::sidecar::Kernel;
 use crate::spotlight::{
-    Index, QUOTA, REFRESH_SECONDS, Record, Room, Shelf, Source, Wanted, Wire, index_attributes,
-    index_in, load, record_in, sync,
+    CHANGED, Index, QUOTA, REFRESH_SECONDS, Record, Room, Runner, Shelf, Source, Wanted, Wire,
+    index_attributes, index_in, load, obey, record_in, sync,
 };
 use crate::surface_pins::scratch;
 
@@ -79,6 +80,7 @@ struct Shelves {
     acts: RefCell<Vec<String>>,
     most: Cell<Option<usize>>,
     broken: Cell<bool>,
+    quits_after: Cell<Option<usize>>,
 }
 
 impl Shelves {
@@ -124,6 +126,11 @@ impl Shelf for Shelves {
         }
         self.act(format!("put {}", ids.len()))?;
         held.extend(ids.into_iter().zip(records));
+        let left = self.quits_after.get();
+        self.quits_after
+            .set(left.map(|left| left.saturating_sub(1)));
+        drop(held);
+        assert_ne!(left, Some(1), "the app quits here");
         Ok(())
     }
 
@@ -147,7 +154,124 @@ fn run(
     wanted: Wanted,
     now: i64,
 ) -> Result<Index, String> {
-    sync(library, shelves, data, wanted, now, Duration::ZERO)
+    sync(library, shelves, data, wanted, now, Duration::ZERO, &|| {
+        true
+    })
+}
+
+fn cut_short(library: &Library, shelves: &Shelves, data: &Path, wanted: Wanted) {
+    shelves.quits_after.set(Some(2));
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(library, shelves, data, wanted, NOW)
+    }));
+    assert!(cut.is_err(), "the run was not cut short");
+    assert_eq!(shelves.held.borrow().len(), 100);
+    shelves.quits_after.set(None);
+    shelves.acts();
+}
+
+#[test]
+fn a_run_that_was_cut_short_is_cleaned_up_by_the_next_one() {
+    for wanted in [TITLES, TEXT] {
+        let (library, shelves, data) = (
+            Library::of(1..=120),
+            Shelves::default(),
+            scratch("cut-short"),
+        );
+        cut_short(&library, &shelves, &data, wanted);
+        library.rows.borrow_mut().remove(&3);
+        library.rows.borrow_mut().remove(&77);
+        let index = run(&library, &shelves, &data, wanted, NOW + 1).expect("next");
+        assert!(shelves.acts().iter().any(|act| act.starts_with("remove")));
+        assert_eq!(index.records.len(), 118);
+        let held: Vec<i64> = shelves.held.borrow().keys().copied().collect();
+        assert_eq!(held, index.records.keys().copied().collect::<Vec<_>>());
+    }
+    for next in [
+        TITLES,
+        Wanted {
+            find: false,
+            ..TEXT
+        },
+    ] {
+        let (library, shelves, data) = (
+            Library::of(1..=120),
+            Shelves::default(),
+            scratch("cut-text"),
+        );
+        cut_short(&library, &shelves, &data, TEXT);
+        run(&library, &shelves, &data, next, NOW + 1).expect("next");
+        assert_eq!(shelves.acts()[0], "clear");
+        assert!(!shelves.shows_text());
+        assert_eq!(shelves.held.borrow().is_empty(), !next.find);
+    }
+}
+
+#[test]
+fn a_run_stops_at_the_next_record_when_the_person_changes_the_settings() {
+    let (library, shelves, data) = (Library::of(1..=120), Shelves::default(), scratch("moved"));
+    let still = || shelves.held.borrow().is_empty();
+    let stopped = sync(&library, &shelves, &data, TEXT, NOW, Duration::ZERO, &still);
+    assert_eq!(stopped, Err(CHANGED.into()));
+    assert_eq!(shelves.acts(), ["put 50"]);
+    assert!(library.asked().len() <= 51);
+    run(&library, &shelves, &data, TITLES, NOW + 1).expect("next");
+    assert_eq!(shelves.acts()[0], "clear");
+    assert!(!shelves.shows_text());
+}
+
+#[test]
+fn what_the_settings_no_longer_allow_leaves_the_index_without_a_kernel() {
+    let (library, shelves, data) = (Library::of([1, 2]), Shelves::default(), scratch("obey"));
+    assert_eq!(obey(&shelves, &data, TITLES), Ok(()));
+    run(&library, &shelves, &data, TEXT, NOW).expect("text");
+    shelves.acts();
+    assert_eq!(obey(&shelves, &data, TEXT), Ok(()));
+    assert!(shelves.acts().is_empty());
+    shelves.broken.set(true);
+    let stuck = obey(&shelves, &data, TITLES);
+    assert_eq!(stuck, Err("spotlight_unavailable".into()));
+    assert!(load(&data).expect("readable").expect("kept").text);
+    shelves.broken.set(false);
+    assert_eq!(obey(&shelves, &data, TITLES), Ok(()));
+    assert_eq!(shelves.acts(), ["clear"]);
+    assert_eq!(obey(&shelves, &data, TITLES), Ok(()));
+    assert!(shelves.acts().is_empty());
+    run(&library, &shelves, &data, TITLES, NOW + 1).expect("titles");
+    let off = Wanted {
+        find: false,
+        ..TITLES
+    };
+    for _ in 0..2 {
+        assert_eq!(obey(&shelves, &data, off), Ok(()));
+    }
+    assert_eq!(shelves.acts(), ["put 2", "clear"]);
+    std::fs::write(index_in(&data), "{\"version\":9}").expect("write");
+    assert_eq!(obey(&shelves, &data, TITLES), Ok(()));
+    assert_eq!(shelves.acts(), ["clear"]);
+    assert_eq!(load(&data), Ok(Some(Index::default())));
+}
+
+#[test]
+fn a_nudge_carries_the_kernel_that_runs_now() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let kernel = |port| Kernel {
+        port,
+        bearer: "app-bearer".into(),
+    };
+    let mut runner = Runner {
+        tx,
+        kernel: kernel(8765),
+    };
+    assert!(runner.tell(kernel(8765), false));
+    assert!(rx.try_recv().is_err(), "the same kernel is no news");
+    assert!(runner.tell(kernel(8765), true));
+    assert_eq!(rx.try_recv(), Ok(Nudge::Launch));
+    assert!(runner.tell(kernel(8766), false));
+    assert_eq!(rx.try_recv(), Ok(Nudge::Launch));
+    assert_eq!(runner.kernel, kernel(8766));
+    drop(rx);
+    assert!(!runner.tell(kernel(8767), false), "a runner that is gone");
 }
 
 #[test]

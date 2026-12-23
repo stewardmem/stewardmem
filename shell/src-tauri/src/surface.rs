@@ -393,43 +393,65 @@ impl Place {
         .map_err(|error| error.code)
     }
 
-    fn keep_the_index(&self) {
+    fn keep_the_index(&self, changed: bool) {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         if let (Ok(_), Some(port), Some(kernel)) = (&self.store, port, sidecar::Kernel::app()) {
-            spotlight::follow(sidecar::Kernel { port, ..kernel }, self.data.clone());
+            let kernel = sidecar::Kernel { port, ..kernel };
+            spotlight::follow(kernel, self.data.clone(), changed);
         }
-    }
-
-    fn apply(&self, wanted: Settings) -> Result<(), String> {
-        if !wanted.reads_text() {
-            save(&self.data, wanted)?;
-            return self.settle_text(false);
-        }
-        let read_before = settings_in(&self.data).reads_text();
-        self.settle_text(true)?;
-        save(&self.data, wanted).inspect_err(|_| {
-            if !read_before && let Err(code) = self.settle_text(false) {
-                eprintln!("brain-shell: the text credential: {code}");
-            }
-        })
     }
 }
 
+pub(crate) fn turn(
+    data: &Path,
+    wanted: Settings,
+    settle: impl Fn(bool) -> Result<(), String>,
+    withdraw: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let before = settings_in(data);
+    let more = wanted.text && !before.text || wanted.full_answers && !before.full_answers;
+    if more {
+        settle(true)?;
+    }
+    save(data, wanted).inspect_err(|_| {
+        if more
+            && !before.reads_text()
+            && let Err(code) = settle(false)
+        {
+            eprintln!("brain-shell: the text credential: {code}");
+        }
+    })?;
+    let withdrawn = withdraw();
+    let settled = if more {
+        Ok(())
+    } else {
+        settle(wanted.reads_text())
+    };
+    if let (Err(code), Err(_)) = (&withdrawn, &settled) {
+        eprintln!("brain-shell: the Spotlight index was not emptied: {code}");
+    }
+    settled.and(withdrawn)
+}
+
 pub(crate) fn follow(app: &AppHandle, state: &str) {
-    if !matches!(state, "ready" | "started" | "alreadyRunning")
-        || TRIED.swap(true, Ordering::SeqCst)
-    {
+    if !matches!(state, "ready" | "started" | "alreadyRunning") {
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         let _held = settling();
+        let first = !TRIED.swap(true, Ordering::SeqCst);
         let settled = Place::of(&app).and_then(|place| {
-            let minted = place.mint();
-            let settled = place.settle_text(settings_in(&place.data).reads_text());
+            let settings = settings_in(&place.data);
+            let withdrawn = spotlight::withdraw(&place.data, settings);
+            let (minted, settled) = if first {
+                (place.mint(), place.settle_text(settings.reads_text()))
+            } else {
+                (Ok(Minted::Kept), Ok(()))
+            };
             let told = place.tell_the_kit();
-            place.keep_the_index();
-            told.and(settled).and(minted)
+            place.keep_the_index(false);
+            told.and(settled).and(withdrawn).and(minted)
         });
         match settled {
             Ok(Minted::Minted) => {
@@ -477,13 +499,17 @@ pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, S
     tauri::async_runtime::spawn_blocking(move || {
         let _held = settling();
         let place = Place::of(&app)?;
-        let applied = place.apply(settings);
+        let turned = turn(
+            &place.data,
+            settings,
+            |wanted| place.settle_text(wanted),
+            || spotlight::withdraw(&place.data, settings),
+        );
         if let Err(code) = place.tell_the_kit() {
             eprintln!("brain-shell: the system surfaces' credential: {code}");
         }
-        applied?;
-        place.keep_the_index();
-        Ok(Status::of(&place.data))
+        place.keep_the_index(true);
+        turned.map(|()| Status::of(&place.data))
     })
     .await
     .map_err(|_| "surface_set_failed".to_string())?

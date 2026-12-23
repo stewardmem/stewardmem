@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::grants::{self, read_capped};
 use crate::mirror::{self, Entry, Nudge, Source as _};
 use crate::sidecar::Kernel;
-use crate::surface;
+use crate::surface::{self, Settings};
 
 const INDEX_FILE: &str = "spotlight_index.json";
 const INDEX_VERSION: u32 = 1;
@@ -31,6 +31,7 @@ const REDACTED: &str = "[redacted]";
 pub(crate) const REFRESH_SECONDS: i64 = 21 * 24 * 60 * 60;
 pub(crate) const AGAIN: Duration = Duration::from_secs(60);
 pub(crate) const QUOTA: &str = "spotlight_quota";
+pub(crate) const CHANGED: &str = "spotlight_settings_changed";
 const UNREADABLE: &str = "spotlight_index_unreadable";
 const UNWRITABLE: &str = "spotlight_index_unwritable";
 
@@ -111,6 +112,8 @@ pub(crate) struct Index {
     pub(crate) room: Room,
     pub(crate) refreshed: i64,
     pub(crate) records: BTreeMap<i64, Kept>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) coming: BTreeSet<i64>,
 }
 
 impl Default for Index {
@@ -121,6 +124,7 @@ impl Default for Index {
             room: Room::Any,
             refreshed: 0,
             records: BTreeMap::new(),
+            coming: BTreeSet::new(),
         }
     }
 }
@@ -128,6 +132,10 @@ impl Default for Index {
 impl Index {
     pub(crate) fn is_full(&self) -> bool {
         self.room != Room::Any
+    }
+
+    fn holds_more_than(&self, wanted: Wanted) -> bool {
+        *self != Index::default() && (!wanted.find || self.text && !wanted.text)
     }
 }
 
@@ -179,45 +187,90 @@ struct Run<'a, S, H> {
     data: &'a Path,
     now: i64,
     pause: Duration,
+    still: &'a dyn Fn() -> bool,
     index: Index,
+    on_disk: Index,
+    announced: bool,
 }
 
 impl<S: Source, H: Shelf> Run<'_, S, H> {
+    fn save(&mut self) -> Result<(), String> {
+        save(self.data, &self.index)?;
+        self.on_disk = self.index.clone();
+        Ok(())
+    }
+
+    fn keep(&mut self) -> Result<(), String> {
+        if self.index == self.on_disk {
+            return Ok(());
+        }
+        self.save()
+    }
+
     fn empty(&mut self, next: Index) -> Result<(), String> {
         self.shelf.clear()?;
+        self.announced = false;
         self.index = next;
-        save(self.data, &self.index)
+        self.save()
+    }
+
+    fn announce(&mut self, listing: &[Entry]) -> Result<(), String> {
+        if self.announced {
+            return Ok(());
+        }
+        let known = &self.index.records;
+        let new = listing.iter().map(|entry| entry.id);
+        self.index
+            .coming
+            .extend(new.filter(|id| !known.contains_key(id)));
+        self.keep()?;
+        self.announced = true;
+        Ok(())
     }
 
     fn remove(&mut self, current: &BTreeSet<i64>) -> Result<bool, String> {
-        let gone: Vec<i64> = self
-            .index
-            .records
-            .keys()
-            .filter(|id| !current.contains(id))
-            .copied()
-            .collect();
+        let written = self.index.records.len();
+        let held = self.index.records.keys().chain(&self.index.coming);
+        let gone: Vec<i64> = held.filter(|id| !current.contains(id)).copied().collect();
         for ids in gone.chunks(REMOVALS) {
             self.shelf.remove(ids)?;
             for id in ids {
                 self.index.records.remove(id);
+                self.index.coming.remove(id);
             }
         }
-        Ok(!gone.is_empty())
+        Ok(self.index.records.len() < written)
     }
 
-    fn put(&mut self, batch: &mut Vec<(Value, i64, Kept)>) -> Result<(), String> {
+    fn put(
+        &mut self,
+        listing: &[Entry],
+        batch: &mut Vec<(Value, i64, Kept)>,
+    ) -> Result<(), String> {
         if batch.is_empty() {
             return Ok(());
         }
+        self.announce(listing)?;
+        self.go_on()?;
         let (told, kept): (Vec<Value>, Vec<(i64, Kept)>) = batch
             .drain(..)
             .map(|(value, id, kept)| (value, (id, kept)))
             .unzip();
         self.shelf.put(told)?;
-        self.index.records.extend(kept);
+        for (id, kept) in kept {
+            self.index.coming.remove(&id);
+            self.index.records.insert(id, kept);
+        }
         std::thread::sleep(self.pause);
         Ok(())
+    }
+
+    fn go_on(&self) -> Result<(), String> {
+        if (self.still)() {
+            Ok(())
+        } else {
+            Err(CHANGED.to_string())
+        }
     }
 
     fn write(&mut self, listing: &[Entry], settled: bool) -> Result<(), String> {
@@ -235,6 +288,7 @@ impl<S: Source, H: Shelf> Run<'_, S, H> {
             {
                 continue;
             }
+            self.go_on()?;
             let Some(record) = self.source.record(entry.id, text)? else {
                 if let Some(kept) = self.index.records.get_mut(&entry.id) {
                     kept.again = None;
@@ -245,10 +299,10 @@ impl<S: Source, H: Shelf> Run<'_, S, H> {
             let size = value.to_string().len();
             if batch.len() == BATCH || bytes + size > MAX_BATCH_BYTES {
                 unsaved += batch.len();
-                self.put(&mut batch)?;
+                self.put(listing, &mut batch)?;
                 bytes = 0;
                 if unsaved >= SAVE_EVERY {
-                    save(self.data, &self.index)?;
+                    self.save()?;
                     unsaved = 0;
                 }
             }
@@ -260,24 +314,19 @@ impl<S: Source, H: Shelf> Run<'_, S, H> {
             };
             batch.push((value, entry.id, kept));
         }
-        self.put(&mut batch)
+        self.put(listing, &mut batch)?;
+        self.index.coming.clear();
+        Ok(())
     }
 
     fn settle(&mut self, wanted: Wanted) -> Result<(), String> {
+        if self.index.holds_more_than(wanted) {
+            self.empty(Index::default())?;
+        }
         if !wanted.find {
-            return if self.index == Index::default() {
-                Ok(())
-            } else {
-                self.empty(Index::default())
-            };
+            return Ok(());
         }
         let turned = self.index.text != wanted.text;
-        if self.index.text && turned {
-            self.empty(Index {
-                refreshed: self.index.refreshed,
-                ..Index::default()
-            })?;
-        }
         let due = wanted.refresh || self.now - self.index.refreshed >= REFRESH_SECONDS;
         let mut settled = self.index.refreshed > 0 && !turned && !due;
         self.index.text = wanted.text;
@@ -336,26 +385,38 @@ pub(crate) fn sync(
     wanted: Wanted,
     now: i64,
     pause: Duration,
+    still: &dyn Fn() -> bool,
 ) -> Result<Index, String> {
     let held = load(data);
     let lost = held.is_err();
+    let index = held.ok().flatten().unwrap_or_default();
     let mut run = Run {
         source,
         shelf,
         data,
         now,
         pause,
-        index: held.ok().flatten().unwrap_or_default(),
+        still,
+        on_disk: index.clone(),
+        index,
+        announced: false,
     };
     if lost {
         run.empty(Index::default())?;
     }
-    let before = run.index.clone();
     let done = run.settle(wanted);
-    if run.index != before {
-        save(data, &run.index)?;
-    }
+    run.keep()?;
     done.map(|()| run.index)
+}
+
+pub(crate) fn obey(shelf: &impl Shelf, data: &Path, wanted: Wanted) -> Result<(), String> {
+    if let Ok(held) = load(data)
+        && held.is_none_or(|index| !index.holds_more_than(wanted))
+    {
+        return Ok(());
+    }
+    shelf.clear()?;
+    save(data, &Index::default())
 }
 
 pub(crate) struct Wire {
@@ -434,48 +495,97 @@ fn now() -> i64 {
         })
 }
 
-fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
-    let settings = surface::settings_in(data);
-    let refresh = brain_shell_native::index_state().map_err(|error| error.code)?;
-    let wanted = Wanted {
+fn wanted_in(settings: Settings) -> Wanted {
+    Wanted {
         find: settings.find,
         text: settings.text,
-        refresh,
-    };
-    let index = sync(&Wire::of(app, data), &Mac, data, wanted, now(), PAUSE)?;
-    let waiting = index.records.values().any(|kept| kept.again.is_some());
-    Ok(waiting.then_some(AGAIN))
+        refresh: false,
+    }
 }
 
-static RUNNER: Mutex<Option<Sender<Nudge>>> = Mutex::new(None);
+static WRITING: Mutex<()> = Mutex::new(());
 
-fn runner() -> MutexGuard<'static, Option<Sender<Nudge>>> {
+fn writing() -> MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn withdraw(data: &Path, settings: Settings) -> Result<(), String> {
+    let _held = writing();
+    obey(&Mac, data, wanted_in(settings))
+}
+
+fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
+    let _held = writing();
+    let asked = wanted_in(surface::settings_in(data));
+    let wanted = Wanted {
+        refresh: brain_shell_native::index_state().map_err(|error| error.code)?,
+        ..asked
+    };
+    let still = || {
+        wanted_in(surface::settings_in(data)) == asked
+            && running().is_some_and(|kernel| kernel == *app)
+    };
+    match sync(
+        &Wire::of(app, data),
+        &Mac,
+        data,
+        wanted,
+        now(),
+        PAUSE,
+        &still,
+    ) {
+        Ok(index) => {
+            let waiting = index.records.values().any(|kept| kept.again.is_some());
+            Ok(waiting.then_some(AGAIN))
+        }
+        Err(code) if code == CHANGED => Ok(Some(Duration::ZERO)),
+        Err(code) => Err(code),
+    }
+}
+
+pub(crate) struct Runner {
+    pub(crate) tx: Sender<Nudge>,
+    pub(crate) kernel: Kernel,
+}
+
+impl Runner {
+    pub(crate) fn tell(&mut self, kernel: Kernel, changed: bool) -> bool {
+        let news = changed || self.kernel != kernel;
+        self.kernel = kernel;
+        !news || self.tx.send(Nudge::Launch).is_ok()
+    }
+}
+
+static RUNNER: Mutex<Option<Runner>> = Mutex::new(None);
+
+fn runner() -> MutexGuard<'static, Option<Runner>> {
     RUNNER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn follow(kernel: Kernel, data: PathBuf) {
+fn running() -> Option<Kernel> {
+    runner().as_ref().map(|runner| runner.kernel.clone())
+}
+
+pub(crate) fn follow(kernel: Kernel, data: PathBuf, changed: bool) {
     let mut held = runner();
-    if let Some(tx) = held.as_ref()
-        && tx.send(Nudge::Launch).is_ok()
+    if let Some(runner) = held.as_mut()
+        && runner.tell(kernel.clone(), changed)
     {
         return;
     }
     let (tx, rx) = mpsc::channel();
-    *held = Some(tx.clone());
+    *held = Some(Runner {
+        tx: tx.clone(),
+        kernel,
+    });
     std::thread::spawn(move || {
-        mirror::follow_while(
-            &kernel,
-            tx,
-            &rx,
-            || true,
-            || match sync_now(&kernel, &data) {
-                Ok(again) => again,
-                Err(code) => {
-                    eprintln!("brain-shell: the Spotlight index was not synced: {code}");
-                    None
-                }
-            },
-        );
+        mirror::follow_while(running, tx, &rx, |kernel| match sync_now(kernel, &data) {
+            Ok(again) => again,
+            Err(code) => {
+                eprintln!("brain-shell: the Spotlight index was not synced: {code}");
+                None
+            }
+        });
         *runner() = None;
     });
 }
