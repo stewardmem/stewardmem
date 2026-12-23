@@ -2094,3 +2094,25 @@ fn own_port_machine_witness() {
     );
     assert!(log.contains("Checkpointing WAL"), "the store was closed");
 }
+
+/// A child that died is not started because someone else answered on the
+/// port: the exit is checked before any answer is taken.
+#[test]
+fn a_dead_child_is_not_started_by_another_kernels_answer() {
+    let outcome = sidecar::wait_bounded_while(
+        || {
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            })
+        },
+        || Some("exit status: 1".to_string()),
+        "1.0.0",
+        1_000,
+        10,
+    );
+    let WaitOutcome::Exited { exit, .. } = outcome else {
+        panic!("the dead child is named: {outcome:?}");
+    };
+    assert_eq!(exit, "exit status: 1");
+}

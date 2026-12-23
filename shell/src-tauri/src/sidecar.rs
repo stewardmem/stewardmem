@@ -1697,7 +1697,15 @@ where
     let deadline = started + Duration::from_millis(wait_ms);
     let mut last = format!("no response on {BIND}:{port}");
     loop {
-        match probe_once() {
+        let heard = probe_once();
+        if let Some(exit) = exited() {
+            return WaitOutcome::Exited {
+                waited_ms: started.elapsed().as_millis() as u64,
+                exit,
+                last,
+            };
+        }
+        match heard {
             ProbeOutcome::Probe(probe) => match decide(expected, &probe) {
                 Decision::Ready => {
                     return WaitOutcome::Ready {
@@ -1728,7 +1736,7 @@ where
                 // booting (it binds the port before it can answer a cold
                 // start), and a child that died on boot says nothing either.
                 // Neither is "that is not a Brain kernel": the exit check
-                // below names a dead child, and a live one keeps the wait.
+                // above names a dead child, and a live one keeps the wait.
                 last = format!("the port {BIND}:{port} is held but nothing answered");
             }
             ProbeOutcome::Inconsistent { header, body } => {
@@ -1737,13 +1745,6 @@ where
             ProbeOutcome::NotRunning => {
                 last = format!("no response on {BIND}:{port}");
             }
-        }
-        if let Some(exit) = exited() {
-            return WaitOutcome::Exited {
-                waited_ms: started.elapsed().as_millis() as u64,
-                exit,
-                last,
-            };
         }
 
         let now = Instant::now();

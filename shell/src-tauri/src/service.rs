@@ -120,9 +120,13 @@ pub fn repair_at_launch(app: &tauri::AppHandle) {
 
 pub fn service_reload_env(app: &tauri::AppHandle) -> EnvReload {
     service_paths(app).map_or_else(EnvReload::Unchanged, |paths| {
-        reload_service_env(&paths, &mut run_launchctl, &mut uid, &mut |expected| {
-            wait_for_service(&paths, expected)
-        })
+        reload_service_env(
+            &paths,
+            &mut port_listener,
+            &mut run_launchctl,
+            &mut uid,
+            &mut |expected| wait_for_service(&paths, expected),
+        )
     })
 }
 
@@ -272,7 +276,7 @@ pub const APP_NAME: &str = "StewardMem";
 
 pub const MAX_PLIST_BYTES: u64 = 64 * 1024;
 
-const BOOTOUT_WAIT_MS: u64 = 5_000;
+const BOOTOUT_WAIT_MS: u64 = 30_000;
 
 /// The plist file name inside the user's `Library/LaunchAgents`.
 pub const PLIST_FILE_NAME: &str = "com.stewardmem.shell.service.plist";
@@ -466,13 +470,13 @@ pub enum InstallDecision {
     Refuse(ServiceError),
 }
 
-/// The pure port decision. `held_but_ours` is true only when this app's
-/// own child is alive AND the probe found it — anything else that holds
-/// the port refuses.
+/// The pure port decision. A live child of this app is stopped first,
+/// whatever the probe found: one that has not bound its port yet would bind
+/// before the service. Anything else that holds the port refuses.
 pub fn decide_install(outcome: &ProbeOutcome, our_child_alive: bool) -> InstallDecision {
     match outcome {
-        ProbeOutcome::NotRunning => InstallDecision::Proceed,
         _ if our_child_alive => InstallDecision::StopOurChild,
+        ProbeOutcome::NotRunning => InstallDecision::Proceed,
         other => InstallDecision::Refuse(ServiceError::PortHeld {
             holder: ServiceError::holder(other),
         }),
@@ -570,9 +574,13 @@ pub fn service_command_spec_with_rerank(
 /// `service_reload_env` (bootout, then bootstrap).
 pub fn service_kickstart(app: &tauri::AppHandle) -> Result<Started, ServiceError> {
     let paths = service_paths(app)?;
-    kickstart_service(&paths, &mut run_launchctl, &mut uid, &mut |expected| {
-        wait_for_service(&paths, expected)
-    })
+    kickstart_service(
+        &paths,
+        &mut port_listener,
+        &mut run_launchctl,
+        &mut uid,
+        &mut |expected| wait_for_service(&paths, expected),
+    )
 }
 
 fn kickstart_args(uid: u32) -> Vec<String> {
@@ -585,6 +593,7 @@ fn kickstart_args(uid: u32) -> Vec<String> {
 
 pub fn kickstart_service(
     paths: &ServicePaths,
+    listener: ListenerFn<'_>,
     run: LaunchctlRun<'_>,
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
     wait: WaitFn<'_>,
@@ -594,7 +603,7 @@ pub fn kickstart_service(
     let uid = uid()?;
     match run(&kickstart_args(uid)) {
         Ok(result) if result.ok => {
-            settle(wait(&expected), run).map_err(|unsettled| unsettled.error)
+            settle(wait(&expected), listener, run).map_err(|unsettled| unsettled.error)
         }
         Ok(result) => Err(launchctl_refused("kickstart", result.stderr)),
         Err(stderr) => Err(launchctl_refused("kickstart", stderr)),
@@ -1006,7 +1015,7 @@ fn install_steps(
     //    booted out. A changed plist reloads the agent instead.
     let loaded = agent_loaded(&mut *run, uid);
     if loaded && !changed {
-        let dto = match settle(wait(&provenance.x_api_version), run) {
+        let dto = match settle(wait(&provenance.x_api_version), &mut *listener, run) {
             Ok(Started::Answered { .. }) => InstallDto::already_installed(&plist_path),
             Ok(Started::Starting { .. }) => {
                 InstallDto::starting(&plist_path, &provenance.x_api_version)
@@ -1037,7 +1046,7 @@ fn install_steps(
     //    both named on a mismatch. A mismatched or exited agent is booted out
     //    (best-effort) so the machine is not left flapping on a dead program
     //    path; an agent launchd still runs is starting, and stays.
-    let dto = match settle(wait(&provenance.x_api_version), &mut *run) {
+    let dto = match settle(wait(&provenance.x_api_version), &mut *listener, &mut *run) {
         Ok(Started::Answered { .. }) if loaded => InstallDto::already_installed(&plist_path),
         Ok(Started::Answered { version }) => InstallDto::installed(&plist_path, &version),
         Ok(Started::Starting { .. }) => {
@@ -1061,10 +1070,14 @@ struct Unsettled {
     boot_out: bool,
 }
 
-fn settle(outcome: WaitOutcome, run: LaunchctlRun<'_>) -> Result<Started, Unsettled> {
+fn settle(
+    outcome: WaitOutcome,
+    listener: ListenerFn<'_>,
+    run: LaunchctlRun<'_>,
+) -> Result<Started, Unsettled> {
     let timed_out = matches!(outcome, WaitOutcome::Timeout { .. });
     let error = match answered(outcome) {
-        Ok(version) => return Ok(Started::Answered { version }),
+        Ok(version) => return answered_by_agent(version, listener, run),
         Err(error @ ServiceError::VersionMismatch { .. }) => {
             return Err(Unsettled {
                 error,
@@ -1083,6 +1096,25 @@ fn settle(outcome: WaitOutcome, run: LaunchctlRun<'_>) -> Result<Started, Unsett
             boot_out: !running,
         }),
     }
+}
+
+fn answered_by_agent(
+    version: String,
+    listener: ListenerFn<'_>,
+    run: LaunchctlRun<'_>,
+) -> Result<Started, Unsettled> {
+    let holder = listener();
+    if holder.is_some() && holder == agent_pid(run) {
+        return Ok(Started::Answered { version });
+    }
+    let holder = holder.map_or_else(
+        || "a kernel whose process could not be named, not the background service".to_string(),
+        |pid| format!("the process {pid}, not the background service"),
+    );
+    Err(Unsettled {
+        error: ServiceError::PortHeld { holder },
+        boot_out: false,
+    })
 }
 
 fn answered(outcome: WaitOutcome) -> Result<String, ServiceError> {
@@ -1324,6 +1356,7 @@ pub enum Started {
 
 pub fn reload_service_env(
     paths: &ServicePaths,
+    listener: ListenerFn<'_>,
     run: LaunchctlRun<'_>,
     uid: &mut dyn FnMut() -> Result<u32, ServiceError>,
     wait: WaitFn<'_>,
@@ -1335,15 +1368,22 @@ pub fn reload_service_env(
         Err(error) => return EnvReload::Unchanged(error),
     };
     if let Err(error) = stop_agent(&mut *run, uid) {
-        return EnvReload::NotReloaded(error);
+        return unreloaded(error);
     }
     if let Err(error) = start_agent(&mut *run, uid, &paths.plist_path()) {
         return EnvReload::Stopped(error);
     }
-    match settle(wait(&expected), run) {
+    match settle(wait(&expected), listener, run) {
         Ok(Started::Answered { version }) => EnvReload::Answered { version },
         Ok(Started::Starting { waited_ms }) => EnvReload::Starting { waited_ms },
         Err(unsettled) => EnvReload::Unanswered(unsettled.error),
+    }
+}
+
+pub(crate) fn unreloaded(error: ServiceError) -> EnvReload {
+    match error {
+        ServiceError::AgentStillRunning => EnvReload::Stopped(error),
+        other => EnvReload::NotReloaded(other),
     }
 }
 
