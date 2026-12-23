@@ -1,16 +1,27 @@
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use brain_shell_native::NativeError;
 use serde::Serialize;
+use serde_json::json;
+use tauri::{AppHandle, Manager};
 
-use crate::capabilities::PlatformCapabilities;
+use crate::capabilities::{self, PlatformCapabilities};
 use crate::deep_link::is_uuid;
-use crate::jobs::Job;
+use crate::jobs::{Admit, Gate, Job, JobStream};
 use crate::jobs_report::is_phase;
+use crate::resident::MAIN;
+use crate::sidecar::Kernel;
 
 pub const OFF: &str = "live_activities_off";
 const KINDS: [&str; 3] = ["coding", "import", "reindex"];
 const WAITING: &str = "waiting_approval";
 const UPDATE_EVERY: Duration = Duration::from_secs(1);
+const ASK_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_JOB_BYTES: usize = 16 * 1024;
+const UNKNOWN: &str = "job_state_unknown";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Content {
@@ -139,4 +150,233 @@ pub fn activity_policy<'a>(
         return Action::Nothing;
     }
     Action::Update(job)
+}
+
+pub trait LiveSurface {
+    fn list(&self) -> Result<Vec<String>, NativeError>;
+    fn start(&self, job: &Job) -> Result<(), NativeError>;
+    fn update(&self, job: &Job) -> Result<(), NativeError>;
+    fn end(&self, id: &str) -> Result<(), NativeError>;
+    fn end_all(&self) -> Result<(), NativeError>;
+}
+
+struct MenuBar;
+
+impl LiveSurface for MenuBar {
+    fn list(&self) -> Result<Vec<String>, NativeError> {
+        brain_shell_native::activity_list()
+    }
+
+    fn start(&self, job: &Job) -> Result<(), NativeError> {
+        brain_shell_native::activity_start(&job.id, &job.kind, json!(Content::of(job)))
+    }
+
+    fn update(&self, job: &Job) -> Result<(), NativeError> {
+        brain_shell_native::activity_update(&job.id, json!(Content::of(job)))
+    }
+
+    fn end(&self, id: &str) -> Result<(), NativeError> {
+        brain_shell_native::activity_end(id)
+    }
+
+    fn end_all(&self) -> Result<(), NativeError> {
+        brain_shell_native::activity_end_all()
+    }
+}
+
+pub type Ask = Box<dyn Fn(&str) -> Result<Option<Job>, &'static str> + Send>;
+
+pub enum Nudge {
+    Open(Ask),
+    Job(Job),
+}
+
+pub fn ask_kernel(kernel: &Kernel, gate: &Gate, id: &str) -> Result<Option<Job>, &'static str> {
+    if !is_uuid(id) || gate.admit(kernel.port) != Admit::Send {
+        return Err(UNKNOWN);
+    }
+    let line = format!("GET /jobs/{id}");
+    let answer = kernel
+        .exchange(ASK_TIMEOUT, &line, None, MAX_JOB_BYTES)
+        .ok_or(UNKNOWN)?;
+    match answer.status {
+        200 => serde_json::from_str(&answer.body)
+            .map(Some)
+            .map_err(|_| UNKNOWN),
+        404 => Ok(None),
+        _ => Err(UNKNOWN),
+    }
+}
+
+fn heard(told: Result<(), NativeError>) {
+    if let Err(NativeError { code, message }) = told {
+        eprintln!("brain-shell: the menu bar did not take the job: {code}: {message}");
+    }
+}
+
+pub struct Live<S> {
+    surface: S,
+    allowed: Allowed,
+    leaving: &'static AtomicBool,
+    ask: Option<Ask>,
+    jobs: JobStream,
+    shown: Option<Activity>,
+    settled: bool,
+}
+
+impl<S: LiveSurface> Live<S> {
+    pub fn new(surface: S, allowed: Allowed, leaving: &'static AtomicBool) -> Self {
+        Self {
+            surface,
+            allowed,
+            leaving,
+            ask: None,
+            jobs: JobStream::default(),
+            shown: None,
+            settled: false,
+        }
+    }
+
+    fn current(&self) -> Option<Job> {
+        let shown = self.shown.as_ref()?;
+        self.jobs.list().into_iter().find(|job| job.id == shown.job)
+    }
+
+    pub fn hear(&mut self, nudge: Nudge) {
+        let ask = match nudge {
+            Nudge::Job(job) => return self.jobs.keep(job),
+            Nudge::Open(ask) => ask,
+        };
+        let told = self.shown.as_ref().map(|shown| ask(&shown.job));
+        let known = told.and_then(|told| told.unwrap_or_else(|_| self.current()));
+        self.jobs = JobStream::default();
+        if let Some(job) = known {
+            self.jobs.keep(job);
+        }
+        self.ask = Some(ask);
+    }
+
+    pub fn wait(&self) -> Option<Duration> {
+        let (shown, job) = (self.shown.as_ref()?, self.current()?);
+        (Content::of(&job) != shown.content).then_some(UPDATE_EVERY)
+    }
+
+    pub fn step(&mut self, now: Instant, visible: impl Fn() -> bool) {
+        while !self.leaving.load(Ordering::SeqCst) && self.act(now, &visible) {}
+    }
+
+    fn act(&mut self, now: Instant, visible: &impl Fn() -> bool) -> bool {
+        if self.allowed.0 && !self.settled {
+            self.settle(now);
+        }
+        let list = self.jobs.list();
+        let snapshot = Jobs {
+            list: &list,
+            allowed: self.allowed,
+            now,
+        };
+        let visible = self.settled && self.shown.is_none() && visible();
+        match activity_policy(&snapshot, self.shown.as_ref(), visible) {
+            Action::Nothing => return false,
+            Action::Start(job) => {
+                if let Err(NativeError { code, message }) = self.surface.start(job)
+                    && let Some(code) = self.allowed.after_refusal(&code)
+                {
+                    eprintln!("brain-shell: the menu bar did not take the job: {code}: {message}");
+                }
+                self.shown = self.allowed.0.then(|| Activity::of(job, now));
+            }
+            Action::Update(job) | Action::Alert(job) => {
+                heard(self.surface.update(job));
+                self.shown = Some(Activity::of(job, now));
+            }
+            Action::End(_) => {
+                if let Some(shown) = self.shown.take() {
+                    heard(self.surface.end(&shown.job));
+                }
+            }
+        }
+        true
+    }
+
+    fn settle(&mut self, now: Instant) {
+        let Some(ask) = &self.ask else {
+            return;
+        };
+        let held = match self.surface.list() {
+            Ok(held) => held,
+            Err(error) => return heard(Err(error)),
+        };
+        self.settled = true;
+        for id in held {
+            match ask(&id) {
+                Ok(Some(job)) if self.shown.is_none() && ended(&job.state).is_none() => {
+                    heard(self.surface.update(&job));
+                    self.shown = Some(Activity::of(&job, now));
+                    self.jobs.keep(job);
+                }
+                Ok(_) => heard(self.surface.end(&id)),
+                Err(_) => self.settled = false,
+            }
+        }
+    }
+}
+
+pub fn quit(surface: &impl LiveSurface, leaving: &AtomicBool) {
+    leaving.store(true, Ordering::SeqCst);
+    heard(surface.end_all());
+}
+
+static LEAVING: AtomicBool = AtomicBool::new(false);
+static NUDGES: OnceLock<Sender<Nudge>> = OnceLock::new();
+
+pub fn leave() {
+    if brain_shell_native::capabilities().is_ok_and(|kit| !kit.needs_macos_27_3) {
+        quit(&MenuBar, &LEAVING);
+    }
+}
+
+fn window_is_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN)
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+}
+
+fn follow(app: &AppHandle, nudges: &Receiver<Nudge>) {
+    let able = capabilities::read_platform_capabilities(crate::channel(), None);
+    let mut live = Live::new(MenuBar, Allowed::by(&able), &LEAVING);
+    loop {
+        let nudge = live.wait().map_or_else(
+            || nudges.recv().map_err(RecvTimeoutError::from),
+            |wait| nudges.recv_timeout(wait),
+        );
+        match nudge {
+            Ok(nudge) => live.hear(nudge),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        live.step(Instant::now(), || window_is_visible(app));
+    }
+}
+
+fn nudge(app: &AppHandle, news: Nudge) {
+    let nudges = NUDGES.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let app = app.clone();
+        std::thread::spawn(move || follow(&app, &rx));
+        tx
+    });
+    if nudges.send(news).is_err() {
+        eprintln!("brain-shell: the menu bar no longer follows the jobs");
+    }
+}
+
+pub fn moved(app: &AppHandle, job: Job) {
+    nudge(app, Nudge::Job(job));
+}
+
+pub fn opened(app: &AppHandle, kernel: Kernel, gate: Gate) {
+    nudge(
+        app,
+        Nudge::Open(Box::new(move |id| ask_kernel(&kernel, &gate, id))),
+    );
 }

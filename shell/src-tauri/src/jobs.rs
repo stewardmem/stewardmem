@@ -486,6 +486,12 @@ pub struct JobStream {
 impl JobStream {
     pub fn keep(&self, job: Job) {
         let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        if jobs
+            .iter()
+            .any(|kept| kept.id == job.id && kept.finished_at.is_some())
+        {
+            return;
+        }
         jobs.retain(|kept| kept.id != job.id);
         jobs.insert(0, job);
         jobs.truncate(MAX_JOBS);
@@ -534,19 +540,24 @@ pub fn ensure(app: &AppHandle, channel: &str) {
     let app = app.clone();
     let trusted = app.clone();
     let gate = Gate::new(ticket, move |port| crate::trust::answers(&trusted, port));
+    let kernel = sidecar::Kernel { port, bearer };
     std::thread::spawn(move || {
         let probe_timeout = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
         let end = follow_with_retry(
             &mut || {
                 follow_once(
                     port,
-                    &bearer,
+                    &kernel.bearer,
                     ticket,
                     &mut |job| {
                         app.state::<JobStream>().keep(job.clone());
                         emitted(&app, JobEvent::Job { job: job.clone() });
+                        crate::activity::moved(&app, job);
                     },
-                    &mut || emitted(&app, JobEvent::Open),
+                    &mut || {
+                        emitted(&app, JobEvent::Open);
+                        crate::activity::opened(&app, kernel.clone(), gate.clone());
+                    },
                 )
             },
             &mut || gate.admit(port),

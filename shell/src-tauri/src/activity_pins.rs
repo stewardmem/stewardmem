@@ -1,11 +1,19 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use brain_shell_native::Capabilities;
+use brain_shell_native::{Capabilities, NativeError};
 
-use crate::activity::{Action, Activity, Allowed, Content, Jobs, OFF, Reason, activity_policy};
+use crate::activity::{
+    Action, Activity, Allowed, Content, Jobs, Live, LiveSurface, Nudge, OFF, Reason,
+    activity_policy, ask_kernel, quit,
+};
 use crate::capabilities::platform_capabilities;
 use crate::deep_link::{self, DeepLink};
-use crate::jobs::Job;
+use crate::jobs::{Gate, Job, Streams, Ticket};
+use crate::jobs_pins::kernel;
+use crate::sidecar::Kernel;
 
 const FIRST: &str = "3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53";
 const SECOND: &str = "7a1e0c44-0b2d-4c8e-8f35-9d6a5e3b1c20";
@@ -286,4 +294,352 @@ fn the_content_is_a_phase_word_two_counts_and_a_flag() {
     one.state = "waiting_approval".to_string();
     let largest = serde_json::to_vec(&Content::of(&one)).expect("json");
     assert!(largest.len() < 4 * 1024, "{}", largest.len());
+}
+
+static STAYING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Default)]
+struct Board {
+    held: Rc<RefCell<Vec<String>>>,
+    acts: Rc<RefCell<Vec<String>>>,
+    refusal: Rc<RefCell<Option<&'static str>>>,
+}
+
+impl Board {
+    fn holding(ids: &[&str]) -> Self {
+        let board = Self::default();
+        board
+            .held
+            .borrow_mut()
+            .extend(ids.iter().map(|id| id.to_string()));
+        board
+    }
+
+    fn live(&self) -> Live<Board> {
+        Live::new(self.clone(), allowed("27.3", true), &STAYING)
+    }
+
+    fn act(&self, name: &str, id: &str) {
+        let which = if id == FIRST { "first" } else { "second" };
+        self.acts.borrow_mut().push(format!("{name} {which}"));
+    }
+
+    fn acts(&self) -> Vec<String> {
+        self.acts.borrow_mut().drain(..).collect()
+    }
+}
+
+impl LiveSurface for Board {
+    fn list(&self) -> Result<Vec<String>, NativeError> {
+        Ok(self.held.borrow().clone())
+    }
+
+    fn start(&self, job: &Job) -> Result<(), NativeError> {
+        self.act("start", &job.id);
+        if let Some(code) = *self.refusal.borrow() {
+            return Err(code.into());
+        }
+        self.held.borrow_mut().push(job.id.clone());
+        Ok(())
+    }
+
+    fn update(&self, job: &Job) -> Result<(), NativeError> {
+        self.act(&format!("update {}/{}", job.done, job.total), &job.id);
+        Ok(())
+    }
+
+    fn end(&self, id: &str) -> Result<(), NativeError> {
+        self.act("end", id);
+        self.held.borrow_mut().retain(|held| held != id);
+        Ok(())
+    }
+
+    fn end_all(&self) -> Result<(), NativeError> {
+        self.acts.borrow_mut().push("end all".to_string());
+        self.held.borrow_mut().clear();
+        Ok(())
+    }
+}
+
+fn opened(known: &[Job]) -> Nudge {
+    let known = known.to_vec();
+    Nudge::Open(Box::new(move |id| {
+        Ok(known.iter().find(|job| job.id == id).cloned())
+    }))
+}
+
+fn silent() -> Nudge {
+    Nudge::Open(Box::new(|_| Err("job_stream_unreachable")))
+}
+
+fn after(live: &mut Live<Board>, now: Instant, nudges: impl IntoIterator<Item = Nudge>) {
+    for nudge in nudges {
+        live.hear(nudge);
+        live.step(now, || true);
+    }
+}
+
+#[test]
+fn a_launch_takes_up_the_running_job_and_ends_every_other() {
+    let running = job(FIRST, "running");
+    for (known, acts) in [
+        (
+            vec![job(SECOND, "completed"), running.clone()],
+            vec!["update 12/40 first", "end second"],
+        ),
+        (
+            vec![running.clone()],
+            vec!["update 12/40 first", "end second"],
+        ),
+        (
+            vec![running, job(SECOND, "running")],
+            vec!["update 12/40 first", "end second"],
+        ),
+        (vec![], vec!["end first", "end second"]),
+    ] {
+        let board = Board::holding(&[FIRST, SECOND]);
+        let mut live = board.live();
+        after(&mut live, Instant::now(), [opened(&known)]);
+        assert_eq!(board.acts(), acts, "{known:?}");
+    }
+}
+
+#[test]
+fn nothing_starts_until_the_kernel_has_said_what_is_left_over() {
+    let board = Board::holding(&[SECOND]);
+    let mut live = board.live();
+    let now = Instant::now();
+    after(
+        &mut live,
+        now,
+        [silent(), Nudge::Job(job(FIRST, "running"))],
+    );
+    assert_eq!(board.acts(), [""; 0]);
+    after(
+        &mut live,
+        now,
+        [opened(&[]), Nudge::Job(job(FIRST, "running"))],
+    );
+    assert_eq!(board.acts(), ["end second", "start first"]);
+}
+
+#[test]
+fn after_a_relaunch_a_running_job_starts_once() {
+    let board = Board::default();
+    let mut live = board.live();
+    let running = job(FIRST, "running");
+    after(
+        &mut live,
+        Instant::now(),
+        [
+            opened(&[]),
+            Nudge::Job(running.clone()),
+            Nudge::Job(running),
+        ],
+    );
+    assert_eq!(board.acts(), ["start first"]);
+}
+
+#[test]
+fn a_reconnect_starts_nothing_twice() {
+    let board = Board::default();
+    let mut live = board.live();
+    let running = job(FIRST, "running");
+    let now = Instant::now();
+    after(&mut live, now, [opened(&[]), Nudge::Job(running.clone())]);
+    assert_eq!(board.acts(), ["start first"]);
+    for open in [opened(std::slice::from_ref(&running)), silent()] {
+        after(&mut live, now, [open, Nudge::Job(running.clone())]);
+        assert_eq!(board.acts(), [""; 0]);
+    }
+    let mut moved = running;
+    moved.done = 20;
+    after(&mut live, now + Duration::from_secs(2), [Nudge::Job(moved)]);
+    assert_eq!(board.acts(), ["update 20/40 first"]);
+}
+
+#[test]
+fn a_job_that_ended_while_the_stream_was_closed_ends_its_activity() {
+    let running = job(FIRST, "running");
+    let mut done = job(FIRST, "completed");
+    done.finished_at = Some(200);
+    for known in [vec![], vec![done]] {
+        let board = Board::default();
+        let mut live = board.live();
+        let now = Instant::now();
+        after(&mut live, now, [opened(&[]), Nudge::Job(running.clone())]);
+        after(&mut live, now, [opened(&known)]);
+        assert_eq!(board.acts(), ["start first", "end first"]);
+        if !known.is_empty() {
+            after(&mut live, now, [Nudge::Job(running.clone())]);
+            assert_eq!(board.acts(), [""; 0], "an older event never brings it back");
+        }
+    }
+}
+
+#[test]
+fn the_place_passes_on_at_once_and_only_to_a_job_that_still_runs() {
+    let first = job(FIRST, "running");
+    let second = job(SECOND, "running");
+    let now = Instant::now();
+    for (reconnects, acts) in [
+        (false, vec!["end first", "start second"]),
+        (true, vec!["end first"]),
+    ] {
+        let board = Board::default();
+        let mut live = board.live();
+        after(
+            &mut live,
+            now,
+            [
+                opened(&[]),
+                Nudge::Job(first.clone()),
+                Nudge::Job(second.clone()),
+            ],
+        );
+        if reconnects {
+            after(&mut live, now, [opened(std::slice::from_ref(&first))]);
+        }
+        assert_eq!(board.acts(), ["start first"]);
+        after(&mut live, now, [Nudge::Job(job(FIRST, "completed"))]);
+        assert_eq!(board.acts(), acts);
+    }
+}
+
+#[test]
+fn a_refused_start_is_tried_once_for_a_job() {
+    let now = Instant::now();
+    for (code, next) in [
+        (
+            "live_activities_unavailable",
+            vec!["end first", "start second"],
+        ),
+        (OFF, vec![]),
+    ] {
+        let board = Board::default();
+        *board.refusal.borrow_mut() = Some(code);
+        let mut live = board.live();
+        let running = job(FIRST, "running");
+        after(
+            &mut live,
+            now,
+            [
+                opened(&[]),
+                Nudge::Job(running.clone()),
+                Nudge::Job(running),
+            ],
+        );
+        assert_eq!(board.acts(), ["start first"], "{code}");
+        after(
+            &mut live,
+            now,
+            [
+                Nudge::Job(job(FIRST, "completed")),
+                Nudge::Job(job(SECOND, "running")),
+            ],
+        );
+        assert_eq!(board.acts(), next, "{code}");
+    }
+}
+
+#[test]
+fn an_update_held_back_goes_out_when_its_second_has_passed() {
+    let board = Board::default();
+    let mut live = board.live();
+    let mut running = job(FIRST, "running");
+    let start = Instant::now();
+    assert_eq!(live.wait(), None);
+    after(&mut live, start, [opened(&[]), Nudge::Job(running.clone())]);
+    assert_eq!(live.wait(), None);
+    running.done = 20;
+    after(
+        &mut live,
+        start + Duration::from_millis(100),
+        [Nudge::Job(running)],
+    );
+    assert_eq!(board.acts(), ["start first"]);
+    let wait = live.wait().expect("the last count is still owed");
+    assert!(wait <= Duration::from_secs(1), "{wait:?}");
+    live.step(start + wait, || true);
+    assert_eq!(board.acts(), ["update 20/40 first"]);
+    assert_eq!(live.wait(), None);
+}
+
+#[test]
+fn quitting_ends_every_activity_before_the_kernel_stops_and_nothing_starts_after() {
+    static GOING: AtomicBool = AtomicBool::new(false);
+    let board = Board::holding(&[FIRST]);
+    let mut live = Live::new(board.clone(), allowed("27.3", true), &GOING);
+    quit(&board, &GOING);
+    assert!(GOING.load(Ordering::SeqCst));
+    after(
+        &mut live,
+        Instant::now(),
+        [opened(&[]), Nudge::Job(job(SECOND, "running"))],
+    );
+    assert_eq!(board.acts(), ["end all"]);
+    let exit = include_str!("lib.rs")
+        .split("tauri::RunEvent::Exit => {")
+        .nth(1)
+        .expect("the exit arm");
+    let ended = exit.find("activity::leave();").expect("the activities end");
+    assert!(
+        ended
+            < exit
+                .find("sidecar::shutdown_app(")
+                .expect("the kernel stops")
+    );
+}
+
+#[test]
+fn the_kernel_is_asked_for_one_job_and_only_when_it_is_ours() {
+    static OWN: Streams = Streams::new();
+    let gate = |ours: bool| Gate::new(Ticket::now(&OWN), move |_| ours);
+    let body = serde_json::to_vec(&job(FIRST, "running")).expect("json");
+    let ask = |head: &'static str, body: &[u8], ours: bool, id: &str| {
+        let (port, seen) = kernel(head, body.to_vec());
+        let bearer = "shell-bearer".to_string();
+        let told = ask_kernel(&Kernel { port, bearer }, &gate(ours), id);
+        let heard = seen.lock().expect("log").clone();
+        (told, heard)
+    };
+    let (told, heard) = ask(
+        "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n",
+        &body,
+        true,
+        FIRST,
+    );
+    assert_eq!(told, Ok(Some(job(FIRST, "running"))));
+    assert_eq!(heard.len(), 1);
+    assert!(
+        heard[0].starts_with(&format!("GET /jobs/{FIRST} HTTP/1.1\r\n")),
+        "{}",
+        heard[0]
+    );
+    assert_eq!(
+        ask("HTTP/1.1 404 Not Found\r\n\r\n", b"{}", true, FIRST).0,
+        Ok(None)
+    );
+    for head in [
+        "HTTP/1.1 401 Unauthorized\r\n\r\n",
+        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\r\n",
+    ] {
+        assert!(ask(head, b"{}", true, FIRST).0.is_err(), "{head}");
+    }
+    let (told, heard) = ask("HTTP/1.1 200 OK\r\n\r\n", &body, false, FIRST);
+    assert!(told.is_err() && heard.is_empty(), "{told:?} {heard:?}");
+    let (told, heard) = ask("HTTP/1.1 200 OK\r\n\r\n", &body, true, "../health");
+    assert!(told.is_err() && heard.is_empty(), "{told:?} {heard:?}");
+}
+
+#[test]
+fn the_job_stream_drives_it_on_each_job_and_each_reconnect() {
+    let ensure = include_str!("jobs.rs")
+        .split("pub fn ensure(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("ensure");
+    assert!(ensure.contains("activity::moved(&app, job"), "{ensure}");
+    assert!(ensure.contains("activity::opened(&app, "), "{ensure}");
 }

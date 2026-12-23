@@ -11,7 +11,7 @@ const JOB: &str = r#"{"id":"3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53","kind":"reinde
 const STREAM_HEAD: &str =
     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
 
-type Seen = Arc<Mutex<Vec<String>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<String>>>;
 
 fn chunk(text: &str) -> Vec<u8> {
     format!("{:x}\r\n{text}\r\n", text.len()).into_bytes()
@@ -27,7 +27,7 @@ fn job() -> Job {
     serde_json::from_str(JOB).expect("a job")
 }
 
-fn kernel(head: &'static str, body: Vec<u8>) -> (u16, Seen) {
+pub(crate) fn kernel(head: &'static str, body: Vec<u8>) -> (u16, Seen) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let seen: Seen = Arc::default();
@@ -254,6 +254,17 @@ fn the_snapshot_keeps_the_newest_state_of_each_job_and_at_most_200() {
     assert_eq!(kept.len(), 200);
     assert!(kept.iter().all(|job| job.id != first.id));
     assert_eq!(kept[0].id, "00000249-0000-4000-8000-000000000000");
+}
+
+#[test]
+fn a_job_that_ended_stays_ended_in_the_snapshot() {
+    let stream = JobStream::default();
+    let mut done = job();
+    done.state = "completed".to_string();
+    done.finished_at = Some(3);
+    stream.keep(done.clone());
+    stream.keep(job());
+    assert_eq!(stream.list(), vec![done]);
 }
 
 static PINS: Streams = Streams::new();

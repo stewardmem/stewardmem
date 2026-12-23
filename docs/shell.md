@@ -499,11 +499,10 @@ opens `stewardmem://job/<id>`. `extension.mjs jobs <executable> --channel
 direct|store` wraps it with the edition's bundle identifier and the words of
 the five catalogs in `shell/src/lib/i18n`. It refuses an executable that does
 not start in `NSExtensionMain`, where every extension Xcode builds starts
-(`extension_entry_missing`). No release lane builds it yet, and nothing in the
-app starts an activity yet. `place` also copies what the system
-reads to know the app's actions, `Metadata.appintents` and the phrases per
-language, into the app's `Resources`; without them no action exists. Every lane
-runs it after the build and seals the app again afterwards.
+(`extension_entry_missing`). No release lane builds it yet. `place` also copies
+what the system reads to know the app's actions, `Metadata.appintents` and the
+phrases per language, into the app's `Resources`; without them no action exists.
+Every lane runs it after the build and seals the app again afterwards.
 
 `node shell/scripts/native.mjs siri <app>` is the release gate for the actions:
 each one must be named in the app's metadata, and Apple's
@@ -574,6 +573,22 @@ stream at once; they come back from the next start or status that answers.
 Stopping the background service starts the app's own kernel. In a browser the line shows what
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
+
+On macOS 27.3 and later a running import, reindex or coding run also shows in
+the menu bar as a Live Activity: a phase word, two counts and whether it waits
+for you, never text from a record. The rules are in
+`shell/src-tauri/src/activity.rs`:
+
+- One job at a time. The newest running job takes the place and keeps it until
+  it ends; then the newest job still running takes it.
+- It starts only while the window is visible, and moves at most once a second.
+- When the job stream opens again the core asks the kernel for the job it shows
+  (`GET /jobs/<id>`). A running job keeps its activity, and a job that ended or
+  is gone ends it. At launch the same question ends what an earlier run left in
+  the menu bar.
+- Quitting ends it, also when the memory keeps running as a background service.
+- A start that macOS refuses is tried once for each job. With Live Activities
+  switched off in System Settings nothing is tried and no error shows.
 
 ## The terminal
 
