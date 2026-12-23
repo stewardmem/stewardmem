@@ -71,8 +71,9 @@ REMOVED_KNOBS=(
 # code-shape regex walks. Documented so operators can find them; consumed by
 # the pinned external process named in the evidence.
 INSTALLER_KNOBS=(
-  "BRAIN_RELEASE_PUBKEY|minisign release-artifact verification gate, read by scripts/install-service.sh:105-114 (fail-closed when set without a signature)"
-  "BRAIN_NO_COMPLIANCE_PACK|skips the compliance-pack install, read by scripts/install-service.sh:54-57"
+  "BRAIN_RELEASE_PUBKEY|minisign release-artifact verification gate, read by scripts/install-service.sh:181-191 (fail-closed when set without a signature)"
+  "BRAIN_NO_COMPLIANCE_PACK|skips the compliance-pack install, read by scripts/install-service.sh:73-74"
+  "BRAIN_DESKTOP_APP|1 demands the desktop app build and 0 leaves it out, read by scripts/install-service.sh"
   "BRAIN_FORCE|overwrite guard for the Linux appliance installer, read by deploy/install.sh:35"
 )
 
