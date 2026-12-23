@@ -7,19 +7,26 @@
 //! before. A run the page stopped says nothing more; a helper that dies
 //! without a last word is reported as `failed`.
 
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
+
+use crate::lines::{Line, Lines, Pipe, pump};
 
 /// The event the page listens for.
 pub const EVENT: &str = "talk://event";
 pub const HELPER: &str = "shell-talk";
 /// The most text one event carries; a question longer than this is cut.
 const MAX_TEXT: usize = 4_000;
+const MAX_RUN_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_STATUS_BYTES: u64 = 64 * 1024;
+const TALK_IDLE_MS: u64 = 120_000;
+const TALK_IDLE: Duration = Duration::from_millis(TALK_IDLE_MS);
 
 /// One line from the helper, as the page receives it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,18 +94,46 @@ struct Run {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 static NEXT: Mutex<u64> = Mutex::new(0);
 
-fn end(run: Option<Run>) {
-    if let Some(mut run) = run {
-        // Closing stdin is the helper's own signal to stop; kill in case it
-        // is busy, then reap it.
-        drop(run.child.stdin.take());
-        if let Err(error) = run.child.kill() {
-            eprintln!("talk: kill after stop: {error}");
-        }
-        if let Err(error) = run.child.wait() {
-            eprintln!("talk: wait after stop: {error}");
-        }
+fn end(mut child: Child) {
+    // Closing stdin is the helper's own signal to stop; kill in case it
+    // is busy, then reap it.
+    drop(child.stdin.take());
+    if let Err(error) = child.kill() {
+        eprintln!("talk: kill after stop: {error}");
     }
+    if let Err(error) = child.wait() {
+        eprintln!("talk: wait after stop: {error}");
+    }
+}
+
+fn spawn(helper: &Path, args: &[&str], stdin: Stdio) -> Result<(Child, ChildStdout), String> {
+    let mut child = Command::new(helper)
+        .args(args)
+        .env_clear()
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("talk_unavailable: {error}"))?;
+    let stdout = child.stdout.take().ok_or("talk_unavailable: no stdout")?;
+    Ok((child, stdout))
+}
+
+fn events(stdout: ChildStdout, cap: u64, idle: Duration) -> impl Iterator<Item = TalkEvent> {
+    let (to, from) = mpsc::channel();
+    pump(stdout.take(cap), Pipe::Out, to);
+    let mut lines = Lines::default();
+    std::iter::from_fn(move || match from.recv_timeout(idle) {
+        Ok(Pipe::Out(bytes) | Pipe::Err(bytes)) => Some(lines.push(&bytes)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => lines.finish().map(|line| vec![line]),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+    })
+    .flatten()
+    .map_while(|line| match line {
+        Line::Text(text) => Some(text),
+        Line::OverCap => None,
+    })
+    .filter_map(|text| parse_line(&text))
 }
 
 fn take_if(id: u64) -> Option<Run> {
@@ -115,17 +150,11 @@ fn take_if(id: u64) -> Option<Run> {
 pub fn start(
     helper: &Path,
     args: &[&str],
+    idle: Duration,
     emit: impl Fn(TalkEvent) + Send + 'static,
 ) -> Result<(), String> {
     stop();
-    let mut child = Command::new(helper)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("talk_unavailable: {error}"))?;
-    let stdout = child.stdout.take().ok_or("talk_unavailable: no stdout")?;
+    let (child, stdout) = spawn(helper, args, Stdio::piped())?;
     let id = {
         let mut next = NEXT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *next += 1;
@@ -134,11 +163,7 @@ pub fn start(
     *RUN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Run { id, child });
     std::thread::spawn(move || {
         let mut ended = false;
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            let Some(event) = parse_line(&line) else {
-                continue;
-            };
+        for event in events(stdout, MAX_RUN_BYTES, idle) {
             ended = event.ends_the_run();
             // A run that was stopped or replaced says nothing more.
             if RUN
@@ -161,7 +186,7 @@ pub fn start(
                     code: "failed".into(),
                 });
             }
-            end(Some(run));
+            end(run.child);
         }
     });
     Ok(())
@@ -173,7 +198,9 @@ pub fn stop() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
-    end(run);
+    if let Some(run) = run {
+        end(run.child);
+    }
 }
 
 /// Listen for one question in `locale`. Events arrive as `talk://event`.
@@ -184,11 +211,16 @@ pub fn talk_listen(app: tauri::AppHandle, locale: String) -> Result<bool, String
         return Err("talk_locale_invalid".to_string());
     }
     let helper = helper_path()?;
-    start(&helper, &["listen", "--locale", &locale], move |event| {
-        if let Err(error) = app.emit(EVENT, &event) {
-            eprintln!("talk: emit failed: {error}");
-        }
-    })?;
+    start(
+        &helper,
+        &["listen", "--locale", &locale],
+        TALK_IDLE,
+        move |event| {
+            if let Err(error) = app.emit(EVENT, &event) {
+                eprintln!("talk: emit failed: {error}");
+            }
+        },
+    )?;
     Ok(true)
 }
 
@@ -208,24 +240,36 @@ pub async fn talk_available(locale: String) -> bool {
     let Ok(helper) = helper_path() else {
         return false;
     };
-    let asked = tauri::async_runtime::spawn_blocking(move || {
-        Command::new(helper)
-            .args(["status", "--locale", &locale])
-            .stdin(Stdio::null())
-            .output()
-    })
-    .await;
-    let Ok(Ok(output)) = asked else { return false };
-    String::from_utf8_lossy(&output.stdout).lines().filter_map(parse_line).any(|event| {
-        matches!(event, TalkEvent::Status { status } if status == "installed" || status == "supported" || status == "downloading")
-    })
+    tauri::async_runtime::spawn_blocking(move || available(&helper, &locale, TALK_IDLE))
+        .await
+        .unwrap_or(false)
 }
+
+fn available(helper: &Path, locale: &str, idle: Duration) -> bool {
+    let Ok((child, stdout)) = spawn(helper, &["status", "--locale", locale], Stdio::null()) else {
+        return false;
+    };
+    let ready = events(stdout, MAX_STATUS_BYTES, idle).any(|event| {
+        matches!(event, TalkEvent::Status { status } if status == "installed" || status == "supported" || status == "downloading")
+    });
+    end(child);
+    ready
+}
+
+#[cfg(test)]
+#[path = "talk_pins.rs"]
+mod talk_pins;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::sync::{MutexGuard, PoisonError, mpsc};
+
+    static TURN: Mutex<()> = Mutex::new(());
+
+    pub(super) fn turn() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     #[test]
     fn a_line_becomes_an_event_the_page_can_trust() {
@@ -292,7 +336,7 @@ mod tests {
     }
 
     /// A stand-in helper: a shell script that prints what `shell-talk` does.
-    fn standin(dir: &Path, body: &str) -> PathBuf {
+    pub(super) fn standin(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("talk-standin.sh");
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
@@ -300,7 +344,7 @@ mod tests {
         path
     }
 
-    fn collect(rx: &mpsc::Receiver<TalkEvent>) -> Vec<TalkEvent> {
+    pub(super) fn collect(rx: &mpsc::Receiver<TalkEvent>) -> Vec<TalkEvent> {
         let mut events = Vec::new();
         while let Ok(event) = rx.recv_timeout(Duration::from_secs(5)) {
             let last = event.ends_the_run();
@@ -315,6 +359,7 @@ mod tests {
     // The runs share one slot, so these cases run in one test, in order.
     #[test]
     fn a_run_forwards_its_lines_and_reports_a_silent_death() {
+        let _turn = turn();
         let dir = std::env::temp_dir().join(format!("talk-pins-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch");
 
@@ -323,7 +368,10 @@ mod tests {
             r#"echo '{"event":"listening"}'; echo 'noise'; echo '{"event":"partial","text":"Hi"}'; echo '{"event":"final","text":"Hi there"}'"#,
         );
         let (tx, rx) = mpsc::channel();
-        start(&helper, &[], move |event| tx.send(event).expect("send")).expect("start");
+        start(&helper, &[], TALK_IDLE, move |event| {
+            tx.send(event).expect("send")
+        })
+        .expect("start");
         assert_eq!(
             collect(&rx),
             vec![
@@ -337,7 +385,10 @@ mod tests {
 
         let helper = standin(&dir, r#"echo '{"event":"listening"}'; exit 3"#);
         let (tx, rx) = mpsc::channel();
-        start(&helper, &[], move |event| tx.send(event).expect("send")).expect("start");
+        start(&helper, &[], TALK_IDLE, move |event| {
+            tx.send(event).expect("send")
+        })
+        .expect("start");
         assert_eq!(
             collect(&rx),
             vec![
@@ -354,7 +405,10 @@ mod tests {
             r#"echo '{"event":"listening"}'; sleep 1; echo '{"event":"final","text":"late"}'"#,
         );
         let (tx, rx) = mpsc::channel();
-        start(&helper, &[], move |event| tx.send(event).expect("send")).expect("start");
+        start(&helper, &[], TALK_IDLE, move |event| {
+            tx.send(event).expect("send")
+        })
+        .expect("start");
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(TalkEvent::Listening)

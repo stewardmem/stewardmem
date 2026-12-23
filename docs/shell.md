@@ -39,6 +39,12 @@ The conversation is the app. Each turn shows what the kernel did with it:
   groups by day.
 - **Markdown, code, and diagrams** render in place; a forget action rides
   the same surface.
+- **Talk** (desktop app). The Mac listens for one spoken question and sends its
+  words as an ordinary question. A pause ends the question, and ten seconds
+  without speech ends Talk. A speech helper that reports nothing for two
+  minutes, or prints more than its limits (1 MiB in one line, 8 MiB in one run),
+  is stopped and the chat says "Talk stopped." The helper gets none of the app's
+  environment.
 
 ### Coding runs in the chat
 
