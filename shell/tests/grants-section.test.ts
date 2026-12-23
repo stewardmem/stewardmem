@@ -40,6 +40,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 		const given = args ?? {};
 		const tail = Object.values(given).join(',');
 		core.calls.push(tail ? `${command}:${tail}` : command);
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return 'grants-section-test-token';
 		if (command === 'kernel_wire_status') return { kind: 'unknown' };
 		if (command === 'build_channel') return core.channel;

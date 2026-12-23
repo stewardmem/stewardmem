@@ -8,10 +8,34 @@
  */
 import { hasBearer, setBearer } from './token';
 
-export async function refreshBearer(): Promise<boolean> {
+const UNPROVEN = 'kernel_unproven';
+
+let withheld = false;
+
+function inShell(): boolean {
 	// withGlobalTauri is FALSE (D6) — detect the runtime via the injected
 	// internals object instead of a global API handle.
-	if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function bearerWithheld(): boolean {
+	return withheld;
+}
+
+export async function kernelProven(base: string): Promise<boolean> {
+	if (!inShell()) return true;
+	if (withheld) return false;
+	if (!hasBearer()) return true;
+	try {
+		const { invoke } = await import('@tauri-apps/api/core');
+		return (await invoke('kernel_proven', { base })) === true;
+	} catch {
+		return false;
+	}
+}
+
+export async function refreshBearer(): Promise<boolean> {
+	if (!inShell()) {
 		// PWA: the serving origin owns the bearer; do not clear what it set.
 		return hasBearer();
 	}
@@ -19,7 +43,9 @@ export async function refreshBearer(): Promise<boolean> {
 		const { invoke } = await import('@tauri-apps/api/core');
 		const token = await invoke<string | null>('kernel_token');
 		setBearer(token);
-	} catch {
+		withheld = false;
+	} catch (error) {
+		withheld = error === UNPROVEN;
 		// No runtime, no token: the loopback posture needs none. Never an
 		// error surface — and never a log of ANY token material.
 		setBearer(null);
@@ -55,6 +81,8 @@ export async function invalidateBearer(): Promise<void> {
 let pending: Promise<boolean> | null = null;
 
 export function bootstrapToken(): Promise<void> {
-	pending ??= refreshBearer();
-	return pending.then(() => undefined);
+	const read = (pending ??= refreshBearer());
+	return read.then(() => {
+		if (withheld && pending === read) pending = null;
+	});
 }

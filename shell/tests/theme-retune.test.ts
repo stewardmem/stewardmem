@@ -57,6 +57,7 @@ vi.mock('$app/paths', () => ({ resolve: (p: string) => p }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://127.0.0.1/'), params: {} } }));
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		throw new Error(`unexpected command ${command}`);
 	})

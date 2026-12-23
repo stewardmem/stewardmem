@@ -1298,7 +1298,13 @@ describe('the envelope law', () => {
 		// app's own kernel after Stop and says so, the rerank sentence that
 		// turns to applied, and 3 keys × five locales → 1_879_442 (+783),
 		// measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_879_442;
+		//
+		// AND AGAIN (2026-12-23, a kernel proves it is ours before the page
+		// sends the bearer): the proof asked before each request, the start
+		// check's question about a kernel this app did not start, and 2 keys
+		// × five locales → 1_880_626 (+1,184), measured on two builds. Named
+		// act, midpoint moves.
+		const R0_BASELINE = 1_880_626;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

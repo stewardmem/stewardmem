@@ -5,7 +5,7 @@
  * dead port: the browser engine reports all three as one network failure.
  * The Rust core asks the kernel directly what the webview would experience
  * (`kernel_wire_status` → `unreachable` / `origin_not_allowed` /
- * `no_credential` / `unauthorized` / `unexpected`), and this module turns
+ * `no_credential` / `unauthorized` / `unproven` / `unexpected`), and this module turns
  * that fact into the sentence the user reads.
  *
  * An unnamed fault falls back to the generic message, which is itself
@@ -38,6 +38,8 @@ export function wireFaultMessage(fault: WireFault): string {
 			return m['wire.error.no_credential']();
 		case 'unauthorized':
 			return m['wire.error.unauthorized']();
+		case 'unproven':
+			return m['wire.error.unproven']();
 		default:
 			return m['wire.error']();
 	}

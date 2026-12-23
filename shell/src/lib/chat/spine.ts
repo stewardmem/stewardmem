@@ -63,7 +63,7 @@
  *    the fault path, which is the banner's.
  */
 
-import { apiBase } from '../api/client.js';
+import { apiBase, proveKernel } from '../api/client.js';
 import { authHeaders } from '../api/token.js';
 import { bootstrapToken } from '../api/bootstrap.js';
 import { parseTrust, type TrustTier } from '../api/recall.js';
@@ -738,6 +738,7 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 			// The credential is a PRECONDITION of the first byte, not a race
 			// with it (R130).
 			await bootstrapToken();
+			await proveKernel(apiBase());
 			response = await fetch(`${apiBase()}/chat/turns`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json', ...authHeaders() },
@@ -1113,6 +1114,7 @@ export function codingRunSpine(request: CodingRunRequest, handlers: CodingHandle
 		let response: Response;
 		try {
 			await bootstrapToken();
+			await proveKernel(apiBase());
 			response = await fetch(`${apiBase()}/chat/coding/runs`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json', ...authHeaders() },

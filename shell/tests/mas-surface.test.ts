@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		if (command === 'build_channel') return state.channel;
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		if (command === 'signal_gateway_status') return state.gateway;
 		if (command === 'update_check') throw new Error('update_check must not be called on mas');

@@ -44,6 +44,7 @@ const invokeLog: string[] = [];
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		invokeLog.push(command);
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		if (command === 'recall_memory') {
 			return { doc: { v: 1, query: 'q', limit: 5, provenance: true }, query_bytes: 1 };
@@ -280,6 +281,25 @@ describe('M3-b the fault banner', () => {
 			).toBe(2)
 		);
 		expect(screen.getByTestId('chat-fault-banner').getAttribute('data-fault')).toBe('unreachable');
+	});
+
+	test('a_restart_that_finds_a_kernel_not_ours_keeps_the_banner', async () => {
+		wireStatusKind = 'unproven';
+		await renderChat(UNREACHABLE);
+		await sendQuery();
+		const banner = await screen.findByTestId('chat-fault-banner');
+		expect(banner.textContent).toContain(m['wire.error.unproven']());
+		kernelStatusAnswers = [
+			{ state: 'ready', proven: false },
+			{ state: 'ready', proven: false }
+		];
+		await userEvent.click(screen.getByTestId('chat-fault-restart'));
+		await waitFor(() =>
+			expect(
+				vi.mocked(invoke).mock.calls.filter((call) => call[0] === 'kernel_status').length
+			).toBe(2)
+		);
+		expect(screen.getByTestId('chat-fault-banner').getAttribute('data-fault')).toBe('unproven');
 	});
 
 	test('while_restart_is_busy_the_button_says_so', async () => {

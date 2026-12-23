@@ -39,6 +39,7 @@ const state = vi.hoisted(() => ({ wireStatus: 'unknown' }));
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		if (command === 'kernel_wire_status') return { kind: state.wireStatus };
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return 'today-page-test-token';
 		throw new Error(`unexpected command ${command}`);
 	})

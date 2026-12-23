@@ -19,6 +19,7 @@ vi.mock('$app/state', () => ({
 // (III-3 §4.7) — never the token.
 const keychain = vi.hoisted(() => ({
 	stored: null as string | null,
+	withheld: false,
 	rotation: null as {
 		kernelSynced: boolean;
 		dataRootMissing: boolean;
@@ -50,7 +51,11 @@ vi.mock('#lib/api/audit.js', () => ({
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: { token?: string }) => {
-		if (command === 'kernel_token') return keychain.stored;
+		if (command === 'kernel_proven') return true;
+		if (command === 'kernel_token') {
+			if (keychain.withheld) throw 'kernel_unproven';
+			return keychain.stored;
+		}
 		if (command === 'store_kernel_token') {
 			keychain.stored = args?.token ?? null;
 			return keychain.rotation;
@@ -120,6 +125,7 @@ function consoleSink(): { calls: string[]; restore: () => void } {
 beforeEach(() => {
 	setTauri();
 	keychain.stored = null;
+	keychain.withheld = false;
 	keychain.rotation = null;
 	setBearer(null);
 	vi.clearAllMocks();
@@ -163,6 +169,17 @@ test('the_bootstrap_reads_the_keychain_command_and_never_stores_it', async () =>
 		consoleSpy.restore();
 		storage.mockRestore();
 	}
+});
+
+test('a_token_withheld_from_a_kernel_that_is_not_ours_still_reads_as_configured', async () => {
+	keychain.stored = SENTINEL;
+	keychain.withheld = true;
+	const user = userEvent.setup();
+	render(SettingsInFrameHost);
+	await user.click(screen.getByRole('button', { name: 'Advanced' }));
+	expect(await screen.findByText('A kernel token is configured.')).toBeTruthy();
+	expect(hasBearer(), 'the page itself holds none').toBe(false);
+	expect(document.body.textContent).not.toContain(SENTINEL);
 });
 
 /**

@@ -45,6 +45,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 			bridge.startConsent.push(args?.consent);
 			return bridge.starts.length > 1 ? bridge.starts.shift() : bridge.starts[0];
 		}
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return 'app-bearer';
 		if (command === 'kernel_status') return bridge.status;
 		if (command === 'reconcile_folders') {

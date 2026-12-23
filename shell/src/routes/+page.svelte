@@ -771,7 +771,7 @@
 	// blocked response, a rejected bearer and a dead port identically — so
 	// classification asks the core ONCE, at the fault moment (`diagnoseWire`'s
 	// vocabulary, kept local because client.ts's copy is not exported; the
-	// list is the six `WireFault` literals and drift is impossible without
+	// list is the named `WireFault` literals and drift is impossible without
 	// the type changing too). One bounded probe per fault event: no polling,
 	// no interval, no watchdog (plan 22 R2).
 	const NAMED_FAULTS: readonly WireFault[] = [
@@ -779,6 +779,7 @@
 		'origin_not_allowed',
 		'no_credential',
 		'unauthorized',
+		'unproven',
 		'unexpected'
 	];
 
@@ -847,8 +848,8 @@
 			if (status.state === 'notRunning') {
 				followKernel(await invoke<{ base?: string | null }>('kernel_start', { consent: true }));
 			}
-			const probe = await invoke<{ state: string }>('kernel_status');
-			if (probe.state === 'ready') clearWireFault();
+			const probe = await invoke<{ state: string; proven?: boolean | null }>('kernel_status');
+			if (probe.state === 'ready' && probe.proven !== false) clearWireFault();
 		} catch {
 			// The banner stays: a restart that could not even ask the core has
 			// not changed the fact the banner names.

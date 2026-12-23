@@ -12,6 +12,7 @@ export interface StartDto {
 	lastError?: string | null;
 	dataRoot?: string | null;
 	base?: string | null;
+	proven?: boolean | null;
 }
 
 export type AppStart<T extends StartDto> =
@@ -34,6 +35,9 @@ export async function startAppKernel<T extends StartDto>(
 		status = (await invoke('kernel_start', { consent })) as T;
 	}
 	if (status.state === 'starting') return { kind: 'stillStarting', status };
+	if (status.proven === false) {
+		return { kind: 'other', status: { ...status, state: 'refused', kind: 'unproven' } };
+	}
 	if (status.state === 'started' || status.state === 'alreadyRunning') {
 		followKernel(status);
 		return (await refreshBearer()) ? { kind: 'started', status } : { kind: 'tokenUnavailable', status };

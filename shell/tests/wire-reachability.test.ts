@@ -29,6 +29,7 @@ const credential = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') {
 			return new Promise<string | null>((resolve) => {
 				credential.release = resolve;
@@ -127,7 +128,8 @@ test('every_named_fault_has_its_own_message', async () => {
 		'no_credential',
 		'unauthorized',
 		'unexpected',
-		'unknown'
+		'unknown',
+		'unproven'
 	] as const;
 	const messages = faults.map((fault) => wireFaultMessage(fault));
 	for (const message of messages) {
@@ -139,4 +141,5 @@ test('every_named_fault_has_its_own_message', async () => {
 	expect(messages[1]).not.toBe(messages[5]);
 	expect(messages[2]).not.toBe(messages[5]);
 	expect(messages[3]).not.toBe(messages[5]);
+	expect(messages[6]).not.toBe(messages[5]);
 });

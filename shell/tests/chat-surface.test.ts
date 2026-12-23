@@ -54,6 +54,7 @@ let nextShape: unknown = null;
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		if (command === 'recall_memory') {
 			return { doc: { v: 1, query: 'q', limit: 5, provenance: true }, query_bytes: 1 };

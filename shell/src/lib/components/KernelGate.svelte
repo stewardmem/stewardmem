@@ -28,6 +28,7 @@
 		version?: string | null;
 		pid?: number | null;
 		base?: string | null;
+		proven?: boolean | null;
 	}
 
 	type GateState =
@@ -92,6 +93,8 @@
 				return m['gate.refused.mismatch']();
 			case 'foreign':
 				return m['gate.refused.foreign']();
+			case 'unproven':
+				return m['gate.refused.unproven']();
 			case 'noFreePort':
 				return m['gate.refused.noFreePort']();
 			case 'inconsistent':
@@ -159,6 +162,10 @@
 			}
 			const status = (await invoke('kernel_status')) as KernelStatus;
 			if (status.state === 'ready') {
+				if (status.proven === false) {
+					await askWhoseKernel(invoke, status);
+					return;
+				}
 				followKernel(status);
 				gate = { phase: 'ready' };
 				return;
@@ -205,6 +212,24 @@
 	}
 
 	type Invoker = typeof import('@tauri-apps/api/core').invoke;
+
+	async function askWhoseKernel(invoke: Invoker, status: KernelStatus): Promise<void> {
+		if (!(await directChannel(invoke))) {
+			gate = refusedFrom({ ...status, kind: 'unproven' });
+			return;
+		}
+		const marker = (await invoke('service_posture')) as PostureDto;
+		if (marker.chosen && marker.posture === 'service') {
+			await startService(invoke);
+			return;
+		}
+		gate = {
+			phase: 'posture',
+			outcome: { outcome: 'refused', kind: 'unproven' },
+			working: false
+		};
+		detectReport = await loadDetections(invoke);
+	}
 
 	function silent(status: KernelStatus): boolean {
 		return status.state === 'refused' && status.kind === 'unanswered';
@@ -299,9 +324,10 @@
 		for (;;) {
 			const status = (await invoke('kernel_status')) as KernelStatus;
 			if (
-				status.state === 'ready' ||
-				status.state === 'started' ||
-				status.state === 'alreadyRunning'
+				status.proven !== false &&
+				(status.state === 'ready' ||
+					status.state === 'started' ||
+					status.state === 'alreadyRunning')
 			) {
 				gate = { phase: 'ready' };
 				return;
@@ -606,6 +632,10 @@
 					{#if gate.outcome.kind === 'portHeld'}
 						<p class="text-sm" role="alert">
 							{m['posture.outcome.portHeld']({ holder: gate.outcome.holder ?? '' })}
+						</p>
+					{:else if gate.outcome.kind === 'unproven'}
+						<p class="text-sm" role="alert">
+							{m['gate.refused.unproven']()}
 						</p>
 					{:else}
 						<p class="text-sm" role="alert">

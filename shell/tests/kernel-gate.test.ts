@@ -54,6 +54,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'kernel_start') {
 			return bridge.startQueue.length > 0 ? bridge.startQueue.shift() : bridge.start;
 		}
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return bridge.token;
 		if (command === 'build_channel') return bridge.channel;
 		if (command === 'service_posture') return bridge.posture;
@@ -762,4 +763,80 @@ test('a_gate_waiting_on_the_core_always_says_what_it_waits_for', async () => {
 	render(KernelGateHost);
 	await vi.waitFor(() => screen.getByText(/background service is starting/), { timeout: 2_000 });
 	expect(screen.queryByTestId('posture-screen')).toBeNull();
+});
+
+const answering = (proven: boolean | null) =>
+	status({ state: 'ready', version: '1.29.23', consentGranted: true, proven });
+
+const sent = (command: string) => bridge.calls.filter((call) => call.command === command);
+
+test('a_kernel_that_is_not_ours_is_asked_about_before_the_app_opens', async () => {
+	const user = userEvent.setup();
+	bridge.status = answering(false);
+	bridge.detect = {
+		...emptyReport(),
+		kernelOnPort: { running: true, version: '1.29.38', holder: 'another kernel', evidence: 'GET /health' }
+	};
+	render(KernelGateHost);
+
+	await screen.findByTestId('posture-screen');
+	const outcome = await screen.findByTestId('posture-outcome');
+	expect(outcome.textContent).toContain('was not started by this app');
+	expect(outcome.textContent).toContain('nothing was sent to it');
+	await vi.waitFor(() =>
+		expect((screen.getByTestId('posture-external') as HTMLInputElement).checked).toBe(true)
+	);
+	expect(screen.queryByTestId('host-content')).toBeNull();
+	expect(sent('kernel_token'), 'no token is read for it').toHaveLength(0);
+	expect(await axeViolations()).toEqual([]);
+
+	bridge.start = status({ state: 'alreadyRunning', consentGranted: true, proven: false });
+	await user.click(screen.getByTestId('posture-app'));
+	await user.click(screen.getByTestId('posture-continue'));
+	const refusal = await screen.findByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('was not started by this app');
+	expect(sent('kernel_token')).toHaveLength(0);
+});
+
+test('a_kernel_that_proves_itself_and_one_from_an_older_core_open_the_app', async () => {
+	for (const proven of [true, null]) {
+		bridge.status = answering(proven);
+		const opened = render(KernelGateHost);
+		await screen.findByTestId('host-content');
+		opened.unmount();
+	}
+	expect(sent('service_posture').length, 'only the external choice is read').toBeLessThanOrEqual(2);
+});
+
+test('the_background_service_is_waited_for_until_it_proves_itself', async () => {
+	serviceChosen();
+	bridge.statusQueue = [answering(false), answering(false)];
+	bridge.status = answering(true);
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	render(KernelGateHost);
+	await vi.waitFor(() => expect(sent('service_install')).toHaveLength(1), { timeout: 2_000 });
+	await vi.waitFor(() => expect(sent('kernel_status')).toHaveLength(2), { timeout: 2_000 });
+	expect(screen.queryByTestId('host-content')).toBeNull();
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => screen.getByTestId('host-content'), { timeout: 2_000 });
+	expect(sent('service_install')).toHaveLength(1);
+});
+
+test('the_external_choice_opens_the_app_without_asking_whose_kernel_it_is', async () => {
+	bridge.posture = { posture: 'external', url: 'http://127.0.0.1:8765', chosen: true };
+	bridge.status = answering(false);
+	render(KernelGateHost);
+	await screen.findByTestId('host-content');
+	expect(sent('kernel_status')).toHaveLength(0);
+	expect(screen.queryByTestId('posture-screen')).toBeNull();
+});
+
+test('the_store_edition_refuses_a_kernel_that_is_not_its_own', async () => {
+	bridge.channel = 'mas';
+	bridge.status = answering(false);
+	render(KernelGateHost);
+	const refusal = await screen.findByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('was not started by this app');
+	expect(sent('service_posture')).toHaveLength(0);
+	expect(screen.queryByTestId('host-content')).toBeNull();
 });

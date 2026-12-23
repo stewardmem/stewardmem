@@ -9,7 +9,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
-	import { refreshBearer } from '#lib/api/bootstrap.js';
+	import { bearerWithheld, refreshBearer } from '#lib/api/bootstrap.js';
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 
 	const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -30,7 +30,7 @@
 	});
 
 	async function refreshTokenStatus(): Promise<void> {
-		tokenConfigured = await refreshBearer();
+		tokenConfigured = (await refreshBearer()) || bearerWithheld();
 	}
 
 	async function saveToken(): Promise<void> {

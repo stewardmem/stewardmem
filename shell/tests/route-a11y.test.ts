@@ -79,6 +79,7 @@ import { APP_CSS, forcedDarkCss, schemeBlocks } from './theme-css';
 // accidental IPC call is a finding, not a silent `undefined`.
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		throw new Error(`unexpected command ${command}`);
 	})
