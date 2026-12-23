@@ -22,20 +22,47 @@ same data layout. (No power-draw figure is claimed — none measured.)
 
 ## Bare metal (macOS / Linux)
 
+First install the tools:
+
+- **Build tools.** On a Mac, `xcode-select --install`. On Linux, git and a C
+  compiler (for example `sudo apt install git build-essential`).
+- **Rust 1.98 or newer**, through rustup. Open a new terminal afterwards so
+  `cargo` is found:
+
+  ```bash
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **Node 24, 25 or 26** from [nodejs.org](https://nodejs.org/), then pnpm 12:
+
+  ```bash
+  npm install -g pnpm@12
+  ```
+
+Then build and start:
+
 ```sh
-# 1. Build the release binaries (server + brain CLI + mcp + bench).
+git clone https://github.com/stewardmem/stewardmem.git
+cd stewardmem
+# the server, the brain CLI, mcp and bench
 cargo build --release --features bench \
   --bin brain-server --bin brain --bin mcp --bin bench
-
-# 2. Install the launchd service + copy the CLI binaries to ~/.local/bin.
-#    This also strips the macOS com.apple.provenance xattr that otherwise
-#    triggers Gatekeeper SIGKILL (exit 137) on first exec.
-scripts/install-service.sh
-
-# 3. Verify.
-brain doctor
-brain status
+# the web app
+cd shell && pnpm install && pnpm build && cd ..
+# start it from this folder, so it finds shell/build
+./target/release/brain-server
 ```
+
+Open `http://127.0.0.1:8765/app/`. In a second terminal, from the same folder:
+
+```sh
+./target/release/brain doctor
+./target/release/brain status
+```
+
+To run it as a launchd service on macOS, see
+[Deployment](../deployment.md). `scripts/install-service.sh` also builds the
+desktop app, which needs tools beyond the list above.
 
 - Live DB: `~/.openclaw/workspace/brain.db` (override `BRAIN_DB_PATH`).
 - Logs: `~/Library/Logs/brain-server.{log,err.log}`.

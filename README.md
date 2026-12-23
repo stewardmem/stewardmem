@@ -25,7 +25,7 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 
 ## Quick start
 
-**On a Mac (easiest):** download the app or the tools installer from [the releases page](https://github.com/stewardmem/stewardmem/releases/latest), then run StewardMem.
+**On a Mac (easiest):** download [StewardMem.dmg](https://github.com/stewardmem/stewardmem/releases/download/v1.29.55/StewardMem.dmg), then run StewardMem. This is the v1.29.55 app: the newest release has no Mac download. The [TestFlight beta](https://testflight.apple.com/join/m3JyRhbH) is the other route.
 
 **From source (macOS or Linux):** first install the tools the build needs.
 
@@ -57,7 +57,7 @@ cd ..
 
 Then open `http://127.0.0.1:8765/app/` in your browser. Start the server from the `stewardmem` folder: it serves the web app from `shell/build`, relative to the folder it starts in. To start it from anywhere else, set `BRAIN_CLIENT_DIST` to the full path of `shell/build`. If the page says "client bundle not installed", the web app is not built or the server cannot find it.
 
-The server listens on `127.0.0.1:8765`, reachable only from your machine. With no token set, it asks for no login. To require one, put a token in a file only you can read and point `AUTH_TOKEN_FILE` at it; [Deployment](docs/deployment.md) shows how. On a Mac, `scripts/install-service.sh` does the whole install for you, the web app included.
+The server listens on `127.0.0.1:8765`, reachable only from your machine. With no token set, it asks for no login. To require one, put a token in a file only you can read and point `AUTH_TOKEN_FILE` at it; [Deployment](docs/deployment.md) shows how. To reach it from another device, see [Remote access over Tailscale](docs/deployment.md#remote-access-over-tailscale). To run it as a service on a Mac, see [Deployment](docs/deployment.md); `scripts/install-service.sh` also builds the desktop app, which needs more tools than the ones above.
 
 **Connect your tools:** the `mcp` binary is an MCP server, so Claude Desktop, Cursor, Windsurf and other MCP clients can use the memory directly. Anything else can talk to the REST API.
 

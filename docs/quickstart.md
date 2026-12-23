@@ -1,7 +1,7 @@
 # Quickstart
 
 Get StewardMem running on your machine and make your first recall in minutes.
-It builds from source with the Rust toolchain; there are no external services.
+It builds from source; there are no external services.
 
 > **Source:** the repo is
 > [github.com/stewardmem/stewardmem](https://github.com/stewardmem/stewardmem) —
@@ -14,8 +14,23 @@ It builds from source with the Rust toolchain; there are no external services.
 
 ## Prerequisites
 
-- **Rust** (stable) with `cargo`. Get it at [rustup.rs](https://rustup.rs).
-- macOS or Linux (any architecture Rust compiles to; ARM/Linux recommended for edge).
+macOS or Linux, and these tools:
+
+- **Build tools.** On a Mac, `xcode-select --install`. On Linux, git and a C
+  compiler (for example `sudo apt install git build-essential`).
+- **Rust 1.98 or newer**, through rustup. Open a new terminal afterwards so
+  `cargo` is found:
+
+  ```bash
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **Node 24, 25 or 26** from [nodejs.org](https://nodejs.org/), then pnpm 12:
+
+  ```bash
+  npm install -g pnpm@12
+  ```
+- **jq**, for the approval example in step 4.
 
 ---
 
@@ -38,6 +53,15 @@ cargo build --release --features bench
 cargo build --release --features bench,connector-github
 ```
 
+Then build the web app. The server serves it at `/app`:
+
+```bash
+cd shell
+pnpm install
+pnpm build
+cd ..
+```
+
 The release profile uses `opt-level = 2` (speed), `lto = "fat"`,
 `codegen-units = 1`, `strip = true`, and `panic = "abort"`.
 
@@ -52,6 +76,17 @@ The release profile uses `opt-level = 2` (speed), `lto = "fat"`,
 The server binds to `127.0.0.1:8765` by default and creates a SQLite database at
 the configured path (default `~/.openclaw/workspace/brain.db`, or
 `BRAIN_DB_PATH`).
+
+Open `http://127.0.0.1:8765/app/` for the web app. Start the server from the
+`stewardmem` folder: it serves the web app from `shell/build`, relative to the
+folder it starts in. To start it from anywhere else, set `BRAIN_CLIENT_DIST` to
+the full path of `shell/build`. If the page says "client bundle not installed",
+the web app is not built or the server cannot find it.
+
+To use it from another device, keep the server on `127.0.0.1` and use
+Tailscale Serve or an SSH tunnel. Read
+[Remote access over Tailscale](./deployment.md#remote-access-over-tailscale)
+first: with no token set, anyone who can reach it can read and delete the memory.
 
 ```bash
 # Liveness + stats
@@ -150,17 +185,16 @@ The `brain` binary gives you the same surface from a terminal:
 
 ## 7. Run as a service (macOS)
 
-For a persistent install managed by launchd:
+For a persistent install managed by launchd, there is an install script:
 
 ```bash
 scripts/install-service.sh
 ```
 
-This builds the release binaries, installs them to `~/.local/bin`, relocates the
-auth token to a 0600 file, restarts the service, and waits for `/health`
-(version-matched against the installed binary; the StewardMem `.app` is
-installed to `/Applications` too, when a bundle exists). See
-[Deployment](./deployment.md) for details and the client GUI.
+It is more than a server install: it also builds the macOS desktop app, which
+needs tools beyond the list above. To run the server and the web app only, the
+steps above are enough. See [Deployment](./deployment.md) for the service setup
+and the client GUI.
 
 ---
 
