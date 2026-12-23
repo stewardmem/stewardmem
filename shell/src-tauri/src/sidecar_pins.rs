@@ -353,6 +353,31 @@ fn a_world_readable_auth_file_refuses() {
     assert_eq!(mode(&fresh), 0o600);
 }
 
+/// A running kernel may be reading the auth file when an install runs again
+/// (login: the agent loads while the app's start check installs). A file
+/// that already holds the token is left as it is: not opened for writing,
+/// never truncated.
+#[test]
+fn an_auth_file_that_already_holds_the_token_is_not_written() {
+    let scratch = Scratch::new("auth-same");
+    let data_root = scratch.path().join("kernel");
+    let path = sidecar::prepare_auth_file(&data_root, "same-token").expect("first write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("read-only");
+
+    let again = sidecar::prepare_auth_file(&data_root, "same-token")
+        .expect("the same bytes are not written again");
+    assert_eq!(again, path);
+    assert_eq!(fs::read_to_string(&path).expect("read"), "same-token\n");
+
+    assert!(
+        sidecar::prepare_auth_file(&data_root, "other-token").is_err(),
+        "different bytes are written, and a read-only file refuses them"
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("writable");
+    sidecar::prepare_auth_file(&data_root, "other-token").expect("rewrite");
+    assert_eq!(fs::read_to_string(&path).expect("read"), "other-token\n");
+}
+
 // ── P8 ─────────────────────────────────────────────────────────────────────
 
 #[test]

@@ -1222,6 +1222,14 @@ pub fn consent_granted(config_dir: &Path) -> bool {
 /// group/world-readable file is refused, not silently chmodded: the kernel
 /// would refuse to read it, and starting a sidecar that cannot authenticate
 /// is the failure this check exists to prevent.
+fn holds_exactly(path: &Path, wanted: &[u8]) -> bool {
+    let mut held = Vec::with_capacity(wanted.len() + 1);
+    File::open(path)
+        .and_then(|file| file.take(wanted.len() as u64 + 1).read_to_end(&mut held))
+        .is_ok()
+        && held == wanted
+}
+
 pub fn prepare_auth_file(data_root: &Path, token: &str) -> Result<PathBuf, ContractError> {
     fs::create_dir_all(data_root).map_err(|error| ContractError::Filesystem {
         path: data_root.display().to_string(),
@@ -1243,6 +1251,9 @@ pub fn prepare_auth_file(data_root: &Path, token: &str) -> Result<PathBuf, Contr
                     path: path.display().to_string(),
                     mode,
                 });
+            }
+            if holds_exactly(&path, format!("{token}\n").as_bytes()) {
+                return Ok(path);
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

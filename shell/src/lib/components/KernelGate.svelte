@@ -275,8 +275,10 @@
 	/** Posture B's start: install is IDEMPOTENT (an already-bootstrapped
 	 * agent comes back named as such), and the app then ATTACHES — it never
 	 * spawns a kernel of its own while the service owns the port. */
-	async function startService(invoke: Invoker): Promise<void> {
-		gate = { phase: 'posture', outcome: null, working: true };
+	async function startService(invoke: Invoker, choosing = false): Promise<void> {
+		gate = choosing
+			? { phase: 'posture', outcome: null, working: true }
+			: { phase: 'starting', service: true };
 		const install = (await invoke('service_install')) as InstallDto;
 		if (
 			install.outcome === 'installed' ||
@@ -340,7 +342,7 @@
 		}
 		if (postureChoice === 'service') {
 			await invoke('store_service_posture', { posture: 'service' });
-			await startService(invoke);
+			await startService(invoke, true);
 			return;
 		}
 		const url = externalUrl.trim();

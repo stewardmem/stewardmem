@@ -743,3 +743,23 @@ test('a_port_silent_for_two_minutes_is_refused_as_silent', async () => {
 	expect(refusal.textContent).toContain('nothing answered');
 	expect(refusal.textContent).not.toContain('does not answer as a Brain kernel');
 });
+
+/**
+ * The gate never shows an empty page while a call is still out. A status
+ * read that has not come back shows the checking line, and a login start
+ * of a service already chosen shows the service's starting line while the
+ * install runs, not the decision screen.
+ */
+test('a_gate_waiting_on_the_core_always_says_what_it_waits_for', async () => {
+	bridge.status = new Promise(() => {}) as never;
+	const pending = render(KernelGateHost);
+	await vi.waitFor(() => screen.getByText(/checking/i), { timeout: 2_000 });
+	expect(screen.getByTestId('kernel-starting').textContent?.trim()).not.toBe('');
+	pending.unmount();
+
+	serviceChosen();
+	bridge.install = new Promise(() => {});
+	render(KernelGateHost);
+	await vi.waitFor(() => screen.getByText(/background service is starting/), { timeout: 2_000 });
+	expect(screen.queryByTestId('posture-screen')).toBeNull();
+});
