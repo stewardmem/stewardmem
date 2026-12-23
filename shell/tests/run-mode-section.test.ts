@@ -237,3 +237,30 @@ test('a_service_still_starting_takes_the_folders_once_the_kernel_answers', async
 	expect(bridge.calls.filter((call) => call === 'reconcile_folders')).toHaveLength(1);
 	vi.useRealTimers();
 });
+
+const checked = (value: 'app' | 'service') =>
+	(screen.getByTestId(`settings-runmode-${value}`) as HTMLInputElement).checked;
+
+test('the_selected_mode_follows_the_posture_after_uninstall_and_install', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	expect(checked('service')).toBe(true);
+
+	await user.click(screen.getByRole('button', { name: 'Stop using the background service' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	await vi.waitFor(() => expect(checked('app')).toBe(true));
+	expect(checked('service')).toBe(false);
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByText('Change'));
+	expect(checked('app')).toBe(true);
+
+	await user.click(screen.getByTestId('settings-runmode-service'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Background service')
+	);
+	expect(checked('service')).toBe(true);
+});

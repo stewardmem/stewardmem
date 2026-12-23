@@ -119,6 +119,11 @@
 		}
 	}
 
+	function settle(next: PostureDto): void {
+		posture = next;
+		choice = next.posture;
+	}
+
 	async function apply(kind: 'app' | 'service' | 'external'): Promise<void> {
 		if (!inTauri() || busy) return;
 		if (kind === 'app') {
@@ -141,7 +146,7 @@
 					kind: 'ok',
 					sentence: m['settings.runmode.current.external']({ url })
 				};
-				posture = { posture: 'external', url, chosen: true };
+				settle({ posture: 'external', url, chosen: true });
 				return;
 			}
 			await invoke('read_folders').catch(() => null);
@@ -157,7 +162,7 @@
 				if (install.outcome === 'starting') void reconcileWhenAnswered(invoke);
 				else await invoke('reconcile_folders').catch(() => null);
 				outcome = { kind: 'ok', sentence: sentence() };
-				posture = { posture: 'service', url: null, chosen: true };
+				settle({ posture: 'service', url: null, chosen: true });
 				return;
 			}
 			outcome =
@@ -201,7 +206,7 @@
 				return;
 			}
 			offeredPaths = dto.offered;
-			posture = { posture: 'app', url: null, chosen: true };
+			settle({ posture: 'app', url: null, chosen: true });
 			outcome = {
 				kind: 'ok',
 				sentence:
