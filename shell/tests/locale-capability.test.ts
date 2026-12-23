@@ -44,6 +44,9 @@ function catalog(locale: string): Record<string, string> {
  * drifts quietly as the catalog grows.
  */
 const GERMAN_LOANWORDS = new Set([
+	// Siri & Spotlight (2026-12-23): two product names, written the same
+	// in every locale.
+	'settings.surfaces.heading',
 	// Settings → Appearance (2026-12-17): "System" for the system's own
 	// font is the German word too, as macOS writes it.
 	'settings.appearance.system',
@@ -167,6 +170,10 @@ const SPANISH_LOANWORDS = new Set([
 ]);
 
 const DUTCH_LOANWORDS = new Set([
+	// Siri & Spotlight (2026-12-23): two product names, and "records" is
+	// the Dutch word this catalog already uses ("mijn records").
+	'settings.surfaces.heading',
+	'settings.surfaces.line',
 	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
 	// reading — digits, a space, the unit symbol — identical in every
 	// locale by design, not an untranslated string.
