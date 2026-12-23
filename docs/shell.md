@@ -556,7 +556,14 @@ the page. When the stream closes the core opens it again after 1, 2, 4 and
 after the rerank switch or a folder restart. It stops after two minutes in
 which `/health` never answered, or at once on a refused bearer or a bad
 frame; then a second line names why (`job_stream_unauthorized`, for
-example). In a browser the line shows what
+example). Before every reconnect, and before each timed sync of the records
+mirror and the Spotlight index, the core checks who holds the port: in the
+service posture the listener's pid must be the agent's pid in `launchctl
+list`, in the app posture the app's own child; an external kernel is the
+user's own choice. Nothing is sent to any other listener. Install,
+uninstall, a posture change and any stop of the app's own kernel end every
+stream at once; they come back from the next start or status that answers.
+Stopping the background service starts the app's own kernel. In a browser the line shows what
 `GET /jobs` answered when the page opened. An import started from Settings is
 a job of its own, and a run past its five-minute limit is cancelled.
 
