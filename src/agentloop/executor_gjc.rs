@@ -437,7 +437,7 @@ pub(crate) fn map_event(value: &serde_json::Value, workdir: &[String]) -> Mapped
 
 /// Kill the child's whole process group, then the child, then reap it.
 /// The group id is the child's pid (`process_group(0)` at spawn).
-fn kill_and_reap(child: &mut Child) {
+fn kill_group_and_reap(child: &mut Child) {
     #[cfg(unix)]
     {
         let group = format!("-{}", child.id());
@@ -452,14 +452,7 @@ fn kill_and_reap(child: &mut Child) {
             tracing::warn!(error = %e, "gjc: the process-group kill could not run");
         }
     }
-    if let Err(e) = child.kill()
-        && e.kind() != std::io::ErrorKind::InvalidInput
-    {
-        tracing::debug!(error = %e, "gjc: child already gone");
-    }
-    if let Err(e) = child.wait() {
-        tracing::warn!(error = %e, "gjc: reap failed");
-    }
+    super::reap::kill_and_reap(child, "gjc");
 }
 
 /// The second coding body: gjc behind the seam.
@@ -633,7 +626,7 @@ impl Executor for GjcExecutor {
             .spawn()
             .map_err(|e| close_early(&format!("gjc would not start ({:?})", e.kind())))?;
         let Some(stdout) = child.stdout.take() else {
-            kill_and_reap(&mut child);
+            kill_group_and_reap(&mut child);
             return Err(close_early("gjc's stdout was not piped"));
         };
         let stderr = child.stderr.take();
@@ -697,7 +690,7 @@ impl Executor for GjcExecutor {
                             Err(_) => break,
                         }
                     }
-                    kill_and_reap(&mut child);
+                    kill_group_and_reap(&mut child);
                 })
             };
 

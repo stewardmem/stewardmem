@@ -4413,10 +4413,10 @@ fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
     // Bookkeeping in the DB: generation bump + the hash-chained audit row
     // (the audit chain IS the register — no parallel event store for an
     // identity-scoped act).
-    let recorded = match &store {
-        Some(conn) => Some(record_key_rotation(conn, &new_did)?),
-        None => None,
-    };
+    let recorded = store
+        .as_ref()
+        .map(|conn| record_key_rotation(conn, &new_did))
+        .transpose()?;
     swap_in_operator_key(&current, &prev, &seed)?;
     if let Some((tx, generation)) = recorded {
         tx.commit().map_err(|e| {

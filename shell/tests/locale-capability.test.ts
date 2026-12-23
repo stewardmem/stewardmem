@@ -78,6 +78,7 @@ const GERMAN_LOANWORDS = new Set([
 	// UI2 S13: the About pane's ONE version line is placeholders + the brand
 	// + "Kernel" (the German technical term) — identical to en by nature.
 	'settings.about.line',
+	'settings.surfaces.heading',
 	'resident.notice.ok',
 	'term.title'
 ]);
@@ -178,6 +179,8 @@ const DUTCH_LOANWORDS = new Set([
 	// (the cats.model/cats.updates/about.kernel entries retired with their
 	// keys).
 	'settings.about.line',
+	'settings.surfaces.heading',
+	'settings.surfaces.line',
 	'nav.chat',
 	// UI2 S12: "Chats" is the Dutch plural of the established loanword
 	// "chat" (the chat.stop precedent: the genuine word, spelled as English).

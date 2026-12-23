@@ -308,7 +308,7 @@ impl AfmBridge {
             // caller holding a stream must learn the bridge died, not hang
             // until the router's timeout.
             fail_all_pending(&reader_pending, ending.code, ending.message);
-            kill_and_reap(&reader_child);
+            end_child(&reader_child);
         });
         let (frames, unwritten) = mpsc::channel(MAX_UNWRITTEN_FRAMES);
         std::thread::spawn(move || write_frames(stdin, unwritten));
@@ -658,25 +658,18 @@ fn read_frames(stdout: impl Read, bounds: BridgeBounds, pending: &Pending) -> En
     }
 }
 
-fn kill_and_reap(child: &Mutex<Child>) {
+fn end_child(child: &Mutex<Child>) {
     let mut child = child
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(e) = child.kill()
-        && e.kind() != std::io::ErrorKind::InvalidInput
-    {
-        tracing::debug!(error = %e, "afm bridge: child already gone");
-    }
-    if let Err(e) = child.wait() {
-        tracing::warn!(error = %e, "afm bridge: reap failed");
-    }
+    super::reap::kill_and_reap(&mut child, "afm bridge");
 }
 
 /// The child dies with its bridge: killed, then reaped, so a dropped
 /// bridge (a respawn, the process ending its use) leaves no process behind.
 impl Drop for AfmBridge {
     fn drop(&mut self) {
-        kill_and_reap(&self.child);
+        end_child(&self.child);
     }
 }
 
