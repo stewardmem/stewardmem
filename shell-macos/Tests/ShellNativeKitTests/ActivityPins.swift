@@ -12,34 +12,50 @@ private let other = "7a1e0c44-0b2d-4c8e-8f35-9d6a5e3b1c20"
 
 private final class Board: LiveSurface {
     let shown: Mutex<[String]>
+    let lingering = Mutex<[String]>([])
     let acts = Mutex<[String]>([])
 
     init(_ shown: [String] = []) { self.shown = Mutex(shown) }
 
-    var held: [String] { shown.withLock { $0 } }
+    var live: [String] { shown.withLock { $0 } }
+    var held: [String] { live + lingering.withLock { $0 } }
 
     private func act(_ name: String) { acts.withLock { $0.append(name) } }
 
-    func start(_ attributes: JobAttributes, _ content: JobContent) throws {
-        act("start \(attributes.kind) \(content.done)/\(content.total)")
+    func start(_ attributes: JobAttributes, _ content: JobContent, staleAfter: TimeInterval) throws {
+        act("start \(attributes.kind) \(content.done)/\(content.total) stale \(Int(staleAfter))")
         shown.withLock { $0.append(attributes.id) }
     }
 
-    func update(_ id: String, _ content: JobContent) async {
-        act("update \(content.phase) \(content.done)/\(content.total) \(content.waiting)")
+    func update(_ id: String, _ content: JobContent, staleAfter: TimeInterval, alert: Bool) async {
+        act("update \(content.phase) \(content.done)/\(content.total) stale \(Int(staleAfter)) alert \(alert)")
     }
 
-    func end(_ ids: [String]) async {
-        act("end \(ids.count)")
-        shown.withLock { $0.removeAll(where: ids.contains) }
+    func end(_ id: String, _ last: JobContent, linger: TimeInterval) async {
+        act("end \(last.phase) \(last.done)/\(last.total) linger \(Int(linger))")
+        shown.withLock { $0.removeAll { $0 == id } }
+        if linger > 0 { lingering.withLock { $0.append(id) } }
+    }
+
+    func endAll() async {
+        act("end all \(held.count)")
+        shown.withLock { $0 = [] }
+        lingering.withLock { $0 = [] }
     }
 }
 
+private var content: [String: Any] { ["id": job, "phase": "knowledge", "done": 12, "total": 40, "waiting": false] }
+
 private func fields(_ change: [String: Any] = [:]) -> [String: Any] {
-    let told: [String: Any] = [
-        "id": job, "kind": "import", "phase": "knowledge", "done": 12, "total": 40, "waiting": false,
-    ]
-    return told.merging(change) { _, new in new }
+    content.merging(["kind": "import", "stale_after": 90]) { $1 }.merging(change) { $1 }
+}
+
+private func moved(_ change: [String: Any] = [:]) -> [String: Any] {
+    content.merging(["stale_after": 90, "alert": false]) { $1 }.merging(change) { $1 }
+}
+
+private func ending(_ change: [String: Any] = [:]) -> [String: Any] {
+    content.merging(["linger": 900]) { $1 }.merging(change) { $1 }
 }
 
 private func answer(_ op: String, _ args: [String: Any], _ board: Board) -> [String: Any] {
@@ -71,23 +87,39 @@ private func value(_ answer: [String: Any]) -> [String: Any] { answer["value"] a
         let board = Board()
         #expect(answer("activity.start", fields(), board)["ok"] as? Bool == true)
         #expect(value(answer("activity.list", [:], board))["ids"] as? [String] == [job])
-        var moved = fields(["phase": "review", "done": 40, "waiting": true])
-        moved["kind"] = nil
-        #expect(value(answer("activity.update", moved, board))["updated"] as? Bool == true)
-        #expect(value(answer("activity.end", ["id": job], board))["ended"] as? Int == 1)
-        #expect(board.acts.withLock { $0 } == ["start import 12/40", "update review 40/40 true", "end 1"])
-        #expect(value(answer("activity.update", moved, board))["updated"] as? Bool == false)
-        #expect(value(answer("activity.end", ["id": job], board))["ended"] as? Int == 0)
-        #expect(value(answer("activity.end_all", [:], board))["ended"] as? Int == 0)
+        let review = moved(["phase": "review", "done": 40, "waiting": true, "alert": true])
+        #expect(value(answer("activity.update", review, board))["updated"] as? Bool == true)
+        let done = ending(["phase": "completed", "done": 40])
+        #expect(value(answer("activity.end", done, board))["ended"] as? Int == 1)
+        #expect(board.acts.withLock { $0 } == [
+            "start import 12/40 stale 90", "update review 40/40 stale 90 alert true", "end completed 40/40 linger 900",
+        ])
+        #expect(value(answer("activity.update", review, board))["updated"] as? Bool == false)
+        #expect(value(answer("activity.end", done, board))["ended"] as? Int == 0)
         #expect(board.acts.withLock { $0.count } == 3)
     }
 
-    @Test func end_ends_one_and_end_all_ends_the_rest() {
-        let board = Board([job, other, other])
-        #expect(value(answer("activity.end", ["id": job], board))["ended"] as? Int == 1)
-        #expect(board.held == [other, other])
+    @Test func one_that_lingers_is_over_and_only_end_all_takes_it_away() {
+        let board = Board([job, other])
+        #expect(value(answer("activity.end", ending(), board))["ended"] as? Int == 1)
+        #expect(value(answer("activity.list", [:], board))["ids"] as? [String] == [other])
+        #expect(board.held == [other, job])
         #expect(value(answer("activity.end_all", [:], board))["ended"] as? Int == 2)
         #expect(board.held.isEmpty)
+        #expect(value(answer("activity.end_all", [:], board))["ended"] as? Int == 0)
+        #expect(board.acts.withLock { $0.last } == "end all 2")
+    }
+
+    @Test func an_alert_says_which_job_waits_in_the_words_of_the_extension() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("smn-\(UUID().uuidString).appex")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let words = home.appendingPathComponent("Contents/Resources/en.lproj")
+        try FileManager.default.createDirectory(at: words, withIntermediateDirectories: true)
+        let said = ["jobs.kind.coding": "Coding", "jobs.state.waiting_approval": "Waiting for approval"]
+        try PropertyListEncoder().encode(said).write(to: words.appendingPathComponent("Localizable.strings"))
+        let bundle = try #require(Bundle(url: home))
+        let told = waitingWords(.coding, in: bundle)
+        #expect([told.title, told.body].map(String.init(localized:)) == ["Coding", "Waiting for approval"])
     }
 
     @Test func words_that_are_not_on_the_list_never_reach_the_menu_bar() {
@@ -102,9 +134,19 @@ private func value(_ answer: [String: Any]) -> [String: Any] { answer["value"] a
             let told = answer("activity.start", fields(change), board)
             #expect(told["code"] as? String == "native_args_invalid", "\(change)")
         }
+        for seconds in [-1, 14_401, 0.5, "90", NSNull()] as [Any] {
+            for (op, args) in [
+                ("activity.start", fields(["stale_after": seconds])), ("activity.update", moved(["stale_after": seconds])),
+                ("activity.end", ending(["linger": seconds])),
+            ] {
+                #expect(answer(op, args, board)["code"] as? String == "native_args_invalid", "\(op) \(seconds)")
+            }
+        }
         for (op, args) in [
-            ("activity.start", [:]), ("activity.update", fields()), ("activity.update", ["id": job]),
-            ("activity.end", [:]), ("activity.end", ["id": "42"]), ("activity.end", ["id": job, "message": words]),
+            ("activity.start", [:]), ("activity.start", moved()), ("activity.update", fields()),
+            ("activity.update", ["id": job]), ("activity.update", moved(["alert": words])), ("activity.end", [:]),
+            ("activity.end", ["id": job]), ("activity.end", ending(["id": "42"])),
+            ("activity.end", ending(["message": words])), ("activity.end", ending(["phase": words])),
             ("activity.end_all", ["id": job]), ("activity.list", ["message": words]),
         ] as [(String, [String: Any])] {
             #expect(answer(op, args, board)["code"] as? String == "native_args_invalid", "\(op) \(args.keys)")

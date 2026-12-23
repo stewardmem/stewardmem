@@ -586,6 +586,16 @@ for you, never text from a record. The rules are in
   (`GET /jobs/<id>`). A running job keeps its activity, and a job that ended or
   is gone ends it. At launch the same question ends what an earlier run left in
   the menu bar.
+- Only a job that waits for your approval alerts, once, with the kind of job and
+  "Waiting for approval" in the language of the system.
+- A finished job stays for 15 minutes and a failed one for 30, each with its
+  last counts; a new job takes their place. A cancelled job, or one the kernel
+  no longer knows, goes at once.
+- What it shows is good for 90 seconds. A job can be quiet for longer, so after
+  70 seconds without news the core asks the kernel for it again and renews the
+  90 seconds. When the app no longer renews it, the menu bar says "No recent
+  update" and shows no count. When the kernel is silent for two minutes the
+  activity ends.
 - Quitting ends it, also when the memory keeps running as a background service.
 - A start that macOS refuses is tried once for each job. With Live Activities
   switched off in System Settings nothing is tried and no error shows.

@@ -72,6 +72,7 @@
   "jobs.state.failed": "Fallido",
   "jobs.state.cancelled": "Cancelado",
   "jobs.progress": "{phase}: {done} de {total}",
+  "jobs.stale": "Sin actualización reciente",
   "jobs.ended": "Las actualizaciones de progreso se detuvieron ({code})",
   "term.title": "Terminal",
   "term.close": "Cerrar el terminal",

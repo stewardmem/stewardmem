@@ -12,96 +12,104 @@ import WidgetKit
 struct JobStatus: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: JobAttributes.self) { context in
+            let status = JobView(context)
             HStack(spacing: 12) {
-                JobSymbol(kind: context.attributes.kind, waiting: context.state.waiting)
+                status.symbol
                     .font(.title2)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 4) {
-                    JobTitle(kind: context.attributes.kind)
-                    JobDetail(content: context.state)
+                    status.title
+                    status.detail
                 }
             }
             .padding(16)
             .widgetURL(context.attributes.link)
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    JobSymbol(kind: context.attributes.kind, waiting: context.state.waiting).font(.title2)
-                }
-                DynamicIslandExpandedRegion(.center) { JobTitle(kind: context.attributes.kind) }
-                DynamicIslandExpandedRegion(.bottom) { JobDetail(content: context.state) }
+            let status = JobView(context)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { status.symbol.font(.title2) }
+                DynamicIslandExpandedRegion(.center) { status.title }
+                DynamicIslandExpandedRegion(.bottom) { status.detail }
             } compactLeading: {
-                JobSymbol(kind: context.attributes.kind, waiting: context.state.waiting)
+                status.symbol
             } compactTrailing: {
-                JobShare(content: context.state)
+                status.percent
             } minimal: {
-                JobSymbol(kind: context.attributes.kind, waiting: context.state.waiting)
+                status.symbol
             }
             .widgetURL(context.attributes.link)
         }
     }
 }
 
-struct JobSymbol: View {
+struct JobView {
     let kind: JobKind
-    let waiting: Bool
+    let content: JobContent
+    let stale: Bool
+
+    private var state: Text? {
+        if stale { return Text("jobs.stale") }
+        return content.state.map { Text(LocalizedStringKey("jobs.state." + $0)) }
+    }
+
+    private var share: Double? {
+        guard state == nil, content.total > 0 else { return nil }
+        return min(1, Double(content.done) / Double(content.total))
+    }
 
     private var name: String {
-        if waiting { return "hand.raised.fill" }
-        return switch kind {
-        case .coding: "chevron.left.forwardslash.chevron.right"
-        case .import: "square.and.arrow.down"
-        case .reindex: "arrow.triangle.2.circlepath"
+        switch (content.state, kind) {
+        case ("waiting_approval", _): "hand.raised.fill"
+        case ("completed", _): "checkmark.circle"
+        case ("failed", _): "xmark.circle"
+        case (_, .coding): "chevron.left.forwardslash.chevron.right"
+        case (_, .import): "square.and.arrow.down"
+        case (_, .reindex): "arrow.triangle.2.circlepath"
         }
     }
 
-    var body: some View {
-        Image(systemName: name)
-            .foregroundStyle(Color.accentColor)
-            .accessibilityLabel(waiting ? Text("jobs.state.waiting_approval") : kind.title)
+    private var words: Text {
+        if let state { return state }
+        guard share != nil else { return Text(verbatim: content.phase) }
+        let format = NSLocalizedString("jobs.progress", comment: "")
+        return Text(verbatim: String(format: format, content.phase, content.done, content.total))
     }
-}
 
-struct JobTitle: View {
-    let kind: JobKind
+    var symbol: some View {
+        Image(systemName: name)
+            .foregroundStyle(stale ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+            .accessibilityLabel(state ?? kind.title)
+    }
 
-    var body: some View {
+    var title: some View {
         kind.title.font(.headline).frame(maxWidth: .infinity, alignment: .leading)
     }
-}
 
-struct JobDetail: View {
-    let content: JobContent
-
-    var body: some View {
+    var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
-            detail
+            words
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            if let share = content.share {
+            if let share {
                 ProgressView(value: share).tint(Color.accentColor)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var detail: Text {
-        if content.waiting { return Text("jobs.state.waiting_approval") }
-        if content.share == nil { return Text(verbatim: content.phase) }
-        let format = NSLocalizedString("jobs.progress", comment: "")
-        return Text(verbatim: String(format: format, content.phase, content.done, content.total))
+    @ViewBuilder var percent: some View {
+        if let share {
+            Text(share, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+        }
     }
 }
 
-struct JobShare: View {
-    let content: JobContent
-
-    var body: some View {
-        if let share = content.share {
-            Text(share, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-        }
+@available(macOS 27.3, *)
+extension JobView {
+    init(_ context: ActivityViewContext<JobAttributes>) {
+        self.init(kind: context.attributes.kind, content: context.state, stale: context.isStale)
     }
 }
 
@@ -110,7 +118,9 @@ extension JobKind {
 }
 
 extension JobContent {
-    var share: Double? {
-        waiting || total == 0 ? nil : min(1, Double(done) / Double(total))
+    var state: String? {
+        if waiting { return "waiting_approval" }
+        if phase.isEmpty { return "running" }
+        return ["completed", "failed"].contains(phase) ? phase : nil
     }
 }

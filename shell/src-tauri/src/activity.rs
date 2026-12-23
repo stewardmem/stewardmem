@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::capabilities::{self, PlatformCapabilities};
 use crate::deep_link::is_uuid;
-use crate::jobs::{Admit, Gate, Job, JobStream};
+use crate::jobs::{Admit, Gate, Job, JobStream, SILENT_LIMIT};
 use crate::jobs_report::is_phase;
 use crate::resident::MAIN;
 use crate::sidecar::Kernel;
@@ -18,12 +18,16 @@ use crate::sidecar::Kernel;
 pub const OFF: &str = "live_activities_off";
 const KINDS: [&str; 3] = ["coding", "import", "reindex"];
 const WAITING: &str = "waiting_approval";
+const ENDINGS: [&str; 2] = ["completed", "failed"];
 const UPDATE_EVERY: Duration = Duration::from_secs(1);
-const ASK_TIMEOUT: Duration = Duration::from_secs(2);
+pub const ASK_TIMEOUT: Duration = Duration::from_secs(2);
+pub const LOOK_EVERY: Duration = Duration::from_secs(15);
+pub const RENEW_AFTER: Duration = Duration::from_secs(70);
+pub const STALE_AFTER: Duration = Duration::from_secs(90);
 const MAX_JOB_BYTES: usize = 16 * 1024;
 const UNKNOWN: &str = "job_state_unknown";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Content {
     pub phase: String,
     pub done: u64,
@@ -33,12 +37,15 @@ pub struct Content {
 
 impl Content {
     pub fn of(job: &Job) -> Self {
+        let phase = if ENDINGS.contains(&job.state.as_str()) {
+            job.state.as_str()
+        } else if is_phase(&job.phase) && !ENDINGS.contains(&job.phase.as_str()) {
+            job.phase.as_str()
+        } else {
+            ""
+        };
         Self {
-            phase: if is_phase(&job.phase) {
-                job.phase.clone()
-            } else {
-                String::new()
-            },
+            phase: phase.to_string(),
             done: job.done,
             total: job.total,
             waiting: job.state == WAITING,
@@ -85,6 +92,7 @@ pub struct Jobs<'a> {
     pub list: &'a [Job],
     pub allowed: Allowed,
     pub now: Instant,
+    pub heard: Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +101,16 @@ pub enum Reason {
     Failed,
     Cancelled,
     JobGone,
+}
+
+impl Reason {
+    pub fn linger(self) -> Duration {
+        match self {
+            Self::Completed => Duration::from_secs(15 * 60),
+            Self::Failed => Duration::from_secs(30 * 60),
+            Self::Cancelled | Self::JobGone => Duration::ZERO,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,22 +159,26 @@ pub fn activity_policy<'a>(
     if let Some(reason) = ended(&job.state) {
         return Action::End(reason);
     }
+    if snapshot.now.duration_since(snapshot.heard) >= SILENT_LIMIT {
+        return Action::End(Reason::JobGone);
+    }
     let content = Content::of(job);
     if content.waiting && !shown.content.waiting {
         return Action::Alert(job);
     }
-    let too_soon = snapshot.now.duration_since(shown.sent) < UPDATE_EVERY;
-    if content == shown.content || too_soon {
-        return Action::Nothing;
+    let age = snapshot.now.duration_since(shown.sent);
+    let moved = content != shown.content && age >= UPDATE_EVERY;
+    if moved || (snapshot.heard > shown.sent && age >= RENEW_AFTER) {
+        return Action::Update(job);
     }
-    Action::Update(job)
+    Action::Nothing
 }
 
 pub trait LiveSurface {
     fn list(&self) -> Result<Vec<String>, NativeError>;
     fn start(&self, job: &Job) -> Result<(), NativeError>;
-    fn update(&self, job: &Job) -> Result<(), NativeError>;
-    fn end(&self, id: &str) -> Result<(), NativeError>;
+    fn update(&self, job: &Job, alert: bool) -> Result<(), NativeError>;
+    fn end(&self, id: &str, last: &Content, linger: Duration) -> Result<(), NativeError>;
     fn end_all(&self) -> Result<(), NativeError>;
 }
 
@@ -168,15 +190,17 @@ impl LiveSurface for MenuBar {
     }
 
     fn start(&self, job: &Job) -> Result<(), NativeError> {
-        brain_shell_native::activity_start(&job.id, &job.kind, json!(Content::of(job)))
+        let content = json!(Content::of(job));
+        brain_shell_native::activity_start(&job.id, &job.kind, content, STALE_AFTER)
     }
 
-    fn update(&self, job: &Job) -> Result<(), NativeError> {
-        brain_shell_native::activity_update(&job.id, json!(Content::of(job)))
+    fn update(&self, job: &Job, alert: bool) -> Result<(), NativeError> {
+        let content = json!(Content::of(job));
+        brain_shell_native::activity_update(&job.id, content, STALE_AFTER, alert)
     }
 
-    fn end(&self, id: &str) -> Result<(), NativeError> {
-        brain_shell_native::activity_end(id)
+    fn end(&self, id: &str, last: &Content, linger: Duration) -> Result<(), NativeError> {
+        brain_shell_native::activity_end(id, json!(last), linger)
     }
 
     fn end_all(&self) -> Result<(), NativeError> {
@@ -221,6 +245,7 @@ pub struct Live<S> {
     ask: Option<Ask>,
     jobs: JobStream,
     shown: Option<Activity>,
+    heard: Instant,
     settled: bool,
 }
 
@@ -233,6 +258,7 @@ impl<S: LiveSurface> Live<S> {
             ask: None,
             jobs: JobStream::default(),
             shown: None,
+            heard: Instant::now(),
             settled: false,
         }
     }
@@ -242,26 +268,64 @@ impl<S: LiveSurface> Live<S> {
         self.jobs.list().into_iter().find(|job| job.id == shown.job)
     }
 
-    pub fn hear(&mut self, nudge: Nudge) {
+    fn told(&mut self, now: Instant) -> Result<Option<Job>, &'static str> {
+        let (Some(shown), Some(ask)) = (&self.shown, &self.ask) else {
+            return Ok(None);
+        };
+        let told = ask(&shown.job)?;
+        self.heard = now;
+        Ok(told)
+    }
+
+    fn forget(&mut self, id: &str) {
+        let left = std::mem::take(&mut self.jobs).list();
+        for job in left.into_iter().rev().filter(|job| job.id != id) {
+            self.jobs.keep(job);
+        }
+    }
+
+    pub fn hear(&mut self, nudge: Nudge, now: Instant) {
         let ask = match nudge {
-            Nudge::Job(job) => return self.jobs.keep(job),
+            Nudge::Job(job) => {
+                if self.shown.as_ref().is_some_and(|shown| shown.job == job.id) {
+                    self.heard = now;
+                }
+                return self.jobs.keep(job);
+            }
             Nudge::Open(ask) => ask,
         };
-        let told = self.shown.as_ref().map(|shown| ask(&shown.job));
-        let known = told.and_then(|told| told.unwrap_or_else(|_| self.current()));
+        self.ask = Some(ask);
+        let known = self.told(now).unwrap_or_else(|_| self.current());
         self.jobs = JobStream::default();
         if let Some(job) = known {
             self.jobs.keep(job);
         }
-        self.ask = Some(ask);
     }
 
     pub fn wait(&self) -> Option<Duration> {
-        let (shown, job) = (self.shown.as_ref()?, self.current()?);
-        (Content::of(&job) != shown.content).then_some(UPDATE_EVERY)
+        let shown = self.shown.as_ref()?;
+        let behind = self
+            .current()
+            .is_some_and(|job| Content::of(&job) != shown.content);
+        Some(if behind { UPDATE_EVERY } else { LOOK_EVERY })
+    }
+
+    fn look(&mut self, now: Instant) {
+        let Some(shown) = self.shown.clone() else {
+            return;
+        };
+        if self.heard > shown.sent || now.duration_since(shown.sent) < RENEW_AFTER {
+            return;
+        }
+        match self.told(now) {
+            Ok(Some(job)) => self.jobs.keep(job),
+            Ok(None) => self.forget(&shown.job),
+            Err(_) => {}
+        }
     }
 
     pub fn step(&mut self, now: Instant, visible: impl Fn() -> bool) {
+        self.look(now);
         while !self.leaving.load(Ordering::SeqCst) && self.act(now, &visible) {}
     }
 
@@ -274,25 +338,36 @@ impl<S: LiveSurface> Live<S> {
             list: &list,
             allowed: self.allowed,
             now,
+            heard: self.heard,
         };
         let visible = self.settled && self.shown.is_none() && visible();
-        match activity_policy(&snapshot, self.shown.as_ref(), visible) {
+        let action = activity_policy(&snapshot, self.shown.as_ref(), visible);
+        match action {
             Action::Nothing => return false,
             Action::Start(job) => {
+                heard(self.surface.end_all());
                 if let Err(NativeError { code, message }) = self.surface.start(job)
                     && let Some(code) = self.allowed.after_refusal(&code)
                 {
                     eprintln!("brain-shell: the menu bar did not take the job: {code}: {message}");
                 }
                 self.shown = self.allowed.0.then(|| Activity::of(job, now));
+                self.heard = now;
             }
             Action::Update(job) | Action::Alert(job) => {
-                heard(self.surface.update(job));
+                let alert = matches!(action, Action::Alert(_));
+                heard(self.surface.update(job, alert));
                 self.shown = Some(Activity::of(job, now));
             }
-            Action::End(_) => {
-                if let Some(shown) = self.shown.take() {
-                    heard(self.surface.end(&shown.job));
+            Action::End(reason) => {
+                let last = self.current().map(|job| Content::of(&job));
+                let Some(shown) = self.shown.take() else {
+                    return false;
+                };
+                let last = last.unwrap_or(shown.content);
+                heard(self.surface.end(&shown.job, &last, reason.linger()));
+                if reason == Reason::JobGone {
+                    self.forget(&shown.job);
                 }
             }
         }
@@ -311,11 +386,15 @@ impl<S: LiveSurface> Live<S> {
         for id in held {
             match ask(&id) {
                 Ok(Some(job)) if self.shown.is_none() && ended(&job.state).is_none() => {
-                    heard(self.surface.update(&job));
+                    heard(self.surface.update(&job, false));
                     self.shown = Some(Activity::of(&job, now));
+                    self.heard = now;
                     self.jobs.keep(job);
                 }
-                Ok(_) => heard(self.surface.end(&id)),
+                Ok(told) => {
+                    let last = told.map_or_else(Content::default, |job| Content::of(&job));
+                    heard(self.surface.end(&id, &last, Duration::ZERO));
+                }
                 Err(_) => self.settled = false,
             }
         }
@@ -350,7 +429,7 @@ fn follow(app: &AppHandle, nudges: &Receiver<Nudge>) {
             |wait| nudges.recv_timeout(wait),
         );
         match nudge {
-            Ok(nudge) => live.hear(nudge),
+            Ok(nudge) => live.hear(nudge, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }

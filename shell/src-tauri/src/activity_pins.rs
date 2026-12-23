@@ -1,13 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_shell_native::{Capabilities, NativeError};
 
 use crate::activity::{
-    Action, Activity, Allowed, Content, Jobs, Live, LiveSurface, Nudge, OFF, Reason,
-    activity_policy, ask_kernel, quit,
+    ASK_TIMEOUT, Action, Activity, Allowed, Content, Jobs, LOOK_EVERY, Live, LiveSurface, Nudge,
+    OFF, RENEW_AFTER, Reason, STALE_AFTER, activity_policy, ask_kernel, quit,
 };
 use crate::capabilities::platform_capabilities;
 use crate::deep_link::{self, DeepLink};
@@ -48,6 +49,7 @@ fn seen(list: &[Job], now: Instant) -> Jobs<'_> {
         list,
         allowed: allowed("27.3", true),
         now,
+        heard: now,
     }
 }
 
@@ -301,6 +303,7 @@ static STAYING: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Default)]
 struct Board {
     held: Rc<RefCell<Vec<String>>>,
+    lingering: Rc<RefCell<Vec<String>>>,
     acts: Rc<RefCell<Vec<String>>>,
     refusal: Rc<RefCell<Option<&'static str>>>,
 }
@@ -343,20 +346,29 @@ impl LiveSurface for Board {
         Ok(())
     }
 
-    fn update(&self, job: &Job) -> Result<(), NativeError> {
-        self.act(&format!("update {}/{}", job.done, job.total), &job.id);
+    fn update(&self, job: &Job, alert: bool) -> Result<(), NativeError> {
+        let how = if alert { "alert" } else { "update" };
+        self.act(&format!("{how} {}/{}", job.done, job.total), &job.id);
         Ok(())
     }
 
-    fn end(&self, id: &str) -> Result<(), NativeError> {
-        self.act("end", id);
+    fn end(&self, id: &str, last: &Content, linger: Duration) -> Result<(), NativeError> {
+        let seconds = linger.as_secs();
+        if seconds == 0 {
+            self.act("end", id);
+        } else {
+            self.act(&format!("{} for {seconds}", last.phase), id);
+            self.lingering.borrow_mut().push(id.to_string());
+        }
         self.held.borrow_mut().retain(|held| held != id);
         Ok(())
     }
 
     fn end_all(&self) -> Result<(), NativeError> {
-        self.acts.borrow_mut().push("end all".to_string());
-        self.held.borrow_mut().clear();
+        let held = self.held.borrow_mut().drain(..).count();
+        if held + self.lingering.borrow_mut().drain(..).count() > 0 {
+            self.acts.borrow_mut().push("end all".to_string());
+        }
         Ok(())
     }
 }
@@ -374,7 +386,7 @@ fn silent() -> Nudge {
 
 fn after(live: &mut Live<Board>, now: Instant, nudges: impl IntoIterator<Item = Nudge>) {
     for nudge in nudges {
-        live.hear(nudge);
+        live.hear(nudge, now);
         live.step(now, || true);
     }
 }
@@ -463,13 +475,16 @@ fn a_job_that_ended_while_the_stream_was_closed_ends_its_activity() {
     let running = job(FIRST, "running");
     let mut done = job(FIRST, "completed");
     done.finished_at = Some(200);
-    for known in [vec![], vec![done]] {
+    for (known, end) in [
+        (vec![], "end first"),
+        (vec![done], "completed for 900 first"),
+    ] {
         let board = Board::default();
         let mut live = board.live();
         let now = Instant::now();
         after(&mut live, now, [opened(&[]), Nudge::Job(running.clone())]);
         after(&mut live, now, [opened(&known)]);
-        assert_eq!(board.acts(), ["start first", "end first"]);
+        assert_eq!(board.acts(), ["start first", end]);
         if !known.is_empty() {
             after(&mut live, now, [Nudge::Job(running.clone())]);
             assert_eq!(board.acts(), [""; 0], "an older event never brings it back");
@@ -483,8 +498,11 @@ fn the_place_passes_on_at_once_and_only_to_a_job_that_still_runs() {
     let second = job(SECOND, "running");
     let now = Instant::now();
     for (reconnects, acts) in [
-        (false, vec!["end first", "start second"]),
-        (true, vec!["end first"]),
+        (
+            false,
+            vec!["completed for 900 first", "end all", "start second"],
+        ),
+        (true, vec!["completed for 900 first"]),
     ] {
         let board = Board::default();
         let mut live = board.live();
@@ -512,7 +530,7 @@ fn a_refused_start_is_tried_once_for_a_job() {
     for (code, next) in [
         (
             "live_activities_unavailable",
-            vec!["end first", "start second"],
+            vec!["completed for 900 first", "end all", "start second"],
         ),
         (OFF, vec![]),
     ] {
@@ -550,7 +568,7 @@ fn an_update_held_back_goes_out_when_its_second_has_passed() {
     let start = Instant::now();
     assert_eq!(live.wait(), None);
     after(&mut live, start, [opened(&[]), Nudge::Job(running.clone())]);
-    assert_eq!(live.wait(), None);
+    assert_eq!(live.wait(), Some(LOOK_EVERY));
     running.done = 20;
     after(
         &mut live,
@@ -562,7 +580,7 @@ fn an_update_held_back_goes_out_when_its_second_has_passed() {
     assert!(wait <= Duration::from_secs(1), "{wait:?}");
     live.step(start + wait, || true);
     assert_eq!(board.acts(), ["update 20/40 first"]);
-    assert_eq!(live.wait(), None);
+    assert_eq!(live.wait(), Some(LOOK_EVERY));
 }
 
 #[test]
@@ -642,4 +660,159 @@ fn the_job_stream_drives_it_on_each_job_and_each_reconnect() {
         .expect("ensure");
     assert!(ensure.contains("activity::moved(&app, job"), "{ensure}");
     assert!(ensure.contains("activity::opened(&app, "), "{ensure}");
+}
+
+type Told = Arc<Mutex<Result<Option<Job>, &'static str>>>;
+
+fn telling(told: &Told) -> Nudge {
+    let told = told.clone();
+    Nudge::Open(Box::new(move |_| told.lock().expect("told").clone()))
+}
+
+fn watched(
+    live: &mut Live<Board>,
+    board: &Board,
+    start: Instant,
+    until: u64,
+) -> Vec<(u64, String)> {
+    let mut now = start;
+    let mut seen = Vec::new();
+    while let Some(wait) = live.wait() {
+        now += wait;
+        let at = now.duration_since(start).as_secs();
+        if at > until {
+            break;
+        }
+        live.step(now, || true);
+        seen.extend(board.acts().into_iter().map(|act| (at, act)));
+    }
+    seen
+}
+
+#[test]
+fn a_finished_job_lingers_a_quarter_of_an_hour_and_a_failed_one_half() {
+    let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+    assert_eq!(Reason::Completed.linger(), minutes(15));
+    assert_eq!(Reason::Failed.linger(), minutes(30));
+    assert_eq!(Reason::Cancelled.linger(), Duration::ZERO);
+    assert_eq!(Reason::JobGone.linger(), Duration::ZERO);
+    for (state, end) in [
+        ("completed", "completed for 900 first"),
+        ("failed", "failed for 1800 first"),
+        ("cancelled", "end first"),
+        ("paused", "end first"),
+    ] {
+        let board = Board::default();
+        let mut live = board.live();
+        let ends = [
+            opened(&[]),
+            Nudge::Job(job(FIRST, "running")),
+            Nudge::Job(job(FIRST, state)),
+        ];
+        after(&mut live, Instant::now(), ends);
+        assert_eq!(board.acts(), ["start first", end]);
+    }
+}
+
+#[test]
+fn only_a_job_that_waits_for_the_person_alerts_and_only_once() {
+    let board = Board::default();
+    let mut live = board.live();
+    let start = Instant::now();
+    let mut told = vec![opened(&[])];
+    for (state, done) in [
+        ("queued", 0),
+        ("running", 1),
+        ("waiting_approval", 1),
+        ("waiting_approval", 2),
+        ("failed", 2),
+    ] {
+        let mut one = job(FIRST, state);
+        one.done = done;
+        told.push(Nudge::Job(one));
+    }
+    for (at, nudge) in told.into_iter().enumerate() {
+        let now = start + Duration::from_secs(2 * at as u64);
+        after(&mut live, now, [nudge]);
+    }
+    assert_eq!(
+        board.acts(),
+        [
+            "start first",
+            "update 1/40 first",
+            "alert 1/40 first",
+            "update 2/40 first",
+            "failed for 1800 first"
+        ]
+    );
+}
+
+#[test]
+fn a_quiet_job_stays_fresh_for_as_long_as_the_kernel_answers_for_it() {
+    assert_eq!(STALE_AFTER, Duration::from_secs(90));
+    assert!(RENEW_AFTER + LOOK_EVERY + ASK_TIMEOUT < STALE_AFTER);
+    for state in ["running", "waiting_approval"] {
+        let board = Board::default();
+        let mut live = board.live();
+        let start = Instant::now();
+        let quiet = job(FIRST, state);
+        let running = job(FIRST, "running");
+        let open = opened(std::slice::from_ref(&quiet));
+        after(
+            &mut live,
+            start,
+            [open, Nudge::Job(running), Nudge::Job(quiet)],
+        );
+        board.acts();
+        let seen = watched(&mut live, &board, start, 600);
+        assert!(seen.len() >= 6, "{state} {seen:?}");
+        let mut last = 0;
+        for (at, act) in seen {
+            assert_eq!(act, "update 12/40 first", "{state}");
+            assert!(at - last < STALE_AFTER.as_secs(), "{state} {last} {at}");
+            last = at;
+        }
+    }
+}
+
+#[test]
+fn a_kernel_silent_for_two_minutes_ends_it_and_a_missed_end_is_found() {
+    let start = Instant::now();
+    let mut done = job(FIRST, "completed");
+    done.finished_at = Some(200);
+    for (answer, by, end) in [
+        (Err("job_state_unknown"), 120..=130, "end first"),
+        (Ok(Some(done)), 70..=90, "completed for 900 first"),
+        (Ok(None), 70..=90, "end first"),
+    ] {
+        let told: Told = Arc::new(Mutex::new(Ok(None)));
+        let board = Board::default();
+        let mut live = board.live();
+        let begins = [telling(&told), Nudge::Job(job(FIRST, "running"))];
+        after(&mut live, start, begins);
+        assert_eq!(board.acts(), ["start first"]);
+        *told.lock().expect("told") = answer;
+        let seen = watched(&mut live, &board, start, 600);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(by.contains(&seen[0].0), "{seen:?}");
+        assert_eq!(seen[0].1, end);
+        assert_eq!(live.wait(), None);
+    }
+}
+
+#[test]
+fn what_ended_is_said_in_the_place_of_the_phase() {
+    for (state, phase) in [
+        ("completed", "completed"),
+        ("failed", "failed"),
+        ("cancelled", "knowledge"),
+        ("running", "knowledge"),
+    ] {
+        assert_eq!(Content::of(&job(FIRST, state)).phase, phase);
+    }
+    let mut false_word = job(FIRST, "running");
+    for word in ["completed", "failed"] {
+        false_word.phase = word.to_string();
+        assert_eq!(Content::of(&false_word).phase, "", "{word}");
+    }
 }

@@ -380,7 +380,8 @@ describe('the status of a running job', () => {
 		for (const locale of ['de', 'en', 'es', 'fr', 'nl']) {
 			const said = read(join(made, `Contents/Resources/${locale}.lproj/Localizable.strings`));
 			const app = JSON.parse(readFileSync(join(shellRoot, `src/lib/i18n/${locale}.json`), 'utf8')) as Record<string, string>;
-			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.state.waiting_approval']) {
+			const states = ['running', 'waiting_approval', 'completed', 'failed'].map((state) => `jobs.state.${state}`);
+			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.stale', ...states]) {
 				expect(said[key], `${locale} ${key}`).toBe(app[key]);
 			}
 			expect(said['jobs.progress']).toMatch(/^%1\$@ ?: %2\$lld \p{L}+ %3\$lld$/u);
@@ -388,6 +389,12 @@ describe('the status of a running job', () => {
 				expect(Object.keys(said).some((known) => known === key || known.startsWith(key)), `${locale} ${key}`).toBe(true);
 			}
 		}
+	});
+
+	test('lends its words to the alert, which looks for it by its own name', () => {
+		const kit = readFileSync(join(kernelRoot, 'shell-macos/Sources/ShellNativeKit27/Activity.swift'), 'utf8');
+		expect(kit).toContain('"StewardMemJobs.appex"');
+		expect(kit).toContain('builtInPlugInsURL');
 	});
 
 	test('is allowed by the app itself', () => {

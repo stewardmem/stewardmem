@@ -72,6 +72,7 @@
   "jobs.state.failed": "Mislukt",
   "jobs.state.cancelled": "Geannuleerd",
   "jobs.progress": "{phase}: {done} van {total}",
+  "jobs.stale": "Geen recente update",
   "jobs.ended": "Voortgangsmeldingen gestopt ({code})",
   "term.title": "Terminal",
   "term.close": "Terminal sluiten",

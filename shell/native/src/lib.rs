@@ -1,5 +1,7 @@
 #![deny(unsafe_code)]
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 #[cfg(target_os = "macos")]
@@ -127,18 +129,34 @@ fn for_job(id: &str, mut content: Value) -> Value {
     content
 }
 
-pub fn activity_start(id: &str, kind: &str, content: Value) -> Result<(), NativeError> {
+pub fn activity_start(
+    id: &str,
+    kind: &str,
+    content: Value,
+    stale_after: Duration,
+) -> Result<(), NativeError> {
     let mut told = for_job(id, content);
     told["kind"] = json!(kind);
+    told["stale_after"] = json!(stale_after.as_secs());
     call("activity.start", &told).map(|_| ())
 }
 
-pub fn activity_update(id: &str, content: Value) -> Result<(), NativeError> {
-    call("activity.update", &for_job(id, content)).map(|_| ())
+pub fn activity_update(
+    id: &str,
+    content: Value,
+    stale_after: Duration,
+    alert: bool,
+) -> Result<(), NativeError> {
+    let mut told = for_job(id, content);
+    told["stale_after"] = json!(stale_after.as_secs());
+    told["alert"] = json!(alert);
+    call("activity.update", &told).map(|_| ())
 }
 
-pub fn activity_end(id: &str) -> Result<(), NativeError> {
-    call("activity.end", &json!({ "id": id })).map(|_| ())
+pub fn activity_end(id: &str, last: Value, linger: Duration) -> Result<(), NativeError> {
+    let mut told = for_job(id, last);
+    told["linger"] = json!(linger.as_secs());
+    call("activity.end", &told).map(|_| ())
 }
 
 pub fn activity_end_all() -> Result<(), NativeError> {

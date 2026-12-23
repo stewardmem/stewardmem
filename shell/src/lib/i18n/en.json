@@ -72,6 +72,7 @@
   "jobs.state.failed": "Failed",
   "jobs.state.cancelled": "Cancelled",
   "jobs.progress": "{phase}: {done} of {total}",
+  "jobs.stale": "No recent update",
   "jobs.ended": "Progress updates stopped ({code})",
   "term.title": "Terminal",
   "term.close": "Close terminal",

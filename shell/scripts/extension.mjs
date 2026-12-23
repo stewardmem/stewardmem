@@ -26,6 +26,10 @@ const JOB_WORDS = [
 	'jobs.kind.import',
 	'jobs.kind.reindex',
 	'jobs.progress',
+	'jobs.stale',
+	'jobs.state.completed',
+	'jobs.state.failed',
+	'jobs.state.running',
 	'jobs.state.waiting_approval'
 ];
 const OURS = '.wrapped-by-extension-mjs';
