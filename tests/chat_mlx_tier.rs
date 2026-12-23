@@ -330,11 +330,7 @@ async fn killing_the_bridge_mid_chat_loses_no_in_context_answer_on_the_mlx_tier(
     );
 
     // Kill the child mid-session.
-    let killed = std::process::Command::new("pkill")
-        .args(["-f", "brain-afm"])
-        .status()
-        .expect("pkill runs");
-    assert!(killed.success(), "the bridge process was killed");
+    common::kill_own_helper();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     // Turn 2: only the RESEEDED transcript can answer this.

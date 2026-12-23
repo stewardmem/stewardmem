@@ -218,3 +218,13 @@ pub fn bridge_binary() -> Option<std::path::PathBuf> {
     ];
     candidates.iter().find(|p| p.is_file()).cloned()
 }
+
+#[allow(dead_code)]
+pub fn kill_own_helper() {
+    let own = std::process::id().to_string();
+    let killed = std::process::Command::new("pkill")
+        .args(["-P", &own, "-f", "brain-afm"])
+        .status()
+        .expect("pkill runs");
+    assert!(killed.success(), "this test's own helper was killed");
+}

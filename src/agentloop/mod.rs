@@ -27,6 +27,7 @@ pub(crate) mod provider;
 pub(crate) mod provider_afm;
 pub(crate) mod provider_http;
 pub(crate) mod provider_wire;
+mod reap;
 pub(crate) mod run_loop;
 pub(crate) mod subagents;
 pub(crate) mod tagger;

@@ -396,15 +396,16 @@ impl Place {
 
     fn tell_the_kit(&self) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
-        match access(&self.store, port, &self.data)? {
-            Some(access) => brain_shell_native::surface_configure(
+        let told = if let Some(access) = access(&self.store, port, &self.data)? {
+            brain_shell_native::surface_configure(
                 access.port,
                 &access.bearer,
                 access.text_bearer.as_deref(),
-            ),
-            None => brain_shell_native::surface_off(),
-        }
-        .map_err(|error| error.code)
+            )
+        } else {
+            brain_shell_native::surface_off()
+        };
+        told.map_err(|error| error.code)
     }
 
     fn keep_the_index(&self, changed: bool) {

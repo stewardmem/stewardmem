@@ -47,7 +47,9 @@
 //     → {"id":"g1","ok":true,"topics":["…"]}, or topics_unavailable. Tags
 //       run one after another beside the turns, never on another tier.
 //
-//   {"id":"x1","op":"cancel","target":"t1"}   → abandons that turn's task
+//   {"id":"x1","op":"cancel","target":"t1"}
+//     → ends that turn, running or waiting; its one terminal event is the
+//       error `cancelled`. A finished or unknown target is a no-op.
 //
 //   {"id":"p1","op":"prewarm","session":"s1","instructions":"…"(optional),
 //    "history":[{"role":"user","text":"…"},{"role":"assistant","text":"…"}],
@@ -86,7 +88,7 @@
 // Apple's own framework (PCC), no keys, no tokens, no database. Errors are
 // named codes, never prose parsed by the caller: model_unavailable ·
 // conversation_does_not_fit · generation_failed · instructions_locked ·
-// bad_request · frame_too_large.
+// bad_request · frame_too_large · cancelled · bridge_busy.
 //
 // PCC, measured not assumed: capabilities PROBES Private Cloud Compute with a
 // one-line generation. On this machine (2026-10-25, macOS 27.0.1) the request
@@ -150,31 +152,6 @@ final class LineOut: @unchecked Sendable {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// The in-flight registry (cancel support)
-// ─────────────────────────────────────────────────────────────────────────
-
-/// `op:cancel` names the request id of a running turn. The registry maps it
-/// to that turn's Task; a cancel for an unknown/finished id is a no-op,
-/// because "already done" and "never existed" are the same fact to a caller
-/// holding a dropped stream.
-final class InFlight: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tasks: [String: Task<Void, Never>] = [:]
-
-    func register(_ id: String, _ task: Task<Void, Never>) {
-        lock.withLock { tasks[id] = task }
-    }
-
-    func cancel(_ id: String) {
-        lock.withLock { tasks.removeValue(forKey: id) }?.cancel()
-    }
-
-    func finish(_ id: String) {
-        lock.withLock { _ = tasks.removeValue(forKey: id) }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────
 // Errors — named codes on the wire, never prose a caller parses
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -207,6 +184,8 @@ enum BridgeError: Error {
     /// ONE ledger); a mismatching later request refuses rather than flips.
     case modelLocked(wanted: String, has: String)
     case topicsUnavailable(String)
+    case cancelled
+    case busy
 
     var code: String {
         switch self {
@@ -221,6 +200,8 @@ enum BridgeError: Error {
         case .modelExcluded: "model_excluded"
         case .modelLocked: "model_locked"
         case .topicsUnavailable: "topics_unavailable"
+        case .cancelled: "cancelled"
+        case .busy: "bridge_busy"
         }
     }
 
@@ -234,7 +215,9 @@ enum BridgeError: Error {
             m
         case .modelLocked(let wanted, let has):
             "session is locked to \(has); refusing \(wanted)"
-        case .conversationDoesNotFit, .instructionsLocked, .historyUnseedable:
+        case .busy:
+            "\(Lane.maxWaiting) requests already wait"
+        case .conversationDoesNotFit, .instructionsLocked, .historyUnseedable, .cancelled:
             nil
         }
     }
@@ -659,7 +642,6 @@ actor TurnGate {
 struct BrainAfmBridge {
     static func main() async {
         let out = LineOut()
-        let inflight = InFlight()
 
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else {
@@ -671,7 +653,8 @@ struct BrainAfmBridge {
         }
         let sessions = Sessions()
         var capabilities: Capabilities?
-        var tagging: Task<Void, Never>?
+        let turns = Lane()
+        let tags = Lane()
         var frames = Frames()
 
         // A stream error (not EOF) ends the bridge: the kernel's provider
@@ -807,8 +790,7 @@ struct BrainAfmBridge {
                 // Sendable; the raw dictionaries are not) — malformed
                 // seed is a named refusal, never a skip.
 
-                let task = Task {
-                    defer { inflight.finish(id) }
+                let turn: Lane.Work = { [capabilities] in
                     // The session handle, hoisted so the error arms can
                     // reach it: a failure that happens AFTER the session
                     // exists attaches its feedback through the session; a
@@ -900,6 +882,9 @@ struct BrainAfmBridge {
                                 )
                             }
                         }
+                    } catch where Task.isCancelled {
+                        await liveSession?.settle()
+                        out.refuse(id, BridgeError.cancelled)
                     } catch let error as BridgeError {
                         var event: [String: Any] = [
                             "id": id, "event": "error", "code": error.code
@@ -967,8 +952,7 @@ struct BrainAfmBridge {
                         ])
                     }
                 }
-                inflight.register(id, task)
-                await task.value
+                if await !turns.add(id, turn) { out.refuse(id, BridgeError.busy) }
 
             case "prewarm":
                 guard let session = object["session"] as? String else {
@@ -980,107 +964,118 @@ struct BrainAfmBridge {
                 }
                 let instructions = object["instructions"] as? String
                 let rawHistory = object["history"] as? [[String: Any]]
+                let model: ChatModelId
+                let conversation: [ConversationMessage]
+                let caps: Capabilities
                 do {
                     // The model field follows the same parse-time law as on
                     // `turn`: an unknown or excluded id refuses HERE, before
                     // the registry and any model work.
-                    let model = try Self.resolveWireModel(object)
-                    guard capabilities != nil else {
+                    model = try Self.resolveWireModel(object)
+                    guard let measured = capabilities else {
                         throw BridgeError.badRequest(
                             "capabilities must be requested before the first turn"
                         )
                     }
-                    // The instructions law and the model law are PROTOCOL
-                    // decisions: resolve the slot first (refusals precede
-                    // any model work), then materialize and warm inside the
-                    // session gate so a racing turn never observes a
-                    // half-warmed session.
-                    let slot = try sessions.resolve(
-                        id: session, instructions: instructions, model: model
-                    )
+                    caps = measured
                     // The seed rides the prewarm too: a prewarm that
                     // materializes without it would poison seeding.
-                    let conversation = try Self.parseWireHistory(rawHistory)
-                    // SESSION-TYPE ROUTING (CG-10): the AFM kind warms via
-                    // the session's own `prewarm(promptPrefix:)`; the MLX
-                    // kind's warm IS the materialization — the container
-                    // load is the cold cost, cached process-wide by
-                    // MLXContainers after the first prewarm.
-                    switch slot.model.sessionKind {
-                    case .afm:
-                        guard let budget = await BudgetCache.shared.measured() else {
-                            throw BridgeError.modelUnavailable(
-                                "the on-device budget could not be measured"
-                            )
-                        }
-                        let seedEntries = try Self.transcriptEntries(from: conversation)
-                        let bridgeSession = try await Self.seededBridgeSession(
-                            sessions: sessions, slot: slot, budget: budget,
-                            escalationPermitted: capabilities?.escalationPermitted ?? false,
-                            seedEntries: seedEntries
-                        )
-                        let prefix = Prompt(slot.instructions ?? "")
-                        await slot.gate.run {
-                            bridgeSession.session.prewarm(promptPrefix: prefix)
-                        }
-                    case .mlx:
-                        guard #available(macOS 27.0, *) else {
-                            throw BridgeError.modelUnavailable(
-                                "the MLX chat tier requires macOS 27 (the adapter surface is 27-gated)"
-                            )
-                        }
-                        _ = try await Self.seededMLXSession(
-                            sessions: sessions, slot: slot, conversation: conversation
-                        )
-                    }
-                    out.send(["id": id, "ok": true])
-                } catch let error as BridgeError {
-                    var event: [String: Any] = [
-                        "id": id, "event": "error", "code": error.code
-                    ]
-                    if case let .historyUnseedable(shortfall) = error {
-                        event["shortfallTokens"] = shortfall
-                    }
-                    if case let .modelUnavailable(message) = error {
-                        event["message"] = message
-                    }
-                    if case let .badRequest(message) = error {
-                        event["message"] = message
-                    }
-                    if case let .modelExcluded(reason) = error {
-                        event["message"] = reason
-                    }
-                    if case .modelLocked = error {
-                        event["message"] = error.message
-                    }
-                    out.send(event)
+                    conversation = try Self.parseWireHistory(rawHistory)
                 } catch {
-                    out.send([
-                        "id": id, "event": "error",
-                        "code": "generation_failed",
-                        "message": String(String(describing: error).prefix(300))
-                    ])
+                    out.refuse(id, error)
+                    continue
                 }
+                let prewarm: Lane.Work = {
+                    do {
+                        // The instructions law and the model law are PROTOCOL
+                        // decisions: resolve the slot first (refusals precede
+                        // any model work), then materialize and warm inside the
+                        // session gate so a racing turn never observes a
+                        // half-warmed session.
+                        let slot = try sessions.resolve(
+                            id: session, instructions: instructions, model: model
+                        )
+                        // SESSION-TYPE ROUTING (CG-10): the AFM kind warms via
+                        // the session's own `prewarm(promptPrefix:)`; the MLX
+                        // kind's warm IS the materialization — the container
+                        // load is the cold cost, cached process-wide by
+                        // MLXContainers after the first prewarm.
+                        switch slot.model.sessionKind {
+                        case .afm:
+                            guard let budget = await BudgetCache.shared.measured() else {
+                                throw BridgeError.modelUnavailable(
+                                    "the on-device budget could not be measured"
+                                )
+                            }
+                            let seedEntries = try Self.transcriptEntries(from: conversation)
+                            let bridgeSession = try await Self.seededBridgeSession(
+                                sessions: sessions, slot: slot, budget: budget,
+                                escalationPermitted: caps.escalationPermitted,
+                                seedEntries: seedEntries
+                            )
+                            let prefix = Prompt(slot.instructions ?? "")
+                            await slot.gate.run {
+                                bridgeSession.session.prewarm(promptPrefix: prefix)
+                            }
+                        case .mlx:
+                            guard #available(macOS 27.0, *) else {
+                                throw BridgeError.modelUnavailable(
+                                    "the MLX chat tier requires macOS 27 (the adapter surface is 27-gated)"
+                                )
+                            }
+                            _ = try await Self.seededMLXSession(
+                                sessions: sessions, slot: slot, conversation: conversation
+                            )
+                        }
+                        out.send(["id": id, "ok": true])
+                    } catch let error as BridgeError {
+                        var event: [String: Any] = [
+                            "id": id, "event": "error", "code": error.code
+                        ]
+                        if case let .historyUnseedable(shortfall) = error {
+                            event["shortfallTokens"] = shortfall
+                        }
+                        if case let .modelUnavailable(message) = error {
+                            event["message"] = message
+                        }
+                        if case let .badRequest(message) = error {
+                            event["message"] = message
+                        }
+                        if case let .modelExcluded(reason) = error {
+                            event["message"] = reason
+                        }
+                        if case .modelLocked = error {
+                            event["message"] = error.message
+                        }
+                        out.send(event)
+                    } catch {
+                        out.send([
+                            "id": id, "event": "error",
+                            "code": "generation_failed",
+                            "message": String(String(describing: error).prefix(300))
+                        ])
+                    }
+                }
+                if await !turns.add(id, prewarm) { out.refuse(id, BridgeError.busy) }
 
             case "tag":
                 do {
                     let request = try TopicsRequest(object)
-                    let earlier = tagging
-                    tagging = Task {
-                        await earlier?.value
+                    let tag: Lane.Work = {
                         do {
                             out.send(["id": id, "ok": true, "topics": try await request.answer()])
                         } catch {
                             out.refuse(id, error)
                         }
                     }
+                    if await !tags.add(id, tag) { out.refuse(id, BridgeError.busy) }
                 } catch {
                     out.refuse(id, error)
                 }
 
             case "cancel":
-                if let target = object["target"] as? String {
-                    inflight.cancel(target)
+                if let target = object["target"] as? String, await turns.cancel(target) {
+                    out.refuse(target, BridgeError.cancelled)
                 }
 
             default:
@@ -1090,7 +1085,8 @@ struct BrainAfmBridge {
                 ])
             }
         }
-        await tagging?.value
+        await turns.drain()
+        await tags.drain()
         } catch {
             out.send([
                 "event": "fatal", "code": "generation_failed",
@@ -1349,7 +1345,7 @@ struct BrainAfmBridge {
             // The reader is gone; the terminal event goes nowhere, but the
             // session stays usable — cancel kills the TURN, not the
             // conversation. Nothing is appended (the append law).
-            return
+            throw CancellationError()
         }
 
         // The append law: the store gains exactly what the session gained,
@@ -1542,7 +1538,7 @@ struct BrainAfmBridge {
                 )
                 if Task.isCancelled {
                     // Cancel kills the TURN, not the conversation.
-                    return
+                    throw CancellationError()
                 }
                 var inputTokens = 0
                 var outputTokens = 0
@@ -1635,7 +1631,7 @@ struct BrainAfmBridge {
                 // above, never a silent on-device retry.
                 throw BridgeError.escalationFailed(String(describing: error))
             }
-            if Task.isCancelled { return }
+            if Task.isCancelled { throw CancellationError() }
             out.send([
                 "id": id, "event": "final", "text": full,
                 "abstain": full.isEmpty,
@@ -1711,7 +1707,7 @@ struct BrainAfmBridge {
             // The reader is gone; the terminal event goes nowhere, but the
             // session stays usable — cancel kills the TURN, not the
             // conversation.
-            return
+            throw CancellationError()
         }
 
         // The COMPLETE typed answer decodes from the last snapshot's raw

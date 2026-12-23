@@ -275,6 +275,163 @@ struct BrainAfmBridgeTests {
         #expect(replies.map { $0["id"] as? String } == ["s\u{2028}p\u{85}"])
     }
 
+    private final class Live: @unchecked Sendable {
+        private let process = Process()
+        private let stdin = Pipe()
+        private let stdout = Pipe()
+        private let lock = NSLock()
+        private var unread = Data()
+        private var said: [[String: Any]] = []
+
+        init(_ url: URL) throws {
+            process.executableURL = url
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            stdout.fileHandleForReading.readabilityHandler = { [weak self] in
+                self?.take($0.availableData)
+            }
+            try process.run()
+        }
+
+        deinit {
+            stdout.fileHandleForReading.readabilityHandler = nil
+            process.terminate()
+        }
+
+        private func take(_ data: Data) {
+            lock.withLock {
+                unread.append(data)
+                while let end = unread.firstIndex(of: 0x0A) {
+                    let line = Data(unread[unread.startIndex..<end])
+                    unread = Data(unread[unread.index(after: end)...])
+                    if let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+                        said.append(reply)
+                    }
+                }
+            }
+        }
+
+        func send(_ requests: [[String: Any]]) throws {
+            for request in requests {
+                let line = try JSONSerialization.data(withJSONObject: request) + Data([0x0A])
+                try stdin.fileHandleForWriting.write(contentsOf: line)
+            }
+        }
+
+        func events(of id: String) -> [[String: Any]] {
+            lock.withLock { said.filter { $0["id"] as? String == id } }
+        }
+
+        func order() -> [String] {
+            lock.withLock { said.compactMap { $0["id"] as? String } }
+        }
+
+        func waits(_ seconds: Double, for id: String, _ events: Set<String>) async -> [String: Any]? {
+            let end = ContinuousClock.now + .seconds(seconds)
+            while ContinuousClock.now < end {
+                let reply = self.events(of: id).first {
+                    events.contains($0["event"] as? String ?? "ok")
+                }
+                if let reply { return reply }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }
+
+        func ends(_ id: String, within seconds: Double = 90) async -> [String: Any]? {
+            await waits(seconds, for: id, ["final", "error"])
+        }
+    }
+
+    private static let promptly = 5.0
+
+    private static func liveWithModel(_ pin: String) async throws -> Live? {
+        let live = try Live(bridgeURL())
+        try live.send([["id": "c", "op": "capabilities"]])
+        let told = try #require(await live.waits(90, for: "c", ["ok"]))
+        if told["window"] as? Int == 0 {
+            print("\(pin): SKIPPED, the on-device model is unavailable on this machine")
+            return nil
+        }
+        return live
+    }
+
+    private static func turn(_ id: String, _ session: String, _ prompt: String) -> [String: Any] {
+        ["id": id, "op": "turn", "session": session, "prompt": prompt, "maxResponseTokens": 1024]
+    }
+
+    private static let long = "Write a story of 600 words about a lighthouse keeper."
+    private static let short = "Name one primary colour. Answer in one word."
+
+    @Test("a cancel ends the running turn, and the next one does not wait for its answer")
+    func a_cancel_ends_the_running_turn() async throws {
+        guard let live = try await Self.liveWithModel("a_cancel_ends_the_running_turn") else { return }
+        try live.send([Self.turn("t1", "s1", Self.long)])
+        _ = try #require(await live.waits(90, for: "t1", ["delta"]))
+        try live.send([
+            ["id": "x", "op": "cancel", "target": "t1"],
+            Self.turn("t2", "s1", Self.short),
+        ])
+        let ended = await live.ends("t1", within: Self.promptly)
+        #expect(ended?["code"] as? String == "cancelled", "t1 ran on: \(String(describing: ended))")
+        #expect(ended?["feedback"] == nil)
+        let next = await live.ends("t2")
+        #expect(next?["event"] as? String == "final", "\(String(describing: next))")
+        let terminals = live.events(of: "t1").filter { $0["event"] as? String != "delta" }
+        #expect(terminals.count == 1)
+        #expect(live.order().lastIndex(of: "t1")! < live.order().firstIndex(of: "t2")!)
+    }
+
+    @Test("a turn that still waits can be cancelled, and never runs")
+    func a_waiting_turn_can_be_cancelled() async throws {
+        guard let live = try await Self.liveWithModel("a_waiting_turn_can_be_cancelled") else { return }
+        try live.send([
+            Self.turn("t1", "s1", Self.long), Self.turn("t2", "s2", Self.short),
+            Self.turn("t3", "s1", Self.short),
+        ])
+        _ = try #require(await live.waits(90, for: "t1", ["delta"]))
+        try live.send([["id": "x", "op": "cancel", "target": "t2"]])
+        let dropped = await live.ends("t2", within: Self.promptly)
+        #expect(dropped?["code"] as? String == "cancelled", "\(String(describing: dropped))")
+        #expect(await live.ends("t1", within: 0) == nil, "the running turn goes on")
+        try live.send([["id": "y", "op": "cancel", "target": "t1"]])
+        #expect(await live.ends("t3")?["event"] as? String == "final")
+        #expect(live.events(of: "t2").count == 1)
+    }
+
+    @Test("a cancelled turn leaves nothing in its session's transcript")
+    func a_cancelled_turn_leaves_no_trace() async throws {
+        guard let live = try await Self.liveWithModel("a_cancelled_turn_leaves_no_trace") else { return }
+        for session in ["plain", "stopped"] {
+            try live.send([Self.turn("\(session)-first", session, Self.short)])
+            _ = try #require(await live.ends("\(session)-first"))
+        }
+        try live.send([Self.turn("gone", "stopped", Self.long)])
+        _ = try #require(await live.waits(90, for: "gone", ["delta"]))
+        try live.send([["id": "x", "op": "cancel", "target": "gone"]])
+        #expect(await live.ends("gone")?["code"] as? String == "cancelled")
+        var read: [Int] = []
+        for session in ["plain", "stopped"] {
+            try live.send([Self.turn("\(session)-last", session, Self.short)])
+            let last = try #require(await live.ends("\(session)-last"))
+            read.append(try #require(last["inputTokens"] as? Int, "\(last)"))
+        }
+        #expect(read[0] == read[1] && read[0] > 0, "input tokens: \(read)")
+    }
+
+    @Test("turns over the limit are refused by name, and a cancel is still read")
+    func too_many_turns_are_refused_by_name() async throws {
+        guard let live = try await Self.liveWithModel("too_many_turns_are_refused_by_name") else { return }
+        try live.send([Self.turn("t0", "s0", Self.long)])
+        _ = try #require(await live.waits(90, for: "t0", ["delta"]))
+        try live.send((1...Lane.maxWaiting + 1).map { Self.turn("t\($0)", "s\($0)", Self.short) })
+        let refused = await live.ends("t\(Lane.maxWaiting + 1)", within: Self.promptly)
+        #expect(refused?["code"] as? String == "bridge_busy", "\(String(describing: refused))")
+        try live.send([["id": "x", "op": "cancel", "target": "t0"]])
+        #expect(await live.ends("t0", within: Self.promptly)?["code"] as? String == "cancelled")
+        #expect(await live.ends("t1")?["event"] as? String == "final")
+    }
+
     @Test("a malformed line is one error event, and the loop survives it")
     func malformedLineSurvives() throws {
         let url = try Self.bridgeURL()
