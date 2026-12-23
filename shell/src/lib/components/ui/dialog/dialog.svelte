@@ -11,6 +11,7 @@
 	import { mergeProps, normalizeProps, portal, useMachine } from '@zag-js/svelte';
 	import { XIcon } from '#lib/icons.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
 	import { cn } from '#lib/utils.js';
 	import type { Snippet } from 'svelte';
 
@@ -33,10 +34,11 @@
 	} = $props();
 
 	const uid = $props.id();
+	const held = pageHeld();
 	const service = useMachine(dialog.machine, {
 		id: uid,
 		get open() {
-			return open;
+			return open && !held();
 		},
 		onOpenChange(details) {
 			open = details.open;

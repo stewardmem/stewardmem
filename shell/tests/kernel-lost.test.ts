@@ -1,13 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { armBearer, dropBearer } from '../src/lib/api/bootstrap';
 import { client } from '../src/lib/api/client';
 import { hasBearer } from '../src/lib/api/token';
 import en from '../src/lib/i18n/en.json';
+import { menuBar } from '../src/lib/shell/menu-bar.svelte';
+import { stopTalk, talk } from '../src/lib/shell/talk.svelte';
 import { shellRoot } from './fixtures';
+import ChatHost from './GatedChatHost.svelte';
+import PartsHost from './GatedPartsHost.svelte';
 import Host from './KernelGateHost.svelte';
 
 const TOKEN = 'the-page-bearer';
@@ -26,6 +30,7 @@ const core = vi.hoisted(() => ({
 	start: (async () => ({})) as () => Promise<Record<string, unknown>>,
 	token: (async () => null) as () => Promise<string | null>,
 	posture: {} as Record<string, unknown>,
+	answers: {} as Record<string, unknown>,
 	calls: [] as string[],
 	heard: new Map<string, (event: { payload: unknown }) => void>()
 }));
@@ -40,6 +45,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'kernel_wire_status') return { kind: 'unreachable' };
 		if (command === 'build_channel') return 'direct';
 		if (command === 'service_posture') return core.posture;
+		if (command in core.answers) return core.answers[command];
 		throw new Error(`unexpected command ${command}`);
 	})
 }));
@@ -50,6 +56,11 @@ vi.mock('@tauri-apps/api/event', () => ({
 		return () => core.heard.delete(name);
 	})
 }));
+
+const app = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: app.goto }));
+vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/state', () => ({ page: { url: new URL('http://127.0.0.1/'), params: {} } }));
 
 const ready = { state: 'ready', consentGranted: true, proven: true };
 const gone = { state: 'notRunning', consentGranted: true };
@@ -62,7 +73,9 @@ beforeEach(() => {
 	core.start = async () => ({ state: 'started', consentGranted: true, pid: 7 });
 	core.token = async () => TOKEN;
 	core.posture = { posture: 'app', url: null, chosen: true };
+	core.answers = {};
 	core.calls = [];
+	app.goto.mockClear();
 	core.heard.clear();
 });
 
@@ -71,8 +84,8 @@ afterEach(() => {
 	delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
-async function open() {
-	render(Host);
+async function open(draw: () => unknown = () => render(Host)) {
+	draw();
 	await waitFor(() => expect(core.heard.has('kernel://lost')).toBe(true));
 	const read = async (): Promise<string | null> => {
 		wire.mockClear();
@@ -90,6 +103,16 @@ const opened = () => screen.findByTestId('host-content');
 const retry = async () =>
 	userEvent.click(await screen.findByRole('button', { name: en['gate.refused.retry'] }));
 
+const composer = () => screen.getByTestId('chat-composer') as HTMLTextAreaElement;
+const behind = (element: Element) => element.closest<HTMLElement>('[hidden]')?.inert ?? false;
+const palette = () => document.querySelector('[data-slot="command-input"]');
+
+async function openChat() {
+	const page = await open(() => render(ChatHost));
+	await screen.findByTestId('chat-composer');
+	return page;
+}
+
 test('a_lost_kernel_drops_the_bearer', async () => {
 	const page = await open();
 	await opened();
@@ -101,7 +124,7 @@ test('a_lost_kernel_drops_the_bearer', async () => {
 	expect((await screen.findByRole('alert')).textContent).toBe(en['gate.refused.kernelLost']);
 	expect(screen.getByRole('heading').textContent?.trim()).toBe(en['gate.lost.heading']);
 	screen.getByText(EXIT);
-	expect(screen.queryByTestId('host-content')).toBeNull();
+	expect(behind(screen.getByTestId('host-content'))).toBe(true);
 
 	for (let round = 0; round < 2; round += 1) {
 		expect(await page.read()).toBe('unreachable');
@@ -136,6 +159,131 @@ test('a_kernel_found_running_after_a_loss_arms_the_page_too', async () => {
 	await retry();
 	await opened();
 	expect(await page.read()).toBe(`Bearer ${TOKEN}`);
+});
+
+test('text_not_yet_sent_is_there_again_after_retry', async () => {
+	const page = await openChat();
+	const typed = composer();
+	await userEvent.type(typed, 'half a thought');
+	expect(behind(typed)).toBe(false);
+
+	page.lose();
+	const stopped = await screen.findByTestId('kernel-refusal');
+	expect(composer(), 'the page is still there').toBe(typed);
+	expect(behind(typed)).toBe(true);
+	expect(screen.queryByRole('textbox'), 'a screen reader does not find it').toBeNull();
+	expect(document.activeElement, 'the keyboard is with the stopped screen').toBe(stopped);
+	expect(behind(stopped)).toBe(false);
+
+	core.status = gone;
+	core.start = async () => ({ state: 'refused', kind: 'spawnFailed', consentGranted: true });
+	await retry();
+	await screen.findByText(en['gate.refused.spawnFailed']);
+	expect(composer(), 'a failed Retry keeps it too').toBe(typed);
+	expect(behind(typed)).toBe(true);
+	expect(document.activeElement).toBe(screen.getByTestId('kernel-refusal'));
+
+	core.start = async () => ({ state: 'started', consentGranted: true, pid: 8 });
+	await retry();
+	await waitFor(() => expect(behind(typed)).toBe(false));
+	expect(screen.queryByTestId('kernel-refusal')).toBeNull();
+	expect(composer()).toBe(typed);
+	expect(typed.value).toBe('half a thought');
+	await waitFor(() => expect(document.activeElement).toBe(typed));
+});
+
+test('a_page_behind_the_stopped_screen_sends_nothing_and_answers_no_key', async () => {
+	const page = await openChat();
+	await userEvent.type(composer(), 'half a thought');
+	await waitFor(() => expect(wire).toHaveBeenCalled());
+	page.lose();
+	await screen.findByTestId('kernel-refusal');
+	await waitFor(() => expect(core.calls).toContain('talk_stop'));
+	wire.mockClear();
+	core.calls = [];
+
+	await fireEvent.keyDown(composer(), { key: 'Enter', metaKey: true });
+	await fireEvent.submit(composer().closest('form') as HTMLFormElement);
+	await fireEvent.keyDown(window, { key: 'k', metaKey: true });
+	await fireEvent.focus(window);
+	core.heard.get('settings://open')?.({ payload: null });
+	expect(await page.read()).toBe('unreachable');
+
+	expect(wire).not.toHaveBeenCalled();
+	expect(core.calls, 'only the read above reached the core').toEqual(['kernel_wire_status']);
+	expect(app.goto).not.toHaveBeenCalled();
+	expect(composer().value).toBe('half a thought');
+	expect(screen.queryAllByTestId('chat-turn')).toEqual([]);
+
+	await retry();
+	await waitFor(() => expect(behind(composer())).toBe(false));
+	expect(palette(), 'the shortcut was not kept for later').toBeNull();
+	expect(composer().value).toBe('half a thought');
+	await waitFor(() => expect(wire, 'the frame reads its facts again').toHaveBeenCalled());
+});
+
+test('a_dialog_left_open_does_not_cover_the_stopped_screen', async () => {
+	const page = await openChat();
+	await fireEvent.keyDown(window, { key: 'k', metaKey: true });
+	await waitFor(() => expect(palette()).not.toBeNull());
+	await waitFor(() => expect(document.body.style.pointerEvents).toBe('none'));
+
+	page.lose();
+	const stopped = await screen.findByTestId('kernel-refusal');
+	await waitFor(() => expect(palette()).toBeNull());
+	await waitFor(() => expect(document.body.style.pointerEvents).toBe(''));
+	expect(stopped.closest('[aria-hidden="true"]')).toBeNull();
+	within(stopped).getByRole('button', { name: en['gate.refused.retry'] });
+
+	await retry();
+	await waitFor(() => expect(palette()).not.toBeNull());
+	await userEvent.keyboard('{Escape}');
+	await waitFor(() => expect(palette()).toBeNull());
+});
+
+test('a_question_left_open_waits_with_the_page', async () => {
+	const page = await open(() => render(PartsHost, { asking: true }));
+	await screen.findByRole('dialog');
+	page.lose();
+	await screen.findByTestId('kernel-refusal');
+	await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	await retry();
+	await screen.findByRole('dialog');
+});
+
+test('an_answer_being_read_aloud_stops_when_the_kernel_is_lost', async () => {
+	core.answers = { speak: true, is_speaking: true };
+	const page = await open(() => render(PartsHost));
+	await userEvent.click(await screen.findByTestId('chat-read'));
+	await waitFor(() => expect(core.calls).toContain('is_speaking'));
+	expect(core.calls).not.toContain('stop_speaking');
+	page.lose();
+	await waitFor(() => expect(core.calls).toContain('stop_speaking'));
+});
+
+test('the_word_about_the_menu_bar_still_shows_over_the_stopped_screen', async () => {
+	const page = await openChat();
+	page.lose();
+	await screen.findByTestId('kernel-refusal');
+	menuBar.open = true;
+	await screen.findByTestId('resident-notice-ok');
+	menuBar.open = false;
+	await waitFor(() => expect(screen.queryByTestId('resident-notice-ok')).toBeNull());
+});
+
+test('the_microphone_is_let_go_when_the_kernel_is_lost', async () => {
+	core.answers = { talk_available: true, talk_listen: true };
+	const page = await openChat();
+	try {
+		await userEvent.click(await screen.findByTestId('chat-talk'));
+		await waitFor(() => expect(core.calls).toContain('talk_listen'));
+		expect(core.calls).not.toContain('talk_stop');
+		page.lose();
+		await waitFor(() => expect(core.calls).toContain('talk_stop'));
+		expect(talk.phase).toBe('off');
+	} finally {
+		stopTalk();
+	}
 });
 
 test('a_token_on_its_way_when_the_kernel_is_lost_is_not_kept', async () => {

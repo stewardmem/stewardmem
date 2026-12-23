@@ -66,6 +66,7 @@
 		startNewConversation
 	} from '#lib/shell/frame.svelte.js';
 	import { navEntries, resolveStatusContext } from '#lib/extensions/registry.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
 
 	let paletteOpen = $state(false);
 	// The settings is a PAGE (/settings — the ChatGPT-desktop shape); the
@@ -73,6 +74,7 @@
 	// event, and the palette all NAVIGATE.
 
 	let { children } = $props();
+	const held = pageHeld();
 	const side = $derived(sideChat());
 	const term = $derived(terminalShown() && terminal.entries.length > 0);
 
@@ -82,6 +84,7 @@
 	});
 
 	function onKeydown(event: KeyboardEvent): void {
+		if (held()) return;
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
 			event.preventDefault();
 			paletteOpen = !paletteOpen;
@@ -368,7 +371,7 @@
 		void (async () => {
 			const { listen } = await import('@tauri-apps/api/event');
 			const unSettings = await listen('settings://open', () => {
-				goto(resolve('/settings'));
+				if (!held()) goto(resolve('/settings'));
 			});
 			const unSurfaces = await listen<{ surface: string; visible: boolean }>(
 				'surfaces://toggle',
@@ -389,6 +392,12 @@
 			unlisten?.();
 		};
 	});
+
+	function onFocus(): void {
+		if (held()) return;
+		void refreshQueue();
+		void refreshSessions();
+	}
 
 	function runItem(run: () => void): void {
 		paletteOpen = false;
@@ -521,7 +530,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={onKeydown} onfocus={() => { void refreshQueue(); void refreshSessions(); }} />
+<svelte:window onkeydown={onKeydown} onfocus={onFocus} />
 
 <div
 	data-slot="app-shell"

@@ -18,6 +18,7 @@
 	import { richText, spokenText } from '#lib/chat/answer-text.js';
 	import { copyText } from '#lib/shell/clipboard.js';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
 	import { relativeTime } from '#lib/shell/relative-time.js';
 	import { isReading, readAloud, stopReading } from '#lib/shell/speech.svelte.js';
 
@@ -49,6 +50,10 @@
 
 	const voice = Symbol('voice');
 	const reading = $derived(isReading(voice));
+	const held = pageHeld();
+	$effect(() => {
+		if (held()) stopReading(voice);
+	});
 	$effect(() => () => {
 		clearTimeout(timer);
 		stopReading(voice);

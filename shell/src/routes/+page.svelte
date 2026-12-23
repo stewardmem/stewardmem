@@ -87,6 +87,7 @@
 	import { isPinned, togglePin } from '#lib/shell/pins.svelte.js';
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
 	import {
 		currentActiveKey,
 		noteFinal
@@ -246,6 +247,7 @@
 		}
 	}
 
+	const held = pageHeld();
 	let composer = $state('');
 	/** The composer's phase (plan 25 §4): `asking` is pre-grounding, `streaming`
 	 * from the grounding event to the terminal. `idle` is the only phase the
@@ -565,7 +567,7 @@
 	/** Send the composer, a passage to answer from memory, or a spoken question. */
 	async function send(memory?: string, spoken?: string): Promise<void> {
 		const query = memory ?? spoken ?? composer.trim();
-		if (query.length === 0 || streamPhase !== 'idle') return;
+		if (query.length === 0 || streamPhase !== 'idle' || held()) return;
 		if (memory === undefined && spoken === undefined) composer = '';
 		const id = nextId++;
 		// The PENDING arm is rendered rather than showing nothing, so a turn is
@@ -738,6 +740,9 @@
 	let canTalk = $state(false);
 	$effect(() => {
 		void talkAvailable(currentLocaleCode()).then((yes) => (canTalk = yes));
+	});
+	$effect(() => {
+		if (held()) stopTalk();
 	});
 	onDestroy(stopTalk);
 

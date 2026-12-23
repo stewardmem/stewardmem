@@ -7,11 +7,13 @@
 	// In the PWA build there is no Tauri runtime: the serving origin owns the
 	// wire and the gate bypasses immediately. It never invokes a command and
 	// never blocks the page.
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { armBearer, dropBearer } from '#lib/api/bootstrap.js';
 	import { startAppKernel, START_LIMIT_MS, START_POLL_MS } from '#lib/shell/app-kernel.js';
+	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 	import { onKernelLost } from '#lib/shell/kernel-lost.js';
+	import { holdPageWhile } from '#lib/shell/page-held.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
@@ -84,7 +86,12 @@
 
 	let gate = $state<GateState>({ phase: 'checking' });
 	let external = false;
+	let held = $state(false);
+	let lastFocus: HTMLElement | null = null;
+	let stopped = $state<HTMLElement | null>(null);
 	let panel = $state<HTMLDivElement | null>(null);
+
+	holdPageWhile(() => held);
 
 	function inTauri(): boolean {
 		return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -93,12 +100,19 @@
 	function open(): void {
 		armBearer();
 		gate = { phase: 'ready' };
+		if (!held) return;
+		held = false;
+		noteCredentialChange();
+		void tick().then(() => lastFocus?.focus());
 	}
 
 	function lose(exit: string): void {
 		if (external) return;
 		dropBearer();
-		if (gate.phase === 'ready') gate = { phase: 'refused', kind: 'kernelLost', lastError: exit };
+		if (gate.phase !== 'ready') return;
+		lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		held = true;
+		gate = { phase: 'refused', kind: 'kernelLost', lastError: exit };
 	}
 
 	function refusalText(kind: string): string {
@@ -513,6 +527,10 @@
 		}
 	});
 
+	$effect(() => {
+		if (held) stopped?.focus();
+	});
+
 	onMount(() => {
 		void check();
 		const listening = onKernelLost(lose);
@@ -520,9 +538,10 @@
 	});
 </script>
 
-{#if gate.phase === 'ready'}
-	{@render children()}
-{:else if gate.phase === 'consent'}
+{#if held || gate.phase === 'ready'}
+	<div hidden={held} inert={held}>{@render children()}</div>
+{/if}
+{#if gate.phase === 'consent'}
 	<div class="fixed inset-0 z-50 flex items-center justify-center bg-background p-6">
 		<div
 			bind:this={panel}
@@ -675,7 +694,12 @@
 		</div>
 	</div>
 {:else if gate.phase === 'refused'}
-	<main class="mx-auto w-full max-w-2xl px-5 py-10" data-testid="kernel-refusal">
+	<main
+		bind:this={stopped}
+		tabindex="-1"
+		class="mx-auto w-full max-w-2xl px-5 py-10 outline-none"
+		data-testid="kernel-refusal"
+	>
 		<h1 class="text-lg font-semibold">
 			{gate.kind === 'kernelLost' ? m['gate.lost.heading']() : m['gate.refused.heading']()}
 		</h1>
@@ -730,7 +754,7 @@
 			<Button onclick={() => void check()}>{m['gate.refused.retry']()}</Button>
 		</div>
 	</main>
-{:else}
+{:else if gate.phase !== 'ready'}
 	<main class="mx-auto w-full max-w-2xl px-5 py-10" aria-busy="true" data-testid="kernel-starting">
 		<p class="text-sm text-muted-foreground">
 			{gate.phase === 'checking'

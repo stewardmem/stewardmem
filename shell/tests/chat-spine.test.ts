@@ -1315,7 +1315,14 @@ describe('the envelope law', () => {
 		// again, the stopped screen, and 2 keys × five locales → 1_881_505
 		// (+879, of which 425 came with the diagram that loads nothing from
 		// outside), measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_881_505;
+		//
+		// AND AGAIN (2026-12-23, text not yet sent outlives its kernel): the
+		// page kept mounted, hidden and inert behind the stopped screen, the
+		// focus given to that screen and back, the shortcuts, dialogs, Talk
+		// and reading aloud that wait or stop meanwhile, and the 258 of the
+		// token the store edition makes itself → 1_882_210 (+705), measured
+		// on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_882_210;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

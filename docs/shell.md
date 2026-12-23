@@ -666,7 +666,10 @@ install of the background service.
 When a kernel the app started ends by itself, the core sees it within a fifth of
 a second and tells the page once. The page drops the credential from its memory,
 shows **The local kernel stopped** with how it ended, and sends nothing until a
-kernel is started or found again with **Retry**. A stop on purpose does not count:
+kernel is started or found again with **Retry**. What was on the page stays there
+behind that screen, hidden and out of reach of the keyboard and a screen reader, so
+text typed and not yet sent is there again after **Retry**; Talk and reading aloud
+stop. A stop on purpose does not count:
 quitting, changing how StewardMem runs, or the restart after a setting that needs
 one. The app does not watch a kernel it did not start itself, the background
 service included; there the proof before each request holds the credential back.
