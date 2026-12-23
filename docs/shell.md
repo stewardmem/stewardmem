@@ -649,10 +649,18 @@ The program gets none of the app's environment.
 
 ## Testing
 
-Seven Playwright lanes cover the shell end to end against a real kernel
-(`shell/e2e/`): the chat spine, decisions, the import posture, the palette,
-sessions, the trace viewer, and the WebKit engine. `pnpm test` runs the unit
-pins; `pnpm test:e2e` runs the lanes.
+The Playwright lanes in `shell/e2e/` cover the shell end to end against a real
+kernel: the chat spine, decisions, `stewardmem://` links, folders, the import
+posture, jobs, the copy as files, the palette, sessions, the system surfaces,
+Today, the trace viewer, and the WebKit engine. `pnpm test` runs the unit pins;
+`pnpm test:e2e` runs the lanes.
+
+Three tests hold that text from outside stays text. A capture link that carries
+markup fills the composer with those characters and runs nothing. A diagram
+whose label carries `onclick`, or whose link is `javascript:`, is drawn without
+either, also when the diagram asks for looser settings. And the policy built
+into the page names the same sources as the app's own, in both editions, apart
+from the app's own bridge.
 
 `scripts/witness-macos.sh` starts the clean macOS 27.3 virtual machine the
 system features are checked on and prints its address; `check` also confirms

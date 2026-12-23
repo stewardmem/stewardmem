@@ -1595,6 +1595,75 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
     }
 }
 
+#[test]
+fn the_meta_policy_and_the_config_policy_agree() {
+    let script = include_str!("../../scripts/inject-csp.mjs");
+    let between = |from: &str, to: &str| {
+        let (_, rest) = script.split_once(from).expect(from);
+        rest.split_once(to).expect(to).0
+    };
+    let default_ports = between("process.env.SHELL_KERNEL_PORTS || '", "'");
+    let origin = between("kernelPorts.map((port) => `", "${port}`");
+    let own_scripts = between("const scriptSrc = [\"", "\"");
+    let directives = between("const directives = [", "].join('; ')");
+
+    let base: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("config JSON");
+    let store: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.appstore.conf.json")).expect("overlay JSON");
+    let command = |config: &serde_json::Value| {
+        config["build"]["beforeBuildCommand"]
+            .as_str()
+            .expect("a build command")
+            .to_string()
+    };
+    let policy = |config: &serde_json::Value| {
+        config["app"]["security"]["csp"]
+            .as_object()
+            .expect("a policy")
+            .clone()
+    };
+    let mut store_policy = policy(&base);
+    store_policy.extend(policy(&store));
+
+    for (channel, command, config) in [
+        ("direct", command(&base), policy(&base)),
+        ("store", command(&store), store_policy),
+    ] {
+        let origins: Vec<String> = command
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("SHELL_KERNEL_PORTS="))
+            .unwrap_or(default_ports)
+            .split(',')
+            .map(|port| format!("{origin}{port}"))
+            .collect();
+        let meta: std::collections::BTreeMap<String, String> = directives
+            .lines()
+            .map(|line| line.trim().trim_end_matches(',').trim_matches(['"', '`']))
+            .filter(|directive| !directive.is_empty())
+            .map(|directive| {
+                let (name, sources) = directive.split_once(' ').expect("a name and its sources");
+                let sources = sources
+                    .replace("${kernelOrigins}", &origins.join(" "))
+                    .replace("${scriptSrc}", own_scripts);
+                (name.to_string(), sources)
+            })
+            .collect();
+        let config: std::collections::BTreeMap<String, String> = config
+            .into_iter()
+            .map(|(name, sources)| {
+                let sources = sources.as_str().expect("sources");
+                (name, sources.replace(" ipc: http://ipc.localhost", ""))
+            })
+            .collect();
+        assert_eq!(meta, config, "{channel}");
+        assert!(
+            meta["connect-src"].ends_with(&origins.join(" ")),
+            "{channel}"
+        );
+    }
+}
+
 /// §2 row 9 — the PRIVACY MANIFEST: tracking false, nothing collected, and
 /// the required-reason rows for the APIs the app bundle's own processes
 /// call (C617.1: the size, mode and date of files in the app container).
