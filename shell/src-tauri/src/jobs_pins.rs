@@ -2,9 +2,10 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use crate::jobs::{self, Decoder, Job, JobStream, JobStreamError};
+use crate::jobs::{self, Attempt, Decoder, Job, JobStream, JobStreamError};
 use crate::lines::MAX_LINE_BYTES;
 use crate::sidecar::{OWN_PORTS, PORT};
+use std::time::Duration;
 
 const JOB: &str = r#"{"id":"3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53","kind":"reindex","state":"running","phase":"embed","done":3,"total":9,"message":"","source":"api","error":"","created_at":1,"updated_at":2,"finished_at":null}"#;
 const STREAM_HEAD: &str =
@@ -236,4 +237,114 @@ fn the_snapshot_keeps_the_newest_state_of_each_job_and_at_most_200() {
     assert_eq!(kept.len(), 200);
     assert!(kept.iter().all(|job| job.id != first.id));
     assert_eq!(kept[0].id, "00000249-0000-4000-8000-000000000000");
+}
+
+fn attempt(end: JobStreamError, admitted: bool) -> Attempt {
+    Attempt { end, admitted }
+}
+
+fn secs(waits: &[Duration]) -> Vec<u64> {
+    waits.iter().map(Duration::as_secs).collect()
+}
+
+/// A stream that closes while the kernel still answers comes back after
+/// 1, 2, 4 and 8 s, then every 10 s, and the wait starts again at 1 s after
+/// the kernel admitted it.
+#[test]
+fn a_closed_job_stream_comes_back_with_a_bounded_backoff() {
+    let mut ends = vec![
+        attempt(JobStreamError::Closed, true),
+        attempt(JobStreamError::Unreachable, false),
+        attempt(JobStreamError::Unreachable, false),
+        attempt(JobStreamError::Refused, false),
+        attempt(JobStreamError::Unreachable, false),
+        attempt(JobStreamError::Unreachable, false),
+        attempt(JobStreamError::Closed, true),
+        attempt(JobStreamError::Unauthorized, false),
+    ]
+    .into_iter();
+    let mut waits = Vec::new();
+    let end = jobs::follow_with_retry(
+        &mut || ends.next().expect("an attempt"),
+        &mut || true,
+        &mut |wait| waits.push(wait),
+    );
+    assert_eq!(end, JobStreamError::Unauthorized);
+    assert_eq!(secs(&waits), [1, 2, 4, 8, 10, 10, 1]);
+}
+
+/// A refused bearer or a frame the decoder refuses stops at once: retrying
+/// would repeat it.
+#[test]
+fn a_refused_bearer_or_a_bad_frame_is_not_retried() {
+    for end in [
+        JobStreamError::Unauthorized,
+        JobStreamError::FrameTooLarge,
+        JobStreamError::FrameInvalid,
+    ] {
+        let mut attempts = 0;
+        let got = jobs::follow_with_retry(
+            &mut || {
+                attempts += 1;
+                attempt(end, true)
+            },
+            &mut || true,
+            &mut |_| panic!("no retry after {end:?}"),
+        );
+        assert_eq!((got, attempts), (end, 1));
+    }
+}
+
+/// While the kernel is silent (a restart), the stream keeps trying for up to
+/// two minutes of silence, then stops and says so.
+#[test]
+fn a_silent_kernel_is_waited_for_two_minutes_then_the_stream_stops() {
+    let mut waits = Vec::new();
+    let end = jobs::follow_with_retry(
+        &mut || attempt(JobStreamError::Unreachable, false),
+        &mut || false,
+        &mut |wait| waits.push(wait),
+    );
+    assert_eq!(end, JobStreamError::Unreachable);
+    let silent: Duration = waits.iter().sum();
+    assert!(silent >= jobs::SILENT_LIMIT, "{silent:?}");
+    assert!(silent < jobs::SILENT_LIMIT + jobs::RETRY_CAP, "{silent:?}");
+
+    let mut answers = [false, false, false, true].into_iter().cycle();
+    let mut tries = 0;
+    let end = jobs::follow_with_retry(
+        &mut || {
+            tries += 1;
+            if tries > 40 {
+                attempt(JobStreamError::Unauthorized, false)
+            } else {
+                attempt(JobStreamError::Unreachable, false)
+            }
+        },
+        &mut || answers.next().expect("answer"),
+        &mut |_| {},
+    );
+    assert_eq!(
+        end,
+        JobStreamError::Unauthorized,
+        "a kernel that answers again resets the silence"
+    );
+}
+
+#[test]
+fn every_restart_outcome_reopens_the_job_stream() {
+    let lib = include_str!("lib.rs");
+    let import = include_str!("import.rs");
+    let rerank_command = lib
+        .split("async fn rerank_set_enabled(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the rerank command");
+    assert!(rerank_command.contains("rejoin_jobs("), "{rerank_command}");
+    let restart = import
+        .split("fn restart_kernel(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("restart_kernel");
+    assert!(restart.contains("rejoin_jobs("), "{restart}");
 }

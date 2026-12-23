@@ -1,7 +1,7 @@
 import { readJobs, type Job } from '#lib/api/jobs.js';
 import { native } from '#lib/shell/native.js';
 
-type JobEvent = { kind: 'job'; job: Job } | { kind: 'ended'; code: string };
+type JobEvent = { kind: 'open' } | { kind: 'job'; job: Job } | { kind: 'ended'; code: string };
 
 const MAX_JOBS = 200;
 
@@ -24,7 +24,9 @@ class Jobs {
 		if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return () => {};
 		const { listen } = await import('@tauri-apps/api/event');
 		return listen<JobEvent>('job', ({ payload }) => {
-			if (payload.kind === 'job') {
+			if (payload.kind === 'open') {
+				this.ended = null;
+			} else if (payload.kind === 'job') {
 				this.ended = null;
 				this.keep(payload.job);
 			} else {

@@ -58,6 +58,7 @@ impl JobStreamError {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JobEvent {
+    Open,
     Job { job: Job },
     Ended { code: &'static str },
 }
@@ -202,6 +203,66 @@ pub fn follow(port: u16, bearer: &str, mut sink: impl FnMut(Job)) -> JobStreamEr
     })
 }
 
+pub const RETRY_FIRST: Duration = Duration::from_secs(1);
+pub const RETRY_CAP: Duration = Duration::from_secs(10);
+pub const SILENT_LIMIT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    pub end: JobStreamError,
+    pub admitted: bool,
+}
+
+pub fn follow_with_retry(
+    attempt: &mut dyn FnMut() -> Attempt,
+    healthy: &mut dyn FnMut() -> bool,
+    sleep: &mut dyn FnMut(Duration),
+) -> JobStreamError {
+    let mut wait = RETRY_FIRST;
+    let mut silent = Duration::ZERO;
+    loop {
+        let Attempt { end, admitted } = attempt();
+        if matches!(
+            end,
+            JobStreamError::Unauthorized
+                | JobStreamError::FrameTooLarge
+                | JobStreamError::FrameInvalid
+        ) {
+            return end;
+        }
+        if admitted {
+            wait = RETRY_FIRST;
+        }
+        if healthy() {
+            silent = Duration::ZERO;
+        } else if silent >= SILENT_LIMIT {
+            return end;
+        } else {
+            silent += wait;
+        }
+        sleep(wait);
+        wait = (wait * 2).min(RETRY_CAP);
+    }
+}
+
+pub fn follow_once(
+    port: u16,
+    bearer: &str,
+    sink: &mut dyn FnMut(Job),
+    opened: &mut dyn FnMut(),
+) -> Attempt {
+    let mut decoder = Decoder::default();
+    let mut admitted = false;
+    let end = follow_path(port, bearer, "/jobs/events", |bytes| {
+        if !admitted {
+            admitted = true;
+            opened();
+        }
+        decoder.feed(bytes, &mut |job| sink(job))
+    });
+    Attempt { end, admitted }
+}
+
 pub fn follow_path(
     port: u16,
     bearer: &str,
@@ -315,10 +376,27 @@ pub fn ensure(app: &AppHandle, channel: &str) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        let end = follow(port, &bearer, |job| {
-            app.state::<JobStream>().keep(job.clone());
-            emitted(&app, JobEvent::Job { job });
-        });
+        let probe_timeout = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
+        let end = follow_with_retry(
+            &mut || {
+                follow_once(
+                    port,
+                    &bearer,
+                    &mut |job| {
+                        app.state::<JobStream>().keep(job.clone());
+                        emitted(&app, JobEvent::Job { job: job.clone() });
+                    },
+                    &mut || emitted(&app, JobEvent::Open),
+                )
+            },
+            &mut || {
+                matches!(
+                    sidecar::probe(port, probe_timeout),
+                    sidecar::ProbeOutcome::Probe(_)
+                )
+            },
+            &mut std::thread::sleep,
+        );
         let state = app.state::<JobStream>();
         state
             .unauthorized

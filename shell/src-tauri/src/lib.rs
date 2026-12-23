@@ -376,6 +376,10 @@ async fn clear_kernel_token() -> Result<(), String> {
         .map_err(|e| e.code().to_string())
 }
 
+pub(crate) fn rejoin_jobs(app: &tauri::AppHandle) {
+    jobs::ensure(app, build_channel());
+}
+
 fn follow_jobs(app: &tauri::AppHandle, status: &sidecar::StatusDto) {
     if status.state == "ready" {
         jobs::ensure(app, build_channel());
@@ -658,7 +662,9 @@ async fn rerank_set_enabled(
 ) -> Result<rerank::RerankOutcomeDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<sidecar::KernelState>();
-        rerank::rerank_set_enabled(&app, state.inner(), enable)
+        let outcome = rerank::rerank_set_enabled(&app, state.inner(), enable);
+        rejoin_jobs(&app);
+        outcome
     })
     .await
     .map_err(|error| format!("rerank_set_enabled task failed: {error}"))
