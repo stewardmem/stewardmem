@@ -115,14 +115,14 @@
 					bind:value={tokenInput}
 				/>
 				<Button onclick={saveToken}>{m["settings.token.save"]()}</Button>
+				<Button variant="outline" onclick={clearToken}>
+					{m["settings.token.clear"]()}
+				</Button>
 			{:else if channel === 'mas'}
 				<Button aria-describedby="setting-token-hint" onclick={() => rotate('rotate_kernel_token')}>
 					{m["settings.token.rotate"]()}
 				</Button>
 			{/if}
-			<Button variant="outline" onclick={clearToken}>
-				{m["settings.token.clear"]()}
-			</Button>
 		</div>
 		<p id="setting-token-hint" class="text-xs text-muted-foreground">
 			{channel === 'mas' ? m["settings.token.rotate.hint"]() : m["settings.token.hint"]()}

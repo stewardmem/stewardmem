@@ -522,8 +522,8 @@ worker on port 8799; the WebKit project remains the static no-bypass CSP leg.
   (`BRAIN_TOKEN_FILE`, `AUTH_TOKEN`, …) are NEVER read by the shell: that is
   the privilege boundary, not a naming preference. The Settings dialog writes
   and clears the keychain item through `store_kernel_token` /
-  `clear_kernel_token` (the App Store edition refuses a token from the page and
-  makes its own with `rotate_kernel_token`), and every keychain access runs on the blocking pool so
+  `clear_kernel_token` (the App Store edition refuses a token from the page,
+  makes its own with `rotate_kernel_token` and offers no Clear), and every keychain access runs on the blocking pool so
   a system prompt cannot freeze the UI. In the PWA build the operator's serving
   origin still calls `setBearer` from its own bootstrap, and the keychain
   section does not exist. The webview holds the token in memory only; never

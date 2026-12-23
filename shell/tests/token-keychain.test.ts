@@ -290,6 +290,7 @@ test('the_store_edition_makes_its_own_token_and_takes_none', async () => {
 	screen.getByText(en['settings.token.rotate.hint']);
 	expect(screen.queryByLabelText(en['settings.token.label'])).toBeNull();
 	expect(screen.queryByRole('button', { name: en['settings.token.save'] })).toBeNull();
+	expect(screen.queryByRole('button', { name: en['settings.token.clear'] })).toBeNull();
 
 	await user.click(renew);
 	expect(await screen.findByText(en['settings.token.rotated'])).toBeTruthy();

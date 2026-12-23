@@ -128,10 +128,11 @@ Settings is a full page at `/settings`, with three categories:
 
 The kernel token section appears only in the desktop app, where the app can
 hold it; the web seat never asks for it in-page. The direct edition takes a
-pasted token there, because its kernel may be one you run yourself. The App Store
-edition takes none: **New token** has the app make one, keep it in the keychain
-and hand it to its kernel, and a token sent by the page is refused with
-`token_from_page_refused`.
+pasted token there, because its kernel may be one you run yourself, and
+**Clear token** removes it. The App Store edition takes none and offers no way to
+clear one: **New token** has the app make one, keep it in the keychain and hand
+it to its kernel in place of the last, and a token sent by the page is refused
+with `token_from_page_refused`.
 
 ## Languages and accessibility
 
