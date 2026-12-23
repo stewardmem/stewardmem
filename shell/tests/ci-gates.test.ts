@@ -99,7 +99,7 @@ test('shell_ci_contract_is_fail_closed_clean_runner_and_e2e_gated', () => {
 test('the_e2e_run_leaves_the_folder_a_kernel_serves_alone', () => {
 	const ignored = readFileSync(join(shellRoot, '.gitignore'), 'utf8').split('\n');
 	const viteConfig = readFileSync(join(shellRoot, 'vite.config.ts'), 'utf8');
-	expect(ignored).toContain('build-e2e/');
+	expect(ignored).toEqual(expect.arrayContaining(['build-e2e/', 'build-test/']));
 	expect(playwrightConfig).toContain("SHELL_BUILD_DIR: 'build-e2e'");
 	expect(playwrightConfig).toContain('vite preview --config e2e/preview.config.ts');
 	expect(viteConfig).toContain("pages: process.env.SHELL_BUILD_DIR || 'build'");

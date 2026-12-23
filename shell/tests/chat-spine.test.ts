@@ -948,7 +948,7 @@ describe('the envelope law', () => {
 		const { gzipSync } = await import('node:zlib');
 		const { readdirSync, statSync, rmSync } = await import('node:fs');
 		// THE CLEAR IS THE WHOLE GENERATED TREE (R0a, 2026-10-27): `.svelte-kit`
-		// and the adapter's `build/` are shared state, and the measured defect
+		// and the adapter's folder are shared state, and the measured defect
 		// class is a SECOND build on the same checkout (an operator's
 		// `pnpm build`, a second suite run) clearing `.svelte-kit/output`
 		// mid-build — the loser surfaces `ENOENT: scandir
@@ -961,8 +961,11 @@ describe('the envelope law', () => {
 		// generated intermediate state, never tracked.
 		const clearGenerated = (): void => {
 			rmSync(join(shellRoot, '.svelte-kit'), { recursive: true, force: true });
-			rmSync(join(shellRoot, 'build'), { recursive: true, force: true });
+			rmSync(join(shellRoot, 'build-test'), { recursive: true, force: true });
 		};
+		const servedAt = () =>
+			statSync(join(shellRoot, 'build', 'index.html'), { throwIfNoEntry: false })?.mtimeMs;
+		const before = servedAt();
 		// THE BUILD MUST SEE THE LANE'S OWN ENVIRONMENT: inherited `VITEST` /
 		// `NODE_ENV=test` flip vite's resolve conditions and produce a SMALLER,
 		// DIFFERENT bundle (39 files / 226 KB vs 45 files / 203 KB — measured),
@@ -974,6 +977,7 @@ describe('the envelope law', () => {
 			if (key === 'VITEST' || key === 'NODE_ENV' || key === 'VITEST_POOL_ID') continue;
 			cleanEnv[key] = value;
 		}
+		cleanEnv['SHELL_BUILD_DIR'] = 'build-test';
 		// And run it at LOW scheduler priority: a six-second build inside a
 		// vitest worker starves the other workers' quick shell-outs (one
 		// pre-existing 5 s-bounded pin timed out beside it once — the R135
@@ -997,7 +1001,8 @@ describe('the envelope law', () => {
 			clearGenerated();
 			build();
 		}
-		const dist = join(shellRoot, 'build', '_app');
+		expect(servedAt(), 'the folder a kernel serves is left alone').toBe(before);
+		const dist = join(shellRoot, 'build-test', '_app');
 		const jsFiles: string[] = [];
 		const walk = (dir: string): void => {
 			for (const entry of readdirSync(dir, { withFileTypes: true })) {

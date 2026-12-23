@@ -66,6 +66,7 @@ export default [
 		ignores: [
 			'build/',
 			'build-e2e/',
+			'build-test/',
 			'.svelte-kit/',
 			'src-tauri/target/',
 			'playwright-report/',

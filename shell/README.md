@@ -40,7 +40,8 @@ the preview origin in `CORS_ORIGINS` (the kernel's allowlist is explicit and
 loopback-guarded), and stops the kernel after the run. The playwright web
 server builds the page with the e2e origin as the API base into a gitignored
 folder of its own (`build-e2e/`, set by `SHELL_BUILD_DIR`) and serves that
-folder, so a run never replaces the `build/` a kernel is serving. The test
+folder, so a run never replaces the `build/` a kernel is serving. The size pin
+of `pnpm test` builds into `build-test/` the same way. The browser test
 context sets `bypassCSP` because the built page's strict CSP pins the default
 origin only — the pin itself is asserted by the WebKit spec on the page it is
 served.

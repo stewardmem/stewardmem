@@ -11,6 +11,7 @@
 	"exclude": [
 		"build",
 		"build-e2e",
+		"build-test",
 		".svelte-kit",
 		"node_modules",
 		"src-tauri"
