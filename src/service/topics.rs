@@ -44,11 +44,20 @@ pub fn screened(said: &[String]) -> Vec<String> {
     kept
 }
 
-pub fn keep(conn: &mut Connection, record: i64, topics: &[String], now: i64) -> Result<(), String> {
+pub fn keep(
+    conn: &mut Connection,
+    record: i64,
+    tagged: &str,
+    topics: &[String],
+    now: i64,
+) -> Result<(), String> {
     let failed = |error: rusqlite::Error| format!("{TOPICS_UNAVAILABLE}: {error}");
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(failed)?;
+    if untagged_text(&tx, record).map_err(failed)?.as_deref() != Some(tagged) {
+        return Ok(());
+    }
     for topic in topics {
         tx.execute(
             "INSERT INTO record_topics(record_id, topic, created_at) VALUES (?1, ?2, ?3)",

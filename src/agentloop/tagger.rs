@@ -39,12 +39,15 @@ where
     })
     .await?;
     let Some(text) = text else { return Ok(()) };
-    let said = topics::screened(&ask(text).await?);
+    let said = topics::screened(&ask(text.clone()).await?);
     if said.is_empty() {
         return Ok(());
     }
     let now = jiff::Timestamp::now().as_second();
-    on_store(pool, move |conn| topics::keep(conn, record, &said, now)).await
+    on_store(pool, move |conn| {
+        topics::keep(conn, record, &text, &said, now)
+    })
+    .await
 }
 
 async fn ask_the_helper(text: String) -> Result<Vec<String>, String> {
@@ -205,6 +208,53 @@ mod tests {
         .await;
         assert_eq!(told, Ok(()));
         assert_eq!(kept(&pool, id), ["Beans", "soil", "spring", "sun", "water"]);
+    }
+
+    #[tokio::test]
+    async fn a_record_that_is_no_longer_what_was_asked_about_gets_no_topics() {
+        let (pool, _dir) = store();
+        let erased = record(&pool, "Garden", "Plant the beans in May.", 0);
+        let rows = audits(&pool);
+        let told = tag(&pool, erased, |_| {
+            pool.get()
+                .expect("conn")
+                .execute("DELETE FROM knowledge WHERE id = ?1", [erased])
+                .expect("erased");
+            let next = record(&pool, "Tax", "The accountant wants the forms.", 0);
+            assert_eq!(next, erased, "the number is used again");
+            async { Ok(words(&["beans"])) }
+        })
+        .await;
+        assert_eq!(told, Ok(()));
+        assert!(kept(&pool, erased).is_empty());
+        assert_eq!(audits(&pool), rows);
+
+        for (change, id) in [
+            (
+                "UPDATE knowledge SET content = 'Something else.' WHERE id = ?1",
+                record(&pool, "Fence", "Paint it green.", 0),
+            ),
+            (
+                "UPDATE knowledge SET flagged = 1 WHERE id = ?1",
+                record(&pool, "Shed", "Mend the roof.", 0),
+            ),
+            (
+                "DELETE FROM knowledge WHERE id = ?1",
+                record(&pool, "Gate", "Oil the hinge.", 0),
+            ),
+        ] {
+            let told = tag(&pool, id, |_| {
+                pool.get()
+                    .expect("conn")
+                    .execute(change, [id])
+                    .expect(change);
+                async { Ok(words(&["fence"])) }
+            })
+            .await;
+            assert_eq!(told, Ok(()), "{change}");
+            assert!(kept(&pool, id).is_empty(), "{change}");
+        }
+        assert_eq!(audits(&pool), rows);
     }
 
     #[tokio::test]
