@@ -22,7 +22,12 @@ const TWIN = { real: 'ShellNativeKit27', stub: 'ShellNativeKit27Stub' };
 const ARCHIVE = `lib${KIT}.a`;
 const RECORD = 'NATIVE_PROVENANCE.json';
 const TRIPLE = 'arm64-apple-macos15.0';
-const NEWER_THAN_THE_FLOOR = ['ActivityKit.framework'];
+const ONLY_IN_THE_REAL_KIT = 'ActivityKit.framework';
+const NEWER_THAN_THE_FLOOR = [
+	ONLY_IN_THE_REAL_KIT,
+	'GeoToolbox.framework',
+	'_GeoToolbox_AppIntents.framework'
+];
 
 export class Refusal extends Error {
 	constructor(code, detail) {
@@ -195,9 +200,7 @@ export function verifyFailures({
 	if (!existsSync(path)) return [`native_kit_not_staged: ${path}`];
 	const record = JSON.parse(readFileSync(path, 'utf8'));
 	const failures = [];
-	const holdsTheNew = record.libraries.some((library) =>
-		NEWER_THAN_THE_FLOOR.some((name) => library.startsWith(name))
-	);
+	const holdsTheNew = record.libraries.some((library) => library.startsWith(ONLY_IN_THE_REAL_KIT));
 	const seen = new Set([
 		record.target,
 		holdsTheNew ? 'real' : 'stub',

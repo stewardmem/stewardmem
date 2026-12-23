@@ -343,11 +343,52 @@ follows no redirect, uses no proxy, reads at most 1 MiB and waits at most ten
 seconds. A record is a `RecordEntity`: the kernel's row id, the title (a record
 without one shows its topics), up to five topics and a date.
 
+Shortcuts and Siri have five actions: open a record, find a note, save a note,
+search in StewardMem (macOS 27) and add a dated journal entry (macOS 26). A
+shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
+record. A find answers with the title; with **Full answers** on, the core also
+hands the kit the text credential, and the answer adds at most the first 200
+characters of the person's own record. Everything saved goes to the review
+queue (`POST /ump/remember`): text, a link or a plain text file, together at
+most 10,000 characters. While the kernel starts, an action waits up to ten
+seconds and then says so.
+
 Topics come from the on-device model. After a record is saved or approved the
 kernel sends its first 2,000 characters to `brain-afm` once (`tag`, on the
 on-device tier only) and keeps the answer in `record_topics`. A refusal is
-`topics_unavailable`; it is not tried again and the record has no topics.
+`topics_unavailable`; it is not tried again and the record has no topics. The
+answer is kept only if the record still holds the text that was sent.
 Files imported in bulk are not tagged.
+
+### Records in Spotlight
+
+`shell/src-tauri/src/spotlight.rs` keeps this Mac's Spotlight index equal to
+the current records. It lists them the way the folder copy does (`GET
+/ump/manifest`, with the app's own credential), reads each new or changed one
+with the first system credential, and hands the kit its title, topics and date
+(`index.record`). A record that is no longer current is taken out
+(`index.remove`). It runs at launch, two seconds after a change, and every
+hour. A new record without topics is read once more after a minute, because
+the topics arrive after the save. Every record is written again after three
+weeks, before Spotlight drops it, or when macOS asks for it.
+
+With **Let Spotlight search the text of my records** on, the text credential
+adds the first 8 KiB of the text of the person's own records; text the kernel
+withholds is never indexed. Turning it off empties the index before anything
+else is written. With **Let Spotlight find my records** off the index is
+emptied and stays empty. Emptying needs no kernel, and it happens even when the
+text credential could not be revoked; `surface_set` then still answers with the
+revoke's failure. A run that is under way looks at the settings before every
+record and stops when they have changed.
+
+`spotlight_index.json` in the app data folder (mode 0600) holds the row ids
+and stamps that were written, no titles. The ids a run is about to write, and
+whether text goes with them, are saved there first, so a run that was cut short
+is cleaned up by the next one. When the kernel starts again with another port
+or token, the index and the kit follow it. When macOS says the app's quota is
+used up (`spotlight_quota`), text makes way for titles first; if titles do not
+fit either, the index keeps what it has until a record leaves. The capability
+receipt then names `spotlight_quota`.
 
 ### The native kit
 

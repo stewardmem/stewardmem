@@ -88,12 +88,34 @@ pub fn access_stop(id: &str) -> Result<(), NativeError> {
     call("access.stop", &json!({ "id": id })).map(|_| ())
 }
 
-pub fn surface_configure(port: u16, bearer: &str) -> Result<(), NativeError> {
-    call(
-        "surface.configure",
-        &json!({ "port": port, "bearer": bearer }),
-    )
-    .map(|_| ())
+pub fn surface_configure(
+    port: u16,
+    bearer: &str,
+    text_bearer: Option<&str>,
+) -> Result<(), NativeError> {
+    let mut told = json!({ "port": port, "bearer": bearer });
+    if let Some(text_bearer) = text_bearer {
+        told["text_bearer"] = json!(text_bearer);
+    }
+    call("surface.configure", &told).map(|_| ())
+}
+
+pub fn index_state() -> Result<bool, NativeError> {
+    call("index.state", &json!({}))?["reindex"]
+        .as_bool()
+        .ok_or_else(|| "native_out_invalid".into())
+}
+
+pub fn index_record(records: Vec<Value>) -> Result<(), NativeError> {
+    call("index.record", &json!({ "records": records })).map(|_| ())
+}
+
+pub fn index_remove(ids: &[i64]) -> Result<(), NativeError> {
+    call("index.remove", &json!({ "ids": ids })).map(|_| ())
+}
+
+pub fn index_clear() -> Result<(), NativeError> {
+    call("index.clear", &json!({})).map(|_| ())
 }
 
 pub fn buffers_alive() -> Result<u64, NativeError> {
@@ -144,8 +166,10 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(buffers_alive(), Err("unsupported_platform".into()));
     assert_eq!(bookmark_store("/"), Err("unsupported_platform".into()));
     assert_eq!(access_stop("a"), Err("unsupported_platform".into()));
+    assert_eq!(index_state(), Err("unsupported_platform".into()));
+    assert_eq!(index_clear(), Err("unsupported_platform".into()));
     assert_eq!(
-        surface_configure(1, "a"),
+        surface_configure(1, "a", None),
         Err("unsupported_platform".into())
     );
 }

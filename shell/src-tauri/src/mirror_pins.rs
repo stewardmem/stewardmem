@@ -703,7 +703,9 @@ fn a_record_file_is_its_owners_alone_and_a_widened_one_is_written_again() {
     fs::remove_dir_all(&base).ok();
 }
 
-fn stub(routes: Vec<(&'static str, String, String)>) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+pub(crate) fn stub(
+    routes: Vec<(&'static str, String, String)>,
+) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -1023,6 +1025,43 @@ fn the_change_stream_nudges_on_its_prelude_and_each_change_and_ends_on_a_denial(
         JobStreamError::Closed,
         "a runner that is gone ends the stream"
     );
+}
+
+#[test]
+fn a_follower_acts_on_the_kernel_that_runs_now_and_ends_with_it() {
+    let kernel = |port| Kernel {
+        port,
+        bearer: "shell-bearer".to_string(),
+    };
+    let denied = sse("event: revoked\ndata: {\"revoked\":true,\"at\":1}\n\n");
+    let held = std::sync::Arc::new(Mutex::new(Some(kernel(denied))));
+    let next = kernel(sse("event: pending\ndata: {}\n\n"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (acted, acts) = std::sync::mpsc::channel();
+    let current = held.clone();
+    let nudges = tx.clone();
+    let follower = std::thread::spawn(move || {
+        crate::mirror::follow_while(
+            move || current.lock().expect("kernel").clone(),
+            tx,
+            &rx,
+            |kernel| {
+                acted.send(kernel.port).ok();
+                None
+            },
+        );
+    });
+    let wait = std::time::Duration::from_secs(20);
+    assert_eq!(acts.recv_timeout(wait), Ok(denied));
+    let port = next.port;
+    *held.lock().expect("kernel") = Some(next);
+    nudges.send(Nudge::Launch).expect("a runner");
+    assert_eq!(acts.recv_timeout(wait), Ok(port));
+    assert_eq!(acts.recv_timeout(wait), Ok(port), "its own change stream");
+    *held.lock().expect("kernel") = None;
+    nudges.send(Nudge::Launch).expect("a runner");
+    follower.join().expect("the follower ends");
+    assert!(acts.try_recv().is_err());
 }
 
 #[test]

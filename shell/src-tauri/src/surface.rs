@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use crate::grants::{Store, read_capped};
 use crate::jobs;
 use crate::sidecar::{self, SidecarCommand};
+use crate::spotlight;
 use crate::token::{MAX_TOKEN_CHARS, normalize};
 
 pub(crate) const PRINCIPAL: &str = "stewardmem-surface";
@@ -35,6 +36,8 @@ const SETTINGS_FILE: &str = "surface.json";
 const MAX_SETTINGS_BYTES: usize = 1024;
 const MAX_DATA_ENTRIES: usize = 4_096;
 const STORE_UNKNOWN: &str = "surface_store_unknown";
+pub(crate) const KERNEL_DOWN: &str = "surface_kernel_down";
+pub(crate) const REFUSED: &str = "surface_refused";
 const TOKEN_UNREADABLE: &str = "surface_token_unreadable";
 const NOT_REVOKED: &str = "surface_text_not_revoked";
 const UNWRITABLE: &str = "surface_settings_unwritable";
@@ -146,6 +149,7 @@ pub(crate) fn bearer(path: &Path) -> Result<String, String> {
 pub(crate) struct Access {
     pub(crate) port: u16,
     pub(crate) bearer: String,
+    pub(crate) text_bearer: Option<String>,
 }
 
 pub(crate) fn access(
@@ -157,6 +161,10 @@ pub(crate) fn access(
     Ok(Access {
         port: port.ok_or(STORE_UNKNOWN)?,
         bearer: bearer(&data.join(TOKEN_FILE))?,
+        text_bearer: settings_in(data)
+            .full_answers
+            .then(|| text_token(data).and_then(|path| bearer(&path).ok()))
+            .flatten(),
     })
 }
 
@@ -377,38 +385,73 @@ impl Place {
     fn tell_the_kit(&self) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         let access = access(&self.store, port, &self.data)?;
-        brain_shell_native::surface_configure(access.port, &access.bearer)
-            .map_err(|error| error.code)
+        brain_shell_native::surface_configure(
+            access.port,
+            &access.bearer,
+            access.text_bearer.as_deref(),
+        )
+        .map_err(|error| error.code)
     }
 
-    fn apply(&self, wanted: Settings) -> Result<(), String> {
-        if !wanted.reads_text() {
-            save(&self.data, wanted)?;
-            return self.settle_text(false);
+    fn keep_the_index(&self, changed: bool) {
+        let port = jobs::dial_port(crate::channel(), sidecar::active_port());
+        if let (Ok(_), Some(port), Some(kernel)) = (&self.store, port, sidecar::Kernel::app()) {
+            let kernel = sidecar::Kernel { port, ..kernel };
+            spotlight::follow(kernel, self.data.clone(), changed);
         }
-        let read_before = settings_in(&self.data).reads_text();
-        self.settle_text(true)?;
-        save(&self.data, wanted).inspect_err(|_| {
-            if !read_before && let Err(code) = self.settle_text(false) {
-                eprintln!("brain-shell: the text credential: {code}");
-            }
-        })
     }
 }
 
+pub(crate) fn turn(
+    data: &Path,
+    wanted: Settings,
+    settle: impl Fn(bool) -> Result<(), String>,
+    withdraw: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let before = settings_in(data);
+    let more = wanted.text && !before.text || wanted.full_answers && !before.full_answers;
+    if more {
+        settle(true)?;
+    }
+    save(data, wanted).inspect_err(|_| {
+        if more
+            && !before.reads_text()
+            && let Err(code) = settle(false)
+        {
+            eprintln!("brain-shell: the text credential: {code}");
+        }
+    })?;
+    let withdrawn = withdraw();
+    let settled = if more {
+        Ok(())
+    } else {
+        settle(wanted.reads_text())
+    };
+    if let (Err(code), Err(_)) = (&withdrawn, &settled) {
+        eprintln!("brain-shell: the Spotlight index was not emptied: {code}");
+    }
+    settled.and(withdrawn)
+}
+
 pub(crate) fn follow(app: &AppHandle, state: &str) {
-    if !matches!(state, "ready" | "started" | "alreadyRunning")
-        || TRIED.swap(true, Ordering::SeqCst)
-    {
+    if !matches!(state, "ready" | "started" | "alreadyRunning") {
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         let _held = settling();
+        let first = !TRIED.swap(true, Ordering::SeqCst);
         let settled = Place::of(&app).and_then(|place| {
-            let minted = place.mint();
-            let settled = place.settle_text(settings_in(&place.data).reads_text());
-            place.tell_the_kit().and(settled).and(minted)
+            let settings = settings_in(&place.data);
+            let withdrawn = spotlight::withdraw(&place.data, settings);
+            let (minted, settled) = if first {
+                (place.mint(), place.settle_text(settings.reads_text()))
+            } else {
+                (Ok(Minted::Kept), Ok(()))
+            };
+            let told = place.tell_the_kit();
+            place.keep_the_index(false);
+            told.and(settled).and(withdrawn).and(minted)
         });
         match settled {
             Ok(Minted::Minted) => {
@@ -423,26 +466,50 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub settings: Settings,
+    pub records: usize,
+    pub full: bool,
+}
+
+impl Status {
+    fn of(data: &Path) -> Self {
+        let index = spotlight::load(data).ok().flatten().unwrap_or_default();
+        Status {
+            settings: settings_in(data),
+            records: index.records.len(),
+            full: index.is_full(),
+        }
+    }
+}
+
+pub(crate) fn spotlight_refusal(app: &AppHandle) -> Option<&'static str> {
+    data_dir(app)
+        .is_ok_and(|data| Status::of(&data).full)
+        .then_some(spotlight::QUOTA)
 }
 
 #[tauri::command]
 pub async fn surface_status(app: AppHandle) -> Result<Status, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        data_dir(&app).map(|data| Status {
-            settings: settings_in(&data),
-        })
-    })
-    .await
-    .map_err(|_| "surface_status_failed".to_string())?
+    tauri::async_runtime::spawn_blocking(move || data_dir(&app).map(|data| Status::of(&data)))
+        .await
+        .map_err(|_| "surface_status_failed".to_string())?
 }
 
 #[tauri::command]
 pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _held = settling();
-        Place::of(&app)?
-            .apply(settings)
-            .map(|()| Status { settings })
+        let place = Place::of(&app)?;
+        let turned = turn(
+            &place.data,
+            settings,
+            |wanted| place.settle_text(wanted),
+            || spotlight::withdraw(&place.data, settings),
+        );
+        if let Err(code) = place.tell_the_kit() {
+            eprintln!("brain-shell: the system surfaces' credential: {code}");
+        }
+        place.keep_the_index(true);
+        turned.map(|()| Status::of(&place.data))
     })
     .await
     .map_err(|_| "surface_set_failed".to_string())?

@@ -29,7 +29,13 @@ test('the_page_asks_the_core_once_and_repeats_its_answer', async () => {
 });
 
 test('a_browser_or_an_older_core_has_neither_capability', async () => {
-	const none = { os_version: '', live_activities: false, siri: false, resident_default: false };
+	const none = {
+		os_version: '',
+		live_activities: false,
+		siri: false,
+		resident_default: false,
+		spotlight: null
+	};
 	expect((await told(null))[0]).toEqual({ ...none, build_channel: 'pwa' });
 	expect((await told({ build_channel: 'direct' }))[0]).toEqual({ ...none, build_channel: 'direct' });
 });

@@ -81,6 +81,7 @@ mod native_text;
 mod resident;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
+mod spotlight;
 mod surface;
 mod talk;
 mod term;
@@ -122,6 +123,8 @@ mod service_pins;
 mod sidecar_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod single_instance_pins;
+#[cfg(test)]
+mod spotlight_pins;
 #[cfg(test)]
 mod surface_pins;
 #[cfg(test)]
@@ -694,8 +697,8 @@ pub(crate) fn channel() -> &'static str {
 }
 
 #[tauri::command(async)]
-fn platform_capabilities() -> capabilities::PlatformCapabilities {
-    capabilities::read_platform_capabilities(build_channel())
+fn platform_capabilities(app: tauri::AppHandle) -> capabilities::PlatformCapabilities {
+    capabilities::read_platform_capabilities(build_channel(), surface::spotlight_refusal(&app))
 }
 
 #[tauri::command]
