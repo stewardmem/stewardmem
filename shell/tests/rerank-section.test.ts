@@ -283,8 +283,7 @@ describe('rerank section (CG-12)', () => {
 
 	test('a slow act reads as applied once the re-read reaches its target, and only then', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
-		const outcomeLine = (view: ReturnType<typeof render>) =>
-			view.getByTestId('settings-rerank-outcome').textContent?.trim();
+		const outcomeLine = () => screen.getByTestId('settings-rerank-outcome').textContent?.trim();
 		for (const [chosen, reads, after] of [
 			[false, [{ state: 'loading', model: null, topN: 50 }, { state: 'ready', model: 'm', topN: 50 }], 'settings.rerank.applied'],
 			[true, [{ state: 'ready', model: 'm', topN: 50 }, { state: 'off', model: null, topN: 50 }], 'settings.rerank.applied'],
@@ -299,11 +298,11 @@ describe('rerank section (CG-12)', () => {
 			rerankQueue.length = 0;
 			rerankQueue.push(...reads);
 			await fireEvent.click(toggle);
-			await waitFor(() => expect(outcomeLine(view)).toBe('settings.rerank.applied_starting'));
+			await waitFor(() => expect(outcomeLine()).toBe('settings.rerank.applied_starting'));
 			await vi.advanceTimersByTimeAsync(2_000);
 			await vi.advanceTimersByTimeAsync(2_000);
 			await vi.advanceTimersByTimeAsync(10);
-			expect(outcomeLine(view), `${chosen} ${reads[1].state}`).toBe(after);
+			expect(outcomeLine(), `${chosen} ${reads[1].state}`).toBe(after);
 			view.unmount();
 		}
 	});
