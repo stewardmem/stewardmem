@@ -700,12 +700,13 @@ posture, jobs, the copy as files, the palette, sessions, the system surfaces,
 Today, the trace viewer, and the WebKit engine. `pnpm test` runs the unit pins;
 `pnpm test:e2e` runs the lanes.
 
-Three tests hold that text from outside stays text. A capture link that carries
+Four tests hold that text from outside stays text. A capture link that carries
 markup fills the composer with those characters and runs nothing. A diagram
 whose label carries `onclick`, or whose link is `javascript:`, is drawn without
-either, also when the diagram asks for looser settings. And the policy built
-into the page names the same sources as the app's own, in both editions, apart
-from the app's own bridge.
+either, also when the diagram asks for looser settings. A drawn diagram keeps
+the bold text in its labels and nothing that loads from outside: no image, no
+SVG reference, no CSS url. And the policy built into the page names the same
+sources as the app's own, in both editions, apart from the app's own bridge.
 
 `scripts/witness-macos.sh` starts the clean macOS 27.3 virtual machine the
 system features are checked on and prints its address; `check` also confirms
