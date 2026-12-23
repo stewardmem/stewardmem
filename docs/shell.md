@@ -343,6 +343,16 @@ follows no redirect, uses no proxy, reads at most 1 MiB and waits at most ten
 seconds. A record is a `RecordEntity`: the kernel's row id, the title (a record
 without one shows its topics), up to five topics and a date.
 
+Shortcuts and Siri have five actions: open a record, find a note, save a note,
+search in StewardMem (macOS 27) and add a dated journal entry (macOS 26). A
+shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
+record. A find answers with the title; with **Full answers** on, the core also
+hands the kit the text credential, and the answer adds at most the first 200
+characters of the person's own record. Everything saved goes to the review
+queue (`POST /ump/remember`): text, a link or a plain text file, together at
+most 10,000 characters. While the kernel starts, an action waits up to ten
+seconds and then says so.
+
 Topics come from the on-device model. After a record is saved or approved the
 kernel sends its first 2,000 characters to `brain-afm` once (`tag`, on the
 on-device tier only) and keeps the answer in `record_topics`. A refusal is

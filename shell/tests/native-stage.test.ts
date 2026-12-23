@@ -47,7 +47,10 @@ describe('the twin', () => {
 
 test('a framework younger than the oldest Mac we support is never required', () => {
 	expect(refusal(() => mustBeWeak(['ActivityKit.framework (weak)', 'Foundation.framework']))).toBe('accepted');
-	expect(refusal(() => mustBeWeak(['ActivityKit.framework']))).toBe('native_framework_not_weak');
+	for (const name of ['ActivityKit', 'GeoToolbox', '_GeoToolbox_AppIntents']) {
+		expect(refusal(() => mustBeWeak([`${name}.framework (weak)`])), name).toBe('accepted');
+		expect(refusal(() => mustBeWeak([`${name}.framework`])), name).toBe('native_framework_not_weak');
+	}
 });
 
 describe('the processor', () => {
@@ -113,6 +116,13 @@ describe('what was staged', () => {
 		expect(record().libraries.join('\n')).not.toContain('ActivityKit');
 		expect(existsSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'))).toBe(true);
 		expect(readdirSync(join(out, 'native')).sort()).toEqual(['libShellNativeKit.a', 'out']);
+		const told = JSON.parse(
+			readFileSync(join(out, 'native/out/Metadata.appintents/extract.actionsdata'), 'utf8')
+		) as { actions: Record<string, { authenticationPolicy: number; isAuthPolExplicit: boolean }> };
+		const unlocked = Object.entries(told.actions)
+			.filter(([, action]) => action.authenticationPolicy === 2 && action.isAuthPolExplicit)
+			.map(([name]) => name);
+		expect(unlocked.sort()).toEqual(['AddJournalRecordIntent', 'FindNoteIntent', 'SaveNoteIntent']);
 		expect(verifyFailures({ binaries: out, sdkVersion: '27.2' })).toEqual([]);
 	});
 

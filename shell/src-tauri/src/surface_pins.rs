@@ -104,6 +104,38 @@ fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
 }
 
 #[test]
+fn the_kit_reads_text_only_while_full_answers_are_on() {
+    let data = scratch("access-text");
+    let store = Ok(PathBuf::from("/data/kernel/brain.db"));
+    let text = data.join("stewardmem-surface-text-00ff.token");
+    let reader = TOKEN.replace('5', "6");
+    written(&data.join("surface.token"), 0o600, TOKEN);
+    written(&text, 0o600, &reader);
+    let told = || access(&store, Some(8765), &data).map(|access| access.text_bearer);
+    assert_eq!(told(), Ok(None));
+    for (searched, full_answers) in [(true, false), (false, true), (true, true), (false, false)] {
+        let wanted = Settings {
+            find: true,
+            text: searched,
+            full_answers,
+        };
+        assert_eq!(save(&data, wanted), Ok(()));
+        let expected = full_answers.then(|| reader.clone());
+        assert_eq!(told(), Ok(expected), "{wanted:?}");
+    }
+    let full = Settings {
+        find: true,
+        text: false,
+        full_answers: true,
+    };
+    assert_eq!(save(&data, full), Ok(()));
+    fs::set_permissions(&text, fs::Permissions::from_mode(0o644)).expect("mode");
+    assert_eq!(told(), Ok(None));
+    fs::remove_file(&text).expect("the pin removes its token");
+    assert_eq!(told(), Ok(None));
+}
+
+#[test]
 fn the_index_never_carries_a_body_while_text_is_off() {
     let record = Record {
         id: 42,

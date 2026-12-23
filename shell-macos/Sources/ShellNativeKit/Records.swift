@@ -8,24 +8,48 @@ private let maxQueryCharacters = 1_000
 private let maxTopics = 5
 private let maxTextBytes = 16 * 1024
 
+private let persons = ["loopback", "stewardmem-surface"]
+
 private func isRow(_ id: String) -> Bool {
     Int(id).map { $0 > 0 && String($0) == id } ?? false
 }
 
+extension EntityProperty where Value.ValueType == String {
+    convenience init(title: LocalizedStringResource, description _: LocalizedStringResource) {
+        self.init(title: title)
+    }
+}
+
+extension EntityProperty where Value.ValueType == Date {
+    convenience init(title: LocalizedStringResource, description _: LocalizedStringResource) {
+        self.init(title: title)
+    }
+}
+
 public struct RecordEntity: IndexedEntity {
-    public static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Record")
+    public static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "StewardMem Record")
     public static let defaultQuery = RecordQuery()
 
+    @available(macOS 27.3, *)
+    public static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+
     public let id: String
-    @Property(title: "Title") public var title: String
-    @Property(title: "Topics") public var topics: [String]
-    @Property(title: "Date") public var observed: Date?
-    @Property(title: "Text") public var excerpt: String?
+    let isPersons: Bool
+    @Property(title: "Title", description: "What the record is called.") public var title: String
+    @Property(title: "Topics", description: "Up to five words for what the record is about.")
+    public var topics: [String]
+    @Property(title: "Date", description: "The day the record is about, or the day it was saved.")
+    public var observed: Date?
+    @Property(title: "Text", description: "The start of the text, when Spotlight may search it.")
+    public var excerpt: String?
 
     public var displayRepresentation: DisplayRepresentation {
-        let shown = title.isEmpty ? topics.joined(separator: ", ") : title
-        return shown.isEmpty ? DisplayRepresentation(title: "Untitled") : DisplayRepresentation(title: "\(shown)")
+        DisplayRepresentation(title: shown)
     }
+
+    var name: String { title.isEmpty ? topics.joined(separator: ", ") : title }
+
+    var shown: LocalizedStringResource { name.isEmpty ? "Untitled" : "\(name)" }
 
     init?(_ answer: [String: Any]) {
         guard let card = answer["card"] as? [String: Any], let row = card["id"] as? Int, row > 0,
@@ -33,10 +57,12 @@ public struct RecordEntity: IndexedEntity {
         else { return nil }
         let structured = (record["body"] as? [String: Any])?["structured"] as? [String: Any]
         let time = record["time"] as? [String: Any]
+        let owner = (record["scope"] as? [String: Any])?["owner"] as? String
         self.init(
             id: String(row), title: structured?["title"] as? String ?? "",
             topics: card["topics"] as? [String] ?? [],
-            dates: ["observed", "created"].compactMap { time?[$0] as? String }, excerpt: nil)
+            dates: ["observed", "created"].compactMap { time?[$0] as? String }, excerpt: nil,
+            isPersons: owner.map(persons.contains) == true && record["untrusted"] as? Bool != true)
     }
 
     init?(indexed told: [String: Any]) {
@@ -47,12 +73,15 @@ public struct RecordEntity: IndexedEntity {
         guard (text?.utf8.count ?? 0) <= maxTextBytes else { return nil }
         self.init(
             id: id, title: title, topics: topics,
-            dates: [told["date"] as? String].compactMap(\.self), excerpt: text)
+            dates: [told["date"] as? String].compactMap(\.self), excerpt: text, isPersons: false)
     }
 
-    private init(id: String, title: String, topics: [String], dates: [String], excerpt: String?) {
+    private init(
+        id: String, title: String, topics: [String], dates: [String], excerpt: String?, isPersons: Bool
+    ) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = id
+        self.isPersons = isPersons
         self.title = title == "untitled" ? "" : title
         self.topics = topics
         observed = dates.lazy.compactMap { try? Date($0, strategy: .iso8601) }.first
@@ -64,11 +93,11 @@ public struct RecordQuery: EntityStringQuery {
     public init() {}
 
     public func entities(for identifiers: [String]) async throws -> [RecordEntity] {
-        try await Self.records(identifiers, from: Surface.held())
+        try await Self.records(identifiers, from: Surface.ready())
     }
 
     public func entities(matching string: String) async throws -> [RecordEntity] {
-        try await Self.records(matching: string, from: Surface.held())
+        try await Self.records(matching: string, from: Surface.ready())
     }
 
     static func records(_ ids: [String], from kernel: Surface) async throws -> [RecordEntity] {

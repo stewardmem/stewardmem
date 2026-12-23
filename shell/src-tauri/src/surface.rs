@@ -149,6 +149,7 @@ pub(crate) fn bearer(path: &Path) -> Result<String, String> {
 pub(crate) struct Access {
     pub(crate) port: u16,
     pub(crate) bearer: String,
+    pub(crate) text_bearer: Option<String>,
 }
 
 pub(crate) fn access(
@@ -160,6 +161,10 @@ pub(crate) fn access(
     Ok(Access {
         port: port.ok_or(STORE_UNKNOWN)?,
         bearer: bearer(&data.join(TOKEN_FILE))?,
+        text_bearer: settings_in(data)
+            .full_answers
+            .then(|| text_token(data).and_then(|path| bearer(&path).ok()))
+            .flatten(),
     })
 }
 
@@ -380,8 +385,12 @@ impl Place {
     fn tell_the_kit(&self) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         let access = access(&self.store, port, &self.data)?;
-        brain_shell_native::surface_configure(access.port, &access.bearer)
-            .map_err(|error| error.code)
+        brain_shell_native::surface_configure(
+            access.port,
+            &access.bearer,
+            access.text_bearer.as_deref(),
+        )
+        .map_err(|error| error.code)
     }
 
     fn keep_the_index(&self) {
@@ -468,7 +477,11 @@ pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, S
     tauri::async_runtime::spawn_blocking(move || {
         let _held = settling();
         let place = Place::of(&app)?;
-        place.apply(settings)?;
+        let applied = place.apply(settings);
+        if let Err(code) = place.tell_the_kit() {
+            eprintln!("brain-shell: the system surfaces' credential: {code}");
+        }
+        applied?;
         place.keep_the_index();
         Ok(Status::of(&place.data))
     })

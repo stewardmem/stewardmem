@@ -4,11 +4,32 @@ import Synchronization
 private let maxKernelBytes = 1024 * 1024
 private let maxBearerBytes = 4_096
 private let answerWait: TimeInterval = 10
+private let healthWait: TimeInterval = 2
+private let startWait = Duration.seconds(10)
 
 let surfaceOperations = ["surface.configure"]
 
-let kernelDown = refusal("surface_kernel_down", "StewardMem's kernel does not answer")
-let kernelRefused = refusal("surface_refused", "StewardMem's kernel refused the request")
+let redacted = "[redacted]"
+
+struct SurfaceRefusal: Error, Equatable, CustomLocalizedStringResourceConvertible {
+    let code: String
+    let localizedStringResource: LocalizedStringResource
+
+    static let kernelDown = SurfaceRefusal(
+        code: "surface_kernel_down", localizedStringResource: "StewardMem is still starting. Try again in a moment.")
+    static let refused = SurfaceRefusal(
+        code: "surface_refused", localizedStringResource: "StewardMem could not do that. Open StewardMem and try there.")
+    static let empty = SurfaceRefusal(
+        code: "surface_refused", localizedStringResource: "There is nothing to save.")
+    static let tooLong = SurfaceRefusal(
+        code: "surface_refused", localizedStringResource: "That is too long to save as one note.")
+    static let notText = SurfaceRefusal(
+        code: "surface_refused", localizedStringResource: "Only text files can be saved this way.")
+}
+
+private func isBearer(_ bearer: String) -> Bool {
+    (1...maxBearerBytes).contains(bearer.utf8.count) && bearer.utf8.allSatisfy { (0x21...0x7E).contains($0) }
+}
 
 private final class StayPut: NSObject, URLSessionTaskDelegate {
     func urlSession(
@@ -22,15 +43,20 @@ struct Surface: Sendable {
 
     private let port: Int
     private let bearer: String
+    private let textBearer: String?
     private let session: URLSession
 
     init(_ args: [String: Any], through protocols: [AnyClass] = []) throws {
         guard let port = args["port"] as? Int, (1...65_535).contains(port),
-            let bearer = args["bearer"] as? String, (1...maxBearerBytes).contains(bearer.utf8.count),
-            bearer.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
+            let bearer = args["bearer"] as? String, isBearer(bearer)
         else { throw refusal("native_args_invalid", "a port and a bearer are needed") }
         self.port = port
+        let text = args["text_bearer"] as? String
+        guard args["text_bearer"] == nil || text.map(isBearer) == true else {
+            throw refusal("native_args_invalid", "the text bearer is not one word")
+        }
         self.bearer = bearer
+        textBearer = text
         let settings = URLSessionConfiguration.ephemeral
         settings.protocolClasses = protocols + (settings.protocolClasses ?? [])
         settings.connectionProxyDictionary = [:]
@@ -39,15 +65,36 @@ struct Surface: Sendable {
         session = URLSession(configuration: settings)
     }
 
-    static func held() throws -> Surface {
-        guard let surface = current.withLock({ $0 }) else { throw kernelDown }
-        return surface
+    static func ready(
+        within wait: Duration = startWait, every pause: Duration = .milliseconds(250)
+    ) async throws -> Surface {
+        let end = ContinuousClock.now + wait
+        repeat {
+            if let surface = current.withLock({ $0 }),
+                (try? await surface.ask("/health", waiting: healthWait)) != nil
+            {
+                return surface
+            }
+            try await Task.sleep(for: pause)
+        } while ContinuousClock.now < end
+        throw SurfaceRefusal.kernelDown
     }
 
-    func ask(_ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any]? {
-        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { throw kernelRefused }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+    func text(of record: String) async -> String? {
+        guard let textBearer,
+            let answer = try? await ask("/ump/memory/\(record)", as: textBearer),
+            let body = (answer["record"] as? [String: Any])?["body"] as? [String: Any]
+        else { return nil }
+        return body["text"] as? String
+    }
+
+    func ask(
+        _ path: String, _ body: [String: Any]? = nil, as other: String? = nil,
+        waiting wait: TimeInterval = answerWait
+    ) async throws -> [String: Any]? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { throw SurfaceRefusal.refused }
+        var request = URLRequest(url: url, timeoutInterval: wait)
+        request.setValue("Bearer \(other ?? bearer)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpMethod = "POST"
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -59,16 +106,16 @@ struct Surface: Sendable {
             let (bytes, response) = try await session.bytes(for: request, delegate: StayPut())
             status = (response as? HTTPURLResponse)?.statusCode
             for try await byte in bytes {
-                guard told.count < maxKernelBytes else { throw kernelRefused }
+                guard told.count < maxKernelBytes else { throw SurfaceRefusal.refused }
                 told.append(byte)
             }
         } catch is URLError {
-            throw kernelDown
+            throw SurfaceRefusal.kernelDown
         }
         if status == 404 { return nil }
         guard let status, (200..<300).contains(status),
             let answer = try? JSONSerialization.jsonObject(with: told) as? [String: Any]
-        else { throw kernelRefused }
+        else { throw SurfaceRefusal.refused }
         return answer
     }
 }
