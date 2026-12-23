@@ -14,9 +14,9 @@ use crate::service::{
     APP_BUNDLE_ID, APP_NAME, EnvReload, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE,
     PlistRepair, Posture, SERVICE_LABEL, ServiceError, ServicePaths, Started, decide_install,
     enumerate_residue, install_with_paths, kickstart_service, lifecycle_turn, listed_pid,
-    plist_xml, port_listener, reload_service_env, remove_service_data, repair_service_plist,
-    run_launchctl, save_posture, service_command_spec, service_command_spec_with_rerank, sole_pid,
-    uninstall_with_paths, unreloaded,
+    listed_status, plist_xml, port_listener, reload_service_env, remove_service_data,
+    repair_service_plist, run_launchctl, save_posture, service_command_spec,
+    service_command_spec_with_rerank, sole_pid, uninstall_with_paths, unreloaded,
 };
 use crate::sidecar::{
     self, AUTH_FILE, ContractError, KernelState, LOG_FILE, Probe, ProbeOutcome, WaitOutcome,
@@ -3200,4 +3200,23 @@ fn an_agent_in_a_crash_loop_is_not_starting() {
         );
     }
     fs::remove_dir_all(&root).ok();
+}
+
+/// `launchctl list` on macOS 27.3, as a VM printed it: the app's own row
+/// (`application.com.stewardmem.shell.<n>.<n>`) shares the prefix with the
+/// service's label. Only the exact third column names our agent.
+#[test]
+fn the_apps_own_launchctl_row_never_names_the_service() {
+    let app_row = "455\t0\tapplication.com.stewardmem.shell.113602.113620";
+    let ours = "543\t0\tcom.stewardmem.shell.service";
+    let both = format!("PID\tStatus\tLabel\n{app_row}\n{ours}\n");
+    assert_eq!(listed_pid(&both, SERVICE_LABEL), Some(543));
+    assert_eq!(listed_status(&both, SERVICE_LABEL), Some(0));
+    let app_only = format!("PID\tStatus\tLabel\n{app_row}\n");
+    assert_eq!(listed_pid(&app_only, SERVICE_LABEL), None);
+    assert_eq!(listed_status(&app_only, SERVICE_LABEL), None);
+    let app_after = format!(
+        "PID\tStatus\tLabel\n{ours}\n967\t0\tapplication.com.stewardmem.shell.113602.113620\n"
+    );
+    assert_eq!(listed_pid(&app_after, SERVICE_LABEL), Some(543));
 }
