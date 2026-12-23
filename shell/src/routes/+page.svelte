@@ -88,6 +88,7 @@
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
 	import { pageHeld } from '#lib/shell/page-held.js';
+	import { reasonOf } from '#lib/reason.js';
 	import {
 		currentActiveKey,
 		noteFinal
@@ -220,7 +221,7 @@
 				verify: {
 					state: 'unreachable',
 					status: 0,
-					detail: error instanceof Error ? error.message : String(error)
+					detail: reasonOf(error)
 				}
 			});
 		}
@@ -241,7 +242,7 @@
 				forget: {
 					state: 'unavailable',
 					status: 0,
-					detail: error instanceof Error ? error.message : String(error)
+					detail: reasonOf(error)
 				}
 			});
 		}
@@ -553,7 +554,7 @@
 					kind: 'unreachable',
 					query,
 					status: 0,
-					detail: error instanceof Error ? error.message : String(error)
+					detail: reasonOf(error)
 				},
 				provenance: null,
 				notice: null
@@ -1226,7 +1227,7 @@
 											{:else if action.verify.state === 'no_such_chunk'}
 												{m['chat.correct.no_such_chunk']()}
 											{:else if action.verify.state === 'unreachable'}
-												{m['chat.correct.unreachable']()}
+												{m['chat.correct.unreachable']({ detail: action.verify.detail })}
 											{:else}
 												{m['chat.correct.violation']()}
 											{/if}
@@ -1247,7 +1248,7 @@
 											{:else if action.forget.state === 'no_such_row'}
 												{m['chat.forget.no_such_row']()}
 											{:else if action.forget.state === 'unavailable'}
-												{m['chat.forget.unavailable']()}
+												{m['chat.forget.unavailable']({ detail: action.forget.detail })}
 											{:else}
 												{m['chat.forget.violation']()}
 											{/if}

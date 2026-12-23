@@ -53,6 +53,18 @@ test('i18n_catalog_keys_are_parity_complete_en_de_fr_es_nl', () => {
 	}
 });
 
+test('a_sentence_says_the_same_facts_in_every_locale', () => {
+	const facts = (locale: string): Record<string, string[]> => {
+		const raw = JSON.parse(readFileSync(join(i18nDir, `${locale}.json`), 'utf8')) as Record<string, string>;
+		return Object.fromEntries(
+			Object.entries(raw).map(([key, value]) => [key, [...new Set(value.match(/\{\w+\}/g) ?? [])].sort()])
+		);
+	};
+	const english = facts('en');
+	expect(english['chat.unreachable.body']).toEqual(['{detail}']);
+	for (const locale of LOCALES.slice(1)) expect(facts(locale), locale).toEqual(english);
+});
+
 test('app_shortcut_phrases_exist_in_every_locale_and_name_the_app', () => {
 	const kit = join(i18nDir, '..', '..', '..', '..', 'shell-macos');
 	const source = readFileSync(join(kit, 'Sources/ShellNativeKit/Shortcuts.swift'), 'utf8');

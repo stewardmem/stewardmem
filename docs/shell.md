@@ -712,7 +712,9 @@ The program gets none of the app's environment.
   4 MiB (`exchange_too_large`) and draws at most 64 icons in one call
   (`too_many_names`).
 - No silent fallback: when the kernel refuses, the surface shows the
-  refusal, never a queue that quietly emptied.
+  refusal, never a queue that quietly emptied. A refusal from the app's own
+  core is shown by its name and figures, such as
+  `exchange_too_large: bytes 4194305, max 4194304`.
 - No offline content presented as live: cached metadata is named as cached,
   with its age.
 

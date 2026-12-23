@@ -30,6 +30,7 @@
  */
 
 import { client } from './client';
+import { reasonOf } from '../reason';
 
 /** What the caller asks for. The core owns every bound on these three fields. */
 export interface RecallRequest {
@@ -360,7 +361,7 @@ export async function recallMemory(
 		return {
 			state: 'unreachable',
 			status: 0,
-			detail: `the recall transport failed: ${error instanceof Error ? error.message : String(error)}`
+			detail: `the recall transport failed: ${reasonOf(error)}`
 		};
 	}
 

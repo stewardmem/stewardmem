@@ -12,6 +12,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
 	import type { DetectDto } from '#lib/detection.js';
+	import { reasonOf } from '#lib/reason.js';
 	import { startAppKernel } from '#lib/shell/app-kernel.js';
 
 	interface PostureDto {
@@ -135,7 +136,7 @@
 						});
 		} catch (error) {
 			ownKernel = m['settings.runmode.appNotStarted']({
-				error: error instanceof Error ? error.message : String(error)
+				error: reasonOf(error)
 			});
 		}
 	}
@@ -202,7 +203,7 @@
 			outcome = {
 				kind: 'refused',
 				sentence: m['settings.runmode.serviceError']({
-					error: error instanceof Error ? error.message : String(error)
+					error: reasonOf(error)
 				})
 			};
 		} finally {
@@ -240,7 +241,7 @@
 			outcome = {
 				kind: 'refused',
 				sentence: m['settings.runmode.serviceError']({
-					error: error instanceof Error ? error.message : String(error)
+					error: reasonOf(error)
 				})
 			};
 		} finally {

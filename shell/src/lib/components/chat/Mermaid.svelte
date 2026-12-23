@@ -29,6 +29,8 @@
 	 * this component renders the "diagram pending" placeholder then, never
 	 * a premature (half-source) render.
 	 */
+	import { reasonOf } from '#lib/reason.js';
+
 	type MermaidApi = typeof import('mermaid').default;
 
 	let { source, streaming = false }: { source: string; streaming?: boolean } = $props();
@@ -73,7 +75,7 @@
 		} catch (err) {
 			if (seq !== renderSeq) return;
 			svgHtml = null;
-			errorText = err instanceof Error ? err.message : String(err);
+			errorText = reasonOf(err);
 		}
 	}
 

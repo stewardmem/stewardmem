@@ -14,6 +14,7 @@
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 	import { onKernelLost } from '#lib/shell/kernel-lost.js';
 	import { holdPageWhile } from '#lib/shell/page-held.js';
+	import { reasonOf } from '#lib/reason.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
@@ -236,7 +237,7 @@
 			gate = {
 				phase: 'refused',
 				kind: 'statusFailed',
-				lastError: error instanceof Error ? error.message : String(error)
+				lastError: reasonOf(error)
 			};
 		}
 	}
@@ -469,7 +470,7 @@
 			gate = {
 				phase: 'refused',
 				kind: 'startFailed',
-				lastError: error instanceof Error ? error.message : String(error)
+				lastError: reasonOf(error)
 			};
 		}
 	}

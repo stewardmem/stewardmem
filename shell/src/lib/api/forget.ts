@@ -27,6 +27,7 @@
  */
 
 import { client } from './client';
+import { reasonOf } from '../reason';
 
 /**
  * What the caller may ask for.
@@ -159,7 +160,7 @@ export async function forgetRecord(request: unknown, deps: ForgetDeps): Promise<
 		return {
 			state: 'unavailable',
 			status: 0,
-			detail: `the forget transport failed: ${error instanceof Error ? error.message : String(error)}`
+			detail: `the forget transport failed: ${reasonOf(error)}`
 		};
 	}
 

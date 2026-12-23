@@ -67,6 +67,7 @@ import { apiBase, proveKernel } from '../api/client.js';
 import { authHeaders } from '../api/token.js';
 import { bootstrapToken } from '../api/bootstrap.js';
 import { parseTrust, type TrustTier } from '../api/recall.js';
+import { reasonOf } from '../reason.js';
 
 // ── the events (parsed, never trusted) ───────────────────────────────────
 
@@ -699,10 +700,6 @@ function isAbort(error: unknown): boolean {
 	);
 }
 
-function detailOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 function parseRefusalBody(text: string): { code: string; message: string | null } {
 	try {
 		const parsed: unknown = JSON.parse(text);
@@ -757,7 +754,7 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 			});
 		} catch (error) {
 			if (aborted || isAbort(error)) return; // Stop is not a fault
-			handlers.onTransportFault(detailOf(error));
+			handlers.onTransportFault(reasonOf(error));
 			return;
 		}
 
@@ -874,7 +871,7 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 			}
 		} catch (error) {
 			if (aborted || isAbort(error)) return; // Stop is not a fault
-			handlers.onTransportFault(detailOf(error));
+			handlers.onTransportFault(reasonOf(error));
 		}
 	})();
 
@@ -1127,7 +1124,7 @@ export function codingRunSpine(request: CodingRunRequest, handlers: CodingHandle
 			});
 		} catch (error) {
 			if (aborted || isAbort(error)) return;
-			handlers.onTransportFault(detailOf(error));
+			handlers.onTransportFault(reasonOf(error));
 			return;
 		}
 		if (!response.ok) {
@@ -1183,7 +1180,7 @@ export function codingRunSpine(request: CodingRunRequest, handlers: CodingHandle
 			}
 		} catch (error) {
 			if (aborted || isAbort(error)) return;
-			handlers.onTransportFault(detailOf(error));
+			handlers.onTransportFault(reasonOf(error));
 		}
 	})();
 	return {
