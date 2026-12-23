@@ -980,7 +980,7 @@ pub async fn chat_turn(
         });
         let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
             Box::pin(ReceiverStream::new(rx_out));
-        return Sse::new(stream)
+        return Sse::new(crate::server::shutdown::until_shutdown(stream))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
     }
@@ -1393,7 +1393,7 @@ pub async fn chat_turn(
         });
         let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
             Box::pin(ReceiverStream::new(rx_out));
-        return Sse::new(stream)
+        return Sse::new(crate::server::shutdown::until_shutdown(stream))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
     }
@@ -1522,7 +1522,7 @@ pub async fn chat_turn(
         });
         let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
             Box::pin(ReceiverStream::new(rx_out));
-        return Sse::new(stream)
+        return Sse::new(crate::server::shutdown::until_shutdown(stream))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
     }
@@ -1816,7 +1816,7 @@ pub async fn chat_turn(
 
     let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(ReceiverStream::new(rx_out));
-    Sse::new(stream)
+    Sse::new(crate::server::shutdown::until_shutdown(stream))
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response()
 }

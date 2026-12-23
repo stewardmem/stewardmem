@@ -136,7 +136,7 @@ pub(crate) type GuardedSse = Sse<KeepAliveStream<EventStream>>;
 pub(crate) fn kept_alive(
     events: impl tokio_stream::Stream<Item = Result<Event, Infallible>> + Send + 'static,
 ) -> GuardedSse {
-    let events: EventStream = Box::pin(events);
+    let events: EventStream = Box::pin(crate::server::shutdown::until_shutdown(events));
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 

@@ -146,6 +146,7 @@ pub mod valet_style;
 pub mod server {
     pub mod bootstrap;
     pub mod router;
+    pub mod shutdown;
 }
 
 // The agent-loop driver (the Loop line): the kernel-side async runtime
