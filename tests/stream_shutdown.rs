@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[allow(dead_code)]
 #[path = "common/signed_app.rs"]
 mod signed_app;
 use signed_app::{build_server, person_token};
