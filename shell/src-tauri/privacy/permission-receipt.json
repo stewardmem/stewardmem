@@ -182,6 +182,16 @@
 			"required_reason_api": []
 		},
 		{
+			"process": "StewardMemJobs",
+			"posture": "macOS's child, while a job shows in the menu bar, on macOS 27.3 and later",
+			"owner": "shell-macos/Sources/JobsWidget",
+			"reads": [],
+			"writes": [],
+			"connects": [],
+			"privacy_api": [],
+			"required_reason_api": []
+		},
+		{
 			"process": "gjc",
 			"posture": "the kernel's child, direct channel only, for a coding run",
 			"owner": "scripts/gjc-sidecar.sh, from its pinned source",

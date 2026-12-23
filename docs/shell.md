@@ -495,14 +495,19 @@ extension, and `place` copies every staged extension into the app and signs it
 with a sandbox. One extension is built from this tree, `StewardMemJobs`
 (`shell-macos/Sources/JobsWidget`): on macOS 27.3 it draws the status of a
 running job in the menu bar, from a phase word and two counts, and a click
-opens `stewardmem://job/<id>`. `extension.mjs jobs <executable> --channel
-direct|store` wraps it with the edition's bundle identifier and the words of
-the five catalogs in `shell/src/lib/i18n`. It refuses an executable that does
-not start in `NSExtensionMain`, where every extension Xcode builds starts
-(`extension_entry_missing`). No release lane builds it yet. `place` also copies
-what the system reads to know the app's actions, `Metadata.appintents` and the
-phrases per language, into the app's `Resources`; without them no action exists.
-Every lane runs it after the build and seals the app again afterwards.
+opens `stewardmem://job/<id>`. `extension.mjs jobs <app>` builds it from this
+tree and wraps it for that app: the edition, the version and the build number
+come from the app's own `Info.plist` (`extension_channel_unknown` for another
+app), the words from the five catalogs in `shell/src/lib/i18n`. It refuses an
+executable that does not start in `NSExtensionMain`, where every extension Xcode
+builds starts (`extension_entry_missing`). `place` clears the quarantine flag
+before it signs. It also copies what the system reads to know the app's actions,
+`Metadata.appintents` and the phrases per language, into the app's `Resources`;
+without them no action exists. Every lane runs `jobs` and then `place` after the
+build and seals the app again afterwards. The two bundle jobs in CI select the
+Xcode that has the macOS 27.3 SDK, because an older one has no ActivityKit for
+the Mac. The extension has no provisioning profile of its own; whether the App
+Store asks for one is not known yet.
 
 `node shell/scripts/native.mjs siri <app>` is the release gate for the actions:
 each one must be named in the app's metadata, and Apple's
@@ -520,7 +525,7 @@ that holds a binary carries its own: the app's is
 `Contents/Helpers/brain-afm.app`, gets
 `shell/src-tauri/privacy/brain-afm/PrivacyInfo.xcprivacy` from
 `scripts/release-app-store.sh`. Each manifest declares exactly the codes of the
-processes in its bundle.
+processes in its bundle. `StewardMemJobs` uses none, so it carries no manifest.
 
 ## The menu bar and `stewardmem://` links
 
