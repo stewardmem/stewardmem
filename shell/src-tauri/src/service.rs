@@ -775,6 +775,7 @@ pub struct InstallDto {
     pub observed: Option<String>,
     pub kind: Option<String>,
     pub error: Option<String>,
+    pub data_root: Option<String>,
 }
 
 impl InstallDto {
@@ -796,6 +797,7 @@ impl InstallDto {
             observed,
             kind: Some(error.kind().to_string()),
             error: Some(error.to_string()),
+            data_root: None,
         }
     }
 
@@ -827,6 +829,7 @@ impl InstallDto {
             observed: Some(version.to_string()),
             kind: None,
             error: None,
+            data_root: None,
         }
     }
 }
@@ -892,6 +895,35 @@ fn write_plist_atomic(plist_path: &Path, contents: &str) -> Result<(), ServiceEr
 /// machine is never left with a flapping half-install.
 #[allow(clippy::too_many_arguments)]
 pub fn install_with_paths(
+    paths: &ServicePaths,
+    state: &KernelState,
+    consent_granted: bool,
+    probe_once: &mut dyn FnMut() -> ProbeOutcome,
+    listener: ListenerFn<'_>,
+    wait: WaitFn<'_>,
+    resolve_token: &mut dyn FnMut() -> Result<String, ContractError>,
+    run: LaunchctlRun<'_>,
+    uid: u32,
+) -> InstallDto {
+    let dto = install_steps(
+        paths,
+        state,
+        consent_granted,
+        probe_once,
+        listener,
+        wait,
+        resolve_token,
+        run,
+        uid,
+    );
+    InstallDto {
+        data_root: Some(paths.service_root.display().to_string()),
+        ..dto
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_steps(
     paths: &ServicePaths,
     state: &KernelState,
     consent_granted: bool,

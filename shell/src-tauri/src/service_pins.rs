@@ -2779,6 +2779,50 @@ fn an_install_whose_reloaded_agent_serves_another_version_boots_it_out() {
     );
 }
 
+/// Every install answer names the service's own data folder, so a refusal
+/// shown in the service posture points at `.../service`, never at the app
+/// kernel's folder.
+#[test]
+fn every_install_answer_names_the_service_data_folder() {
+    let waits = [
+        Some(WaitOutcome::Ready {
+            version: "1.0.0".to_string(),
+        }),
+        Some(WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        }),
+        None,
+    ];
+    for wait in waits {
+        let root = temp_root("install-data-root");
+        let paths = pin_paths(&root);
+        let consent = wait.is_some();
+        grant_consent(&paths.config_dir);
+        seal_provenance(&paths.resource_dir, "1.0.0");
+        let state = KernelState::default();
+        let mut launchd = FakeLaunchd::unloaded();
+        let mut wait = wait;
+        let dto = install_with_paths(
+            &paths,
+            &state,
+            consent,
+            &mut || ProbeOutcome::NotRunning,
+            &mut || None,
+            &mut |_expected: &str| wait.take().expect("one wait"),
+            &mut || Ok(TOKEN.to_string()),
+            &mut |args: &[String]| Ok(launchd.answer("install", args)),
+            UID,
+        );
+        assert_eq!(
+            dto.data_root.as_deref(),
+            Some(paths.service_root.display().to_string().as_str()),
+            "{dto:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
 #[test]
 fn the_pid_readers_take_exactly_one_answer_and_stay_bounded() {
     assert_eq!(sole_pid("4242\n"), Some(4242));
