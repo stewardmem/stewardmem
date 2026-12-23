@@ -25,7 +25,7 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 
 ## Quick start
 
-**On a Mac (easiest):** download [StewardMem.dmg](https://github.com/stewardmem/stewardmem/releases/download/v1.29.55/StewardMem.dmg), then run StewardMem. This is the v1.29.55 app: the newest release has no Mac download. The [TestFlight beta](https://testflight.apple.com/join/m3JyRhbH) is the other route.
+**On a Mac (easiest):** download [StewardMem.dmg](https://github.com/stewardmem/stewardmem/releases/latest/download/StewardMem.dmg), then run StewardMem. The [TestFlight beta](https://testflight.apple.com/join/m3JyRhbH) is the other route.
 
 **From source (macOS or Linux):** first install the tools the build needs.
 
