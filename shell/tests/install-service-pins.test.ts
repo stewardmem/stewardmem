@@ -103,3 +103,24 @@ test('the_installer_pins_the_shell_build_as_the_seat_dist', () => {
 	expect(script).toContain('pnpm build');
 	expect(script).toContain('die "shell/build is absent');
 });
+
+test('a_fresh_clone_installs_the_kernel_without_the_desktop_app', () => {
+	// The measured defect: a clone with no gajae-code checkout died in the
+	// gjc step, before anything was installed. The app build and the app
+	// install are both behind the one switch; the /app client build is not.
+	expect(script).toContain('DESKTOP_APP="${BRAIN_DESKTOP_APP:-}"');
+	const gate = script.indexOf('if [[ "$DESKTOP_APP" == "1" ]]; then');
+	const off = script.indexOf('desktop app NOT built');
+	expect(gate).toBeGreaterThan(-1);
+	for (const step of ['scripts/gjc-sidecar.sh" ||', 'sidecar.mjs stage )', '&& pnpm tauri build']) {
+		expect(script.indexOf(step), step).toBeGreaterThan(gate);
+		expect(script.indexOf(step), step).toBeLessThan(off);
+	}
+	expect(script.indexOf('&& pnpm build )')).toBeGreaterThan(off);
+	expect(script).toContain('if [[ "$DESKTOP_APP" != "1" ]]; then');
+});
+
+test('a_missing_plist_is_written_and_an_existing_one_is_never_replaced', () => {
+	expect(script).toContain('if [[ ! -f "$PLIST" ]]; then');
+	expect(script.match(/> "\$PLIST"/g)).toHaveLength(1);
+});
