@@ -45,11 +45,13 @@
 	let externalInvalid = $state(false);
 	let outcome = $state<{ kind: 'ok' | 'refused'; sentence: string } | null>(null);
 	let detectReport = $state<DetectDto | null>(null);
+	let detailsOpened = false;
 
 	// W-T2 — the same report the gate's ONE screen shows, re-run beside the
 	// same choice here. Loaded when Change unrolls (never on mount — the
 	// section's posture read stays the only mount-time probe).
 	async function loadDetections(): Promise<void> {
+		detailsOpened = true;
 		if (!inTauri() || detectReport !== null) return;
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
@@ -59,6 +61,14 @@
 		}
 	}
 	let offeredPaths = $state<string[]>([]);
+
+	/** An install or uninstall changes what answers on the port, so the
+	 * report shown beside the choice is read again. */
+	async function refreshDetections(): Promise<void> {
+		if (!detailsOpened) return;
+		detectReport = null;
+		await loadDetections();
+	}
 
 	function inTauri(): boolean {
 		return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -71,6 +81,7 @@
 			if ((await invoke('build_channel')) !== 'direct') return;
 			supported = true;
 			posture = (await invoke('service_posture')) as PostureDto;
+			choice = posture.posture;
 			if (posture.posture === 'external' && posture.url) externalUrl = posture.url;
 		} catch {
 			// The core did not answer: the section stays inert rather than
@@ -115,19 +126,19 @@
 			await invoke('read_folders').catch(() => null);
 			await invoke('store_service_posture', { posture: kind });
 			const install = (await invoke('service_install')) as InstallDto;
-			if (install.outcome === 'installed' || install.outcome === 'alreadyInstalled') {
-				outcome = {
-					kind: 'ok',
-					sentence:
-						install.outcome === 'installed'
-							? m['posture.outcome.installed']()
-							: m['posture.outcome.alreadyInstalled']()
-				};
+			const installedSentence: Record<string, () => string> = {
+				installed: () => m['posture.outcome.installed'](),
+				alreadyInstalled: () => m['posture.outcome.alreadyInstalled'](),
+				starting: () => m['posture.outcome.starting']()
+			};
+			const sentence = installedSentence[install.outcome];
+			if (sentence !== undefined) {
+				outcome = { kind: 'ok', sentence: sentence() };
 				posture = { posture: 'service', url: null, chosen: true };
 				return;
 			}
 			outcome =
-				install.outcome === 'portHeld'
+				install.kind === 'portHeld'
 					? {
 							kind: 'refused',
 							sentence: m['posture.outcome.portHeld']({ holder: install.holder ?? '' })
@@ -147,6 +158,7 @@
 			};
 		} finally {
 			busy = false;
+			if (kind === 'service') void refreshDetections();
 		}
 	}
 
@@ -183,6 +195,7 @@
 			};
 		} finally {
 			busy = false;
+			void refreshDetections();
 		}
 	}
 

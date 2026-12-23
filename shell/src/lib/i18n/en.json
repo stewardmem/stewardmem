@@ -605,6 +605,7 @@
   "posture.installing": "Starting the background service…",
   "posture.outcome.installed": "The background service is running. StewardMem is using it.",
   "posture.outcome.alreadyInstalled": "The background service was already installed.",
+  "posture.outcome.starting": "The background service is installed and still starting. The first start can take a minute.",
   "posture.outcome.portHeld": "Refused: {holder} is using the port StewardMem needs. Connect to it instead, or stop it and try again.",
   "posture.outcome.refused": "The background service could not start: {error}",
   "posture.continue": "Continue",

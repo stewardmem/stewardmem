@@ -5,8 +5,26 @@ import userEvent from '@testing-library/user-event';
 const bridge = vi.hoisted(() => ({
 	posture: { posture: 'app', url: null, chosen: true } as unknown,
 	readFails: false,
+	install: { outcome: 'installed' } as unknown,
+	detect: [] as unknown[],
 	calls: [] as string[]
 }));
+
+/** The machine's report with or without a kernel answering on 8765. */
+function report(kernelRunning: boolean): unknown {
+	return {
+		existing: null,
+		openclaw: null,
+		workspace: null,
+		kernelOnPort: {
+			running: kernelRunning,
+			version: kernelRunning ? '1.29.56' : null,
+			holder: null,
+			evidence: "GET /health on 127.0.0.1:8765, the app's own probe"
+		},
+		updates: []
+	};
+}
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
@@ -18,11 +36,15 @@ vi.mock('@tauri-apps/api/core', () => ({
 			if (bridge.readFails) throw new Error('grant_unreachable');
 			return [];
 		}
-		if (command === 'service_install') return { outcome: 'installed' };
+		if (command === 'service_install') return bridge.install;
 		if (command === 'service_uninstall') {
 			return { outcome: 'uninstalled', removed: [], offered: [], residue: [] };
 		}
-		if (command === 'detect_cards') throw new Error('no cards here');
+		if (command === 'detect_cards') {
+			const next = bridge.detect.length > 1 ? bridge.detect.shift() : bridge.detect[0];
+			if (next === undefined) throw new Error('no cards here');
+			return next;
+		}
 		throw new Error(`unexpected command ${command}`);
 	})
 }));
@@ -44,6 +66,8 @@ beforeEach(() => {
 	(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 	bridge.posture = { posture: 'app', url: null, chosen: true };
 	bridge.readFails = false;
+	bridge.install = { outcome: 'installed' };
+	bridge.detect = [];
 	bridge.calls = [];
 });
 
@@ -93,4 +117,62 @@ test('the_service_choice_says_macos_remembers_access_per_app', async () => {
 	await user.click(screen.getByTestId('settings-runmode-app'));
 	expect(screen.queryByTestId('settings-runmode-per-app')).toBeNull();
 	expect(bridge.calls).not.toContain('read_folders');
+});
+
+test('the_change_panel_preselects_the_current_mode', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	expect((screen.getByTestId('settings-runmode-service') as HTMLInputElement).checked).toBe(true);
+	expect((screen.getByTestId('settings-runmode-app') as HTMLInputElement).checked).toBe(false);
+});
+
+test('a_held_port_names_its_holder', async () => {
+	bridge.install = {
+		outcome: 'refused',
+		kind: 'portHeld',
+		holder: 'a listener that answered nothing',
+		error: 'the port 127.0.0.1:8765 is held by a listener that answered nothing'
+	};
+	const user = await choose('service');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	const outcome = await screen.findByTestId('settings-runmode-outcome');
+	expect(outcome.textContent).toContain('a listener that answered nothing');
+	expect(outcome.textContent).toContain('is using the port StewardMem needs');
+});
+
+test('a_service_still_starting_is_installed_and_named_as_starting', async () => {
+	bridge.install = { outcome: 'starting' };
+	const user = await choose('service');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	const outcome = await screen.findByTestId('settings-runmode-outcome');
+	expect(outcome.textContent).toContain('still starting');
+	expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Background service');
+});
+
+test('the_detection_is_read_again_after_uninstall', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.detect = [report(true), report(false)];
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	await screen.findByTestId('detection-card-kernel');
+	await user.click(screen.getByRole('button', { name: 'Stop using the background service' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	await vi.waitFor(() => expect(screen.queryByTestId('detection-card-kernel')).toBeNull());
+	expect(bridge.calls.filter((call) => call === 'detect_cards')).toHaveLength(2);
+});
+
+test('the_detection_is_read_again_after_install', async () => {
+	bridge.detect = [report(false), report(true)];
+	const user = await choose('service');
+	await vi.waitFor(() => expect(bridge.calls).toContain('detect_cards'));
+	expect(screen.queryByTestId('detection-card-kernel')).toBeNull();
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	expect(await screen.findByTestId('detection-card-kernel')).toBeTruthy();
+	expect(bridge.calls.filter((call) => call === 'detect_cards')).toHaveLength(2);
 });

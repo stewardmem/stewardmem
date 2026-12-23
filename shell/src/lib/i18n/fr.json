@@ -605,6 +605,7 @@
   "posture.installing": "Démarrage du service d’arrière-plan…",
   "posture.outcome.installed": "Le service d’arrière-plan fonctionne. StewardMem l’utilise.",
   "posture.outcome.alreadyInstalled": "Le service d’arrière-plan était déjà installé.",
+  "posture.outcome.starting": "Le service d’arrière-plan est installé et démarre encore. Le premier démarrage peut prendre une minute.",
   "posture.outcome.portHeld": "Refusé : {holder} occupe le port dont StewardMem a besoin. Connectez-vous plutôt à lui, ou arrêtez-le et réessayez.",
   "posture.outcome.refused": "Le service d’arrière-plan n’a pas pu démarrer : {error}",
   "posture.continue": "Continuer",

@@ -605,6 +605,7 @@
   "posture.installing": "Achtergrondservice wordt gestart…",
   "posture.outcome.installed": "De achtergrondservice draait. StewardMem gebruikt hem.",
   "posture.outcome.alreadyInstalled": "De achtergrondservice was al geïnstalleerd.",
+  "posture.outcome.starting": "De achtergrondservice is geïnstalleerd en nog aan het starten. De eerste start kan een minuut duren.",
   "posture.outcome.portHeld": "Geweigerd: {holder} gebruikt de poort die StewardMem nodig heeft. Verbind ermee, of stop het en probeer opnieuw.",
   "posture.outcome.refused": "De achtergrondservice kon niet starten: {error}",
   "posture.continue": "Doorgaan",

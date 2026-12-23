@@ -605,6 +605,7 @@
   "posture.installing": "Iniciando el servicio en segundo plano…",
   "posture.outcome.installed": "El servicio en segundo plano está en marcha. StewardMem lo usa.",
   "posture.outcome.alreadyInstalled": "El servicio en segundo plano ya estaba instalado.",
+  "posture.outcome.starting": "El servicio en segundo plano está instalado y todavía se está iniciando. El primer inicio puede tardar un minuto.",
   "posture.outcome.portHeld": "Rechazado: {holder} está usando el puerto que StewardMem necesita. Conéctate a él o deténlo e inténtalo de nuevo.",
   "posture.outcome.refused": "El servicio en segundo plano no pudo arrancar: {error}",
   "posture.continue": "Continuar",

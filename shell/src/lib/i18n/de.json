@@ -605,6 +605,7 @@
   "posture.installing": "Hintergrunddienst wird gestartet …",
   "posture.outcome.installed": "Der Hintergrunddienst läuft. StewardMem nutzt ihn.",
   "posture.outcome.alreadyInstalled": "Der Hintergrunddienst war bereits installiert.",
+  "posture.outcome.starting": "Der Hintergrunddienst ist installiert und startet noch. Der erste Start kann eine Minute dauern.",
   "posture.outcome.portHeld": "Abgelehnt: {holder} belegt den Port, den StewardMem braucht. Verbinde dich stattdessen damit oder beende es und versuche es erneut.",
   "posture.outcome.refused": "Der Hintergrunddienst konnte nicht starten: {error}",
   "posture.continue": "Weiter",
