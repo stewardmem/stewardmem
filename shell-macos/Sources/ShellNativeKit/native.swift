@@ -11,6 +11,7 @@ import ShellNativeKit27
 private let maxArgumentBytes = 64 * 1024
 private let maxAnswerBytes = 1024 * 1024
 private let buffersAlive = Atomic<Int>(0)
+private let activityWait = DispatchTimeInterval.seconds(5)
 
 let ownOperations =
     ["anchor", "capabilities", "settings.login_items"] + bookmarkOperations + surfaceOperations
@@ -32,12 +33,34 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
     case _ where indexOperations.contains(op):
         return try performIndex(op, args)
     default:
-        return try Kit27.run(op, args)
+        return try Kit27.run(op, args) { work in
+            try waited(activityWait, or: refusal("live_activities_unavailable", "macOS did not answer"), work)
+        }
     }
 }
 
 func refusal(_ code: String, _ message: String) -> NSError {
     NSError(domain: code, code: 0, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+private final class Told: Sendable {
+    let failure = Mutex<(any Error)?>(nil)
+    let done = DispatchSemaphore(value: 0)
+}
+
+func waited(
+    _ wait: DispatchTimeInterval, or late: NSError, _ work: @escaping @Sendable () async throws -> Void
+) throws {
+    let told = Told()
+    let task = Task.detached {
+        do { try await work() } catch { told.failure.withLock { $0 = error } }
+        told.done.signal()
+    }
+    guard told.done.wait(timeout: .now() + wait) == .success else {
+        task.cancel()
+        throw late
+    }
+    if let error = told.failure.withLock({ $0 }) { throw error }
 }
 
 func answered(_ body: () throws -> [String: Any]) -> [String: Any] {

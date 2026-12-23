@@ -46,22 +46,8 @@ extension RecordEntity {
     }
 }
 
-private final class Told: Sendable {
-    let failure = Mutex<(any Error)?>(nil)
-    let done = DispatchSemaphore(value: 0)
-}
-
-func waited(_ work: @escaping @Sendable () async throws -> Void) throws {
-    let told = Told()
-    let task = Task.detached {
-        do { try await work() } catch { told.failure.withLock { $0 = error } }
-        told.done.signal()
-    }
-    guard told.done.wait(timeout: .now() + indexWait) == .success else {
-        task.cancel()
-        throw refusal("spotlight_unavailable", "Spotlight did not answer")
-    }
-    if let error = told.failure.withLock({ $0 }) { throw error }
+private func spotlight(_ work: @escaping @Sendable () async throws -> Void) throws {
+    try waited(indexWait, or: refusal("spotlight_unavailable", "Spotlight did not answer"), work)
 }
 
 func performIndex(
@@ -80,15 +66,15 @@ func performIndex(
             guard (1...maxRecords).contains(told.count), records.count == told.count else {
                 throw refusal("native_args_invalid", "records are 1 to \(maxRecords) titled rows")
             }
-            try waited { try await index.keep(records) }
+            try spotlight { try await index.keep(records) }
         case "index.remove":
             let ids = args["ids"] as? [Int] ?? []
             guard (1...maxRemovals).contains(ids.count), ids.allSatisfy({ $0 > 0 }) else {
                 throw refusal("native_args_invalid", "ids are 1 to \(maxRemovals) row ids")
             }
-            try waited { try await index.remove(ids.map(String.init)) }
+            try spotlight { try await index.remove(ids.map(String.init)) }
         default:
-            try waited { try await index.clear() }
+            try spotlight { try await index.clear() }
         }
         return [:]
     } catch let error as CSIndexError where error.code == .quotaExceeded {

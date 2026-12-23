@@ -1,7 +1,130 @@
 import ActivityKit
 import Foundation
 
+private let maxPhaseBytes = 64
+private let contentFields: Set<String> = ["id", "phase", "done", "total", "waiting"]
+
+public enum JobKind: String, Codable, Sendable {
+    case coding, `import`, reindex
+}
+
+public struct JobAttributes: Codable, Sendable {
+    public let id: String
+    public let kind: JobKind
+
+    public var link: URL? { URL(string: "stewardmem://job/\(id)") }
+}
+
+public struct JobContent: Codable, Hashable, Sendable {
+    public let phase: String
+    public let done: Int
+    public let total: Int
+    public let waiting: Bool
+}
+
+@available(macOS 27.3, *)
+extension JobAttributes: ActivityAttributes {
+    public typealias ContentState = JobContent
+}
+
+protocol LiveSurface: Sendable {
+    var held: [String] { get }
+    func start(_ job: JobAttributes, _ content: JobContent) throws
+    func update(_ id: String, _ content: JobContent) async
+    func end(_ ids: [String]) async
+}
+
+@available(macOS 27.3, *)
+struct MenuBar: LiveSurface {
+    var held: [String] { Activity<JobAttributes>.activities.map(\.attributes.id) }
+
+    func start(_ job: JobAttributes, _ content: JobContent) throws {
+        do {
+            _ = try Activity.request(
+                attributes: job, content: ActivityContent(state: content, staleDate: nil), pushType: nil,
+                style: .standard)
+        } catch {
+            throw named(error)
+        }
+    }
+
+    func update(_ id: String, _ content: JobContent) async {
+        for activity in Activity<JobAttributes>.activities where activity.attributes.id == id {
+            await activity.update(ActivityContent(state: content, staleDate: nil))
+        }
+    }
+
+    func end(_ ids: [String]) async {
+        for activity in Activity<JobAttributes>.activities where ids.contains(activity.attributes.id) {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+}
+
+private func refused(_ code: String, _ message: String) -> NSError {
+    NSError(domain: code, code: 0, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+@available(macOS 27.3, *)
+func named(_ error: any Error) -> NSError {
+    let off = error as? ActivityAuthorizationError == .denied
+    return refused(off ? "live_activities_off" : "live_activities_unavailable", String(describing: error))
+}
+
+private func admitted(_ args: [String: Any], _ fields: Set<String>) throws -> String? {
+    let id = args["id"] as? String
+    let named = id.map { UUID(uuidString: $0)?.uuidString.lowercased() == $0 } ?? !fields.contains("id")
+    guard named, Set(args.keys) == fields else {
+        throw refused("native_args_invalid", "the fields are \(fields.sorted()) and id is a job's")
+    }
+    return id
+}
+
+private func content(_ args: [String: Any]) throws -> JobContent {
+    guard let phase = args["phase"] as? String, phase.utf8.count <= maxPhaseBytes,
+        phase.utf8.allSatisfy({ (0x61...0x7A).contains($0) || $0 == 0x5F }),
+        let done = args["done"] as? Int, let total = args["total"] as? Int, min(done, total) >= 0,
+        let waiting = args["waiting"] as? Bool
+    else { throw refused("native_args_invalid", "the content is one phase word, two counts and a flag") }
+    return JobContent(phase: phase, done: done, total: total, waiting: waiting)
+}
+
+private func end(_ ids: [String], _ surface: some LiveSurface, _ wait: Kit27.Wait) throws -> [String: Any] {
+    if !ids.isEmpty { try wait { await surface.end(ids) } }
+    return ["ended": ids.count]
+}
+
+func performActivity(
+    _ op: String, _ args: [String: Any], _ surface: some LiveSurface, _ wait: Kit27.Wait
+) throws -> [String: Any] {
+    switch op {
+    case "activity.start":
+        guard let id = try admitted(args, contentFields.union(["kind"])),
+            let kind = (args["kind"] as? String).flatMap(JobKind.init)
+        else { throw refused("native_args_invalid", "the kind is not one that is shown") }
+        try surface.start(JobAttributes(id: id, kind: kind), content(args))
+        return [:]
+    case "activity.update":
+        let id = try admitted(args, contentFields)
+        let content = try content(args)
+        guard let id, surface.held.contains(id) else { return ["updated": false] }
+        try wait { await surface.update(id, content) }
+        return ["updated": true]
+    case "activity.end":
+        let id = try admitted(args, ["id"])
+        return try end(surface.held.filter { $0 == id }, surface, wait)
+    case "activity.end_all":
+        _ = try admitted(args, [])
+        return try end(surface.held, surface, wait)
+    default:
+        _ = try admitted(args, [])
+        return ["ids": surface.held]
+    }
+}
+
 public enum Kit27 {
+    public typealias Wait = (@escaping @Sendable () async throws -> Void) throws -> Void
+
     public static let operations = [
         "activity.start", "activity.update", "activity.end", "activity.end_all", "activity.list",
     ]
@@ -15,7 +138,8 @@ public enum Kit27 {
         return ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
-    public static func run(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
-        throw NSError(domain: needsMacOS273 ? "needs_macos_27_3" : "native_unavailable", code: 0)
+    public static func run(_ op: String, _ args: [String: Any], _ wait: Wait) throws -> [String: Any] {
+        guard #available(macOS 27.3, *) else { throw NSError(domain: "needs_macos_27_3", code: 0) }
+        return try performActivity(op, args, MenuBar(), wait)
     }
 }

@@ -12,7 +12,7 @@ import ShellNativeKit27
         #expect(!ShellNativeKit27Stub.Kit27.liveActivities)
         #expect(ShellNativeKit27Stub.Kit27.needsMacOS273)
         for op in ShellNativeKit27Stub.Kit27.operations {
-            let refused = answered { try ShellNativeKit27Stub.Kit27.run(op, [:]) }
+            let refused = answered { try ShellNativeKit27Stub.Kit27.run(op, [:]) { _ in } }
             #expect(refused["code"] as? String == "needs_macos_27_3", "\(op)")
         }
     }
@@ -27,9 +27,11 @@ import ShellNativeKit27
     #endif
 
     @Test func the_kit_hands_them_on_and_its_own_names_stay_apart() {
+        let old = answered { try perform("capabilities", [:]) }["value"] as? [String: Any]
+        let expected = old?["needs_macos_27_3"] as? Bool == true ? "needs_macos_27_3" : "native_args_invalid"
         for op in ShellNativeKit27Stub.Kit27.operations {
-            let code = answered { try perform(op, [:]) }["code"] as? String
-            #expect(["needs_macos_27_3", "native_unavailable"].contains(code), "\(op)")
+            let code = answered { try perform(op, ["message": "Plant the beans in May."]) }["code"] as? String
+            #expect(code == expected, "\(op)")
             #expect(!ownOperations.contains(op))
         }
     }

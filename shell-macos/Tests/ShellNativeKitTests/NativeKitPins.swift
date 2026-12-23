@@ -67,6 +67,17 @@ private func real(_ path: String?) -> String? {
         #expect(named["message"] as? String == "not here")
     }
 
+    @Test func work_that_never_answers_is_given_up_by_name() {
+        let late = answered {
+            try waited(.milliseconds(20), or: refusal("live_activities_unavailable", "late")) {
+                try await Task.sleep(for: .seconds(30))
+            }
+            return [:]
+        }
+        #expect(late["code"] as? String == "live_activities_unavailable")
+        #expect(answered { try waited(.seconds(5), or: refusal("late", "")) {}; return [:] }["ok"] as? Bool == true)
+    }
+
     @Test func a_missing_out_pointer_is_a_status_and_never_a_write() {
         #expect("capabilities".withCString { smnCall($0, nil, nil) } == 1)
     }
