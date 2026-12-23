@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::kernel_proof::{self, ProofKey};
+
 #[path = "bin_common/http.rs"]
 mod http;
 
@@ -11,6 +13,7 @@ pub const MAX_INGEST_BYTES: u64 = 500 * 1024 * 1024;
 pub const MAX_REFUSED: usize = 1_000;
 pub const NOT_FOLLOWED: i32 = 0;
 const PROGRESS_EVERY: usize = 64;
+pub const UNPROVEN: &str = "kernel_unproven: the program at BIND_PORT did not prove it is the kernel BRAIN_PROOF_KEY_FILE names, so nothing was sent to it";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -134,6 +137,7 @@ pub struct Options<'a> {
     pub replace: bool,
     pub source: Option<&'a str>,
     pub domain: Option<&'a str>,
+    pub proof: Option<(&'a ProofKey, u16)>,
 }
 
 pub enum Step<'a> {
@@ -246,6 +250,17 @@ fn send(file: &Path, content: &str, opts: &Options<'_>) -> Result<http::HttpResp
     )
 }
 
+fn proven(base: &str, (key, port): (&ProofKey, u16)) -> bool {
+    key.proven(port, |nonce| {
+        let query = [("nonce".to_string(), nonce.to_string())];
+        let answer = http::get(base, "/proof", &query, None)
+            .ok()
+            .filter(|answer| answer.status == 200)?;
+        let told: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+        told["proof"].as_str().map(str::to_string)
+    })
+}
+
 pub fn ingest(root: &Path, opts: &Options<'_>, sink: &mut dyn Sink) -> Result<Tally, String> {
     let mut walk = walk(root)?;
     if walk.files.len() > MAX_INGEST_FILES {
@@ -301,6 +316,9 @@ pub fn ingest(root: &Path, opts: &Options<'_>, sink: &mut dyn Sink) -> Result<Ta
             sink.file(done, total, rel, &Step::DryRun { target, bytes });
             continue;
         }
+        if opts.proof.is_some_and(|proof| !proven(opts.base, proof)) {
+            return Err(UNPROVEN.to_string());
+        }
         match send(file, &content, opts) {
             Ok(answer) if answer.status == 200 && !answer.body.contains("\"success\":false") => {
                 tally.ingested += 1;
@@ -355,6 +373,13 @@ pub fn run_client(argv: &[String]) -> i32 {
             return 2;
         }
     };
+    let key = match kernel_proof::configured() {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
     let base = format!("http://127.0.0.1:{port}");
     let token = crate::config::auth_tokens().into_iter().next();
     let opts = Options {
@@ -364,6 +389,7 @@ pub fn run_client(argv: &[String]) -> i32 {
         replace: true,
         source: None,
         domain: None,
+        proof: key.as_ref().map(|key| (key, port)),
     };
     match ingest(&root, &opts, &mut Jsonl(std::io::stderr())) {
         Ok(tally) => {
@@ -497,10 +523,116 @@ mod tests {
             replace: false,
             source: None,
             domain: None,
+            proof: None,
         };
         let mut sink = Jsonl(Vec::new());
         let tally = ingest(root, &opts, &mut sink).expect("a dry walk");
         (tally, String::from_utf8(sink.0).expect("utf-8 lines"))
+    }
+
+    const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+    type Heard = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn holder(answer: impl Fn(u16, &str, usize) -> String + Send + 'static) -> (u16, Heard) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let heard = Heard::default();
+        let kept = heard.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("stream");
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_millis(200)))
+                    .expect("timeout");
+                let mut raw = [0_u8; 8192];
+                let read = stream.read(&mut raw).unwrap_or(0);
+                let request = String::from_utf8_lossy(&raw[..read]).into_owned();
+                let asked = {
+                    let mut kept = kept.lock().expect("heard");
+                    kept.push(request.clone());
+                    kept.iter().filter(|r| r.starts_with("GET /proof")).count()
+                };
+                let body = request.split_once("nonce=").map_or_else(
+                    || "{\"success\":true}".to_string(),
+                    |(_, rest)| answer(port, &rest[..64], asked),
+                );
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .ok();
+            }
+        });
+        (port, heard)
+    }
+
+    fn sent_to(port: u16, root: &Path) -> Result<Tally, String> {
+        let key = ProofKey::parse(KEY).expect("key");
+        let opts = Options {
+            base: &format!("http://127.0.0.1:{port}"),
+            token: Some("shell-bearer"),
+            dry_run: false,
+            replace: true,
+            source: None,
+            domain: None,
+            proof: Some((&key, port)),
+        };
+        ingest(root, &opts, &mut Jsonl(Vec::new()))
+    }
+
+    fn bearers(heard: &Heard) -> usize {
+        let heard = heard.lock().expect("heard");
+        heard
+            .iter()
+            .filter(|request| request.to_lowercase().contains("authorization:"))
+            .count()
+    }
+
+    fn proof(port: u16, nonce: &str) -> String {
+        let key = ProofKey::parse(KEY).expect("key");
+        json!({ "proof": key.answer(port, nonce) }).to_string()
+    }
+
+    #[test]
+    fn a_folder_import_sends_nothing_to_a_listener_that_cannot_prove_itself() {
+        let root = scratch("unproven");
+        fs::write(root.join("a.md"), "# private words\n").expect("fixture");
+        for wrong in [
+            |_: u16, _: &str| String::new(),
+            |_: u16, nonce: &str| json!({ "proof": nonce }).to_string(),
+            |port: u16, nonce: &str| proof(port ^ 1, nonce),
+        ] {
+            let (port, heard) = holder(move |port, nonce, _| wrong(port, nonce));
+            assert_eq!(sent_to(port, &root).err().as_deref(), Some(UNPROVEN));
+            assert_eq!(bearers(&heard), 0);
+            let heard = heard.lock().expect("heard");
+            assert!(heard.iter().all(|r| !r.contains("private words")));
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_folder_import_stops_when_the_port_changes_hands_between_two_files() {
+        let root = scratch("taken");
+        for name in ["a.md", "b.md", "c.md"] {
+            fs::write(root.join(name), "# words\n").expect("fixture");
+        }
+        let (port, heard) = holder(|port, nonce, _| proof(port, nonce));
+        assert_eq!(sent_to(port, &root).map(|tally| tally.ingested), Ok(3));
+        assert_eq!(bearers(&heard), 3);
+        let (port, heard) = holder(|port, nonce, asked| match asked {
+            1 => proof(port, nonce),
+            _ => String::new(),
+        });
+        assert_eq!(sent_to(port, &root).err().as_deref(), Some(UNPROVEN));
+        assert_eq!(bearers(&heard), 1);
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

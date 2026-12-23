@@ -2099,6 +2099,14 @@ pub fn agent_token_file() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+pub fn proof_key_file() -> Option<std::path::PathBuf> {
+    std::env::var("BRAIN_PROOF_KEY_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 fn agent_file_token() -> Option<String> {
     let path = agent_token_file()?;
     // The 0600 law on the agent lane's runtime reader, mirroring the

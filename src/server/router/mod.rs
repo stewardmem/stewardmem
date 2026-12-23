@@ -174,7 +174,12 @@ pub async fn rate_limit_middleware(
     })
     .unwrap_or_else(|| "unknown".to_string());
 
-    if !rate_limiter.is_allowed(&ip) {
+    let bucket = if req.uri().path() == "/proof" {
+        format!("{ip} /proof")
+    } else {
+        ip
+    };
+    if !rate_limiter.is_allowed(&bucket) {
         return (
             axum::http::StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({ "error": "rate_limited", "code": "rate_limited" })),

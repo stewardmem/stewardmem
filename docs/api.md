@@ -17,6 +17,7 @@ machine-readable contract is at **`GET /openapi.yaml`** at runtime and
 | GET | `/ready` | Readiness probe for load balancers; includes the redacted `gdl_provider` posture (`disabled`, `configured`, or `invalid`; invalid is `NOT_READY`) |
 | GET | `/health/db` | Admin-gated detail (v1.28.70: the full body — capacity, pool, hardening, model, otel, DPO, concurrency, durability, rerank echo (CG-12: `off`/`loading`/`ready`/`failed` + the model actually loaded + `top_n`) — is operator telemetry); a Read credential gets the reduced probe `{status, version, db_ok}`; Read-only dashboards add the admin credential for the full body |
 | GET | `/stats`, `/version` | Counts, model, version |
+| GET | `/proof` | `?nonce=` (64 lowercase hex characters): `{"proof":"…"}`, an HMAC-SHA256 over the port and the nonce under the key in `BRAIN_PROOF_KEY_FILE`. No credential needed. A client that holds the same key can tell its own kernel from another program on the port before it sends a bearer. `404 proof_unavailable` when no key is configured, `400 proof_nonce_invalid` for any other nonce |
 | GET | `/openapi.yaml` | Full API contract |
 | GET | `/.well-known/security.txt` · `/.well-known/openid-configuration` · `/.well-known/jwks.json` | RFC 9116 disclosure file, OIDC discovery (RFC 8414), JWKS key set (RFC 7517) — all public, no auth |
 | GET | `/.well-known/ump.json` · `/.well-known/ai-notice` · `/.well-known/ai-literacy` · `/.well-known/cop-notice` | UMP discovery + EU AI Act transparency notices (Art 4 literacy, Art 50, CoP self-attestation) — all public |

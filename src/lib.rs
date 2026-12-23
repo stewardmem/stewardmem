@@ -197,6 +197,7 @@ pub mod hygiene;
 pub mod ingest_document;
 pub mod ingest_walk;
 pub mod integrity;
+pub mod kernel_proof;
 pub mod legal_hold;
 pub mod linker;
 pub mod loom;

@@ -32,6 +32,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/ready",
     "/version",
     "/openapi.yaml",
+    "/proof",
     // OIDC discovery + JWKS are public by design (clients need them to
     // verify tokens; can't require a token to learn how to verify tokens).
     // `/auth/refresh` verifies its own refresh token. `/auth/logout` is NOT
@@ -159,6 +160,7 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/openapi.yaml",
     "/stats",
     "/version",
+    "/proof",
     "/add",
     "/ingest/memory",
     "/search",
@@ -809,6 +811,7 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // (the handler then demands a DPO role); the mount seam is a Write whose
     // bridge-identity HMAC check precedes the gate.
     ("/.well-known/security.txt", "public"),
+    ("/proof", "public"),
     ("/stats", "Read"),
     ("/workflow/scoreboard", "Admin"),
     ("/workflow/calibration/sign", "Admin"),

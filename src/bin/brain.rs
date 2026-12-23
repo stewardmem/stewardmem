@@ -1428,6 +1428,7 @@ fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
         replace,
         source: source.as_deref(),
         domain: domain.as_deref(),
+        proof: None,
     };
     let mut printer = IngestPrinter {
         source: opts.source,

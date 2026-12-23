@@ -95,6 +95,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/proof": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Proof that this kernel holds the key its starter gave it
+         * @description Public, and no secret leaves it. The program that starts a kernel may name a 0600 key file in BRAIN_PROOF_KEY_FILE. The answer is the HMAC-SHA256, under that key, of `brain-kernel-proof-v1`, the port the kernel listens on and the caller's nonce, one per line. The caller checks it before it sends a bearer to that port.
+         */
+        get: operations["getProof"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/version": {
         parameters: {
             query?: never;
@@ -6794,6 +6814,45 @@ export interface operations {
             };
             /** @description Another reindex is running (reindex_already_running) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getProof: {
+        parameters: {
+            query: {
+                /** @description 64 lowercase hex characters, fresh for every question */
+                nonce: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The proof */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        proof: string;
+                    };
+                };
+            };
+            /** @description The nonce is not 64 lowercase hex characters (proof_nonce_invalid) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This kernel was given no key (proof_unavailable) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

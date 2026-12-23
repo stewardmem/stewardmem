@@ -410,6 +410,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
     if let Some(msg) = config::agent_token_misconfigured() {
         return Err(anyhow::anyhow!(msg));
     }
+    let proof_key = crate::kernel_proof::configured().map_err(|e| anyhow::anyhow!("fatal {e}"))?;
     // No-auth boot is single-user loopback only; operators who need the
     // guarantee set BRAIN_REQUIRE_AUTH=1 and a missing token refuses boot.
     let require_auth =
@@ -1283,6 +1284,9 @@ pub fn bootstrap() -> Result<BootOutcome> {
 
     let bind_host = std::env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let bind_port = resolve_bind_port().map_err(|e| anyhow::anyhow!("fatal bind port: {e}"))?;
+    if let Some(key) = proof_key {
+        crate::kernel_proof::hold(key, bind_port);
+    }
 
     let public_opt_in =
         public_bind_opt_in_from(std::env::var(config::BIND_PUBLIC_OPT_IN).ok().as_deref());

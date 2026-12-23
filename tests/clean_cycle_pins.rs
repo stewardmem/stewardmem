@@ -609,7 +609,9 @@ fn r48_the_route_tables_are_unchanged() {
     // drift.
     // +2 rows (253): the records as files (2026-12-20) — /ump/manifest and
     // /ump/file/{id}. Additive; a named act, not drift.
-    const OPEN_ROUTES: usize = 253;
+    // +1 row (254): GET /proof (2026-12-23) — a kernel proves which app started
+    // it, before any bearer is sent. Additive; a named act, not drift.
+    const OPEN_ROUTES: usize = 254;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -663,7 +665,9 @@ fn r48_the_route_tables_are_unchanged() {
     // act, not drift.
     // +2 rows (247): the records as files (2026-12-20) — a Read on each of
     // /ump/manifest and /ump/file/{id}. A named act, not drift.
-    const OPEN_GATES: usize = 247;
+    // +1 row (248): GET /proof (2026-12-23) — public by design: it is asked
+    // before any bearer is sent. A named act, not drift.
+    const OPEN_GATES: usize = 248;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {

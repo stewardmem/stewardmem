@@ -235,6 +235,34 @@ paths:
                   reembedded: { type: integer }
                   skipped: { type: integer }
         "409": { description: "Another reindex is running (reindex_already_running)" }
+  /proof:
+    get:
+      summary: Proof that this kernel holds the key its starter gave it
+      description: >-
+        Public, and no secret leaves it. The program that starts a kernel may
+        name a 0600 key file in BRAIN_PROOF_KEY_FILE. The answer is the
+        HMAC-SHA256, under that key, of `brain-kernel-proof-v1`, the port the
+        kernel listens on and the caller's nonce, one per line. The caller
+        checks it before it sends a bearer to that port.
+      operationId: getProof
+      parameters:
+        - name: nonce
+          in: query
+          required: true
+          description: 64 lowercase hex characters, fresh for every question
+          schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+      responses:
+        "200":
+          description: The proof
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proof]
+                properties:
+                  proof: { type: string, pattern: "^[0-9a-f]{64}$" }
+        "400": { description: "The nonce is not 64 lowercase hex characters (proof_nonce_invalid)" }
+        "404": { description: "This kernel was given no key (proof_unavailable)" }
   /version:
     get:
       summary: Server version
