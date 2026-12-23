@@ -564,7 +564,7 @@
   "settings.rerank.failed_act": "De handeling mislukte. Niets gewijzigd.",
   "settings.rerank.applied_starting": "Toegepast. De kernel is nog aan het starten.",
   "settings.rerank.saved": "Opgeslagen. Het geldt zodra de achtergrondservice de volgende keer start.",
-  "settings.rerank.saved_app": "Opgeslagen. Het geldt zodra de app de volgende keer zijn eigen kernel start.",
+  "settings.rerank.saved_app": "Opgeslagen. Het geldt zodra de app zijn eigen kernel weer start.",
   "settings.rerank.stopped": "De achtergrondservice is gestopt en niet opnieuw gestart.",
   "settings.model.loading": "{model} wordt gedownload: eenmalig.",
   "settings.model.ready": "{model}: klaar.",

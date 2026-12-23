@@ -1278,7 +1278,14 @@ describe('the envelope law', () => {
 		// two sentences before the picker, the store's absence line) and 13
 		// keys × five locales → 1_874_557 (+2,827), measured on two builds.
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_874_557;
+		//
+		// AND AGAIN (2026-12-23, a slow start is starting, not failed): the
+		// rerank switch's six answer sentences and its re-read after an act,
+		// the start check's wait for a kernel or service still starting, the
+		// run mode's preselection and re-read machine report, and 9 keys ×
+		// five locales → 1_876_257 (+1,700), measured on two builds. Named
+		// act, midpoint moves.
+		const R0_BASELINE = 1_876_257;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
