@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use crate::grants::{Store, read_capped};
 use crate::jobs;
 use crate::sidecar::{self, SidecarCommand};
+use crate::spotlight;
 use crate::token::{MAX_TOKEN_CHARS, normalize};
 
 pub(crate) const PRINCIPAL: &str = "stewardmem-surface";
@@ -35,6 +36,8 @@ const SETTINGS_FILE: &str = "surface.json";
 const MAX_SETTINGS_BYTES: usize = 1024;
 const MAX_DATA_ENTRIES: usize = 4_096;
 const STORE_UNKNOWN: &str = "surface_store_unknown";
+pub(crate) const KERNEL_DOWN: &str = "surface_kernel_down";
+pub(crate) const REFUSED: &str = "surface_refused";
 const TOKEN_UNREADABLE: &str = "surface_token_unreadable";
 const NOT_REVOKED: &str = "surface_text_not_revoked";
 const UNWRITABLE: &str = "surface_settings_unwritable";
@@ -381,6 +384,13 @@ impl Place {
             .map_err(|error| error.code)
     }
 
+    fn keep_the_index(&self) {
+        let port = jobs::dial_port(crate::channel(), sidecar::active_port());
+        if let (Ok(_), Some(port), Some(kernel)) = (&self.store, port, sidecar::Kernel::app()) {
+            spotlight::follow(sidecar::Kernel { port, ..kernel }, self.data.clone());
+        }
+    }
+
     fn apply(&self, wanted: Settings) -> Result<(), String> {
         if !wanted.reads_text() {
             save(&self.data, wanted)?;
@@ -408,7 +418,9 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
         let settled = Place::of(&app).and_then(|place| {
             let minted = place.mint();
             let settled = place.settle_text(settings_in(&place.data).reads_text());
-            place.tell_the_kit().and(settled).and(minted)
+            let told = place.tell_the_kit();
+            place.keep_the_index();
+            told.and(settled).and(minted)
         });
         match settled {
             Ok(Minted::Minted) => {
@@ -423,26 +435,42 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub settings: Settings,
+    pub records: usize,
+    pub full: bool,
+}
+
+impl Status {
+    fn of(data: &Path) -> Self {
+        let index = spotlight::load(data).ok().flatten().unwrap_or_default();
+        Status {
+            settings: settings_in(data),
+            records: index.records.len(),
+            full: index.is_full(),
+        }
+    }
+}
+
+pub(crate) fn spotlight_refusal(app: &AppHandle) -> Option<&'static str> {
+    data_dir(app)
+        .is_ok_and(|data| Status::of(&data).full)
+        .then_some(spotlight::QUOTA)
 }
 
 #[tauri::command]
 pub async fn surface_status(app: AppHandle) -> Result<Status, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        data_dir(&app).map(|data| Status {
-            settings: settings_in(&data),
-        })
-    })
-    .await
-    .map_err(|_| "surface_status_failed".to_string())?
+    tauri::async_runtime::spawn_blocking(move || data_dir(&app).map(|data| Status::of(&data)))
+        .await
+        .map_err(|_| "surface_status_failed".to_string())?
 }
 
 #[tauri::command]
 pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _held = settling();
-        Place::of(&app)?
-            .apply(settings)
-            .map(|()| Status { settings })
+        let place = Place::of(&app)?;
+        place.apply(settings)?;
+        place.keep_the_index();
+        Ok(Status::of(&place.data))
     })
     .await
     .map_err(|_| "surface_set_failed".to_string())?

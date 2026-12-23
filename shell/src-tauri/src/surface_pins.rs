@@ -4,8 +4,11 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use serde_json::json;
+
 use crate::grants::Store;
 use crate::sidecar::SidecarCommand;
+use crate::spotlight::{Record, index_attributes};
 use crate::surface::{
     Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, grant_command, mint, revoke_command,
     save, settings_in, settle_text, store_path, text_grant_command, text_token,
@@ -13,7 +16,7 @@ use crate::surface::{
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
 
-fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> PathBuf {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "brain-surface-pins-{name}-{}-{}",
@@ -98,6 +101,26 @@ fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
     assert_eq!(access(&nameless, Some(8765), &data), unknown);
     fs::set_permissions(&token, fs::Permissions::from_mode(0o640)).expect("mode");
     assert_eq!(access(&store, Some(8765), &data), unreadable);
+}
+
+#[test]
+fn the_index_never_carries_a_body_while_text_is_off() {
+    let record = Record {
+        id: 42,
+        title: "Garden plan".into(),
+        topics: vec!["beans".into(), "spring".into()],
+        date: Some("2026-12-02T09:30:00Z".into()),
+        text: Some("The gate code is 4711.".into()),
+    };
+    let mut told = json!({
+        "id": "42",
+        "title": "Garden plan",
+        "topics": ["beans", "spring"],
+        "date": "2026-12-02T09:30:00Z",
+    });
+    assert_eq!(index_attributes(&record, false), told);
+    told["text"] = json!("The gate code is 4711.");
+    assert_eq!(index_attributes(&record, true), told);
 }
 
 #[test]

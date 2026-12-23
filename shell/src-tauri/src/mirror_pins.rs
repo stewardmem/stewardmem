@@ -703,7 +703,9 @@ fn a_record_file_is_its_owners_alone_and_a_widened_one_is_written_again() {
     fs::remove_dir_all(&base).ok();
 }
 
-fn stub(routes: Vec<(&'static str, String, String)>) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+pub(crate) fn stub(
+    routes: Vec<(&'static str, String, String)>,
+) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));

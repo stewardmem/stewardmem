@@ -749,11 +749,14 @@ impl Trigger {
     }
 
     pub fn nudge(&mut self, nudge: Nudge, now: Instant) {
-        let at = if nudge == Nudge::Change {
+        self.by(if nudge == Nudge::Change {
             now + DEBOUNCE
         } else {
             now
-        };
+        });
+    }
+
+    pub fn by(&mut self, at: Instant) {
         self.due = Some(self.due.map_or(at, |due| due.min(at)));
     }
 
@@ -815,22 +818,38 @@ fn changes(kernel: &Kernel, tx: &Sender<Nudge>) {
 }
 
 pub fn follow_folder(kernel: &Kernel, dirs: &Dirs, tx: Sender<Nudge>, rx: &mpsc::Receiver<Nudge>) {
+    let kept = || fs::symlink_metadata(&dirs.index).is_ok();
+    follow_while(kernel, tx, rx, kept, || {
+        if let Err(code) = sync_now(kernel, dirs) {
+            eprintln!("brain-shell: the copy was not synced: {code}");
+        }
+        None
+    });
+}
+
+pub(crate) fn follow_while(
+    kernel: &Kernel,
+    tx: Sender<Nudge>,
+    rx: &mpsc::Receiver<Nudge>,
+    wanted: impl Fn() -> bool,
+    mut act: impl FnMut() -> Option<Duration>,
+) {
     let stream = kernel.clone();
     let nudges = tx.clone();
     std::thread::spawn(move || changes(&stream, &nudges));
     let mut trigger = Trigger::new(Instant::now());
     trigger.nudge(Nudge::Launch, Instant::now());
     drop(tx);
-    while fs::symlink_metadata(&dirs.index).is_ok() {
+    while wanted() {
         match rx.recv_timeout(trigger.wait(Instant::now())) {
             Ok(nudge) => trigger.nudge(nudge, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if trigger.fire(Instant::now())
-            && let Err(code) = sync_now(kernel, dirs)
+            && let Some(again) = act()
         {
-            eprintln!("brain-shell: the copy was not synced: {code}");
+            trigger.by(Instant::now() + again);
         }
     }
 }

@@ -349,6 +349,30 @@ on-device tier only) and keeps the answer in `record_topics`. A refusal is
 `topics_unavailable`; it is not tried again and the record has no topics.
 Files imported in bulk are not tagged.
 
+### Records in Spotlight
+
+`shell/src-tauri/src/spotlight.rs` keeps this Mac's Spotlight index equal to
+the current records. It lists them the way the folder copy does (`GET
+/ump/manifest`, with the app's own credential), reads each new or changed one
+with the first system credential, and hands the kit its title, topics and date
+(`index.record`). A record that is no longer current is taken out
+(`index.remove`). It runs at launch, two seconds after a change, and every
+hour. A new record without topics is read once more after a minute, because
+the topics arrive after the save. Every record is written again after three
+weeks, before Spotlight drops it, or when macOS asks for it.
+
+With **Let Spotlight search the text of my records** on, the text credential
+adds the first 8 KiB of the text of the person's own records; text the kernel
+withholds is never indexed. Turning it off empties the index before anything
+else is written. With **Let Spotlight find my records** off the index is
+emptied and stays empty.
+
+`spotlight_index.json` in the app data folder (mode 0600) holds the row ids
+and stamps that were written, no titles. When macOS says the app's quota is
+used up (`spotlight_quota`), text makes way for titles first; if titles do not
+fit either, the index keeps what it has until a record leaves. The capability
+receipt then names `spotlight_quota`.
+
 ### The native kit
 
 Some macOS frameworks can only be called from Swift. The app reaches them

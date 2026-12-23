@@ -74,7 +74,8 @@ vi.mock('#lib/api/capabilities.js', async (importOriginal) => ({
 		build_channel: core.channel,
 		live_activities: false,
 		siri: false,
-		resident_default: false
+		resident_default: false,
+		spotlight: null
 	})
 }));
 

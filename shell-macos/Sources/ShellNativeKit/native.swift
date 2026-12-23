@@ -14,6 +14,7 @@ private let buffersAlive = Atomic<Int>(0)
 
 let ownOperations =
     ["anchor", "capabilities", "settings.login_items"] + bookmarkOperations + surfaceOperations
+    + indexOperations
 
 func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
     switch op {
@@ -28,6 +29,8 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
         return try performBookmark(op, args)
     case "surface.configure":
         return try performSurface(args)
+    case _ where indexOperations.contains(op):
+        return try performIndex(op, args)
     default:
         return try Kit27.run(op, args)
     }

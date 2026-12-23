@@ -153,3 +153,18 @@ fn the_kit_takes_a_kernel_and_refuses_a_bearer_that_is_not_one_word() {
         assert_eq!(refused.code, "native_args_invalid", "{port} {bearer}");
     }
 }
+
+#[test]
+fn the_index_refuses_rows_that_are_not_records() {
+    let _held = ONE_AT_A_TIME.lock().unwrap();
+    assert!(crate::index_state().is_ok());
+    let refused = [
+        crate::index_record(Vec::new()),
+        crate::index_record(vec![json!({ "id": 7 })]),
+        crate::index_remove(&[]),
+        crate::index_remove(&[0]),
+    ];
+    for answer in refused {
+        assert_eq!(answer.unwrap_err().code, "native_args_invalid");
+    }
+}
