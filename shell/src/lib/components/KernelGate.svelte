@@ -9,7 +9,9 @@
 	// never blocks the page.
 	import { onMount } from 'svelte';
 	import { m } from '$paraglide/messages.js';
+	import { armBearer, dropBearer } from '#lib/api/bootstrap.js';
 	import { startAppKernel, START_LIMIT_MS, START_POLL_MS } from '#lib/shell/app-kernel.js';
+	import { onKernelLost } from '#lib/shell/kernel-lost.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
@@ -81,10 +83,22 @@
 	let { children } = $props();
 
 	let gate = $state<GateState>({ phase: 'checking' });
+	let external = false;
 	let panel = $state<HTMLDivElement | null>(null);
 
 	function inTauri(): boolean {
 		return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+	}
+
+	function open(): void {
+		armBearer();
+		gate = { phase: 'ready' };
+	}
+
+	function lose(exit: string): void {
+		if (external) return;
+		dropBearer();
+		if (gate.phase === 'ready') gate = { phase: 'refused', kind: 'kernelLost', lastError: exit };
 	}
 
 	function refusalText(kind: string): string {
@@ -113,6 +127,8 @@
 				return m['gate.refused.startTimeout']();
 			case 'kernelExited':
 				return m['gate.refused.kernelExited']();
+			case 'kernelLost':
+				return m['gate.refused.kernelLost']();
 			case 'stillStarting':
 				return m['gate.refused.stillStarting']();
 			case 'serviceTimeout':
@@ -146,7 +162,7 @@
 	async function check(): Promise<void> {
 		if (!inTauri()) {
 			// PWA: the serving origin owns the wire; never invoke Tauri here.
-			gate = { phase: 'ready' };
+			open();
 			return;
 		}
 		gate = { phase: 'checking' };
@@ -167,7 +183,7 @@
 					return;
 				}
 				followKernel(status);
-				gate = { phase: 'ready' };
+				open();
 				return;
 			}
 			if (status.state === 'notRunning') {
@@ -287,7 +303,8 @@
 		if (apiBase() === normalized) {
 			// The wire points at the chosen kernel; the local probe is not the
 			// gate for this posture — the wire's own named faults diagnose it.
-			gate = { phase: 'ready' };
+			external = true;
+			open();
 			return true;
 		}
 		sessionStorage.setItem(SESSION_BASE_KEY, normalized);
@@ -329,7 +346,7 @@
 					status.state === 'started' ||
 					status.state === 'alreadyRunning')
 			) {
-				gate = { phase: 'ready' };
+				open();
 				return;
 			}
 			if (status.state === 'refused' && SETTLED_REFUSALS.has(status.kind ?? '')) {
@@ -355,7 +372,7 @@
 	 * (it is durable), then acts, and every ending is named. */
 	async function choosePosture(): Promise<void> {
 		if (!inTauri()) {
-			gate = { phase: 'ready' };
+			open();
 			return;
 		}
 		const { invoke } = await import('@tauri-apps/api/core');
@@ -394,7 +411,7 @@
 
 	async function start(consent: boolean): Promise<void> {
 		if (!inTauri()) {
-			gate = { phase: 'ready' };
+			open();
 			return;
 		}
 		gate = { phase: 'starting' };
@@ -426,7 +443,7 @@
 					};
 					return;
 				}
-				gate = { phase: 'ready' };
+				open();
 				return;
 			}
 			if (silent(result)) {
@@ -498,6 +515,8 @@
 
 	onMount(() => {
 		void check();
+		const listening = onKernelLost(lose);
+		return () => void listening.then((stop) => stop());
 	});
 </script>
 
@@ -657,7 +676,9 @@
 	</div>
 {:else if gate.phase === 'refused'}
 	<main class="mx-auto w-full max-w-2xl px-5 py-10" data-testid="kernel-refusal">
-		<h1 class="text-lg font-semibold">{m['gate.refused.heading']()}</h1>
+		<h1 class="text-lg font-semibold">
+			{gate.kind === 'kernelLost' ? m['gate.lost.heading']() : m['gate.refused.heading']()}
+		</h1>
 		<p class="mt-2 text-sm" role="alert">{refusalText(gate.kind)}</p>
 		<dl class="mt-4 grid gap-2 text-sm">
 			{#if gate.expected}

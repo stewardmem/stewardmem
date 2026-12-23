@@ -10,6 +10,7 @@ use crate::sidecar;
 
 pub const MAIN: &str = "main";
 const NO_JOB: &str = "No activity";
+const LOST: &str = "kernel://lost";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
@@ -145,6 +146,23 @@ pub fn refresh_quit(app: &AppHandle) {
         && let Err(error) = quit.0.set_text(quit_label(holds_kernel(app)))
     {
         eprintln!("shell: the tray's Quit label was not refreshed: {error}");
+    }
+}
+
+pub fn watch_kernel(app: &AppHandle, pid: u32) {
+    let app = app.clone();
+    let watching = std::thread::Builder::new()
+        .name("kernel-watch".to_string())
+        .spawn(move || {
+            sidecar::watch_child(app.state::<sidecar::KernelState>().inner(), pid, |exit| {
+                refresh_quit(&app);
+                if let Err(error) = app.emit(LOST, exit) {
+                    eprintln!("shell: the page was not told that its kernel ended: {error}");
+                }
+            });
+        });
+    if let Err(error) = watching {
+        eprintln!("shell: the kernel runs unwatched: {error}");
     }
 }
 

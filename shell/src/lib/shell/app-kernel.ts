@@ -1,4 +1,4 @@
-import { refreshBearer } from '#lib/api/bootstrap.js';
+import { armBearer, refreshBearer } from '#lib/api/bootstrap.js';
 import { followKernel } from '#lib/api/client.js';
 
 export const START_POLL_MS = 2_000;
@@ -40,6 +40,7 @@ export async function startAppKernel<T extends StartDto>(
 	}
 	if (status.state === 'started' || status.state === 'alreadyRunning') {
 		followKernel(status);
+		armBearer();
 		return (await refreshBearer()) ? { kind: 'started', status } : { kind: 'tokenUnavailable', status };
 	}
 	return { kind: 'other', status };

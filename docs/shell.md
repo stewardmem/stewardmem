@@ -659,6 +659,14 @@ kernel's store. The core never hands them a credential without a key to prove
 the kernel with, and hands both over again after each start and each finished
 install of the background service.
 
+When a kernel the app started ends by itself, the core sees it within a fifth of
+a second and tells the page once. The page drops the credential from its memory,
+shows **The local kernel stopped** with how it ended, and sends nothing until a
+kernel is started or found again with **Retry**. A stop on purpose does not count:
+quitting, changing how StewardMem runs, or the restart after a setting that needs
+one. The app does not watch a kernel it did not start itself, the background
+service included; there the proof before each request holds the credential back.
+
 The App Store edition's kernel has three ports of its own (18765, 28765,
 38765). At start, a program on one of them that gives no proof is passed over,
 whatever version it says it is, and the kernel starts on the next free port. A

@@ -289,6 +289,8 @@
   "gate.refused.insecureAuthFile": "The kernel's token file is readable by other users. Fix its permissions (chmod 600) and retry.",
   "gate.refused.startTimeout": "The local kernel did not answer within the time limit. It was stopped.",
   "gate.refused.kernelExited": "The local kernel stopped while it was starting.",
+  "gate.lost.heading": "The local kernel stopped",
+  "gate.refused.kernelLost": "It ended while StewardMem was open. Your records are still on this Mac. Retry to start it again.",
   "gate.refused.stillStarting": "The local kernel is still starting after two minutes. Nothing was stopped. Retry to check again.",
   "gate.refused.serviceTimeout": "The background service did not answer within two minutes. Nothing was stopped. Retry to check again.",
   "gate.refused.unanswered": "Port 127.0.0.1:8765 is held, but nothing answered for two minutes. It was not stopped. Retry to check again.",

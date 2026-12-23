@@ -1309,7 +1309,13 @@ describe('the envelope law', () => {
 		// check's question about a kernel this app did not start, and 2 keys
 		// × five locales → 1_880_626 (+1,184), measured on two builds. Named
 		// act, midpoint moves.
-		const R0_BASELINE = 1_880_626;
+		//
+		// AND AGAIN (2026-12-23, the page lets go of the bearer when its
+		// kernel ends): the core's notice, the credential dropped and armed
+		// again, the stopped screen, and 2 keys × five locales → 1_881_505
+		// (+879, of which 425 came with the diagram that loads nothing from
+		// outside), measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_881_505;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

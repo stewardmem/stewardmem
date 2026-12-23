@@ -11,6 +11,7 @@ import { hasBearer, setBearer } from './token';
 const UNPROVEN = 'kernel_unproven';
 
 let withheld = false;
+let lost = false;
 
 function inShell(): boolean {
 	// withGlobalTauri is FALSE (D6) — detect the runtime via the injected
@@ -22,9 +23,20 @@ export function bearerWithheld(): boolean {
 	return withheld;
 }
 
+export function dropBearer(): void {
+	lost = true;
+	setBearer(null);
+}
+
+export function armBearer(): void {
+	if (!lost) return;
+	lost = false;
+	pending = null;
+}
+
 export async function kernelProven(base: string): Promise<boolean> {
 	if (!inShell()) return true;
-	if (withheld) return false;
+	if (withheld || lost) return false;
 	try {
 		const { invoke } = await import('@tauri-apps/api/core');
 		return (await invoke('kernel_proven', { base })) === true;
@@ -38,10 +50,11 @@ export async function refreshBearer(): Promise<boolean> {
 		// PWA: the serving origin owns the bearer; do not clear what it set.
 		return hasBearer();
 	}
+	if (lost) return false;
 	try {
 		const { invoke } = await import('@tauri-apps/api/core');
 		const token = await invoke<string | null>('kernel_token');
-		setBearer(token);
+		setBearer(lost ? null : token);
 		withheld = false;
 	} catch (error) {
 		withheld = error === UNPROVEN;

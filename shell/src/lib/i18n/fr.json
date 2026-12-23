@@ -289,6 +289,8 @@
   "gate.refused.insecureAuthFile": "Le fichier de jeton du noyau est lisible par d'autres utilisateurs. Corrigez ses permissions (chmod 600) et réessayez.",
   "gate.refused.startTimeout": "Le noyau local n'a pas répondu dans le délai imparti. Il a été arrêté.",
   "gate.refused.kernelExited": "Le noyau local s’est arrêté pendant son démarrage.",
+  "gate.lost.heading": "Le noyau local s’est arrêté",
+  "gate.refused.kernelLost": "Il s’est arrêté pendant que StewardMem était ouvert. Vos enregistrements sont toujours sur ce Mac. Réessayez pour le redémarrer.",
   "gate.refused.stillStarting": "Le noyau local démarre encore après deux minutes. Rien n’a été arrêté. Réessayez pour vérifier.",
   "gate.refused.serviceTimeout": "Le service d’arrière-plan n’a pas répondu en deux minutes. Rien n’a été arrêté. Réessayez pour vérifier.",
   "gate.refused.unanswered": "Le port 127.0.0.1:8765 est occupé, mais rien n’a répondu pendant deux minutes. Il n’a pas été arrêté. Réessayez pour vérifier.",

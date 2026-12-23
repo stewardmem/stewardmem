@@ -289,6 +289,8 @@
   "gate.refused.insecureAuthFile": "Het tokenbestand van de kernel is leesbaar voor andere gebruikers. Herstel de rechten (chmod 600) en probeer het opnieuw.",
   "gate.refused.startTimeout": "De lokale kernel antwoordde niet binnen de tijdslimiet. Hij is gestopt.",
   "gate.refused.kernelExited": "De lokale kernel stopte tijdens het starten.",
+  "gate.lost.heading": "De lokale kernel is gestopt",
+  "gate.refused.kernelLost": "Hij stopte terwijl StewardMem open was. Je gegevens staan nog op deze Mac. Probeer opnieuw om hem weer te starten.",
   "gate.refused.stillStarting": "De lokale kernel is na twee minuten nog aan het starten. Er is niets gestopt. Probeer opnieuw om te controleren.",
   "gate.refused.serviceTimeout": "De achtergrondservice antwoordde niet binnen twee minuten. Er is niets gestopt. Probeer opnieuw om te controleren.",
   "gate.refused.unanswered": "Poort 127.0.0.1:8765 is in gebruik, maar twee minuten lang antwoordde er niets. Het is niet gestopt. Probeer opnieuw om te controleren.",

@@ -68,7 +68,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -407,6 +407,7 @@ pub struct SidecarCommand {
 #[derive(Default)]
 pub struct KernelState {
     pub child: Mutex<Option<Child>>,
+    watched: AtomicU32,
 }
 
 /// What `shutdown` did. A kill error is returned, never swallowed; the wait
@@ -1892,7 +1893,8 @@ pub fn shutdown_app(app: &AppHandle) -> Option<String> {
 
 /// True when the child this process spawned is still alive — a start still
 /// booting, or a running app-managed kernel the service posture must stop
-/// before it can take the port. A dead child is reaped and answers false.
+/// before it can take the port. A dead child answers false and stays held:
+/// only a stop on purpose lets it go, which is how a loss is told from one.
 pub fn child_pid(state: &KernelState) -> Option<u32> {
     let mut guard = state
         .child
@@ -1905,17 +1907,29 @@ pub fn child_pid(state: &KernelState) -> Option<u32> {
 }
 
 pub fn child_alive(state: &KernelState) -> bool {
-    let mut guard = state
+    child_pid(state).is_some()
+}
+
+pub fn watch_child(state: &KernelState, pid: u32, lost: impl FnOnce(&str)) {
+    if state.watched.swap(pid, Ordering::SeqCst) == pid {
+        return;
+    }
+    while child_pid(state) == Some(pid) {
+        std::thread::sleep(Duration::from_millis(POLL_MS));
+    }
+    let ended = state
         .child
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match guard.as_mut().map(Child::try_wait) {
-        Some(Ok(None)) => true,
-        Some(_) => {
-            *guard = None;
-            false
-        }
-        None => false,
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .filter(|child| child.id() == pid)
+        .and_then(|child| child.try_wait().ok().flatten());
+    state
+        .watched
+        .compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .ok();
+    if let Some(exit) = ended {
+        lost(&exit.to_string());
     }
 }
 
@@ -2011,7 +2025,11 @@ pub fn start(app: &AppHandle, state: &KernelState, consent: bool) -> StatusDto {
     let wait_ms = crate::rerank::boot_wait_ms(&paths.config_dir, &paths.data_root);
     #[cfg(feature = "mas")]
     let wait_ms = boot_wait_ms(false);
-    start_with_paths(&paths, state, consent, wait_ms).told_by(own_kernel_answers)
+    let started = start_with_paths(&paths, state, consent, wait_ms).told_by(own_kernel_answers);
+    if let Some(pid) = started.pid {
+        crate::resident::watch_kernel(app, pid);
+    }
+    started
 }
 
 fn own_kernel_answers() -> bool {

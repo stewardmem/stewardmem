@@ -2140,6 +2140,120 @@ fn a_kernel_still_loading_at_the_bound_is_starting_and_keeps_running() {
     assert!(running, "a kernel still loading must not be stopped");
 }
 
+fn told_while(
+    state: &KernelState,
+    pid: u32,
+    watchers: usize,
+    act: impl FnOnce(&dyn Fn() -> usize),
+) -> Vec<String> {
+    let told = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..watchers {
+            scope.spawn(|| {
+                sidecar::watch_child(state, pid, |exit| {
+                    told.lock().expect("told").push(exit.to_string())
+                });
+            });
+        }
+        act(&|| {
+            std::thread::sleep(Duration::from_millis(3 * sidecar::POLL_MS));
+            told.lock().expect("told").len()
+        });
+        sidecar::shutdown(state);
+    });
+    told.into_inner().expect("told")
+}
+
+#[test]
+fn a_dead_child_is_reported_once() {
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let told = told_while(&state, pid, 3, |told_so_far| {
+        assert_eq!(told_so_far(), 0, "a kernel that lives is not a lost one");
+        let killed = std::process::Command::new("/bin/kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        assert!(killed.expect("kill").success());
+        while sidecar::child_alive(&state) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(told_so_far(), 1);
+    });
+    assert_eq!(told, ["signal: 9 (SIGKILL)"]);
+
+    let (state, pid) = held_child("exit 3");
+    let told = told_while(&state, pid, 1, |told_so_far| assert_eq!(told_so_far(), 1));
+    assert_eq!(told, ["exit status: 3"]);
+}
+
+#[test]
+fn a_child_stopped_or_replaced_on_purpose_is_not_a_lost_one() {
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let told = told_while(&state, pid, 1, |told_so_far| {
+        assert_eq!(told_so_far(), 0);
+        sidecar::shutdown(&state);
+        assert_eq!(told_so_far(), 0, "a stop is not a loss");
+    });
+    assert!(told.is_empty(), "{told:?}");
+
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let (next, _) = held_child("exit 3");
+    while sidecar::child_alive(&next) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let told = told_while(&state, pid, 1, |told_so_far| {
+        assert_eq!(told_so_far(), 0);
+        let next = next.child.lock().expect("next").take().expect("held");
+        let old = KernelState::default();
+        *old.child.lock().expect("old") = state.child.lock().expect("child").replace(next);
+        sidecar::shutdown(&old);
+        assert_eq!(
+            told_so_far(),
+            0,
+            "the next kernel's end is its own watcher's"
+        );
+    });
+    assert!(told.is_empty(), "{told:?}");
+}
+
+#[test]
+fn every_kernel_the_app_starts_is_watched_and_its_loss_told_to_the_page() {
+    let body = |source: &'static str, name: &str| {
+        source
+            .split_once(name)
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map_or_else(|| panic!("{name}"), |(body, _)| body)
+    };
+    let start = body(
+        include_str!("sidecar.rs"),
+        "pub fn start(app: &AppHandle, state: &KernelState, consent: bool)",
+    );
+    let watched =
+        "if let Some(pid) = started.pid {\n        crate::resident::watch_kernel(app, pid);";
+    assert!(start.contains(watched), "{start}");
+    let watch = body(
+        include_str!("resident.rs"),
+        "pub fn watch_kernel(app: &AppHandle, pid: u32) {",
+    );
+    for told in [
+        "sidecar::watch_child(",
+        "refresh_quit(&app);",
+        "app.emit(LOST, exit)",
+    ] {
+        assert!(watch.contains(told), "{told}: {watch}");
+    }
+    let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(sources).expect("src").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        assert!(
+            name.ends_with("_pins.rs")
+                || name == "sidecar.rs"
+                || !text.contains("start_with_paths("),
+            "{name} starts a kernel unwatched"
+        );
+    }
+}
+
 /// The store edition keeps a kernel that is still loading, too: its port
 /// loop returns the starting answer before anything is shut down.
 #[test]
