@@ -26,14 +26,14 @@
 //! own framework (PCC).
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// One streamed event from a turn, or its terminal outcome.
 #[derive(Debug, Clone, Serialize)]
@@ -199,10 +199,64 @@ fn tag_request(id: &str, text: &str) -> serde_json::Value {
     })
 }
 
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+pub const MAX_BRIDGE_BYTES: usize = 64 * 1024 * 1024;
+const WRITE_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(crate::config::CHAT_TURN_TIMEOUT_SECS / 2);
+const MAX_UNWRITTEN_FRAMES: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct Ending {
+    code: &'static str,
+    message: &'static str,
+}
+
+const EXITED: Ending = Ending {
+    code: "bridge_exited",
+    message: "the bridge process exited",
+};
+const FRAME_TOO_LARGE: Ending = Ending {
+    code: "bridge_frame_too_large",
+    message: "a bridge frame is over its cap",
+};
+const RUN_TOO_LARGE: Ending = Ending {
+    code: "bridge_run_too_large",
+    message: "the bridge said more than one run may hold",
+};
+const WRITE_STALLED: Ending = Ending {
+    code: "bridge_write_stalled",
+    message: "the bridge did not take the request in time",
+};
+
+impl std::fmt::Display for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BridgeBounds {
+    pub frame_bytes: usize,
+    pub run_bytes: usize,
+    pub write_deadline: std::time::Duration,
+}
+
+impl Default for BridgeBounds {
+    fn default() -> Self {
+        Self {
+            frame_bytes: MAX_FRAME_BYTES,
+            run_bytes: MAX_BRIDGE_BYTES,
+            write_deadline: WRITE_DEADLINE,
+        }
+    }
+}
+
 /// The live child + the pending-turn table.
 pub struct AfmBridge {
-    child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
+    child: Arc<Mutex<Child>>,
+    frames: mpsc::Sender<Frame>,
+    bounds: BridgeBounds,
+    ended: Arc<OnceLock<Ending>>,
     pending: Pending,
     capabilities: OnceLock<Arc<BridgeCapabilities>>,
 }
@@ -212,6 +266,10 @@ impl AfmBridge {
     /// consumer of stdout; every line routes by id to the registered sender,
     /// and a dead child fails all pending turns at once.
     pub fn spawn(path: &Path) -> Result<Arc<Self>, BridgeError> {
+        Self::spawn_within(path, BridgeBounds::default())
+    }
+
+    pub fn spawn_within(path: &Path, bounds: BridgeBounds) -> Result<Arc<Self>, BridgeError> {
         // A cleared environment: the kernel's secrets and knobs never reach
         // the child; it keeps only what a macOS process needs to start.
         let keep = std::env::vars_os().filter(|(key, _)| {
@@ -237,31 +295,29 @@ impl AfmBridge {
             .take()
             .ok_or_else(|| BridgeError::Protocol("no stdout".into()))?;
 
+        let child = Arc::new(Mutex::new(child));
+        let ended = Arc::new(OnceLock::new());
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let reader_child = Arc::clone(&child);
+        let reader_ended = Arc::clone(&ended);
         let reader_pending = Arc::clone(&pending);
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                let Some(value) = serde_json::from_str::<serde_json::Value>(&line).ok() else {
-                    continue;
-                };
-                let id = value.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-                route_line(&reader_pending, id, value);
-            }
+            let ending = read_frames(stdout, bounds, &reader_pending);
+            reader_ended.get_or_init(|| ending);
             // Child exit: every pending turn fails at once, by name — a
             // caller holding a stream must learn the bridge died, not hang
             // until the router's timeout.
-            fail_all_pending(
-                &reader_pending,
-                "bridge_exited",
-                "the bridge process exited",
-            );
+            fail_all_pending(&reader_pending, ending.code, ending.message);
+            kill_and_reap(&reader_child);
         });
+        let (frames, unwritten) = mpsc::channel(MAX_UNWRITTEN_FRAMES);
+        std::thread::spawn(move || write_frames(stdin, unwritten));
 
         Ok(Arc::new(Self {
-            child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
+            child,
+            frames,
+            bounds,
+            ended,
             pending,
             capabilities: OnceLock::new(),
         }))
@@ -275,11 +331,9 @@ impl AfmBridge {
         }
         let (tx, mut rx) = mpsc::channel::<BridgeEvent>(16);
         let id = uuid::Uuid::new_v4().to_string();
-        {
-            let mut pending = self.pending.lock().expect("bridge pending lock");
-            pending.insert(id.clone(), Route::new(tx));
-        }
-        self.write_line(&json!({ "id": id, "op": "capabilities" }))?;
+        self.expect_replies(&id, tx)?;
+        self.write_line(&json!({ "id": id, "op": "capabilities" }))
+            .await?;
         // Deltas never precede a capabilities reply, but the reader speaks
         // one event type; treat Final-ish payloads generically below.
         while let Some(event) = rx.recv().await {
@@ -324,10 +378,7 @@ impl AfmBridge {
     ) -> Result<(String, mpsc::Receiver<BridgeEvent>), BridgeError> {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel::<BridgeEvent>(64);
-        self.pending
-            .lock()
-            .expect("bridge pending lock")
-            .insert(id.clone(), Route::new(tx));
+        self.expect_replies(&id, tx)?;
         let mut body = json!({
             "id": id,
             "op": "turn",
@@ -357,14 +408,12 @@ impl AfmBridge {
         if let Some(schema) = &request.schema {
             body["schema"] = json!(schema);
         }
-        if self.write_line(&body).is_err() {
+        if let Err(e) = self.write_line(&body).await {
             self.pending
                 .lock()
                 .expect("bridge pending lock")
                 .remove(&id);
-            return Err(BridgeError::Unavailable(
-                "writing to the bridge failed — the child is likely dead".into(),
-            ));
+            return Err(e);
         }
         Ok((id, rx))
     }
@@ -386,10 +435,7 @@ impl AfmBridge {
     ) -> Result<bool, BridgeError> {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, mut rx) = mpsc::channel::<BridgeEvent>(16);
-        self.pending
-            .lock()
-            .expect("bridge pending lock")
-            .insert(id.clone(), Route::new(tx));
+        self.expect_replies(&id, tx)?;
         let mut body = json!({
             "id": id,
             "op": "prewarm",
@@ -409,7 +455,7 @@ impl AfmBridge {
         if let Some(model) = model {
             body["model"] = json!(model);
         }
-        if let Err(e) = self.write_line(&body) {
+        if let Err(e) = self.write_line(&body).await {
             self.pending
                 .lock()
                 .expect("bridge pending lock")
@@ -450,11 +496,11 @@ impl AfmBridge {
 
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, mut rx) = mpsc::channel::<BridgeEvent>(1);
-        self.pending
-            .lock()
-            .expect("bridge pending lock")
-            .insert(id.clone(), Route::new(tx));
-        let mut told = self.write_line(&tag_request(&id, text)).map(|()| None);
+        self.expect_replies(&id, tx)?;
+        let mut told = self
+            .write_line(&tag_request(&id, text))
+            .await
+            .map(|()| None);
         if told.is_ok() {
             told = tokio::time::timeout(TAG_WAIT, rx.recv())
                 .await
@@ -480,38 +526,149 @@ impl AfmBridge {
     /// Cancel an in-flight turn by its SSE-facing request id. The bridge
     /// treats an unknown id as a no-op ("already done" == "never existed").
     pub fn cancel(&self, bridge_id: &str) {
-        let _ = self.write_line(&json!({
+        let cancel = json!({
             "id": uuid::Uuid::new_v4().to_string(),
             "op": "cancel",
             "target": bridge_id,
-        }));
+        });
+        let queued = self.framed(&cancel).is_ok_and(|line| {
+            let frame = Frame {
+                line,
+                written: None,
+            };
+            self.frames.try_send(frame).is_ok()
+        });
+        if !queued {
+            tracing::debug!("afm bridge: a cancel found no room");
+        }
     }
 
-    fn write_line(&self, value: &serde_json::Value) -> Result<(), BridgeError> {
-        let mut stdin = self.stdin.lock().expect("bridge stdin lock");
-        serde_json::to_writer(&mut *stdin, value)
-            .map_err(|e| BridgeError::Unavailable(format!("bridge stdin: {e}")))
-            .and_then(|()| {
-                stdin
-                    .write_all(b"\n")
-                    .map_err(|e| BridgeError::Unavailable(format!("bridge stdin: {e}")))
-            })
-            .and_then(|()| {
-                stdin
-                    .flush()
-                    .map_err(|e| BridgeError::Unavailable(format!("bridge stdin: {e}")))
-            })
+    fn expect_replies(&self, id: &str, tx: mpsc::Sender<BridgeEvent>) -> Result<(), BridgeError> {
+        let mut pending = self.pending.lock().expect("bridge pending lock");
+        if let Some(ending) = self.ended.get() {
+            return Err(BridgeError::Unavailable(ending.to_string()));
+        }
+        pending.insert(id.to_owned(), Route::new(tx));
+        Ok(())
+    }
+
+    fn framed(&self, value: &serde_json::Value) -> Result<Vec<u8>, BridgeError> {
+        let mut line = serde_json::to_vec(value)
+            .map_err(|e| BridgeError::Protocol(format!("bridge request: {e}")))?;
+        if line.len() > self.bounds.frame_bytes {
+            return Err(BridgeError::Protocol(FRAME_TOO_LARGE.to_string()));
+        }
+        line.push(b'\n');
+        Ok(line)
+    }
+
+    async fn write_line(&self, value: &serde_json::Value) -> Result<(), BridgeError> {
+        let line = self.framed(value)?;
+        let (written, told) = oneshot::channel();
+        let frame = Frame {
+            line,
+            written: Some(written),
+        };
+        let write = async {
+            self.frames.send(frame).await.map_err(|_| broken_pipe())?;
+            told.await.map_err(|_| broken_pipe())?
+        };
+        match tokio::time::timeout(self.bounds.write_deadline, write).await {
+            Ok(done) => done.map_err(|e: std::io::Error| {
+                BridgeError::Unavailable(format!("writing to the bridge failed: {e}"))
+            }),
+            Err(_) => {
+                self.ended.get_or_init(|| WRITE_STALLED);
+                Err(BridgeError::Unavailable(WRITE_STALLED.to_string()))
+            }
+        }
     }
 
     /// Whether the child is still alive (best-effort; the reader's
     /// fail-all-pending is the authoritative signal).
     pub fn alive(&self) -> bool {
-        self.child
-            .lock()
-            .expect("bridge child lock")
-            .try_wait()
-            .map(|status| status.is_none())
-            .unwrap_or(false)
+        self.ended.get().is_none()
+            && self
+                .child
+                .lock()
+                .expect("bridge child lock")
+                .try_wait()
+                .map(|status| status.is_none())
+                .unwrap_or(false)
+    }
+}
+
+struct Frame {
+    line: Vec<u8>,
+    written: Option<oneshot::Sender<std::io::Result<()>>>,
+}
+
+fn broken_pipe() -> std::io::Error {
+    std::io::ErrorKind::BrokenPipe.into()
+}
+
+fn write_frames(mut stdin: ChildStdin, mut frames: mpsc::Receiver<Frame>) {
+    while let Some(Frame { line, written }) = frames.blocking_recv() {
+        if written.as_ref().is_some_and(oneshot::Sender::is_closed) {
+            continue;
+        }
+        let done = stdin.write_all(&line);
+        let broken = done.is_err();
+        if written.is_some_and(|written| written.send(done).is_err()) {
+            tracing::debug!("afm bridge: a frame outlived the turn that sent it");
+        }
+        if broken {
+            return;
+        }
+    }
+}
+
+fn read_frames(stdout: impl Read, bounds: BridgeBounds, pending: &Pending) -> Ending {
+    let mut reader = BufReader::new(stdout);
+    let mut frame = Vec::new();
+    let mut said = 0;
+    loop {
+        frame.clear();
+        let room = bounds.frame_bytes.min(bounds.run_bytes - said) + 1;
+        match reader
+            .by_ref()
+            .take(room as u64)
+            .read_until(b'\n', &mut frame)
+        {
+            Ok(0) | Err(_) => return EXITED,
+            Ok(read) => said += read,
+        }
+        if said > bounds.run_bytes {
+            return RUN_TOO_LARGE;
+        }
+        if frame.last() == Some(&b'\n') {
+            frame.pop();
+        }
+        if frame.len() > bounds.frame_bytes {
+            return FRAME_TOO_LARGE;
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&frame) else {
+            continue;
+        };
+        let id = value.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+        let nobody_waits = route_line(pending, id, value);
+        if nobody_waits {
+            said = 0;
+        }
+    }
+}
+
+fn kill_and_reap(child: &Mutex<Child>) {
+    let mut child = child
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(e) = child.kill()
+        && e.kind() != std::io::ErrorKind::InvalidInput
+    {
+        tracing::debug!(error = %e, "afm bridge: child already gone");
+    }
+    if let Err(e) = child.wait() {
+        tracing::warn!(error = %e, "afm bridge: reap failed");
     }
 }
 
@@ -519,24 +676,13 @@ impl AfmBridge {
 /// bridge (a respawn, the process ending its use) leaves no process behind.
 impl Drop for AfmBridge {
     fn drop(&mut self) {
-        let child = self
-            .child
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(e) = child.kill()
-            && e.kind() != std::io::ErrorKind::InvalidInput
-        {
-            tracing::debug!(error = %e, "afm bridge: child already gone");
-        }
-        if let Err(e) = child.wait() {
-            tracing::warn!(error = %e, "afm bridge: reap failed");
-        }
+        kill_and_reap(&self.child);
     }
 }
 
 /// Route one parsed stdout line to its pending sender (or cache capabilities
 /// in-flight via a synthetic Final — see `capabilities()`).
-fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) {
+fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) -> bool {
     // The bridge's capabilities reply carries the payload as top-level keys,
     // not as a Final event — normalize it here so `capabilities()` can treat
     // one event shape.
@@ -611,14 +757,14 @@ fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) {
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
             },
-            _ => return,
+            _ => return false,
         }
     };
 
-    let Some(id) = id else { return };
+    let Some(id) = id else { return false };
     let mut pending = pending.lock().expect("bridge pending lock");
     let Some(route) = pending.get_mut(&id) else {
-        return;
+        return false;
     };
     match event {
         BridgeEvent::Delta { text, replace } => {
@@ -632,6 +778,8 @@ fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) {
             }
         }
     }
+    pending.retain(|_, route| !route.tx.is_closed());
+    pending.is_empty()
 }
 
 /// The in-flight requests, by bridge id.
@@ -852,6 +1000,122 @@ done"#;
         let refused = bridge.tag("Shed").await.expect_err("refused").to_string();
         assert!(refused.contains("topics_unavailable"), "{refused}");
         assert!(bridge.pending.lock().expect("pending").is_empty());
+    }
+
+    fn a_turn(prompt: String) -> BridgeTurn {
+        BridgeTurn {
+            session: "bounds".into(),
+            prompt,
+            instructions: None,
+            max_response_tokens: None,
+            history: None,
+            model: None,
+            schema: None,
+        }
+    }
+
+    async fn the_end(rx: &mut mpsc::Receiver<BridgeEvent>) -> BridgeEvent {
+        let last = async {
+            loop {
+                match rx.recv().await.expect("the turn ends by name") {
+                    BridgeEvent::Delta { .. } => {}
+                    end => return end,
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), last)
+            .await
+            .expect("the turn ends in time")
+    }
+
+    #[tokio::test]
+    async fn a_run_over_its_cap_ends_every_pending_turn() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let body = r#"read -r line; read -r other
+id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+pad=$(head -c 900 /dev/zero | tr '\0' x)
+while printf '{"id":"%s","event":"delta","text":"%s"}\n' "$id" "$pad"; do :; done"#;
+        let bounds = BridgeBounds {
+            run_bytes: 16 * 1024,
+            ..BridgeBounds::default()
+        };
+        let bridge =
+            AfmBridge::spawn_within(&stub_bridge(dir.path(), body), bounds).expect("spawn");
+        let (_, mut told) = bridge.turn(a_turn("one".into())).await.expect("begins");
+        let (_, mut silent) = bridge.turn(a_turn("two".into())).await.expect("begins");
+        for rx in [&mut told, &mut silent] {
+            let end = the_end(rx).await;
+            assert!(
+                matches!(&end, BridgeEvent::Failed { code, .. } if code == "bridge_run_too_large"),
+                "{end:?}"
+            );
+        }
+        let refused = bridge.capabilities().await.expect_err("ended").to_string();
+        assert!(refused.contains("bridge_run_too_large"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_run_is_counted_afresh_once_nobody_waits() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let body = r#"pad=$(head -c 900 /dev/zero | tr '\0' x)
+while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  printf '{"id":"%s","event":"final","text":"%s"}\n' "$id" "$pad"
+done"#;
+        let bounds = BridgeBounds {
+            run_bytes: 2048,
+            ..BridgeBounds::default()
+        };
+        let bridge =
+            AfmBridge::spawn_within(&stub_bridge(dir.path(), body), bounds).expect("spawn");
+        for _ in 0..8 {
+            let (_, mut rx) = bridge.turn(a_turn("again".into())).await.expect("begins");
+            let end = the_end(&mut rx).await;
+            assert!(matches!(end, BridgeEvent::Final { .. }), "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_write_fails_its_own_turn_and_leaves_no_half_frame() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let read = dir.path().join("read");
+        let body = format!(
+            r#"read -r line
+id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+sleep 2
+printf '{{"id":"%s","event":"final","text":"answered"}}\n' "$id"
+cat > '{}'"#,
+            read.display()
+        );
+        let bounds = BridgeBounds {
+            write_deadline: std::time::Duration::from_millis(300),
+            ..BridgeBounds::default()
+        };
+        let bridge =
+            AfmBridge::spawn_within(&stub_bridge(dir.path(), &body), bounds).expect("spawn");
+        let (_, mut running) = bridge.turn(a_turn("runs".into())).await.expect("begins");
+        let stalled = bridge.turn(a_turn("x".repeat(512 * 1024))).await;
+        let stalled = stalled.expect_err("the pipe is full").to_string();
+        assert!(stalled.contains("bridge_write_stalled"), "{stalled}");
+        assert!(bridge.turn(a_turn("late".into())).await.is_err());
+
+        let end = the_end(&mut running).await;
+        assert!(
+            matches!(&end, BridgeEvent::Final { text, .. } if text == "answered"),
+            "the running turn answers: {end:?}"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut heard = Vec::new();
+        while !heard.ends_with(b"\n") && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            heard = std::fs::read(&read).unwrap_or_default();
+        }
+        let frames: Vec<serde_json::Value> = heard
+            .split(|byte| *byte == b'\n')
+            .filter(|frame| !frame.is_empty())
+            .map(|frame| serde_json::from_slice(frame).expect("a whole frame"))
+            .collect();
+        assert_eq!(frames.len(), 1, "only the begun frame is finished");
     }
 
     #[test]
@@ -1244,6 +1508,7 @@ done"#;
             .insert(id.clone(), Route::new(tx));
         bridge
             .write_line(&json!({ "id": id, "op": "frobnicate" }))
+            .await
             .expect("write the unknown op");
         match rx.recv().await {
             Some(BridgeEvent::Failed { code, message, .. }) => {
@@ -1295,6 +1560,7 @@ done"#;
                 "instructions": "You are a memory-grounded assistant.",
                 "history": [{"role": "user", "text": huge}],
             }))
+            .await
             .expect("write the oversize turn");
         match rx.recv().await {
             Some(BridgeEvent::Failed { code, .. }) => {

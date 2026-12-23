@@ -250,6 +250,31 @@ struct BrainAfmBridgeTests {
         )
     }
 
+    @Test("a frame over the cap is refused by name, and the loop survives it")
+    func a_frame_over_the_cap_is_refused() throws {
+        let cap = 1024 * 1024
+        func request(_ id: String, bytes: Int) throws -> [String: Any] {
+            let bare: [String: Any] = ["id": id, "op": "nothing", "pad": ""]
+            let used = try JSONSerialization.data(withJSONObject: bare).count
+            return bare.merging(["pad": String(repeating: "x", count: bytes - used)]) { $1 }
+        }
+        let replies = try Self.drive([
+            request("over", bytes: cap + 1),
+            request("fits", bytes: cap),
+            ["id": "after", "op": "nothing"],
+        ])
+        #expect(
+            replies.map { $0["code"] as? String } == ["frame_too_large", "bad_request", "bad_request"]
+        )
+        #expect(replies.map { $0["id"] as? String } == [nil, "fits", "after"])
+    }
+
+    @Test("a line separator inside a frame does not end it")
+    func a_line_separator_does_not_end_a_frame() throws {
+        let replies = try Self.drive([["id": "s\u{2028}p\u{85}", "op": "nothing"]])
+        #expect(replies.map { $0["id"] as? String } == ["s\u{2028}p\u{85}"])
+    }
+
     @Test("a malformed line is one error event, and the loop survives it")
     func malformedLineSurvives() throws {
         let url = try Self.bridgeURL()

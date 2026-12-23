@@ -8,7 +8,7 @@
 //! tables in its own release. The dead-code lint is live here: a dead
 //! item is deleted, and a test-only helper sits under `#[cfg(test)]`.
 
-pub(crate) mod bridge_afm;
+pub mod bridge_afm;
 pub(crate) mod cascade;
 // The buffering adapter (RP7): since rp8-replan W2 it is no longer the
 // live route (`provider_wire` streams); it stays as the soak's subject.

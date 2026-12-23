@@ -86,7 +86,7 @@
 // Apple's own framework (PCC), no keys, no tokens, no database. Errors are
 // named codes, never prose parsed by the caller: model_unavailable ·
 // conversation_does_not_fit · generation_failed · instructions_locked ·
-// bad_request.
+// bad_request · frame_too_large.
 //
 // PCC, measured not assumed: capabilities PROBES Private Cloud Compute with a
 // one-line generation. On this machine (2026-10-25, macOS 27.0.1) the request
@@ -672,14 +672,21 @@ struct BrainAfmBridge {
         let sessions = Sessions()
         var capabilities: Capabilities?
         var tagging: Task<Void, Never>?
+        var frames = Frames()
 
         // A stream error (not EOF) ends the bridge: the kernel's provider
         // treats child exit as a named failure and re-spawns on the next
         // turn, so a half-alive loop is worse than a dead one.
         do {
-        for try await line in FileHandle.standardInput.bytes.lines {
-            guard let data = line.data(using: .utf8),
-                  let object = (try? JSONSerialization.jsonObject(with: data))
+        while let frame = try await frames.next() {
+            guard case .whole(let data) = frame else {
+                out.send([
+                    "event": "error", "code": "frame_too_large",
+                    "message": "a frame is at most \(Frames.maxBytes) bytes"
+                ])
+                continue
+            }
+            guard let object = (try? JSONSerialization.jsonObject(with: data))
                     as? [String: Any],
                   let id = object["id"] as? String,
                   let op = object["op"] as? String
