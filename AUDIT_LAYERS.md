@@ -388,7 +388,7 @@ Paths: 71 files. Grouped assignment (every file named once):
 
 - Runtime/config: `main.rs` (wiring law), `lib.rs`, `config.rs` (S3),
   `capacity.rs`, `concurrency.rs` (S26), `loom.rs` (S26), `pool.rs` (S6),
-  `storage_layout.rs` (S6), `testkeys.rs` (S3/S14).
+  `storage_layout.rs` (S6), `store_key.rs` (S17), `testkeys.rs` (S3/S14).
 - Screening/emit: `screen.rs`, `fence.rs`, `strip_invisible.rs`,
   `pii_mask.rs`, `hygiene.rs` (S16), `doc_corrector.rs` (S28-adjacent).
 - Memory/search helpers: `embed.rs` (S9/S11), `chunker.rs`, `linker.rs`,

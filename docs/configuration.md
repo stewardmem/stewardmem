@@ -213,7 +213,7 @@ and no `BRAIN_REDACT_PII` knob (removed v1.20.19).
 
 | Variable | Default | Description |
 |---|---|---|
-| `BRAIN_AUDIT_CHAIN_KEY_FILE` | — | Explicit path to the audit-chain HMAC key. Resolution order: inline `BRAIN_AUDIT_CHAIN_KEY` (hex) → this file → `audit-chain.key` beside the DB → a generated 0600 key. A resolution failure is a loud warning, not a boot refusal; writes to `hmac256`-epoch DBs fail closed per-write until a key resolves |
+| `BRAIN_AUDIT_CHAIN_KEY_FILE` | — | Explicit path to the audit-chain HMAC key. Resolution order: inline `BRAIN_AUDIT_CHAIN_KEY` (hex) → this file → `audit-chain.key` beside the DB → a generated 0600 key. A resolution failure is a loud warning, not a boot refusal; writes to `hmac256`-epoch DBs fail closed per-write until a key resolves. The `brain` CLI follows the same order for the store it uses (`--db`, else `BRAIN_DB_PATH`, else the default) but never generates a key |
 | `BRAIN_AUDIT_SIGNING_KEY_FILE` | — | Explicit path to the Art 50/decision-provenance Ed25519 signing key (0600; installer-provisioned). Absent = marks are present but visibly unsigned |
 | `BRAIN_AUDIT_READ_EVENTS` | `on` (JWT) / `off` (loopback) | When `on`, `/recall`, `/search`, `/get/{id}`, `/multi-get` emit hash-chained audit rows (no content, no raw query). |
 | `BRAIN_AUDIT_READ_SAMPLE_RATE` | `1.0` | Read-event sampling (0.0..=1.0); `1.0` = every read event. |

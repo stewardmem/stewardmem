@@ -7,10 +7,11 @@
 //! through the real binary — `VALUE_FLAGS` is a closed vocabulary, and a
 //! library round-trip never reads it.
 
-use std::process::Command;
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
 
-fn run(bin: &str, db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(bin)
+fn run(db: &std::path::Path, args: &[&str]) -> (i32, String, String) {
+    let out = brain_cli::brain(db)
         .args(args)
         .arg("--db")
         .arg(db)
@@ -58,7 +59,6 @@ fn insert_args(rule_key: &str, revision: &str) -> Vec<String> {
 
 #[test]
 fn the_c1_fixture_rows_land_through_the_real_binary_and_the_replay_refuses() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let dir = std::env::temp_dir().join(format!("brain-rules-door-{}", std::process::id()));
     // pid reuse across runs is real (measured 2026-11-08: a reused pid found
     // a stale db and the fixture replay refused it); the dir is THIS run's.
@@ -69,13 +69,13 @@ fn the_c1_fixture_rows_land_through_the_real_binary_and_the_replay_refuses() {
     for key in C1_ROWS {
         let args = insert_args(key, "1");
         let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (code, stdout, stderr) = run(bin, &db, &argrefs);
+        let (code, stdout, stderr) = run(&db, &argrefs);
         assert_eq!(code, 0, "the fixture row {key} lands: {stderr}");
         assert!(stdout.contains("landed as row"), "{stdout}");
     }
 
     // the door's list carries all three
-    let (code, stdout, _stderr) = run(bin, &db, &["rules", "list"]);
+    let (code, stdout, _stderr) = run(&db, &["rules", "list"]);
     assert_eq!(code, 0);
     for key in C1_ROWS {
         assert!(stdout.contains(key), "the list shows {key}: {stdout}");
@@ -85,7 +85,7 @@ fn the_c1_fixture_rows_land_through_the_real_binary_and_the_replay_refuses() {
     // law, enforced by the door instead of the operator's WHERE NOT EXISTS
     let args = insert_args("ticket_retention", "1");
     let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (code, _stdout, stderr) = run(bin, &db, &argrefs);
+    let (code, _stdout, stderr) = run(&db, &argrefs);
     assert_eq!(code, 1, "a replay is a runtime refusal, not a usage error");
     assert!(
         stderr.contains("already present at revision 1"),
@@ -109,12 +109,11 @@ fn a_missing_documented_flag_is_a_usage_error_naming_the_vocabulary() {
     // the daebe7fe lesson, held as a pin: if `--subject` ever leaves the
     // VALUE_FLAGS vocabulary again, THIS is the red that names it — the
     // binary's own refusal, not a library call that never parses.
-    let bin = env!("CARGO_BIN_EXE_brain");
     let dir = std::env::temp_dir().join(format!("brain-rules-vocab-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let db = migrated_db(&dir);
 
-    let out = Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args(["rules", "insert", "--jurisdiction", "ph"])
         .arg("--db")
         .arg(&db)

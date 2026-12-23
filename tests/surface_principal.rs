@@ -5,6 +5,8 @@ use brain_server::auth::principals;
 use brain_server::server::router::route_guards::{OPENAPI_ROUTES, WEBHOOK_PATHS, is_public_path};
 use serde_json::{Value, json};
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
 #[path = "common/signed_app.rs"]
 mod signed_app;
 use signed_app::{
@@ -20,7 +22,7 @@ const ROUTES: [&str; 4] = [
 ];
 
 fn grant(srv: &TestServer, name: &str, role: &str, routes: Option<&str>) -> Output {
-    let mut grant = Command::new(env!("CARGO_BIN_EXE_brain"));
+    let mut grant = brain_cli::brain(&srv.state.db_path);
     grant
         .args(["principal", "grant", "--name", name, "--role", role])
         .args(["--domain", "global"])
@@ -257,7 +259,7 @@ async fn the_surface_role_is_never_granted_or_admitted_without_its_routes() {
 async fn the_roster_shows_the_routes_and_a_new_grant_replaces_them() {
     let srv = build_server();
     let old = surface(&srv);
-    let list = Command::new(env!("CARGO_BIN_EXE_brain"))
+    let list = brain_cli::brain(&srv.state.db_path)
         .args(["principal", "list", "--json", "--db"])
         .arg(&srv.state.db_path)
         .output()

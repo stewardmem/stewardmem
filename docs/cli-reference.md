@@ -17,7 +17,7 @@ on the HTTP API or the client console.
 
 | Command | Purpose |
 |---|---|
-| `brain doctor` [`--backup <path> [--passphrase-file PATH]`] | Health + readiness, local DB-volume encryption status (where supported); optionally verify a backup file |
+| `brain doctor` [`--db PATH`] [`--backup <path> [--passphrase-file PATH]`] | Health + readiness, local DB-volume encryption status (where supported); optionally verify a backup file |
 | `brain kb build --domain <d> --out <dir> [--db <path>] [--base-url <url>] [--with-case-status] [--locales en,de,fr,es,nl]` | Build the public KB as a static artifact from published articles (deterministic bytes + SHA-256 manifest carrying the Art 50(2) provenance seal; sign before hosting). `--with-case-status` also emits the live `status/{ref}.json|.html` case-status pages; `--locales` emits per-locale pages with hreflang alternates |
 | `brain status` | Counts, model, version |
 | `brain check-consistency` | Report duplicates, conflicts, stale sources, near-duplicates |
@@ -152,8 +152,8 @@ on the HTTP API or the client console.
 
 | Command | Purpose |
 |---|---|
-| `brain backup <out-path>` [`--passphrase-file PATH`] [`--format v1\|v2\|v3`] [`--allow-weak-legacy`] | Encrypted AES-256-GCM backup (checksummed, excludes secrets; v3 is the current format — header bytes are GCM AAD). DB path is taken from `BRAIN_DB_PATH`/default, not a positional. A passphrase is required. Writing `--format v1` additionally requires `--allow-weak-legacy` (v1's unsalted fast KDF + deterministic nonce are offline-brute-forceable); v1/v2 files remain readable with no flag. |
-| `brain restore <in-path>` [`--passphrase-file PATH`] [`--force`] [`--yes`] [`--allow-chainless`] | Restore from an encrypted backup. Always prompts unless `--yes` (`--force` skips only the liveness probe, never the human gate). A chain-less image (no `audit_events` table) REFUSES without `--allow-chainless`; the flag restores with a loud disclosure. Legacy-epoch (unkeyed) chains are marked `forgeable: true` until the operator re-anchors the chain (`brain-server --re-audit` — the SERVER binary's offline mode, not a `brain` flag). |
+| `brain backup <out-path>` [`--passphrase-file PATH`] [`--format v1\|v2\|v3`] [`--allow-weak-legacy`] [`--db PATH`] | Encrypted AES-256-GCM backup (checksummed, excludes secrets; v3 is the current format — header bytes are GCM AAD). The DB is `--db`, else `BRAIN_DB_PATH`, else the default; it is not a positional. A passphrase is required. Writing `--format v1` additionally requires `--allow-weak-legacy` (v1's unsalted fast KDF + deterministic nonce are offline-brute-forceable); v1/v2 files remain readable with no flag. |
+| `brain restore <in-path>` [`--passphrase-file PATH`] [`--force`] [`--yes`] [`--allow-chainless`] [`--db PATH`] | Restore from an encrypted backup. Always prompts unless `--yes` (`--force` skips only the liveness probe, never the human gate). A chain-less image (no `audit_events` table) REFUSES without `--allow-chainless`; the flag restores with a loud disclosure. Legacy-epoch (unkeyed) chains are marked `forgeable: true` until the operator re-anchors the chain (`brain-server --re-audit` — the SERVER binary's offline mode, not a `brain` flag). |
 
 ## Warm standby (v1.28.61)
 
@@ -163,10 +163,10 @@ step. There is NO hot failover and NO RPO=0 claim anywhere.
 
 | Command | Purpose |
 |---|---|
-| `brain standby start --to <dir>` `[--interval-secs 30]` `[--passphrase-file PATH]` | Long-running shipper: per cycle a PASSIVE wal_checkpoint, then the encrypted base via the backup v3 writer, the WAL chunk (same v3 encryption — no plaintext at rest), and the signed manifest (written last). An interrupted cycle self-heals on the next one. |
+| `brain standby start --to <dir>` `[--interval-secs 30]` `[--passphrase-file PATH]` `[--db PATH]` | Long-running shipper: per cycle a PASSIVE wal_checkpoint, then the encrypted base via the backup v3 writer, the WAL chunk (same v3 encryption — no plaintext at rest), and the signed manifest (written last). An interrupted cycle self-heals on the next one. |
 | `brain standby ship --to <dir>` `[--passphrase-file PATH]` `[--db PATH]` | ONE ship cycle then exit — the timer/CronJob form (an operator scheduler owns the cadence; the binary never loops). Same per-cycle order as `start`, cycle numbering resumes an interrupted sequence. |
 | `brain standby status [--to <dir>]` | Integrity self-check of the follower: verifies the manifest's Ed25519 signature and recomputes artifact hashes — any tamper or torn cycle FAILS (exit 1). Prints cycle, age, cycles behind, and `rpo_max = interval + checkpoint lag`. |
-| `brain standby promote-check --from <dir>` `[--passphrase-file PATH]` `[--expected-signer DID]` | THE DRILL: restores the follower into a temp dir (the shipped restore path), replays the WAL chunk, runs `PRAGMA integrity_check`, and prints measured RTO plus computed RPO. Exit code gates. |
+| `brain standby promote-check --from <dir>` `[--passphrase-file PATH]` `[--expected-signer DID]` `[--db PATH]` | THE DRILL: restores the follower into a temp dir (the shipped restore path), replays the WAL chunk, runs `PRAGMA integrity_check`, and prints measured RTO plus computed RPO. Exit code gates. `--db` names the store the follower was shipped from: its audit key is loaded, the store is not opened. |
 
 | `brain disproof` [`--claim-id ID`] [`--db PATH`] | Evaluates every claim's stored **disproof condition** against the claim's own subject and reports the **three** states: `satisfied` (the named disproof was NOT observed — these stand), `REFUTED` (it WAS observed — these do **NOT** stand, and are listed by id), and `no verdict` (a prose condition, or a claim predating the field — **never green**). The three are counted separately on purpose: a single "ok" number would make a prose condition read as a pass. |
 | `brain disproof` (posture) | **Writes nothing.** No `status` is set, nothing is demoted, nothing is ratified — a sweep that wrote its own verdicts back would be a promotion path, and promotion is disabled. Run it **on a cadence from cron**: a shipper inside the server it falsifies is a correlated failure. A sweep over zero claims says so explicitly, because an empty denominator is not a clean bill of health. |

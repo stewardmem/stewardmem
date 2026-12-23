@@ -7,9 +7,11 @@
 //! binding and the unbind door) → unbind → dry-run → --yes → the data law
 //! → re-install as a fresh decision.
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
+
 use brain_server::packs::archive::write_archive;
 use ed25519_dalek::Signer;
-use std::process::Command;
 
 // ── the fixture kit (plugin_install_pins' measured shape) ──────────────────
 
@@ -154,7 +156,7 @@ fn write_pack(packed: &Packed, name: &str, entries: &[(String, Vec<u8>)]) -> std
 }
 
 fn run(db: &std::path::Path, pubkey_file: &str, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_brain"))
+    let out = brain_cli::brain(db)
         .args(args)
         .arg("--db")
         .arg(db)

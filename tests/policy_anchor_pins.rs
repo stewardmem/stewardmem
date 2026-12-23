@@ -26,8 +26,10 @@
 //! honestly on a tree whose sibling corpus checkout is absent (the
 //! OCR-probe precedent) and bites live where the corpus is present.
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use brain_server::service::policy_anchor as pa;
 use rusqlite::Connection;
@@ -717,18 +719,10 @@ fn the_unpacked_deployment_is_unchanged() {
     let corpus = mini_corpus();
     let scratch = tempfile::tempdir().expect("tempdir");
     let db_path = scratch.path().join("scratch.db");
-    let brain = env!("CARGO_BIN_EXE_brain");
-
-    // The leash is the ENVIRONMENT: BRAIN_DB_PATH pinned to the scratch.
-    let base_env = |cmd: &mut Command| {
-        cmd.env("BRAIN_DB_PATH", &db_path);
-        cmd.env_remove("BRAIN_POLICY_PACK_REQUIRED_ANCHORS");
-    };
 
     // seed: byte-behavior-identical to S3's receipt.
     let out = {
-        let mut cmd = Command::new(brain);
-        base_env(&mut cmd);
+        let mut cmd = brain_cli::brain(&db_path);
         cmd.args([
             "policy-anchor",
             "seed",
@@ -755,8 +749,7 @@ fn the_unpacked_deployment_is_unchanged() {
 
     // verify: same, with the knob still unset.
     let out = {
-        let mut cmd = Command::new(brain);
-        base_env(&mut cmd);
+        let mut cmd = brain_cli::brain(&db_path);
         cmd.args([
             "policy-anchor",
             "verify",
@@ -777,8 +770,7 @@ fn the_unpacked_deployment_is_unchanged() {
 
     // gate, knob unset: the no-bindings refusal, exit 2.
     let out = {
-        let mut cmd = Command::new(brain);
-        base_env(&mut cmd);
+        let mut cmd = brain_cli::brain(&db_path);
         cmd.args([
             "policy-anchor",
             "gate",
@@ -807,8 +799,7 @@ fn the_unpacked_deployment_is_unchanged() {
 
     // gate, knob set over the VERIFIED anchor: exit 0.
     let out = {
-        let mut cmd = Command::new(brain);
-        base_env(&mut cmd);
+        let mut cmd = brain_cli::brain(&db_path);
         cmd.env(
             "BRAIN_POLICY_PACK_REQUIRED_ANCHORS",
             r#"[{"pack":"gov.test","anchors":["PH-TEST-HELD"]}]"#,
@@ -836,8 +827,7 @@ fn the_unpacked_deployment_is_unchanged() {
     // (the honesty arm — an unverified deployment must never read as a
     // verified one).
     let out = {
-        let mut cmd = Command::new(brain);
-        base_env(&mut cmd);
+        let mut cmd = brain_cli::brain(&db_path);
         cmd.env(
             "BRAIN_POLICY_PACK_REQUIRED_ANCHORS",
             r#"[{"pack":"gov.test","anchors":["PH-TEST-OWED"]}]"#,
@@ -884,12 +874,8 @@ fn a_broken_knob_is_refused_and_says_so_on_stderr() {
     let corpus = mini_corpus();
     let scratch = tempfile::tempdir().expect("tempdir");
     let db_path = scratch.path().join("scratch.db");
-    let brain = env!("CARGO_BIN_EXE_brain");
     let gate = |knob: Option<&str>| {
-        let mut cmd = Command::new(brain);
-        // The leash is the ENVIRONMENT: BRAIN_DB_PATH pinned to the scratch.
-        cmd.env("BRAIN_DB_PATH", &db_path);
-        cmd.env_remove("BRAIN_POLICY_PACK_REQUIRED_ANCHORS");
+        let mut cmd = brain_cli::brain(&db_path);
         if let Some(k) = knob {
             cmd.env("BRAIN_POLICY_PACK_REQUIRED_ANCHORS", k);
         }
@@ -907,8 +893,7 @@ fn a_broken_knob_is_refused_and_says_so_on_stderr() {
 
     // Seed once so the registry holds something to gate against.
     let seed = {
-        let mut cmd = Command::new(brain);
-        cmd.env("BRAIN_DB_PATH", &db_path);
+        let mut cmd = brain_cli::brain(&db_path);
         cmd.args([
             "policy-anchor",
             "seed",
