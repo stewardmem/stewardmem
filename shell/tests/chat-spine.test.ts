@@ -1292,7 +1292,13 @@ describe('the envelope law', () => {
 		// its wait to take the folders until the service answers, and 9 keys
 		// × five locales → 1_878_659 (+1,699), measured on two builds. Named
 		// act, midpoint moves.
-		const R0_BASELINE = 1_878_659;
+		//
+		// AND AGAIN (2026-12-23, the bearer only to our own kernel): the
+		// start check's start shared with the run mode, which now starts the
+		// app's own kernel after Stop and says so, the rerank sentence that
+		// turns to applied, and 3 keys × five locales → 1_879_442 (+783),
+		// measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_879_442;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
