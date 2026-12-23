@@ -9,7 +9,7 @@
 	// never blocks the page.
 	import { onMount } from 'svelte';
 	import { m } from '$paraglide/messages.js';
-	import { refreshBearer } from '#lib/api/bootstrap.js';
+	import { startAppKernel, START_LIMIT_MS, START_POLL_MS } from '#lib/shell/app-kernel.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
@@ -69,8 +69,6 @@
 		dataRoot?: string | null;
 	}
 
-	const START_POLL_MS = 2_000;
-	const START_LIMIT_MS = 120_000;
 	const SETTLED_REFUSALS = new Set(['mismatch', 'inconsistent', 'missingProvenance', 'missingSidecar']);
 
 	let postureChoice = $state<'app' | 'service' | 'external'>('app');
@@ -378,13 +376,9 @@
 			const { invoke } = await import('@tauri-apps/api/core');
 			// A kernel still loading at the core's bound is `starting`: ask
 			// again (the core waits for the same child) for at most 2 minutes.
-			const deadline = Date.now() + START_LIMIT_MS;
-			let result = (await invoke('kernel_start', { consent })) as KernelStatus;
-			while (result.state === 'starting' && Date.now() < deadline) {
-				await new Promise((res) => setTimeout(res, START_POLL_MS));
-				result = (await invoke('kernel_start', { consent })) as KernelStatus;
-			}
-			if (result.state === 'starting') {
+			const started = await startAppKernel<KernelStatus>(invoke, consent);
+			const result = started.status;
+			if (started.kind === 'stillStarting') {
 				gate = {
 					phase: 'refused',
 					kind: 'stillStarting',
@@ -394,13 +388,11 @@
 				};
 				return;
 			}
-			if (result.state === 'started' || result.state === 'alreadyRunning') {
-				followKernel(result);
+			if (started.kind === 'started' || started.kind === 'tokenUnavailable') {
 				// The Rust side stored the bearer; this is the only token read
 				// after a start. A start that could not make the token readable
 				// refuses rather than rendering an app that cannot authenticate.
-				const readable = await refreshBearer();
-				if (!readable) {
+				if (started.kind === 'tokenUnavailable') {
 					gate = {
 						phase: 'refused',
 						kind: 'tokenUnavailable',

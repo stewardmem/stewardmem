@@ -12,6 +12,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
 	import type { DetectDto } from '#lib/detection.js';
+	import { startAppKernel } from '#lib/shell/app-kernel.js';
 
 	interface PostureDto {
 		posture: 'app' | 'service' | 'external';
@@ -45,6 +46,7 @@
 	let externalInvalid = $state(false);
 	let outcome = $state<{ kind: 'ok' | 'refused'; sentence: string } | null>(null);
 	let detectReport = $state<DetectDto | null>(null);
+	let ownKernel = $state<string | null>(null);
 	let detailsOpened = false;
 
 	const ANSWER_POLL_MS = 2_000;
@@ -116,6 +118,25 @@
 			}
 			if (Date.now() >= deadline) return;
 			await new Promise((res) => setTimeout(res, ANSWER_POLL_MS));
+		}
+	}
+
+	/** After the service is gone the app runs its own kernel, started the
+	 * way the start check starts it; its streams open from that start. */
+	async function startOwnKernel(invoke: Parameters<typeof startAppKernel>[0]): Promise<void> {
+		ownKernel = m['settings.runmode.appStarting']();
+		try {
+			const started = await startAppKernel(invoke, true);
+			ownKernel =
+				started.kind === 'started'
+					? m['settings.runmode.appStarted']()
+					: m['settings.runmode.appNotStarted']({
+							error: started.status.lastError ?? started.status.kind ?? started.kind
+						});
+		} catch (error) {
+			ownKernel = m['settings.runmode.appNotStarted']({
+				error: error instanceof Error ? error.message : String(error)
+			});
 		}
 	}
 
@@ -207,6 +228,7 @@
 			}
 			offeredPaths = dto.offered;
 			settle({ posture: 'app', url: null, chosen: true });
+			void startOwnKernel(invoke);
 			outcome = {
 				kind: 'ok',
 				sentence:
@@ -380,6 +402,11 @@
 				data-testid="settings-runmode-outcome"
 			>
 				{outcome.sentence}
+			</p>
+		{/if}
+		{#if ownKernel !== null}
+			<p class="text-sm" role="status" aria-live="polite" data-testid="settings-runmode-kernel">
+				{ownKernel}
 			</p>
 		{/if}
 	</div>

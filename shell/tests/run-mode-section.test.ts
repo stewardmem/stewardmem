@@ -9,6 +9,8 @@ const bridge = vi.hoisted(() => ({
 	detect: [] as unknown[],
 	reconcileFails: false,
 	status: { state: 'ready' } as unknown,
+	starts: [{ state: 'started', consentGranted: true }] as unknown[],
+	startConsent: [] as unknown[],
 	calls: [] as string[]
 }));
 
@@ -29,7 +31,7 @@ function report(kernelRunning: boolean): unknown {
 }
 
 vi.mock('@tauri-apps/api/core', () => ({
-	invoke: vi.fn(async (command: string) => {
+	invoke: vi.fn(async (command: string, args?: { consent?: boolean }) => {
 		bridge.calls.push(command);
 		if (command === 'build_channel') return 'direct';
 		if (command === 'service_posture') return bridge.posture;
@@ -39,6 +41,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return [];
 		}
 		if (command === 'service_install') return bridge.install;
+		if (command === 'kernel_start') {
+			bridge.startConsent.push(args?.consent);
+			return bridge.starts.length > 1 ? bridge.starts.shift() : bridge.starts[0];
+		}
+		if (command === 'kernel_token') return 'app-bearer';
 		if (command === 'kernel_status') return bridge.status;
 		if (command === 'reconcile_folders') {
 			if (bridge.reconcileFails) throw new Error('grant_unreachable');
@@ -77,6 +84,8 @@ beforeEach(() => {
 	bridge.detect = [];
 	bridge.reconcileFails = false;
 	bridge.status = { state: 'ready' };
+	bridge.starts = [{ state: 'started', consentGranted: true }];
+	bridge.startConsent = [];
 	bridge.calls = [];
 });
 
@@ -263,4 +272,33 @@ test('the_selected_mode_follows_the_posture_after_uninstall_and_install', async 
 		expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Background service')
 	);
 	expect(checked('service')).toBe(true);
+});
+
+/**
+ * After "Stop using the background service" no kernel ran until the app was
+ * opened again. The section now starts the app's own kernel the way the
+ * start check does (consent given, a starting line while it loads), and the
+ * kernel's streams open from that start.
+ */
+test('stopping_the_service_starts_the_apps_own_kernel', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+	bridge.starts = [
+		{ state: 'starting', consentGranted: true },
+		{ state: 'started', consentGranted: true }
+	];
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	await user.click(screen.getByRole('button', { name: 'Stop using the background service' }));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('settings-runmode-kernel').textContent).toContain('Starting')
+	);
+	await vi.waitFor(
+		() => expect(screen.getByTestId('settings-runmode-kernel').textContent).toContain('running'),
+		{ timeout: 4_000 }
+	);
+	expect(bridge.calls.indexOf('service_uninstall')).toBeLessThan(bridge.calls.indexOf('kernel_start'));
+	expect(bridge.startConsent.every((consent) => consent === true)).toBe(true);
+	expect(bridge.calls).toContain('kernel_token');
 });
