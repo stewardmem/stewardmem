@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { answering } from './core.js';
 
 test.use({ locale: 'nl-NL' });
 
@@ -45,4 +46,18 @@ test('a_chosen_language_loads_the_page_once_more_and_stays', async ({ page }) =>
 	await expect(page.getByLabel('Sprache')).toHaveValue('de');
 	expect(await told()).toBe('nl de de');
 	expect(loads).toHaveLength(2);
+});
+
+test('a_language_chosen_in_one_window_leaves_the_other_window_alone', async ({ page, context }) => {
+	const other = await context.newPage();
+	for (const window of [page, other]) {
+		await answering(window);
+		await window.goto('/app/settings');
+		await expect(window.getByRole('heading', { name: 'Algemeen', exact: true })).toBeVisible({ timeout: 15_000 });
+	}
+	await other.getByLabel('Taal').selectOption('de');
+	await expect(other.getByRole('heading', { name: 'Allgemein', exact: true })).toBeVisible({ timeout: 15_000 });
+	await page.getByRole('button', { name: 'Geavanceerd', exact: true }).click();
+	await expect(page.getByTestId('settings-model-state')).toContainText('wordt gedownload');
+	expect(await page.evaluate(() => document.cookie)).toBe('');
 });
