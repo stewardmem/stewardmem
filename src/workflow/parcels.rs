@@ -16,6 +16,7 @@
 //! signed what crossed when.
 
 use crate::audit::{AuditKind, AuditStatus, record_tenant};
+use crate::service::ump_file::exportable;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
@@ -197,14 +198,18 @@ pub fn build_parcel(
     let (_, sk) = crate::handlers::ump::operator_signing_key().ok_or(ParcelError::NoOperatorKey)?;
     let region = crate::storage_layout::region();
     let mut stmt = conn.prepare(
-        "SELECT title, content, content_hash, assertion_kind, confidence, observed_at, region, origin
+        "SELECT title, content, content_hash, assertion_kind, confidence, observed_at, region, origin, ump_meta
            FROM knowledge
           WHERE domain = ?1 AND flagged = 0 AND (?2 IS NULL OR created_at > ?2)
           ORDER BY id",
     )?;
     let rows: Vec<ParcelRow> = stmt
         .query_map(params![domain, since], |r| {
-            Ok(ParcelRow {
+            let meta: Option<String> = r.get(8)?;
+            if !exportable(meta.as_deref()) {
+                return Ok(None);
+            }
+            Ok(Some(ParcelRow {
                 title: r.get(0)?,
                 content: r.get(1)?,
                 content_hash: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
@@ -217,8 +222,9 @@ pub fn build_parcel(
                 origin: r
                     .get::<_, Option<String>>(7)?
                     .unwrap_or_else(|| "operator".into()),
-            })
+            }))
         })?
+        .filter_map(Result::transpose)
         .collect::<Result<Vec<_>, _>>()
         .map_err(ParcelError::from)?;
     if rows.len() > MAX_ROWS {
@@ -677,6 +683,29 @@ mod tests {
             Err(ParcelError::NoOperatorKey)
         ));
         drop(_key);
+    }
+
+    #[test]
+    fn a_parcel_leaves_out_a_record_marked_not_exportable() {
+        let _guard = lock_env();
+        let _key = OperatorKey::new();
+        let conn = db();
+        seed_knowledge(&conn, "acme", "Open plan", "the open garden plan", 0);
+        for i in 0..=MAX_ROWS {
+            let sealed = seed_knowledge(&conn, "acme", "Sealed plan", &format!("vault {i}"), 0);
+            conn.execute(
+                "UPDATE knowledge SET ump_meta = ?1 WHERE id = ?2",
+                params![r#"{"consent":{"exportable":false}}"#, sealed],
+            )
+            .unwrap();
+        }
+
+        let bundle = build_parcel(&conn, "acme", None, 2000).expect("exported");
+        assert_eq!(bundle.row_count, 1);
+        assert!(bundle.manifest_json.contains("the open garden plan"));
+        for sealed in ["Sealed plan", "vault"] {
+            assert!(!bundle.manifest_json.contains(sealed), "{sealed} left");
+        }
     }
 
     /// parcel_signature_bytes_unchanged — the extraction of the

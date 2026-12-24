@@ -8,7 +8,8 @@ pending proposals for a human. A parcel never promotes by itself.
 ## HTTP
 
 - `POST /parcels/export` (Admin on domain) ships only promoted,
-  non-quarantined rows. Body `{domain, since?}`. Returns the parcel
+  non-quarantined rows. A record marked `consent.exportable: false` stays
+  home, whoever exports. Body `{domain, since?}`. Returns the parcel
   (`manifest`, `signature`, `signed_by`), its hash, source domain, region,
   and row count. Refuses with `parcel_too_large` or `operator_key_missing`
   (no key means no signature, and unsigned export is not offered).

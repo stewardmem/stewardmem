@@ -3698,7 +3698,7 @@ export interface paths {
         put?: never;
         /**
          * Build + sign a knowledge parcel for a domain's approved rows (Admin on domain)
-         * @description v1.28.30 "Parcels" — sites share knowledge, governed. The bundle carries only promoted (non-quarantined) knowledge with provenance + residency stamps copied read-only, signed with the UMP operator key over the exact manifest bytes. No key refuses (409 `operator_key_missing`); an over-cap selection refuses (`400 parcel_too_large`). The export crossing is ledgered + audited in the same transaction.
+         * @description v1.28.30 "Parcels" — sites share knowledge, governed. The bundle carries only promoted (non-quarantined) knowledge with provenance + residency stamps copied read-only, signed with the UMP operator key over the exact manifest bytes. No key refuses (409 `operator_key_missing`); an over-cap selection refuses (`400 parcel_too_large`). A record marked not exportable (`consent.exportable: false`) stays home for every caller and is in neither the manifest nor `row_count`. The export crossing is ledgered + audited in the same transaction.
          */
         post: operations["postParcelsExport"];
         delete?: never;
