@@ -354,10 +354,9 @@ impl AfmBridge {
             return Ok(Arc::clone(cached));
         }
         let wait = self.bounds.silence + self.bounds.answer;
-        match tokio::time::timeout(wait, self.measured()).await {
-            Ok(told) => told,
-            Err(_) => Err(BridgeError::Unavailable(self.give_up().to_string())),
-        }
+        tokio::time::timeout(wait, self.measured())
+            .await
+            .unwrap_or_else(|_| Err(BridgeError::Unavailable(self.give_up().to_string())))
     }
 
     async fn measured(&self) -> Result<Arc<BridgeCapabilities>, BridgeError> {

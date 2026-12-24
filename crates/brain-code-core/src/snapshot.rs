@@ -34,10 +34,10 @@ fn resolve_git_dir(repo_root: &Path) -> Result<PathBuf, CodeIndexError> {
 }
 
 fn shared_git_dir(git_dir: &Path) -> PathBuf {
-    match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(shared) => git_dir.join(shared.trim()),
-        Err(_) => git_dir.to_path_buf(),
-    }
+    fs::read_to_string(git_dir.join("commondir")).map_or_else(
+        |_| git_dir.to_path_buf(),
+        |shared| git_dir.join(shared.trim()),
+    )
 }
 
 /// The commit the working tree is pinned to. Detached HEAD (a raw 40-hex
