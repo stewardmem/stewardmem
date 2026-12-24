@@ -4401,13 +4401,11 @@ paths:
         v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest
         kind) + `origin` (human|model|imported), and the envelope adds
         `export_format_version: 2` + a `provenance_summary` (total / by_origin /
-        by_source) for the Art 50 model-vs-human transparency bridge. v1.20.17
-        "Scrub" M2: with a `redact_owner` query param that doesn't match a row's
-        `owner`, that row's `content` is redacted (`[redacted]`) — a cross-owner
-        export never leaks another subject's chunk body. v1.20.19 "Vault": there
-        is no `pii_map` vault to resolve — PII control is deterministic output
-        redaction, so raw PII is never exported. The §2.7 redaction is now a
-        ROW decision, not a field decision: a row the caller does not own —
+        by_source) for the Art 50 model-vs-human transparency bridge. v1.20.19
+        "Vault": there is no `pii_map` vault to resolve — PII control is
+        deterministic output redaction, so raw PII is never exported. The §2.7
+        redaction goes by the caller, never by a parameter, and is a ROW
+        decision, not a field decision: a row the caller does not own —
         in `knowledge` OR in `proposals`, which are unapproved memory bodies —
         is replaced wholesale by `{"redacted": true}` (title, source, owner and
         the rest included), and the graph is narrowed to the edges and entities
@@ -4424,10 +4422,6 @@ paths:
           name: format
           description: "`ump` re-renders the payload as UMP records (one per chunk, name-based graph); `ump-md` renders the UMP markdown file binding"
           schema: { type: string, enum: [ump, ump-md] }
-        - in: query
-          name: redact_owner
-          description: "v1.20.17: owner label to keep; rows owned by another owner export with `content` redacted to `[redacted]`."
-          schema: { type: string }
       responses:
         "200":
           description: Portable JSON export

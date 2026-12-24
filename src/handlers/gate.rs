@@ -3534,6 +3534,25 @@ fn render_ump_md(body: &serde_json::Value, redact_owner: Option<&str>) -> Result
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_export_contract_names_only_what_the_route_reads() {
+        let after = |text: &'static str, start: &str| text.split_once(start).expect("start").1;
+        let spec = after(include_str!("../../openapi.yaml"), "\n  /export:\n");
+        let spec = spec.split_once("\n  /").expect("the next path").0;
+        let documented: Vec<&str> = spec
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("name: "))
+            .collect();
+        let read = after(include_str!("gate.rs"), "pub struct ExportQuery {");
+        let read = read.split_once("\n}").expect("the end").0;
+        let read: Vec<&str> = read
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("pub ")?.split(':').next())
+            .collect();
+        assert_eq!(documented, read);
+        assert!(!spec.contains("redact_owner"));
+    }
+
     /// the edit-audit detail is SHA-256 of before+after
     /// content (hashes only — never raw text), and it is deterministic so a
     /// replay of the same edit produces the same audit hash.
