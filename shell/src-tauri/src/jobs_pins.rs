@@ -2,7 +2,9 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use crate::jobs::{self, Admit, Attempt, Decoder, Job, JobStream, JobStreamError, Streams, Ticket};
+use crate::jobs::{
+    self, Admit, Attempt, Decoder, Job, JobStream, JobStreamError, Streams, Ticket, Uptake,
+};
 use crate::lines::MAX_LINE_BYTES;
 use crate::proof_pins::external;
 use crate::sidecar::{OWN_PORTS, PORT};
@@ -308,29 +310,61 @@ fn a_refused_token_shuts_the_job_stream_only_until_the_streams_start_anew() {
 fn a_new_token_is_followed_when_the_kernel_takes_it_up() {
     static STREAMS: Streams = Streams::new();
     let ticket = Ticket::now(&STREAMS);
-    let waited = |answers: &[bool]| {
+    let waited = |tries: usize, answers: &[bool]| {
         let (mut answers, mut waits) = (answers.iter(), Vec::new());
         let accepts = || answers.next().copied().unwrap_or(false);
-        let follows = jobs::taken_up(&ticket, accepts, |pause| waits.push(pause));
-        (follows, secs(&waits))
+        let uptake = jobs::taken_up(&ticket, tries, accepts, |pause| waits.push(pause));
+        (uptake, secs(&waits))
     };
-    assert_eq!(waited(&[true]), (true, vec![]));
-    assert_eq!(waited(&[false, false, true]), (true, vec![1, 1]));
-    let (follows, waits) = waited(&[]);
-    assert!(follows, "a refusal is then said by the stream itself");
+    let tries = jobs::TOKEN_TRIES;
+    assert_eq!(waited(tries, &[true]), (Uptake::Accepted, vec![]));
+    assert_eq!(
+        waited(tries, &[false, false, true]),
+        (Uptake::Accepted, vec![1, 1])
+    );
+    assert_eq!(waited(1, &[]), (Uptake::Refused, vec![]), "asked once");
+    let (uptake, waits) = waited(tries, &[]);
+    assert_eq!(
+        uptake,
+        Uptake::Refused,
+        "a refusal is then said by the stream itself"
+    );
     assert!(
         waits.iter().sum::<u64>() > 2 * 5,
         "the kernel looks every 5 s"
     );
     let stopped = jobs::taken_up(
         &ticket,
+        tries,
         || {
             STREAMS.stop();
             false
         },
         |_| (),
     );
-    assert!(!stopped, "a stop meanwhile brings its own streams");
+    assert_eq!(
+        stopped,
+        Uptake::Stopped,
+        "a stop meanwhile brings its own streams"
+    );
+}
+
+#[test]
+fn the_streams_come_back_after_the_kernel_answered_for_the_new_token() {
+    static STREAMS: Streams = Streams::new();
+    let bearer = crate::proof_pins::external("new-token");
+    let settled = |port: Option<u16>| {
+        let (ticket, mut rejoined) = (Ticket::now(&STREAMS), 0);
+        let uptake = jobs::settle_token(ticket, port, 1, Some(&bearer), || rejoined += 1);
+        assert!(ticket.stopped(), "the streams of the old token have ended");
+        (uptake, rejoined)
+    };
+    let (takes, _) = kernel("HTTP/1.1 200 OK\r\n\r\n", b"{}".to_vec());
+    assert_eq!(settled(Some(takes)), (Uptake::Accepted, 1));
+    let (refuses, _) = kernel("HTTP/1.1 401 Unauthorized\r\n\r\n", b"{}".to_vec());
+    assert_eq!(settled(Some(refuses)), (Uptake::Refused, 1));
+    assert_eq!(settled(Some(closed_port())), (Uptake::Absent, 1));
+    assert_eq!(settled(None), (Uptake::Absent, 1));
 }
 
 fn attempt(end: JobStreamError, admitted: bool) -> Attempt {

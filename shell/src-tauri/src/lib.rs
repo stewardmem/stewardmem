@@ -395,64 +395,53 @@ fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
 
 /// III-2/III-3 — write the bearer to the login keychain AND rotate the
 /// running kernel's token file. The keychain is the SHELL's bearer; a
-/// running kernel reads ITS bearer from `<data_root>/auth-token`, and the
-/// kernel's `TokenStore` reloads that file when the path's mtime advances.
-/// Writing only the keychain left the running kernel on the OLD token until
-/// the app restarted — the first pass's OWED. The rotation's outcome comes
-/// back to the caller so the Settings panel can say what actually happened;
-/// a failed rotation is never reported as a saved-and-live token.
+/// running kernel reads ITS bearer from the `auth-token` of its own data
+/// root, and its `TokenStore` reloads that file when the path's mtime
+/// advances. The answer comes back once that kernel accepts the token, or
+/// once it is clear that it does not, so the Settings panel can say what
+/// actually happened; a failed rotation is never reported as a
+/// saved-and-live token.
 #[tauri::command]
 async fn store_kernel_token(
     app: tauri::AppHandle,
     token: String,
 ) -> Result<sidecar::RotationDto, String> {
     let token = token::from_page(build_channel(), token).map_err(|e| e.code().to_string())?;
-    let for_keychain = token.clone();
     let config = app
         .path()
         .app_config_dir()
         .map_err(|_| token::TokenError::NoteFailed.code().to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        token::note_set(&config, &for_keychain)?;
-        token::write_platform(&for_keychain)
-    })
-    .await
-    .map_err(|_| "keychain_write_failed".to_string())?
-    .map_err(|e| e.code().to_string())?;
-    rotate_kernel(app, token).await
+    let keep = move || {
+        token::note_set(&config, &token)
+            .and_then(|()| token::write_platform(&token))
+            .map(|()| token)
+            .map_err(|error| error.code().to_string())
+    };
+    rotate_kernel(app, keep).await
 }
 
 #[cfg(feature = "mas")]
 #[tauri::command]
 async fn rotate_kernel_token(app: tauri::AppHandle) -> Result<sidecar::RotationDto, String> {
-    let token = tauri::async_runtime::spawn_blocking(|| sidecar::new_token(token::write_platform))
-        .await
-        .map_err(|_| "keychain_write_failed".to_string())?
-        .map_err(|error| error.kind().to_string())?;
-    rotate_kernel(app, token).await
+    let keep =
+        || sidecar::new_token(token::write_platform).map_err(|error| error.kind().to_string());
+    rotate_kernel(app, keep).await
 }
 
 async fn rotate_kernel(
     app: tauri::AppHandle,
-    token: String,
+    keep: impl FnOnce() -> Result<String, String> + Send + 'static,
 ) -> Result<sidecar::RotationDto, String> {
-    // The rotation is fs work, so it runs on the blocking pool too.
-    let rotated = tauri::async_runtime::spawn_blocking(move || {
-        let rotated = sidecar::rotate_running_auth(&app, &token);
-        jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));
-        rotated
+    tauri::async_runtime::spawn_blocking(move || {
+        let ticket = jobs::Ticket::now(&jobs::STREAMS);
+        let token = keep()?;
+        let bearer = proof::Bearer::of_the_app(token.as_str());
+        Ok(sidecar::rotate_running_auth(&app, &token, |port, tries| {
+            jobs::settle_token(ticket, port, tries, Some(&bearer), || rejoin_jobs(&app))
+        }))
     })
     .await
-    .map_err(|_| "rotation_task_failed".to_string())?;
-
-    // A failed rotation is REPORTED, not propagated: the DTO carries the
-    // refusal, so the caller renders it rather than losing the state.
-    Ok(rotated.unwrap_or_else(|error| sidecar::RotationDto {
-        kernel_synced: false,
-        data_root_missing: false,
-        error: Some(error.kind().to_string()),
-        files_written: Vec::new(),
-    }))
+    .map_err(|_| "rotation_task_failed".to_string())?
 }
 
 /// III-2 — remove the stored bearer. Clearing an absent item is success.

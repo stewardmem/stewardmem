@@ -23,6 +23,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(not(feature = "mas"))]
+use super::jobs::TOKEN_TRIES;
+use super::jobs::Uptake;
 use super::proof_pins::external;
 use super::sidecar::{
     self, BIND, ContractError, Decision, KernelState, PORT, PROVENANCE_REL, Preflight, Probe,
@@ -1093,57 +1096,191 @@ fn a_rotation_under_a_self_spawned_kernel_is_unchanged() {
     );
 }
 
-/// THE TRUTH PIN: `kernel_synced` reflects the file the RUNNING kernel
-/// actually reads — true when both postures' files were written, FALSE with
-/// the refusal named when the declared write failed after our root was
-/// written (the keychain and our root hold the new token; the RUNNING
-/// external kernel does not — never a saved-and-live claim again).
+#[cfg(not(feature = "mas"))]
+struct Kernels {
+    _scratch: Scratch,
+    data: PathBuf,
+    declared: PathBuf,
+    home: PathBuf,
+}
+
+#[cfg(not(feature = "mas"))]
+impl Kernels {
+    fn new(name: &str, operator_port: Option<&str>) -> Self {
+        let scratch = Scratch::new(name);
+        let (data, home) = (scratch.path().join("data"), scratch.path().join("home"));
+        let declared = scratch.path().join("operator").join("auth-token");
+        for file in [
+            data.join("kernel").join(sidecar::AUTH_FILE),
+            data.join("service").join(sidecar::AUTH_FILE),
+            declared.clone(),
+        ] {
+            let folder = file.parent().expect("its folder");
+            fs::create_dir_all(folder).expect("the folder");
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).expect("mode");
+            fs::write(&file, "old-token\n").expect("the old token");
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        let agents = home.join("Library").join("LaunchAgents");
+        fs::create_dir_all(&agents).expect("agents");
+        let port = operator_port.map_or_else(String::new, |port| {
+            format!("<key>BIND_PORT</key><string>{port}</string>")
+        });
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>EnvironmentVariables</key><dict>{port}\
+             <key>AUTH_TOKEN_FILE</key><string>{}</string></dict></dict></plist>",
+            declared.display()
+        );
+        fs::write(agents.join("com.brain.server.plist"), plist).expect("the plist");
+        Kernels {
+            _scratch: scratch,
+            data,
+            declared,
+            home,
+        }
+    }
+
+    fn reader(&self, mode: &str, url: Option<&str>, runs: Option<&str>) -> sidecar::TokenReader {
+        let posture = crate::service::PostureDto {
+            posture: mode.to_string(),
+            url: url.map(str::to_string),
+            chosen: true,
+        };
+        let proven = runs.map(|name| self.data.join(name));
+        sidecar::reader_in(&posture, &self.data, &self.home, &|root| {
+            proven.as_deref() == Some(root)
+        })
+    }
+
+    fn holds(&self) -> [bool; 3] {
+        let new = |path: PathBuf| fs::read_to_string(path).expect("a token file") == "new-token\n";
+        [
+            new(self.data.join("kernel").join(sidecar::AUTH_FILE)),
+            new(self.data.join("service").join(sidecar::AUTH_FILE)),
+            new(self.declared.clone()),
+        ]
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+#[test]
+fn a_new_token_goes_to_the_file_of_the_kernel_that_runs() {
+    for (mode, runs, holds) in [
+        ("app", Some("kernel"), [true, false, false]),
+        ("app", None, [true, false, false]),
+        ("service", Some("service"), [false, true, false]),
+        ("service", None, [false, true, false]),
+        ("service", Some("kernel"), [true, false, false]),
+        ("app", Some("service"), [false, true, false]),
+    ] {
+        let kernels = Kernels::new("rotate-mode", None);
+        let reader = kernels.reader(mode, None, runs);
+        let mut asked = None;
+        let dto = reader.take("new-token", |port, tries| {
+            asked = Some((port, tries, kernels.holds()));
+            Uptake::Accepted
+        });
+        assert_eq!(
+            asked,
+            Some((Some(sidecar::active_port()), TOKEN_TRIES, holds)),
+            "{mode} with {runs:?}: the kernel is asked after its file is written"
+        );
+        assert!(dto.kernel_synced && dto.error.is_none(), "{mode}: {dto:?}");
+        assert_eq!(dto.files_written.len(), 1, "{mode}: {dto:?}");
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+#[test]
+fn an_external_kernel_gets_the_token_only_in_the_file_it_declares() {
+    let url = Some("http://127.0.0.1:8765");
+    for (declares, url, tries, declared) in [
+        (None, url, TOKEN_TRIES, true),
+        (Some("8765"), url, TOKEN_TRIES, true),
+        (Some("9000"), url, 1, false),
+        (None, Some("http://127.0.0.1:9000"), 1, false),
+        (None, None, 1, false),
+    ] {
+        let kernels = Kernels::new("rotate-external", declares);
+        let reader = kernels.reader("external", url, Some("kernel"));
+        let mut asked = None;
+        let dto = reader.take("new-token", |_, tries| {
+            asked = Some(tries);
+            Uptake::Refused
+        });
+        let told = format!("{declares:?} at {url:?}: {dto:?}");
+        assert_eq!(asked, Some(tries), "{told}");
+        assert_eq!(kernels.holds()[2], declared, "{told}");
+        assert!(!dto.kernel_synced, "{told}");
+        assert_eq!(
+            dto.error.as_deref(),
+            declared.then_some("tokenNotTakenUp"),
+            "{told}"
+        );
+    }
+}
+
 #[test]
 fn a_rotation_reports_the_truth() {
     let scratch = Scratch::new("rotate-truth");
     let data_root = scratch.path().join("kernel");
     let declared_dir = scratch.path().join("operator-declared");
-    fs::create_dir_all(&data_root).expect("data root");
-    fs::create_dir_all(&declared_dir).expect("declared dir");
     for dir in [&data_root, &declared_dir] {
+        fs::create_dir_all(dir).expect("dir");
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).expect("dir mode");
     }
-    let declared = declared_dir.join("auth-token");
-
-    // Both written: the DTO says true and NAMES both files.
-    let outcome =
-        sidecar::rotate_auth_files(&data_root, Some(&declared), "rotated-token").expect("rotate");
-    let dto = sidecar::rotation_dto(&data_root, &outcome);
-    assert!(dto.kernel_synced);
-    assert_eq!(dto.files_written.len(), 2);
-    assert_eq!(dto.files_written[0].role, "dataRoot");
-    assert_eq!(
-        dto.files_written[0].path,
-        data_root.join(sidecar::AUTH_FILE).display().to_string()
-    );
-    assert_eq!(dto.files_written[1].role, "declared");
-    assert_eq!(dto.files_written[1].path, declared.display().to_string());
-    assert!(dto.error.is_none());
-
-    // The declared write REFUSED (a group-readable declared file): our root
-    // is still written, `kernel_synced` is the honest FALSE, the refusal is
-    // named, and the DTO never claims the running kernel took the token.
     let insecure = declared_dir.join("insecure");
     fs::write(&insecure, "old\n").expect("pre-existing declared file");
     fs::set_permissions(&insecure, fs::Permissions::from_mode(0o644)).expect("loosen");
-    let outcome =
-        sidecar::rotate_auth_files(&data_root, Some(&insecure), "rotated-token").expect("rotate");
-    let dto = sidecar::rotation_dto(&data_root, &outcome);
-    assert!(
-        !dto.kernel_synced,
-        "a refused declared write is the honest false"
+    let reader = |root: &Path, declared: Option<&Path>| sidecar::TokenReader {
+        root: root.to_path_buf(),
+        declared: declared.map(Path::to_path_buf),
+        port: Some(1),
+        ours: declared.is_none(),
+    };
+    let told = |reader: &sidecar::TokenReader, uptake| {
+        let dto = reader.take("rotated-token", |_, _| uptake);
+        let roles: Vec<String> = dto.files_written.iter().map(|f| f.role.clone()).collect();
+        (dto.kernel_synced, dto.error, roles.join(" "))
+    };
+    let line = |synced: bool, error: Option<&str>, roles: &str| {
+        (synced, error.map(str::to_string), roles.to_string())
+    };
+
+    let own = reader(&data_root, None);
+    assert_eq!(told(&own, Uptake::Accepted), line(true, None, "dataRoot"));
+    assert_eq!(told(&own, Uptake::Absent), line(false, None, "dataRoot"));
+    assert_eq!(told(&own, Uptake::Stopped), line(false, None, "dataRoot"));
+    assert_eq!(
+        told(&own, Uptake::Refused),
+        line(false, Some("tokenNotTakenUp"), "dataRoot")
     );
-    assert_eq!(dto.error.as_deref(), Some("insecureAuthFile"));
-    assert_eq!(dto.files_written.len(), 1, "only our root was written");
-    assert_eq!(dto.files_written[0].role, "dataRoot");
-    // The refused declared file was neither read nor tightened.
+
+    let declared = declared_dir.join("auth-token");
+    assert_eq!(
+        told(&reader(&data_root, Some(&declared)), Uptake::Accepted),
+        line(true, None, "dataRoot declared")
+    );
+    assert_eq!(
+        told(&reader(&data_root, Some(&insecure)), Uptake::Refused),
+        line(false, Some("insecureAuthFile"), "dataRoot")
+    );
     assert_eq!(fs::read_to_string(&insecure).expect("read"), "old\n");
     assert_eq!(mode(&insecure), 0o644);
+
+    let missing = scratch.path().join("none");
+    let absent = |ours: bool| {
+        let mut reader = reader(&missing, None);
+        reader.ours = ours;
+        let dto = reader.take("rotated-token", |_, tries| {
+            assert_eq!(tries, 1, "no file was written, so nothing is waited for");
+            Uptake::Refused
+        });
+        (dto.kernel_synced, dto.data_root_missing, dto.error)
+    };
+    assert_eq!(absent(true), (false, true, None));
+    assert_eq!(absent(false), (false, false, None));
 }
 
 /// The machine witness for the declared-file write, run BY LEG with the

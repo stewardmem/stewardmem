@@ -11,6 +11,7 @@ use keyring_core::Error as KeyringError;
 use keyring_core::api::CredentialStoreApi;
 use keyring_core::mock;
 
+use super::jobs::Uptake;
 use super::sidecar;
 use super::token::{self, ACCOUNT, MAX_TOKEN_CHARS, SERVICE, TokenError};
 
@@ -291,7 +292,7 @@ fn only_a_token_a_person_set_counts_as_theirs() {
         .map(|(body, _)| body)
         .expect("the command");
     let (noted, kept) = store
-        .split_once("token::note_set(&config, &for_keychain)?;")
+        .split_once("token::note_set(&config, &token)")
         .expect("the person's token is noted");
     assert!(
         !noted.contains("write_platform") && kept.contains("write_platform"),
@@ -312,8 +313,14 @@ fn bounded_page_rotates_in_the_core() {
     let renew = || {
         let token = sidecar::new_token(|token| token::write_to(store.as_ref(), token))
             .expect("the core makes one");
-        let outcome = sidecar::rotate_auth_files(&root, None, &token).expect("the file is written");
-        let told = serde_json::to_string(&sidecar::rotation_dto(&root, &outcome)).expect("json");
+        let reader = sidecar::TokenReader {
+            root: root.clone(),
+            declared: None,
+            port: None,
+            ours: true,
+        };
+        let told =
+            serde_json::to_string(&reader.take(&token, |_, _| Uptake::Accepted)).expect("json");
         assert!(!told.contains(&token), "the page is not told the token");
         assert_eq!(token::read_from(store.as_ref()), Ok(Some(token.clone())));
         assert_eq!(

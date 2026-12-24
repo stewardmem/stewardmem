@@ -1172,18 +1172,22 @@ fn the_copy_goes_on_with_a_kernel_on_another_port_and_with_another_token() {
 #[test]
 fn a_new_token_reaches_what_follows_the_kernel() {
     let lib = include_str!("lib.rs");
-    for name in [
-        "async fn rotate_kernel(",
-        "async fn kernel_heal_credential(",
+    for (name, changed, followed) in [
+        (
+            "async fn rotate_kernel(",
+            "keep()?",
+            "jobs::settle_token(ticket, port, tries, Some(&bearer), || rejoin_jobs(&app))",
+        ),
+        (
+            "async fn kernel_heal_credential(",
+            "heal_running(",
+            "jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));",
+        ),
     ] {
         let body = lib.split_once(name).expect(name).1;
         let body = body.split_once("\n}\n").expect("its end").0;
-        let changed = body
-            .find("rotate_running_auth(")
-            .or(body.find("heal_running("));
-        let followed =
-            body.find("jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));");
-        assert!(changed.is_some() && changed < followed, "{name}");
+        let changed = body.find(changed);
+        assert!(changed.is_some() && changed < body.find(followed), "{name}");
     }
 }
 

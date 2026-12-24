@@ -139,6 +139,13 @@ clear one: **New token** has the app make one, keep it in the keychain and hand
 it to its kernel in place of the last, and a token sent by the page is refused
 with `token_from_page_refused`.
 
+A new token goes to the login keychain and to the `auth-token` of the kernel
+that runs: the one under `kernel/` when the app starts it, the one under
+`service/` for the background service. For a kernel you run yourself it goes to
+the `AUTH_TOKEN_FILE` its LaunchAgent declares, when that agent listens on the
+port you named. "The running kernel uses it now" is said only once that kernel
+has accepted the token.
+
 ## Languages and accessibility
 
 Five locales ship with a parity gate (a missing key in one catalog fails

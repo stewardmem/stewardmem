@@ -74,6 +74,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::jobs::{TOKEN_TRIES, Uptake};
 #[cfg(any(test, feature = "mas"))]
 use crate::proof::Trust;
 use crate::proof::{self, Bearer};
@@ -1354,10 +1355,7 @@ pub enum AuthSync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RotationDto {
-    /// The file(s) the RUNNING kernel reads now hold the new token; the
-    /// kernel's watcher reloads it, so the new token is live without a
-    /// restart. Self-spawned: the data-root write. External: ALSO the
-    /// D1-declared file's write — false when that write was refused.
+    /// The RUNNING kernel was asked with the new token and accepted it.
     pub kernel_synced: bool,
     /// There is no data root yet: the next start writes the token itself.
     pub data_root_missing: bool,
@@ -1379,15 +1377,16 @@ pub struct RotationDto {
 pub struct RotationFileOutcome {
     /// The written file's absolute path.
     pub path: String,
-    /// `dataRoot` — the shell's own kernel file; `declared` — the external
-    /// operator kernel's D1-declared `AUTH_TOKEN_FILE`.
+    /// `dataRoot`: the file of the app's or the service's own kernel;
+    /// `declared`: the external operator kernel's D1-declared
+    /// `AUTH_TOKEN_FILE`.
     pub role: String,
 }
 
 /// The Settings rotation path (plan §4.7).
 ///
 /// The keychain is the SHELL's bearer. A RUNNING kernel reads its bearer from
-/// `<data_root>/auth-token`, and the kernel's `TokenStore` reloads that file
+/// the `auth-token` of its own data root, and its `TokenStore` reloads that file
 /// when the path's mtime advances. A rotation that only wrote the keychain
 /// therefore left the running kernel on the OLD token until the app
 /// restarted — which is why the first pass recorded the sync as OWED.
@@ -1513,7 +1512,7 @@ fn atomic_token_write(path: &Path, token: &str) -> Result<(), ContractError> {
 /// What one rotation wrote, before the wire DTO flattens it. The rich form
 /// the pins drive: our root's outcome and the declared external file's,
 /// each named.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RotationOutcome {
     /// `<data_root>/auth-token` was rewritten. A rotation NEVER creates the
     /// data root — the consent gate owns that.
@@ -1574,58 +1573,149 @@ pub fn rotate_auth_files(
     Ok(outcome)
 }
 
-/// The pure DTO mapping: the rich rotation outcome flattened onto the wire,
-/// with `kernel_synced` telling the truth about the file(s) the RUNNING
-/// kernel actually reads — true only when every file it reads was written
-/// (self-spawned: the data-root write; external: ALSO the declared write;
-/// a refused declared write is the honest false, with the refusal named).
-pub fn rotation_dto(data_root: &Path, outcome: &RotationOutcome) -> RotationDto {
-    let mut files = Vec::new();
-    if outcome.data_root_written {
-        files.push(RotationFileOutcome {
-            path: data_root.join(AUTH_FILE).display().to_string(),
-            role: "dataRoot".to_string(),
-        });
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenReader {
+    pub root: PathBuf,
+    pub declared: Option<PathBuf>,
+    pub port: Option<u16>,
+    pub ours: bool,
+}
+
+impl TokenReader {
+    fn holds_it(&self, outcome: &RotationOutcome) -> bool {
+        if self.ours {
+            outcome.data_root_written
+        } else {
+            outcome.declared_written.is_some()
+        }
     }
-    if let Some(declared) = &outcome.declared_written {
-        files.push(RotationFileOutcome {
-            path: declared.display().to_string(),
-            role: "declared".to_string(),
-        });
+
+    pub fn take(
+        &self,
+        token: &str,
+        settle: impl FnOnce(Option<u16>, usize) -> Uptake,
+    ) -> RotationDto {
+        let written = rotate_auth_files(&self.root, self.declared.as_deref(), token);
+        let held = written.as_ref().is_ok_and(|outcome| self.holds_it(outcome));
+        let uptake = settle(self.port, if held { TOKEN_TRIES } else { 1 });
+        let accepted = uptake == Uptake::Accepted;
+        let (outcome, refused) = match written {
+            Ok(outcome) => {
+                let told = outcome.declared_error.clone();
+                let ignored = held && uptake == Uptake::Refused;
+                (
+                    outcome,
+                    told.or_else(|| ignored.then(|| NOT_TAKEN_UP.to_string())),
+                )
+            }
+            Err(error) => (RotationOutcome::default(), Some(error.kind().to_string())),
+        };
+        RotationDto {
+            kernel_synced: accepted,
+            data_root_missing: self.ours && outcome.data_root_missing,
+            error: refused.filter(|_| !accepted),
+            files_written: self.files(&outcome),
+        }
     }
-    RotationDto {
-        kernel_synced: outcome.data_root_written && outcome.declared_error.is_none(),
-        data_root_missing: outcome.data_root_missing,
-        error: outcome.declared_error.clone(),
-        files_written: files,
+
+    fn files(&self, outcome: &RotationOutcome) -> Vec<RotationFileOutcome> {
+        let own = outcome
+            .data_root_written
+            .then(|| (self.root.join(AUTH_FILE), "dataRoot"));
+        let declared = outcome
+            .declared_written
+            .clone()
+            .map(|path| (path, "declared"));
+        own.into_iter()
+            .chain(declared)
+            .map(|(path, role)| RotationFileOutcome {
+                path: path.display().to_string(),
+                role: role.to_string(),
+            })
+            .collect()
     }
 }
 
-/// The Tauri edge for the rotation: resolve the paths, then rotate. The
-/// rotation's outcome is stated, never swallowed.
-pub fn rotate_running_auth(app: &AppHandle, token: &str) -> Result<RotationDto, ContractError> {
-    let paths = app_paths(app)?;
-    // The posture fact: the D1-declared credential file of an external
-    // operator kernel, when one is installed. A self-spawned kernel reads
-    // our data-root file and this resolves to None. The direct-channel
-    // builds only — the `mas` boundary compiles the detection core (and
-    // with it the operator-posture read, and therefore the declared-file
-    // write) OUT of the App Store shell by design.
-    #[cfg(not(feature = "mas"))]
-    let declared = {
-        let home = app
-            .path()
-            .home_dir()
-            .map_err(|error| ContractError::Filesystem {
-                path: "home_dir".to_string(),
-                reason: error.to_string(),
-            })?;
-        crate::detect::operator_auth_token_file(&home)
+const NOT_TAKEN_UP: &str = "tokenNotTakenUp";
+
+#[cfg(not(feature = "mas"))]
+pub fn reader_in(
+    posture: &crate::service::PostureDto,
+    data: &Path,
+    home: &Path,
+    proves: &dyn Fn(&Path) -> bool,
+) -> TokenReader {
+    let (app, service) = (data.join("kernel"), data.join("service"));
+    if posture.posture == "external" {
+        let port = posture
+            .url
+            .as_deref()
+            .and_then(|url| tauri::Url::parse(url).ok())
+            .and_then(|url| url.port_or_known_default());
+        return TokenReader {
+            root: app,
+            declared: port.and_then(|port| crate::detect::operator_token_file_on(home, port)),
+            port,
+            ours: false,
+        };
+    }
+    let (chosen, other) = if posture.posture == "service" {
+        (service, app)
+    } else {
+        (app, service)
     };
-    #[cfg(feature = "mas")]
-    let declared: Option<std::path::PathBuf> = None;
-    let outcome = rotate_auth_files(&paths.data_root, declared.as_deref(), token)?;
-    Ok(rotation_dto(&paths.data_root, &outcome))
+    let other_runs = !proves(&chosen) && proves(&other);
+    TokenReader {
+        root: if other_runs { other } else { chosen },
+        declared: None,
+        port: Some(active_port()),
+        ours: true,
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+fn token_reader(app: &AppHandle) -> Result<TokenReader, ContractError> {
+    let folder = |name: &str, found: tauri::Result<PathBuf>| {
+        found.map_err(|error| ContractError::Filesystem {
+            path: name.to_string(),
+            reason: error.to_string(),
+        })
+    };
+    let data = folder("app_data_dir", app.path().app_data_dir())?;
+    let home = folder("home_dir", app.path().home_dir())?;
+    let posture = crate::service::posture_load(app);
+    Ok(reader_in(&posture, &data, &home, &|root| {
+        proof::Trust::of_roots(&[root]).proves(active_port(), proof::PAGE_WAIT)
+    }))
+}
+
+#[cfg(feature = "mas")]
+fn token_reader(app: &AppHandle) -> Result<TokenReader, ContractError> {
+    app_paths(app).map(|paths| TokenReader {
+        root: paths.data_root,
+        declared: None,
+        port: Some(active_port()),
+        ours: true,
+    })
+}
+
+/// The Tauri edge for the rotation: resolve whose file the running kernel
+/// reads, rotate it, then ask that kernel. A refusal is stated, never
+/// swallowed.
+pub fn rotate_running_auth(
+    app: &AppHandle,
+    token: &str,
+    settle: impl FnOnce(Option<u16>, usize) -> Uptake,
+) -> RotationDto {
+    match token_reader(app) {
+        Ok(reader) => reader.take(token, settle),
+        Err(error) => RotationDto {
+            kernel_synced: false,
+            data_root_missing: false,
+            error: Some(error.kind().to_string()),
+            files_written: Vec::new(),
+        },
+    }
 }
 
 /// 32 bytes from the OS random device, lowercase hex (64 chars).
