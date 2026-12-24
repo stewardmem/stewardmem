@@ -459,26 +459,21 @@ pub(crate) fn vacuum(conn: &Connection) -> Result<(), DomainAdminError> {
 /// writes could corrupt the read). The path goes through the SHARED
 /// quote-escaping primitive [`crate::backup::vacuum_into`] — never a
 /// hand-rolled literal (pinned below); the temp file is best-effort removed
-/// after the read (maintenance scratch, not evidence).
+/// on every way out (maintenance scratch, not evidence).
 pub(crate) fn export_snapshot(
     conn: &Connection,
     name: &str,
 ) -> Result<(Vec<u8>, String), DomainAdminError> {
-    let temp = std::env::temp_dir().join(format!(
-        "brain-export-{}-{}.db",
-        name,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
+    let temp = crate::backup::SnapshotGuard::create(std::env::temp_dir().join(
+        crate::backup::unique_name(&format!("brain-export-{name}-"), ".db"),
+    ))
+    .map_err(|e| DomainAdminError::Database(format!("export snapshot: {e}")))?;
     // VACUUM INTO writes a consistent snapshot to `temp` without holding
     // a write lock on the source. Safe under concurrent writes.
-    crate::backup::vacuum_into(conn, &temp)
+    crate::backup::vacuum_into(conn, temp.path())
         .map_err(|e| DomainAdminError::Database(format!("VACUUM INTO failed: {e}")))?;
-    let bytes = std::fs::read(&temp)
+    let bytes = std::fs::read(temp.path())
         .map_err(|e| DomainAdminError::Database(format!("read export: {e}")))?;
-    let _ = std::fs::remove_file(&temp);
     Ok((bytes, format!("brain-{name}.db")))
 }
 
@@ -601,6 +596,40 @@ mod tests {
     use axum::http::StatusCode;
     use rusqlite::params;
     use std::sync::Arc;
+
+    #[test]
+    fn many_exports_of_one_domain_at_once_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store.db");
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute_batch("CREATE TABLE knowledge(id INTEGER PRIMARY KEY, content TEXT);")
+            .unwrap();
+        let name = format!("many-{}", std::process::id());
+        let start = std::sync::Barrier::new(16);
+        let whole = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|threads| {
+            for _ in 0..16 {
+                threads.spawn(|| {
+                    let conn = rusqlite::Connection::open(&store).unwrap();
+                    for _ in 0..8 {
+                        start.wait();
+                        let told = export_snapshot(&conn, &name);
+                        if told.is_ok_and(|(bytes, _)| bytes.starts_with(b"SQLite format 3")) {
+                            whole.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(whole.into_inner(), 16 * 8);
+        let left = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|file| file.starts_with(&format!("brain-export-{name}-")))
+            .count();
+        assert_eq!(left, 0);
+    }
 
     /// domains' centroids. This is the critical-correctness bug caught in the
     /// second-pass review: an earlier draft did `DELETE FROM audit_events`

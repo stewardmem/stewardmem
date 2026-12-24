@@ -28,7 +28,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use brain_engine_sdk::hostcall::CancellationToken;
 use brain_engine_sdk::sandbox::{
@@ -412,24 +412,16 @@ fn prepare_seatbelt(spec: &SandboxSpec) -> Result<PreparedSeatbelt, SandboxOutco
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let denied = secret_read_denies(home.as_deref()).map_err(refuse)?;
     let profile = seatbelt_profile(&workdir_real, &tmpdir_real, &denied);
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let profile_path = tmpdir_real.join(format!("brain-sbx-{}-{}.sb", std::process::id(), unique));
-    let write_profile = || -> Result<(), String> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&profile_path)
-            .map_err(|e| format!("profile file: {e}"))?;
-        file.write_all(profile.as_bytes())
-            .map_err(|e| format!("profile file: {e}"))
-    };
-    if let Err(reason) = write_profile() {
+    let profile_path = tmpdir_real.join(crate::backup::unique_name("brain-sbx-", ".sb"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&profile_path)
+        .map_err(|e| refuse(format!("profile file: {e}")))?;
+    if let Err(e) = file.write_all(profile.as_bytes()) {
         let _ = std::fs::remove_file(&profile_path);
-        return Err(refuse(reason));
+        return Err(refuse(format!("profile file: {e}")));
     }
 
     let mut argv = spec.argv.iter();
@@ -832,6 +824,35 @@ mod tests {
             workdir: workdir.to_path_buf(),
             budget,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn commands_prepared_at_once_each_keep_a_profile_of_their_own() {
+        let _env = env_lock();
+        let workdir = scratch_dir("at-once");
+        let start = std::sync::Barrier::new(16);
+        let own = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|threads| {
+            for _ in 0..16 {
+                threads.spawn(|| {
+                    for _ in 0..8 {
+                        let asked = spec(&["/usr/bin/true"], &workdir, Duration::from_secs(1));
+                        start.wait();
+                        let ready = prepare_seatbelt(&asked);
+                        start.wait();
+                        if let Ok(ready) = ready
+                            && let Some(profile) = ready.command.get_args().nth(1)
+                            && std::fs::remove_file(profile).is_ok()
+                        {
+                            own.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(own.into_inner(), 16 * 8);
+        let _ = std::fs::remove_dir_all(&workdir);
     }
 
     #[cfg(target_os = "macos")]
