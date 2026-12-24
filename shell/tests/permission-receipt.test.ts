@@ -197,9 +197,17 @@ test('what_spotlight_and_siri_get_is_written_down_under_the_switches_own_names',
 			`text only when ${names['settings.surfaces.text']} is on`
 	]);
 	expect(said('Siri')).toEqual([
-		'Siri: when Full answers is on and Siri is used, the question and the start of a record go to Apple'
+		'Siri: when Siri is used, the question and the titles it finds go to Apple, also with Full answers off; ' +
+			'with Full answers on, the start of a record goes too'
 	]);
 	expect(names['settings.surfaces.full']).toMatch(/^Full answers /);
+	for (const locale of ['en', 'nl', 'de', 'fr', 'es']) {
+		const words = JSON.parse(
+			readFileSync(join(shellRoot, 'src', 'lib', 'i18n', `${locale}.json`), 'utf8')
+		) as Record<string, string>;
+		expect(words['settings.surfaces.intents.hint'], locale).toContain('Apple');
+		expect(words['settings.surfaces.full.hint'], locale).toContain('Apple');
+	}
 });
 
 test('the_docs_name_every_host_the_app_downloads_from_and_for_which_edition', () => {

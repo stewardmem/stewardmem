@@ -526,7 +526,9 @@ languages (`shell-macos/AppShortcuts.xcstrings`). A
 shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
 record. A find answers with the title; with **Full answers in Shortcuts and Siri** on, the core also
 hands the kit the text credential, and the answer adds at most the first 200
-characters of the person's own record. Everything saved goes to the review
+characters of the person's own record. Whoever asks through Siri sends the question
+and the titles in the answer to Apple, also with **Full answers** off; with it on,
+those first characters go too. Everything saved goes to the review
 queue (`POST /ump/remember`): text, a link or a plain text file, together at
 most 10,000 characters. While the kernel starts, an action waits up to ten
 seconds and then says so.
@@ -806,10 +808,13 @@ another port. Who asks, and when:
 | The folder import (`brain-server --ingest-dir`) | right before each file |
 
 Nothing is remembered between requests: another program can take the port
-between two of them without any request failing. For the page, Siri and
-Shortcuts, and the folder import, the proof and the request may use two
-connections, so a program that takes the port in the moment between them could
-still receive that one request.
+between two of them without any request failing. The app's own Rust code opens its
+connections itself, so it always asks for the proof and sends the credential on
+the same one. The page cannot: the web view opens and picks the connection for
+each request, and the page has no say in which. The same is true of Siri and
+Shortcuts, whose requests macOS carries, and the kernel's folder import opens one
+connection for the proof and another for the file. In those three a program that
+takes the port in the moment between them could still receive that one request.
 
 A kernel that gives no proof gets nothing. The page names it (`unproven`), the
 core's clients treat it as a kernel that is not there, and at start the app
