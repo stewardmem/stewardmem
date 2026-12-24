@@ -1354,7 +1354,12 @@ describe('the envelope law', () => {
 		// 22 keys × five locales → 1_891_929 (+1,301, of which 174 came with
 		// what landed before it), measured on two builds. Named act, midpoint
 		// moves.
-		const R0_BASELINE = 1_891_929;
+		// 2026-12-25, faults seen in the built app: one start in every language,
+		// the dialog's cross with its own look and close action, one arrow for
+		// every way back, the words for a note saved through Siri or Shortcuts,
+		// 1 key × five locales → 1_892_737 (+808), measured on two builds.
+		// Named act, midpoint moves.
+		const R0_BASELINE = 1_892_737;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
