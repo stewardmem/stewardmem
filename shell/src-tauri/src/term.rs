@@ -166,10 +166,9 @@ pub fn shown(run: u64, line: Line) -> TermEvent {
             run,
             code: TermError::LineOverCap.code(),
         },
-        Line::Text(text) => fields(&text).map_or_else(
-            || TermEvent::Text { run, text },
-            |fields| TermEvent::Fields { run, fields },
-        ),
+        Line::Text(text) => fields(&text).map_or(TermEvent::Text { run, text }, |fields| {
+            TermEvent::Fields { run, fields }
+        }),
     }
 }
 
