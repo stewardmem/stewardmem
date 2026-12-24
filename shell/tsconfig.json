@@ -12,6 +12,7 @@
 		"build",
 		"build-e2e",
 		"build-test",
+		"build-app",
 		".svelte-kit",
 		"node_modules",
 		"src-tauri"
