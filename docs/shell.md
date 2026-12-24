@@ -505,9 +505,10 @@ The Swift kit asks the kernel itself, over loopback, when the system wants a
 record. The core hands it the port, the first credential and the key
 (`surface.configure`) once both are known, and only for a kernel whose store
 it can name; before that every question is `surface_kernel_down`. When a kernel
-the app started ends by itself, the core has the kit forget the port, both
-credentials and the key that proves the kernel (`surface.forget`), and every
-question is `surface_kernel_down` again until the next start hands them over
+the app started ends by itself, or the app stops it or the background service on
+purpose, the core has the kit forget the port, both credentials and the key that
+proves the kernel (`surface.forget`), and every question is
+`surface_kernel_down` again until a kernel answers and they are handed over
 anew. What the person turned off stays off. An action that is already running
 keeps what it was given until it ends, and still asks for a proof before each
 request. The kit
@@ -826,9 +827,10 @@ shows **The local kernel stopped** with how it ended, and sends nothing until a
 kernel is started or found again with **Retry**. What was on the page stays there
 behind that screen, hidden and out of reach of the keyboard and a screen reader, so
 text typed and not yet sent is there again after **Retry**; Talk and reading aloud
-stop. A stop on purpose does not count:
-quitting, changing how StewardMem runs, or the restart after a setting that needs
-one. The app does not watch a kernel it did not start itself, the background
+stop. A stop on purpose shows no such screen (quitting, changing how StewardMem
+runs, or the restart after a setting that needs one), but it takes the credential
+back from Siri and Shortcuts all the same: when the next start fails, they hold
+none. They get it again each time the job stream opens. The app does not watch a kernel it did not start itself, the background
 service included; there the proof before each request holds the credential back.
 
 The App Store edition's kernel has three ports of its own (18765, 28765,

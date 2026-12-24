@@ -18,7 +18,7 @@ use crate::service::{
     enumerate_residue, install_with_paths, kickstart_service, lifecycle_turn, listed_pid,
     listed_status, plist_xml, port_listener, reload_service_env, remove_service_data,
     repair_service_plist, run_launchctl, save_posture, service_command_spec,
-    service_command_spec_with_rerank, sole_pid, uninstall_with_paths, unreloaded,
+    service_command_spec_with_rerank, sole_pid, stops_the_agent, uninstall_with_paths, unreloaded,
 };
 use crate::sidecar::{
     self, AUTH_FILE, ContractError, KernelState, LOG_FILE, Probe, ProbeOutcome, WaitOutcome,
@@ -2231,6 +2231,34 @@ fn a_rerank_restart_whose_agent_is_still_loading_is_starting() {
     assert_eq!(calls, expected);
     assert!(launchd.loaded, "a loading agent must stay loaded");
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_launchctl_act_that_stops_the_agent_withdraws_the_kits_credential() {
+    let ran = |ok| LaunchctlResult {
+        ok,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    let act = |verb: &str| vec![verb.to_string(), format!("gui/501/{SERVICE_LABEL}")];
+    for (args, stops) in [
+        (act("bootout"), true),
+        (kickstart_call(), true),
+        (act("bootstrap"), false),
+        (act("list"), false),
+        (Vec::new(), false),
+    ] {
+        assert_eq!(stops_the_agent(&args, &ran(true)), stops, "{args:?}");
+        assert!(!stops_the_agent(&args, &ran(false)), "{args:?} was refused");
+    }
+    let source = include_str!("service.rs");
+    let edge = source
+        .split_once("pub fn run_launchctl(")
+        .expect("the edge")
+        .1;
+    let edge = edge.split_once("\n}\n").expect("its end").0;
+    let forgets = "if stops_the_agent(args, &ran) {\n        crate::surface::kernel_stopped(brain_shell_native::surface_forget);";
+    assert!(edge.contains(forgets), "{edge}");
 }
 
 fn kickstart_call() -> Vec<String> {

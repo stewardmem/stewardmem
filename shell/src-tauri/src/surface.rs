@@ -524,6 +524,13 @@ pub(crate) fn kernel_lost(
     forget().map_err(|error| error.code)
 }
 
+pub(crate) fn kernel_stopped(forget: impl FnOnce() -> Result<(), NativeError>) {
+    let _told = telling();
+    if let Err(NativeError { code, .. }) = forget() {
+        eprintln!("brain-shell: the kit keeps the stopped kernel's credential: {code}");
+    }
+}
+
 pub(crate) trait Roster {
     fn act(&self, command: &SidecarCommand) -> Result<(), String>;
     fn fresh(&self) -> Result<String, String>;

@@ -17,8 +17,8 @@ use crate::spotlight::{Record, index_attributes};
 use crate::surface::{
     Access, INDEX, INDEX_ROUTES, Minted, Place, READING, ROUTES, Roster, Settings, TEXT,
     TEXT_ROUTES, access, adopt, bearer, come_to, for_the_kit, grant_command, hand_over,
-    holds_command, is_owed, kernel_lost, mint, revoke_command, save, settings_in, settle,
-    store_path, titles_bearer, turn,
+    holds_command, is_owed, kernel_lost, kernel_stopped, mint, revoke_command, save, settings_in,
+    settle, store_path, titles_bearer, turn,
 };
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
@@ -232,6 +232,47 @@ fn kit_credential_follows_the_kernel() {
     );
     assert_eq!(kernel_lost(&state, second, forget), Ok(()));
     assert_eq!(holds(), Some(service), "the background service's");
+}
+
+#[test]
+fn kit_credential_goes_with_a_kernel_that_is_stopped_on_purpose() {
+    let kit = Cell::new(None);
+    let tell = |held| {
+        let kit = &kit;
+        move || {
+            kit.set(held);
+            Ok(())
+        }
+    };
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let handed = || hand_over(Some(Store::Kernel), &state, tell(Some(pid)));
+    assert_eq!(handed(), Ok(()));
+    let report = sidecar::shutdown_then(&state, || kernel_stopped(tell(None)));
+    assert!(report.status.is_some(), "{report:?}");
+    assert_eq!(kit.get(), None, "no start follows, and it is gone");
+    assert_eq!(handed(), Err("surface_kernel_down".to_string()));
+    assert_eq!(kit.get(), None);
+
+    kit.set(Some(pid));
+    sidecar::shutdown_then(&state, || kernel_stopped(tell(None)));
+    assert_eq!(kit.get(), Some(pid), "nothing was stopped");
+
+    let source = include_str!("sidecar.rs");
+    let stop = source.split_once("pub fn shutdown(").expect("the stop").1;
+    let stop = stop.split_once("\n}\n").expect("its end").0;
+    let forgets = "crate::surface::kernel_stopped(brain_shell_native::surface_forget);";
+    assert!(stop.contains(forgets), "{stop}");
+}
+
+#[test]
+fn kit_credential_comes_back_each_time_a_kernel_answers() {
+    let opened = include_str!("jobs.rs")
+        .split_once("crate::activity::opened(&app, ")
+        .and_then(|(_, rest)| rest.split_once("},"))
+        .map(|(rest, _)| rest)
+        .expect("what an opened stream does");
+    let follows = "crate::surface::follow(&app, \"ready\");";
+    assert!(opened.contains(follows), "{opened}");
 }
 
 #[test]

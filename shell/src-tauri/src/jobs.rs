@@ -560,6 +560,7 @@ pub fn ensure(app: &AppHandle, channel: &str) {
                     &mut || {
                         emitted(&app, JobEvent::Open);
                         crate::activity::opened(&app, kernel.clone(), gate.clone());
+                        crate::surface::follow(&app, "ready");
                     },
                 )
             },

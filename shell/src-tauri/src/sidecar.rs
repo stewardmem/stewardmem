@@ -1843,6 +1843,12 @@ where
 /// is never touched.
 pub fn shutdown(state: &KernelState) -> ShutdownReport {
     crate::jobs::stop_streams();
+    shutdown_then(state, || {
+        crate::surface::kernel_stopped(brain_shell_native::surface_forget);
+    })
+}
+
+pub(crate) fn shutdown_then(state: &KernelState, stopped: impl FnOnce()) -> ShutdownReport {
     let mut guard = state
         .child
         .lock()
@@ -1850,15 +1856,20 @@ pub fn shutdown(state: &KernelState) -> ShutdownReport {
     let Some(mut child) = guard.take() else {
         return ShutdownReport::default();
     };
-    if let Some(status) = stop_gently(&mut child, Duration::from_millis(STOP_GRACE_MS)) {
-        return ShutdownReport {
-            status: Some(status),
+    let left = stop_gently(&mut child, Duration::from_millis(STOP_GRACE_MS));
+    let report = if left.is_some() {
+        ShutdownReport {
+            status: left,
             kill_error: None,
-        };
-    }
-    let kill_error = child.kill().err().map(|error| error.to_string());
-    let status = child.wait().ok();
-    ShutdownReport { status, kill_error }
+        }
+    } else {
+        let kill_error = child.kill().err().map(|error| error.to_string());
+        let status = child.wait().ok();
+        ShutdownReport { status, kill_error }
+    };
+    drop(guard);
+    stopped();
+    report
 }
 
 /// Ask the child to leave and wait for it. `None`: it did not, so the caller

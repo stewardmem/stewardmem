@@ -709,8 +709,24 @@ fn bounded_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TOOL_OUTPUT_BYTES)]).into_owned()
 }
 
-/// The real runner: `/bin/launchctl` with argv. No shell, ever.
+pub(crate) fn stops_the_agent(args: &[String], ran: &LaunchctlResult) -> bool {
+    ran.ok
+        && matches!(
+            args.first().map(String::as_str),
+            Some("bootout" | "kickstart")
+        )
+}
+
 pub fn run_launchctl(args: &[String]) -> Result<LaunchctlResult, String> {
+    let ran = launchctl(args)?;
+    if stops_the_agent(args, &ran) {
+        crate::surface::kernel_stopped(brain_shell_native::surface_forget);
+    }
+    Ok(ran)
+}
+
+/// The real runner: `/bin/launchctl` with argv. No shell, ever.
+fn launchctl(args: &[String]) -> Result<LaunchctlResult, String> {
     let output = std::process::Command::new(LAUNCHCTL)
         .args(args)
         .output()
