@@ -35,6 +35,14 @@ impl TryFrom<&str> for ScaffoldKind {
     type Error = Refusal;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl std::str::FromStr for ScaffoldKind {
+    type Err = Refusal;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "prompt" => Ok(ScaffoldKind::Prompt),
             "frame" => Ok(ScaffoldKind::Frame),

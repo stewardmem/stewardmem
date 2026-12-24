@@ -3332,7 +3332,7 @@ pub async fn export(
         let (kept_edges, dropped_edges): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
             std::mem::take(&mut edges)
                 .into_iter()
-                .partition(|e| e["knowledge_id"].as_i64().is_none_or(&shown));
+                .partition(|e| e["knowledge_id"].as_i64().is_none_or(shown));
         let ends = |edges: &[serde_json::Value]| -> std::collections::HashSet<i64> {
             edges
                 .iter()
