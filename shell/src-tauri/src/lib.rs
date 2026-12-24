@@ -76,12 +76,14 @@ pub mod rerank;
 mod activity;
 mod appearance;
 mod capabilities;
+pub mod choice;
 mod deep_link;
 mod grants;
 pub mod mirror;
 mod native_text;
 pub mod proof;
 mod resident;
+pub mod search_model;
 mod signature;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
@@ -125,6 +127,8 @@ mod recall_pins;
 mod rerank_pins;
 #[cfg(test)]
 mod resident_pins;
+#[cfg(test)]
+mod search_model_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod service_pins;
 #[cfg(test)]
@@ -399,7 +403,6 @@ async fn clear_kernel_token() -> Result<(), String> {
         .map_err(|e| e.code().to_string())
 }
 
-#[cfg(not(feature = "mas"))]
 pub(crate) fn rejoin_jobs(app: &tauri::AppHandle) {
     jobs::ensure(app, build_channel());
     mirror::ensure(app, build_channel());
@@ -702,6 +705,25 @@ async fn rerank_set_enabled(
     })
     .await
     .map_err(|error| format!("rerank_set_enabled task failed: {error}"))
+}
+
+#[tauri::command]
+async fn search_model_status(app: tauri::AppHandle) -> Result<search_model::Status, String> {
+    tauri::async_runtime::spawn_blocking(move || search_model::status(&app))
+        .await
+        .map_err(|error| format!("search_model_status task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn search_model_download(app: tauri::AppHandle) -> Result<choice::Outcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<sidecar::KernelState>();
+        let outcome = search_model::download(&app, state.inner());
+        rejoin_jobs(&app);
+        outcome
+    })
+    .await
+    .map_err(|error| format!("search_model_download task failed: {error}"))?
 }
 
 /// III-4 — the update CHECK. Read-only: it never installs and never writes.
@@ -1071,6 +1093,8 @@ pub fn run() {
             platform_capabilities,
             permission_receipt,
             deep_link::take_deep_link,
+            search_model_status,
+            search_model_download,
             grants::pick_folder,
             grants::held_folders,
             grants::revoke_folder,

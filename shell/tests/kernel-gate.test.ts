@@ -81,6 +81,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 import { setBearer } from '../src/lib/api/token';
 import { kernelRefusal } from '../src/lib/shell/app-kernel.js';
 import KernelGateHost from './KernelGateHost.svelte';
+import { searchModel } from '../src/lib/shell/search-model.svelte.js';
 
 const DATA_ROOT = '/Users/test/Library/Application Support/com.stewardmem.shell/kernel';
 const SERVICE_ROOT = '/Users/test/Library/Application Support/com.stewardmem.shell/service';
@@ -778,6 +779,18 @@ test('the_programs_are_checked_once_the_kernel_runs', async () => {
 	});
 	expect(order.filter((command) => command === 'programs_refused')).toHaveLength(1);
 	expect(order.indexOf('programs_refused')).toBeGreaterThan(order.indexOf('kernel_start'));
+});
+
+test('the_search_model_is_asked_about_once_the_kernel_runs', async () => {
+	searchModel.asked = false;
+	bridge.status = status({ consentGranted: true });
+	render(KernelGateHost);
+	await screen.findByTestId('host-content');
+	const order = () => bridge.calls.map((call) => call.command);
+	await vi.waitFor(() => expect(order()).toContain('search_model_status'));
+	expect(order().indexOf('search_model_status')).toBeGreaterThan(order().indexOf('kernel_start'));
+	const layout = readFileSync(join(shellRoot, 'src/routes/+layout.svelte'), 'utf8');
+	expect(layout).toContain('<SearchModelNotice />');
 });
 
 /**

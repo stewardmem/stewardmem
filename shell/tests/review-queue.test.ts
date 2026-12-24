@@ -570,6 +570,19 @@ test('P7 the approve outcome is RENDERED — the receipt, not a silent success',
 	expect(posts[0]).toBe('a'.repeat(64));
 });
 
+test('P7 an approval refused for want of the search model says so in words', async () => {
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) =>
+		method === 'POST'
+			? jsonResponse({ error: { code: 'model_not_ready', message: 'raw' } }, 503)
+			: jsonResponse([proposalRow()]);
+	await renderRoute();
+	await waitForTestId('review-row-approve');
+	(screen.getByTestId('review-row-approve') as HTMLButtonElement).click();
+	const said = () => screen.getByTestId('review-approve-outcome').textContent;
+	await waitFor(() => expect(said()).toContain('the search model is not ready'), { timeout: 3000 });
+	expect(said()).not.toMatch(/503|raw/);
+});
+
 test('P7 a drift answer (409) is NAMED as reload-and-re-decide, never a success', async () => {
 	responder = async (_url: string, _init: RequestInit | undefined, method: string) => {
 		if (method === 'POST') {

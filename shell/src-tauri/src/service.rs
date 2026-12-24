@@ -1195,6 +1195,9 @@ fn answered(outcome: WaitOutcome) -> Result<String, ServiceError> {
 fn service_plist(paths: &ServicePaths) -> String {
     let spec =
         service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    let home = paths.launch_agents_dir.ancestors().nth(2);
+    let hub = home.map(crate::search_model::hub_in);
+    let spec = crate::search_model::hold_back(spec, &paths.config_dir, hub.as_deref());
     plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path())
 }
 

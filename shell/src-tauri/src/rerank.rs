@@ -34,6 +34,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::choice;
+pub use crate::choice::{
+    Outcome as RerankOutcomeDto, app_restart_outcome, marker_enabled, marker_json,
+};
 use crate::service;
 use crate::sidecar;
 
@@ -73,21 +77,6 @@ const CURL: &str = "/usr/bin/curl";
 const SHASUM: &str = "/usr/bin/shasum";
 
 // ── the pure core (hermetic; the pins live here) ───────────────────────────
-
-/// The marker's whole content. One fact: the CHOICE.
-pub fn marker_json(enabled: bool) -> String {
-    serde_json::json!({ "enabled": enabled }).to_string()
-}
-
-/// The marker parse: `{"enabled": true}` — anything else reads OFF. A
-/// corrupt marker is not a choice to honor; the section shows the truth
-/// (off) and a re-enable rewrites it.
-pub fn marker_enabled(raw: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
-        .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()))
-        .unwrap_or(false)
-}
 
 /// The spawn-env decision: `Some` IFF the marker says on. The model dir is
 /// ABSOLUTE by construction (a data root is); a relative data root would
@@ -331,22 +320,11 @@ fn marker_path(config_dir: &Path) -> PathBuf {
 
 /// The marker read: the CHOICE, defaulting off when nothing was chosen.
 pub fn marker_choice(config_dir: &Path) -> bool {
-    fs::read_to_string(marker_path(config_dir))
-        .map(|raw| marker_enabled(&raw))
-        .unwrap_or(false)
+    choice::read(&marker_path(config_dir))
 }
 
-/// The marker write, 0600 — the consent/posture marker's own mode law.
 pub fn marker_store(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    let path = marker_path(config_dir);
-    fs::write(&path, marker_json(enabled)).map_err(|e| format!("marker write failed: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("marker chmod failed: {e}"))?;
-    }
-    Ok(())
+    choice::store(&marker_path(config_dir), enabled)
 }
 
 // ── the DTOs + the AppHandle edges (thin executors of the plan) ────────────
@@ -379,15 +357,6 @@ pub fn rerank_posture(app: &tauri::AppHandle) -> RerankDto {
         posture: posture.posture.clone(),
         error: None,
     }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RerankOutcomeDto {
-    pub outcome: String, // "restarted" | "starting" | "saved" | "stopped" | "refused" | "failed"
-    pub posture: Option<String>,
-    pub detail: Option<String>,
-    pub error: Option<String>,
 }
 
 /// The WRITE edge: refuse, stage, mark, restart — per posture.
@@ -535,116 +504,14 @@ fn restart(
             marker_choice(config_dir),
         );
     }
-    let report = sidecar::shutdown(state);
-    let consent = false; // consent was granted long ago — the marker exists; start re-reads it
-    let status = sidecar::start(app, state, consent);
-    app_restart_outcome(posture, &status, report.kill_error.as_deref())
-}
-
-pub fn app_restart_outcome(
-    posture: &str,
-    status: &sidecar::StatusDto,
-    kill_error: Option<&str>,
-) -> RerankOutcomeDto {
-    let version = status.version.as_deref().unwrap_or("unknown");
-    let (outcome, detail, error) = match status.state.as_str() {
-        "started" => (
-            "restarted",
-            format!("the kernel restarted and answers with API version {version}"),
-            None,
-        ),
-        "starting" => (
-            "starting",
-            format!(
-                "the kernel restarted and is still starting after {} ms",
-                status.waited_ms.unwrap_or(0)
-            ),
-            None,
-        ),
-        "alreadyRunning" => (
-            "saved",
-            "another kernel answers on this port; the choice applies when the app next starts its own kernel".to_string(),
-            None,
-        ),
-        state => (
-            "failed",
-            format!(
-                "the kernel did not start again ({state}: {})",
-                status.kind.as_deref().unwrap_or("unknown")
-            ),
-            Some(
-                status
-                    .last_error
-                    .clone()
-                    .unwrap_or_else(|| state.to_string()),
-            ),
-        ),
-    };
-    let detail = match kill_error {
-        Some(kill) => format!("{detail}; the old kernel could not be stopped: {kill}"),
-        None => detail,
-    };
-    RerankOutcomeDto {
-        outcome: outcome.to_string(),
-        posture: Some(posture.to_string()),
-        detail: Some(detail),
-        error,
-    }
+    choice::restart_the_apps_kernel(posture, app, state)
 }
 
 pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> RerankOutcomeDto {
-    use service::EnvReload;
-    let switch = if rerank_on { "on" } else { "off" };
-    let (outcome, detail, error) = match reload {
-        EnvReload::Answered { version } => (
-            "restarted",
-            format!(
-                "the background service was reloaded with reranking {switch} and answers with API version {version}"
-            ),
-            None,
-        ),
-        EnvReload::NotInstalled => (
-            "saved",
-            "the background service is not installed; its install will carry the choice"
-                .to_string(),
-            None,
-        ),
-        EnvReload::Unchanged(error) => (
-            "failed",
-            "the background service was not changed".to_string(),
-            Some(error),
-        ),
-        EnvReload::NotReloaded(error) => (
-            "saved",
-            format!(
-                "the plist now has reranking {switch}, but the running service was not reloaded and keeps its old setting until it next starts"
-            ),
-            Some(error),
-        ),
-        EnvReload::Stopped(error) => (
-            "stopped",
-            "the background service was stopped and did not start again".to_string(),
-            Some(error),
-        ),
-        EnvReload::Unanswered(error) => (
-            "failed",
-            format!(
-                "the background service was reloaded with reranking {switch} but did not answer as expected"
-            ),
-            Some(error),
-        ),
-        EnvReload::Starting { waited_ms } => (
-            "starting",
-            format!(
-                "the background service was reloaded with reranking {switch} and is still starting after {waited_ms} ms"
-            ),
-            None,
-        ),
+    let with = if rerank_on {
+        "reranking on"
+    } else {
+        "reranking off"
     };
-    RerankOutcomeDto {
-        outcome: outcome.to_string(),
-        posture: Some("service".to_string()),
-        detail: Some(detail),
-        error: error.map(|error| error.to_string()),
-    }
+    choice::service_restart_outcome(reload, with)
 }

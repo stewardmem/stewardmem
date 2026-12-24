@@ -10,6 +10,7 @@
 	import AppShell from '#lib/components/AppShell.svelte';
 	import KernelGate from '#lib/components/KernelGate.svelte';
 	import ProgramNotice from '#lib/components/ProgramNotice.svelte';
+	import SearchModelNotice from '#lib/components/SearchModelNotice.svelte';
 	import ResidentNotice from '#lib/components/ResidentNotice.svelte';
 	import { menuBar } from '#lib/shell/menu-bar.svelte.js';
 	import { jobs } from '#lib/shell/jobs.svelte.js';
@@ -52,3 +53,4 @@
 </KernelGate>
 <ResidentNotice />
 <ProgramNotice />
+<SearchModelNotice />

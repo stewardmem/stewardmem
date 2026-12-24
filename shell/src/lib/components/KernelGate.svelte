@@ -15,6 +15,7 @@
 	import { onKernelLost } from '#lib/shell/kernel-lost.js';
 	import { holdPageWhile } from '#lib/shell/page-held.js';
 	import { programRefusal, programs } from '#lib/shell/programs.svelte.js';
+	import { searchModel } from '#lib/shell/search-model.svelte.js';
 	import { reasonOf } from '#lib/reason.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
@@ -103,6 +104,7 @@
 		armBearer();
 		gate = { phase: 'ready' };
 		void programs.look();
+		void searchModel.ask();
 		if (!held) return;
 		held = false;
 		noteCredentialChange();

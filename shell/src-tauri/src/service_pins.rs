@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::search_model::hub_in;
+use crate::search_model_pins::{FILES, on_disk};
 use crate::service::{
     APP_BUNDLE_ID, APP_NAME, EnvReload, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE,
     PlistRepair, Posture, SERVICE_LABEL, ServiceError, ServicePaths, Started, decide_install,
@@ -38,9 +40,13 @@ fn temp_root(name: &str) -> PathBuf {
 /// The paths a pin drives: every location under a fresh temp root, so the
 /// machine's real LaunchAgents, data roots and keychain are unreachable.
 fn pin_paths(root: &Path) -> ServicePaths {
+    let home = root.join("home");
+    if root.is_dir() {
+        on_disk(&hub_in(&home), &FILES);
+    }
     ServicePaths {
         service_root: root.join("service"),
-        launch_agents_dir: root.join("LaunchAgents"),
+        launch_agents_dir: home.join("Library/LaunchAgents"),
         config_dir: root.join("config"),
         sidecar: root.join("StewardMem.app/Contents/MacOS/brain-server"),
         resource_dir: root.join("resources"),
@@ -3337,4 +3343,47 @@ fn no_swapped_kernel_is_given_to_the_background_service() {
     assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
     assert!(!paths.service_root.exists());
     fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_search_models_answer_reloads_a_service_once_and_only_when_it_must() {
+    for whole in [true, false] {
+        let root = temp_root("search-model-plist");
+        let paths = pin_paths(&root);
+        if !whole {
+            fs::remove_dir_all(hub_in(&root.join("home"))).expect("no model");
+        }
+        save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+        crate::proof::prepare_key(&paths.service_root).expect("key");
+        let earlier = install_plist(&paths, &paths.sidecar);
+        let launch = || {
+            let mut recorder = Recorder::always_ok();
+            let repaired = repair_service_plist(
+                &paths,
+                &mut |args: &[String]| recorder.run(args),
+                &mut || Ok(UID),
+            );
+            let held = fs::read_to_string(paths.plist_path())
+                .expect("plist")
+                .contains("<key>BRAIN_MODEL_DOWNLOAD</key>\n        <string>off</string>");
+            let reloads = recorder
+                .calls
+                .iter()
+                .filter(|call| call.first().is_some_and(|verb| verb == "bootstrap"))
+                .count();
+            (matches!(repaired, Ok(PlistRepair::Current)), reloads, held)
+        };
+        if whole {
+            assert_eq!(launch(), (true, 0, false), "it works, so it is left alone");
+            assert_eq!(fs::read(paths.plist_path()).expect("plist"), earlier);
+        } else {
+            assert_eq!(launch(), (false, 1, true), "the key goes in once");
+            assert_eq!(launch(), (true, 0, true));
+        }
+        let marker = paths.config_dir.join(crate::search_model::MARKER);
+        crate::choice::store(&marker, true).expect("yes");
+        assert_eq!(launch(), (whole, usize::from(!whole), false), "{whole}");
+        assert_eq!(launch(), (true, 0, false), "{whole}");
+        fs::remove_dir_all(&root).ok();
+    }
 }

@@ -101,6 +101,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 	})
 }));
 
+const model = vi.hoisted(() => ({ state: 'ready' }));
+vi.mock('#lib/api/kernel-facts.js', () => ({ fetchModelState: vi.fn(async () => model) }));
+
 vi.mock('$paraglide/messages.js', () => {
 	const table = new Proxy({}, { get: (_t, key: string) => {
 		// parametrized messages render the KEY plus the param values, so the
@@ -257,6 +260,18 @@ describe('the folder import', () => {
 			'import_folder:c',
 			'import_folder:d'
 		]);
+	});
+
+	test('files_refused_for_want_of_the_search_model_say_so', async () => {
+		for (const [state, shown] of [['failed', 1], ['loading', 1], ['ready', 0]] as const) {
+			model.state = state;
+			const { unmount } = render(FolderImport);
+			await screen.findByText('/Users/u/Notes');
+			await userEvent.setup().click(screen.getByTestId('settings-folders-run'));
+			await screen.findByTestId('settings-folders-summary');
+			expect(screen.queryAllByTestId('settings-folders-model'), state).toHaveLength(shown);
+			unmount();
+		}
 	});
 
 	test('retry_re_runs_the_refused_roots_only', async () => {

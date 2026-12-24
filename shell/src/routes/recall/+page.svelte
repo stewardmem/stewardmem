@@ -25,6 +25,7 @@
 	import { client } from '#lib/api/client.js';
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 	import { proposeMemory, PROPOSAL_CONTENT_MAX, type ProposalKind, type ProposeOutcome } from '#lib/api/propose.js';
+	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { confidenceWord, validityOf } from '#lib/chat/provenance.js';
 	import type { Passage } from '#lib/api/recall.js';
 	import { sanitizeTemplateText } from '#lib/sanitize.js';
@@ -420,6 +421,8 @@
 				<p class="text-sm text-brand" role="status" data-outcome="filed" data-testid="memory-add-filed">
 					{m['memory.add.filed']({ id: outcome.id })}
 				</p>
+			{:else if outcome.kind === 'notReady'}
+				<p class="text-sm text-destructive" role="alert" data-outcome="notReady">{notReady()}</p>
 			{:else if outcome.kind === 'refused'}
 				<p class="text-sm text-destructive" role="alert" data-outcome="refused">
 					{m['memory.add.refused']({ status: outcome.status ?? '—' })}

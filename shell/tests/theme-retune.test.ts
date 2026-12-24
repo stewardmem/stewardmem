@@ -701,6 +701,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.model.loading': 'hint',
 	'settings.model.ready': 'hint',
 	'settings.model.failed': 'verdict',
+	'settings.model.withheld': 'verdict',
 	'settings.model.fallback_name': 'label',
 	'settings.model.hint': 'hint',
 	// CG-12: the rerank tier's fact surface — the state words are verdicts

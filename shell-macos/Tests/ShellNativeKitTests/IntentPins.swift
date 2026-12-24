@@ -115,6 +115,16 @@ extension KernelPins {
             #expect(try await kernel.save(String(repeating: "\u{e9}", count: 10_000)) == 7)
         }
 
+        @Test func a_save_without_the_search_model_says_so() async throws {
+            for (code, refusal) in [("model_not_ready", SurfaceRefusal.noModel), ("busy", .refused)] {
+                let body = Data("{\"error\":{\"code\":\"\(code)\",\"message\":\"raw\"}}".utf8)
+                let kernel = try StubKernel.answering(["/ump/remember": .init(status: 503, body: body)])
+                await #expect(throws: refusal) { try await kernel.save("Plant the beans.") }
+            }
+            #expect(said(SurfaceRefusal.noModel.localizedStringResource)
+                == "Nothing was saved: StewardMem's search model is not ready. Its settings say why.")
+        }
+
         @available(macOS 26.0, *)
         @Test func a_created_entry_is_the_one_the_kernel_filed() async throws {
             let day = Date(timeIntervalSince1970: 1_796_203_800)

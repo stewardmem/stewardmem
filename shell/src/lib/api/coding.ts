@@ -17,7 +17,7 @@
  */
 
 import { client } from '#lib/api/client.js';
-import { faultOf } from '#lib/api/wire-fault.js';
+import { faultOf, namedError } from '#lib/api/wire-fault.js';
 import type { WireFault } from '#lib/api/client.js';
 
 export type ChangeSetOutcome =
@@ -30,21 +30,6 @@ export type RejectOutcome =
 	| { readonly kind: 'rejected' }
 	| { readonly kind: 'refused'; readonly status: number | null }
 	| { readonly kind: 'offline'; readonly fault: WireFault };
-
-function namedError(body: unknown): { code: string; message: string | null } {
-	if (typeof body === 'object' && body !== null && 'error' in body) {
-		const error = (body as { error: unknown }).error;
-		if (typeof error === 'object' && error !== null) {
-			const code = (error as { code?: unknown }).code;
-			const message = (error as { message?: unknown }).message;
-			return {
-				code: typeof code === 'string' ? code : '',
-				message: typeof message === 'string' ? message : null
-			};
-		}
-	}
-	return { code: '', message: null };
-}
 
 /** Approve a coding run's change set with the digest its proposal frame
  * carried. The kernel applies it to the project, or refuses by name. */

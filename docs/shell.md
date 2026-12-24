@@ -669,8 +669,14 @@ rows are in [the measurements](MACOS_27_ENHANCED_SECURITY_EVIDENCE.md).
 ### The hosts the app downloads from
 
 Both editions download the search model `minishlab/potion-retrieval-32M` from
-`huggingface.co`, once: the kernel fetches it when it is not on this Mac yet, and
-then reads that copy. Settings shows "Downloading" and "one time" meanwhile.
+`huggingface.co`, once and only after a yes: about 131 MB. On a Mac without the
+whole model the app starts its kernel with `BRAIN_MODEL_DOWNLOAD=off` and asks
+when it is open. Until the yes, search uses words only and a save is refused with
+the reason. **Not now** leaves the button in Settings. The yes is kept in
+`search-model-v1.json` beside the other choices, and the kernel, or the background
+service, starts again once without the switch. A Mac that has the model whole is
+not asked, and a kernel the app does not own is never asked for or changed.
+Settings shows "Downloading" and "one time" meanwhile.
 The app answers with Apple's own model and downloads no chat model. When an
 operator sets another one for the background service, `brain-afm` fetches it from
 `huggingface.co` too.

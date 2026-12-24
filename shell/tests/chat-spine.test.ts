@@ -1340,7 +1340,11 @@ describe('the envelope law', () => {
 		// the Siri and Spotlight switches that says an old key is not withdrawn
 		// yet, 1 key × five locales → 1_884_961 (+933), measured on two
 		// builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_884_961;
+		// 2026-12-24, the search model is downloaded only after a yes (M27-4,
+		// 4.19): the question, its button in Settings, the reason of a refused
+		// save in words, and 7 keys × five locales → 1_887_805 (+2,844),
+		// measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_887_805;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

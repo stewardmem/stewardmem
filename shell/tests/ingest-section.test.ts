@@ -158,6 +158,18 @@ describe('the ingest surface', () => {
 		expect(refusal.textContent).toContain('memory entry too large (20000 chars; limit 10000)');
 	});
 
+	test('a_save_refused_for_want_of_the_search_model_says_so_in_words', async () => {
+		stubFetch(async () =>
+			jsonResponse({ error: { code: 'model_not_ready', message: 'embedder load failed: raw' } }, 503)
+		);
+		render(IngestSection);
+		setValue('settings-ingest-text', 'Plant the beans.');
+		await userEvent.setup().click(screen.getByTestId('settings-ingest-submit'));
+		const refusal = await screen.findByTestId('settings-ingest-refusal');
+		expect(refusal.textContent).toContain('the search model is not ready');
+		expect(refusal.textContent).not.toMatch(/raw|model_not_ready|503/);
+	});
+
 	test('an_unreachable_kernel_is_offline_and_honest', async () => {
 		const user = userEvent.setup();
 		wireStatusKind = 'unreachable';

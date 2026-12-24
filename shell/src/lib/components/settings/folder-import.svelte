@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { m } from '$paraglide/messages.js';
+	import { fetchModelState } from '#lib/api/kernel-facts.js';
+	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { currentCredentialEpoch } from '#lib/shell/frame.svelte.js';
 
 	type Folder = { id: string; root: string };
@@ -21,6 +23,7 @@
 	let outcomes = $state<Outcome[]>([]);
 	let busy = $state(false);
 	let refusal = $state('');
+	let unsearchable = $state(false);
 
 	async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
 		const { invoke } = await import('@tauri-apps/api/core');
@@ -72,6 +75,8 @@
 		for (const id of ids) {
 			done.push(await call<Outcome>('import_folder', { id }));
 		}
+		const { state } = await fetchModelState();
+		unsearchable = done.some((outcome) => unread(outcome) > 0) && ['loading', 'failed'].includes(state);
 		return done;
 	}
 
@@ -154,6 +159,9 @@
 				ask: outcomes.filter(waiting).length
 			})}
 		</p>
+		{#if unsearchable}
+			<p class="text-sm text-destructive" data-testid="settings-folders-model">{notReady()}</p>
+		{/if}
 		{#if outcomes.some(waiting)}
 			<p class="text-xs text-muted-foreground">{m['settings.import.folders.ask']()}</p>
 		{/if}

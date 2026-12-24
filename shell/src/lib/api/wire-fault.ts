@@ -27,6 +27,21 @@ export function faultOf(error: unknown): WireFault {
 	return 'unknown';
 }
 
+export function namedError(body: unknown): { code: string; message: string | null } {
+	if (typeof body === 'object' && body !== null && 'error' in body) {
+		const error = (body as { error: unknown }).error;
+		if (typeof error === 'object' && error !== null) {
+			const code = (error as { code?: unknown }).code;
+			const message = (error as { message?: unknown }).message;
+			return {
+				code: typeof code === 'string' ? code : '',
+				message: typeof message === 'string' ? message : null
+			};
+		}
+	}
+	return { code: '', message: null };
+}
+
 /** The sentence for a fault. */
 export function wireFaultMessage(fault: WireFault): string {
 	switch (fault) {

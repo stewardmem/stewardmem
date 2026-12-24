@@ -6,7 +6,7 @@
 			"posture": "the app",
 			"owner": "shell/src-tauri",
 			"reads": [
-				"its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json and appearance",
+				"its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json, search-model-v1.json and appearance",
 				"the kernel's auth-token in the app data folder, and its permissions",
 				"the size of brain-server.log in the app data folder, to start a new log when it grows too big",
 				"the sealed SIDECAR_PROVENANCE.json inside the app",
@@ -71,7 +71,7 @@
 			],
 			"connects": [
 				"listens on the loopback address 127.0.0.1 only",
-				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac"
+				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac, and only after the person says yes"
 			],
 			"privacy_api": [],
 			"required_reason_api": [
@@ -103,7 +103,7 @@
 			],
 			"connects": [
 				"listens on the loopback address 127.0.0.1 only",
-				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac",
+				"huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac, and only after the person says yes",
 				"the address in BRAIN_ALERT_WEBHOOK_URL, when an operator adds it to the agent",
 				"the address in BRAIN_DSAR_WEBHOOK_URL, when an operator adds it to the agent",
 				"the address in BRAIN_GDL_PROVIDER_BASE_URL, when an operator adds it to the agent",

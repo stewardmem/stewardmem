@@ -2124,6 +2124,8 @@ fn spawn_kernel(
     let rerank = crate::rerank::spawn_env(&paths.config_dir, &paths.data_root);
     let mut spec =
         command_spec_with_rerank(&paths.sidecar, &paths.data_root, auth_file, rerank.as_ref());
+    let hub = crate::search_model::hub_of_the_apps_kernel(&paths.data_root);
+    spec = crate::search_model::hold_back(spec, &paths.config_dir, hub.as_deref());
     if let Some(port) = own_port {
         spec = on_own_port(spec, port, std::process::id());
     }
@@ -2149,7 +2151,7 @@ fn spawn_kernel(
 
 /// Where the store edition's kernel keeps downloaded models, under its own
 /// data root.
-const STORE_MODEL_CACHE_REL: &str = "models/huggingface";
+pub(crate) const STORE_MODEL_CACHE_REL: &str = "models/huggingface";
 
 /// The store edition's three changes to the spawn environment: its own port,
 /// the parent the kernel must not outlive, and a model cache it may write.

@@ -30,6 +30,10 @@ struct SurfaceRefusal: Error, Equatable, CustomLocalizedStringResourceConvertibl
         code: "surface_refused", localizedStringResource: "That is too long to save as one note.")
     static let notText = SurfaceRefusal(
         code: "surface_refused", localizedStringResource: "Only text files can be saved this way.")
+    static let noModel = SurfaceRefusal(
+        code: "surface_refused",
+        localizedStringResource:
+            "Nothing was saved: StewardMem's search model is not ready. Its settings say why.")
 }
 
 private func isBearer(_ bearer: String) -> Bool {
@@ -112,6 +116,7 @@ struct Surface: Sendable {
         request.setValue("Bearer \(other ?? bearer)", forHTTPHeaderField: "Authorization")
         let (status, told) = try await send(request, upTo: maxKernelBytes)
         if status == 404 { return nil }
+        if status == 503, isMissingModel(told) { throw SurfaceRefusal.noModel }
         guard let status, (200..<300).contains(status),
             let answer = try? JSONSerialization.jsonObject(with: told) as? [String: Any]
         else { throw SurfaceRefusal.refused }
@@ -157,4 +162,9 @@ func performSurface(_ op: String, _ args: [String: Any]) throws -> [String: Any]
         op == "surface.off" ? .failure(.off) : .success(try Surface(args))
     Surface.current.withLock { $0 = told }
     return [:]
+}
+
+func isMissingModel(_ told: Data) -> Bool {
+    let answer = try? JSONSerialization.jsonObject(with: told) as? [String: Any]
+    return (answer?["error"] as? [String: Any])?["code"] as? String == "model_not_ready"
 }

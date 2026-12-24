@@ -30,6 +30,7 @@
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import type { WireFault } from '#lib/api/client.js';
 	import { approveProposal, type ApproveOutcome } from '#lib/api/approve.js';
+	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
 	import {
 		queueAgeAmount,
@@ -104,6 +105,8 @@
 				return m['review.approve.done']();
 			case 'drift':
 				return m['review.approve.drift']();
+			case 'notReady':
+				return notReady();
 			case 'refused':
 				return outcome.status !== null
 					? m['review.approve.refused']({ status: String(outcome.status) })

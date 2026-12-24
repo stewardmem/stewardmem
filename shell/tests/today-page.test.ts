@@ -291,6 +291,9 @@ test('the_design_law_word_ban_holds_in_every_catalog', async () => {
 		// person chooses to download, watch, and turn off (the S-4 round).
 		'settings.model.heading': 'the retrieval model pane: the word names the thing being managed',
 		'settings.model.fallback_name': 'the fallback name states what is answering',
+		'search.ask.title': 'the question names the thing the person is asked to download',
+		'search.ask.body': 'the question names the thing the person is asked to download',
+		'save.refused.model': 'a refused save names what is missing',
 		'settings.model.loading': 'the download state interpolates the model name ({model})',
 		'settings.model.ready': 'the ready state interpolates the model name ({model})',
 		'settings.rerank.ready': 'the rerank fact interpolates the model name ({model})',

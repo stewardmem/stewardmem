@@ -47,9 +47,13 @@ direct download only. A single PDF to remember, or a file with terminal colors,
 is picked in the same panel.
 
 The app downloads no code, and updates come through the App Store. It downloads
-one set of data files, once: the search model `minishlab/potion-retrieval-32M`
-from huggingface.co. Settings then shows "Downloading", the model's name and
-"one time". macOS itself may fetch Apple's language files for speech the first
+one set of data files, once and only after the person says yes: the search model
+`minishlab/potion-retrieval-32M`, about 131 MB, from huggingface.co. On a Mac
+without it, the app asks "Download the search model?" as soon as it is open, with
+the size, the host and what the host sees. **Not now** keeps the app usable:
+search then uses words only and new records cannot be saved, and Settings keeps
+the **Download** button. While it downloads, Settings shows "Downloading", the
+model's name and "one time". macOS itself may fetch Apple's language files for speech the first
 time Talk is used.
 
 Before the app runs one of its own programs, it asks macOS whether that
@@ -96,7 +100,7 @@ on-device model.
 
 | Program | Act | What |
 |---|---|---|
-| brain-shell | reads | its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json and appearance |
+| brain-shell | reads | its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json, search-model-v1.json and appearance |
 | brain-shell | reads | the kernel's auth-token in the app data folder, and its permissions |
 | brain-shell | reads | the size of brain-server.log in the app data folder, to start a new log when it grows too big |
 | brain-shell | reads | the sealed SIDECAR_PROVENANCE.json inside the app |
@@ -121,7 +125,7 @@ on-device model.
 | brain-server | writes | audit-chain.key beside the store |
 | brain-server | writes | the search model, where it is read from |
 | brain-server | connects to | listens on the loopback address 127.0.0.1 only |
-| brain-server | connects to | huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac |
+| brain-server | connects to | huggingface.co, for the search model minishlab/potion-retrieval-32M, until the model is on this Mac, and only after the person says yes |
 | brain-afm | reads | the kernel's requests on standard input |
 | brain-afm | reads | the chat models the person chose, in the Hugging Face cache |
 | brain-afm | reads | the size and date of each model file, to see whether its prepared form is still current |
@@ -181,7 +185,7 @@ Nothing is sent to us. Three things can leave the Mac:
 - **A question to Siri.** With **Full answers in Shortcuts and Siri** on, the
   question and the first 200 characters of a record go to Apple when the person
   asks through Siri. It is off until the person turns it on.
-- **The download of the search model.** huggingface.co sees the Mac's network
+- **The download of the search model**, after a yes. huggingface.co sees the Mac's network
   address, and nothing of the records.
 
 The app uses no other AI service. Its privacy manifest declares no tracking and
