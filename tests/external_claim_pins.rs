@@ -1330,11 +1330,11 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
     // (file, line-of-call, cfg(test)-boundary) — the boundary is where the test
     // region BEGINS; a call above it is production, at or below it is test.
     let sites: &[(&str, usize, usize)] = &[
-        ("standby.rs", 279, 536),
+        ("standby.rs", 279, 532),
         ("provenance.rs", 122, 269),
         ("provenance.rs", 826, 269),
-        ("workflow/parcels.rs", 242, 524),
-        ("workflow/parcels.rs", 717, 524),
+        ("workflow/parcels.rs", 248, 530),
+        ("workflow/parcels.rs", 746, 530),
         ("ump_integrity.rs", 552, 450),
         ("ump_integrity.rs", 555, 450),
         ("ump_integrity.rs", 564, 450),
@@ -1365,7 +1365,7 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
         measured_production.len(),
         3,
         "measured production call sites = {:?} (expected exactly 3: standby.rs:279, \
-         provenance.rs:122, workflow/parcels.rs:242)",
+         provenance.rs:122, workflow/parcels.rs:248)",
         measured_production
     );
     assert_eq!(
