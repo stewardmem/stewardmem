@@ -1,5 +1,7 @@
+import { m } from '$paraglide/messages.js';
 import { armBearer, refreshBearer } from '#lib/api/bootstrap.js';
 import { followKernel } from '#lib/api/client.js';
+import { programRefusal } from '#lib/shell/programs.svelte.js';
 
 export const START_POLL_MS = 2_000;
 export const START_LIMIT_MS = 120_000;
@@ -44,4 +46,51 @@ export async function startAppKernel<T extends StartDto>(
 		return (await refreshBearer()) ? { kind: 'started', status } : { kind: 'tokenUnavailable', status };
 	}
 	return { kind: 'other', status };
+}
+
+export function kernelRefusal(kind: string): string {
+	switch (kind) {
+		case 'mismatch':
+			return m['gate.refused.mismatch']();
+		case 'foreign':
+			return m['gate.refused.foreign']();
+		case 'unproven':
+			return m['gate.refused.unproven']();
+		case 'noFreePort':
+			return m['gate.refused.noFreePort']();
+		case 'inconsistent':
+			return m['gate.refused.inconsistent']();
+		case 'missingSidecar':
+			return m['gate.refused.missingSidecar']();
+		case 'missingProvenance':
+			return m['gate.refused.missingProvenance']();
+		case 'tokenUnavailable':
+			return m['gate.refused.tokenUnavailable']();
+		case 'consentRefused':
+			return m['gate.refused.consentRefused']();
+		case 'insecureAuthFile':
+			return m['gate.refused.insecureAuthFile']();
+		case 'startTimeout':
+			return m['gate.refused.startTimeout']();
+		case 'kernelExited':
+			return m['gate.refused.kernelExited']();
+		case 'kernelLost':
+			return m['gate.refused.kernelLost']();
+		case 'stillStarting':
+			return m['gate.refused.stillStarting']();
+		case 'serviceTimeout':
+			return m['gate.refused.serviceTimeout']();
+		case 'unanswered':
+			return m['gate.refused.unanswered']();
+		case 'filesystem':
+			return m['gate.refused.filesystem']();
+		case 'spawnFailed':
+			return m['gate.refused.spawnFailed']();
+		case 'statusFailed':
+			return m['gate.refused.statusFailed']();
+		case 'startFailed':
+			return m['gate.refused.startFailed']();
+		default:
+			return programRefusal(kind) ?? m['gate.refused.unknown']();
+	}
 }

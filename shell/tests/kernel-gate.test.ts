@@ -1,6 +1,9 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { shellRoot } from './fixtures';
 
 /**
  * III-3 — the gate above the chrome, pinned at the IPC seam.
@@ -76,6 +79,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { setBearer } from '../src/lib/api/token';
+import { kernelRefusal } from '../src/lib/shell/app-kernel.js';
 import KernelGateHost from './KernelGateHost.svelte';
 
 const DATA_ROOT = '/Users/test/Library/Application Support/com.stewardmem.shell/kernel';
@@ -714,6 +718,26 @@ test('a_kernel_that_exited_while_starting_is_named', async () => {
 	const refusal = await screen.findByTestId('kernel-refusal');
 	expect(refusal.textContent).toContain('stopped while it was starting');
 	expect(refusal.textContent).toContain('exit status: 3');
+});
+
+test('every_reason_the_core_gives_has_one_sentence_in_one_place', () => {
+	const core = readFileSync(join(shellRoot, 'src-tauri/src/sidecar.rs'), 'utf8');
+	const named = core.split('impl ContractError {')[1]?.split("fn kind(&self) -> &'static str {")[1];
+	const kinds = [...(named?.split('\n    }\n')[0] ?? '').matchAll(/=> "(\w+)"/g)].map((kind) => kind[1] ?? '');
+	expect(kinds.length).toBeGreaterThan(12);
+	expect(kinds).toContain('foreign');
+	const unnamed = kernelRefusal('a reason nobody wrote');
+	const page = ['unproven', 'stillStarting', 'kernelLost', 'serviceTimeout', 'statusFailed', 'startFailed'];
+	for (const kind of [...kinds, ...page]) {
+		expect(kernelRefusal(kind), kind).not.toBe(unnamed);
+		expect(kernelRefusal(kind), kind).toMatch(/^[A-Z].* .*\.$/);
+	}
+	const src = join(shellRoot, 'src');
+	const words = readdirSync(src, { recursive: true })
+		.map(String)
+		.filter((file) => /^(lib|routes)\/.*\.(ts|svelte)$/.test(file))
+		.filter((file) => readFileSync(join(src, file), 'utf8').includes("'gate.refused.foreign'"));
+	expect(words).toEqual(['lib/shell/app-kernel.ts']);
 });
 
 test('a_kernel_with_another_signature_is_refused_in_plain_words', async () => {

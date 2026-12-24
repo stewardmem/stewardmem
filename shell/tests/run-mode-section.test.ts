@@ -46,7 +46,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'service_install') return bridge.install;
 		if (command === 'kernel_start') {
 			bridge.startConsent.push(args?.consent);
-			return bridge.starts.length > 1 ? bridge.starts.shift() : bridge.starts[0];
+			const next = bridge.starts.length > 1 ? bridge.starts.shift() : bridge.starts[0];
+			if (next instanceof Error) throw next;
+			return next;
 		}
 		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return 'app-bearer';
@@ -68,7 +70,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import RunModeSection from '../src/lib/components/settings/run-mode-section.svelte';
+import { kernelRefusal } from '../src/lib/shell/app-kernel.js';
 import { currentCredentialEpoch } from '../src/lib/shell/frame.svelte.js';
+import en from '../src/lib/i18n/en.json';
 
 const order = (...commands: string[]) => commands.map((command) => bridge.calls.indexOf(command));
 
@@ -341,4 +345,37 @@ test('stopping_the_service_starts_the_apps_own_kernel', async () => {
 	expect(bridge.calls.indexOf('service_uninstall')).toBeLessThan(bridge.calls.indexOf('kernel_start'));
 	expect(bridge.startConsent.every((consent) => consent === true)).toBe(true);
 	expect(bridge.calls).toContain('kernel_token');
+});
+
+test('a_kernel_that_did_not_start_is_told_in_the_words_of_the_start_check', async () => {
+	const refused = (kind: string, more: object = {}) => ({
+		state: 'refused',
+		kind,
+		consentGranted: true,
+		...more
+	});
+	for (const [start, kind, detail] of [
+		[refused('foreign'), 'foreign', null],
+		[refused('unanswered'), 'unanswered', null],
+		[refused('filesystem', { lastError: '/x: denied' }), 'filesystem', '/x: denied'],
+		[refused('kernelExited', { lastError: 'exit status: 3' }), 'kernelExited', 'exit status: 3'],
+		[refused('sidecar_signature_mismatch'), 'sidecar_signature_mismatch', null],
+		[{ state: 'alreadyRunning', proven: false, consentGranted: true }, 'unproven', null],
+		[new Error('kernel_start task failed'), 'startFailed', 'kernel_start task failed']
+	] as const) {
+		bridge.posture = { posture: 'service', url: null, chosen: true };
+		bridge.starts = [start];
+		const shown = render(RunModeSection);
+		const stop = await screen.findByRole('button', { name: 'Stop using the background service' });
+		await userEvent.setup().click(stop);
+		const line = () => screen.getByTestId('settings-runmode-kernel').textContent;
+		const sentence = kernelRefusal(kind);
+		expect(sentence).toMatch(/^[A-Z].* .*\.$/);
+		await vi.waitFor(() => expect(line()).toBe(`The app's own kernel did not start: ${sentence}`));
+		const last = screen.queryByTestId('settings-runmode-kernel-detail');
+		expect(last?.textContent ?? null, kind).toBe(
+			detail === null ? null : `${en['gate.refused.lastError']}: ${detail}`
+		);
+		shown.unmount();
+	}
 });

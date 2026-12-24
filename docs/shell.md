@@ -232,7 +232,9 @@ three times. An answer the window cut off counts as silence. A port that
 stays silent is refused as `unanswered`, never as another program; the gate
 shows its starting line and reads the status every 2 s for up to 2 minutes.
 "Foreign" is kept for a listener that answered as something else. An
-install leaves `auth-token` alone when it already holds the token.
+install leaves `auth-token` alone when it already holds the token. When the
+service was stopped in Settings and the app's own kernel does not start, that
+page gives the reason in the start check's words, and the last error beside it.
 
 Every wait for the service is 30 s, or 60 s while reranking is on. A wait
 that runs out while `launchctl list` still shows the agent's pid, beside a

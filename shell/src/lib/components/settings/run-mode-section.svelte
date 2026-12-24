@@ -13,7 +13,7 @@
 	import DetectionCards from '#lib/components/settings/detection-cards.svelte';
 	import type { DetectDto } from '#lib/detection.js';
 	import { reasonOf } from '#lib/reason.js';
-	import { startAppKernel } from '#lib/shell/app-kernel.js';
+	import { kernelRefusal, startAppKernel } from '#lib/shell/app-kernel.js';
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 	import { programRefusal } from '#lib/shell/programs.svelte.js';
 
@@ -50,6 +50,7 @@
 	let outcome = $state<{ kind: 'ok' | 'refused'; sentence: string } | null>(null);
 	let detectReport = $state<DetectDto | null>(null);
 	let ownKernel = $state<string | null>(null);
+	let ownKernelDetail = $state<string | null>(null);
 	let detailsOpened = false;
 
 	const ANSWER_POLL_MS = 2_000;
@@ -128,22 +129,17 @@
 	 * way the start check starts it; its streams open from that start. */
 	async function startOwnKernel(invoke: Parameters<typeof startAppKernel>[0]): Promise<void> {
 		ownKernel = m['settings.runmode.appStarting']();
+		ownKernelDetail = null;
+		const refuse = (kind: string, detail: string | null | undefined) => {
+			ownKernel = m['settings.runmode.appNotStarted']({ error: kernelRefusal(kind) });
+			ownKernelDetail = detail || null;
+		};
 		try {
-			const started = await startAppKernel(invoke, true);
-			ownKernel =
-				started.kind === 'started'
-					? m['settings.runmode.appStarted']()
-					: m['settings.runmode.appNotStarted']({
-							error:
-								programRefusal(started.status.kind) ??
-								started.status.lastError ??
-								started.status.kind ??
-								started.kind
-						});
+			const { kind, status } = await startAppKernel(invoke, true);
+			if (kind === 'started') ownKernel = m['settings.runmode.appStarted']();
+			else refuse(kind === 'other' ? (status.kind ?? 'unknown') : kind, status.lastError);
 		} catch (error) {
-			ownKernel = m['settings.runmode.appNotStarted']({
-				error: reasonOf(error)
-			});
+			refuse('startFailed', reasonOf(error));
 		}
 		noteCredentialChange();
 	}
@@ -420,6 +416,11 @@
 			<p class="text-sm" role="status" aria-live="polite" data-testid="settings-runmode-kernel">
 				{ownKernel}
 			</p>
+			{#if ownKernelDetail !== null}
+				<p class="text-xs text-muted-foreground" data-testid="settings-runmode-kernel-detail">
+					{m['gate.refused.lastError']()}: <code>{ownKernelDetail}</code>
+				</p>
+			{/if}
 		{/if}
 	</div>
 {/if}

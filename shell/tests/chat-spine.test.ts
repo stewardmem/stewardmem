@@ -1329,7 +1329,14 @@ describe('the envelope law', () => {
 		// Talk, the same sentence in the start check, the run mode and the
 		// import, and 3 keys × five locales → 1_883_221 (+1,011), measured on
 		// two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_883_221;
+		//
+		// AND AGAIN (2026-12-24, the reason the app's own kernel did not
+		// start): Settings gives it in the start check's words with the last
+		// error beside it, a reason that had no words has them, the folder
+		// lists read again after a run-mode switch, the direct download's
+		// line on folders picked for reading, and 2 keys × five locales →
+		// 1_884_028 (+807), measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_884_028;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
