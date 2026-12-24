@@ -66,6 +66,10 @@ struct Kernel {
 
 impl Kernel {
     fn start(root: &Path, host: &Host, switch: Option<&str>) -> Self {
+        Kernel::start_with(root, host, switch, None)
+    }
+
+    fn start_with(root: &Path, host: &Host, switch: Option<&str>, hub: Option<&Path>) -> Self {
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|free| free.local_addr())
             .expect("a free port")
@@ -81,6 +85,9 @@ impl Kernel {
             .stderr(Stdio::null());
         if let Some(value) = switch {
             command.env("BRAIN_MODEL_DOWNLOAD", value);
+        }
+        if let Some(hub) = hub {
+            command.env("HF_HOME", hub);
         }
         let child = command.spawn().expect("brain-server starts");
         Kernel { child, port }
@@ -244,6 +251,21 @@ fn a_model_that_is_whole_on_disk_loads_with_and_without_the_switch() {
         assert_eq!(host.asked(), [""; 0], "{switch:?}");
         let saved = saved.expect("an answer");
         assert!(saved.starts_with("HTTP/1.1 2"), "{switch:?} {saved}");
+    }
+}
+
+#[test]
+fn a_model_under_hf_home_is_found_with_and_without_the_switch() {
+    for switch in [None, Some("off")] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        on_disk(scratch.path(), &FILES);
+        let moved = scratch.path().join("models");
+        std::fs::rename(scratch.path().join("home/.cache/huggingface"), &moved).expect("moved");
+        let host = Host::new();
+        let kernel = Kernel::start_with(scratch.path(), &host, switch, Some(&moved));
+        let told = kernel.settled();
+        assert_eq!(told["model_state"], "ready", "{switch:?} {told}");
+        assert_eq!(host.asked(), [""; 0], "{switch:?}");
     }
 }
 

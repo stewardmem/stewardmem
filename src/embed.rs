@@ -248,12 +248,20 @@ fn not_downloaded(id: &str) -> EmbedError {
     ))
 }
 
+fn model_hub() -> Option<std::path::PathBuf> {
+    std::env::var("HF_HOME")
+        .map(std::path::PathBuf::from)
+        .ok()
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cache/huggingface")))
+        .map(|home| home.join("hub"))
+}
+
 fn model_source(id: &str) -> Result<String, EmbedError> {
     if may_download() {
         return Ok(id.to_string());
     }
-    dirs::home_dir()
-        .and_then(|home| whole_on_disk(&home.join(".cache/huggingface/hub"), id))
+    model_hub()
+        .and_then(|hub| whole_on_disk(&hub, id))
         .map(|snapshot| snapshot.display().to_string())
         .ok_or_else(|| not_downloaded(id))
 }
