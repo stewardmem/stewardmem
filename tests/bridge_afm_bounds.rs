@@ -136,3 +136,89 @@ printf '{{"id":"%s","event":"final","text":"%s"}}\n' "$id" "$pad""#
     let over = next(&mut asked(&bridge, "over").await).await;
     assert!(named(&over, "bridge_frame_too_large"), "{over:?}");
 }
+
+const ANSWERS: &str = r#"of() { printf '%s' "$line" | sed "s/.*\"$1\":\"\([^\"]*\)\".*/\1/"; }
+while read -r line; do
+  printf '%s\n' "$line" >>"$0.heard"
+  id=$(of id)
+  case "$line" in
+  *'"op":"capabilities"'*) printf '{"id":"%s","ok":true}\n' "$id" ;;
+  *'"prompt":"slow"'*) (sleep 1; printf '{"id":"%s","event":"final","text":"loaded"}\n' "$id") & ;;
+  esac
+done"#;
+
+fn short(patience: Duration) -> BridgeBounds {
+    BridgeBounds {
+        silence: Duration::from_millis(100),
+        answer: Duration::from_secs(2),
+        patience,
+        ..BridgeBounds::default()
+    }
+}
+
+async fn cancelled(helper: &std::path::Path, id: &str) {
+    let began = Instant::now();
+    loop {
+        let heard = std::fs::read_to_string(helper.with_extension("heard")).unwrap_or_default();
+        if heard
+            .lines()
+            .any(|line| line.contains(r#""op":"cancel""#) && line.contains(id))
+        {
+            return;
+        }
+        assert!(began.elapsed() < PATIENCE, "no cancel; it heard:\n{heard}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_helper_that_stops_answering_ends_every_turn_by_name() {
+    let dir = tempfile::tempdir().expect("dir");
+    let bounds = BridgeBounds {
+        answer: Duration::from_millis(300),
+        ..short(PATIENCE)
+    };
+    let path = helper(&dir, "while read -r line; do :; done");
+    let bridge = AfmBridge::spawn_within(&path, bounds).expect("spawn");
+    let mut first = asked(&bridge, "one").await;
+    let mut second = asked(&bridge, "two").await;
+    for events in [&mut first, &mut second] {
+        let ended = next(events).await;
+        assert!(named(&ended, "bridge_silent"), "{ended:?}");
+    }
+    assert!(!bridge.alive(), "a silent helper is not asked again");
+
+    let bridge = AfmBridge::spawn_within(&path, bounds).expect("spawn");
+    let warmed = bridge.prewarm("s", None, None, None).await;
+    let warmed = warmed.expect_err("nothing was warmed").to_string();
+    assert!(warmed.contains("bridge_silent"), "{warmed}");
+
+    let bridge = AfmBridge::spawn_within(&path, bounds).expect("spawn");
+    let told = tokio::time::timeout(PATIENCE, bridge.capabilities()).await;
+    let told = told.expect("in time").expect_err("no answer").to_string();
+    assert!(told.contains("bridge_silent"), "{told}");
+}
+
+#[tokio::test]
+async fn a_slow_load_is_waited_for_while_the_helper_answers() {
+    let dir = tempfile::tempdir().expect("dir");
+    let bridge = AfmBridge::spawn_within(&helper(&dir, ANSWERS), short(PATIENCE)).expect("spawn");
+    let answer = next(&mut asked(&bridge, "slow").await).await;
+    assert!(
+        matches!(&answer, BridgeEvent::Final { text, .. } if text == "loaded"),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_the_helper_forgot_ends_alone() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = helper(&dir, ANSWERS);
+    let bounds = short(Duration::from_millis(500));
+    let bridge = AfmBridge::spawn_within(&path, bounds).expect("spawn");
+    let (id, mut events) = bridge.turn(turn("silent".into())).await.expect("begins");
+    let ended = next(&mut events).await;
+    assert!(named(&ended, "bridge_silent"), "{ended:?}");
+    cancelled(&path, &id).await;
+    assert!(bridge.alive(), "a helper that answers is kept");
+}

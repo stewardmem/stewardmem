@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// One streamed event from a turn, or its terminal outcome.
 #[derive(Debug, Clone, Serialize)]
@@ -187,7 +187,7 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-const TAG_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn tag_request(id: &str, text: &str) -> serde_json::Value {
     json!({
@@ -204,6 +204,9 @@ pub const MAX_BRIDGE_BYTES: usize = 64 * 1024 * 1024;
 const WRITE_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(crate::config::CHAT_TURN_TIMEOUT_SECS / 2);
 const MAX_UNWRITTEN_FRAMES: usize = 16;
+const SILENCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+const PATIENCE: std::time::Duration =
+    std::time::Duration::from_secs(crate::config::CHAT_TURN_TIMEOUT_SECS);
 
 #[derive(Debug, Clone, Copy)]
 struct Ending {
@@ -227,6 +230,21 @@ const WRITE_STALLED: Ending = Ending {
     code: "bridge_write_stalled",
     message: "the bridge did not take the request in time",
 };
+const SILENT: Ending = Ending {
+    code: "bridge_silent",
+    message: "the bridge stopped answering",
+};
+
+impl Ending {
+    fn failed(self) -> BridgeEvent {
+        BridgeEvent::Failed {
+            code: self.code.to_owned(),
+            message: Some(self.message.to_owned()),
+            shortfall_tokens: None,
+            feedback: None,
+        }
+    }
+}
 
 impl std::fmt::Display for Ending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -239,6 +257,9 @@ pub struct BridgeBounds {
     pub frame_bytes: usize,
     pub run_bytes: usize,
     pub write_deadline: std::time::Duration,
+    pub silence: std::time::Duration,
+    pub answer: std::time::Duration,
+    pub patience: std::time::Duration,
 }
 
 impl Default for BridgeBounds {
@@ -247,6 +268,9 @@ impl Default for BridgeBounds {
             frame_bytes: MAX_FRAME_BYTES,
             run_bytes: MAX_BRIDGE_BYTES,
             write_deadline: WRITE_DEADLINE,
+            silence: SILENCE_LIMIT,
+            answer: ANSWER_WAIT,
+            patience: PATIENCE,
         }
     }
 }
@@ -307,7 +331,7 @@ impl AfmBridge {
             // Child exit: every pending turn fails at once, by name — a
             // caller holding a stream must learn the bridge died, not hang
             // until the router's timeout.
-            fail_all_pending(&reader_pending, ending.code, ending.message);
+            fail_all_pending(&reader_pending, ending);
             end_child(&reader_child);
         });
         let (frames, unwritten) = mpsc::channel(MAX_UNWRITTEN_FRAMES);
@@ -329,6 +353,14 @@ impl AfmBridge {
         if let Some(cached) = self.capabilities.get() {
             return Ok(Arc::clone(cached));
         }
+        let wait = self.bounds.silence + self.bounds.answer;
+        match tokio::time::timeout(wait, self.measured()).await {
+            Ok(told) => told,
+            Err(_) => Err(BridgeError::Unavailable(self.give_up().to_string())),
+        }
+    }
+
+    async fn measured(&self) -> Result<Arc<BridgeCapabilities>, BridgeError> {
         let (tx, mut rx) = mpsc::channel::<BridgeEvent>(16);
         let id = uuid::Uuid::new_v4().to_string();
         self.expect_replies(&id, tx)?;
@@ -371,14 +403,20 @@ impl AfmBridge {
     }
 
     /// Begin one streamed turn. DROPPING the receiver cancels the turn (the
-    /// bridge abandons its task; the session survives).
+    /// bridge abandons its task; the session survives), and so does dropping
+    /// this call before it returns.
     pub async fn turn(
-        &self,
+        self: &Arc<Self>,
         request: BridgeTurn,
     ) -> Result<(String, mpsc::Receiver<BridgeEvent>), BridgeError> {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel::<BridgeEvent>(64);
-        self.expect_replies(&id, tx)?;
+        let settled = self.expect_replies(&id, tx)?;
+        let mut running = RunningTurn {
+            bridge: Arc::clone(self),
+            id: id.clone(),
+            settled: false,
+        };
         let mut body = json!({
             "id": id,
             "op": "turn",
@@ -409,13 +447,78 @@ impl AfmBridge {
             body["schema"] = json!(schema);
         }
         if let Err(e) = self.write_line(&body).await {
+            running.settled = true;
             self.pending
                 .lock()
                 .expect("bridge pending lock")
                 .remove(&id);
             return Err(e);
         }
+        tokio::spawn(running.watched(settled));
         Ok((id, rx))
+    }
+
+    async fn attend(&self, id: &str, mut settled: watch::Receiver<bool>) -> bool {
+        let mut last = tokio::time::Instant::now();
+        loop {
+            let heard = tokio::time::timeout(self.bounds.silence, settled.changed()).await;
+            let heard = match heard {
+                Ok(heard) => Some(heard),
+                Err(_) => tokio::select! {
+                    biased;
+                    heard = settled.changed() => Some(heard),
+                    answers = self.still_answers() => {
+                        if !answers {
+                            self.give_up();
+                            return true;
+                        }
+                        None
+                    }
+                },
+            };
+            match heard {
+                Some(Ok(())) if !*settled.borrow_and_update() => {
+                    last = tokio::time::Instant::now();
+                }
+                Some(_) => return *settled.borrow(),
+                None if last.elapsed() >= self.bounds.patience => {
+                    let route = self.pending.lock().expect("bridge pending lock").remove(id);
+                    if let Some(route) = route {
+                        route.deliver_terminal(SILENT.failed());
+                    }
+                    return false;
+                }
+                None => {}
+            }
+        }
+    }
+
+    async fn still_answers(&self) -> bool {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, mut rx) = mpsc::channel::<BridgeEvent>(1);
+        if self.expect_replies(&id, tx).is_err() {
+            return false;
+        }
+        let question = json!({ "id": id, "op": "capabilities" });
+        let answer =
+            async { self.write_line(&question).await.is_ok() && rx.recv().await.is_some() };
+        let answers = tokio::time::timeout(self.bounds.answer, answer)
+            .await
+            .unwrap_or(false);
+        self.pending
+            .lock()
+            .expect("bridge pending lock")
+            .remove(&id);
+        answers
+    }
+
+    fn give_up(&self) -> Ending {
+        let ending = *self.ended.get_or_init(|| SILENT);
+        tracing::warn!("afm bridge: ended ({ending})");
+        fail_all_pending(&self.pending, ending);
+        let child = Arc::clone(&self.child);
+        std::thread::spawn(move || end_child(&child));
+        ending
     }
 
     /// Warm a session's model before its first turn: `session.prewarm(
@@ -435,7 +538,7 @@ impl AfmBridge {
     ) -> Result<bool, BridgeError> {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, mut rx) = mpsc::channel::<BridgeEvent>(16);
-        self.expect_replies(&id, tx)?;
+        let settled = self.expect_replies(&id, tx)?;
         let mut body = json!({
             "id": id,
             "op": "prewarm",
@@ -462,6 +565,7 @@ impl AfmBridge {
                 .remove(&id);
             return Err(e);
         }
+        self.attend(&id, settled).await;
         while let Some(event) = rx.recv().await {
             match event {
                 BridgeEvent::Failed { code, message, .. } => {
@@ -502,7 +606,7 @@ impl AfmBridge {
             .await
             .map(|()| None);
         if told.is_ok() {
-            told = tokio::time::timeout(TAG_WAIT, rx.recv())
+            told = tokio::time::timeout(ANSWER_WAIT, rx.recv())
                 .await
                 .map_err(|_| BridgeError::Unavailable("no topics in time".into()));
         }
@@ -543,13 +647,19 @@ impl AfmBridge {
         }
     }
 
-    fn expect_replies(&self, id: &str, tx: mpsc::Sender<BridgeEvent>) -> Result<(), BridgeError> {
+    fn expect_replies(
+        &self,
+        id: &str,
+        tx: mpsc::Sender<BridgeEvent>,
+    ) -> Result<watch::Receiver<bool>, BridgeError> {
         let mut pending = self.pending.lock().expect("bridge pending lock");
         if let Some(ending) = self.ended.get() {
             return Err(BridgeError::Unavailable(ending.to_string()));
         }
-        pending.insert(id.to_owned(), Route::new(tx));
-        Ok(())
+        let route = Route::new(tx);
+        let settled = route.settled.subscribe();
+        pending.insert(id.to_owned(), route);
+        Ok(settled)
     }
 
     fn framed(&self, value: &serde_json::Value) -> Result<Vec<u8>, BridgeError> {
@@ -595,6 +705,27 @@ impl AfmBridge {
                 .try_wait()
                 .map(|status| status.is_none())
                 .unwrap_or(false)
+    }
+}
+
+struct RunningTurn {
+    bridge: Arc<AfmBridge>,
+    id: String,
+    settled: bool,
+}
+
+impl RunningTurn {
+    async fn watched(mut self, settled: watch::Receiver<bool>) {
+        let bridge = Arc::clone(&self.bridge);
+        self.settled = bridge.attend(&self.id, settled).await;
+    }
+}
+
+impl Drop for RunningTurn {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.bridge.cancel(&self.id);
+        }
     }
 }
 
@@ -803,6 +934,7 @@ enum Delivery {
 /// (or for the consumer to go away), so the reader keeps serving other turns.
 struct Route {
     tx: mpsc::Sender<BridgeEvent>,
+    settled: watch::Sender<bool>,
     text: String,
     lagged: bool,
 }
@@ -811,12 +943,14 @@ impl Route {
     fn new(tx: mpsc::Sender<BridgeEvent>) -> Self {
         Self {
             tx,
+            settled: watch::Sender::new(false),
             text: String::new(),
             lagged: false,
         }
     }
 
     fn deliver_delta(&mut self, text: &str, replace: bool) -> Delivery {
+        self.settled.send_replace(false);
         if replace {
             self.text.clear();
         }
@@ -846,6 +980,7 @@ impl Route {
     }
 
     fn deliver_terminal(self, event: BridgeEvent) {
+        self.settled.send_replace(true);
         // A lagged turn gets its resync BEFORE the terminal event, whatever
         // that event is: a reader that renders deltas must not depend on
         // also replacing its text with the final's. One hand-off thread
@@ -895,15 +1030,10 @@ fn hand_off_all(tx: mpsc::Sender<BridgeEvent>, events: Vec<BridgeEvent>) {
     }
 }
 
-fn fail_all_pending(pending: &Pending, code: &str, message: &str) {
+fn fail_all_pending(pending: &Pending, ending: Ending) {
     let mut pending = pending.lock().expect("bridge pending lock");
     for (_, route) in pending.drain() {
-        route.deliver_terminal(BridgeEvent::Failed {
-            code: code.to_owned(),
-            message: Some(message.to_owned()),
-            shortfall_tokens: None,
-            feedback: None,
-        });
+        route.deliver_terminal(ending.failed());
     }
 }
 

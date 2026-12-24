@@ -367,7 +367,7 @@ impl LlmProvider for AfmBridgeProvider {
                         // Unavailable; the rest are refusals too — every
                         // name crosses as a class, never as prose.
                         let mapped = match code.as_str() {
-                            "model_unavailable" => ProviderError::Unavailable,
+                            "model_unavailable" | "bridge_silent" => ProviderError::Unavailable,
                             _ => ProviderError::Refused,
                         };
                         let _ = tx.send(Err(mapped)).await;
