@@ -220,6 +220,12 @@ test('the_service_store_takes_the_folders_after_the_install', async () => {
 	await screen.findByTestId('settings-runmode-outcome');
 	expect(bridge.calls).not.toContain('reconcile_folders');
 
+	bridge.install = { outcome: 'refused', kind: 'sidecar_signature_unreadable', error: 'in English' };
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	const refused = () => screen.getByTestId('settings-runmode-outcome').textContent;
+	await vi.waitFor(() => expect(refused()).toMatch(/brain-server.*Install StewardMem again\./));
+	expect(refused()).not.toContain('in English');
+
 	bridge.calls = [];
 	bridge.install = { outcome: 'installed' };
 	await user.click(screen.getByTestId('settings-runmode-app'));

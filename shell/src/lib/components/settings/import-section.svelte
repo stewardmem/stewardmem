@@ -19,6 +19,7 @@
 	import FolderImport from '#lib/components/settings/folder-import.svelte';
 	import { onMount } from 'svelte';
 	import { formatBytes } from '#lib/detection.js';
+	import { programRefusal } from '#lib/shell/programs.svelte.js';
 
 	type Candidate = { name: string; path: string; sizeBytes: number; modifiedEpoch: number };
 	/** The tool's OWN report — the field names are the tool's (snake_case,
@@ -277,7 +278,7 @@
 		{/if}
 		{#if lastRefusal}
 			<p class="text-sm text-destructive" data-testid="settings-import-refused">
-				{m['settings.import.refused']({ reason: lastRefusal })}
+				{programRefusal(lastRefusal) ?? m['settings.import.refused']({ reason: lastRefusal })}
 			</p>
 		{/if}
 		<FolderImport />

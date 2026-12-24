@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
 use crate::lines::{Line, Lines, Pipe, pump};
+use crate::signature;
 
 /// The event the page listens for.
 pub const EVENT: &str = "talk://event";
@@ -83,7 +84,7 @@ pub fn valid_locale(locale: &str) -> bool {
 }
 
 fn helper_path() -> Result<PathBuf, String> {
-    crate::sidecar::bundled(HELPER).ok_or_else(|| "talk_unavailable".to_string())
+    signature::program(HELPER).map_err(|refusal| refusal.code("talk_unavailable").to_string())
 }
 
 struct Run {

@@ -14,6 +14,7 @@
 	import type { DetectDto } from '#lib/detection.js';
 	import { reasonOf } from '#lib/reason.js';
 	import { startAppKernel } from '#lib/shell/app-kernel.js';
+	import { programRefusal } from '#lib/shell/programs.svelte.js';
 
 	interface PostureDto {
 		posture: 'app' | 'service' | 'external';
@@ -132,7 +133,11 @@
 				started.kind === 'started'
 					? m['settings.runmode.appStarted']()
 					: m['settings.runmode.appNotStarted']({
-							error: started.status.lastError ?? started.status.kind ?? started.kind
+							error:
+								programRefusal(started.status.kind) ??
+								started.status.lastError ??
+								started.status.kind ??
+								started.kind
 						});
 		} catch (error) {
 			ownKernel = m['settings.runmode.appNotStarted']({
@@ -195,9 +200,9 @@
 						}
 					: {
 							kind: 'refused',
-							sentence: m['posture.outcome.refused']({
-								error: install.error ?? (install.kind ?? '')
-							})
+							sentence:
+								programRefusal(install.kind) ??
+								m['posture.outcome.refused']({ error: install.error ?? (install.kind ?? '') })
 						};
 		} catch (error) {
 			outcome = {

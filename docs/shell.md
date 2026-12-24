@@ -557,6 +557,34 @@ that holds a binary carries its own: the app's is
 `scripts/release-app-store.sh`. Each manifest declares exactly the codes of the
 processes in its bundle. `StewardMemJobs` uses none, so it carries no manifest.
 
+### Each program's signature
+
+The app carries more programs than the one that draws its window: the kernel,
+`shell-talk`, `shell-vision`, `brain-afm` and, in the direct edition, `gjc`.
+Before the app runs one of them, or gives the kernel to launchd, it asks macOS
+about that file's signature (`shell/src-tauri/src/signature.rs`, the kit's
+`signature.check`). The program runs when the signature is unbroken, leads to
+Apple, names that program and carries the team of the app that is running. No
+kind of certificate is listed, so Developer ID, the App Store, TestFlight and
+Apple Development all pass.
+
+The kernel is asked about at every start, before anything is written, and
+before the background service is installed, reloaded, restarted or repaired.
+Any other program the app runs is asked about at its first use. The kernel
+starts `brain-afm`, `shell-vision` and `gjc` itself, so once it answers, the
+app asks about every program it carries.
+
+A refusal is `sidecar_signature_mismatch`, or `sidecar_signature_unreadable`
+when macOS could not read the file. The app names the program and says to
+install StewardMem again; it removes and repairs nothing. A refused kernel does
+not start. A refused program that the kernel starts is reported, not stopped.
+
+An app that no team signed, such as a local build, has nothing to compare with
+and starts everything as before. The app reads that from its own signature,
+never from a file. Three things are not noticed: another build signed by the
+same team, a file changed between the question and the start, and a kernel that
+launchd starts at login while the app is closed.
+
 ## The menu bar and `stewardmem://` links
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a

@@ -15,7 +15,7 @@ private let activityWait = DispatchTimeInterval.seconds(5)
 
 let ownOperations =
     ["anchor", "capabilities", "dock.badge", "settings.login_items"] + bookmarkOperations + surfaceOperations
-    + indexOperations
+    + indexOperations + signatureOperations
 
 func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
     switch op {
@@ -39,6 +39,8 @@ func perform(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
         return try performSurface(op, args)
     case _ where indexOperations.contains(op):
         return try performIndex(op, args)
+    case _ where signatureOperations.contains(op):
+        return try performSignature(args)
     default:
         return try Kit27.run(op, args) { work in
             try waited(activityWait, or: refusal("live_activities_unavailable", "macOS did not answer"), work)

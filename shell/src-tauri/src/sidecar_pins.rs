@@ -905,6 +905,7 @@ fn a_refused_start_creates_no_data_root_and_spawns_nothing() {
         data_root: scratch.path().join("kernel"),
         config_dir: scratch.path().join("config"),
         sidecar: scratch.path().join("brain-server"),
+        vouch: crate::signature::kernel,
     };
     let state = KernelState::default();
 
@@ -2060,6 +2061,7 @@ fn loading_paths(scratch: &Scratch) -> sidecar::AppPaths {
         data_root: scratch.path().join("kernel"),
         config_dir: scratch.path().join("config"),
         sidecar: scratch.path().join("brain-server"),
+        vouch: crate::signature::kernel,
     }
 }
 
@@ -2288,6 +2290,7 @@ fn own_port_machine_witness() {
         data_root: scratch.path().join("kernel"),
         config_dir: scratch.path().join("config"),
         sidecar: kernel,
+        vouch: crate::signature::kernel,
     };
     let version = std::env::var("WITNESS_VERSION").expect("WITNESS_VERSION");
     let provenance = sidecar::Provenance {

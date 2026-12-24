@@ -82,6 +82,7 @@ pub mod mirror;
 mod native_text;
 pub mod proof;
 mod resident;
+mod signature;
 #[cfg(not(feature = "mas"))]
 mod single_instance;
 mod spotlight;
@@ -128,6 +129,8 @@ mod resident_pins;
 mod service_pins;
 #[cfg(test)]
 mod sidecar_pins;
+#[cfg(test)]
+mod signature_pins;
 #[cfg(all(test, not(feature = "mas")))]
 mod single_instance_pins;
 #[cfg(test)]
@@ -607,9 +610,7 @@ async fn detect_cards(app: tauri::AppHandle) -> Result<detect::DetectDto, String
             .path()
             .home_dir()
             .map_err(|error| format!("home_dir: {error}"))?;
-        let offered = std::env::current_exe()
-            .ok()
-            .map(|exe| sidecar::resolve_sidecar_path(&exe));
+        let offered = signature::program(sidecar::SIDECAR_NAME).ok();
         Ok(detect::detect_all(&home, offered.as_deref()))
     })
     .await
@@ -1081,6 +1082,7 @@ pub fn run() {
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,
+            signature::programs_refused,
             signal_gateway_status,
             system_accent,
             system_symbols,

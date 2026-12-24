@@ -14,6 +14,7 @@
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 	import { onKernelLost } from '#lib/shell/kernel-lost.js';
 	import { holdPageWhile } from '#lib/shell/page-held.js';
+	import { programRefusal, programs } from '#lib/shell/programs.svelte.js';
 	import { reasonOf } from '#lib/reason.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
@@ -101,6 +102,7 @@
 	function open(): void {
 		armBearer();
 		gate = { phase: 'ready' };
+		void programs.look();
 		if (!held) return;
 		held = false;
 		noteCredentialChange();
@@ -157,7 +159,7 @@
 			case 'startFailed':
 				return m['gate.refused.startFailed']();
 			default:
-				return m['gate.refused.unknown']();
+				return programRefusal(kind) ?? m['gate.refused.unknown']();
 		}
 	}
 
@@ -678,7 +680,8 @@
 						</p>
 					{:else}
 						<p class="text-sm" role="alert">
-							{m['posture.outcome.refused']({ error: gate.outcome.error ?? (gate.outcome.kind ?? '') })}
+							{programRefusal(gate.outcome.kind) ??
+								m['posture.outcome.refused']({ error: gate.outcome.error ?? (gate.outcome.kind ?? '') })}
 						</p>
 					{/if}
 				</div>

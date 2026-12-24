@@ -403,6 +403,7 @@ fn every_app_restart_names_exactly_one_of_the_six_outcomes() {
         data_root: Path::new("/pin/kernel").to_path_buf(),
         config_dir: Path::new("/pin/config").to_path_buf(),
         sidecar: Path::new("/pin/brain-server").to_path_buf(),
+        vouch: crate::signature::kernel,
     };
     let exited = ContractError::KernelExited {
         waited_ms: 900,

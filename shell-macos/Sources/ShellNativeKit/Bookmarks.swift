@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-private let maxPathBytes = 4_096
+let maxPathBytes = 4_096
 private let maxIdBytes = 64
 private let maxBookmarkBytes = 16 * 1024
 private let maxEncodedBytes = (maxBookmarkBytes + 2) / 3 * 4
@@ -10,7 +10,7 @@ private let held = Mutex<[String: URL]>([:])
 
 let bookmarkOperations = ["bookmark.store", "bookmark.resolve", "access.start", "access.stop"]
 
-private func text(_ args: [String: Any], _ key: String, _ cap: Int) throws -> String {
+func text(_ args: [String: Any], _ key: String, _ cap: Int) throws -> String {
     guard let value = args[key] as? String, !value.isEmpty, value.utf8.count <= cap else {
         throw refusal("native_args_invalid", "\(key) is missing, empty or longer than \(cap) bytes")
     }

@@ -132,6 +132,25 @@ pub fn index_clear() -> Result<(), NativeError> {
     call("index.clear", &json!({})).map(|_| ())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signature {
+    Valid,
+    Wrong,
+    Unreadable,
+    NoTeam,
+}
+
+pub fn signature_check(path: &str, name: &str) -> Result<Signature, NativeError> {
+    let told = call("signature.check", &json!({ "path": path, "name": name }))?;
+    match told["verdict"].as_str() {
+        Some("valid") => Ok(Signature::Valid),
+        Some("wrong") => Ok(Signature::Wrong),
+        Some("unreadable") => Ok(Signature::Unreadable),
+        Some("no_team") => Ok(Signature::NoTeam),
+        _ => Err("native_out_invalid".into()),
+    }
+}
+
 fn for_job(id: &str, mut content: Value) -> Value {
     content["id"] = json!(id);
     content
@@ -241,6 +260,10 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(activity_list(), Err("unsupported_platform".into()));
     assert_eq!(activity_end_all(), Err("unsupported_platform".into()));
     assert_eq!(dock_badge(1), Err("unsupported_platform".into()));
+    assert_eq!(
+        signature_check("/bin/ls", "com.apple.ls"),
+        Err("unsupported_platform".into())
+    );
     assert_eq!(
         surface_configure(1, "a", None, None),
         Err("unsupported_platform".into())

@@ -1,5 +1,6 @@
 import { m } from '$paraglide/messages.js';
 import { native } from '#lib/shell/native.js';
+import { programRefusal, programs } from '#lib/shell/programs.svelte.js';
 
 export type TermCommand = 'kernel_version' | 'speech_status';
 export type TermEntry = { name: TermCommand; takes: 'nothing' | 'locale' };
@@ -54,6 +55,7 @@ class Terminal {
 				return;
 			case 'refused':
 				this.say(m['term.refused']({ code: event.code }));
+				if (programRefusal(event.code) !== null) void programs.look();
 		}
 	}
 

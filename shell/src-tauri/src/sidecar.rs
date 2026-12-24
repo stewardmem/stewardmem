@@ -77,6 +77,7 @@ use tauri::{AppHandle, Manager};
 #[cfg(any(test, feature = "mas"))]
 use crate::proof::Trust;
 use crate::proof::{self, Bearer};
+use crate::signature::{self, Refusal, Vouch};
 use crate::token;
 
 /// The one port the shell's kernel listens on, and the loopback bind it is
@@ -271,6 +272,7 @@ pub enum ContractError {
         sidecar: String,
         reason: String,
     },
+    Signature(Refusal),
 }
 
 impl ContractError {
@@ -292,6 +294,7 @@ impl ContractError {
             Self::StartTimeout { .. } => "startTimeout",
             Self::KernelExited { .. } => "kernelExited",
             Self::SpawnFailed { .. } => "spawnFailed",
+            Self::Signature(refusal) => refusal.code("missingSidecar"),
         }
     }
 }
@@ -364,6 +367,7 @@ impl std::fmt::Display for ContractError {
             Self::SpawnFailed { sidecar, reason } => {
                 write!(f, "could not start the bundled kernel {sidecar}: {reason}")
             }
+            Self::Signature(refusal) => write!(f, "{refusal}"),
         }
     }
 }
@@ -564,7 +568,8 @@ impl StatusDto {
             | ContractError::TokenUnavailable
             | ContractError::ForeignListener { .. }
             | ContractError::Unanswered { .. }
-            | ContractError::NoFreePort => {}
+            | ContractError::NoFreePort
+            | ContractError::Signature(_) => {}
         }
         dto
     }
@@ -1729,16 +1734,9 @@ pub fn build_command(spec: &SidecarCommand) -> Command {
 /// The parent of the running executable + `brain-server`. In the bundle this
 /// is `Contents/MacOS/brain-server`; the pin feeds the fake bundle path.
 pub fn resolve_sidecar_path(exe: &Path) -> PathBuf {
-    resolve_bundled_path(exe, SIDECAR_NAME)
-}
-
-fn resolve_bundled_path(exe: &Path, name: &str) -> PathBuf {
-    exe.parent().unwrap_or_else(|| Path::new("")).join(name)
-}
-
-pub fn bundled(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(resolve_bundled_path(&exe, name)).filter(|path| path.is_file())
+    exe.parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(SIDECAR_NAME)
 }
 
 // ── the bounded wait and lifecycle ─────────────────────────────────────────
@@ -1946,6 +1944,7 @@ pub struct AppPaths {
     pub data_root: PathBuf,
     pub config_dir: PathBuf,
     pub sidecar: PathBuf,
+    pub vouch: Vouch,
 }
 
 pub(crate) fn app_paths(app: &AppHandle) -> Result<AppPaths, ContractError> {
@@ -1979,6 +1978,7 @@ pub(crate) fn app_paths(app: &AppHandle) -> Result<AppPaths, ContractError> {
         data_root: data_dir.join("kernel"),
         config_dir,
         sidecar: resolve_sidecar_path(&executable),
+        vouch: signature::kernel,
     })
 }
 
@@ -2018,7 +2018,7 @@ pub fn status(app: &AppHandle) -> StatusDto {
     }
 }
 
-/// `kernel_start`: consent → token → auth file → spawn → bounded wait. The
+/// `kernel_start`: signature → consent → token → auth file → spawn → bounded wait. The
 /// only creator of the data root, and the only caller of `Command::spawn`.
 pub fn start(app: &AppHandle, state: &KernelState, consent: bool) -> StatusDto {
     let paths = match app_paths(app) {
@@ -2093,12 +2093,13 @@ pub fn start_with_paths(
     }
 }
 
-/// Consent → token → auth file. Nothing is spawned here.
-fn prepare_start(
+/// Signature → consent → token → auth file. Nothing is spawned here.
+pub(crate) fn prepare_start(
     paths: &AppPaths,
     consent: bool,
     resolve: &mut dyn FnMut() -> Result<String, ContractError>,
 ) -> Result<PathBuf, ContractError> {
+    (paths.vouch)(&paths.sidecar).map_err(ContractError::Signature)?;
     consent_gate(&paths.config_dir, &paths.data_root, consent)?;
     let token = resolve()?;
     proof::prepare_key(&paths.data_root)?;

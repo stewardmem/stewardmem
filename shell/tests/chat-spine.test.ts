@@ -1322,7 +1322,14 @@ describe('the envelope law', () => {
 		// and reading aloud that wait or stop meanwhile, and the 258 of the
 		// token the store edition makes itself → 1_882_210 (+705), measured
 		// on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_882_210;
+		//
+		// AND AGAIN (2026-12-24, a program with another signature is named):
+		// the notice that lists each refused program, the question asked when
+		// the kernel answers and after a refused start in the terminal or
+		// Talk, the same sentence in the start check, the run mode and the
+		// import, and 3 keys × five locales → 1_883_221 (+1,011), measured on
+		// two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_883_221;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

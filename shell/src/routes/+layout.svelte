@@ -9,6 +9,7 @@
 	import { loadSystemSymbols } from '#lib/system-symbols.svelte.js';
 	import AppShell from '#lib/components/AppShell.svelte';
 	import KernelGate from '#lib/components/KernelGate.svelte';
+	import ProgramNotice from '#lib/components/ProgramNotice.svelte';
 	import ResidentNotice from '#lib/components/ResidentNotice.svelte';
 	import { menuBar } from '#lib/shell/menu-bar.svelte.js';
 	import { jobs } from '#lib/shell/jobs.svelte.js';
@@ -50,3 +51,4 @@
 	</AppShell>
 </KernelGate>
 <ResidentNotice />
+<ProgramNotice />

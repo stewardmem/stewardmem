@@ -41,7 +41,7 @@ use crate::grants::{self, Kind, Light, Note, RefusedPath, Store};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::lines::{Line, Lines, Pipe, pump};
 use crate::proof::{self, Bearer};
-use crate::sidecar;
+use crate::{sidecar, signature};
 
 /// The documented OpenClaw workspace the D3 detection lists.
 fn workspace_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -214,7 +214,8 @@ pub(crate) fn ensure_distinct(source: &Path, target: &Path) -> Result<(), String
 }
 
 fn resolve_sidecar() -> Result<PathBuf, String> {
-    sidecar::bundled(sidecar::SIDECAR_NAME).ok_or_else(|| "import_sidecar_missing".to_string())
+    signature::program(sidecar::SIDECAR_NAME)
+        .map_err(|refusal| refusal.code("import_sidecar_missing").to_string())
 }
 
 /// What the Settings surface renders. `report` is the tool's OWN JSON

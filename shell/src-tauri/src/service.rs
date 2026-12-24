@@ -70,6 +70,7 @@ use serde::Serialize;
 
 use crate::proof::{self, ProofKey};
 use crate::sidecar::{self, ContractError, KernelState, ProbeOutcome, SidecarCommand, WaitOutcome};
+use crate::signature::{self, Refusal, Vouch};
 
 // ── the Tauri edges ────────────────────────────────────────────────────────
 //
@@ -99,6 +100,7 @@ fn service_paths(app: &tauri::AppHandle) -> Result<ServicePaths, ServiceError> {
         config_dir,
         sidecar: sidecar::resolve_sidecar_path(&executable),
         resource_dir,
+        vouch: signature::kernel,
     })
 }
 
@@ -369,6 +371,7 @@ pub enum ServiceError {
     TokenUnavailable,
     AgentStillRunning,
     ForeignProgram { path: String },
+    Signature(Refusal),
 }
 
 impl ServiceError {
@@ -388,6 +391,7 @@ impl ServiceError {
             Self::TokenUnavailable => "tokenUnavailable",
             Self::AgentStillRunning => "agentStillRunning",
             Self::ForeignProgram { .. } => "foreignProgram",
+            Self::Signature(refusal) => refusal.code("missingSidecar"),
         }
     }
 
@@ -455,6 +459,7 @@ impl std::fmt::Display for ServiceError {
                 f,
                 "{path} is not inside a StewardMem app; the service plist was left alone"
             ),
+            Self::Signature(refusal) => write!(f, "{refusal}"),
         }
     }
 }
@@ -601,6 +606,7 @@ pub fn kickstart_service(
 ) -> Result<Started, ServiceError> {
     let _turn = lifecycle_turn();
     let expected = sealed_version(paths)?;
+    vouched(paths)?;
     let uid = uid()?;
     match run(&kickstart_args(uid)) {
         Ok(result) if result.ok => {
@@ -609,6 +615,10 @@ pub fn kickstart_service(
         Ok(result) => Err(launchctl_refused("kickstart", result.stderr)),
         Err(stderr) => Err(launchctl_refused("kickstart", stderr)),
     }
+}
+
+fn vouched(paths: &ServicePaths) -> Result<(), ServiceError> {
+    (paths.vouch)(&paths.sidecar).map_err(ServiceError::Signature)
 }
 
 fn sealed_version(paths: &ServicePaths) -> Result<String, ServiceError> {
@@ -784,6 +794,7 @@ pub struct ServicePaths {
     pub config_dir: PathBuf,
     pub sidecar: PathBuf,
     pub resource_dir: PathBuf,
+    pub vouch: Vouch,
 }
 
 impl ServicePaths {
@@ -934,7 +945,7 @@ fn write_plist_atomic(plist_path: &Path, contents: &str) -> Result<(), ServiceEr
 /// below is the only part that knows about `AppHandle`; this half a pin
 /// drives with temp directories and recorded launchctl calls.
 ///
-/// The ORDER is the law: consent → probe → (stop ours | refuse) →
+/// The ORDER is the law: consent → signature → probe → (stop ours | refuse) →
 /// provenance → root (0700) → token → auth file (0600) → plist → bootstrap
 /// → bounded wait → named outcome. A refusal anywhere leaves NO plist and
 /// NO bootstrap, and the wait's failure boots the agent back out so the
@@ -984,6 +995,9 @@ fn install_steps(
     // 1. Consent before storage — before ANY write, before the root exists.
     if !consent_granted {
         return InstallDto::refused(ServiceError::ConsentRefused);
+    }
+    if let Err(error) = vouched(paths) {
+        return InstallDto::refused(error);
     }
 
     // 2. The port decision (physics before filesystem).
@@ -1357,6 +1371,7 @@ pub fn repair_service_plist(
     if from != to {
         both_in_stewardmem_bundles(Path::new(&from), &paths.sidecar)?;
     }
+    vouched(paths)?;
     let uid = uid()?;
     write_service_plist(paths)?;
     reload_agent(run, uid, &plist_path)?;
@@ -1447,6 +1462,7 @@ fn rewrite_service_plist(
         both_in_stewardmem_bundles(Path::new(&installed), &paths.sidecar)?;
     }
     let expected = sealed_version(paths)?;
+    vouched(paths)?;
     let uid = uid()?;
     write_service_plist(paths)?;
     Ok(Some((uid, expected)))

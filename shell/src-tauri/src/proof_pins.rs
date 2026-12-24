@@ -806,6 +806,7 @@ impl StoreStart {
             data_root: dir.join("kernel"),
             config_dir: dir.join("config"),
             sidecar: dir.join("brain-server"),
+            vouch: crate::signature::kernel,
         };
         let tests = std::env::current_exe().expect("this test program");
         fs::write(

@@ -44,6 +44,7 @@ fn pin_paths(root: &Path) -> ServicePaths {
         config_dir: root.join("config"),
         sidecar: root.join("StewardMem.app/Contents/MacOS/brain-server"),
         resource_dir: root.join("resources"),
+        vouch: crate::signature::kernel,
     }
 }
 
@@ -1004,6 +1005,7 @@ fn witness_paths(home: &Path, sidecar: &Path, resource_dir: &Path) -> ServicePat
         config_dir: app_dir,
         sidecar: sidecar.to_path_buf(),
         resource_dir: resource_dir.to_path_buf(),
+        vouch: crate::signature::kernel,
     }
 }
 
@@ -3281,4 +3283,58 @@ fn the_apps_own_launchctl_row_never_names_the_service() {
         "PID\tStatus\tLabel\n{ours}\n967\t0\tapplication.com.stewardmem.shell.113602.113620\n"
     );
     assert_eq!(listed_pid(&app_after, SERVICE_LABEL), Some(543));
+}
+
+#[test]
+fn no_swapped_kernel_is_given_to_the_background_service() {
+    let (root, sealed) = service_with_plist("swapped-kernel");
+    let paths = ServicePaths {
+        vouch: crate::signature_pins::swapped,
+        ..sealed
+    };
+    let before = fs::read(paths.plist_path()).expect("plist");
+    let mismatch = "sidecar_signature_mismatch";
+    let mut recorder = Recorder::serving();
+    let mut run = |args: &[String]| recorder.run(args);
+    let mut uid = || panic!("a refused kernel needs no uid");
+    let mut wait = |_: &str| panic!("a refused kernel is not waited for");
+    let state = crate::sidecar_pins::held_child("sleep 30").0;
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || ProbeOutcome::NotRunning,
+        &mut || None,
+        &mut wait,
+        &mut || panic!("a refused kernel gets no token"),
+        &mut run,
+        UID,
+    );
+    assert_eq!(dto.outcome, "refused");
+    assert_eq!(dto.kind.as_deref(), Some(mismatch));
+    let told = dto.error.expect("a reason");
+    assert!(told.contains("brain-server"), "{told}");
+    assert!(
+        sidecar::child_alive(&state),
+        "the app's own kernel keeps running"
+    );
+    let kind = |error: ServiceError| error.kind();
+    assert_eq!(
+        repair_service_plist(&paths, &mut run, &mut uid).map_err(kind),
+        Err(mismatch)
+    );
+    assert_eq!(
+        kickstart_service(&paths, &mut || None, &mut run, &mut uid, &mut wait).map_err(kind),
+        Err(mismatch)
+    );
+    let reloaded = reload_service_env(&paths, &mut || None, &mut run, &mut uid, &mut wait);
+    let EnvReload::Unchanged(error) = reloaded else {
+        panic!("a refused kernel is not reloaded: {reloaded:?}");
+    };
+    assert_eq!(error.kind(), mismatch);
+    sidecar::shutdown(&state);
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(!paths.service_root.exists());
+    fs::remove_dir_all(&root).ok();
 }

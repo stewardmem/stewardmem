@@ -716,6 +716,46 @@ test('a_kernel_that_exited_while_starting_is_named', async () => {
 	expect(refusal.textContent).toContain('exit status: 3');
 });
 
+test('a_kernel_with_another_signature_is_refused_in_plain_words', async () => {
+	for (const kind of ['sidecar_signature_mismatch', 'sidecar_signature_unreadable']) {
+		bridge.status = status({ consentGranted: true });
+		bridge.start = status({ state: 'refused', kind, consentGranted: true });
+		const { unmount } = render(KernelGateHost);
+		const refusal = await screen.findByTestId('kernel-refusal');
+		expect(refusal.querySelector('[role="alert"]')?.textContent).toMatch(
+			/brain-server.*Install StewardMem again\.$/
+		);
+		unmount();
+	}
+	bridge.posture = { posture: 'app', url: null, chosen: false };
+	bridge.install = {
+		outcome: 'refused',
+		kind: 'sidecar_signature_mismatch',
+		error: 'the bundled program brain-server does not carry this app\'s signature'
+	};
+	render(KernelGateHost);
+	const user = userEvent.setup();
+	await user.click(await screen.findByTestId('posture-service'));
+	await user.click(screen.getByTestId('posture-continue'));
+	const outcome = await screen.findByTestId('posture-outcome');
+	expect(outcome.textContent).toMatch(/brain-server.*Install StewardMem again\./);
+	expect(outcome.textContent).not.toContain('bundled program');
+	expect(bridge.calls.some((call) => call.command === 'programs_refused')).toBe(false);
+});
+
+test('the_programs_are_checked_once_the_kernel_runs', async () => {
+	bridge.status = status({ consentGranted: true });
+	render(KernelGateHost);
+	await screen.findByTestId('host-content');
+	const order: string[] = [];
+	await vi.waitFor(() => {
+		order.splice(0, order.length, ...bridge.calls.map((call) => call.command));
+		expect(order).toContain('programs_refused');
+	});
+	expect(order.filter((command) => command === 'programs_refused')).toHaveLength(1);
+	expect(order.indexOf('programs_refused')).toBeGreaterThan(order.indexOf('kernel_start'));
+});
+
 /**
  * A held port that does not answer in time is a kernel still loading, not
  * another program: the gate shows its starting state and keeps reading the

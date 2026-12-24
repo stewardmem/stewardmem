@@ -346,3 +346,10 @@ describe('the edition decides the import, not the workspace', () => {
 		expect(INVOKED).not.toContain('held_folders');
 	});
 });
+
+test('an_import_tool_with_another_signature_is_named_in_plain_words', async () => {
+	candidatesRefusal = 'sidecar_signature_mismatch';
+	render(ImportSection);
+	expect(await screen.findByText('program.refused.mismatch brain-server')).toBeTruthy();
+	expect(screen.queryByText(/settings.import.refused/)).toBeNull();
+});

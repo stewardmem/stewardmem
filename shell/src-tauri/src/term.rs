@@ -11,7 +11,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::lines::{Line, Lines, MAX_LINE_BYTES, Pipe, pump};
-use crate::{sidecar, talk};
+use crate::{sidecar, signature, talk};
 
 pub const EVENT: &str = "term";
 const MAX_FIELDS: usize = 32;
@@ -25,6 +25,7 @@ pub enum TermError {
     ProgramMissing,
     LineOverCap,
     ChildDead,
+    Refused(signature::Refusal),
 }
 
 impl TermError {
@@ -35,6 +36,7 @@ impl TermError {
             Self::ProgramMissing => "term_program_missing",
             Self::LineOverCap => "term_line_over_cap",
             Self::ChildDead => "term_child_dead",
+            Self::Refused(refusal) => refusal.code("term_program_missing"),
         }
     }
 }
@@ -360,7 +362,7 @@ fn emitter(app: &AppHandle) -> impl Fn(TermEvent) + Send + 'static {
 fn run_named(app: &AppHandle, command: &str, param: &str) -> Result<u64, TermError> {
     let entry = entry(command)?;
     let argv = entry.argv(param.trim())?;
-    let program = sidecar::bundled(entry.program).ok_or(TermError::ProgramMissing)?;
+    let program = signature::program(entry.program).map_err(TermError::Refused)?;
     app.state::<Terminal>()
         .start(entry.name, &program, &argv, emitter(app))
 }
