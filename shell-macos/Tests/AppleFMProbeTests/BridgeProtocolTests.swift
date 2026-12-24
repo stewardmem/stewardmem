@@ -283,8 +283,9 @@ struct BrainAfmBridgeTests {
         private var unread = Data()
         private var said: [[String: Any]] = []
 
-        init(_ url: URL) throws {
+        init(_ url: URL, _ added: [String: String] = [:]) throws {
             process.executableURL = url
+            process.environment = ProcessInfo.processInfo.environment.merging(added) { $1 }
             process.standardInput = stdin
             process.standardOutput = stdout
             stdout.fileHandleForReading.readabilityHandler = { [weak self] in
@@ -358,6 +359,41 @@ struct BrainAfmBridgeTests {
 
     private static func turn(_ id: String, _ session: String, _ prompt: String) -> [String: Any] {
         ["id": id, "op": "turn", "session": session, "prompt": prompt, "maxResponseTokens": 1024]
+    }
+
+    @available(macOS 27.0, *)
+    @Test("a model that is not on this Mac is refused by name, and looked for again on the next turn")
+    func a_model_that_is_not_here_is_refused_by_name() async throws {
+        let hub = FileManager.default.temporaryDirectory.appending(path: "no-models-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: hub) }
+        let live = try Live(
+            Self.bridgeURL(), ["HF_HUB_CACHE": hub.path, "HF_ENDPOINT": "http://127.0.0.1:9"])
+        func asks(_ id: String, _ op: String) -> [String: Any] {
+            Self.turn(id, id, Self.short).merging(["op": op, "model": "qwen3-8b-4bit"]) { $1 }
+        }
+        try live.send([["id": "c", "op": "capabilities"], asks("t1", "turn"), asks("p1", "prewarm")])
+        for id in ["t1", "p1"] {
+            let refused = try #require(await live.ends(id))
+            #expect(refused["code"] as? String == "model_unavailable", "\(refused)")
+            #expect((refused["message"] as? String)?.contains("Qwen3-8B-4bit") == true, "\(refused)")
+        }
+        let model = hub.appending(path: "models--mlx-community--Qwen3-8B-4bit")
+        let commit = String(repeating: "a", count: 40)
+        for folder in ["refs", "snapshots/\(commit)"] {
+            try FileManager.default.createDirectory(
+                at: model.appending(path: folder), withIntermediateDirectories: true)
+        }
+        for (file, text) in [
+            "refs/main": commit, "snapshots/\(commit)/config.json": "{}",
+            "snapshots/\(commit)/tokenizer.json": "{}",
+            "snapshots/\(commit)/tokenizer_config.json": #"{"chat_template":""}"#,
+            "snapshots/\(commit)/model.safetensors": "",
+        ] {
+            try text.write(to: model.appending(path: file), atomically: true, encoding: .utf8)
+        }
+        try live.send([asks("t2", "turn")])
+        let found = try #require(await live.ends("t2"))
+        #expect(found["code"] as? String == "generation_failed", "the files are here now: \(found)")
     }
 
     private static let long = "Write a story of 600 words about a lighthouse keeper."

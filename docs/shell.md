@@ -35,6 +35,11 @@ The conversation is the app. Each turn shows what the kernel did with it:
   run shows as `coding`. A chat turn the cascade routes to the frontier is
   refused, audited, and served by the writer instead. See
   [Tiered cascade](./TIERED_CASCADE.md).
+- **The local writer's models.** A model that is complete on this Mac loads
+  without the network, and that copy is kept: nobody is asked for a newer one.
+  One that is absent or half downloaded is fetched. When the fetch gets no
+  answer for 20 seconds the turn ends with `model_unavailable` and the model's
+  name, and the next turn looks again.
 - **Sessions.** A session names itself from its first prompt; the list
   groups by day.
 - **Markdown, code, and diagrams** render in place; a forget action rides

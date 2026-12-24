@@ -603,7 +603,9 @@ final class MLXContainers: @unchecked Sendable {
             loads[tier] = load
             return load
         }
-        let container = try await existing!.value
+        let container = try await loaded(existing!) {
+            if loads[tier] == existing { loads[tier] = nil }
+        }
         lock.withLock {
             containers[tier] = container
             loads[tier] = nil
@@ -622,7 +624,22 @@ final class MLXContainers: @unchecked Sendable {
             draftContainer = draft
             return draft
         }
-        return try await existing!.value
+        return try await loaded(existing!) {
+            if draftContainer == existing { draftContainer = nil }
+        }
+    }
+
+    @available(macOS 27.0, *)
+    private func loaded(
+        _ load: Task<ModelContainer, Error>, orForget: () -> Void
+    ) async throws -> ModelContainer {
+        do {
+            return try await load.value
+        } catch {
+            lock.withLock(orForget)
+            guard let missing = error as? ModelsOnThisMac.NotHere else { throw error }
+            throw BridgeError.modelUnavailable(missing.localizedDescription)
+        }
     }
 }
 
