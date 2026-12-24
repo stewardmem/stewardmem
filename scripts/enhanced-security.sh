@@ -369,9 +369,11 @@ run_once() {
 	fi
 	on_host "touch $REMOTE/started && $start" <"$WORK/workload.sh" >"$WORK/said.txt" 2>&1 || status=$?
 	[[ "$status" != 255 ]] || refuse enhanced_security_host_unreachable "$HOST: $(tail -n 1 "$WORK/said.txt")"
-	if [[ "$status" == 0 ]] && awk '/^ +[0-9.]+ real / { t += $1; n += 1 }
-		/peak memory footprint/ { if ($1 + 0 > m) m = $1 + 0 }
-		END { if (!n || !m) exit 1; printf "%.2f %d\n", t, m }' "$WORK/said.txt"; then
+	if [[ "$status" == 0 ]]; then
+		awk '/^ +[0-9.]+ real / { t += $1; n += 1 }
+			/peak memory footprint/ { if ($1 + 0 > m) m = $1 + 0 }
+			END { if (!n || !m) exit 1; printf "%.2f %d\n", t, m }' "$WORK/said.txt" \
+			|| refuse enhanced_security_unreadable "$program, $side: it ran to its end, but its time or memory is missing"
 		return
 	fi
 	echo "$program, $side: $(grep '^gave up: ' "$WORK/said.txt" || tail -n 1 "$WORK/said.txt")" >&2
@@ -429,6 +431,7 @@ PLIST
 <key>com.apple.security.app-sandbox</key><true/>
 <key>com.apple.security.network.client</key><true/>
 <key>com.apple.security.network.server</key><true/>
+<key>com.apple.security.temporary-exception.sbpl</key><array><string>(allow process-info-rusage)</string></array>
 </dict></plist>
 PLIST
 	mkdir -p "$WORK/baseline" "$WORK/variant"

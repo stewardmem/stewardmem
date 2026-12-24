@@ -108,6 +108,14 @@ public struct RecordQuery: EntityStringQuery {
         try await Self.records(matching: string, from: Surface.ready())
     }
 
+    public func suggestedEntities() async throws -> [RecordEntity] {
+        try await Self.suggested(SpotlightIndex(), from: Surface.ready())
+    }
+
+    static func suggested(_ index: some RecordIndex, from kernel: Surface) async throws -> [RecordEntity] {
+        try await records(index.newest(), from: kernel)
+    }
+
     static func records(_ ids: [String], from kernel: Surface) async throws -> [RecordEntity] {
         var found: [RecordEntity] = []
         for id in ids.prefix(maxAsked) {

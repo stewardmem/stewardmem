@@ -77,6 +77,7 @@ extension Surface {
 public struct OpenRecordIntent: OpenIntent {
     public static let title: LocalizedStringResource = "Open Record"
     public static let description = IntentDescription("Opens a record in StewardMem.")
+    public static var parameterSummary: some ParameterSummary { Summary("Open \(\.$target)") }
 
     @available(macOS 26.0, *)
     public static var supportedModes: IntentModes { .background }

@@ -5,6 +5,8 @@ import Synchronization
 
 private let maxRecords = 64
 private let maxRemovals = 1_000
+private let maxSuggested = 10
+private let lastYear = "InRange(contentModificationDate, $time.today(-365), $time.today(+1))"
 private let indexWait = DispatchTimeInterval.seconds(60)
 private let reindexWanted = Atomic<Bool>(false)
 
@@ -15,6 +17,15 @@ protocol RecordIndex: Sendable {
     func keep(_ records: [RecordEntity]) async throws
     func remove(_ ids: [String]) async throws
     func clear() async throws
+    func newest() async throws -> [String]
+}
+
+func newest(of items: [CSSearchableItem]) -> [String] {
+    let dated = items.compactMap { item in
+        item.attributeSet.contentModificationDate.map { (id: item.uniqueIdentifier, date: $0) }
+    }
+    return dated.sorted { $0.date > $1.date }.prefix(maxSuggested)
+        .compactMap { $0.id.split(separator: "/").last.map(String.init) }
 }
 
 struct SpotlightIndex: RecordIndex {
@@ -32,6 +43,16 @@ struct SpotlightIndex: RecordIndex {
 
     func clear() async throws {
         try await CSSearchableIndex.default().deleteAppEntities(ofType: RecordEntity.self)
+    }
+
+    func newest() async throws -> [String] {
+        let wanted = CSSearchQueryContext()
+        wanted.fetchAttributes = ["contentModificationDate"]
+        var items: [CSSearchableItem] = []
+        for try await found in CSSearchQuery(queryString: lastYear, queryContext: wanted).results {
+            items.append(found.item)
+        }
+        return ShellNativeKit.newest(of: items)
     }
 }
 

@@ -657,9 +657,11 @@ run_chain() {
 		echo ">> building the release artifact (arm64 bundle + Developer ID signature)…"
 		(
 			cd "$SHELL_DIR"
+			SHELL_BUILD_DIR=build-app \
 			TAURI_SIGNING_PRIVATE_KEY="$SIGN_KEY" \
 			TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$PASSPHRASE" \
 				pnpm tauri build --bundles app --target aarch64-apple-darwin \
+					--config '{"build":{"frontendDist":"../build-app"}}' \
 					--config "$RELEASE_CONFIG"
 		)
 	BUNDLE_DIR="$SHELL_DIR/src-tauri/target/aarch64-apple-darwin/release/bundle/macos"

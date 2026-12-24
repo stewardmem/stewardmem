@@ -385,8 +385,8 @@ final class BudgetCache: @unchecked Sendable {
 
 #if canImport(FoundationModels)
 /// `@unchecked Sendable` with a stated invariant: the only mutable field
-/// (`turn`) and every session API call happen INSIDE the per-session
-/// `TurnGate`, which serializes turns by construction. Nothing else mutates.
+/// (`turn`) and every session API call are touched only by work on the
+/// `turns` lane, which runs one turn or prewarm at a time. Nothing else mutates.
 @available(macOS 26.0, *)
 final class BridgeSession: @unchecked Sendable {
     let session: LanguageModelSession
@@ -454,9 +454,9 @@ final class BridgeSession: @unchecked Sendable {
     }
 }
 
-/// All live sessions. Turns for one session serialize through a per-session
-/// actor gate; the kernel drives one turn at a time, but the bridge does not
-/// trust its caller with its own state.
+/// All live sessions. Turns and prewarms of every session run one after
+/// another on the `turns` lane; the kernel drives one turn at a time, but the
+/// bridge does not trust its caller with its own state.
 @available(macOS 26.0, *)
 final class Sessions: @unchecked Sendable {
     /// A session's PROTOCOL identity, distinct from its model-backed half:
@@ -470,8 +470,8 @@ final class Sessions: @unchecked Sendable {
     /// `@unchecked Sendable` with a stated invariant, the same shape as
     /// `BridgeSession`: the mutable fields (`bridge`, `mlx`) are written
     /// ONLY under the registry's lock (via `materialize`/`materializeMLX`)
-    /// and every turn runs INSIDE the slot's `TurnGate`, which serializes
-    /// them. Nothing else mutates.
+    /// and every turn runs on the `turns` lane, which starts the next one
+    /// only when the one before has ended. Nothing else mutates.
     final class Slot: @unchecked Sendable {
         let instructions: String?
         let model: ChatModelId
@@ -558,10 +558,10 @@ final class Sessions: @unchecked Sendable {
 final class MLXLive {
     let session: ChatSession
     /// Var because the append law mutates it at each FINAL — and only
-    /// there: every mutation happens inside the slot's gate (see the
+    /// there: every mutation happens on the `turns` lane (see the
     /// invariant on `Sessions.Slot`).
     var store: ConversationStore
-    /// The 1-based turn counter — mutated only inside the slot's gate (the
+    /// The 1-based turn counter — mutated only on the `turns` lane (the
     /// same invariant `BridgeSession.turn` states), so no lock is needed.
     private(set) var turn = 0
 
@@ -643,7 +643,8 @@ final class MLXContainers: @unchecked Sendable {
     }
 }
 
-/// An empty actor: one method, so calls serialize by construction.
+/// Runs its work on an actor. It does not keep two calls apart: an actor
+/// lets the next call in at every `await`. The `turns` lane does that.
 actor TurnGate {
     func run(_ body: @Sendable () async throws -> Void) async rethrows {
         try await body()
@@ -1006,8 +1007,8 @@ struct BrainAfmBridge {
                     do {
                         // The instructions law and the model law are PROTOCOL
                         // decisions: resolve the slot first (refusals precede
-                        // any model work), then materialize and warm inside the
-                        // session gate so a racing turn never observes a
+                        // any model work), then materialize and warm on the
+                        // `turns` lane so a turn never observes a
                         // half-warmed session.
                         let slot = try sessions.resolve(
                             id: session, instructions: instructions, model: model
@@ -1323,7 +1324,7 @@ struct BrainAfmBridge {
         return tier
     }
 
-    /// One MLX turn inside the slot's gate: stream fragments as deltas,
+    /// One MLX turn on the `turns` lane: stream fragments as deltas,
     /// emit exactly one terminal event, append the pair to the store at the
     /// FINAL (the append law — a cancelled or failed turn adds nothing).
     /// The MLX tier has no guided-generation schema, so the final's
@@ -1386,8 +1387,8 @@ struct BrainAfmBridge {
 
     /// One turn on an existing session: plan (which may refuse BEFORE the
     /// request leaves), stream snapshots as incremental deltas, emit exactly
-    /// one terminal event. Runs inside the session's gate — serialized by
-    /// construction.
+    /// one terminal event. Runs on the `turns` lane, after the one before
+    /// it has ended.
     ///
     /// THE GUIDED BRANCH (round-14 Arm A): a turn that carried the wire
     /// `schema` generates against the RUNTIME schema instead of the

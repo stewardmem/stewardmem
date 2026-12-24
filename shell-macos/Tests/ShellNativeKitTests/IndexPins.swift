@@ -5,11 +5,15 @@ import Testing
 
 @testable import ShellNativeKit
 
-private final class Shelf: RecordIndex {
+final class Shelf: RecordIndex {
     let acts = Mutex<[String]>([])
     let failing: NSError?
+    let rows: [String]
 
-    init(failing: NSError? = nil) { self.failing = failing }
+    init(failing: NSError? = nil, rows: [String] = []) {
+        self.failing = failing
+        self.rows = rows
+    }
 
     private func act(_ name: String) throws {
         if let failing { throw failing }
@@ -19,6 +23,7 @@ private final class Shelf: RecordIndex {
     func keep(_ records: [RecordEntity]) async throws { try act("keep \(records.map(\.id))") }
     func remove(_ ids: [String]) async throws { try act("remove \(ids)") }
     func clear() async throws { try act("clear") }
+    func newest() async throws -> [String] { rows }
 }
 
 private func row(_ fields: [String: Any] = [:]) -> [String: Any] {
@@ -54,6 +59,22 @@ private func code(_ op: String, _ args: [String: Any], _ shelf: Shelf = Shelf())
         #expect(code("index.remove", ["ids": [42, 43]], shelf) == nil)
         #expect(code("index.clear", [:], shelf) == nil)
         #expect(shelf.acts.withLock { $0 } == ["keep [\"42\", \"43\"]", "remove [\"42\", \"43\"]", "clear"])
+    }
+
+    @Test func ten_at_most_are_suggested_and_the_newest_come_first() throws {
+        func items(_ dates: [Int: String?]) throws -> [CSSearchableItem] {
+            try dates.map { id, date in
+                let told = row(["id": String(id), "date": date ?? NSNull()])
+                return CSSearchableItem(appEntity: try #require(RecordEntity(indexed: told)))
+            }
+        }
+        let few = try items([
+            7: "2026-11-02T09:30:00Z", 42: "2026-12-02T09:30:00Z", 5: nil, 9: "2026-11-20T09:30:00Z",
+        ])
+        #expect(newest(of: few) == ["42", "9", "7"])
+        let days = (1...12).map { ($0, String(format: "2026-11-%02dT09:30:00Z", $0)) }
+        let many = try items(Dictionary(uniqueKeysWithValues: days))
+        #expect(newest(of: many) == (3...12).reversed().map(String.init))
     }
 
     @Test func rows_it_cannot_read_are_refused_and_none_is_kept() {

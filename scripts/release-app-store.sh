@@ -220,8 +220,9 @@ echo ">> building the MAS edition (mas feature, appstore overlay)…"
 # the DIRECT channel's old bundle (no entitlements) and refusing a perfect
 # MAS build. The explicit triple makes the output path the one the lane
 # verifies, and matches the direct lane's own convention.
-( cd shell && pnpm tauri build \
+( cd shell && SHELL_BUILD_DIR=build-app pnpm tauri build \
     --target aarch64-apple-darwin \
+    --config '{"build":{"frontendDist":"../build-app"}}' \
     --config src-tauri/tauri.appstore.conf.json \
     --config "$STAGE/tauri.appstore.profile.conf.json" \
     --features mas )

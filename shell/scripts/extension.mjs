@@ -13,7 +13,7 @@ import {
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { must, placeAnswers, Refusal } from './native.mjs';
+import { must, placeAnswers, Refusal, trainPhrases } from './native.mjs';
 import { machoArchs, REPO_ROOT } from './sidecar.mjs';
 
 const CORE = join(REPO_ROOT, 'shell', 'src-tauri');
@@ -149,6 +149,7 @@ function main([command, ...rest]) {
 		if (positionals.length === 1 && values.sign) {
 			const app = resolve(positionals[0]);
 			console.log(`for Siri, Shortcuts and Spotlight: ${placeAnswers({ app }).join(' ')}`);
+			trainPhrases(app);
 			const placed = place({ app, sign: values.sign });
 			console.log(`extensions placed: ${placed.join(' ') || 'none staged'}`);
 			return;
