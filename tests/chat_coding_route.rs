@@ -536,6 +536,38 @@ async fn a_disconnect_cancels_the_run_and_removes_the_copy_after_it_ends() {
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
+async fn a_disconnect_ends_a_run_whose_engine_is_silent() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let stub = stub_engine_with(&[("CODING_STUB_DELAY", "60")]).expect("the stub engine starts");
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "quiet", "root": root }]).to_string();
+    point_at(&projects, stub.addr);
+    let state = app_state().await;
+    let mut run = run_request("quiet");
+    *run.body_mut() = Body::from(
+        serde_json::json!({ "session": "quiet", "project": "quiet", "objective": "write a note" })
+            .to_string(),
+    );
+    let resp = app(state.clone()).oneshot(run).await.expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    drop(resp);
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    let gone = std::time::Instant::now();
+    while brain_server::service::chat_coding::acquire_run_slot("quiet").is_err() {
+        assert!(
+            gone.elapsed() < std::time::Duration::from_secs(10),
+            "the run went on without its reader"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(run_worktree(&root), None, "the copy is removed");
+    assert_eq!(change_sets(&state), 0, "a cancelled run files nothing");
+    assert_eq!(coding_job(&state).await["state"], "cancelled");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn cancelling_its_job_stops_a_live_run_and_files_nothing() {
     use tokio_stream::StreamExt;
     let (_lock, _env) = CodingEnv::set("[]", None);

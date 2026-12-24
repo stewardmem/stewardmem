@@ -13,6 +13,8 @@ use brain_server::pool::SqliteConnectionManager;
 use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
@@ -148,29 +150,63 @@ async fn state_with_memory(dir: &tempfile::TempDir) -> Arc<AppState> {
     state
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[allow(clippy::await_holding_lock)]
-async fn a_closed_page_cancels_a_turn_that_is_still_silent() {
-    let (_lane, _tier) = common::chat_tier::set_chat_model(Some(""));
-    helper();
-    let dir = tempfile::tempdir().expect("dir");
-    let state = state_with_memory(&dir).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
+async fn page_that_asked(state: Arc<AppState>, session: &str) -> (TcpStream, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let kernel = listener.local_addr().expect("addr");
-    let serving = tokio::spawn(async move { axum::serve(listener, app(state)).await });
-
-    let mut page = tokio::net::TcpStream::connect(kernel)
-        .await
-        .expect("connect");
-    let body = asked("silent");
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("serves");
+    });
+    let mut page = TcpStream::connect(kernel).await.expect("connect");
+    let body = asked(session);
     let request = format!(
         "POST /chat/turns HTTP/1.1\r\nhost: {kernel}\r\nauthorization: Bearer {TOKEN}\r\n\
          content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     page.write_all(request.as_bytes()).await.expect("asked");
+    (page, serving)
+}
+
+struct Cascade;
+
+impl Cascade {
+    fn on() -> Self {
+        unsafe { std::env::set_var("BRAIN_CHAT_CASCADE", "1") };
+        Self
+    }
+}
+
+impl Drop for Cascade {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("BRAIN_CHAT_CASCADE") };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_closed_page_cancels_the_cascades_silent_turn() {
+    let (_lane, _tier) = common::chat_tier::set_chat_model(Some(""));
+    let _cascade = Cascade::on();
+    helper();
+    let dir = tempfile::tempdir().expect("dir");
+    let (page, serving) = page_that_asked(state_with_memory(&dir).await, "tiers").await;
+    let route = told("cascade-route-");
+    let (_, id) = route.split_once(' ').expect("the turn's id");
+    let cancel = format!("cancel {id}");
+    assert!(!seen().contains(&cancel), "an open page cancels nothing");
+
+    drop(page);
+    assert_eq!(told(&cancel), "");
+    serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_closed_page_cancels_a_turn_that_is_still_silent() {
+    let (_lane, _tier) = common::chat_tier::set_chat_model(Some(""));
+    helper();
+    let dir = tempfile::tempdir().expect("dir");
+    let (mut page, serving) = page_that_asked(state_with_memory(&dir).await, "silent").await;
     let mut read = Vec::new();
     while !String::from_utf8_lossy(&read).contains("event: grounding") {
         let more = tokio::time::timeout(PATIENCE, page.read_buf(&mut read)).await;

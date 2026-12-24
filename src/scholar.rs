@@ -765,401 +765,6 @@ pub trait SourceAdapter {
     fn fetch(&self, id: &SourceIdentifier) -> Result<SourceRecord, ScholarError>;
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scholar");
-    const FETCHED_AT: &str = "2026-11-08T00:00:00Z";
-
-    fn fixture(name: &str) -> String {
-        std::fs::read_to_string(format!("{FIXTURES}/{name}")).expect("fixture in the corpus")
-    }
-
-    fn expected(name: &str) -> Value {
-        let bytes = std::fs::read_to_string(format!("{FIXTURES}/expected/{name}.json"))
-            .expect("expected-metadata file in the corpus");
-        serde_json::from_str(&bytes).expect("expected-metadata file parses")
-    }
-
-    fn sha256_hex(bytes: &[u8]) -> String {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(bytes);
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    // ── the corpus is intact (the SHA256SUMS discipline) ─────────────────
-
-    #[test]
-    fn the_fixture_corpus_round_trips_byte_identically() {
-        let sums = std::fs::read_to_string(format!("{FIXTURES}/SHA256SUMS"))
-            .expect("SHA256SUMS in the corpus");
-        let lines = sums.lines().filter(|l| !l.trim().is_empty()).count();
-        assert!(lines >= 15, "the corpus carries the full fixture set");
-        for line in sums.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let (hex, name) = line
-                .split_once("  ")
-                .unwrap_or_else(|| panic!("SHA256SUMS line is malformed: {line}"));
-            let bytes = std::fs::read(format!("{FIXTURES}/{name}"))
-                .unwrap_or_else(|_| panic!("fixture {name} is present"));
-            assert_eq!(
-                sha256_hex(&bytes),
-                hex,
-                "{name} drifted from SHA256SUMS — the corpus is frozen at commit"
-            );
-        }
-    }
-
-    // ── the DOI normalizer (SA-6): total and single ─────────────────────
-
-    #[test]
-    fn the_doi_normalizer_strips_resolvers_and_lowercases() {
-        assert_eq!(
-            normalize_doi("10.1016/S0140-6736(97)11096-0"),
-            "10.1016/s0140-6736(97)11096-0"
-        );
-        assert_eq!(
-            normalize_doi("https://doi.org/10.1016/S0140-6736(97)11096-0"),
-            "10.1016/s0140-6736(97)11096-0"
-        );
-        assert_eq!(
-            normalize_doi("HTTP://DX.DOI.ORG/10.1016/S0140-6736(97)11096-0"),
-            "10.1016/s0140-6736(97)11096-0"
-        );
-        assert_eq!(
-            normalize_doi("doi:10.1016/S0140-6736(97)11096-0"),
-            "10.1016/s0140-6736(97)11096-0"
-        );
-        assert_eq!(
-            normalize_doi("  doi.org/10.1016/S0140-6736(97)11096-0  "),
-            "10.1016/s0140-6736(97)11096-0"
-        );
-        assert_eq!(
-            normalize_doi("https://doi.org/doi:10.1016/S0140-6736(97)11096-0"),
-            "10.1016/s0140-6736(97)11096-0"
-        );
-    }
-
-    #[test]
-    fn the_doi_normalizer_is_total() {
-        assert_eq!(normalize_doi(""), "");
-        assert_eq!(normalize_doi("   "), "");
-        assert_eq!(normalize_doi("not a doi at all"), "not a doi at all");
-        assert_eq!(normalize_doi("doi:"), "");
-        // Total means it never panics on any byte string:
-        normalize_doi("10.1016/\u{00e9}trang\u{00e8}re(97)");
-    }
-
-    // ── THE CORRECTION TRAP (SA-5's parse half) ─────────────────────────
-
-    #[test]
-    fn the_trap_fixture_floors_on_the_exact_retraction_only() {
-        let rec = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT)
-            .expect("the live-verified Crossref record parses");
-        // The record holds BOTH entries.
-        assert_eq!(
-            rec.updates.len(),
-            2,
-            "correction AND retraction are recorded"
-        );
-        let correction = rec
-            .updates
-            .iter()
-            .find(|u| u.kind == "correction")
-            .expect("the 2004 correction entry is recorded");
-        assert_eq!(
-            correction.doi.as_deref(),
-            Some("10.1016/s0140-6736(04)15715-2"),
-            "the correction entry is recorded, NOT floored"
-        );
-        // …and the floor derives ONLY from the exact retraction entry.
-        let r = rec.retraction.expect("the 2010 retraction floors");
-        assert_eq!(r.kind, RetractionKind::Retraction);
-        assert_eq!(
-            r.notice_doi.as_deref(),
-            Some("10.1016/s0140-6736(10)60175-4"),
-            "the notice DOI is the audit-grade witness field"
-        );
-        assert_eq!(r.date.as_deref(), Some("2010-02-06"));
-    }
-
-    #[test]
-    fn the_control_arm_never_floors_on_a_correction() {
-        let rec = parse_crossref_works(&fixture("cr-correction-control.json"), FETCHED_AT)
-            .expect("the control arm parses");
-        assert_eq!(rec.updates.len(), 1);
-        assert_eq!(rec.updates[0].kind, "correction");
-        assert!(
-            rec.retraction.is_none(),
-            "a corrected-but-never-retracted record NEVER floors — flooring on any \
-             updated-by entry is the trap the vocabulary exactness exists to prevent"
-        );
-    }
-
-    #[test]
-    fn expression_of_concern_is_recorded_never_floored() {
-        let rec = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT)
-            .expect("the EPMC record parses");
-        let kinds: Vec<&str> = rec.updates.iter().map(|u| u.kind.as_str()).collect();
-        assert!(
-            kinds.contains(&"Expression of concern in"),
-            "the EoC relationship is RECORDED (the honest-metadata law)"
-        );
-        assert!(
-            rec.retraction.is_some(),
-            "the pubType string floors; the EoC entry does not — its recorded kind \
-             never feeds the floor derivation"
-        );
-    }
-
-    // ── the three API shapes agree on the Wakefield record ──────────────
-
-    #[test]
-    fn all_three_api_shapes_derive_the_retraction() {
-        let epmc = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT).unwrap();
-        let cr = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT).unwrap();
-        let pm = parse_pubmed_esummary(&fixture("pm-wakefield.json"), FETCHED_AT).unwrap();
-        for rec in [&epmc, &cr, &pm] {
-            assert!(
-                rec.retraction.is_some(),
-                "{} carries the published retraction signal",
-                rec.api.as_str()
-            );
-        }
-        assert_eq!(
-            epmc.doi, cr.doi,
-            "the normalized identity agrees across lanes"
-        );
-        assert_eq!(cr.doi, pm.doi, "…in all three");
-    }
-
-    // ── the machine-checked expected-metadata contract ──────────────────
-
-    #[test]
-    fn the_expected_metadata_contract_holds_for_crossref() {
-        let e = expected("cr-wakefield");
-        let rec = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT).unwrap();
-        assert_eq!(rec.doi.as_deref(), e["expect"]["doi"].as_str());
-        let r = rec.retraction.as_ref().unwrap();
-        assert_eq!(
-            r.notice_doi.as_deref(),
-            e["expect"]["retraction_notice_doi"].as_str()
-        );
-        assert_eq!(r.date.as_deref(), e["expect"]["retraction_date"].as_str());
-        assert_eq!(
-            rec.updates.len(),
-            e["expect"]["updates_recorded"].as_u64().unwrap() as usize
-        );
-    }
-
-    #[test]
-    fn the_expected_metadata_contract_holds_for_epmc() {
-        let e = expected("epmc-wakefield");
-        let rec = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT).unwrap();
-        assert_eq!(rec.doi.as_deref(), e["expect"]["doi"].as_str());
-        assert_eq!(rec.pmid.as_deref(), e["expect"]["pmid"].as_str());
-        assert_eq!(
-            rec.license, None,
-            "license is ABSENT on non-OA — Option, never assumed"
-        );
-        assert_eq!(rec.open_access, Some(false));
-        assert_eq!(
-            rec.updates.len(),
-            e["expect"]["updates_recorded"].as_u64().unwrap() as usize
-        );
-        let retraction_in: Vec<&str> = rec
-            .updates
-            .iter()
-            .filter(|u| u.kind == "Retraction in")
-            .filter_map(|u| u.doi.as_deref())
-            .collect();
-        let want: Vec<&str> = e["expect"]["retraction_in_dois"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        assert_eq!(retraction_in, want, "the EPMC notice DOIs are recorded");
-        assert!(rec.retraction.is_some());
-    }
-
-    #[test]
-    fn the_expected_metadata_contract_holds_for_clean_records() {
-        let oa = parse_epmc_core(&fixture("epmc-clean-oa.json"), FETCHED_AT).unwrap();
-        assert_eq!(
-            oa.license.as_deref(),
-            Some("cc by"),
-            "the OA shape carries the license"
-        );
-        assert_eq!(oa.open_access, Some(true));
-        assert!(oa.retraction.is_none());
-        assert!(oa.updates.is_empty());
-        assert!(oa.fulltext_url.is_some(), "the OA copy's URL is recorded");
-
-        let noa = parse_epmc_core(&fixture("epmc-clean-noa.json"), FETCHED_AT).unwrap();
-        assert_eq!(noa.license, None, "the non-OA shape carries NO license");
-        assert_eq!(noa.open_access, Some(false));
-        assert!(noa.retraction.is_none());
-
-        let pm = parse_pubmed_esummary(&fixture("pm-clean.json"), FETCHED_AT).unwrap();
-        assert!(pm.retraction.is_none());
-        assert_eq!(
-            pm.pmid.as_deref(),
-            Some("35476794"),
-            "the first uid is the fetch target"
-        );
-    }
-
-    #[test]
-    fn the_expected_metadata_contract_holds_for_the_esearch_leg() {
-        let e = expected("pm-esearch-wakefield");
-        let uids = parse_pubmed_esearch(&fixture("pm-esearch-wakefield.json"))
-            .expect("the esearch response parses");
-        assert_eq!(uids.len(), e["expect"]["count"].as_u64().unwrap() as usize);
-        let want: Vec<&str> = e["expect"]["uids"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        assert_eq!(uids, want, "the DOI term resolves to the Wakefield uid");
-    }
-
-    // ── named refusals over the malformed set ───────────────────────────
-
-    #[test]
-    fn malformed_json_is_refused_by_name() {
-        let err = parse_epmc_core(&fixture("malformed-raw-bytes.json"), FETCHED_AT).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "scholar_malformed_json: europepmc response is not valid JSON"
-        );
-        let err =
-            parse_epmc_core(&fixture("malformed-epmc-truncated.json"), FETCHED_AT).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "scholar_malformed_json: europepmc response is not valid JSON"
-        );
-        let err =
-            parse_crossref_works(&fixture("malformed-raw-bytes.json"), FETCHED_AT).unwrap_err();
-        assert!(
-            err.to_string()
-                .starts_with("scholar_malformed_json: crossref")
-        );
-    }
-
-    #[test]
-    fn wrong_schema_is_refused_by_name() {
-        let err = parse_epmc_core(&fixture("wrong-schema-epmc.json"), FETCHED_AT).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "scholar_wrong_schema: europepmc response has no resultList.result[0]"
-        );
-        let err =
-            parse_crossref_works(&fixture("wrong-schema-crossref.json"), FETCHED_AT).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "scholar_wrong_schema: crossref response has no message.DOI"
-        );
-        let err =
-            parse_pubmed_esummary(&fixture("wrong-schema-pubmed.json"), FETCHED_AT).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "scholar_wrong_schema: pubmed response has no result[uid]"
-        );
-    }
-
-    #[test]
-    fn empty_envelopes_are_refused_by_name() {
-        let err = parse_epmc_core(
-            r#"{"hitCount": 0, "resultList": {"result": []}}"#,
-            FETCHED_AT,
-        )
-        .unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "scholar_empty_result: europepmc response carries no records"
-        );
-    }
-
-    // ── the 429 transcript (the backoff pin's input, plan S2) ───────────
-    #[test]
-    fn the_429_transcript_parses_and_is_honestly_synthetic() {
-        let t = expected_data(&fixture("transcript-429.json"));
-        assert_eq!(t["status"].as_u64(), Some(429));
-        assert_eq!(t["headers"]["retry-after"].as_str(), Some("1"));
-        assert!(
-            t["transcript"].as_str().unwrap().contains("SYNTHETIC"),
-            "the transcript marks its own provenance: a live 429 was not triggered \
-             (proving one would violate the rate etiquette)"
-        );
-    }
-
-    fn expected_data(v: &str) -> Value {
-        serde_json::from_str(v).expect("the transcript parses")
-    }
-
-    // ── the status line (the rendered body's deterministic view) ────────
-
-    #[test]
-    fn the_status_line_carries_the_notice_doi_when_the_witness_supplies_it() {
-        let rec = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT).unwrap();
-        assert_eq!(
-            rec.status_line().as_deref(),
-            Some("Retracted: 2010-02-06 — notice DOI 10.1016/s0140-6736(10)60175-4")
-        );
-    }
-
-    #[test]
-    fn the_status_line_degrades_honestly_without_the_witness() {
-        let rec = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT).unwrap();
-        assert_eq!(
-            rec.status_line().as_deref(),
-            Some("Retracted: date unknown"),
-            "the EPMC flag carries no notice DOI or date — the honest degrade, \
-             never an invented field"
-        );
-        let clean = parse_epmc_core(&fixture("epmc-clean-oa.json"), FETCHED_AT).unwrap();
-        assert!(clean.status_line().is_none());
-    }
-
-    // ── the adapter contract's trait shape compiles over a replay ───────
-
-    struct ReplayCrossref;
-    impl SourceAdapter for ReplayCrossref {
-        fn api(&self) -> SourceApi {
-            SourceApi::Crossref
-        }
-        fn fetch(&self, id: &SourceIdentifier) -> Result<SourceRecord, ScholarError> {
-            match id {
-                SourceIdentifier::Doi(d) if normalize_doi(d) == "10.1016/s0140-6736(97)11096-0" => {
-                    parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT)
-                }
-                _ => Err(ScholarError::EmptyResult { api: "crossref" }),
-            }
-        }
-    }
-
-    #[test]
-    fn the_adapter_trait_fetches_over_the_replay_path() {
-        let a = ReplayCrossref;
-        let rec = a
-            .fetch(&SourceIdentifier::Doi(
-                "HTTPS://DOI.ORG/10.1016/S0140-6736(97)11096-0".into(),
-            ))
-            .expect("the replay fetch resolves the normalized identity");
-        assert_eq!(rec.api, SourceApi::Crossref);
-        assert!(rec.retraction.is_some());
-    }
-}
-
 // ── S2: the client layer — the allowlist-pinned transport ────────────────
 
 use std::time::Duration;
@@ -1847,5 +1452,400 @@ pub fn merge_witness(primary: SourceRecord, witness: SourceRecord) -> SourceReco
         retraction,
         fetched_at: primary.fetched_at,
         api: primary.api,
+    }
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scholar");
+    const FETCHED_AT: &str = "2026-11-08T00:00:00Z";
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{FIXTURES}/{name}")).expect("fixture in the corpus")
+    }
+
+    fn expected(name: &str) -> Value {
+        let bytes = std::fs::read_to_string(format!("{FIXTURES}/expected/{name}.json"))
+            .expect("expected-metadata file in the corpus");
+        serde_json::from_str(&bytes).expect("expected-metadata file parses")
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(bytes);
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    // ── the corpus is intact (the SHA256SUMS discipline) ─────────────────
+
+    #[test]
+    fn the_fixture_corpus_round_trips_byte_identically() {
+        let sums = std::fs::read_to_string(format!("{FIXTURES}/SHA256SUMS"))
+            .expect("SHA256SUMS in the corpus");
+        let lines = sums.lines().filter(|l| !l.trim().is_empty()).count();
+        assert!(lines >= 15, "the corpus carries the full fixture set");
+        for line in sums.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (hex, name) = line
+                .split_once("  ")
+                .unwrap_or_else(|| panic!("SHA256SUMS line is malformed: {line}"));
+            let bytes = std::fs::read(format!("{FIXTURES}/{name}"))
+                .unwrap_or_else(|_| panic!("fixture {name} is present"));
+            assert_eq!(
+                sha256_hex(&bytes),
+                hex,
+                "{name} drifted from SHA256SUMS — the corpus is frozen at commit"
+            );
+        }
+    }
+
+    // ── the DOI normalizer (SA-6): total and single ─────────────────────
+
+    #[test]
+    fn the_doi_normalizer_strips_resolvers_and_lowercases() {
+        assert_eq!(
+            normalize_doi("10.1016/S0140-6736(97)11096-0"),
+            "10.1016/s0140-6736(97)11096-0"
+        );
+        assert_eq!(
+            normalize_doi("https://doi.org/10.1016/S0140-6736(97)11096-0"),
+            "10.1016/s0140-6736(97)11096-0"
+        );
+        assert_eq!(
+            normalize_doi("HTTP://DX.DOI.ORG/10.1016/S0140-6736(97)11096-0"),
+            "10.1016/s0140-6736(97)11096-0"
+        );
+        assert_eq!(
+            normalize_doi("doi:10.1016/S0140-6736(97)11096-0"),
+            "10.1016/s0140-6736(97)11096-0"
+        );
+        assert_eq!(
+            normalize_doi("  doi.org/10.1016/S0140-6736(97)11096-0  "),
+            "10.1016/s0140-6736(97)11096-0"
+        );
+        assert_eq!(
+            normalize_doi("https://doi.org/doi:10.1016/S0140-6736(97)11096-0"),
+            "10.1016/s0140-6736(97)11096-0"
+        );
+    }
+
+    #[test]
+    fn the_doi_normalizer_is_total() {
+        assert_eq!(normalize_doi(""), "");
+        assert_eq!(normalize_doi("   "), "");
+        assert_eq!(normalize_doi("not a doi at all"), "not a doi at all");
+        assert_eq!(normalize_doi("doi:"), "");
+        // Total means it never panics on any byte string:
+        normalize_doi("10.1016/\u{00e9}trang\u{00e8}re(97)");
+    }
+
+    // ── THE CORRECTION TRAP (SA-5's parse half) ─────────────────────────
+
+    #[test]
+    fn the_trap_fixture_floors_on_the_exact_retraction_only() {
+        let rec = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT)
+            .expect("the live-verified Crossref record parses");
+        // The record holds BOTH entries.
+        assert_eq!(
+            rec.updates.len(),
+            2,
+            "correction AND retraction are recorded"
+        );
+        let correction = rec
+            .updates
+            .iter()
+            .find(|u| u.kind == "correction")
+            .expect("the 2004 correction entry is recorded");
+        assert_eq!(
+            correction.doi.as_deref(),
+            Some("10.1016/s0140-6736(04)15715-2"),
+            "the correction entry is recorded, NOT floored"
+        );
+        // …and the floor derives ONLY from the exact retraction entry.
+        let r = rec.retraction.expect("the 2010 retraction floors");
+        assert_eq!(r.kind, RetractionKind::Retraction);
+        assert_eq!(
+            r.notice_doi.as_deref(),
+            Some("10.1016/s0140-6736(10)60175-4"),
+            "the notice DOI is the audit-grade witness field"
+        );
+        assert_eq!(r.date.as_deref(), Some("2010-02-06"));
+    }
+
+    #[test]
+    fn the_control_arm_never_floors_on_a_correction() {
+        let rec = parse_crossref_works(&fixture("cr-correction-control.json"), FETCHED_AT)
+            .expect("the control arm parses");
+        assert_eq!(rec.updates.len(), 1);
+        assert_eq!(rec.updates[0].kind, "correction");
+        assert!(
+            rec.retraction.is_none(),
+            "a corrected-but-never-retracted record NEVER floors — flooring on any \
+             updated-by entry is the trap the vocabulary exactness exists to prevent"
+        );
+    }
+
+    #[test]
+    fn expression_of_concern_is_recorded_never_floored() {
+        let rec = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT)
+            .expect("the EPMC record parses");
+        let kinds: Vec<&str> = rec.updates.iter().map(|u| u.kind.as_str()).collect();
+        assert!(
+            kinds.contains(&"Expression of concern in"),
+            "the EoC relationship is RECORDED (the honest-metadata law)"
+        );
+        assert!(
+            rec.retraction.is_some(),
+            "the pubType string floors; the EoC entry does not — its recorded kind \
+             never feeds the floor derivation"
+        );
+    }
+
+    // ── the three API shapes agree on the Wakefield record ──────────────
+
+    #[test]
+    fn all_three_api_shapes_derive_the_retraction() {
+        let epmc = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT).unwrap();
+        let cr = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT).unwrap();
+        let pm = parse_pubmed_esummary(&fixture("pm-wakefield.json"), FETCHED_AT).unwrap();
+        for rec in [&epmc, &cr, &pm] {
+            assert!(
+                rec.retraction.is_some(),
+                "{} carries the published retraction signal",
+                rec.api.as_str()
+            );
+        }
+        assert_eq!(
+            epmc.doi, cr.doi,
+            "the normalized identity agrees across lanes"
+        );
+        assert_eq!(cr.doi, pm.doi, "…in all three");
+    }
+
+    // ── the machine-checked expected-metadata contract ──────────────────
+
+    #[test]
+    fn the_expected_metadata_contract_holds_for_crossref() {
+        let e = expected("cr-wakefield");
+        let rec = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT).unwrap();
+        assert_eq!(rec.doi.as_deref(), e["expect"]["doi"].as_str());
+        let r = rec.retraction.as_ref().unwrap();
+        assert_eq!(
+            r.notice_doi.as_deref(),
+            e["expect"]["retraction_notice_doi"].as_str()
+        );
+        assert_eq!(r.date.as_deref(), e["expect"]["retraction_date"].as_str());
+        assert_eq!(
+            rec.updates.len(),
+            e["expect"]["updates_recorded"].as_u64().unwrap() as usize
+        );
+    }
+
+    #[test]
+    fn the_expected_metadata_contract_holds_for_epmc() {
+        let e = expected("epmc-wakefield");
+        let rec = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT).unwrap();
+        assert_eq!(rec.doi.as_deref(), e["expect"]["doi"].as_str());
+        assert_eq!(rec.pmid.as_deref(), e["expect"]["pmid"].as_str());
+        assert_eq!(
+            rec.license, None,
+            "license is ABSENT on non-OA — Option, never assumed"
+        );
+        assert_eq!(rec.open_access, Some(false));
+        assert_eq!(
+            rec.updates.len(),
+            e["expect"]["updates_recorded"].as_u64().unwrap() as usize
+        );
+        let retraction_in: Vec<&str> = rec
+            .updates
+            .iter()
+            .filter(|u| u.kind == "Retraction in")
+            .filter_map(|u| u.doi.as_deref())
+            .collect();
+        let want: Vec<&str> = e["expect"]["retraction_in_dois"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(retraction_in, want, "the EPMC notice DOIs are recorded");
+        assert!(rec.retraction.is_some());
+    }
+
+    #[test]
+    fn the_expected_metadata_contract_holds_for_clean_records() {
+        let oa = parse_epmc_core(&fixture("epmc-clean-oa.json"), FETCHED_AT).unwrap();
+        assert_eq!(
+            oa.license.as_deref(),
+            Some("cc by"),
+            "the OA shape carries the license"
+        );
+        assert_eq!(oa.open_access, Some(true));
+        assert!(oa.retraction.is_none());
+        assert!(oa.updates.is_empty());
+        assert!(oa.fulltext_url.is_some(), "the OA copy's URL is recorded");
+
+        let noa = parse_epmc_core(&fixture("epmc-clean-noa.json"), FETCHED_AT).unwrap();
+        assert_eq!(noa.license, None, "the non-OA shape carries NO license");
+        assert_eq!(noa.open_access, Some(false));
+        assert!(noa.retraction.is_none());
+
+        let pm = parse_pubmed_esummary(&fixture("pm-clean.json"), FETCHED_AT).unwrap();
+        assert!(pm.retraction.is_none());
+        assert_eq!(
+            pm.pmid.as_deref(),
+            Some("35476794"),
+            "the first uid is the fetch target"
+        );
+    }
+
+    #[test]
+    fn the_expected_metadata_contract_holds_for_the_esearch_leg() {
+        let e = expected("pm-esearch-wakefield");
+        let uids = parse_pubmed_esearch(&fixture("pm-esearch-wakefield.json"))
+            .expect("the esearch response parses");
+        assert_eq!(uids.len(), e["expect"]["count"].as_u64().unwrap() as usize);
+        let want: Vec<&str> = e["expect"]["uids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(uids, want, "the DOI term resolves to the Wakefield uid");
+    }
+
+    // ── named refusals over the malformed set ───────────────────────────
+
+    #[test]
+    fn malformed_json_is_refused_by_name() {
+        let err = parse_epmc_core(&fixture("malformed-raw-bytes.json"), FETCHED_AT).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "scholar_malformed_json: europepmc response is not valid JSON"
+        );
+        let err =
+            parse_epmc_core(&fixture("malformed-epmc-truncated.json"), FETCHED_AT).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "scholar_malformed_json: europepmc response is not valid JSON"
+        );
+        let err =
+            parse_crossref_works(&fixture("malformed-raw-bytes.json"), FETCHED_AT).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("scholar_malformed_json: crossref")
+        );
+    }
+
+    #[test]
+    fn wrong_schema_is_refused_by_name() {
+        let err = parse_epmc_core(&fixture("wrong-schema-epmc.json"), FETCHED_AT).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "scholar_wrong_schema: europepmc response has no resultList.result[0]"
+        );
+        let err =
+            parse_crossref_works(&fixture("wrong-schema-crossref.json"), FETCHED_AT).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "scholar_wrong_schema: crossref response has no message.DOI"
+        );
+        let err =
+            parse_pubmed_esummary(&fixture("wrong-schema-pubmed.json"), FETCHED_AT).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "scholar_wrong_schema: pubmed response has no result[uid]"
+        );
+    }
+
+    #[test]
+    fn empty_envelopes_are_refused_by_name() {
+        let err = parse_epmc_core(
+            r#"{"hitCount": 0, "resultList": {"result": []}}"#,
+            FETCHED_AT,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "scholar_empty_result: europepmc response carries no records"
+        );
+    }
+
+    // ── the 429 transcript (the backoff pin's input, plan S2) ───────────
+    #[test]
+    fn the_429_transcript_parses_and_is_honestly_synthetic() {
+        let t = expected_data(&fixture("transcript-429.json"));
+        assert_eq!(t["status"].as_u64(), Some(429));
+        assert_eq!(t["headers"]["retry-after"].as_str(), Some("1"));
+        assert!(
+            t["transcript"].as_str().unwrap().contains("SYNTHETIC"),
+            "the transcript marks its own provenance: a live 429 was not triggered \
+             (proving one would violate the rate etiquette)"
+        );
+    }
+
+    fn expected_data(v: &str) -> Value {
+        serde_json::from_str(v).expect("the transcript parses")
+    }
+
+    // ── the status line (the rendered body's deterministic view) ────────
+
+    #[test]
+    fn the_status_line_carries_the_notice_doi_when_the_witness_supplies_it() {
+        let rec = parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT).unwrap();
+        assert_eq!(
+            rec.status_line().as_deref(),
+            Some("Retracted: 2010-02-06 — notice DOI 10.1016/s0140-6736(10)60175-4")
+        );
+    }
+
+    #[test]
+    fn the_status_line_degrades_honestly_without_the_witness() {
+        let rec = parse_epmc_core(&fixture("epmc-wakefield-core.json"), FETCHED_AT).unwrap();
+        assert_eq!(
+            rec.status_line().as_deref(),
+            Some("Retracted: date unknown"),
+            "the EPMC flag carries no notice DOI or date — the honest degrade, \
+             never an invented field"
+        );
+        let clean = parse_epmc_core(&fixture("epmc-clean-oa.json"), FETCHED_AT).unwrap();
+        assert!(clean.status_line().is_none());
+    }
+
+    // ── the adapter contract's trait shape compiles over a replay ───────
+
+    struct ReplayCrossref;
+    impl SourceAdapter for ReplayCrossref {
+        fn api(&self) -> SourceApi {
+            SourceApi::Crossref
+        }
+        fn fetch(&self, id: &SourceIdentifier) -> Result<SourceRecord, ScholarError> {
+            match id {
+                SourceIdentifier::Doi(d) if normalize_doi(d) == "10.1016/s0140-6736(97)11096-0" => {
+                    parse_crossref_works(&fixture("cr-wakefield.json"), FETCHED_AT)
+                }
+                _ => Err(ScholarError::EmptyResult { api: "crossref" }),
+            }
+        }
+    }
+
+    #[test]
+    fn the_adapter_trait_fetches_over_the_replay_path() {
+        let a = ReplayCrossref;
+        let rec = a
+            .fetch(&SourceIdentifier::Doi(
+                "HTTPS://DOI.ORG/10.1016/S0140-6736(97)11096-0".into(),
+            ))
+            .expect("the replay fetch resolves the normalized identity");
+        assert_eq!(rec.api, SourceApi::Crossref);
+        assert!(rec.retraction.is_some());
     }
 }

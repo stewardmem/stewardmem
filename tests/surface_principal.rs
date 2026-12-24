@@ -12,7 +12,7 @@ mod bundled_kernel;
 #[path = "common/signed_app.rs"]
 mod signed_app;
 use signed_app::{
-    TestServer, admin_token, ask, assert_gated, build_server, call, code, person_token,
+    TestServer, admin_token, ask, assert_gated, build_server, call, code, mint, person_token,
 };
 
 const SURFACE: &str = "stewardmem-surface";
@@ -159,6 +159,52 @@ async fn the_four_routes_find_read_and_save() {
         .expect("count")
     };
     assert_eq!((count("proposals"), count("knowledge")), (1, 0));
+}
+
+#[tokio::test]
+async fn the_same_note_sent_again_is_answered_with_its_waiting_proposal() {
+    async fn save(srv: &TestServer, token: &str, text: &str) -> i64 {
+        let note = json!({ "body": { "text": text } });
+        let (status, saved) = call(srv, token, "POST", "/ump/remember", note).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+        saved["proposal_id"].as_i64().expect("a proposal id")
+    }
+    let srv = build_server();
+    let waiting = || -> i64 {
+        let conn = srv.state.pool.get().expect("conn");
+        conn.query_row(
+            "SELECT COUNT(*) FROM proposals WHERE status = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count")
+    };
+    let token = surface(&srv);
+    let mut alerts = srv.state.alert_events.subscribe();
+    let (first, again) = tokio::join!(
+        save(&srv, &token, "Plant the beans in May."),
+        save(&srv, &token, "  Plant the beans in May.\n"),
+    );
+    assert_eq!((first, waiting()), (again, 1));
+    let mut told = Vec::new();
+    while let Ok(alert) = alerts.try_recv() {
+        told.push(alert);
+    }
+    assert_eq!(told.len(), 2, "the reviewer is told once: {told:?}");
+
+    let other = save(&srv, &token, "Plant the beans in June.").await;
+    assert_ne!(other, first);
+    let someone = granted(&srv, "phone-2", "surface", Some("/ump/remember"));
+    let theirs = save(&srv, &someone, "Plant the beans in May.").await;
+    assert_ne!(theirs, first, "another sender's note is another proposal");
+
+    let path = format!("/proposals/{first}/reject");
+    let reviewer = mint(&srv, "ada-jti", "ada", &["write:global/global"], &["admin"]);
+    let (status, said) = call(&srv, &reviewer, "POST", &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let after = save(&srv, &token, "Plant the beans in May.").await;
+    assert_ne!(after, first, "a decided proposal is not reopened");
+    assert_eq!(waiting(), 3);
 }
 
 #[tokio::test]

@@ -13,6 +13,9 @@ machine-readable contract is at **`GET /openapi.yaml`** at runtime and
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/` · `/app/*` | The shell SPA, served from `BRAIN_CLIENT_DIST` (default `shell/build`; the installer pins the repo-absolute path). `/` redirects to `/app/` (static asset surface — the JSON API routes are unaffected) |
+| GET | `/app/{*path}` | One file of that build; a path without a file answers the shell's `index.html`, so a deep link opens the page. Public, like every `/app` path below: static files, not part of the JSON contract in `openapi.yaml` |
+| GET | `/app/boot.json` · `/app/boot.js` · `/app/boot.pub` | The signed boot: the manifest of the build's files with their SHA-256 (`sig` and `kid` when an operator key is configured), the loader that checks it and refuses to load on any failure, and the raw Ed25519 public key (`404` without one) |
+| GET | `/app/sw.js` · `/app/sw-register.js` | The service worker and the script that registers it, both served from the binary |
 | GET | `/health` | Liveness probe (minimal `{status, version}`; detail on `/health/db`) |
 | GET | `/ready` | Readiness probe for load balancers; includes the redacted `gdl_provider` posture (`disabled`, `configured`, or `invalid`; invalid is `NOT_READY`) |
 | GET | `/health/db` | Admin-gated detail (v1.28.70: the full body — capacity, pool, hardening, model, otel, DPO, concurrency, durability, rerank echo (CG-12: `off`/`loading`/`ready`/`failed` + the model actually loaded + `top_n`) — is operator telemetry); a Read credential gets the reduced probe `{status, version, db_ok}`; Read-only dashboards add the admin credential for the full body |
@@ -179,7 +182,7 @@ reviewed act.
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/parcels/export` | Build + sign a parcel of a domain's approved knowledge (Admin). Only promoted (non-quarantined) rows leave; residency stamps are copied read-only; signed with the UMP operator key; the export crossing is ledgered + audited in-tx. `400 parcel_too_large` over the 500-row cap; `409 operator_key_missing` without a key |
+| POST | `/parcels/export` | Build + sign a parcel of a domain's approved knowledge (Admin). Only promoted (non-quarantined) rows leave; a record marked `consent.exportable: false` stays home for every caller and is in neither the manifest nor `row_count`; residency stamps are copied read-only; signed with the UMP operator key; the export crossing is ledgered + audited in-tx. `400 parcel_too_large` over the 500-row cap; `409 operator_key_missing` without a key |
 | POST | `/parcels/import` | Verify-then-import: signature checked BEFORE any write (`400 parcel_unsigned` / `parcel_tampered`). Since v1.28.67 "Pin" the publisher is NAMED, always: `expected_signer` is REQUIRED (missing → `400 signer_required`), and with a local operator key an `expected_signer` aliasing OUR did on a foreign-produced parcel refuses `409 signer_alias` — no one imports parcels "from us" that we did not produce. Rows land as PENDING proposals stamped with the TARGET domain — never direct knowledge writes — deduplicated by content hash against the domain's knowledge plus its own and global pendings; injection-screened rows refused and counted. Ledger + audit in-tx |
 | GET | `/parcels` | The parcel ledger: direction (in/out), hash, signer did, row count, reviewer — bounded (`limit` ≤ 200) |
 
@@ -208,7 +211,7 @@ packs do not ride the envelope.
 | GET | `/ump/memory/{id}` | Read one record with on-read integrity re-verification |
 | GET | `/ump/manifest` | The current records as `{ids: [{id, updated}], withheld, next_cursor}`, at most 1,000 a page (`cursor`, `limit`). `updated` changes whenever the record's file would. A forgotten, replaced or expired record is not listed; `withheld` counts the ones on the page that the caller may not read or that are marked not exportable |
 | GET | `/ump/file/{id}` | One current record as a Markdown file: `{id, name, content}`. The title is the heading, the record's id is the last line, and there is no front matter. `record_withheld` when it is held back from the caller |
-| GET | `/ump/subscribe` | SSE broadcast of memory events |
+| GET | `/ump/subscribe` | SSE broadcast of memory events: one `{kind, id}` event per write or per batch, whatever route made it. `kind` is `remember` (a record became live), `revise` (one changed) or `forget` (one left); `id` is `0` when the act names a whole group |
 | POST | `/ump/audit` · GET `/ump/audit/verify` | UMP-scoped audit row family + chain verification. Since v1.28.67 "Pin" the verify response carries the additive `integrity` census `{verified, signed, hash_only}` over the UMP record population under the current serve posture, plus `note: hash_only_records_present` when the operator key exists and hash-only records were seen (visibility, not gating) |
 
 ---

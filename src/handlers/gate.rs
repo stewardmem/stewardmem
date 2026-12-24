@@ -80,6 +80,8 @@ pub struct ProposalResponse {
     pub novelty: f32,
     pub conflict_with: Option<i64>,
     pub salience: f32,
+    #[serde(skip)]
+    pub already_waiting: bool,
 }
 
 /// `POST /ingest/proposal` — queue a scored candidate. No `knowledge` row is
@@ -299,6 +301,10 @@ pub(crate) async fn create_proposal_as(
         );
         span.record("principal", super::recall::principal_label(&principal));
         span.record("domain", crate::otel::sanitize_span_attribute(&domain));
+    }
+
+    if resp.already_waiting {
+        return Ok(resp);
     }
 
     // alert the console a candidate is awaiting review
@@ -684,44 +690,55 @@ pub(crate) fn create_proposal_core(
     } else {
         req.source.as_deref()
     };
-    let id = crate::service::review::insert_proposal(
-        conn,
-        &crate::service::review::NewProposal {
-            kind: &req.kind,
-            content: &content_for_task,
-            source: effective_source,
-            authority: req.authority,
-            observed_at: req.observed_at,
-            novelty,
-            conflict_with,
-            salience,
-            created_at: now,
-            source_prompt: req
-                .source_prompt
-                .as_deref()
-                .map(crate::gate::screen_source_prompt)
-                .as_deref(),
-            owner,
-            lint_json: lint_json.as_deref(),
-            // the SAME label the write was authorized against — the
-            // queue scopes by this value (Triage).
-            domain: &row_domain,
-            title: row_title.as_deref(),
-            // the PATH-ASSIGNED marker: the calling context's stamp, never
-            // the request body (the wire carries no such field).
-            derived_from: stamp.origin.as_str(),
-            producer_ref: stamp.producer_ref.as_deref(),
-        },
-    )
+    let source_prompt = req
+        .source_prompt
+        .as_deref()
+        .map(crate::gate::screen_source_prompt);
+    let candidate = crate::service::review::NewProposal {
+        kind: &req.kind,
+        content: &content_for_task,
+        source: effective_source,
+        authority: req.authority,
+        observed_at: req.observed_at,
+        novelty,
+        conflict_with,
+        salience,
+        created_at: now,
+        source_prompt: source_prompt.as_deref(),
+        owner,
+        lint_json: lint_json.as_deref(),
+        // the SAME label the write was authorized against — the
+        // queue scopes by this value (Triage).
+        domain: &row_domain,
+        title: row_title.as_deref(),
+        // the PATH-ASSIGNED marker: the calling context's stamp, never
+        // the request body (the wire carries no such field).
+        derived_from: stamp.origin.as_str(),
+        producer_ref: stamp.producer_ref.as_deref(),
+    };
+    let queued = if owner.is_some() && !is_appeal && !is_customer_request {
+        crate::service::review::insert_proposal_once(conn, &candidate)
+    } else {
+        crate::service::review::insert_proposal(conn, &candidate).map(|id| {
+            crate::service::review::QueuedProposal {
+                id,
+                novelty,
+                conflict_with,
+                salience,
+                waiting: false,
+            }
+        })
+    }
     .map_err(|e| HandlerError::internal(e.to_string()))?;
 
     Ok((
         ProposalResponse {
-            id,
+            id: queued.id,
             status: "pending",
-            novelty,
-            conflict_with,
-            salience,
+            novelty: queued.novelty,
+            conflict_with: queued.conflict_with,
+            salience: queued.salience,
+            already_waiting: queued.waiting,
         },
         screen_res,
     ))
@@ -1968,6 +1985,7 @@ pub async fn approve_proposal(
             // row and bind it. Tracked explicitly so a link-only approval cannot
             // claim an edge it did not create.
             let promoted: Option<i64>;
+            let mut live = false;
             let chunk_id = if crate::workflow::kcs::KIND_LINK_ONLY == kind {
                 promoted = None;
                 article.ok_or_else(|| {
@@ -2018,6 +2036,7 @@ pub async fn approve_proposal(
                 )
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
                 promoted = Some(new_id);
+                live = flagged == 0;
                 new_id
             };
             crate::service::gate::case_article_link(&tx, &case_ref, chunk_id, action, now_ts)
@@ -2055,6 +2074,9 @@ pub async fn approve_proposal(
             }
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+            if live {
+                super::ump_ops::publish(&alert_state, "remember", chunk_id);
+            }
             return Ok(serde_json::json!({
                 "id": chunk_id,
                 "status": "approved",
@@ -2211,6 +2233,11 @@ pub async fn approve_proposal(
 
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if q.supersedes.is_some() {
+            super::ump_ops::publish(&alert_state, "revise", chunk_id);
+        } else if flagged == 0 {
+            super::ump_ops::publish(&alert_state, "remember", chunk_id);
+        }
 
         // Art.14 oversight evidence, linked through a fresh Art.12 decision
         // record. Best-effort (the approval itself is already committed);
@@ -3132,9 +3159,12 @@ pub async fn purge(
     let now = jiff::Timestamp::now().as_second();
     let ids = req.ids;
     let owner = req.owner;
+    let events = Arc::clone(&state);
     let counts = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
+        let named = ids.first().copied().unwrap_or(super::ump_ops::MANY);
         crate::service::lifecycle::purge::purge_targets(&mut conn, ids, owner.as_deref(), now)
+            .inspect(|_| super::ump_ops::publish(&events, "forget", named))
             .map_err(|e| match e {
                 crate::service::lifecycle::purge::LifecyclePurgeError::NoMatch => {
                     HandlerError::not_found("no matching chunks to purge")
@@ -3302,7 +3332,7 @@ pub async fn export(
         let (kept_edges, dropped_edges): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
             std::mem::take(&mut edges)
                 .into_iter()
-                .partition(|e| e["knowledge_id"].as_i64().is_none_or(&shown));
+                .partition(|e| e["knowledge_id"].as_i64().is_none_or(shown));
         let ends = |edges: &[serde_json::Value]| -> std::collections::HashSet<i64> {
             edges
                 .iter()
@@ -3533,6 +3563,25 @@ fn render_ump_md(body: &serde_json::Value, redact_owner: Option<&str>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_export_contract_names_only_what_the_route_reads() {
+        let after = |text: &'static str, start: &str| text.split_once(start).expect("start").1;
+        let spec = after(include_str!("../../openapi.yaml"), "\n  /export:\n");
+        let spec = spec.split_once("\n  /").expect("the next path").0;
+        let documented: Vec<&str> = spec
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("name: "))
+            .collect();
+        let read = after(include_str!("gate.rs"), "pub struct ExportQuery {");
+        let read = read.split_once("\n}").expect("the end").0;
+        let read: Vec<&str> = read
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("pub ")?.split(':').next())
+            .collect();
+        assert_eq!(documented, read);
+        assert!(!spec.contains("redact_owner"));
+    }
 
     /// the edit-audit detail is SHA-256 of before+after
     /// content (hashes only — never raw text), and it is deterministic so a

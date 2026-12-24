@@ -22,6 +22,7 @@ use zerocopy::IntoBytes;
 
 use crate::config::{MAX_EXPLAIN_BYTES, MAX_MULTI_GET, MAX_QUERY_LENGTH, MODEL_ID};
 use crate::handlers;
+use crate::handlers::ump_ops::{News, publish};
 use crate::http_limit::process_rss_mib;
 use crate::search as search_mod;
 use crate::search::{perform_search_with_prf, query::QueryDoc};
@@ -643,6 +644,7 @@ pub async fn add_chunk(
     // so the (opt-in) classifier never blocks the async runtime.
     let model = Arc::clone(&s.model);
     let pool = s.pool.clone();
+    let events = Arc::clone(&s);
     let title = req.title.filter(|t| !t.is_empty());
     // record the creating principal (JWT `sub`) so `/dsar` + `/purge`
     // can locate by subject; a principal-less (opaque) write stamps the
@@ -788,6 +790,9 @@ pub async fn add_chunk(
 
             if let Err(e) = tx.commit() {
                 return AddResponse::error(format!("Commit failed: {}", e));
+            }
+            if !quarantine {
+                publish(&events, "remember", chunk_id);
             }
 
             AddResponse {
@@ -1218,6 +1223,7 @@ pub async fn ingest_memory(
         TooManyEntries { count: usize },
     }
 
+    let news = News::new(&s, "remember");
     let ingest_future = task::spawn_blocking(move || -> Result<AddResponse, MemoryReject> {
         // RAII — the slot releases on EVERY exit (return, panic, or the
         // 60 s timeout dropping this task), not just the explicit paths.
@@ -1491,6 +1497,8 @@ pub async fn ingest_memory(
                     // /quarantine round-trip.
                     if quarantine {
                         quarantined_chunk_ids.push(chunk_id);
+                    } else {
+                        news.about(chunk_id);
                     }
                 }
             }
@@ -2869,7 +2877,9 @@ pub(crate) async fn ingest_markdown(
     let replace = payload.replace;
     // record the creating principal (see add_chunk; the owner stamp).
     let owner = crate::handlers::gate::content_owner_stamp(&principal.0);
+    let events = Arc::clone(&state);
     let result = task::spawn_blocking(move || -> Result<(i64, usize, usize, usize), AppError> {
+        let mut replaced = None;
         let mut conn = pool.get().map_err(|e| AppError::Internal(e.to_string()))?;
         // IMMEDIATE: this reads before it writes, and a plain transaction that
         // another writer overtakes in between fails with "database is locked"
@@ -2889,6 +2899,7 @@ pub(crate) async fn ingest_markdown(
                     .map_err(|e| AppError::Internal(e.to_string()))?;
                 rows.filter_map(|r| r.ok()).collect()
             };
+            replaced = stale_ids.first().copied();
             for id in &stale_ids {
                 // was `let _ =` — a stale vec0 row
                 // would surface the old chunk in retrieval after the replace.
@@ -2947,6 +2958,13 @@ pub(crate) async fn ingest_markdown(
                 .unwrap_or_else(|| "markdown".to_string()),
         );
         tx.commit().map_err(|e| AppError::Internal(e.to_string()))?;
+        let (first_id, inserted, ..) = r;
+        match replaced {
+            Some(_) if inserted > 0 => publish(&events, "revise", first_id),
+            Some(gone) => publish(&events, "forget", gone),
+            None if inserted > 0 && !quarantine_flagged => publish(&events, "remember", first_id),
+            None => {}
+        }
         Ok(r)
     })
     .await
@@ -2962,6 +2980,7 @@ pub(crate) async fn ingest_markdown(
         let pool = state.pool.clone();
         let d = domain.clone();
         let did = document_id.clone();
+        let events = Arc::clone(&state);
         // was `let _ = ... .await;` — a failed post-commit
         // domain move left chunks in "global" with no signal. Post-commit, so a
         // rejection is dishonest; log instead.
@@ -2995,20 +3014,19 @@ pub(crate) async fn ingest_markdown(
                 let mut stmt = tx
                     .prepare("UPDATE knowledge SET domain = ?1, governance_hash = ?2 WHERE id = ?3")
                     .map_err(|e| AppError::Internal(e.to_string()))?;
-                for (id, owner, access_scope) in moved {
+                for (id, owner, access_scope) in &moved {
                     stmt.execute(params![
                         d,
-                        crate::service::ingest::governance_hash(
-                            owner.as_deref(),
-                            &access_scope,
-                            &d
-                        ),
+                        crate::service::ingest::governance_hash(owner.as_deref(), access_scope, &d),
                         id
                     ])
                     .map_err(|e| AppError::Internal(e.to_string()))?;
                 }
             }
             tx.commit().map_err(|e| AppError::Internal(e.to_string()))?;
+            if let Some((id, ..)) = moved.first() {
+                publish(&events, "revise", *id);
+            }
             Ok(())
         })
         .await
@@ -3756,6 +3774,7 @@ pub async fn ingest_document(
         let title_for_row = title.clone();
         let extractor_for_row = row_extractor.clone();
         let extractor_version_for_row = row_extractor_version.clone();
+        let events = Arc::clone(&state);
         task::spawn_blocking(move || -> Result<DocumentIngestOutcome, HandlerError> {
             let mut conn = pool
                 .get()
@@ -3790,6 +3809,7 @@ pub async fn ingest_document(
             .map_err(|e| HandlerError::internal(e.to_string()))?;
             tx.commit()
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
+            outcome.announce(&events);
             Ok(outcome)
         })
         .await
@@ -4097,6 +4117,7 @@ async fn write_corrected_row(
     let owner_c = owner.clone();
     let title_c = title.to_string();
     let pool = state.pool.clone();
+    let events = Arc::clone(state);
     let outcome = task::spawn_blocking(move || -> Result<DocumentIngestOutcome, HandlerError> {
         let mut conn = pool
             .get()
@@ -4131,6 +4152,7 @@ async fn write_corrected_row(
         .map_err(|e| HandlerError::internal(e.to_string()))?;
         tx.commit()
             .map_err(|e| HandlerError::internal(e.to_string()))?;
+        outcome.announce(&events);
         Ok(outcome)
     })
     .await
@@ -4453,6 +4475,17 @@ struct DocumentIngestOutcome {
     quarantined_chunk_ids: Vec<i64>,
 }
 
+impl DocumentIngestOutcome {
+    fn announce(&self, events: &Arc<AppState>) {
+        if let Some(&id) = self.chunk_ids.first()
+            && self.inserted > 0
+            && self.quarantined_chunk_ids.is_empty()
+        {
+            publish(events, "remember", id);
+        }
+    }
+}
+
 /// Re-derive a stored document's markdown from its source bytes, under the
 /// ROW's extracted stamp (the duplicate path). Deterministic: the same bytes
 /// with the same extractor version re-produce the pinned artifact
@@ -4733,6 +4766,7 @@ async fn restore_missing_chunks(
     };
     let pool = state.pool.clone();
     let model = Arc::clone(&state.model);
+    let events = Arc::clone(state);
     task::spawn_blocking(move || -> Result<DocumentIngestOutcome, HandlerError> {
         let internal = |e: &dyn std::fmt::Display| HandlerError::internal(e.to_string());
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -4775,6 +4809,7 @@ async fn restore_missing_chunks(
         )
         .map_err(|e| internal(&e))?;
         tx.commit().map_err(|e| internal(&e))?;
+        outcome.announce(&events);
         Ok(outcome)
     })
     .await
@@ -5888,6 +5923,7 @@ pub(crate) async fn release_quarantine(
     // (`get_chunk`) already resolves this way.
     let pool = handlers::resolve_domain_pool(&state.registry, domain.as_deref())
         .unwrap_or(state.pool.clone());
+    let events = Arc::clone(&state);
     let released = task::spawn_blocking(move || -> Result<usize, AppError> {
         let mut conn = pool.get().map_err(|e| AppError::Internal(e.to_string()))?;
         let scope = crate::service::quarantine::QuarantineScope {
@@ -5897,7 +5933,12 @@ pub(crate) async fn release_quarantine(
             purge_granted: false,
         };
         match crate::service::quarantine::release_flagged(&mut conn, id, &scope, &actor) {
-            Ok(n) => Ok(n),
+            Ok(n) => {
+                if n > 0 {
+                    publish(&events, "remember", id);
+                }
+                Ok(n)
+            }
             Err(crate::service::quarantine::QuarantineError::NotFound) => Ok(0),
             Err(crate::service::quarantine::QuarantineError::PurgeForbidden) => Ok(0),
             Err(crate::service::quarantine::QuarantineError::Held(m)) => Err(AppError::Conflict(m)),

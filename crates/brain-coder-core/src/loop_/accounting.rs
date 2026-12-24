@@ -34,7 +34,7 @@ impl UsageTotal {
     /// tokens at all.
     pub fn cache_hit_ratio(&self) -> Option<f64> {
         let prompt = self.input + self.cache_read;
-        (prompt > 0).then(|| self.cache_read as f64 / prompt as f64)
+        (prompt > 0).then_some(self.cache_read as f64 / prompt as f64)
     }
 }
 

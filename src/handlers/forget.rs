@@ -42,6 +42,7 @@ pub async fn forget(
     let actor = super::recall::principal_label(&principal.0);
 
     let pool = state.pool.clone();
+    let events = Arc::clone(&state);
 
     let outcome = tokio::task::spawn_blocking(move || -> Result<ForgetOutcome, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -79,6 +80,9 @@ pub async fn forget(
         }
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if deleted {
+            super::ump_ops::publish(&events, "forget", id);
+        }
         Ok((deleted, retained, truncated, scrubbed_count))
     })
     .await

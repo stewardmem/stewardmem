@@ -4502,6 +4502,12 @@ mod coding_route_tests {
         Env(vec![(key, saved)])
     }
 
+    fn unset(key: &'static str) -> Env {
+        let saved = std::env::var(key).ok();
+        unsafe { std::env::remove_var(key) };
+        Env(vec![(key, saved)])
+    }
+
     /// The coding exec budget: 300 s by default, clamped to 1..=1800, an
     /// unparseable value an error naming the knob.
     #[test]
@@ -4541,12 +4547,14 @@ mod coding_route_tests {
     /// Empty by default: a fresh install has no registered project.
     #[test]
     fn no_projects_are_registered_by_default() {
-        unsafe { std::env::remove_var("BRAIN_CODING_PROJECTS") };
+        let _g = crate::test_support::lock_env();
+        let _e = unset("BRAIN_CODING_PROJECTS");
         assert!(coding_projects().is_empty());
     }
 
     #[test]
     fn registered_projects_parse_and_malformed_entries_drop() {
+        let _g = crate::test_support::lock_env();
         let _e = set(
             "BRAIN_CODING_PROJECTS",
             r#"[{"name":"garden log","root":"/tmp/garden"},{"name":"","root":"/x"},{"name":"no root"}]"#,
@@ -4559,9 +4567,10 @@ mod coding_route_tests {
 
     #[test]
     fn the_engine_is_unconfigured_until_all_three_are_set() {
+        let _g = crate::test_support::lock_env();
         let _a = set("BRAIN_CODER_WIRE", "openai-completions");
-        unsafe { std::env::remove_var("BRAIN_CODER_BASE_URL") };
-        unsafe { std::env::remove_var("BRAIN_CODER_MODEL") };
+        let _url = unset("BRAIN_CODER_BASE_URL");
+        let _model = unset("BRAIN_CODER_MODEL");
         assert!(coding_engine().is_none(), "a wire alone is not an engine");
         let _b = set("BRAIN_CODER_BASE_URL", "http://127.0.0.1:8080");
         let _c = set("BRAIN_CODER_MODEL", "arm-2");

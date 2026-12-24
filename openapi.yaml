@@ -2803,6 +2803,8 @@ paths:
         consolidate machinery, salience via a length/entity heuristic) but
         creates NO `knowledge` row — the candidate becomes memory only when a
         human approves it (`POST /proposals/{id}/approve`). No auto-promote.
+        A named caller who sends the same text again while its first proposal
+        still waits is answered with that proposal; no second one is made.
       requestBody:
         required: true
         content:
@@ -4020,7 +4022,12 @@ paths:
         through the structured-ingest path. Consent: a declared `scope.owner`
         must match the authenticated principal. L3: signed records verify
         against the operator key. Returns `{id, result: created|merged|rejected}`.
+        Under the review posture the record becomes a proposal and the answer
+        is 202; the same text sent again by the same caller while that proposal
+        still waits is answered with the same `proposal_id`.
       responses:
+        "202":
+          description: "proposal_pending — the record waits for review; carries proposal_id"
         "200":
           description: "{id, result}"
           content:
@@ -4274,7 +4281,12 @@ paths:
       operationId: umpSubscribe
       description: >
         Server-sent events over a bounded broadcast channel: a `pending`
-        handshake event, then `{kind, id}` events on remember/revise/forget.
+        handshake event, then one `{kind, id}` event per write, whatever route
+        made it: `remember` when a record becomes live (saved, imported,
+        approved, released from quarantine), `revise` when one changes,
+        `forget` when one leaves. A batch sends one event, under the id of one
+        of its records, or `0` when the act names them only as a group, such
+        as a whole domain.
         Never record bodies — the stream is a change signal, not a data
         channel. Lagged subscribers drop missed events.
       responses:
@@ -4401,13 +4413,11 @@ paths:
         v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest
         kind) + `origin` (human|model|imported), and the envelope adds
         `export_format_version: 2` + a `provenance_summary` (total / by_origin /
-        by_source) for the Art 50 model-vs-human transparency bridge. v1.20.17
-        "Scrub" M2: with a `redact_owner` query param that doesn't match a row's
-        `owner`, that row's `content` is redacted (`[redacted]`) — a cross-owner
-        export never leaks another subject's chunk body. v1.20.19 "Vault": there
-        is no `pii_map` vault to resolve — PII control is deterministic output
-        redaction, so raw PII is never exported. The §2.7 redaction is now a
-        ROW decision, not a field decision: a row the caller does not own —
+        by_source) for the Art 50 model-vs-human transparency bridge. v1.20.19
+        "Vault": there is no `pii_map` vault to resolve — PII control is
+        deterministic output redaction, so raw PII is never exported. The §2.7
+        redaction goes by the caller, never by a parameter, and is a ROW
+        decision, not a field decision: a row the caller does not own —
         in `knowledge` OR in `proposals`, which are unapproved memory bodies —
         is replaced wholesale by `{"redacted": true}` (title, source, owner and
         the rest included), and the graph is narrowed to the edges and entities
@@ -4424,10 +4434,6 @@ paths:
           name: format
           description: "`ump` re-renders the payload as UMP records (one per chunk, name-based graph); `ump-md` renders the UMP markdown file binding"
           schema: { type: string, enum: [ump, ump-md] }
-        - in: query
-          name: redact_owner
-          description: "v1.20.17: owner label to keep; rows owned by another owner export with `content` redacted to `[redacted]`."
-          schema: { type: string }
       responses:
         "200":
           description: Portable JSON export
@@ -8057,8 +8063,10 @@ paths:
         only promoted (non-quarantined) knowledge with provenance + residency
         stamps copied read-only, signed with the UMP operator key over the exact
         manifest bytes. No key refuses (409 `operator_key_missing`); an
-        over-cap selection refuses (`400 parcel_too_large`). The export crossing
-        is ledgered + audited in the same transaction.
+        over-cap selection refuses (`400 parcel_too_large`). A record marked
+        not exportable (`consent.exportable: false`) stays home for every
+        caller and is in neither the manifest nor `row_count`. The export
+        crossing is ledgered + audited in the same transaction.
       operationId: postParcelsExport
       requestBody:
         required: true

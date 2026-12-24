@@ -237,7 +237,8 @@ pub async fn ingest(
         if crate::handlers::effective_write_posture(&principal.0) == "review" {
             return Err(propose_structured(&_state, &principal.0, req).await);
         }
-        let r = ingest_one(&_state, &principal.0, req, None).await?;
+        let news = crate::handlers::ump_ops::News::new(&_state, "remember");
+        let r = ingest_one(&_state, &principal.0, req, None, &news).await?;
         return Ok(Json(serde_json::to_value(r).unwrap_or_default()));
     }
 
@@ -288,6 +289,7 @@ pub async fn ingest(
     }
 
     // Multi-record UMP batch: per-record status, one failure never aborts.
+    let news = crate::handlers::ump_ops::News::new(&_state, "remember");
     let mut results = Vec::with_capacity(lowered.len());
     for (idx, lowered_req) in lowered.into_iter().enumerate() {
         if let Err(e) = &lowered_req {
@@ -302,7 +304,7 @@ pub async fn ingest(
             Err(propose_structured(&_state, &principal.0, req).await)
         } else {
             // `take` so a record never clones its embedding.
-            ingest_one(&_state, &principal.0, req, precomputed[idx].take()).await
+            ingest_one(&_state, &principal.0, req, precomputed[idx].take(), &news).await
         };
         results.push(
             outcome
@@ -428,6 +430,7 @@ pub(crate) async fn ingest_one(
     principal: &Option<crate::auth::Principal>,
     mut req: IngestRequest,
     precomputed_embedding: Option<Vec<f32>>,
+    news: &Arc<crate::handlers::ump_ops::News>,
 ) -> Result<IngestResponse, HandlerError> {
     // refuse new writes when over the capacity envelope (HTTP 507).
     // Read routes do not call this guard; an over-capacity brain still answers.
@@ -750,6 +753,7 @@ pub(crate) async fn ingest_one(
     // the spawn_blocking boundary). Every content write is attributable —
     // the opaque superuser stamps the loopback-operator label.
     let owner = super::gate::content_owner_stamp(principal);
+    let news = Arc::clone(news);
 
     let result = tokio::task::spawn_blocking(move || -> Result<IngestResponse, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -788,6 +792,11 @@ pub(crate) async fn ingest_one(
 
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if let crate::service::ingest::StoreOutcome::Created { id, .. } = &outcome
+            && !quarantine_flagged
+        {
+            news.about(*id);
+        }
 
         Ok(match outcome {
             crate::service::ingest::StoreOutcome::Duplicate { id } => IngestResponse {

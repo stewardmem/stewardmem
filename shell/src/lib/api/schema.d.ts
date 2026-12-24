@@ -1207,7 +1207,7 @@ export interface paths {
         put?: never;
         /**
          * Write-back gate — propose a candidate memory (v1.14.0 M1)
-         * @description Human-in-the-loop write-back. A proposal stores a *candidate* memory scored deterministically (novelty via vec0 KNN, conflict via the consolidate machinery, salience via a length/entity heuristic) but creates NO `knowledge` row — the candidate becomes memory only when a human approves it (`POST /proposals/{id}/approve`). No auto-promote.
+         * @description Human-in-the-loop write-back. A proposal stores a *candidate* memory scored deterministically (novelty via vec0 KNN, conflict via the consolidate machinery, salience via a length/entity heuristic) but creates NO `knowledge` row — the candidate becomes memory only when a human approves it (`POST /proposals/{id}/approve`). No auto-promote. A named caller who sends the same text again while its first proposal still waits is answered with that proposal; no second one is made.
          */
         post: operations["ingestProposal"];
         delete?: never;
@@ -1897,7 +1897,7 @@ export interface paths {
         put?: never;
         /**
          * Store a memory record (v1.17.3 M2, UMP §3.3)
-         * @description Accepts a partial UMP record (`{record: …}` or a bare record). Lowered through the structured-ingest path. Consent: a declared `scope.owner` must match the authenticated principal. L3: signed records verify against the operator key. Returns `{id, result: created|merged|rejected}`.
+         * @description Accepts a partial UMP record (`{record: …}` or a bare record). Lowered through the structured-ingest path. Consent: a declared `scope.owner` must match the authenticated principal. L3: signed records verify against the operator key. Returns `{id, result: created|merged|rejected}`. Under the review posture the record becomes a proposal and the answer is 202; the same text sent again by the same caller while that proposal still waits is answered with the same `proposal_id`.
          */
         post: operations["umpRemember"];
         delete?: never;
@@ -2055,7 +2055,7 @@ export interface paths {
         };
         /**
          * SSE change signal (v1.17.3 M2, UMP §3.8)
-         * @description Server-sent events over a bounded broadcast channel: a `pending` handshake event, then `{kind, id}` events on remember/revise/forget. Never record bodies — the stream is a change signal, not a data channel. Lagged subscribers drop missed events.
+         * @description Server-sent events over a bounded broadcast channel: a `pending` handshake event, then one `{kind, id}` event per write, whatever route made it: `remember` when a record becomes live (saved, imported, approved, released from quarantine), `revise` when one changes, `forget` when one leaves. A batch sends one event, under the id of one of its records, or `0` when the act names them only as a group, such as a whole domain. Never record bodies — the stream is a change signal, not a data channel. Lagged subscribers drop missed events.
          */
         get: operations["umpSubscribe"];
         put?: never;
@@ -2155,7 +2155,7 @@ export interface paths {
         };
         /**
          * Portable JSON export for data portability (v1.14.0 M2)
-         * @description Live `knowledge` rows + graph + proposals ledger. v1.17.1 "Govern" M4: `?format=ump` re-renders the payload as UMP wire records (Universal Memory Protocol 1.0, github.com/edihasaj/universal-memory-protocol). v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest kind) + `origin` (human|model|imported), and the envelope adds `export_format_version: 2` + a `provenance_summary` (total / by_origin / by_source) for the Art 50 model-vs-human transparency bridge. v1.20.17 "Scrub" M2: with a `redact_owner` query param that doesn't match a row's `owner`, that row's `content` is redacted (`[redacted]`) — a cross-owner export never leaks another subject's chunk body. v1.20.19 "Vault": there is no `pii_map` vault to resolve — PII control is deterministic output redaction, so raw PII is never exported. The §2.7 redaction is now a ROW decision, not a field decision: a row the caller does not own — in `knowledge` OR in `proposals`, which are unapproved memory bodies — is replaced wholesale by `{"redacted": true}` (title, source, owner and the rest included), and the graph is narrowed to the edges and entities the surviving rows reference. A `withheld` object counts what was taken out per collection, so the envelope never under-reports itself. A record marked not exportable (`consent.exportable: false`) is withheld the same way from every caller, the operator and the record's owner included, in every format; the edges over it and the entities only those edges name are left out with it. Apart from such records the operator export (loopback/opaque) withholds nothing and ships every row verbatim.
+         * @description Live `knowledge` rows + graph + proposals ledger. v1.17.1 "Govern" M4: `?format=ump` re-renders the payload as UMP wire records (Universal Memory Protocol 1.0, github.com/edihasaj/universal-memory-protocol). v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest kind) + `origin` (human|model|imported), and the envelope adds `export_format_version: 2` + a `provenance_summary` (total / by_origin / by_source) for the Art 50 model-vs-human transparency bridge. v1.20.19 "Vault": there is no `pii_map` vault to resolve — PII control is deterministic output redaction, so raw PII is never exported. The §2.7 redaction goes by the caller, never by a parameter, and is a ROW decision, not a field decision: a row the caller does not own — in `knowledge` OR in `proposals`, which are unapproved memory bodies — is replaced wholesale by `{"redacted": true}` (title, source, owner and the rest included), and the graph is narrowed to the edges and entities the surviving rows reference. A `withheld` object counts what was taken out per collection, so the envelope never under-reports itself. A record marked not exportable (`consent.exportable: false`) is withheld the same way from every caller, the operator and the record's owner included, in every format; the edges over it and the entities only those edges name are left out with it. Apart from such records the operator export (loopback/opaque) withholds nothing and ships every row verbatim.
          */
         get: operations["exportData"];
         put?: never;
@@ -3698,7 +3698,7 @@ export interface paths {
         put?: never;
         /**
          * Build + sign a knowledge parcel for a domain's approved rows (Admin on domain)
-         * @description v1.28.30 "Parcels" — sites share knowledge, governed. The bundle carries only promoted (non-quarantined) knowledge with provenance + residency stamps copied read-only, signed with the UMP operator key over the exact manifest bytes. No key refuses (409 `operator_key_missing`); an over-cap selection refuses (`400 parcel_too_large`). The export crossing is ledgered + audited in the same transaction.
+         * @description v1.28.30 "Parcels" — sites share knowledge, governed. The bundle carries only promoted (non-quarantined) knowledge with provenance + residency stamps copied read-only, signed with the UMP operator key over the exact manifest bytes. No key refuses (409 `operator_key_missing`); an over-cap selection refuses (`400 parcel_too_large`). A record marked not exportable (`consent.exportable: false`) stays home for every caller and is in neither the manifest nor `row_count`. The export crossing is ledgered + audited in the same transaction.
          */
         post: operations["postParcelsExport"];
         delete?: never;
@@ -10816,6 +10816,13 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description proposal_pending — the record waits for review; carries proposal_id */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description invalid_record / signature_invalid / forbidden_scope */
             400: {
                 headers: {
@@ -11202,8 +11209,6 @@ export interface operations {
             query?: {
                 /** @description `ump` re-renders the payload as UMP records (one per chunk, name-based graph); `ump-md` renders the UMP markdown file binding */
                 format?: "ump" | "ump-md";
-                /** @description v1.20.17: owner label to keep; rows owned by another owner export with `content` redacted to `[redacted]`. */
-                redact_owner?: string;
             };
             header?: never;
             path?: never;

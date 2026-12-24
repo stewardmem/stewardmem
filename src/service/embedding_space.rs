@@ -18,18 +18,17 @@
 use crate::embed::Embedder;
 use rusqlite::Connection;
 
-/// A hit counts as a match when its leg score (1 − distance, clamped) clears
-/// this floor. The leg itself accepts every KNN row; the floor exists so an
-/// all-garbage space (every stored vector ~orthogonal to the query) cannot
-/// masquerade as "hits exist". Deliberately small — this probe must never cry
-/// wolf on a legitimately sparse store — and the canary's
-/// `vec_candidates > 0` assertion is the second tripwire behind it.
-const MATCH_SCORE_FLOOR: f32 = 0.05;
+/// A record counts as a match when the leg finds it by its own text with at
+/// least this score (1 − distance, clamped). In the space that wrote the
+/// vector the score is about 1.0; in another one the two vectors are close to
+/// orthogonal, whatever the record is about.
+const MATCH_SCORE_FLOOR: f32 = 0.5;
 
 /// How many nearest neighbors the probe asks the leg for. The real recall
-/// asks for far more; the probe only needs to know whether ANY stored vector
-/// is near the probe query.
+/// asks for far more; the probe only needs the record it asked about.
 const PROBE_K: usize = 5;
+
+const PROBE_ROWS: usize = 5;
 
 /// One bounded wait for the background model load before giving up (the
 /// BIND-FIRST law: boot must not block on the fetch — a cold cache skips the
@@ -45,26 +44,23 @@ pub(crate) enum SpaceVerdict {
     /// The embedder has not finished loading within the bounded wait (cold
     /// cache) or failed; the load path already reports its own state.
     ModelNotReady(&'static str),
-    /// Rows exist and the vector leg returned usable hits — the space holds.
+    /// Rows exist and the vector leg found `hits` of them by their own text —
+    /// the space holds.
     Healthy { hits: usize },
-    /// Rows exist but the leg returned nothing above the floor — the stored
-    /// vectors were written by a different embedding space.
+    /// Rows exist but the leg found none of the asked ones by its own text —
+    /// the stored vectors were written by a different embedding space.
     Mismatch { rows: i64, model_id: String },
 }
-
-/// The probe query. Fixed, neutral, house-shaped: it only has to be far from
-/// a drifted space and near a healthy one; any ordinary memory-store query
-/// shape does that.
-const PROBE_QUERY: &str = "what do we know about the current project and its decisions";
 
 /// The witness. `conn` must point at a MIGRATED store (the caller runs it
 /// after the boot migration); `model` is the process embedder (the same
 /// instance recall uses, so its space IS the query space).
 pub(crate) fn probe_embedding_space(conn: &Connection, model: &dyn Embedder) -> SpaceVerdict {
     // Skip silently when the table is empty: a fresh store legitimately has
-    // no vectors, and a fully-quarantined one has nothing the leg may match.
+    // no vectors, and one whose every row is quarantined or superseded has
+    // nothing the leg may match.
     let rows: i64 = match conn.query_row(
-        "SELECT COUNT(*) FROM knowledge WHERE flagged = 0",
+        "SELECT COUNT(*) FROM knowledge WHERE flagged = 0 AND valid_to IS NULL",
         [],
         |r| r.get(0),
     ) {
@@ -92,34 +88,59 @@ pub(crate) fn probe_embedding_space(conn: &Connection, model: &dyn Embedder) -> 
         });
     }
 
-    // The SAME encode-and-match path recall runs (the extracted dispatch; no
-    // second copy of the match SQL). Default filters: the leg's own defaults
-    // (current facts, quarantined rows excluded) are exactly the store the
-    // operator expects to be readable.
-    let v = model.encode_one(PROBE_QUERY);
-    if v.is_empty() {
-        return SpaceVerdict::ModelNotReady("encode returned empty");
-    }
+    let asked = match oldest_texts(conn) {
+        Ok(asked) => asked,
+        Err(e) => {
+            tracing::debug!("embedding-space probe skipped (row read failed: {e})");
+            return SpaceVerdict::ModelNotReady("store unreadable");
+        }
+    };
     let filters = crate::search::SearchFilters::default();
-    match crate::search::vector_leg_match(conn, &v, PROBE_K, &filters) {
-        Ok(hits) => {
-            let usable = hits.iter().filter(|r| r.score >= MATCH_SCORE_FLOOR).count();
-            if usable == 0 {
-                SpaceVerdict::Mismatch {
-                    rows,
-                    model_id: model.model_id().to_string(),
-                }
-            } else {
-                SpaceVerdict::Healthy { hits: usable }
+    let (mut answered, mut hits) = (0, 0);
+    for (id, text) in &asked {
+        let v = model.encode_one(text);
+        if v.iter().all(|x| *x == 0.0) {
+            continue;
+        }
+        answered += 1;
+        // The SAME match path recall runs (the extracted dispatch; no second
+        // copy of the match SQL). Default filters: the leg's own defaults
+        // (current facts, quarantined rows excluded) are exactly the store the
+        // operator expects to be readable.
+        match crate::search::vector_leg_match(conn, &v, PROBE_K, &filters) {
+            Ok(found) => {
+                let own =
+                    |r: &crate::search::SearchResult| r.id == *id && r.score >= MATCH_SCORE_FLOOR;
+                hits += usize::from(found.iter().any(own));
+            }
+            Err(e) => {
+                // The leg's own error (lock contention, a corrupt vec table).
+                // Not a space verdict — log at debug and skip; recall surfaces
+                // it.
+                tracing::debug!("embedding-space probe skipped (leg match failed: {e:#})");
+                return SpaceVerdict::ModelNotReady("leg match failed");
             }
         }
-        Err(e) => {
-            // The leg's own error (lock contention, a corrupt vec table). Not
-            // a space verdict — log at debug and skip; recall surfaces it.
-            tracing::debug!("embedding-space probe skipped (leg match failed: {e:#})");
-            SpaceVerdict::ModelNotReady("leg match failed")
-        }
     }
+    if answered == 0 {
+        SpaceVerdict::ModelNotReady("the model gave no vector to compare")
+    } else if hits == 0 {
+        SpaceVerdict::Mismatch {
+            rows,
+            model_id: model.model_id().to_string(),
+        }
+    } else {
+        SpaceVerdict::Healthy { hits }
+    }
+}
+
+fn oldest_texts(conn: &Connection) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, content FROM knowledge
+         WHERE flagged = 0 AND valid_to IS NULL ORDER BY id LIMIT ?1",
+    )?;
+    stmt.query_map([PROBE_ROWS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
 }
 
 /// The bootstrap-side log line: the mismatch names the cause and the
@@ -136,8 +157,8 @@ pub(crate) fn log_verdict(verdict: &SpaceVerdict) {
             );
         }
         SpaceVerdict::Mismatch { rows, model_id } => tracing::error!(
-            "embedding-space MISMATCH: {rows} knowledge rows exist but the vector leg matched \
-             none of them — stored vectors were written by a different embedding space than \
+            "embedding-space MISMATCH: {rows} knowledge rows exist but the vector leg found \
+             none of the oldest by its own text — stored vectors were written by a different embedding space than \
              this binary's ({model_id}). Run `POST /reindex` as Admin to re-embed the store."
         ),
     }
@@ -216,6 +237,75 @@ mod tests {
             v,
             SpaceVerdict::StoreEmpty,
             "quarantined rows hold no vector the leg may match — skip, not mismatch"
+        );
+    }
+
+    struct Spread {
+        turned: bool,
+    }
+    impl Embedder for Spread {
+        fn encode(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+            texts
+                .iter()
+                .map(|text| {
+                    let mut v = vec![0.0_f32; 512];
+                    let at = xxhash_rust::xxh3::xxh3_64(text.as_bytes()) as usize % 256;
+                    v[at + if self.turned { 256 } else { 0 }] = 1.0;
+                    v
+                })
+                .collect()
+        }
+        fn model_id(&self) -> &str {
+            "test/spread-stub"
+        }
+    }
+
+    fn file(conn: &Connection, id: i64, text: &str) {
+        let vector: Vec<u8> = Spread { turned: false }
+            .encode_one(text)
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        conn.execute(
+            "INSERT INTO knowledge(id, content, flagged) VALUES (?1, ?2, 0)",
+            rusqlite::params![id, text],
+        )
+        .expect("insert row");
+        conn.execute(
+            "INSERT INTO vec_knowledge(knowledge_id, embedding_int8, embedding_bit, source, created_at)
+             VALUES (?1, vec_quantize_int8(?2, 'unit'), vec_quantize_binary(?2), 'x', datetime('now'))",
+            rusqlite::params![id, vector],
+        )
+        .expect("insert vector");
+    }
+
+    #[test]
+    fn a_small_store_about_anything_is_no_mismatch() {
+        let conn = migrated_db();
+        file(&conn, 1, "Water the beans.");
+        assert_eq!(
+            probe_embedding_space(&conn, &Spread { turned: false }),
+            SpaceVerdict::Healthy { hits: 1 }
+        );
+        assert_eq!(
+            probe_embedding_space(&conn, &Spread { turned: true }),
+            SpaceVerdict::Mismatch {
+                rows: 1,
+                model_id: "test/spread-stub".to_string()
+            },
+            "vectors of another space are still named"
+        );
+    }
+
+    #[test]
+    fn a_store_of_superseded_rows_has_nothing_to_witness() {
+        let conn = migrated_db();
+        file(&conn, 1, "Water the beans.");
+        conn.execute("UPDATE knowledge SET valid_to = '2026-01-01'", [])
+            .expect("supersede");
+        assert_eq!(
+            probe_embedding_space(&conn, &Spread { turned: false }),
+            SpaceVerdict::StoreEmpty
         );
     }
 }

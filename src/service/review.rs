@@ -19,7 +19,9 @@
 
 use std::fmt;
 
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter,
+};
 
 /// Max proposals returned per review page. Bounded so a runaway queue can't
 /// unbounded a response. The cap rides the core so every future caller of
@@ -514,6 +516,69 @@ pub(crate) fn insert_proposal(conn: &Connection, p: &NewProposal<'_>) -> Result<
         "proposal_pending",
     );
     Ok(id)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct QueuedProposal {
+    pub id: i64,
+    pub novelty: f32,
+    pub conflict_with: Option<i64>,
+    pub salience: f32,
+    pub waiting: bool,
+}
+
+pub(crate) fn insert_proposal_once(
+    conn: &Connection,
+    p: &NewProposal<'_>,
+) -> Result<QueuedProposal, GateError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(GateError::from)?;
+    if let Some(waiting) = waiting_twin(&tx, p).map_err(GateError::from)? {
+        return Ok(waiting);
+    }
+    let id = insert_proposal(&tx, p)?;
+    tx.commit().map_err(GateError::from)?;
+    Ok(QueuedProposal {
+        id,
+        novelty: p.novelty,
+        conflict_with: p.conflict_with,
+        salience: p.salience,
+        waiting: false,
+    })
+}
+
+fn waiting_twin(
+    conn: &Connection,
+    p: &NewProposal<'_>,
+) -> rusqlite::Result<Option<QueuedProposal>> {
+    conn.query_row(
+        "SELECT id, novelty, conflict_with, salience FROM proposals
+         WHERE status = 'pending' AND owner = ?1 AND kind = ?2 AND content = ?3
+           AND domain = ?4 AND title IS ?5 AND source IS ?6
+           AND derived_from IS ?7 AND producer_ref IS ?8 AND created_at >= ?9
+         ORDER BY id LIMIT 1",
+        params![
+            p.owner,
+            p.kind,
+            p.content,
+            p.domain,
+            p.title,
+            p.source,
+            p.derived_from,
+            p.producer_ref,
+            p.created_at - crate::config::proposal_ttl_secs(),
+        ],
+        |r| {
+            Ok(QueuedProposal {
+                id: r.get(0)?,
+                novelty: r.get(1)?,
+                conflict_with: r.get(2)?,
+                salience: r.get(3)?,
+                waiting: true,
+            })
+        },
+    )
+    .optional()
 }
 
 /// Find a live chunk whose subject conflicts with the candidate content. Reuses

@@ -37,9 +37,9 @@
 //! - **Cancel and bounds on the way out.** Each frame send has a deadline
 //!   (a client that stops reading is gone); the stream has a wall clock
 //!   and an emitted-byte budget, each ending it with a fixed `error`
-//!   terminal. A client that hangs up drops the body; the next send fails;
-//!   the pull stops and drops the byte source, which closes the upstream
-//!   connection (W2's cancel law).
+//!   terminal. A client that hangs up drops the body; the pull stops at
+//!   once, also while the engine is silent, and drops the byte source,
+//!   which closes the upstream connection (W2's cancel law).
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -48,6 +48,7 @@ use brain_coder_core::provider::{PiEventEncoder, PiNativeRequest, decode_pi_nati
 use brain_coder_core::stream::{AssistantMessageEvent, Protocol, StreamError, StreamFn};
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use super::provider_wire::{WireEndpoint, WireLimits, WireStream, WireTransport};
 use crate::config::PiUpstream;
@@ -157,6 +158,15 @@ pub(crate) fn spawn(
     permit: OwnedSemaphorePermit,
 ) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel(FRAME_CHANNEL_CAP);
+    let over = CancellationToken::new();
+    let (reader, left) = (tx.clone(), over.clone());
+    tokio::spawn(async move {
+        tokio::select! {
+            () = reader.closed() => left.cancel(),
+            () = left.cancelled() => {}
+        }
+    });
+    let stream = stream.until(over.clone());
     let handle = tokio::runtime::Handle::current();
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -164,6 +174,7 @@ pub(crate) fn spawn(
         .unwrap_or(0);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let _over = over.drop_guard();
         let encoder = PiEventEncoder::new(
             stream.protocol().name(),
             "brain-server",
@@ -696,6 +707,42 @@ mod tests {
                 other => panic!("{why}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_client_that_leaves_closes_an_engine_that_is_still_silent() {
+        use std::io::Read;
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let upstream = PiUpstream {
+            base_url: format!("http://{}/v1", listener.local_addr().expect("addr")),
+            wire: "openai-completions".into(),
+        };
+        let stream = open(&upstream, rt.handle().clone()).expect("opens");
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&slots).try_acquire_owned().expect("a slot");
+        let guard = rt.enter();
+        let frames = spawn(stream, request(), None, permit);
+        drop(guard);
+
+        let (mut engine, _) = listener.accept().expect("the engine is asked");
+        engine
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a read limit");
+        let mut asked = [0u8; 4096];
+        assert!(engine.read(&mut asked).expect("the request") > 0);
+        drop(frames);
+        loop {
+            match engine.read(&mut asked) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => panic!("the engine is still held: {e}"),
+            }
+        }
+        let freed = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), slots.acquire()).await
+        });
+        assert!(freed.is_ok(), "the stream slot is still held");
     }
 
     /// Loopback ONLY: no public fallback, no name, no pi-native upstream.

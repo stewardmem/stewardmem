@@ -199,6 +199,7 @@ pub async fn create(
     let title_for_task = title.clone();
     let content_for_task = content.clone();
     let owner_principal = principal.0.clone();
+    let events = Arc::clone(&state);
 
     let (root_id, step_ids) =
         tokio::task::spawn_blocking(move || -> Result<(i64, Vec<i64>), HandlerError> {
@@ -221,6 +222,9 @@ pub async fn create(
             .map_err(|e| HandlerError::internal(e.to_string()))?;
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("tx commit failed: {e}")))?;
+            if !root_quarantine || step_quarantine.contains(&false) {
+                super::ump_ops::publish(&events, "remember", root_id);
+            }
             Ok((root_id, step_ids))
         })
         .await

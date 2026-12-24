@@ -313,6 +313,7 @@ pub async fn coding_run(
     };
     // DNS resolution and the key-file read block: off the async workers.
     let handle = tokio::runtime::Handle::current();
+    let cancel = tokio_util::sync::CancellationToken::new();
     let built =
         tokio::task::spawn_blocking(move || crate::coder_cli::live_wire_provider(&wire, handle))
             .await
@@ -325,7 +326,7 @@ pub async fn coding_run(
                     "the coding engine runs on the local profile"
                 );
             }
-            Arc::new(p)
+            Arc::new(p.until(cancel.clone()))
         }
         Err(message) => {
             discard_worktree(&project.root, &worktree).await;
@@ -374,7 +375,6 @@ pub async fn coding_run(
             .into_response();
     }
 
-    let cancel = tokio_util::sync::CancellationToken::new();
     let run_cancel = cancel.clone();
     let mut rx = match executor.run(task, cancel) {
         Ok(rx) => rx,
@@ -478,7 +478,17 @@ pub async fn coding_run(
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
         let mut run_end: Option<String> = None;
-        while let Some(item) = rx.recv().await {
+        loop {
+            let next = tokio::select! {
+                biased;
+                item = rx.recv() => Some(item),
+                () = tx.closed() => None,
+            };
+            let Some(item) = next else {
+                abandon(rx, tool_effects).await;
+                return;
+            };
+            let Some(item) = item else { break };
             let event = match item {
                 Ok(e) => e,
                 Err(e) => {
