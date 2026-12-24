@@ -18,6 +18,7 @@
 	import { client, captureNextRawText } from '#lib/api/client.js';
 	import { parseRecallTrace, type RecallTraceView } from '#lib/trace.js';
 	import { sanitizeTemplateText } from '#lib/sanitize.js';
+	import BackButton from '#lib/components/BackButton.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Alert } from '#lib/components/ui/alert/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
@@ -94,16 +95,12 @@
 </script>
 
 <div class="grid gap-4">
-	<div class="flex items-center justify-between gap-3">
-		<div>
-			<h1 class="mb-1">{m["recall.trace.title"]()}</h1>
-			<p class="text-muted-foreground">
-				{m["recall.trace.subtitle"]({ id: page.params['trace_id'] ?? '' })}
-			</p>
-		</div>
-		<Button variant="ghost" size="sm" onclick={() => history.back()}>
-			{m["common.back"]()}
-		</Button>
+	<div class="sm:pt-2">
+		<BackButton label={m["common.back"]()} onclick={() => history.back()} />
+		<h1 class="mb-1">{m["recall.trace.title"]()}</h1>
+		<p class="text-muted-foreground">
+			{m["recall.trace.subtitle"]({ id: page.params['trace_id'] ?? '' })}
+		</p>
 	</div>
 
 	{#if loading}

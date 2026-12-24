@@ -1,15 +1,9 @@
 import { expect, test, type Locator } from '@playwright/test';
+import { answering } from './core.js';
 
 test('the_cross_of_a_dialog_is_small_in_its_corner_and_closes_it', async ({ page }) => {
-	await page.addInitScript(() => {
-		const invoke = async (command: string) => {
-			if (command === 'kernel_status') return { state: 'ready', consentGranted: true, proven: true };
-			if (command === 'search_model_status') {
-				return { asks: true, owned: true, bytes: 130_703_808, host: 'huggingface.co' };
-			}
-			throw new Error('unknown_command');
-		};
-		Object.assign(window, { __TAURI_INTERNALS__: { invoke, transformCallback: () => 0 } });
+	await answering(page, {
+		search_model_status: { asks: true, owned: true, bytes: 130_703_808, host: 'huggingface.co' }
 	});
 	await page.goto('/app/settings');
 	const dialog = page.getByRole('dialog', { name: 'Download the search model?' });

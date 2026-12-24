@@ -15,7 +15,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { ArrowLeftIcon } from '#lib/icons.js';
+	import BackButton from '#lib/components/BackButton.svelte';
 
 	type CategoryId = 'general' | 'appearance' | 'advanced' | 'about';
 
@@ -62,9 +62,7 @@
 	<!-- The category rail: the macOS System-Settings shape. A nav landmark
 	     named for the screen reader; the current row carries aria-current. -->
 	<nav aria-label={m['settings.title']()} data-testid="settings-rail" class="sm:pt-2">
-		<button type="button" aria-label={m['common.back']()} data-testid="settings-back" class="mb-2 grid size-(--row-h) place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-hover hover:text-foreground" onclick={() => goto(resolve('/'))}>
-			<ArrowLeftIcon class="size-4" aria-hidden="true" />
-		</button>
+		<BackButton label={m['common.back']()} data-testid="settings-back" onclick={() => goto(resolve('/'))} />
 		<ul class="grid gap-1 sm:sticky sm:top-2">
 			{#each CATEGORIES as cat (cat.id)}
 				<li>

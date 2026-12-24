@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { client } from '#lib/api/client.js';
 	import Markdown from '#lib/components/chat/Markdown.svelte';
-	import { Button } from '#lib/components/ui/button/index.js';
+	import BackButton from '#lib/components/BackButton.svelte';
 	import { Alert } from '#lib/components/ui/alert/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 
@@ -42,11 +42,9 @@
 </script>
 
 <div class="grid gap-4" data-testid="record-surface">
-	<div class="flex items-center justify-between gap-3">
+	<div class="sm:pt-2">
+		<BackButton label={m['common.back']()} onclick={() => history.back()} />
 		<h1 class="mb-1">{m['record.title']({ id: shownId })}</h1>
-		<Button variant="ghost" size="sm" onclick={() => history.back()}>
-			{m['common.back']()}
-		</Button>
 	</div>
 
 	{#if read.kind === 'loading'}

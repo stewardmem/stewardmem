@@ -56,5 +56,5 @@ test('the_settings_page_carries_no_hard_coded_back_label', () => {
 	const source = readFileSync(PAGE, 'utf8');
 	expect(source).not.toContain('aria-label="Back"');
 	expect(source).not.toMatch(/>\s*Back\s*</);
-	expect(source).toContain("aria-label={m['common.back']()}");
+	expect(source).toContain("<BackButton label={m['common.back']()}");
 });
