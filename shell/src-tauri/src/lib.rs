@@ -388,7 +388,7 @@ async fn rotate_kernel(
     // The rotation is fs work, so it runs on the blocking pool too.
     let rotated = tauri::async_runtime::spawn_blocking(move || {
         let rotated = sidecar::rotate_running_auth(&app, &token);
-        rejoin_jobs(&app);
+        jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));
         rotated
     })
     .await
@@ -535,7 +535,7 @@ async fn kernel_heal_credential(app: tauri::AppHandle) -> Result<heal::HealDto, 
             .map_err(|error| format!("home_dir: {error}"))?;
         let bearer = crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
         let healed = heal::heal_running(&data_root, &service_root, &home, bearer.as_deref());
-        rejoin_jobs(&app);
+        jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));
         Ok(healed)
     })
     .await

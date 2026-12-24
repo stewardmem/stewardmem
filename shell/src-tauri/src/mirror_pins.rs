@@ -1178,7 +1178,12 @@ fn a_new_token_reaches_what_follows_the_kernel() {
     ] {
         let body = lib.split_once(name).expect(name).1;
         let body = body.split_once("\n}\n").expect("its end").0;
-        assert!(body.contains("rejoin_jobs(&app);"), "{name}");
+        let changed = body
+            .find("rotate_running_auth(")
+            .or(body.find("heal_running("));
+        let followed =
+            body.find("jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));");
+        assert!(changed.is_some() && changed < followed, "{name}");
     }
 }
 

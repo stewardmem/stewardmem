@@ -280,6 +280,59 @@ fn ticket() -> Ticket {
     Ticket::now(&PINS)
 }
 
+#[test]
+fn a_refused_token_shuts_the_job_stream_only_until_the_streams_start_anew() {
+    static STREAMS: Streams = Streams::new();
+    let state = JobStream::default();
+    let refused = Ticket::now(&STREAMS);
+    assert!(jobs::takes(&state, &refused));
+    assert!(!jobs::takes(&state, &refused), "one stream at a time");
+    jobs::release(&state, &refused, true);
+    assert!(
+        !jobs::takes(&state, &refused),
+        "the same token is not sent again"
+    );
+    STREAMS.stop();
+    let next = Ticket::now(&STREAMS);
+    assert!(jobs::takes(&state, &next), "a new token has its turn");
+    jobs::release(&state, &refused, false);
+    assert!(
+        !jobs::takes(&state, &next),
+        "the ended stream frees only its own place"
+    );
+    jobs::release(&state, &next, false);
+    assert!(jobs::takes(&state, &next));
+}
+
+#[test]
+fn a_new_token_is_followed_when_the_kernel_takes_it_up() {
+    static STREAMS: Streams = Streams::new();
+    let ticket = Ticket::now(&STREAMS);
+    let waited = |answers: &[bool]| {
+        let (mut answers, mut waits) = (answers.iter(), Vec::new());
+        let accepts = || answers.next().copied().unwrap_or(false);
+        let follows = jobs::taken_up(&ticket, accepts, |pause| waits.push(pause));
+        (follows, secs(&waits))
+    };
+    assert_eq!(waited(&[true]), (true, vec![]));
+    assert_eq!(waited(&[false, false, true]), (true, vec![1, 1]));
+    let (follows, waits) = waited(&[]);
+    assert!(follows, "a refusal is then said by the stream itself");
+    assert!(
+        waits.iter().sum::<u64>() > 2 * 5,
+        "the kernel looks every 5 s"
+    );
+    let stopped = jobs::taken_up(
+        &ticket,
+        || {
+            STREAMS.stop();
+            false
+        },
+        |_| (),
+    );
+    assert!(!stopped, "a stop meanwhile brings its own streams");
+}
+
 fn attempt(end: JobStreamError, admitted: bool) -> Attempt {
     Attempt { end, admitted }
 }

@@ -1,6 +1,5 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -484,7 +483,6 @@ fn admitted(head: &str) -> Result<(), JobStreamError> {
 pub struct JobStream {
     jobs: Mutex<Vec<Job>>,
     running: Mutex<Option<u64>>,
-    unauthorized: AtomicBool,
 }
 
 impl JobStream {
@@ -515,29 +513,60 @@ fn emitted(app: &AppHandle, event: JobEvent) {
     }
 }
 
-fn release(state: &JobStream, ticket: &Ticket) {
+pub(crate) fn takes(state: &JobStream, ticket: &Ticket) -> bool {
     let mut running = state.running.lock().unwrap_or_else(PoisonError::into_inner);
-    if *running == Some(ticket.epoch) {
+    running.replace(ticket.epoch) != Some(ticket.epoch)
+}
+
+pub(crate) fn release(state: &JobStream, ticket: &Ticket, refused: bool) {
+    let mut running = state.running.lock().unwrap_or_else(PoisonError::into_inner);
+    if *running == Some(ticket.epoch) && !refused {
         *running = None;
     }
 }
 
+pub(crate) const TOKEN_TRIES: usize = 12;
+const TOKEN_PAUSE: Duration = Duration::from_secs(1);
+
+pub(crate) fn taken_up(
+    ticket: &Ticket,
+    mut accepts: impl FnMut() -> bool,
+    mut pause: impl FnMut(Duration),
+) -> bool {
+    for _ in 0..TOKEN_TRIES {
+        if ticket.stopped() || accepts() {
+            break;
+        }
+        pause(TOKEN_PAUSE);
+    }
+    !ticket.stopped()
+}
+
+pub(crate) fn follow_new_token(channel: &str, rejoin: impl FnOnce() + Send + 'static) {
+    let ticket = Ticket::now(&STREAMS);
+    let port = dial_port(channel, sidecar::active_port());
+    std::thread::spawn(move || {
+        let timeout = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
+        let accepts = || {
+            let bearer = sidecar::own_bearer();
+            port.is_some_and(|port| sidecar::kernel_accepts_bearer(port, timeout, bearer.as_ref()))
+        };
+        if taken_up(&ticket, accepts, std::thread::sleep) {
+            stop_streams();
+            rejoin();
+        }
+    });
+}
+
 pub fn ensure(app: &AppHandle, channel: &str) {
     let state = app.state::<JobStream>();
-    if state.unauthorized.load(Ordering::SeqCst) {
-        return;
-    }
     let ticket = Ticket::now(&STREAMS);
-    {
-        let mut running = state.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if *running == Some(ticket.epoch) {
-            return;
-        }
-        *running = Some(ticket.epoch);
+    if !takes(&state, &ticket) {
+        return;
     }
     let port = dial_port(channel, sidecar::active_port());
     let (Some(port), Some(bearer)) = (port, sidecar::own_bearer()) else {
-        release(&state, &ticket);
+        release(&state, &ticket, false);
         return;
     };
     let app = app.clone();
@@ -574,13 +603,10 @@ pub fn ensure(app: &AppHandle, channel: &str) {
             &mut std::thread::sleep,
         );
         let state = app.state::<JobStream>();
-        release(&state, &ticket);
+        release(&state, &ticket, end == JobStreamError::Unauthorized);
         if end == JobStreamError::Stopped {
             return;
         }
-        state
-            .unauthorized
-            .store(end == JobStreamError::Unauthorized, Ordering::SeqCst);
         emitted(&app, JobEvent::Ended { code: end.code() });
     });
 }
