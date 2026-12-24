@@ -1,8 +1,8 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 type Told = { event: string; id: number; payload: unknown };
 
-test('text_not_yet_sent_waits_behind_the_stopped_screen', async ({ page }) => {
+async function connected(page: Page) {
 	await page.addInitScript(() => {
 		const calls: ((told: Told) => void)[] = [];
 		const heard = new Map<string, number>();
@@ -28,21 +28,24 @@ test('text_not_yet_sent_waits_behind_the_stopped_screen', async ({ page }) => {
 			}
 		});
 	});
+	await page.goto('/app/');
+	const composer = page.getByTestId('chat-composer');
+	await composer.click({ timeout: 15_000 });
 	const tell = (event: string, payload: unknown = null) =>
 		page.evaluate(
 			([name, value]) =>
 				(window as unknown as { tell: (event: unknown, payload: unknown) => boolean }).tell(name, value),
 			[event, payload] as const
 		);
+	return { composer, tell, stopped: page.getByTestId('kernel-refusal') };
+}
 
-	await page.goto('/app/');
-	const composer = page.getByTestId('chat-composer');
-	await composer.click({ timeout: 15_000 });
+test('text_not_yet_sent_waits_behind_the_stopped_screen', async ({ page }) => {
+	const { composer, tell, stopped } = await connected(page);
 	await expect(composer).toBeFocused();
 	await page.keyboard.type('half a thought');
 
 	await expect.poll(() => tell('kernel://lost', 'signal: 9 (SIGKILL)')).toBe(true);
-	const stopped = page.getByTestId('kernel-refusal');
 	await expect(stopped).toBeFocused();
 	await expect(stopped.getByRole('heading')).toHaveText('The local kernel stopped');
 	await expect(composer).toBeHidden();
@@ -73,4 +76,34 @@ test('text_not_yet_sent_waits_behind_the_stopped_screen', async ({ page }) => {
 	await stopped.getByRole('button').click();
 	await expect(composer).toBeVisible();
 	await expect(composer).toHaveValue('half a thought, finished');
+});
+
+test('the_page_fills_the_window_and_the_window_never_scrolls', async ({ page }) => {
+	const { composer, tell, stopped } = await connected(page);
+	const measured = () =>
+		page.evaluate(() => {
+			window.scrollTo(0, 500);
+			const { x, y, width, height } = document
+				.querySelector('[data-slot="app-shell"]')!
+				.getBoundingClientRect();
+			const { scrollWidth, scrollHeight } = document.documentElement;
+			return { shell: [x, y, width, height], document: [scrollWidth, scrollHeight], scrolled: window.scrollY };
+		});
+	const fills = async () => {
+		for (const [width, height] of [
+			[1280, 800],
+			[920, 560]
+		] as const) {
+			await page.setViewportSize({ width, height });
+			await expect
+				.poll(measured)
+				.toEqual({ shell: [0, 0, width, height], document: [width, height], scrolled: 0 });
+			await expect(composer).toBeInViewport({ ratio: 1 });
+		}
+	};
+	await fills();
+	await expect.poll(() => tell('kernel://lost', 'signal: 9 (SIGKILL)')).toBe(true);
+	await stopped.getByRole('button').click();
+	await expect(composer).toBeVisible();
+	await fills();
 });
