@@ -363,6 +363,45 @@ test('the_sidebar_facts_are_read_from_the_kernel_and_never_guessed', async () =>
 	expect(screen.getByTestId('shell-facts').getAttribute('title') ?? '').not.toMatch(/\b0 rows\b/);
 });
 
+test('the_dot_is_not_green_while_the_kernel_cannot_be_reached_and_says_why', async () => {
+	const { classifyWireFault } = await import('../src/lib/chat/wire-status.svelte.js');
+	const { wireFaultMessage } = await import('../src/lib/api/wire-fault.js');
+	const { jobs } = await import('../src/lib/shell/jobs.svelte.js');
+	const well = {
+		'/proposals': [],
+		'/health': { status: 'ok', version: '1.29.32' },
+		'/stats': { count: 8745, model: 'test-model' },
+		'/audit/verify': { ok: true, domains: { global: true } }
+	};
+	const dot = () => screen.getByTestId('shell-facts');
+	const green = () => dot().querySelector('.bg-ok') !== null;
+	const says = (sentence: string) => {
+		expect(dot().getAttribute('title')).toBe(sentence);
+		expect(dot().querySelector('.sr-only')?.textContent).toBe(sentence);
+	};
+	serve(well);
+	await renderHost();
+	await waitFor(() => expect(green()).toBe(true));
+
+	responder = async () => {
+		throw new TypeError('Failed to fetch');
+	};
+	jobs.ended = 'unreachable';
+	await waitFor(() => expect(green(), 'a stream that ended is reason to look').toBe(false));
+	says(wireFaultMessage('unknown'));
+
+	for (const fault of ['unreachable', 'unproven'] as const) {
+		classifyWireFault(fault);
+		await waitFor(() => says(wireFaultMessage(fault)));
+		expect(green(), fault).toBe(false);
+	}
+
+	serve(well);
+	jobs.ended = null;
+	await waitFor(() => expect(green(), 'and it is green again once the kernel answers').toBe(true));
+	expect(dot().getAttribute('title')).toContain(m['shell.status.healthy']());
+});
+
 test('new_chat_bumps_the_conversation_epoch_and_navigates_home', async () => {
 	responder = quiet;
 	await renderHost();

@@ -35,6 +35,8 @@
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 	import { verifyAuditChain } from '#lib/api/audit.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
+	import { wireFaultMessage } from '#lib/api/wire-fault.js';
+	import { jobs } from '#lib/shell/jobs.svelte.js';
 	import {
 		classifyWireFault,
 		clearWireFault,
@@ -431,10 +433,20 @@
 		}
 		// Unknown means absent: the count is chrome, not a fault surface.
 		queueCount = null;
-		if (read.kind === 'offline') classifyWireFault(read.fault);
-		// A refusal means the kernel SPOKE — never a fault (the taxonomy's
-		// law), and never a count either: the queue stays unread, not "empty".
+		if (read.kind === 'offline' || (read.kind === 'refused' && read.status === null)) {
+			classifyWireFault(read.fault);
+		}
+		// A refusal with a status means the kernel SPOKE — never a fault (the
+		// taxonomy's law), and never a count either: the queue stays unread,
+		// not "empty".
 	}
+
+	let streamEnded = jobs.ended;
+	$effect(() => {
+		if (jobs.ended === streamEnded) return;
+		streamEnded = jobs.ended;
+		if (!held()) void refreshQueue();
+	});
 
 	// ── the store's facts: version, rows, integrity ───────────────────────
 	//
@@ -500,15 +512,15 @@
 		return m['shell.facts.integrity.unverified']();
 	});
 
-	/** UI1 S5 — the dot's tooltip is the old footer's one honest line,
-	 *  assembled: the healthy WORD at rest (the fault sentence stays in the
-	 *  page banner — the dot's `data-wire` carries the state silently),
-	 *  then rows (never over a refusal), then the integrity verdict, then
+	/** UI1 S5 — the dot's tooltip is the old footer's one honest line: the
+	 *  fault sentence alone while the wire is at fault, for what was read
+	 *  before is no longer known. At rest it is the healthy WORD, then rows
+	 *  (never over a refusal), then the integrity verdict, then
 	 *  the registry's status context when a member has one. Nothing is
 	 *  guessed; a refused read stays OUT. */
 	function factsTitle(): string {
-		const parts: string[] = [];
-		if (wireFault === null) parts.push(m['shell.status.healthy']());
+		if (wireFault !== null) return wireFaultMessage(wireFault);
+		const parts: string[] = [m['shell.status.healthy']()];
 		if (rowsLabel !== null) parts.push(rowsLabel);
 		parts.push(integrityLabel);
 		if (statusContext !== null) parts.push(statusContext);
@@ -643,9 +655,9 @@
 			<!-- The integrity dot: visually THE FACT (the rail carries no
 			     text); the rows/integrity sentence stays in the accessible
 			     tree for the screen reader. UI1 S5 — THE FOOTER DIED and its
-			     facts re-homed HERE: the WIRE state rides `data-wire` (the
-			     fault SENTENCE lives in the chat page's banner alone — a
-			     page-level interrupt, never chrome text), the healthy word
+			     facts re-homed HERE: the WIRE state rides `data-wire`, its
+			     fault takes the green away and gives the tooltip its
+			     sentence, the healthy word
 			     joins the tooltip at rest (the sentence stays consumed), and
 			     the registry's status-context chain joins when non-null
 			     (the old bar's middle slot, the surface's own sentence).
@@ -659,10 +671,10 @@
 				title={factsTitle()}
 			>
 				<span
-					class="size-2 rounded-full {chain === 'verified'
-						? 'bg-ok'
-						: chain === 'broken'
-							? 'bg-destructive'
+					class="size-2 rounded-full {wireFault !== null || chain === 'broken'
+						? 'bg-destructive'
+						: chain === 'verified'
+							? 'bg-ok'
 							: 'bg-muted-foreground/50'}"
 					aria-hidden="true"
 				></span>
