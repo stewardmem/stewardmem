@@ -279,6 +279,7 @@ pub fn open_roster(db: &std::path::Path) -> Result<Connection, String> {
 const GRANT_USAGE: &str = "usage: brain-server --principal-grant --name N --role R --domain D \
      [--manages p1,p2] [--routes r1,r2] --out PATH --db PATH";
 const REVOKE_USAGE: &str = "usage: brain-server --principal-revoke --name N --db PATH";
+const HOLDS_USAGE: &str = "usage: brain-server --principal-holds --token PATH --db PATH";
 
 type Flags<'a> = std::collections::BTreeMap<&'a str, &'a str>;
 
@@ -319,11 +320,14 @@ fn roster_of(flags: &Flags<'_>) -> Result<(Connection, i64), String> {
     let conn = open_roster(db)?;
     let dir = db.parent().unwrap_or_else(|| std::path::Path::new("/"));
     crate::audit::init_chain_key(dir).map_err(|e| format!("audit chain key: {e}"))?;
-    let now = std::time::SystemTime::now()
+    Ok((conn, roster_now()?))
+}
+
+fn roster_now() -> Result<i64, String> {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| format!("clock: {e}"))?
-        .as_secs() as i64;
-    Ok((conn, now))
+        .map(|since| since.as_secs() as i64)
+        .map_err(|e| format!("clock: {e}"))
 }
 
 fn grant_named(argv: &[String]) -> Result<serde_json::Value, String> {
@@ -383,11 +387,26 @@ fn revoke_named(argv: &[String]) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "revoked": name }))
 }
 
+fn holds_named(argv: &[String]) -> Result<serde_json::Value, String> {
+    let flags = roster_flags(argv, &["--token", "--db"], HOLDS_USAGE)?;
+    if !absolute(&flags, "token") {
+        return Err(HOLDS_USAGE.to_string());
+    }
+    let token = crate::secret_file::read_owner_only_token(std::path::Path::new(flags["token"]))?;
+    let conn = open_roster(std::path::Path::new(flags["db"]))?;
+    match plugin_principal_for_token(&conn, &token, roster_now()?) {
+        Ok(Some(grant)) => Ok(serde_json::json!({ "holds": grant.principal.sub })),
+        Err(broken) if !broken.starts_with("identity_") => Err(broken),
+        _ => Err("principal_unknown: this store does not accept that credential".to_string()),
+    }
+}
+
 type NamedAct = fn(&[String]) -> Result<serde_json::Value, String>;
 
-const NAMED_ACTS: [(&str, NamedAct); 2] = [
+const NAMED_ACTS: [(&str, NamedAct); 3] = [
     ("--principal-grant", grant_named),
     ("--principal-revoke", revoke_named),
+    ("--principal-holds", holds_named),
 ];
 
 fn act_named(word: Option<&String>) -> Option<NamedAct> {

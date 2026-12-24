@@ -551,6 +551,67 @@ async fn the_bundled_kernel_revokes_the_one_credential_it_names() {
     assert_eq!(acts, 4);
 }
 
+#[tokio::test]
+async fn the_bundled_kernel_says_which_store_accepts_a_credential_and_changes_nothing() {
+    let (one, other) = (build_server(), build_server());
+    let titles = surface(&one);
+    let first = text_surface(&one, TEXT);
+    let held = token_file(&one, SURFACE);
+    let asked = |token: &std::path::Path, srv: &TestServer| {
+        bundled(&[
+            "--principal-holds",
+            "--token",
+            token.to_str().expect("utf-8"),
+            "--db",
+            srv.state.db_path.to_str().expect("utf-8"),
+        ])
+    };
+    let acts = |srv: &TestServer| -> i64 {
+        let conn = srv.state.pool.get().expect("conn");
+        conn.query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
+            .expect("count")
+    };
+    let before = (acts(&one), acts(&other));
+    let (yes, said) = asked(&held, &one);
+    assert!(yes, "{said}");
+    let (yes, said) = asked(&held, &other);
+    assert!(!yes && said.starts_with("principal_unknown"), "{said}");
+    for token in [&titles, &first] {
+        assert!(!said.contains(token.as_str()), "{said}");
+    }
+    assert_eq!((acts(&one), acts(&other)), before);
+
+    let text = token_file(&one, TEXT);
+    assert!(asked(&text, &one).0);
+    let store = one.state.db_path.to_str().expect("utf-8");
+    assert!(bundled(&["--principal-revoke", "--name", TEXT, "--db", store]).0);
+    let (yes, said) = asked(&text, &one);
+    assert!(!yes && said.starts_with("principal_unknown"), "{said}");
+
+    let token = held.to_str().expect("utf-8");
+    let missing = one.state.db_path.with_file_name("missing.db");
+    let missing = missing.to_str().expect("utf-8");
+    for (args, code) in [
+        (vec!["--token", token], "principal_store_required"),
+        (
+            vec!["--token", token, "--db", "brain.db"],
+            "principal_store_required",
+        ),
+        (vec!["--db", store], "usage: brain-server --principal-holds"),
+        (
+            vec!["--token", "a.token", "--db", store],
+            "usage: brain-server --principal-holds",
+        ),
+        (vec!["--token", token, "--db", missing], "no DB at"),
+        (vec!["--token", missing, "--db", store], "missing.db"),
+    ] {
+        let (done, said) = bundled(&[&["--principal-holds"], &args[..]].concat());
+        assert!(!done && said.contains(code), "{args:?} {said}");
+        assert!(!said.contains("principal_unknown"), "{args:?} {said}");
+    }
+    assert!(!std::path::Path::new(missing).exists());
+}
+
 fn bundled_grant(store: Option<&std::path::Path>, out: &std::path::Path) -> Output {
     let mut grant = bundled_kernel::bundled_kernel();
     grant

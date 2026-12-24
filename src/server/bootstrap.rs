@@ -1532,6 +1532,9 @@ pub fn handle_cli_args() {
                 println!(
                     "  brain-server --principal-revoke --name N --db PATH  revoke one roster principal in the store named, then exit"
                 );
+                println!(
+                    "  brain-server --principal-holds --token PATH --db PATH  say whether the store named accepts that credential, change nothing, then exit"
+                );
                 println!();
                 println!("Env: BIND_HOST, BIND_PORT, BRAIN_DB_PATH, AUTH_TOKEN_FILE, RUST_LOG");
                 println!(
