@@ -1207,7 +1207,7 @@ export interface paths {
         put?: never;
         /**
          * Write-back gate — propose a candidate memory (v1.14.0 M1)
-         * @description Human-in-the-loop write-back. A proposal stores a *candidate* memory scored deterministically (novelty via vec0 KNN, conflict via the consolidate machinery, salience via a length/entity heuristic) but creates NO `knowledge` row — the candidate becomes memory only when a human approves it (`POST /proposals/{id}/approve`). No auto-promote.
+         * @description Human-in-the-loop write-back. A proposal stores a *candidate* memory scored deterministically (novelty via vec0 KNN, conflict via the consolidate machinery, salience via a length/entity heuristic) but creates NO `knowledge` row — the candidate becomes memory only when a human approves it (`POST /proposals/{id}/approve`). No auto-promote. A named caller who sends the same text again while its first proposal still waits is answered with that proposal; no second one is made.
          */
         post: operations["ingestProposal"];
         delete?: never;
@@ -1897,7 +1897,7 @@ export interface paths {
         put?: never;
         /**
          * Store a memory record (v1.17.3 M2, UMP §3.3)
-         * @description Accepts a partial UMP record (`{record: …}` or a bare record). Lowered through the structured-ingest path. Consent: a declared `scope.owner` must match the authenticated principal. L3: signed records verify against the operator key. Returns `{id, result: created|merged|rejected}`.
+         * @description Accepts a partial UMP record (`{record: …}` or a bare record). Lowered through the structured-ingest path. Consent: a declared `scope.owner` must match the authenticated principal. L3: signed records verify against the operator key. Returns `{id, result: created|merged|rejected}`. Under the review posture the record becomes a proposal and the answer is 202; the same text sent again by the same caller while that proposal still waits is answered with the same `proposal_id`.
          */
         post: operations["umpRemember"];
         delete?: never;
@@ -10815,6 +10815,13 @@ export interface operations {
                 content: {
                     "application/json": Record<string, never>;
                 };
+            };
+            /** @description proposal_pending — the record waits for review; carries proposal_id */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description invalid_record / signature_invalid / forbidden_scope */
             400: {

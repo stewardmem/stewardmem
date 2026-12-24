@@ -80,6 +80,8 @@ pub struct ProposalResponse {
     pub novelty: f32,
     pub conflict_with: Option<i64>,
     pub salience: f32,
+    #[serde(skip)]
+    pub already_waiting: bool,
 }
 
 /// `POST /ingest/proposal` — queue a scored candidate. No `knowledge` row is
@@ -299,6 +301,10 @@ pub(crate) async fn create_proposal_as(
         );
         span.record("principal", super::recall::principal_label(&principal));
         span.record("domain", crate::otel::sanitize_span_attribute(&domain));
+    }
+
+    if resp.already_waiting {
+        return Ok(resp);
     }
 
     // alert the console a candidate is awaiting review
@@ -684,44 +690,55 @@ pub(crate) fn create_proposal_core(
     } else {
         req.source.as_deref()
     };
-    let id = crate::service::review::insert_proposal(
-        conn,
-        &crate::service::review::NewProposal {
-            kind: &req.kind,
-            content: &content_for_task,
-            source: effective_source,
-            authority: req.authority,
-            observed_at: req.observed_at,
-            novelty,
-            conflict_with,
-            salience,
-            created_at: now,
-            source_prompt: req
-                .source_prompt
-                .as_deref()
-                .map(crate::gate::screen_source_prompt)
-                .as_deref(),
-            owner,
-            lint_json: lint_json.as_deref(),
-            // the SAME label the write was authorized against — the
-            // queue scopes by this value (Triage).
-            domain: &row_domain,
-            title: row_title.as_deref(),
-            // the PATH-ASSIGNED marker: the calling context's stamp, never
-            // the request body (the wire carries no such field).
-            derived_from: stamp.origin.as_str(),
-            producer_ref: stamp.producer_ref.as_deref(),
-        },
-    )
+    let source_prompt = req
+        .source_prompt
+        .as_deref()
+        .map(crate::gate::screen_source_prompt);
+    let candidate = crate::service::review::NewProposal {
+        kind: &req.kind,
+        content: &content_for_task,
+        source: effective_source,
+        authority: req.authority,
+        observed_at: req.observed_at,
+        novelty,
+        conflict_with,
+        salience,
+        created_at: now,
+        source_prompt: source_prompt.as_deref(),
+        owner,
+        lint_json: lint_json.as_deref(),
+        // the SAME label the write was authorized against — the
+        // queue scopes by this value (Triage).
+        domain: &row_domain,
+        title: row_title.as_deref(),
+        // the PATH-ASSIGNED marker: the calling context's stamp, never
+        // the request body (the wire carries no such field).
+        derived_from: stamp.origin.as_str(),
+        producer_ref: stamp.producer_ref.as_deref(),
+    };
+    let queued = if owner.is_some() && !is_appeal && !is_customer_request {
+        crate::service::review::insert_proposal_once(conn, &candidate)
+    } else {
+        crate::service::review::insert_proposal(conn, &candidate).map(|id| {
+            crate::service::review::QueuedProposal {
+                id,
+                novelty,
+                conflict_with,
+                salience,
+                waiting: false,
+            }
+        })
+    }
     .map_err(|e| HandlerError::internal(e.to_string()))?;
 
     Ok((
         ProposalResponse {
-            id,
+            id: queued.id,
             status: "pending",
-            novelty,
-            conflict_with,
-            salience,
+            novelty: queued.novelty,
+            conflict_with: queued.conflict_with,
+            salience: queued.salience,
+            already_waiting: queued.waiting,
         },
         screen_res,
     ))

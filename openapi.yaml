@@ -2803,6 +2803,8 @@ paths:
         consolidate machinery, salience via a length/entity heuristic) but
         creates NO `knowledge` row — the candidate becomes memory only when a
         human approves it (`POST /proposals/{id}/approve`). No auto-promote.
+        A named caller who sends the same text again while its first proposal
+        still waits is answered with that proposal; no second one is made.
       requestBody:
         required: true
         content:
@@ -4020,7 +4022,12 @@ paths:
         through the structured-ingest path. Consent: a declared `scope.owner`
         must match the authenticated principal. L3: signed records verify
         against the operator key. Returns `{id, result: created|merged|rejected}`.
+        Under the review posture the record becomes a proposal and the answer
+        is 202; the same text sent again by the same caller while that proposal
+        still waits is answered with the same `proposal_id`.
       responses:
+        "202":
+          description: "proposal_pending — the record waits for review; carries proposal_id"
         "200":
           description: "{id, result}"
           content:
