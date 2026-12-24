@@ -1344,7 +1344,13 @@ describe('the envelope law', () => {
 		// 4.19): the question, its button in Settings, the reason of a refused
 		// save in words, and 7 keys × five locales → 1_887_805 (+2,844),
 		// measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_887_805;
+		// 2026-12-24, the findings in the app: unsent text kept over a full
+		// reload, the service that is installed, a sentence for each refusal of
+		// it, the dot that says why it is not green, a job's phase in words, what
+		// Siri sends to Apple, one form of address in each language, and 20 keys
+		// × five locales → 1_890_628 (+2,823), measured on two builds. Named
+		// act, midpoint moves.
+		const R0_BASELINE = 1_890_628;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
