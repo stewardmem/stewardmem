@@ -401,6 +401,8 @@ echo ">> brain-afm helper app signed: app-sandbox + inherit + the PCC key, under
 echo ">> verifying the MAS edition's shape…"
 node shell/scripts/native.mjs siri "$APP" \
   || fail "siri_findings: the app's actions are not ready for Siri (named above)."
+node shell/scripts/privacy-manifest.mjs scan --bundle "$APP" \
+  || fail "the privacy manifests and the app's programs do not agree (named above)."
 # NO QUARANTINE ANYWHERE (ITMS-91009). One file with com.apple.quarantine
 # fails Apple's processing half an hour after upload, so the whole bundle is
 # walked here, after every copy and every signature. Read-only on the tree:

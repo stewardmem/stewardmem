@@ -1,0 +1,75 @@
+{
+	"categories": [
+		{
+			"category": "NSPrivacyAccessedAPICategoryFileTimestamp",
+			"source": "https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype, read 2026-12-24",
+			"reasons": ["DDA9.1", "C617.1", "3B52.1", "0A2A.1"],
+			"apis": [
+				{"api": "creationDate", "imports": ["_NSFileCreationDate"]},
+				{"api": "modificationDate", "imports": ["_NSFileModificationDate"]},
+				{"api": "fileModificationDate", "strings": ["fileModificationDate"]},
+				{"api": "contentModificationDateKey", "imports": ["_NSURLContentModificationDateKey"]},
+				{"api": "creationDateKey", "imports": ["_NSURLCreationDateKey"]},
+				{"api": "getattrlist", "imports": ["_getattrlist"]},
+				{"api": "getattrlistbulk", "imports": ["_getattrlistbulk"]},
+				{"api": "fgetattrlist", "imports": ["_fgetattrlist"]},
+				{"api": "stat", "imports": ["_stat"]},
+				{"api": "fstat", "imports": ["_fstat"]},
+				{"api": "fstatat", "imports": ["_fstatat"]},
+				{"api": "lstat", "imports": ["_lstat"]},
+				{"api": "getattrlistat", "imports": ["_getattrlistat"]}
+			]
+		},
+		{
+			"category": "NSPrivacyAccessedAPICategorySystemBootTime",
+			"source": "https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype, read 2026-12-24",
+			"reasons": ["35F9.1", "8FFB.1", "3D61.1"],
+			"apis": [
+				{"api": "systemUptime", "strings": ["systemUptime"]},
+				{"api": "mach_absolute_time", "imports": ["_mach_absolute_time"]}
+			]
+		},
+		{
+			"category": "NSPrivacyAccessedAPICategoryDiskSpace",
+			"source": "https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype, read 2026-12-24",
+			"reasons": ["85F4.1", "E174.1", "7D9E.1", "B728.1"],
+			"apis": [
+				{"api": "volumeAvailableCapacityKey", "imports": ["_NSURLVolumeAvailableCapacityKey"]},
+				{"api": "volumeAvailableCapacityForImportantUsageKey", "imports": ["_NSURLVolumeAvailableCapacityForImportantUsageKey"]},
+				{"api": "volumeAvailableCapacityForOpportunisticUsageKey", "imports": ["_NSURLVolumeAvailableCapacityForOpportunisticUsageKey"]},
+				{"api": "volumeTotalCapacityKey", "imports": ["_NSURLVolumeTotalCapacityKey"]},
+				{"api": "systemFreeSize", "imports": ["_NSFileSystemFreeSize"]},
+				{"api": "systemSize", "imports": ["_NSFileSystemSize"]},
+				{"api": "statfs", "imports": ["_statfs"]},
+				{"api": "statvfs", "imports": ["_statvfs"]},
+				{"api": "fstatfs", "imports": ["_fstatfs"]},
+				{"api": "fstatvfs", "imports": ["_fstatvfs"]},
+				{"api": "getattrlist", "imports": ["_getattrlist"]},
+				{"api": "fgetattrlist", "imports": ["_fgetattrlist"]},
+				{"api": "getattrlistat", "imports": ["_getattrlistat"]}
+			]
+		},
+		{
+			"category": "NSPrivacyAccessedAPICategoryActiveKeyboards",
+			"source": "https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype, read 2026-12-24",
+			"reasons": ["3EC4.1", "54BD.1"],
+			"apis": [
+				{"api": "activeInputModes", "strings": ["activeInputModes"]}
+			]
+		},
+		{
+			"category": "NSPrivacyAccessedAPICategoryUserDefaults",
+			"source": "https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype, read 2026-12-24",
+			"reasons": ["CA92.1", "1C8F.1", "C56D.1", "AC6B.1"],
+			"apis": [
+				{"api": "UserDefaults", "imports": ["_OBJC_CLASS_$_NSUserDefaults"], "strings": ["NSUserDefaults"]}
+			]
+		}
+	],
+	"known": [
+		{"process": "brain-server", "api": "statfs", "why": "SQLite asks for the file system's type and its read-only flag, to choose how it locks the store; it never reads the free space"},
+		{"process": "brain-server", "api": "fstatfs", "why": "SQLite asks for the file system's type and its read-only flag, to choose how it locks the store; it never reads the free space"},
+		{"process": "brain-server", "api": "mach_absolute_time", "why": "sysinfo links it to measure processor use; the kernel asks sysinfo for memory only"},
+		{"process": "brain-afm", "api": "systemUptime", "why": "Apple's Metal headers for C++ name every method of NSProcessInfo; nothing calls this one"}
+	]
+}

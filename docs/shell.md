@@ -557,6 +557,19 @@ that holds a binary carries its own: the app's is
 `scripts/release-app-store.sh`. Each manifest declares exactly the codes of the
 processes in its bundle. `StewardMemJobs` uses none, so it carries no manifest.
 
+`node shell/scripts/privacy-manifest.mjs scan --bundle <app>` checks that against
+the programs themselves, and the App Store lane runs it on the signed app. It
+reads what each program imports and the names written in it, and compares them
+with Apple's list of required-reason APIs
+(`shell/src-tauri/privacy/required-reason-symbols.json`). A use that the bundle's
+manifest does not declare is refused (`privacy_manifest_undeclared`), and so are
+a declared category that no program uses (`privacy_manifest_unused`), a code
+Apple does not give for that category (`privacy_manifest_reason_unknown`), a
+program or manifest it cannot read (`privacy_manifest_unreadable`) and a bundle
+without a program (`privacy_manifest_no_binaries`). Four names have no fitting
+reason, because the program links them and never does what the reason is about;
+the table lists each one with the program and why, and the scan prints them.
+
 ### Each program's signature
 
 The app carries more programs than the one that draws its window: the kernel,
