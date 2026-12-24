@@ -100,7 +100,7 @@ on-device model.
 
 | Program | Act | What |
 |---|---|---|
-| brain-shell | reads | its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json, search-model-v1.json and appearance |
+| brain-shell | reads | its own settings in the app config folder: consent-v1.json, posture-v1.json, rerank-v1.json, search-model-v1.json, token-v1.json (whether a person set the token, never the token) and appearance |
 | brain-shell | reads | the kernel's auth-token in the app data folder, and its permissions |
 | brain-shell | reads | the size of brain-server.log in the app data folder, to start a new log when it grows too big |
 | brain-shell | reads | the sealed SIDECAR_PROVENANCE.json inside the app |
