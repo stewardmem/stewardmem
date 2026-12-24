@@ -14,8 +14,9 @@
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 	import { onKernelLost } from '#lib/shell/kernel-lost.js';
 	import { holdPageWhile } from '#lib/shell/page-held.js';
-	import { programRefusal, programs } from '#lib/shell/programs.svelte.js';
+	import { programs } from '#lib/shell/programs.svelte.js';
 	import { searchModel } from '#lib/shell/search-model.svelte.js';
+	import { serviceRefusal, type ServiceRefused } from '#lib/shell/service-refusal.js';
 	import { reasonOf } from '#lib/reason.js';
 	import { apiBase, followKernel, SESSION_BASE_KEY } from '#lib/api/client.js';
 	import { LOOPBACK_KERNEL_URL, type DetectDto } from '#lib/detection.js';
@@ -64,16 +65,11 @@
 		chosen: boolean;
 	}
 
-	interface InstallDto {
+	interface InstallDto extends ServiceRefused {
 		outcome: string;
 		serviceLabel?: string | null;
 		plistPath?: string | null;
 		stoppedAppKernel?: boolean;
-		holder?: string | null;
-		expected?: string | null;
-		observed?: string | null;
-		kind?: string | null;
-		error?: string | null;
 		dataRoot?: string | null;
 	}
 
@@ -627,20 +623,9 @@
 			{/if}
 			{#if gate.outcome !== null}
 				<div class="mt-4" data-testid="posture-outcome">
-					{#if gate.outcome.kind === 'portHeld'}
-						<p class="text-sm" role="alert">
-							{m['posture.outcome.portHeld']({ holder: gate.outcome.holder ?? '' })}
-						</p>
-					{:else if gate.outcome.kind === 'unproven'}
-						<p class="text-sm" role="alert">
-							{m['gate.refused.unproven']()}
-						</p>
-					{:else}
-						<p class="text-sm" role="alert">
-							{programRefusal(gate.outcome.kind) ??
-								m['posture.outcome.refused']({ error: gate.outcome.error ?? (gate.outcome.kind ?? '') })}
-						</p>
-					{/if}
+					<p class="text-sm" role="alert">
+						{serviceRefusal(gate.outcome, m['posture.outcome.refused'])}
+					</p>
 				</div>
 			{/if}
 			<div class="mt-6 flex justify-end gap-2">

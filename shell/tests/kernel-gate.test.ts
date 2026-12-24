@@ -765,6 +765,13 @@ test('a_kernel_with_another_signature_is_refused_in_plain_words', async () => {
 	const outcome = await screen.findByTestId('posture-outcome');
 	expect(outcome.textContent).toMatch(/brain-server.*Install StewardMem again\./);
 	expect(outcome.textContent).not.toContain('bundled program');
+
+	bridge.install = { outcome: 'refused', kind: 'launchctl', error: 'launchctl bootstrap failed: 5' };
+	await user.click(screen.getByTestId('posture-continue'));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('posture-outcome').textContent).toContain('macOS refused the change')
+	);
+	expect(screen.getByTestId('posture-outcome').textContent).not.toContain('bootstrap');
 	expect(bridge.calls.some((call) => call.command === 'programs_refused')).toBe(false);
 });
 

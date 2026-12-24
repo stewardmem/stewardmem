@@ -6,6 +6,7 @@ const bridge = vi.hoisted(() => ({
 	posture: { posture: 'app', url: null, chosen: true } as unknown,
 	readFails: false,
 	install: { outcome: 'installed' } as unknown,
+	uninstall: {} as unknown,
 	detect: [] as unknown[],
 	reconcileFails: false,
 	status: { state: 'ready' } as unknown,
@@ -58,7 +59,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return { recorded: [], revoked: [], refused: [] };
 		}
 		if (command === 'service_uninstall') {
-			return { outcome: 'uninstalled', removed: [], offered: [], residue: [] };
+			if (bridge.uninstall instanceof Error) throw bridge.uninstall;
+			return bridge.uninstall;
 		}
 		if (command === 'detect_cards') {
 			const next = bridge.detect.length > 1 ? bridge.detect.shift() : bridge.detect[0];
@@ -90,6 +92,7 @@ beforeEach(() => {
 	bridge.posture = { posture: 'app', url: null, chosen: true };
 	bridge.readFails = false;
 	bridge.install = { outcome: 'installed' };
+	bridge.uninstall = { outcome: 'uninstalled', removed: [], offered: [], residue: [] };
 	bridge.detect = [];
 	bridge.reconcileFails = false;
 	bridge.status = { state: 'ready' };
@@ -156,6 +159,111 @@ test('the_change_panel_preselects_the_current_mode', async () => {
 	await user.click(screen.getByText('Change'));
 	expect((screen.getByTestId('settings-runmode-service') as HTMLInputElement).checked).toBe(true);
 	expect((screen.getByTestId('settings-runmode-app') as HTMLInputElement).checked).toBe(false);
+});
+
+const current = () => screen.getByTestId('settings-runmode-current').textContent?.trim();
+const stop = () => screen.queryByRole('button', { name: en['settings.runmode.uninstall'] });
+
+test('a_service_still_on_this_mac_is_shown_whatever_was_chosen', async () => {
+	bridge.posture = { posture: 'app', url: null, chosen: true, installed: true };
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	expect(current()).toBe(en['settings.runmode.stillInstalled']);
+	expect(screen.queryByText(en['settings.runmode.current.app'])).toBeNull();
+
+	await userEvent.setup().click(stop() as HTMLElement);
+	await vi.waitFor(() => expect(current()).toBe(en['settings.runmode.current.app']));
+	expect(bridge.calls).toContain('service_uninstall');
+	expect(stop()).toBeNull();
+});
+
+test('a_service_beside_another_kernel_is_shown_too', async () => {
+	bridge.posture = { posture: 'external', url: 'http://127.0.0.1:9000', chosen: true, installed: true };
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	expect(current()).toContain('http://127.0.0.1:9000');
+	expect(screen.getByTestId('settings-runmode-still-installed').textContent?.trim()).toBe(
+		en['settings.runmode.stillInstalled']
+	);
+	expect(stop()).not.toBeNull();
+});
+
+test('a_chosen_service_that_is_not_there_is_not_called_running', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true, installed: false };
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	expect(current()).toBe(en['settings.runmode.current.missing']);
+	expect(stop(), 'the choice can still be left').not.toBeNull();
+});
+
+const CORE_WORDS = 'the words of the core, in English';
+const refusedWith = (kind: string | null, more: object = {}) => ({
+	outcome: 'refused',
+	removed: [],
+	offered: [],
+	residue: [],
+	kind,
+	error: CORE_WORDS,
+	...more
+});
+
+test('every_refused_install_is_told_in_the_readers_language', async () => {
+	const user = await choose('service');
+	const told = () => screen.getByTestId('settings-runmode-outcome').textContent?.trim();
+	for (const [kind, sentence] of [
+		['consentRefused', en['gate.refused.consentRefused']],
+		['versionMismatch', en['gate.refused.mismatch']],
+		['missingSidecar', en['gate.refused.missingSidecar']],
+		['provenanceMissing', en['gate.refused.missingProvenance']],
+		['tokenUnavailable', en['posture.refused.keychain']],
+		['serviceDidNotAnswer', en['posture.refused.noAnswer']],
+		['launchctl', en['posture.refused.launchctl']],
+		['filesystem', en['posture.refused.filesystem']],
+		['agentStillRunning', en['posture.refused.stillRunning']],
+		['foreignProgram', en['posture.refused.foreignProgram']],
+		['a_code_of_a_later_core', en['posture.refused.other']],
+		[null, en['posture.refused.other']]
+	] as const) {
+		bridge.install = refusedWith(kind);
+		await user.click(screen.getByRole('button', { name: 'Apply' }));
+		await vi.waitFor(() =>
+			expect(told(), String(kind)).toBe(en['posture.outcome.refused'].replace('{error}', sentence))
+		);
+	}
+	for (const [holderKind, holder] of [
+		['kernel', en['posture.holder.kernel']],
+		['foreign', en['posture.holder.foreign']],
+		['unanswered', en['posture.holder.unanswered']]
+	] as const) {
+		bridge.install = refusedWith('portHeld', { holder: CORE_WORDS, holderKind });
+		await user.click(screen.getByRole('button', { name: 'Apply' }));
+		await vi.waitFor(() =>
+			expect(told(), holderKind).toBe(en['posture.outcome.portHeld'].replace('{holder}', holder))
+		);
+	}
+});
+
+test('a_refused_removal_is_told_in_the_readers_language_and_the_service_stays_shown', async () => {
+	bridge.posture = { posture: 'service', url: null, chosen: true, installed: true };
+	const user = userEvent.setup();
+	render(RunModeSection);
+	await screen.findByTestId('settings-runmode');
+	bridge.posture = { posture: 'app', url: null, chosen: true, installed: true };
+	for (const [answer, sentence] of [
+		[refusedWith('launchctl'), en['posture.refused.launchctl']],
+		[refusedWith('filesystem'), en['posture.refused.filesystem']],
+		[new Error(CORE_WORDS), en['posture.refused.other']]
+	] as const) {
+		bridge.uninstall = answer;
+		await user.click(stop() as HTMLElement);
+		await vi.waitFor(() =>
+			expect(screen.getByTestId('settings-runmode-outcome').textContent?.trim()).toBe(
+				en['settings.runmode.serviceError'].replace('{error}', sentence)
+			)
+		);
+		expect(current()).toBe(en['settings.runmode.stillInstalled']);
+	}
+	expect(bridge.calls).not.toContain('kernel_start');
 });
 
 test('a_held_port_names_its_holder', async () => {

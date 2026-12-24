@@ -225,7 +225,11 @@ pub fn service_uninstall(app: &tauri::AppHandle) -> UninstallDto {
             };
         }
     };
-    uninstall_with_paths(&paths, &mut run_launchctl, service_uid)
+    let removed = uninstall_with_paths(&paths, &mut run_launchctl, service_uid);
+    if let Some(error) = &removed.error {
+        eprintln!("shell: the background service was not removed: {error}");
+    }
+    removed
 }
 
 /// The OFFERED removal, executed: the caller names the exact path it was
@@ -246,6 +250,23 @@ pub fn posture_load(app: &tauri::AppHandle) -> PostureDto {
         chosen: false,
     };
     service_paths(app).map_or_else(|_| default(), |paths| load_posture(&paths.config_dir))
+}
+
+pub fn posture_report(app: &tauri::AppHandle) -> PostureReport {
+    service_paths(app).map_or_else(
+        |_| PostureReport {
+            posture: posture_load(app),
+            installed: false,
+        },
+        |paths| report_posture(&paths),
+    )
+}
+
+pub fn report_posture(paths: &ServicePaths) -> PostureReport {
+    PostureReport {
+        posture: load_posture(&paths.config_dir),
+        installed: paths.plist_path().exists(),
+    }
 }
 
 /// `store_service_posture`: the choice, validated and saved. There is no
@@ -355,6 +376,28 @@ impl Posture {
     }
 }
 
+const KERNEL: &str = "kernel";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub kind: &'static str,
+    said: String,
+}
+
+impl std::ops::Deref for Holder {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.said
+    }
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
 /// A service-posture refusal. Every variant names its path/value; none
 /// carries a token, ever.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,7 +405,7 @@ pub enum ServiceError {
     ConsentRefused,
     InvalidPosture { name: String },
     InvalidUrl { reason: String },
-    PortHeld { holder: String },
+    PortHeld { holder: Holder },
     VersionMismatch { expected: String, observed: String },
     ServiceDidNotAnswer { waited_ms: u64, last: String },
     Launchctl { verb: String, stderr: String },
@@ -397,17 +440,26 @@ impl ServiceError {
 
     /// The holder sentence for a refused port: what the probe found, never
     /// a guess about whose it is.
-    fn holder(outcome: &ProbeOutcome) -> String {
-        match outcome {
-            ProbeOutcome::Probe(_) => {
-                "a kernel that answers as a Brain kernel, not started by this app".to_string()
-            }
-            ProbeOutcome::Inconsistent { .. } => {
-                "a Brain kernel whose versions disagree, not started by this app".to_string()
-            }
-            ProbeOutcome::Foreign => "a listener that did not answer as a Brain kernel".to_string(),
-            ProbeOutcome::Unanswered => "a listener that answered nothing".to_string(),
-            ProbeOutcome::NotRunning => "nothing".to_string(),
+    fn holder(outcome: &ProbeOutcome) -> Holder {
+        let (kind, said) = match outcome {
+            ProbeOutcome::Probe(_) => (
+                KERNEL,
+                "a kernel that answers as a Brain kernel, not started by this app",
+            ),
+            ProbeOutcome::Inconsistent { .. } => (
+                KERNEL,
+                "a Brain kernel whose versions disagree, not started by this app",
+            ),
+            ProbeOutcome::Foreign => (
+                "foreign",
+                "a listener that did not answer as a Brain kernel",
+            ),
+            ProbeOutcome::Unanswered => ("unanswered", "a listener that answered nothing"),
+            ProbeOutcome::NotRunning => ("foreign", "nothing"),
+        };
+        Holder {
+            kind,
+            said: said.to_string(),
         }
     }
 }
@@ -828,6 +880,7 @@ pub struct InstallDto {
     /// port (the A→B transition's first named fact).
     pub stopped_app_kernel: bool,
     pub holder: Option<String>,
+    pub holder_kind: Option<&'static str>,
     pub expected: Option<String>,
     pub observed: Option<String>,
     pub kind: Option<String>,
@@ -837,19 +890,24 @@ pub struct InstallDto {
 
 impl InstallDto {
     pub(crate) fn refused(error: ServiceError) -> Self {
-        let (holder, expected, observed) = match &error {
-            ServiceError::PortHeld { holder } => (Some(holder.clone()), None, None),
+        eprintln!("shell: the background service was refused: {error}");
+        let holder = match &error {
+            ServiceError::PortHeld { holder } => Some(holder),
+            _ => None,
+        };
+        let (expected, observed) = match &error {
             ServiceError::VersionMismatch { expected, observed } => {
-                (None, Some(expected.clone()), Some(observed.clone()))
+                (Some(expected.clone()), Some(observed.clone()))
             }
-            _ => (None, None, None),
+            _ => (None, None),
         };
         Self {
             outcome: "refused".to_string(),
             service_label: Some(SERVICE_LABEL.to_string()),
             plist_path: None,
             stopped_app_kernel: false,
-            holder,
+            holder: holder.map(ToString::to_string),
+            holder_kind: holder.map(|holder| holder.kind),
             expected,
             observed,
             kind: Some(error.kind().to_string()),
@@ -882,6 +940,7 @@ impl InstallDto {
             plist_path: Some(plist_path.display().to_string()),
             stopped_app_kernel: false,
             holder: None,
+            holder_kind: None,
             expected: Some(version.to_string()),
             observed: Some(version.to_string()),
             kind: None,
@@ -1158,10 +1217,11 @@ fn answered_by_agent(
     if holder.is_some() && holder == agent_pid(run) {
         return Ok(Started::Answered { version });
     }
-    let holder = holder.map_or_else(
+    let said = holder.map_or_else(
         || "a kernel whose process could not be named, not the background service".to_string(),
         |pid| format!("the process {pid}, not the background service"),
     );
+    let holder = Holder { kind: KERNEL, said };
     Err(Unsettled {
         error: ServiceError::PortHeld { holder },
         boot_out: false,
@@ -1612,6 +1672,14 @@ pub struct PostureDto {
     pub posture: String,
     pub url: Option<String>,
     pub chosen: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostureReport {
+    #[serde(flatten)]
+    pub posture: PostureDto,
+    pub installed: bool,
 }
 
 /// Read the posture marker. Absent/unreadable is the DEFAULT posture

@@ -245,9 +245,8 @@ test('applying_inside_the_app_never_says_nothing_is_installed_when_the_removal_w
 	};
 	await applyInsideTheApp();
 
-	expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain(
-		'launchctl bootout failed'
-	);
+	const outcome = screen.getByTestId('settings-runmode-outcome').textContent?.trim();
+	expect(outcome).toBe('Refused: macOS refused the change to the background service.');
 	const current = screen.getByTestId('settings-runmode-current').textContent ?? '';
 	expect(current).not.toContain('nothing is installed');
 	expect(current).toContain('Background service');

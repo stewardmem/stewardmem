@@ -750,6 +750,95 @@ fn residue_enumeration_is_the_fixed_set() {
 
 // ── the posture marker ─────────────────────────────────────────────────────
 
+#[test]
+fn the_posture_report_says_what_is_installed_beside_what_was_chosen() {
+    let root = temp_root("posture-report");
+    let paths = pin_paths(&root);
+    let told = || serde_json::to_value(crate::service::report_posture(&paths)).expect("json");
+    assert_eq!(
+        told(),
+        serde_json::json!({"posture": "app", "url": null, "chosen": false, "installed": false})
+    );
+
+    fs::create_dir_all(&paths.launch_agents_dir).expect("agents dir");
+    fs::write(paths.plist_path(), "<plist/>").expect("our plist");
+    save_posture(&paths.config_dir, &crate::service::Posture::AppManaged).expect("save app");
+    assert_eq!(
+        told(),
+        serde_json::json!({"posture": "app", "url": null, "chosen": true, "installed": true})
+    );
+
+    fs::remove_file(paths.plist_path()).expect("the plist goes");
+    save_posture(
+        &paths.config_dir,
+        &crate::service::Posture::BackgroundService,
+    )
+    .expect("save service");
+    assert_eq!(told()["posture"], "service");
+    assert_eq!(told()["installed"], false);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn every_refusal_has_a_code_the_page_turns_into_a_sentence() {
+    let page = include_str!("../../src/lib/shell/service-refusal.ts");
+    let named = |code: &str| page.contains(&format!("\n\t{code}: m['"));
+    let text = || "in English".to_string();
+    for error in [
+        ServiceError::ConsentRefused,
+        ServiceError::VersionMismatch {
+            expected: text(),
+            observed: text(),
+        },
+        ServiceError::ServiceDidNotAnswer {
+            waited_ms: 0,
+            last: text(),
+        },
+        ServiceError::Launchctl {
+            verb: text(),
+            stderr: text(),
+        },
+        ServiceError::Filesystem {
+            path: text(),
+            reason: text(),
+        },
+        ServiceError::Provenance {
+            path: text(),
+            reason: text(),
+        },
+        ServiceError::TokenUnavailable,
+        ServiceError::AgentStillRunning,
+        ServiceError::ForeignProgram { path: text() },
+    ] {
+        assert!(named(error.kind()), "{}", error.kind());
+    }
+    for (outcome, code) in [
+        (
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            }),
+            "kernel",
+        ),
+        (
+            ProbeOutcome::Inconsistent {
+                header: "1.0.0".to_string(),
+                body: "9.9.9".to_string(),
+            },
+            "kernel",
+        ),
+        (ProbeOutcome::Foreign, "foreign"),
+        (ProbeOutcome::Unanswered, "unanswered"),
+    ] {
+        let InstallDecision::Refuse(error) = decide_install(&outcome, false) else {
+            panic!("a held port must refuse: {outcome:?}");
+        };
+        let told = serde_json::to_value(crate::service::InstallDto::refused(error)).expect("json");
+        assert_eq!(told["holderKind"], code, "{outcome:?}");
+        assert!(named(code), "{code}");
+    }
+}
+
 /// The posture marker: defaults to AppManaged when absent, round-trips,
 /// rides 0600 outside the data root, and the external posture carries a URL
 /// and has NOWHERE to put a token (the enum has no token field — structural).

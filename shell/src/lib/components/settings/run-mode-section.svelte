@@ -15,21 +15,17 @@
 	import { reasonOf } from '#lib/reason.js';
 	import { kernelRefusal, startAppKernel } from '#lib/shell/app-kernel.js';
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
-	import { programRefusal } from '#lib/shell/programs.svelte.js';
+	import { serviceRefusal, type ServiceRefused } from '#lib/shell/service-refusal.js';
 
 	interface PostureDto {
 		posture: 'app' | 'service' | 'external';
 		url?: string | null;
 		chosen: boolean;
+		installed?: boolean;
 	}
 
-	interface InstallDto {
+	interface InstallDto extends ServiceRefused {
 		outcome: string;
-		holder?: string | null;
-		expected?: string | null;
-		observed?: string | null;
-		kind?: string | null;
-		error?: string | null;
 	}
 
 	interface UninstallDto {
@@ -38,7 +34,6 @@
 		offered: string[];
 		residue: string[];
 		kind?: string | null;
-		error?: string | null;
 	}
 
 	let posture = $state<PostureDto | null>(null);
@@ -100,12 +95,18 @@
 		}
 	});
 
+	const installed = (p: PostureDto): boolean => p.installed ?? p.posture === 'service';
+
 	function currentSentence(p: PostureDto): string {
-		if (p.posture === 'service') return m['settings.runmode.current.service']();
+		if (p.posture === 'service') {
+			return installed(p)
+				? m['settings.runmode.current.service']()
+				: m['settings.runmode.current.missing']();
+		}
 		if (p.posture === 'external' && p.url) {
 			return m['settings.runmode.current.external']({ url: p.url });
 		}
-		return m['settings.runmode.current.app']();
+		return installed(p) ? m['settings.runmode.stillInstalled']() : m['settings.runmode.current.app']();
 	}
 
 	/** The service's store takes the folders only once its kernel answers;
@@ -130,18 +131,27 @@
 	async function startOwnKernel(invoke: Parameters<typeof startAppKernel>[0]): Promise<void> {
 		ownKernel = m['settings.runmode.appStarting']();
 		ownKernelDetail = null;
-		const refuse = (kind: string, detail: string | null | undefined) => {
+		const notStarted = (kind: string, detail: string | null | undefined) => {
 			ownKernel = m['settings.runmode.appNotStarted']({ error: kernelRefusal(kind) });
 			ownKernelDetail = detail || null;
 		};
 		try {
 			const { kind, status } = await startAppKernel(invoke, true);
 			if (kind === 'started') ownKernel = m['settings.runmode.appStarted']();
-			else refuse(kind === 'other' ? (status.kind ?? 'unknown') : kind, status.lastError);
+			else notStarted(kind === 'other' ? (status.kind ?? 'unknown') : kind, status.lastError);
 		} catch (error) {
-			refuse('startFailed', reasonOf(error));
+			notStarted('startFailed', reasonOf(error));
 		}
 		noteCredentialChange();
+	}
+
+	async function refuse(
+		invoke: (command: string) => Promise<unknown>,
+		told: ServiceRefused,
+		frame: (told: { error: string }) => string
+	): Promise<void> {
+		outcome = { kind: 'refused', sentence: serviceRefusal(told, frame) };
+		posture = ((await invoke('service_posture').catch(() => null)) as PostureDto | null) ?? posture;
 	}
 
 	function settle(next: PostureDto): void {
@@ -171,7 +181,7 @@
 					kind: 'ok',
 					sentence: m['settings.runmode.current.external']({ url })
 				};
-				settle({ posture: 'external', url, chosen: true });
+				settle({ posture: 'external', url, chosen: true, installed: posture !== null && installed(posture) });
 				return;
 			}
 			await invoke('read_folders').catch(() => null);
@@ -191,28 +201,12 @@
 					noteCredentialChange();
 				}
 				outcome = { kind: 'ok', sentence: sentence() };
-				settle({ posture: 'service', url: null, chosen: true });
+				settle({ posture: 'service', url: null, chosen: true, installed: true });
 				return;
 			}
-			outcome =
-				install.kind === 'portHeld'
-					? {
-							kind: 'refused',
-							sentence: m['posture.outcome.portHeld']({ holder: install.holder ?? '' })
-						}
-					: {
-							kind: 'refused',
-							sentence:
-								programRefusal(install.kind) ??
-								m['posture.outcome.refused']({ error: install.error ?? (install.kind ?? '') })
-						};
-		} catch (error) {
-			outcome = {
-				kind: 'refused',
-				sentence: m['settings.runmode.serviceError']({
-					error: reasonOf(error)
-				})
-			};
+			await refuse(invoke, install, m['posture.outcome.refused']);
+		} catch {
+			await refuse(invoke, {}, m['settings.runmode.serviceError']);
 		} finally {
 			busy = false;
 			if (kind === 'service') void refreshDetections();
@@ -228,14 +222,11 @@
 			await invoke('store_service_posture', { posture: 'app' });
 			const dto = (await invoke('service_uninstall')) as UninstallDto;
 			if (dto.outcome === 'refused') {
-				outcome = {
-					kind: 'refused',
-					sentence: m['settings.runmode.serviceError']({ error: dto.error ?? (dto.kind ?? '') })
-				};
+				await refuse(invoke, dto, m['settings.runmode.serviceError']);
 				return;
 			}
 			offeredPaths = dto.offered;
-			settle({ posture: 'app', url: null, chosen: true });
+			settle({ posture: 'app', url: null, chosen: true, installed: false });
 			void startOwnKernel(invoke);
 			outcome = {
 				kind: 'ok',
@@ -244,13 +235,8 @@
 						? m['settings.runmode.notInstalled']()
 						: m['settings.runmode.uninstalled']({ removed: dto.removed.join(' · ') })
 			};
-		} catch (error) {
-			outcome = {
-				kind: 'refused',
-				sentence: m['settings.runmode.serviceError']({
-					error: reasonOf(error)
-				})
-			};
+		} catch {
+			await refuse(invoke, {}, m['settings.runmode.serviceError']);
 		} finally {
 			busy = false;
 			void refreshDetections();
@@ -294,6 +280,11 @@
 		<p class="text-sm text-muted-foreground" data-testid="settings-runmode-current">
 			{currentSentence(posture)}
 		</p>
+		{#if posture.posture === 'external' && installed(posture)}
+			<p class="text-sm text-muted-foreground" data-testid="settings-runmode-still-installed">
+				{m['settings.runmode.stillInstalled']()}
+			</p>
+		{/if}
 
 		<details
 			class="mt-1"
@@ -379,7 +370,7 @@
 			</div>
 		</details>
 
-		{#if posture.posture === 'service'}
+		{#if posture.posture === 'service' || installed(posture)}
 			<div class="mt-1">
 				<Button variant="outline" size="sm" onclick={() => void uninstall()} disabled={busy}>
 					{m['settings.runmode.uninstall']()}

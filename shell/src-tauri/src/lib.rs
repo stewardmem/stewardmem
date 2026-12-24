@@ -595,8 +595,8 @@ async fn service_remove_data(app: tauri::AppHandle) -> Result<(), String> {
 /// reality — launchd, the probe — is reported beside it by the caller).
 #[cfg(not(feature = "mas"))]
 #[tauri::command]
-async fn service_posture(app: tauri::AppHandle) -> Result<service::PostureDto, String> {
-    tauri::async_runtime::spawn_blocking(move || service::posture_load(&app))
+async fn service_posture(app: tauri::AppHandle) -> Result<service::PostureReport, String> {
+    tauri::async_runtime::spawn_blocking(move || service::posture_report(&app))
         .await
         .map_err(|error| format!("service_posture task failed: {error}"))
 }

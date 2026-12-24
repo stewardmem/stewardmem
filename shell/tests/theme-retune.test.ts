@@ -730,6 +730,8 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.runmode.current.service': { kind: 'hint', max: 6 },
 	'settings.runmode.current.external': { kind: 'label', max: 4 },
 	'settings.runmode.current.app': { kind: 'hint', max: 6 },
+	'settings.runmode.current.missing': { kind: 'hint', max: 6 },
+	'settings.runmode.stillInstalled': 'verdict',
 	'settings.runmode.choose': 'label',
 	'settings.runmode.apply': 'label',
 	'settings.runmode.uninstall': { kind: 'label', max: 5 },
