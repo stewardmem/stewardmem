@@ -408,9 +408,10 @@ Once the kernel is ready and a copy is kept, the app follows
 change in a burst (the burst is one sync), at once on every reconnect of
 that stream (a dropped event is healed by the manifest), and once an hour.
 The stream reconnects after one second, doubling to thirty; a `revoked`
-frame ends it. After a restart on another port, or with another token, the same
-loop goes on with the kernel that runs now and syncs at once. Once the copy is
-stopped, the loop ends at its next wake.
+frame ends it. After a restart on another port the copy goes on with the kernel
+that runs now and syncs at once, and after a new token as soon as the kernel
+accepts it (**What StewardMem is doing**). Once the copy is stopped, the loop ends
+at its next wake.
 
 Both bundles declare Markdown (`net.daringfireball.markdown`, `.md`) with
 the role Viewer and the rank Alternate: StewardMem is offered under Open
@@ -522,7 +523,13 @@ Shortcuts and Siri have six actions: open StewardMem, open a record, find a
 note, save a note, search in StewardMem (macOS 27) and add a dated journal entry
 (macOS 26). Three of them need no setup and have a phrase: "Find my note in
 StewardMem", "Save this to StewardMem" and "Open StewardMem", in the app's five
-languages (`shell-macos/AppShortcuts.xcstrings`). A
+languages (`shell-macos/AppShortcuts.xcstrings`). Every other word of the actions
+is in `shell-macos/Localizable.xcstrings`. A word without a translation stops the
+stage and `verify` (`native_words_missing`). `extension.mjs place` trains the
+phrases for the edition's own identifier, and the `siri` gate refuses an app whose
+phrases are not trained (`native_phrases_untrained`). The picker of Open Record
+suggests the ten newest records of the past year that are in the Spotlight index.
+With the index off it suggests nothing. A
 shortcut or Siri asks for the Mac to be unlocked before it reads or saves a
 record. A find answers with the title; with **Full answers in Shortcuts and Siri** on, the core also
 hands the kit the text credential, and the answer adds at most the first 200
@@ -618,6 +625,9 @@ each one must be named in the app's metadata, and Apple's
 release lanes run it on the signed app, and `sidecar.mjs verify` checks the
 names in every bundle.
 
+Both release lanes build the page in `shell/build-app`, so the folder a service
+serves is left alone.
+
 `shell/src-tauri/privacy/permission-receipt.json` lists, for each process the
 app ships, what it reads, what it writes, where it connects and which privacy
 permissions it uses. A process without a row fails the unit pins. Its
@@ -705,7 +715,8 @@ host outside this Mac; the search model is its one download.
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
 status line (the running import, reindex or coding run as "Import · Adding
-records: 12 of 40", or **No activity**, in the language the page shows), **Settings…** and **Quit**. Closing the window
+records: 12 of 40", or **No activity**), **Settings…** and **Quit**. All four are
+in the language the page shows, from the same catalogs. Closing the window
 hides it and leaves StewardMem in the menu bar; **Show** or a click on the Dock
 icon brings it back. Settings → General → **Keep in the menu bar** turns this
 off, and then closing the window quits. In the App Store edition the first close
@@ -745,7 +756,10 @@ the page. When the stream closes the core opens it again after 1, 2, 4 and
 after the rerank switch or a folder restart. It stops after two minutes in
 which `/health` never answered, or at once on a refused bearer or a bad
 frame; then a second line names why (`job_stream_unauthorized`, for
-example). Before every reconnect, and before each timed sync of the records
+example). A refusal holds until the streams start anew. After a token is saved,
+rotated or healed the core asks the kernel once a second, at most twelve times,
+whether it accepts that token, because the kernel looks at its token file every
+five seconds. Then it ends every stream and opens them again. Before every reconnect, and before each timed sync of the records
 mirror and the Spotlight index, the core checks who holds the port: in the
 service posture the listener's pid must be the agent's pid in `launchctl
 list`, in the app posture the app's own child; an external kernel is the
@@ -804,19 +818,20 @@ another port. Who asks, and when:
 
 | Client | The proof |
 | --- | --- |
-| Job stream, the menu bar's question about its job, records mirror, Spotlight index, folder grants, import progress, wire diagnosis, credential repair, the store edition's search for its own kernel | on the same connection, right before the request that carries the credential |
+| Job stream, the menu bar's question about its job, records mirror, Spotlight index, folder grants, import progress, wire diagnosis, credential repair, the store edition's search for its own kernel, Siri and Shortcuts | on the same connection, right before the request that carries the credential |
 | The page, chat and coding runs included | `kernel_proven`, right before each request, also while no token is stored; the page is handed the token (`kernel_token`) only after a proof |
-| Siri and Shortcuts | right before each request |
 | The folder import (`brain-server --ingest-dir`) | right before each file |
 
 Nothing is remembered between requests: another program can take the port
 between two of them without any request failing. The app's own Rust code opens its
 connections itself, so it always asks for the proof and sends the credential on
 the same one. The page cannot: the web view opens and picks the connection for
-each request, and the page has no say in which. The same is true of Siri and
-Shortcuts, whose requests macOS carries, and the kernel's folder import opens one
-connection for the proof and another for the file. In those three a program that
+each request, and the page has no say in which. The kernel's folder import opens
+one connection for the proof and another for the file. In those two a program that
 takes the port in the moment between them could still receive that one request.
+Siri and Shortcuts open one connection for each request, prove the kernel on it
+and send the request on that same one; one that closes after the proof is never
+replaced.
 
 A kernel that gives no proof gets nothing. The page names it (`unproven`), the
 core's clients treat it as a kernel that is not there, and at start the app

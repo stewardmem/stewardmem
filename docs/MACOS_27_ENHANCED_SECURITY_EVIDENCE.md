@@ -63,9 +63,10 @@ A task counts only when two runs of the build without the keys differ by at most
 the app's sandbox. Started from a command line such a program ends at once: a
 test program with the same two sandbox keys died in `_libsecinit_appsandbox` on
 2026-12-24, on macOS 27.3. So `measure` starts them from a small sandboxed
-program that it builds itself. That starter has not run yet. It would leave its
-own folder, with the search model in it, under `~/Library/Containers` on the
-second Mac.
+program that it builds itself. That starter ran on 2026-12-24, on macOS 27.3, with
+harmless programs only; the real programs have not run in it yet. It leaves its own
+folder under `~/Library/Containers` on the second Mac, and with `brain-server` the
+search model is in it.
 
 ## What has been seen without a store build
 
