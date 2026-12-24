@@ -1350,7 +1350,11 @@ describe('the envelope law', () => {
 		// Siri sends to Apple, one form of address in each language, and 20 keys
 		// × five locales → 1_890_628 (+2,823), measured on two builds. Named
 		// act, midpoint moves.
-		const R0_BASELINE = 1_890_628;
+		// 2026-12-25, the menu at the top of the screen in the page's language:
+		// 22 keys × five locales → 1_891_929 (+1,301, of which 174 came with
+		// what landed before it), measured on two builds. Named act, midpoint
+		// moves.
+		const R0_BASELINE = 1_891_929;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
