@@ -9,13 +9,15 @@
 		add,
 		addLabel,
 		empty,
-		testid
+		testid,
+		count = $bindable(0)
 	}: {
 		kinds: readonly Grant['kind'][];
 		add: 'workspace' | 'coding' | null;
 		addLabel: string;
 		empty: string;
 		testid: string;
+		count?: number;
 	} = $props();
 
 	let grants = $state<Grant[]>([]);
@@ -29,6 +31,7 @@
 		const listed = await listGrants();
 		unread = listed === null;
 		grants = listed ?? [];
+		count = shown.length;
 	}
 
 	async function guarded(act: () => Promise<unknown>) {

@@ -312,7 +312,10 @@ Bar › Live Activities, one switch for each app. **Privacy policy** opens
 receipt is shown as it stands (`permission_receipt`): what each process reads,
 writes, connects to and asks macOS for. Settings › Advanced › **Projects
 StewardMem may change** lists the `coding` grants the same way, with **Add a
-project…** (a `coding` grant needs Admin). **Remove** calls `revoke_folder`:
+project…** (a `coding` grant needs Admin). The store edition has no coding
+engine and offers no project: `pick_folder` refuses the kind `coding` there
+(`not_in_this_edition`), and this part is shown only while a project from an
+earlier build is still in the list. **Remove** calls `revoke_folder`:
 the core sends `DELETE /grants/{id}` for that one id and, when the kernel
 agrees, marks its note removed; the note goes once no store the app owns
 holds the grant.
@@ -339,9 +342,8 @@ never used. A bookmark kept by an older version still starts. For `export` and
 starts it once, keeps a read-only bookmark in its place and starts that one.
 **Remove** deletes the bookmark with the note and stops the access. The kit carries this as five operations:
 `bookmark.store`, `bookmark.resolve`, `access.start`, `access.stop` and
-`access.give_back`. Importing a folder stays on the direct download, and the
-store edition's screens ask only for projects, so today it has no folder picked
-for reading.
+`access.give_back`. Importing a folder and adding a project stay on the direct
+download, so today the store edition's screens ask for no folder to keep.
 
 The read-only mark has a limit. The app and its kernel share one sandbox, so a
 folder is read-only only while nothing in the app holds a wider access to it.

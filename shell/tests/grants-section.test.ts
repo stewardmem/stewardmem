@@ -29,7 +29,7 @@ vi.hoisted(() => {
 });
 
 const core = vi.hoisted(() => ({
-	channel: 'direct' as string,
+	channel: 'direct' as string | Promise<string>,
 	os: '27.3',
 	calls: [] as string[],
 	refuse: '',
@@ -193,6 +193,43 @@ describe('what StewardMem can read, and what it may change', () => {
 			'pick_folder:workspace',
 			'pick_folder:coding'
 		]);
+	});
+
+	test('the_store_edition_offers_no_project', async () => {
+		core.channel = 'mas';
+		wire.grants = LISTED.filter((held) => held.kind !== 'coding');
+		render(ProjectsSection);
+		await vi.waitFor(() => expect(wire.reads).toEqual(['GET /grants']));
+		await new Promise((settled) => setTimeout(settled, 20));
+		expect(screen.queryByRole('heading', { name: 'settings.projects.heading' })).toBeNull();
+		expect(screen.queryByRole('button')).toBeNull();
+	});
+
+	test('a_project_an_earlier_store_build_kept_is_listed_until_it_is_removed', async () => {
+		core.channel = 'mas';
+		render(ProjectsSection);
+		const remove = await screen.findByRole('button', {
+			name: 'settings.grants.removeNamed /Users/u/Code/garden'
+		});
+		expect(screen.getByRole('heading', { name: 'settings.projects.heading' })).toBeTruthy();
+		expect(screen.queryByTestId('settings-projects-add')).toBeNull();
+		await userEvent.setup().click(remove);
+		await vi.waitFor(() => expect(core.calls).toContain('revoke_folder:c1'));
+		await vi.waitFor(() =>
+			expect(screen.queryByRole('heading', { name: 'settings.projects.heading' })).toBeNull()
+		);
+	});
+
+	test('no_project_is_shown_while_the_edition_is_not_known', async () => {
+		let answer: (channel: string) => void = () => {};
+		core.channel = new Promise<string>((told) => (answer = told));
+		render(ProjectsSection);
+		await vi.waitFor(() => expect(core.calls).toContain('build_channel'));
+		expect(screen.queryByRole('heading')).toBeNull();
+		expect(screen.queryByRole('button')).toBeNull();
+		answer('direct');
+		await screen.findByTestId('settings-projects-add');
+		expect(screen.getByRole('heading', { name: 'settings.projects.heading' })).toBeTruthy();
 	});
 
 	test('the_store_edition_names_folder_import_direct_only', async () => {

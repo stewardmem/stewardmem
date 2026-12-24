@@ -33,14 +33,15 @@ The app and every program in it run in the App Sandbox. The records, the
 settings, the log and the search model are in the app's container.
 
 A folder outside the container is reached only after the person picks it in
-macOS's own Open panel. One place in this edition asks for a folder: **Projects
-StewardMem may change**, in Settings under Advanced. The app keeps the choice as
-a security-scoped bookmark: a project's bookmark allows reading and writing in
-that folder, and the bookmark of a folder picked only for reading allows only
-reading. This edition asks for no such folder today. Once the bookmark is made,
-the app gives back the wider access that came with the panel. **Remove** deletes
-the bookmark and ends the access. This edition carries no coding engine, so today
-nothing reads or changes what is in a picked project.
+macOS's own Open panel. No place in this edition asks for a folder to keep. It
+carries no coding engine, so it offers no project. A project picked in an earlier
+build of this edition stays listed under **Projects StewardMem may change**, in
+Settings under Advanced, until the person removes it, and nothing reads or
+changes what is in it. The app keeps such a choice as a security-scoped bookmark:
+a project's bookmark allows reading and writing in that folder, and the bookmark
+of a folder picked only for reading allows only reading. This edition asks for no
+such folder today. Once the bookmark is made, the app gives back the wider access
+that came with the panel. **Remove** deletes the bookmark and ends the access.
 Importing a folder, and keeping a copy of the records as files, are in the
 direct download only. A single PDF to remember, or a file with terminal colors,
 is picked in the same panel.
@@ -150,8 +151,8 @@ on-device model.
   and dates go into this Mac's own search index.
 - **Let Spotlight search the text of my records**: the same place. Off at first.
 - **Full answers in Shortcuts and Siri**: the same place. Off at first.
-- A picked project: **Remove**, in Settings under Advanced. None is picked at
-  first.
+- A project picked in an earlier build of this edition: **Remove**, in Settings
+  under Advanced. This build offers none.
 - The status of a job in the menu bar, on macOS 27.3 and later: System Settings ›
   Menu Bar › Live Activities, one switch for each app. The section "What
   StewardMem can read" in Settings names this place.

@@ -1055,9 +1055,16 @@ fn kind_named(raw: &str) -> Result<Kind, String> {
     Kind::parse(raw).ok_or_else(|| "grant_kind_invalid".to_string())
 }
 
+pub(crate) fn offered(kind: Kind, channel: &str) -> Result<Kind, String> {
+    if channel == "mas" && kind == Kind::Coding {
+        return Err("not_in_this_edition".to_string());
+    }
+    Ok(kind)
+}
+
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFolder>, String> {
-    let kind = kind_named(&kind)?;
+    let kind = offered(kind_named(&kind)?, crate::channel())?;
     tauri::async_runtime::spawn_blocking(move || {
         let ledger = ledger_dir(&app)?;
         let record =

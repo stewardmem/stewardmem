@@ -106,6 +106,13 @@ fn a_picked_folder_is_described_with_the_access_its_bookmark_gives() {
         clause,
         &format!("**{}**", string("settings.projects.heading")),
     );
+    let projects = read("shell/src/lib/components/settings/projects-section.svelte");
+    assert_eq!(
+        section(clause).contains("No place in this edition asks for a folder to keep"),
+        projects.contains("add={channel === 'direct' ? 'coding' : null}")
+            && page.contains("add={channel === 'direct' ? 'workspace' : null}")
+            && core.contains("offered(kind_named(&kind)?, crate::channel())?")
+    );
     says(clause, "asks macOS whether");
     let cards = json("shell/src-tauri/tauri.appstore.conf.json");
     let programs = cards["bundle"]["externalBin"].as_array().expect("programs");

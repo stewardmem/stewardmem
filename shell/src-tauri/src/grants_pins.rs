@@ -5,9 +5,28 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::grants::{
-    FolderKit, GrantRow, Kind, Note, chosen, forget_own, keep_bookmark, mark_own, open_kept,
-    own_roots, pick_kept, revoke_line, sync_access, walkable,
+    FolderKit, GrantRow, Kind, Note, chosen, forget_own, keep_bookmark, mark_own, offered,
+    open_kept, own_roots, pick_kept, revoke_line, sync_access, walkable,
 };
+
+#[test]
+fn the_store_edition_refuses_a_project_before_the_panel_opens() {
+    let refused = Err("not_in_this_edition".to_string());
+    assert_eq!(offered(Kind::Coding, "mas"), refused);
+    assert_eq!(offered(Kind::Coding, "direct"), Ok(Kind::Coding));
+    for kind in [Kind::Workspace, Kind::Export] {
+        for channel in ["mas", "direct"] {
+            assert_eq!(offered(kind, channel), Ok(kind), "{channel}");
+        }
+    }
+    let pick = include_str!("grants.rs")
+        .split("pub async fn pick_folder(")
+        .nth(1)
+        .expect("the command");
+    let at = |part: &str| pick.find(part).unwrap_or_else(|| panic!("{part}"));
+    let asked = at("offered(kind_named(&kind)?, crate::channel())?;");
+    assert!(asked < at("spawn_blocking("), "nothing opens before it");
+}
 
 fn note(root: &str) -> Note {
     Note::new(root, Kind::Workspace, "panel")
