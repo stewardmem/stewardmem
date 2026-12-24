@@ -127,6 +127,15 @@ extension KernelPins {
             #expect(told.first?.bearer == "Bearer surface-bearer")
         }
 
+        @Test func what_is_suggested_is_the_newest_the_kernel_still_has() async throws {
+            let kernel = try StubKernel.answering([
+                "/ump/memory/42": written(recordAnswer(42)), "/ump/memory/7": written(recordAnswer(7)),
+            ])
+            let told = try await RecordQuery.suggested(Shelf(rows: ["42", "9", "", "7"]), from: kernel)
+            #expect(told.map(\.id) == ["42", "7"])
+            #expect(StubKernel.told.withLock { $0.map(\.path) } == ["/ump/memory/42", "/ump/memory/9", "/ump/memory/7"])
+        }
+
         @Test func what_it_shows_never_contains_a_body() throws {
             let secret = "The gate code is 4711."
             for title in ["Garden plan", nil, "  ", "untitled"] {

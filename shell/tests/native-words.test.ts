@@ -69,6 +69,22 @@ describe.runIf(mac)('the words of Shortcuts and Siri', () => {
 		expect(verifyFailures({ binaries, sdkVersion })).toEqual([]);
 	});
 
+	test('name every value an action needs in its sentence, or Spotlight leaves the action out', () => {
+		type Action = {
+			assistantDefinedSchemas?: unknown[];
+			parameters: { name: string; isOptional: boolean }[];
+			actionConfiguration?: { actionSummary: { wrapper: { summaryString: { parameterIdentifiers: string[] } } } };
+		};
+		const path = join(out, 'Metadata.appintents/extract.actionsdata');
+		const { actions } = JSON.parse(readFileSync(path, 'utf8')) as { actions: Record<string, Action> };
+		const own = Object.entries(actions).filter(([, action]) => !action.assistantDefinedSchemas?.length);
+		expect(own.map(([name]) => name).sort()).toEqual(['FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent']);
+		for (const [name, { parameters, actionConfiguration }] of own) {
+			const needed = parameters.filter(({ isOptional }) => !isOptional).map((parameter) => parameter.name);
+			expect(actionConfiguration?.actionSummary.wrapper.summaryString.parameterIdentifiers ?? [], name).toEqual(needed);
+		}
+	});
+
 	test('do not verify when the record was made without a language', () => {
 		const short = fresh('short');
 		cpSync(binaries, short, { recursive: true });
