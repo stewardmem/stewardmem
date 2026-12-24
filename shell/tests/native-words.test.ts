@@ -1,10 +1,18 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { kernelRoot, shellRoot } from './fixtures';
-import { stage, verifyFailures, wordFailures } from '../scripts/native.mjs';
+import {
+	placeAnswers,
+	siriFailures,
+	stage,
+	trainingFailures,
+	trainPhrases,
+	verifyFailures,
+	wordFailures
+} from '../scripts/native.mjs';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -74,6 +82,38 @@ describe.runIf(mac)('the words of Shortcuts and Siri', () => {
 		expect(told[0]).toMatch(/^native_words_missing: nl has no "[^"]+" and 2 more in AppShortcuts\.strings$/);
 		expect(told[1]).toMatch(/^native_words_missing: nl has no "[^"]+" and \d+ more in Localizable\.strings$/);
 		expect(wordFailures(join(short, 'native/out'))).toEqual(told);
+	});
+
+	test('are trained for the edition they are placed in, so a phrase need not be said to the letter', () => {
+		const clean = () => ({ status: 0, stdout: JSON.stringify({ summary: { findingCount: 0 } }), stderr: '' });
+		for (const [id, other] of [
+			['com.stewardmem.shell', 'com.stewardmem.shell.mas'],
+			['com.stewardmem.shell.mas', 'com.stewardmem.shell']
+		] as const) {
+			const app = join(fresh('app'), 'StewardMem.app');
+			const named = (as: string) => {
+				const plist = join(app, 'Contents/Info.plist');
+				writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: as, CFBundleName: 'StewardMem' }));
+				execFileSync('plutil', ['-convert', 'xml1', plist]);
+			};
+			mkdirSync(join(app, 'Contents'), { recursive: true });
+			named(id);
+			placeAnswers({ app, binaries });
+			expect(trainingFailures(app)).toEqual([
+				...LANGUAGES.map((language) => `native_phrases_untrained: ${language}`),
+				`native_phrases_untrained: not for ${id}`
+			]);
+			trainPhrases(app);
+			expect(trainingFailures(app)).toEqual([]);
+			expect(siriFailures(app, clean)).toEqual([]);
+			named(other);
+			expect(trainingFailures(app)).toEqual([`native_phrases_untrained: not for ${other}`]);
+			named(id);
+			rmSync(join(app, 'Contents/Resources/fr.lproj/nlu.appintents'), { recursive: true });
+			expect(trainingFailures(app)).toEqual(['native_phrases_untrained: fr']);
+		}
+		const lane = readFileSync(join(shellRoot, 'scripts/extension.mjs'), 'utf8');
+		expect(lane.indexOf('trainPhrases(app)')).toBeGreaterThan(lane.indexOf('placeAnswers({ app })'));
 	});
 
 	test('stop the stage when the source asks for one that no catalog has, or a language lacks one', () => {

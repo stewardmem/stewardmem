@@ -12,6 +12,7 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { intentFailures, output, REPO_ROOT, run, sha256File } from './sidecar.mjs';
@@ -311,6 +312,44 @@ export function placeAnswers({ app, binaries = BINARIES }) {
 	return names;
 }
 
+const identifierIn = (app) =>
+	must('plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(app, 'Contents', 'Info.plist')]);
+
+export function trainingFailures(app) {
+	const resources = join(app, 'Contents', 'Resources');
+	const corpus = join(resources, 'Metadata.appintents', 'root.ssu.yaml');
+	const id = identifierIn(app);
+	const failures = LANGUAGES.filter((language) => {
+		const trained = join(resources, `${language}.lproj`, 'nlu.appintents', 'nlu.lzfse');
+		return !existsSync(trained) || statSync(trained).size === 0;
+	}).map((language) => `native_phrases_untrained: ${language}`);
+	if (!existsSync(corpus) || !readFileSync(corpus, 'utf8').split('\n').includes(`    bundleIdentifier: ${id}`)) {
+		failures.push(`native_phrases_untrained: not for ${id}`);
+	}
+	return failures;
+}
+
+export function trainPhrases(app) {
+	const resources = join(app, 'Contents', 'Resources');
+	const scratch = mkdtempSync(join(tmpdir(), 'phrases-'));
+	try {
+		must('xcrun', [
+			'appintentsnltrainingprocessor',
+			'--infoplist-path', join(app, 'Contents', 'Info.plist'),
+			'--temp-dir-path', scratch,
+			'--bundle-id', identifierIn(app),
+			'--product-path', resources,
+			'--extracted-metadata-path', join(resources, 'Metadata.appintents'),
+			...LANGUAGES.flatMap((language) => ['--source-file', join(resources, `${language}.lproj`, `${PHRASES}.strings`)]),
+			'--archive-ssu-assets'
+		]);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+	const failures = trainingFailures(app);
+	if (failures.length > 0) throw new Refusal('native_phrases_untrained', failures.join('; '));
+}
+
 function askTheAnalyzer(bundle) {
 	return run('xcrun', ['sirimetadataanalyzer', '--format', 'json', bundle]);
 }
@@ -347,9 +386,11 @@ function main(command, bundle) {
 		if (failures.length > 0) process.exit(1);
 		console.log('native kit: the staged files match their record and this tree');
 	} else if (command === 'siri' && bundle !== undefined) {
+		const app = resolve(bundle);
 		const failures = [
-			...siriFailures(resolve(bundle)),
-			...wordFailures(join(resolve(bundle), 'Contents', 'Resources'))
+			...siriFailures(app),
+			...wordFailures(join(app, 'Contents', 'Resources')),
+			...trainingFailures(app)
 		];
 		for (const failure of failures) console.error(`FAIL ${failure}`);
 		if (failures.length > 0) process.exit(1);
