@@ -338,7 +338,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rien n’a été enregistré : le modèle de recherche de StewardMem n’est pas prêt. Ses paramètres disent pourquoi."
+            "value": "Rien n’a été enregistré : le modèle de recherche de StewardMem n’est pas prêt. Ses réglages disent pourquoi."
           }
         },
         "nl": {
@@ -657,7 +657,7 @@
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Raccourcis et Siri sont désactivés pour StewardMem. Vous pouvez les activer dans ses paramètres."
+            "value": "Raccourcis et Siri sont désactivés pour StewardMem. Vous pouvez les activer dans ses réglages."
           }
         },
         "nl": {
