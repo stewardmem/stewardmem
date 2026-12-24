@@ -752,6 +752,15 @@ node "$SHELL_DIR/scripts/sidecar.mjs" verify "$BUNDLE" --expect-identity "$SIGNI
 echo ">> asking Apple's analyzer how Siri reads the app's actions…"
 node "$SHELL_DIR/scripts/native.mjs" siri "$BUNDLE" \
 	|| die "siri_findings: the app's actions are not ready for Siri (named above)"
+echo ">> reading the certificate chain of each host the app downloads from…"
+DOWNLOAD_HOSTS="$("$REPO_ROOT/scripts/tls-chain-check.sh" hosts)"
+[[ -n "$DOWNLOAD_HOSTS" ]] || die "no download host was found in the app's configuration"
+for host in $DOWNLOAD_HOSTS; do
+	openssl s_client -connect "$host:443" -servername "$host" -showcerts </dev/null >"$TMPDIR_SIGN/chain.pem" 2>/dev/null \
+		|| die "$host did not answer, so its certificate chain is not known"
+	"$REPO_ROOT/scripts/tls-chain-check.sh" "$host" --from "$TMPDIR_SIGN/chain.pem" \
+		|| die "macOS 27.4 would refuse $host (named above); nothing is published until its chain is whole"
+done
 
 # ── THE NOTARIZATION + STAPLE GATES (III-5 · S-2, the lane's own steps) ────
 #

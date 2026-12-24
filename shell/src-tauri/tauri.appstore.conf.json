@@ -12,6 +12,7 @@
 			}
 		}
 	},
+	"plugins": null,
 	"bundle": {
 		"active": true,
 		"icon": ["icons/icon.icns"],

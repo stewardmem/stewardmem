@@ -16,6 +16,12 @@ disable-model-invocation: true
 6. `AGENTS.md` release line; the round record goes to `docs/AGENTS_HISTORY.md`.
    SBOM: `sbom/brain-server-<version>.cdx.json`.
 
+**Before the tag:** read Apple's macOS 27 notes again, the way
+`docs/MACOS_27_RELEASE_EVIDENCE.md` says. `scripts/release-notes-check.sh`
+refuses the release (`release_notes_unread`) when the last read is more than
+seven days old. When a changed page touches something we already finished,
+check that part again.
+
 **Gate suite before push:**
 
 ```sh

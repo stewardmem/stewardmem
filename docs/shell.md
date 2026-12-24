@@ -606,6 +606,15 @@ program these keys only after it was measured with and without them, and refuses
 a build that says otherwise (`enhanced_security_unmeasured`). The bounds and the
 rows are in [the measurements](MACOS_27_ENHANCED_SECURITY_EVIDENCE.md).
 
+### The hosts the app downloads from
+
+The direct edition gets its updates from `github.com`, and the model behind
+better search ranking from `huggingface.co`. From macOS 27.4 a download fails
+when the server leaves out a certificate that macOS used to fetch by itself. So
+the release script reads the certificates both hosts send and publishes nothing
+while one is missing (`tls_chain_incomplete`). The configuration of the App Store
+edition names no host outside this Mac.
+
 ## The menu bar and `stewardmem://` links
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a

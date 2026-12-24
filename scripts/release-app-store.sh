@@ -446,6 +446,11 @@ plutil -p "$APP/Contents/Info.plist" | grep -q 'ITSAppUsesNonExemptEncryption' \
   || fail "LSMinimumSystemVersion is not 27.0 — the store edition requires macOS 27."
 [[ "$(plutil -extract LSRequiresNativeExecution raw "$APP/Contents/Info.plist")" == "true" ]] \
   || fail "LSRequiresNativeExecution is missing — the store edition is Apple silicon only."
+for wanted in 'NSMicrophoneUsageDescription ..*' 'CFBundleURLTypes stewardmem' 'CFBundleDocumentTypes md'; do
+  plutil -extract "${wanted%% *}" xml1 -o - "$APP/Contents/Info.plist" 2>/dev/null \
+    | grep "<string>${wanted#* }</string>" >/dev/null \
+    || fail "info_plist_key_missing: ${wanted%% *} is missing from the built Info.plist, or does not say ${wanted#* }."
+done
 for f in "$APP/Contents/MacOS/"* "$HELPER_MACOS/brain-afm"; do
   [[ -f "$f" && -x "$f" ]] || continue
   [[ "$(lipo -archs "$f")" == "arm64" ]] \

@@ -143,6 +143,7 @@
 - [Meridian proof (content hygiene)](MERIDIAN_PROOF_20260907.md)
 - [The chat's truth guarantee (evidence, 2026-12-05)](CHAT_TRUTH_EVIDENCE_2026-12-05.md)
 - [Enhanced Security on macOS 27 (measurements)](MACOS_27_ENHANCED_SECURITY_EVIDENCE.md)
+- [Apple's macOS 27 notes (what was read, and when)](MACOS_27_RELEASE_EVIDENCE.md)
 
 # The coding bench (dated records)
 

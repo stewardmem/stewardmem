@@ -611,3 +611,254 @@ fn notes_block(section: &str) -> Option<&str> {
     let at = section.find("### Release notes")?;
     Some(&section[at..])
 }
+
+const WATCHED: &str =
+    "# Apple's notes\n\n| Page | Read | Text | What it says | Step |\n|---|---|---|---|---|\n";
+
+fn read_row(page: &str, day: &str, said: &str) -> String {
+    format!("| `{page}` | {day} | 0123456789ab | {said} | none |\n")
+}
+
+fn notes_reader(args: &[&str], evidence: &Path) -> (bool, String) {
+    let out = Command::new("bash")
+        .arg(repo_root().join("scripts/apple-notes-read.sh"))
+        .args(args)
+        .arg("--evidence")
+        .arg(evidence)
+        .output()
+        .expect("run the notes reader");
+    let said = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&said).to_string(),
+    )
+}
+
+fn watch_folder(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("brain-notes-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+#[test]
+fn the_watch_refuses_an_unread_note() {
+    let dir = watch_folder("check");
+    let evidence = dir.join("evidence.md");
+    let day = "2027-01-08";
+    let check = |rows: &str| {
+        std::fs::write(&evidence, format!("{WATCHED}{rows}\nAfter.\n")).expect("write");
+        notes_reader(&["--check", "--day", day], &evidence)
+    };
+    let guidelines = read_row("app-review-guidelines", day, "nothing");
+    let note = |on: &str, said: &str| read_row("macos-27_4-release-notes", on, said);
+
+    for on in [day, "2027-01-01"] {
+        let (fine, said) = check(&(note(on, "the chain rule") + &guidelines));
+        assert!(fine, "{said}");
+    }
+    let later = note("2027-01-12", "to read")
+        + &read_row("macos-27_5-release-notes", "2027-01-12", "to read");
+    let (fine, said) = check(&(note(day, "the chain rule") + &guidelines + &later));
+    assert!(
+        fine,
+        "a later read does not reopen an older release: {said}"
+    );
+
+    for (rows, page) in [
+        (
+            note("2026-12-31", "the chain rule") + &guidelines,
+            "macos-27_4-release-notes",
+        ),
+        (
+            note(day, "to read") + &guidelines,
+            "macos-27_4-release-notes",
+        ),
+        (
+            note("2027-01-02", "the chain rule") + &note(day, "to read") + &guidelines,
+            "macos-27_4-release-notes",
+        ),
+        (note(day, "the chain rule"), "app-review-guidelines"),
+        (
+            note(day, "nothing") + &read_row("app-review-guidelines", "2026-12-31", "nothing"),
+            "app-review-guidelines",
+        ),
+        (guidelines.clone(), "macos-27-release-notes"),
+        (String::new(), "has no rows"),
+    ] {
+        let (fine, said) = check(&rows);
+        assert!(!fine, "{rows}");
+        assert!(
+            said.contains("release_notes_unread") && said.contains(page),
+            "{said}"
+        );
+    }
+    std::fs::remove_file(&evidence).expect("remove");
+    let (fine, said) = notes_reader(&["--check", "--day", day], &evidence);
+    assert!(!fine && said.contains("release_notes_unread"), "{said}");
+
+    let (fine, said) = notes_reader(
+        &["--check"],
+        &repo_root().join("docs/MACOS_27_RELEASE_EVIDENCE.md"),
+    );
+    assert!(
+        fine || said.contains("release_notes_unread: not read in the seven days"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn a_release_is_refused_while_a_note_is_unread() {
+    let (dir, _, feat) = git_repo_scratch("watch");
+    let feat = &feat.trim()[..8];
+    let version = "9.9.9";
+    let reader = "scripts/apple-notes-read.sh";
+    std::fs::copy(repo_root().join(reader), dir.join(reader)).expect("copy the reader");
+    std::fs::create_dir_all(dir.join("docs")).expect("mkdir docs");
+    let run = |heading: &str, read: &str| {
+        std::fs::write(
+            dir.join("CHANGELOG.md"),
+            format!("# Changelog\n\n## [{version}] \u{2014} {heading} \u{2014} drill\n\nIntro prose line.\n\n### Release notes\n\n**Security fixes**\n\n- the widget refuses hostile input ({feat}).\n\n## [9.9.8] \u{2014} 2027-01-01 \u{2014} before\n"),
+        )
+        .expect("write CHANGELOG");
+        let rows = read_row("macos-27_4-release-notes", read, "the chain rule")
+            + &read_row("app-review-guidelines", read, "nothing");
+        std::fs::write(
+            dir.join("docs/MACOS_27_RELEASE_EVIDENCE.md"),
+            format!("{WATCHED}{rows}"),
+        )
+        .expect("write");
+        let out = run_gate(&dir, version);
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&said).to_string(),
+        )
+    };
+
+    let (fine, said) = run("2027-01-08", "2027-01-05");
+    assert!(
+        fine && said.contains("Apple's notes: 2 pages read"),
+        "{said}"
+    );
+    let (fine, said) = run("2027-01-20", "2027-01-05");
+    assert!(!fine && said.contains("release_notes_unread"), "{said}");
+    let (fine, said) = run("2027-01-02", "2027-01-05");
+    assert!(
+        fine && said.contains("Apple's notes: nothing was watched before 2027-01-05"),
+        "{said}"
+    );
+
+    git(&dir, &["tag", "-d", "v9.9.9"]);
+    let (fine, said) = run("2001-01-08", "2001-01-05");
+    assert!(
+        !fine && said.contains("release_notes_unread"),
+        "a release without its tag is judged by today, not by its heading: {said}"
+    );
+
+    let bare = scratch(
+        "nowatch",
+        &std::fs::read_to_string(repo_root().join("CHANGELOG.md")).expect("read"),
+    );
+    let out = run_gate(&bare, &cargo_version(&repo_root()));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Apple's notes: skipped"),
+        "a tree without the reader says that it skipped"
+    );
+}
+
+#[test]
+fn a_changed_page_waits_for_a_reader() {
+    let dir = watch_folder("read");
+    let evidence = dir.join("evidence.md");
+    let pages = dir.join("pages");
+    std::fs::create_dir_all(&pages).expect("mkdir");
+    std::fs::write(&evidence, format!("{WATCHED}\nAfter.\n")).expect("write");
+    let from = pages.to_str().expect("utf-8").to_string();
+    let save = |name: &str, text: &str| std::fs::write(pages.join(name), text).expect("save");
+    let page = |text: &str, note: &str| {
+        format!(
+            r#"{{"abstract":[],"primaryContentSections":[{{"kind":"content","content":[{{"type":"paragraph","inlineContent":[{{"type":"text","text":"{text}"}}]}}]}}],"references":{{}},"schemaVersion":"{note}"}}"#
+        )
+    };
+    let (_, listed) = notes_reader(&["addresses"], &evidence);
+    assert!(
+        listed
+            .lines()
+            .all(|line| line.starts_with("https://developer.apple.com/")),
+        "{listed}"
+    );
+    let (_, first) = notes_reader(&["addresses", "--from", &from], &evidence);
+    assert_eq!(first, listed, "an empty folder needs the index first");
+    let (fine, said) = notes_reader(&["read", "--from", &from], &evidence);
+    assert!(!fine && said.contains("release_notes_unread"), "{said}");
+    save(
+        "macos-release-notes",
+        r#"{"topicSections":[{"title":"macOS 27","identifiers":["doc://x/macos-27_4-release-notes","doc://x/macos-27-release-notes"]},{"title":"macOS 26","identifiers":["doc://x/macos-26_6-release-notes"]}]}"#,
+    );
+    let (_, listed) = notes_reader(&["addresses", "--from", &from], &evidence);
+    let wanted: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    assert_eq!(wanted.len(), 8, "{listed}");
+    assert!(
+        wanted.contains(&"macos-27_4-release-notes") && !listed.contains("macos-26"),
+        "{listed}"
+    );
+    let (fine, said) = notes_reader(&["read", "--from", &from, "--day", "2027-01-01"], &evidence);
+    assert!(
+        !fine && said.contains("is not saved"),
+        "a page nobody saved is not a page that was read: {said}"
+    );
+    for name in &wanted {
+        save(name, &page("first", "1"));
+    }
+    save(
+        "app-review-guidelines",
+        "<p>Last Updated: <b>October 16, 2026</b></p>",
+    );
+
+    let read = |day: &str| {
+        let (fine, said) = notes_reader(&["read", "--from", &from, "--day", day], &evidence);
+        assert!(fine, "{said}");
+        std::fs::read_to_string(&evidence).expect("read")
+    };
+    let text = read("2027-01-01");
+    assert_eq!(text.matches("| to read | - |").count(), 8, "{text}");
+    assert!(
+        text.contains("| `app-review-guidelines` | 2027-01-01 | October 16, 2026 | to read | - |"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\nAfter.\n"), "{text}");
+    assert_eq!(read("2027-01-01"), text, "the same day and text add no row");
+    std::fs::write(
+        &evidence,
+        text.replace("| to read | - |", "| a rule | none |"),
+    )
+    .expect("write");
+
+    save("macos-27_4-release-notes", &page("second", "1"));
+    save("macos-27-release-notes", &page("first", "2"));
+    let text = read("2027-01-06");
+    assert!(
+        text.contains("| `macos-27-release-notes` | 2027-01-06 |")
+            && text.matches("| nothing | none |").count() == 7,
+        "{text}"
+    );
+    let changed = text
+        .lines()
+        .find(|line| line.starts_with("| `macos-27_4-release-notes` | 2027-01-06"))
+        .expect("a row");
+    assert!(changed.ends_with("| to read | - |"), "{changed}");
+    let text = read("2027-01-07");
+    assert!(
+        text.lines().any(
+            |line| line.starts_with("| `macos-27_4-release-notes` | 2027-01-07")
+                && line.ends_with("| to read | - |")
+        ),
+        "an unread page stays unread when it is fetched again: {text}"
+    );
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

@@ -521,7 +521,7 @@ test('the_enhanced_security_keys_match_the_verdict', () => {
 	const extension = hardened({ [jobs]: KEYS }, '', [jobs]).check();
 	expect(extension.status).toBe(1);
 	expect(extension.stderr).toContain('enhanced_security_unmeasured: StewardMemJobs');
-});
+}, 30_000);
 
 test('the_verdict_comes_from_the_numbers', () => {
 	const cases: [Parameters<typeof rowOf>[1], string][] = [
@@ -666,3 +666,131 @@ test('a_measurement_writes_what_the_host_answered', () => {
 	const unknown = bundle.run(['measure', '--program', 'gjc']);
 	expect(unknown.stderr).toContain('enhanced_security_argument_invalid: no program gjc');
 }, 30_000);
+
+type Json = { [key: string]: unknown };
+const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
+function merged(base: Json, patch: Json): Json {
+	const out: Json = { ...base };
+	for (const [key, value] of Object.entries(patch)) {
+		const held = out[key];
+		if (value === null) delete out[key];
+		else out[key] = isJson(value) ? merged(isJson(held) ? held : {}, value) : value;
+	}
+	return out;
+}
+const native = (path: string): string => readFileSync(join(shellRoot, 'src-tauri', path), 'utf8');
+const storeConfig = (): Json =>
+	merged(JSON.parse(native('tauri.conf.json')) as Json, JSON.parse(native('tauri.appstore.conf.json')) as Json);
+
+test('the_store_csp_names_only_the_owned_ports', () => {
+	const store = storeConfig() as { app: { security: { csp: Record<string, string> } }; build: { beforeBuildCommand: string } };
+	const { 'connect-src': connect, ...others } = store.app.security.csp;
+	const ports = /SHELL_KERNEL_PORTS=([\d,]+) /.exec(store.build.beforeBuildCommand)?.[1]?.split(',') ?? [];
+	expect(ports).toHaveLength(3);
+	expect(connect?.split(' ')).toEqual(["'self'", 'ipc:', 'http://ipc.localhost', ...ports.map((port) => `http://127.0.0.1:${port}`)]);
+	for (const [name, sources] of Object.entries(others)) expect(sources, name).toMatch(/^('self'|'none')( data:)?$/);
+});
+
+test('the_store_edition_names_no_remote_host', () => {
+	const { $schema: _schema, ...store } = storeConfig();
+	expect(store).not.toHaveProperty('plugins');
+	expect(Object.keys((JSON.parse(native('tauri.conf.json')) as { plugins: Json }).plugins)).toEqual(['updater']);
+	const named = JSON.stringify(store).match(/https?:\/\/[^/\s"':]+/g) ?? [];
+	expect(new Set(named)).toEqual(new Set(['http://localhost', 'http://ipc.localhost', 'http://127.0.0.1']));
+	expect(native('src/lib.rs')).toMatch(/\n#\[cfg\(not\(feature = "mas"\)\)\]\npub mod rerank;\n/);
+	expect(native('src/lib.rs').match(/\bmod rerank;/g)).toHaveLength(1);
+});
+
+test('the_chain_check_names_the_missing_certificate', () => {
+	const root = mkdtempSync(join(tmpdir(), 'tls-chain-'));
+	scratches.push(root);
+	const openssl = (...args: string[]) => {
+		const ran = spawnSync('openssl', args, { cwd: root, encoding: 'utf8' });
+		expect(ran.status, `${args.join(' ')}\n${ran.stderr}`).toBe(0);
+	};
+	const issue = (name: string, by: string | null, extensions: string, days = '30') => {
+		writeFileSync(join(root, `${name}.ext`), extensions);
+		openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.csr`, '-subj', `/CN=${name}`);
+		const signer = by ? ['-CA', `${by}.pem`, '-CAkey', `${by}.key`, '-CAcreateserial'] : ['-signkey', `${name}.key`];
+		openssl('x509', '-req', '-in', `${name}.csr`, ...signer, '-days', days, '-extfile', `${name}.ext`, '-out', `${name}.pem`);
+		return readFileSync(join(root, `${name}.pem`), 'utf8');
+	};
+	const authority = 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n';
+	const leafOf = 'basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:host.example\n';
+	const top = issue('Test Root', null, authority);
+	const upper = issue('Upper Authority', 'Test Root', authority);
+	const lower = issue('Lower Authority', 'Upper Authority', authority);
+	const leaf = issue('host.example', 'Lower Authority', leafOf);
+	const stranger = issue('Another Root', null, authority);
+	const check = (host: string, sent: string[], roots = 'Test Root.pem') => {
+		writeFileSync(join(root, 'sent.txt'), `CONNECTED(00000003)\n---\nCertificate chain\n${sent.join(' 1 s:x\n')}---\nServer certificate\n`);
+		return spawnSync(
+			'bash',
+			[join(shellRoot, '..', 'scripts', 'tls-chain-check.sh'), host, '--from', join(root, 'sent.txt'), '--roots', join(root, roots)],
+			{ encoding: 'utf8' }
+		);
+	};
+	const whole = check('host.example', [leaf, lower, upper]);
+	expect(whole.status, whole.stderr).toBe(0);
+	expect(check('host.example', [leaf, upper, lower]).status).toBe(0);
+	expect(check('host.example', [leaf, lower, upper, top]).status).toBe(0);
+	const halves: [string[], string][] = [
+		[[leaf], 'CN=Lower Authority'],
+		[[leaf, lower], 'CN=Upper Authority'],
+		[[leaf, upper], 'CN=Lower Authority'],
+		[[leaf, stranger], 'CN=Lower Authority']
+	];
+	for (const [sent, missing] of halves) {
+		const half = check('host.example', sent);
+		expect(half.status, missing).toBe(1);
+		expect(half.stderr.trim()).toBe(`tls_chain_incomplete: host.example did not send ${missing}`);
+	}
+	expect(check('host.example', []).stderr).toContain('tls_chain_incomplete: host.example sent no certificate');
+	expect(check('host.example; id', [leaf, lower, upper]).status).toBe(2);
+
+	const hosts = spawnSync('bash', [join(shellRoot, '..', 'scripts', 'tls-chain-check.sh'), 'hosts'], { encoding: 'utf8' });
+	expect(hosts.stdout.trim().split('\n')).toEqual(['github.com', 'huggingface.co']);
+	const lane = readFileSync(join(shellRoot, '..', 'scripts', 'release-app-sign.sh'), 'utf8');
+	const asked = lane.indexOf('tls-chain-check.sh" "$host" --from ');
+	expect(asked).toBeGreaterThan(lane.indexOf('tls-chain-check.sh" hosts)'));
+	expect(lane.slice(asked)).toMatch(/^[^\n]*\\\n\t+\|\| die /);
+	expect(asked).toBeLessThan(lane.indexOf('\ngh release upload'));
+}, 30_000);
+
+test('the_store_lane_reads_the_plist_its_overlays_built', () => {
+	const lane = readFileSync(join(shellRoot, '..', 'scripts', 'release-app-store.sh'), 'utf8');
+	const at = lane.indexOf("for wanted in 'NSMicrophoneUsageDescription ");
+	expect(at).toBeGreaterThan(lane.indexOf('LSRequiresNativeExecution raw'));
+	expect(at).toBeLessThan(lane.indexOf('\nproductbuild --component'));
+	const check = lane.slice(at, lane.indexOf('\ndone', at) + 5);
+	const root = mkdtempSync(join(tmpdir(), 'store-plist-'));
+	scratches.push(root);
+	mkdirSync(join(root, 'Contents'));
+	const run = (plist: string) => {
+		writeFileSync(join(root, 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${plist}</dict></plist>\n`);
+		const script = `set -euo pipefail
+fail() { echo "$1" >&2; exit 1; }
+plutil() { python3 -I -c 'import plistlib, sys; plistlib.dump(plistlib.load(open(sys.argv[2], "rb"))[sys.argv[1]], sys.stdout.buffer)' "$2" "$6"; }
+APP="${root}"
+${check}`;
+		return spawnSync('bash', ['-c', script], { encoding: 'utf8' });
+	};
+	const mic = '<key>NSMicrophoneUsageDescription</key><string>So you can talk to it.</string>';
+	const links = '<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>stewardmem</string></array></dict></array>';
+	const files = '<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeExtensions</key><array><string>md</string></array></dict></array>';
+	const all = run(mic + links + files);
+	expect(all.status, all.stderr).toBe(0);
+	const wrong: [string, string][] = [
+		[links + files, 'NSMicrophoneUsageDescription'],
+		[mic.replace('So you can talk to it.', '') + links + files, 'NSMicrophoneUsageDescription'],
+		[mic + files, 'CFBundleURLTypes'],
+		[mic + links.replace('stewardmem', 'other') + files, 'CFBundleURLTypes'],
+		[mic + links, 'CFBundleDocumentTypes'],
+		[mic + links + files.replace('md', 'txt'), 'CFBundleDocumentTypes']
+	];
+	for (const [plist, key] of wrong) {
+		const ran = run(plist);
+		expect(ran.status, key).toBe(1);
+		expect(ran.stderr).toContain(`info_plist_key_missing: ${key}`);
+	}
+});

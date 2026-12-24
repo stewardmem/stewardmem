@@ -1559,10 +1559,10 @@ fn the_bundle_dependency_closure_stays_agpl_free() {
 }
 
 /// §3 — the MAS OVERLAY: the distinct bundle id, the sandbox entitlements,
-/// and the privacy manifest placement. The overlay cannot REMOVE the base's
-/// `plugins.updater` (config merging is additive per key) — the excision is
-/// the `mas` cargo feature, so the overlay's law is: it adds NOTHING
-/// updater-shaped, and everything store-shaped.
+/// and the privacy manifest placement. The updater's code leaves with the
+/// `mas` cargo feature and its address with the overlay's `"plugins": null`,
+/// so the overlay's law is: it adds NOTHING updater-shaped, and everything
+/// store-shaped.
 #[test]
 fn the_mas_overlay_is_the_sandboxed_store_edition() {
     let overlay = include_str!("../tauri.appstore.conf.json");
