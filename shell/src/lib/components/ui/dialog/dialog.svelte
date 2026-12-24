@@ -76,7 +76,7 @@
 			     walks up from the target; a click on the ✕ started a window
 			     drag instead of closing) — the operator's S-4 finding. -->
 			{#if showCloseButton}
-				<Button {...closeProps} data-slot="dialog-close">
+				<Button {...closeProps} data-slot="dialog-close" data-no-autofocus>
 					<XIcon />
 					<span class="sr-only">{closeLabel}</span>
 				</Button>

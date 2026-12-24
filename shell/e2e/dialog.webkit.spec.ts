@@ -10,6 +10,7 @@ test('the_cross_of_a_dialog_is_small_in_its_corner_and_closes_it', async ({ page
 	const cross = dialog.locator('[data-slot="dialog-close"]');
 	await expect(cross).toBeVisible({ timeout: 15_000 });
 	await expect(cross).toHaveAttribute('data-variant', 'ghost');
+	await expect(dialog.getByTestId('search-model-later')).toBeFocused();
 
 	const place = async (part: Locator) => (await part.boundingBox())!;
 	const box = await place(dialog);
