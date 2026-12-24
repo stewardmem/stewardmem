@@ -2,18 +2,21 @@ use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde_json::json;
 
 use crate::grants::Store;
 use crate::proof::{self, Trust};
-use crate::sidecar::SidecarCommand;
+use crate::sidecar::{self, KernelState, SidecarCommand};
+use crate::sidecar_pins::held_child;
 use crate::spotlight::{Record, index_attributes};
 use crate::surface::{
-    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, for_the_kit, grant_command, mint,
-    revoke_command, save, settings_in, settle_text, store_path, text_grant_command, text_token,
-    turn,
+    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, for_the_kit, grant_command, hand_over,
+    kernel_lost, mint, revoke_command, save, settings_in, settle_text, store_path,
+    text_grant_command, text_token, turn,
 };
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
@@ -144,6 +147,132 @@ fn a_finished_service_install_tells_the_kit_again() {
         .expect("what follows a finished install");
     assert!(done.contains("rejoin_jobs(&app);"), "{done}");
     assert!(done.contains("surface::follow(&app, \"ready\");"), "{done}");
+}
+
+fn next_child(state: &KernelState) -> u32 {
+    let (next, pid) = held_child("exec /bin/sleep 30");
+    let next = next.child.lock().expect("next").take();
+    let old = std::mem::replace(&mut *state.child.lock().expect("child"), next);
+    if let Some(mut old) = old {
+        old.kill().and_then(|()| old.wait()).expect("the old child");
+    }
+    pid
+}
+
+fn lose(state: &KernelState) {
+    let mut held = state.child.lock().expect("child");
+    let child = held.as_mut().expect("held");
+    child.kill().and_then(|()| child.wait()).expect("lost");
+}
+
+#[test]
+fn kit_credential_follows_the_kernel() {
+    let kit = Cell::new(None);
+    let tell = |held| {
+        let kit = &kit;
+        move || {
+            kit.set(held);
+            Ok(())
+        }
+    };
+    let configure = |pid| tell(Some(pid));
+    let forget = tell(None);
+    let holds = || kit.get();
+    let down = Err("surface_kernel_down".to_string());
+
+    let (state, first) = held_child("exec /bin/sleep 30");
+    assert_eq!(
+        hand_over(Some(Store::Kernel), &state, configure(first)),
+        Ok(())
+    );
+    lose(&state);
+    sidecar::watch_child(&state, first, |_| {
+        assert_eq!(kernel_lost(&state, first, forget), Ok(()));
+    });
+    assert_eq!(holds(), None, "a reported loss withdraws it");
+    assert_eq!(
+        hand_over(Some(Store::Kernel), &state, configure(first)),
+        down
+    );
+    assert_eq!(holds(), None, "a hand-over that was still on its way");
+
+    let second = next_child(&state);
+    assert_eq!(
+        hand_over(Some(Store::Kernel), &state, configure(second)),
+        Ok(())
+    );
+    assert_eq!(holds(), Some(second), "a reported start hands it again");
+    assert_eq!(kernel_lost(&state, first, forget), Ok(()));
+    assert_eq!(holds(), Some(second), "a loss reported late");
+
+    sidecar::shutdown(&state);
+    assert_eq!(
+        hand_over(Some(Store::Kernel), &state, configure(second)),
+        down
+    );
+    let service = 1;
+    assert_eq!(
+        hand_over(Some(Store::Service), &state, configure(service)),
+        Ok(())
+    );
+    assert_eq!(kernel_lost(&state, second, forget), Ok(()));
+    assert_eq!(holds(), Some(service), "the background service's");
+}
+
+#[test]
+fn kit_credential_is_not_handed_out_while_the_last_one_is_withdrawn() {
+    let (state, first) = held_child("exit 0");
+    while sidecar::child_alive(&state) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let said = Mutex::new(Vec::new());
+    let say = |word| said.lock().expect("said").push(word);
+    std::thread::scope(|scope| {
+        let forgotten = kernel_lost(&state, first, || {
+            next_child(&state);
+            scope.spawn(|| {
+                hand_over(Some(Store::Kernel), &state, || {
+                    say("handed over");
+                    Ok(())
+                })
+                .expect("the next kernel is held");
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            say("forgotten");
+            Err("native_unavailable".into())
+        });
+        assert_eq!(forgotten, Err("native_unavailable".to_string()));
+    });
+    sidecar::shutdown(&state);
+    assert_eq!(
+        said.into_inner().expect("said"),
+        ["forgotten", "handed over"]
+    );
+}
+
+#[test]
+fn kit_credential_goes_before_the_page_is_told_and_comes_back_with_a_start() {
+    let after = |source: &'static str, name: &str| {
+        source
+            .split_once(name)
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map_or_else(|| panic!("{name}"), |(body, _)| body)
+    };
+    let watch = after(include_str!("resident.rs"), "pub fn watch_kernel(");
+    let forget = "if let Err(code) = surface::kernel_lost(state.inner(), pid, surface_forget) {\n                    eprintln!(";
+    let told = watch.split_once(forget).map(|(_, rest)| rest);
+    let told = told.unwrap_or_else(|| panic!("{watch}"));
+    let (said, emitted) = told.split_once("app.emit(LOST, exit)").expect("the page");
+    assert!(said.contains(");\n                }\n"), "{said}");
+    assert!(!said.contains("return"), "{said}");
+    assert!(!emitted.contains("surface"), "{emitted}");
+    let start = after(include_str!("lib.rs"), "async fn kernel_start(");
+    assert!(start.contains("surface::follow(&app, &started.state);"));
+    let seam = after(include_str!("../../native/src/lib.rs"), "surface_forget()");
+    assert!(seam.contains("call(\"surface.forget\", "), "{seam}");
+    assert!(include_str!("surface.rs").contains(
+        "hand_over(self.runs, kernel, || {\n            brain_shell_native::surface_configure("
+    ));
 }
 
 #[test]

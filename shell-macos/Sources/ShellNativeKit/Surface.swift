@@ -8,7 +8,7 @@ private let answerWait: TimeInterval = 10
 private let healthWait: TimeInterval = 2
 private let startWait = Duration.seconds(10)
 
-let surfaceOperations = ["surface.configure", "surface.off"]
+let surfaceOperations = ["surface.configure", "surface.forget", "surface.off"]
 
 let redacted = "[redacted]"
 
@@ -149,6 +149,10 @@ struct Surface: Sendable {
 }
 
 func performSurface(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
+    if op == "surface.forget" {
+        Surface.current.withLock { if case .success = $0 { $0 = nil } }
+        return [:]
+    }
     let told: Result<Surface, SurfaceRefusal> =
         op == "surface.off" ? .failure(.off) : .success(try Surface(args))
     Surface.current.withLock { $0 = told }

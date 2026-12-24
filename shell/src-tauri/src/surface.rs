@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use brain_shell_native::NativeError;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::grants::{Store, read_capped};
 use crate::jobs;
 use crate::proof;
-use crate::sidecar::{self, SidecarCommand};
+use crate::sidecar::{self, KernelState, SidecarCommand};
 use crate::spotlight;
 use crate::token::{MAX_TOKEN_CHARS, normalize};
 
@@ -350,7 +351,38 @@ fn settling() -> MutexGuard<'static, ()> {
     SETTLING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+static TELLING: Mutex<()> = Mutex::new(());
+
+fn telling() -> MutexGuard<'static, ()> {
+    TELLING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn hand_over(
+    runs: Option<Store>,
+    kernel: &KernelState,
+    configure: impl FnOnce() -> Result<(), NativeError>,
+) -> Result<(), String> {
+    let _told = telling();
+    if runs == Some(Store::Kernel) && !sidecar::child_alive(kernel) {
+        return Err(KERNEL_DOWN.to_string());
+    }
+    configure().map_err(|error| error.code)
+}
+
+pub(crate) fn kernel_lost(
+    kernel: &KernelState,
+    pid: u32,
+    forget: impl FnOnce() -> Result<(), NativeError>,
+) -> Result<(), String> {
+    let _told = telling();
+    if sidecar::lost_child(kernel, pid).is_none() {
+        return Ok(());
+    }
+    forget().map_err(|error| error.code)
+}
+
 struct Place {
+    runs: Option<Store>,
     sidecar: PathBuf,
     data: PathBuf,
     store: Result<PathBuf, String>,
@@ -365,8 +397,10 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 impl Place {
     fn of(app: &AppHandle) -> Result<Self, String> {
         let paths = sidecar::app_paths(app).map_err(|_| STORE_UNKNOWN.to_string())?;
+        let runs = held(app);
         Ok(Place {
-            store: store_path(held(app), &paths.data_root, || service_store(app)),
+            runs,
+            store: store_path(runs, &paths.data_root, || service_store(app)),
             sidecar: paths.sidecar,
             data: data_dir(app)?,
         })
@@ -408,21 +442,20 @@ impl Place {
         )
     }
 
-    fn tell_the_kit(&self) -> Result<(), String> {
+    fn tell_the_kit(&self, kernel: &KernelState) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         let trust = proof::Trust::now();
-        let told = for_the_kit(&self.store, port, &self.data, &trust)?.map_or_else(
-            brain_shell_native::surface_off,
-            |(access, keys)| {
-                brain_shell_native::surface_configure(
-                    access.port,
-                    &access.bearer,
-                    access.text_bearer.as_deref(),
-                    Some(&keys),
-                )
-            },
-        );
-        told.map_err(|error| error.code)
+        let Some((access, keys)) = for_the_kit(&self.store, port, &self.data, &trust)? else {
+            return brain_shell_native::surface_off().map_err(|error| error.code);
+        };
+        hand_over(self.runs, kernel, || {
+            brain_shell_native::surface_configure(
+                access.port,
+                &access.bearer,
+                access.text_bearer.as_deref(),
+                Some(&keys),
+            )
+        })
     }
 
     fn keep_the_index(&self, app: &AppHandle, changed: bool) {
@@ -492,7 +525,7 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
             } else {
                 (Ok(Minted::Kept), Ok(()))
             };
-            let told = place.tell_the_kit();
+            let told = place.tell_the_kit(app.state::<KernelState>().inner());
             place.keep_the_index(&app, false);
             told.and(settled).and(withdrawn).and(minted)
         });
@@ -549,7 +582,7 @@ pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, S
             |wanted| place.settle_text(wanted),
             || spotlight::withdraw(&place.data, settings),
         );
-        if let Err(code) = place.tell_the_kit() {
+        if let Err(code) = place.tell_the_kit(app.state::<KernelState>().inner()) {
             eprintln!("brain-shell: the system surfaces' credential: {code}");
         }
         place.keep_the_index(&app, true);

@@ -1,12 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use brain_shell_native::surface_forget;
 use tauri::menu::{IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent, Wry};
 
 use crate::jobs::Job;
 use crate::jobs_report::is_phase;
-use crate::sidecar;
+use crate::{sidecar, surface};
 
 pub const MAIN: &str = "main";
 const NO_JOB: &str = "No activity";
@@ -154,8 +155,12 @@ pub fn watch_kernel(app: &AppHandle, pid: u32) {
     let watching = std::thread::Builder::new()
         .name("kernel-watch".to_string())
         .spawn(move || {
-            sidecar::watch_child(app.state::<sidecar::KernelState>().inner(), pid, |exit| {
+            let state = app.state::<sidecar::KernelState>();
+            sidecar::watch_child(state.inner(), pid, |exit| {
                 refresh_quit(&app);
+                if let Err(code) = surface::kernel_lost(state.inner(), pid, surface_forget) {
+                    eprintln!("shell: the kit keeps the ended kernel's credential: {code}");
+                }
                 if let Err(error) = app.emit(LOST, exit) {
                     eprintln!("shell: the page was not told that its kernel ended: {error}");
                 }

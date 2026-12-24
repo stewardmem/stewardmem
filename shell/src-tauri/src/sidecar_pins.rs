@@ -2063,7 +2063,7 @@ fn loading_paths(scratch: &Scratch) -> sidecar::AppPaths {
     }
 }
 
-fn held_child(script: &str) -> (KernelState, u32) {
+pub(crate) fn held_child(script: &str) -> (KernelState, u32) {
     let child = std::process::Command::new("/bin/sh")
         .args(["-c", script])
         .spawn()

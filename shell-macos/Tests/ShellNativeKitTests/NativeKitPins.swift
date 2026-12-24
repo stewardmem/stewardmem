@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ShellNativeKit
@@ -151,5 +152,45 @@ private func real(_ path: String?) -> String? {
         smnFree(nil)
         for _ in 0..<1_000 { _ = call("nothing", json("{}")) }
         #expect(try alive() == 0)
+    }
+}
+
+extension KernelPins {
+    @Suite struct ForgottenSurfacePins {
+        private func told(_ op: String, _ args: [String: Any] = [:]) throws {
+            #expect(call(op, try object(args)).answer["ok"] as? Bool == true, "\(op)")
+        }
+
+        private func refusal() async throws -> String? {
+            do {
+                _ = try await Surface.ready(within: .milliseconds(30), every: .milliseconds(5))
+                return nil
+            } catch {
+                return (error as? SurfaceRefusal)?.code
+            }
+        }
+
+        @Test func a_forgotten_surface_refuses_every_call() async throws {
+            defer { Surface.current.withLock { $0 = nil } }
+            let kernel = try StubKernel.answering(
+                ["/health": StubKernel.Answer(body: Data("{}".utf8))], text: "text-bearer")
+            Surface.current.withLock { $0 = .success(kernel) }
+            #expect(try await refusal() == nil)
+            StubKernel.told.withLock { $0 = [] }
+
+            try told("surface.forget")
+            #expect(Surface.current.withLock { $0 == nil }, "nothing is kept to read back")
+            #expect(try await refusal() == "surface_kernel_down")
+            #expect(StubKernel.told.withLock { $0.isEmpty })
+            try told("surface.forget")
+
+            try told("surface.off")
+            try told("surface.forget")
+            #expect(try await refusal() == "surface_off", "what the person turned off stays off")
+
+            let key = String(repeating: "0f", count: 32)
+            try told("surface.configure", ["port": 8765, "bearer": "abc", "proof_keys": [key]])
+            #expect(Surface.current.withLock { (try? $0?.get()) != nil }, "a start hands it over again")
+        }
     }
 }

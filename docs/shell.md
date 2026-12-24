@@ -433,7 +433,13 @@ settings off.
 The Swift kit asks the kernel itself, over loopback, when the system wants a
 record. The core hands it the port and the first credential
 (`surface.configure`) once both are known, and only for a kernel whose store
-it can name; before that every question is `surface_kernel_down`. The kit
+it can name; before that every question is `surface_kernel_down`. When a kernel
+the app started ends by itself, the core has the kit forget the port, both
+credentials and the key that proves the kernel (`surface.forget`), and every
+question is `surface_kernel_down` again until the next start hands them over
+anew. What the person turned off stays off. An action that is already running
+keeps what it was given until it ends, and still asks for a proof before each
+request. The kit
 follows no redirect, uses no proxy, reads at most 1 MiB and waits at most ten
 seconds. A record is a `RecordEntity`: the kernel's row id, the title (a record
 without one shows its topics), up to five topics and a date.
@@ -669,7 +675,9 @@ the kernel with, and hands both over again after each start and each finished
 install of the background service.
 
 When a kernel the app started ends by itself, the core sees it within a fifth of
-a second and tells the page once. The page drops the credential from its memory,
+a second, takes the credential back from Siri and Shortcuts, and tells the page
+once. If the kit cannot be told, that is logged and the page is told all the same.
+A start that came in between keeps what it handed over. The page drops the credential from its memory,
 shows **The local kernel stopped** with how it ended, and sends nothing until a
 kernel is started or found again with **Retry**. What was on the page stays there
 behind that screen, hidden and out of reach of the keyboard and a screen reader, so

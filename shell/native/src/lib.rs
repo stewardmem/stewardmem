@@ -106,6 +106,10 @@ pub fn surface_configure(
     call("surface.configure", &told).map(|_| ())
 }
 
+pub fn surface_forget() -> Result<(), NativeError> {
+    call("surface.forget", &json!({})).map(|_| ())
+}
+
 pub fn surface_off() -> Result<(), NativeError> {
     call("surface.off", &json!({})).map(|_| ())
 }
@@ -232,6 +236,7 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(access_stop("a"), Err("unsupported_platform".into()));
     assert_eq!(index_state(), Err("unsupported_platform".into()));
     assert_eq!(index_clear(), Err("unsupported_platform".into()));
+    assert_eq!(surface_forget(), Err("unsupported_platform".into()));
     assert_eq!(surface_off(), Err("unsupported_platform".into()));
     assert_eq!(activity_list(), Err("unsupported_platform".into()));
     assert_eq!(activity_end_all(), Err("unsupported_platform".into()));

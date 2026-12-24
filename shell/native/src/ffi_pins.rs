@@ -161,6 +161,8 @@ fn the_kit_takes_a_kernel_and_refuses_a_bearer_that_is_not_one_word() {
         crate::surface_configure(8765, "a-bearer", None, Some(&[key])),
         Ok(())
     );
+    assert_eq!(crate::surface_forget(), Ok(()));
+    assert_eq!(crate::surface_forget(), Ok(()));
     for keys in [&[][..], &["short"][..], &[key, ""][..], &[key; 5][..]] {
         let refused = crate::surface_configure(8765, "a-bearer", None, Some(keys)).unwrap_err();
         assert_eq!(refused.code, "native_args_invalid", "{keys:?}");

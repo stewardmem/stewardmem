@@ -1910,6 +1910,16 @@ pub fn child_alive(state: &KernelState) -> bool {
     child_pid(state).is_some()
 }
 
+pub(crate) fn lost_child(state: &KernelState, pid: u32) -> Option<ExitStatus> {
+    state
+        .child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .filter(|child| child.id() == pid)
+        .and_then(|child| child.try_wait().ok().flatten())
+}
+
 pub fn watch_child(state: &KernelState, pid: u32, lost: impl FnOnce(&str)) {
     if state.watched.swap(pid, Ordering::SeqCst) == pid {
         return;
@@ -1917,13 +1927,7 @@ pub fn watch_child(state: &KernelState, pid: u32, lost: impl FnOnce(&str)) {
     while child_pid(state) == Some(pid) {
         std::thread::sleep(Duration::from_millis(POLL_MS));
     }
-    let ended = state
-        .child
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-        .filter(|child| child.id() == pid)
-        .and_then(|child| child.try_wait().ok().flatten());
+    let ended = lost_child(state, pid);
     state
         .watched
         .compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst)
