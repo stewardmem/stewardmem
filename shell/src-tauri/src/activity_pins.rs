@@ -282,15 +282,15 @@ fn the_content_is_a_phase_word_two_counts_and_a_flag() {
         told,
         serde_json::json!({"phase": "knowledge", "done": 12, "total": 40, "waiting": false})
     );
-    for (phase, kept) in [
-        ("a".repeat(64), true),
-        ("a".repeat(65), false),
-        ("Plant the beans".to_string(), false),
-        ("beans.may".to_string(), false),
+    for (phase, said) in [
+        ("embedding".to_string(), "embedding"),
+        ("a".repeat(64), "working"),
+        ("a".repeat(65), ""),
+        ("Plant the beans".to_string(), ""),
+        ("beans.may".to_string(), ""),
     ] {
-        one.phase.clone_from(&phase);
-        let content = Content::of(&one);
-        assert_eq!(content.phase, if kept { phase } else { String::new() });
+        one.phase = phase;
+        assert_eq!(Content::of(&one).phase, said);
     }
     one.phase = "a".repeat(64);
     (one.done, one.total) = (u64::MAX, u64::MAX);

@@ -1130,6 +1130,7 @@ pub fn run() {
             jobs::jobs_snapshot,
             resident::resident_sync,
             resident::resident_hide,
+            resident::resident_language,
             signature::programs_refused,
             signal_gateway_status,
             system_accent,

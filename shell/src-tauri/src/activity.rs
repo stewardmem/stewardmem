@@ -40,7 +40,7 @@ impl Content {
         let phase = if ENDINGS.contains(&job.state.as_str()) {
             job.state.as_str()
         } else if is_phase(&job.phase) && !ENDINGS.contains(&job.phase.as_str()) {
-            job.phase.as_str()
+            resident::known_phase(&job.phase)
         } else {
             ""
         };
@@ -208,6 +208,7 @@ pub type Ask = Box<dyn Fn(&str) -> Result<Option<Job>, &'static str> + Send>;
 pub enum Nudge {
     Open(Ask),
     Job(Job),
+    Words,
 }
 
 pub fn ask_kernel(kernel: &Kernel, gate: &Gate, id: &str) -> Result<Option<Job>, &'static str> {
@@ -300,6 +301,7 @@ impl<S: LiveSurface> Live<S> {
                 return;
             }
             Nudge::Open(ask) => ask,
+            Nudge::Words => return,
         };
         self.ask = Some(ask);
         let known = self
@@ -428,7 +430,7 @@ fn window_is_visible(app: &AppHandle) -> bool {
 fn follow(app: &AppHandle, nudges: &Receiver<Nudge>) {
     let able = capabilities::read_platform_capabilities(crate::channel(), None);
     let mut live = Live::new(MenuBar, Allowed::by(&able), &LEAVING);
-    let (mut line, mut badge) = (resident::job_line(None), 0);
+    let (mut line, mut badge) = (resident::job_line(None, resident::ENGLISH), 0);
     loop {
         let nudge = live.wait().map_or_else(
             || nudges.recv().map_err(RecvTimeoutError::from),
@@ -440,7 +442,8 @@ fn follow(app: &AppHandle, nudges: &Receiver<Nudge>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         live.step(Instant::now(), || window_is_visible(app));
-        let told = std::mem::replace(&mut line, resident::job_line(live.carried().as_ref()));
+        let said = resident::job_line(live.carried().as_ref(), resident::language());
+        let told = std::mem::replace(&mut line, said);
         if told != line {
             resident::refresh_job(app, &line);
         }
@@ -460,6 +463,10 @@ fn nudge(app: &AppHandle, news: Nudge) {
     if nudges.send(news).is_err() {
         eprintln!("brain-shell: the menu bar no longer follows the jobs");
     }
+}
+
+pub fn reworded(app: &AppHandle) {
+    nudge(app, Nudge::Words);
 }
 
 pub fn moved(app: &AppHandle, job: Job) {

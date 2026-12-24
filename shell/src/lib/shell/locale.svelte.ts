@@ -16,6 +16,7 @@
  */
 
 import { assertIsLocale, setLocale } from '$paraglide/runtime.js';
+import { native } from '#lib/shell/native.js';
 
 /** The picker's rows — the five catalogs the parity pin holds shut. */
 export const LOCALES = [
@@ -52,6 +53,7 @@ let currentLocale = $state(initial);
 // Paraglide types the locale as a literal union; assert narrows the runtime
 // string the fallbacks produced without widening the catalog.
 setLocale(assertIsLocale(initial));
+void native('resident_language', { language: initial });
 
 /** The current locale's code. */
 export function currentLocaleCode(): string {
@@ -65,6 +67,7 @@ export function chooseLocale(code: string): void {
 	// Paraglide types the locale as a literal union; assert narrows the
 	// runtime string the picker produced without widening the catalog.
 	setLocale(assertIsLocale(code));
+	void native('resident_language', { language: code });
 	try {
 		sessionStorage.setItem(LOCALE_KEY, code);
 	} catch {

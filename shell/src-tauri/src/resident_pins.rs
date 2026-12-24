@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::resident::{Close, close_policy, job_line, quit_label, resident_default, tray_items};
+use super::resident::{
+    Close, ENGLISH, close_policy, job_line, known_phase, language, quit_label, resident_default,
+    speak, tray_items,
+};
 use crate::jobs::Job;
 
 #[test]
@@ -66,16 +69,30 @@ fn running(kind: &str, state: &str, phase: &str, total: u64) -> Job {
 
 #[test]
 fn the_tray_says_what_the_page_says_and_nothing_a_record_holds() {
-    assert_eq!(job_line(None), "No activity");
+    assert_eq!(job_line(None, ENGLISH), "No activity");
     for (kind, state, phase, total, line) in [
         (
             "import",
             "running",
             "knowledge",
             40,
-            "Import · knowledge: 12 of 40",
+            "Import · Adding records: 12 of 40",
         ),
-        ("reindex", "running", "embedding", 0, "Reindex · embedding"),
+        (
+            "reindex",
+            "running",
+            "embedding",
+            0,
+            "Reindex · Updating search",
+        ),
+        (
+            "import",
+            "running",
+            "polishing",
+            40,
+            "Import · Working: 12 of 40",
+        ),
+        ("import", "running", "polishing", 0, "Import · Working"),
         ("coding", "running", "", 40, "Coding · Running"),
         (
             "coding",
@@ -93,29 +110,62 @@ fn the_tray_says_what_the_page_says_and_nothing_a_record_holds() {
             "Coding · Waiting for approval",
         ),
     ] {
-        assert_eq!(job_line(Some(&running(kind, state, phase, total))), line);
+        assert_eq!(
+            job_line(Some(&running(kind, state, phase, total)), ENGLISH),
+            line
+        );
     }
 }
 
 #[test]
-fn the_tray_uses_the_words_of_the_page() {
-    let words: serde_json::Value =
-        serde_json::from_str(include_str!("../../src/lib/i18n/en.json")).expect("the catalog");
-    let word = |key: String| words[key.as_str()].as_str().expect("a word").to_owned();
-    for kind in ["import", "reindex", "coding"] {
-        for state in ["queued", "running", "waiting_approval"] {
-            let line = job_line(Some(&running(kind, state, "", 0)));
-            let kind = word(format!("jobs.kind.{kind}"));
-            let state = word(format!("jobs.state.{state}"));
-            assert_eq!(line, format!("{kind} · {state}"));
+fn the_tray_uses_the_words_of_the_page_in_every_language() {
+    for (language, catalog) in [
+        ("en", include_str!("../../src/lib/i18n/en.json")),
+        ("nl", include_str!("../../src/lib/i18n/nl.json")),
+        ("de", include_str!("../../src/lib/i18n/de.json")),
+        ("fr", include_str!("../../src/lib/i18n/fr.json")),
+        ("es", include_str!("../../src/lib/i18n/es.json")),
+    ] {
+        let words: serde_json::Value = serde_json::from_str(catalog).expect("the catalog");
+        let word = |key: String| words[key.as_str()].as_str().expect("a word").to_owned();
+        assert_eq!(job_line(None, language), word("jobs.none".to_owned()));
+        for kind in ["import", "reindex", "coding"] {
+            for state in ["queued", "running", "waiting_approval"] {
+                let line = job_line(Some(&running(kind, state, "", 0)), language);
+                let kind = word(format!("jobs.kind.{kind}"));
+                let state = word(format!("jobs.state.{state}"));
+                assert_eq!(line, format!("{kind} · {state}"));
+            }
+        }
+        for phase in [
+            "walk",
+            "ingest",
+            "knowledge",
+            "embedding",
+            "files",
+            "working",
+        ] {
+            assert_eq!(known_phase(phase), phase);
+            let progress = word("jobs.progress".to_owned())
+                .replace("{phase}", &word(format!("jobs.phase.{phase}")))
+                .replace("{done}", "12")
+                .replace("{total}", "40");
+            let line = job_line(Some(&running("import", "running", phase, 40)), language);
+            let import = word("jobs.kind.import".to_owned());
+            assert_eq!(line, format!("{import} · {progress}"));
         }
     }
-    let progress = word("jobs.progress".to_owned())
-        .replace("{phase}", "knowledge")
-        .replace("{done}", "12")
-        .replace("{total}", "40");
-    let line = job_line(Some(&running("import", "running", "knowledge", 40)));
-    assert_eq!(line, format!("Import · {progress}"));
+}
+
+#[test]
+fn the_tray_speaks_only_a_language_of_the_catalogs() {
+    assert_eq!(language(), ENGLISH);
+    assert!(!speak(ENGLISH), "nothing changed");
+    assert!(!speak("tlh"), "no such catalog");
+    assert_eq!(language(), ENGLISH);
+    assert!(speak("nl"));
+    assert_eq!(language(), "nl");
+    assert!(speak(ENGLISH));
 }
 
 #[test]

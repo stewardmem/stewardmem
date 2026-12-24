@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
+import { m } from '$paraglide/messages.js';
+import { setLocale } from '$paraglide/runtime.js';
 import { shellRoot } from './fixtures';
 
 type Handler = (event: { payload: unknown }) => void;
@@ -74,7 +76,37 @@ test('a job event shows its phase under the composer and in the import section',
 	expect(screen.queryAllByTestId('job-status')).toHaveLength(0);
 	emit({ kind: 'job', job: job({}) });
 	const lines = screen.getAllByRole('status').map((line) => line.textContent?.trim());
-	expect(lines).toEqual(['Import · knowledge: 12 of 40', 'Import · knowledge: 12 of 40']);
+	expect(lines).toEqual(['Import · Adding records: 12 of 40', 'Import · Adding records: 12 of 40']);
+});
+
+test('a phase is told in the language of the reader, and an unknown one as a general word', async () => {
+	await jobs.start();
+	render(JobStatus);
+	const line = () => screen.getByTestId('job-status').textContent?.trim();
+	const catalogs = ['en', 'nl', 'de', 'fr', 'es'] as const;
+	for (const locale of catalogs) {
+		const words = JSON.parse(
+			readFileSync(join(shellRoot, 'src', 'lib', 'i18n', `${locale}.json`), 'utf8')
+		) as Record<string, string>;
+		await setLocale(locale, { reload: false });
+		for (const phase of ['walk', 'ingest', 'knowledge', 'embedding', 'files', 'working', 'polishing']) {
+			emit({ kind: 'job', job: job({ id: `${locale}-${phase}`, phase, total: 0 }) });
+			const word = words[`jobs.phase.${phase}`] ?? words['jobs.phase.working'];
+			expect(line(), `${locale} ${phase}`).toBe(`${words['jobs.kind.import']} · ${word}`);
+		}
+	}
+	await setLocale('en', { reload: false });
+	expect(m['jobs.phase.working']()).toBe('Working');
+});
+
+test('the menu bar is told the language when the page starts and when it is chosen', async () => {
+	const { invoke } = await import('@tauri-apps/api/core');
+	vi.resetModules();
+	const { chooseLocale } = await import('../src/lib/shell/locale.svelte');
+	await waitFor(() => expect(invoke).toHaveBeenCalledWith('resident_language', { language: 'en' }));
+	chooseLocale('nl');
+	await waitFor(() => expect(invoke).toHaveBeenCalledWith('resident_language', { language: 'nl' }));
+	chooseLocale('en');
 });
 
 test('the import section shows only an import, and an ended job shows its state', async () => {
@@ -91,7 +123,7 @@ test('the snapshot and the read seed the line, newest first', async () => {
 	bridge.snapshot = [job({ id: 'a', phase: 'knowledge', done: 2, total: 2 })];
 	await jobs.start();
 	render(JobStatus);
-	expect(screen.getByTestId('job-status').textContent?.trim()).toBe('Import · knowledge: 2 of 2');
+	expect(screen.getByTestId('job-status').textContent?.trim()).toBe('Import · Adding records: 2 of 2');
 });
 
 test('the core naming the end of its stream is one status line', async () => {

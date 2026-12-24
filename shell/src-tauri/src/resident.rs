@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use brain_shell_native::surface_forget;
 use tauri::menu::{IsMenuItem, Menu, MenuItem};
@@ -7,10 +9,18 @@ use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent, Wry};
 
 use crate::jobs::Job;
 use crate::jobs_report::is_phase;
-use crate::{sidecar, surface};
+use crate::{activity, sidecar, surface};
 
 pub const MAIN: &str = "main";
-const NO_JOB: &str = "No activity";
+pub const ENGLISH: &str = "en";
+const GENERAL_PHASE: &str = "working";
+const CATALOGS: [(&str, &str); 5] = [
+    (ENGLISH, include_str!("../../src/lib/i18n/en.json")),
+    ("nl", include_str!("../../src/lib/i18n/nl.json")),
+    ("de", include_str!("../../src/lib/i18n/de.json")),
+    ("fr", include_str!("../../src/lib/i18n/fr.json")),
+    ("es", include_str!("../../src/lib/i18n/es.json")),
+];
 const LOST: &str = "kernel://lost";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,27 +56,71 @@ pub fn quit_label(holds_kernel: bool) -> &'static str {
     }
 }
 
-fn kind_word(kind: &str) -> &str {
-    match kind {
-        "import" => "Import",
-        "reindex" => "Reindex",
-        "coding" => "Coding",
-        _ => "",
+type Words = HashMap<String, String>;
+
+static WORDS: LazyLock<HashMap<&str, Words>> = LazyLock::new(|| {
+    CATALOGS
+        .into_iter()
+        .filter_map(|(language, catalog)| Some((language, serde_json::from_str(catalog).ok()?)))
+        .collect()
+});
+static LANGUAGE: Mutex<&str> = Mutex::new(ENGLISH);
+
+fn word(language: &str, key: &str) -> &'static str {
+    WORDS
+        .get(language)
+        .and_then(|words| words.get(key))
+        .map_or("", String::as_str)
+}
+
+pub fn known_phase(phase: &str) -> &str {
+    if word(ENGLISH, &format!("jobs.phase.{phase}")).is_empty() {
+        GENERAL_PHASE
+    } else {
+        phase
     }
 }
 
-pub fn job_line(job: Option<&Job>) -> String {
+pub fn job_line(job: Option<&Job>, language: &str) -> String {
+    let word = |key: &str| word(language, key);
     let Some(job) = job else {
-        return NO_JOB.to_string();
+        return word("jobs.none").to_string();
     };
     let detail = match job.state.as_str() {
-        "queued" => "Queued".to_string(),
-        "waiting_approval" => "Waiting for approval".to_string(),
-        _ if !is_phase(&job.phase) => "Running".to_string(),
-        _ if job.total == 0 => job.phase.clone(),
-        _ => format!("{}: {} of {}", job.phase, job.done, job.total),
+        state @ ("queued" | "waiting_approval") => word(&format!("jobs.state.{state}")).to_string(),
+        _ if !is_phase(&job.phase) => word("jobs.state.running").to_string(),
+        _ => {
+            let phase = word(&format!("jobs.phase.{}", known_phase(&job.phase)));
+            if job.total == 0 {
+                phase.to_string()
+            } else {
+                word("jobs.progress")
+                    .replace("{phase}", phase)
+                    .replace("{done}", &job.done.to_string())
+                    .replace("{total}", &job.total.to_string())
+            }
+        }
     };
-    format!("{} · {detail}", kind_word(&job.kind))
+    format!("{} · {detail}", word(&format!("jobs.kind.{}", job.kind)))
+}
+
+pub fn language() -> &'static str {
+    *LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn speak(language: &str) -> bool {
+    let Some((known, _)) = WORDS.get_key_value(language) else {
+        return false;
+    };
+    let mut spoken = LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner);
+    std::mem::replace(&mut *spoken, known) != *known
+}
+
+#[tauri::command]
+pub fn resident_language(app: AppHandle, language: String) {
+    if speak(&language) {
+        activity::reworded(&app);
+    }
 }
 
 pub fn tray_items(holds_kernel: bool) -> [TrayItem; 4] {
@@ -78,7 +132,7 @@ pub fn tray_items(holds_kernel: bool) -> [TrayItem; 4] {
         },
         TrayItem {
             id: "job",
-            label: NO_JOB,
+            label: word(ENGLISH, "jobs.none"),
             enabled: false,
         },
         TrayItem {

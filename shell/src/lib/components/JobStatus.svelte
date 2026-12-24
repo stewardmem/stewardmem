@@ -7,10 +7,16 @@
 
 	const job = $derived(jobs.newest(kind));
 
+	function phaseWord(phase: string): string {
+		const key = `jobs.phase.${phase}` as 'jobs.phase.working';
+		return (key in m ? m[key] : m['jobs.phase.working'])();
+	}
+
 	function detail(job: Job): string {
 		if (job.state !== 'running' || job.phase === '') return m[`jobs.state.${job.state}`]();
-		if (job.total === 0) return job.phase;
-		return m['jobs.progress']({ phase: job.phase, done: job.done, total: job.total });
+		const phase = phaseWord(job.phase);
+		if (job.total === 0) return phase;
+		return m['jobs.progress']({ phase, done: job.done, total: job.total });
 	}
 </script>
 

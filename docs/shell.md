@@ -692,8 +692,8 @@ host outside this Mac; the search model is its one download.
 ## The menu bar and `stewardmem://` links
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
-status line (the running import, reindex or coding run as "Import · knowledge:
-12 of 40", or **No activity**), **Settings…** and **Quit**. Closing the window
+status line (the running import, reindex or coding run as "Import · Adding
+records: 12 of 40", or **No activity**, in the language the page shows), **Settings…** and **Quit**. Closing the window
 hides it and leaves StewardMem in the menu bar; **Show** or a click on the Dock
 icon brings it back. Settings → General → **Keep in the menu bar** turns this
 off, and then closing the window quits. In the App Store edition the first close
@@ -724,7 +724,9 @@ holds no permission over the menu-bar item.
 
 Under the chat composer, and in Settings → Import, one status line names the
 newest job and its state, or its phase and count while it runs: "Import ·
-knowledge: 12 of 40", "Reindex · Completed". In the desktop app the app's core
+Adding records: 12 of 40", "Reindex · Completed". The kernel names a phase with
+one English word; the app says each it knows in the reader's language
+(`jobs.phase.*` in the catalogs) and any other as "Working". In the desktop app the app's core
 follows the kernel's job stream (`GET /jobs/events`) and passes each change to
 the page. When the stream closes the core opens it again after 1, 2, 4 and
 8 s, then every 10 s, back to 1 s once the kernel admits it, and at once
