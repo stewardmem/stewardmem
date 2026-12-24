@@ -12,7 +12,7 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { intentFailures, output, REPO_ROOT, run, sha256File } from './sidecar.mjs';
 
@@ -22,7 +22,9 @@ const KIT = 'ShellNativeKit';
 const TWIN = { real: 'ShellNativeKit27', stub: 'ShellNativeKit27Stub' };
 const ARCHIVE = `lib${KIT}.a`;
 const RECORD = 'NATIVE_PROVENANCE.json';
-const PHRASES = 'AppShortcuts.xcstrings';
+const PHRASES = 'AppShortcuts';
+const WORDS = 'Localizable';
+const LANGUAGES = readdirSync(join(REPO_ROOT, 'shell', 'src', 'lib', 'i18n')).map((file) => basename(file, '.json'));
 const FLOOR = '15.0';
 const TRIPLE = `arm64-apple-macos${FLOOR}`;
 const ONLY_IN_THE_REAL_KIT = 'ActivityKit.framework';
@@ -85,13 +87,14 @@ const swiftFiles = (dir) =>
 		.sort()
 		.map((name) => join(dir, name));
 
-const phrasesBeside = (sources) => join(sources, '..', PHRASES);
+const catalogBeside = (sources, table) => join(sources, '..', `${table}.xcstrings`);
 
 function sourceHashes(sources, target) {
 	const swift = [KIT, TWIN[target]].flatMap((module) =>
 		swiftFiles(join(sources, module)).map((path) => [path.slice(sources.length + 1), sha256File(path)])
 	);
-	return Object.fromEntries([...swift, [PHRASES, sha256File(phrasesBeside(sources))]]);
+	const catalogs = [PHRASES, WORDS].map((table) => catalogBeside(sources, table));
+	return Object.fromEntries([...swift, ...catalogs.map((path) => [basename(path), sha256File(path)])]);
 }
 
 const filesUnder = (dir) =>
@@ -100,8 +103,44 @@ const filesUnder = (dir) =>
 		.filter((path) => statSync(path).isFile())
 		.sort();
 
-function stagePhrases(catalog, out) {
+function askedIn(out) {
+	const asked = { [PHRASES]: [], [WORDS]: [] };
+	const walk = (value, table) => {
+		if (value === null || typeof value !== 'object') return;
+		const key = Array.isArray(value.alternatives) ? value.key : value.formatString;
+		if (key) asked[table].push(key);
+		for (const [name, inner] of Object.entries(value)) walk(inner, name === 'phraseTemplates' ? PHRASES : table);
+	};
+	const metadata = join(out, 'Metadata.appintents', 'extract.actionsdata');
+	if (existsSync(metadata)) walk(JSON.parse(readFileSync(metadata, 'utf8')), WORDS);
+	return asked;
+}
+
+function saidIn(out, language, table) {
+	const path = join(out, `${language}.lproj`, `${table}.strings`);
+	return existsSync(path) ? Object.keys(JSON.parse(must('plutil', ['-convert', 'json', '-o', '-', path]))) : [];
+}
+
+function missingWords(out, compiled = []) {
+	return Object.entries(askedIn(out)).flatMap(([table, asked]) => {
+		const said = LANGUAGES.map((language) => saidIn(out, language, table));
+		const wanted = new Set([...asked, ...(table === WORDS ? compiled : []), ...said.flat()]);
+		return LANGUAGES.flatMap((language, at) => {
+			const missing = [...wanted].filter((key) => key !== '%@' && !said[at].includes(key));
+			if (missing.length === 0) return [];
+			const first = `"${missing[0]}"${missing.length > 1 ? ` and ${missing.length - 1} more` : ''}`;
+			return [`${language} has no ${first} in ${table}.strings`];
+		});
+	});
+}
+
+export const wordFailures = (out) => missingWords(out).map((missing) => `native_words_missing: ${missing}`);
+
+const compileCatalog = (catalog, out) =>
 	must('xcrun', ['xcstringstool', 'compile', catalog, '--output-directory', out]);
+
+function stagePhrases(catalog, out) {
+	compileCatalog(catalog, out);
 	for (const path of filesUnder(out).filter((name) => name.endsWith('.strings'))) {
 		const checked = run('xcrun', [
 			'appshortcutstringsprocessor', '--source-file', path,
@@ -117,6 +156,15 @@ function stagePhrases(catalog, out) {
 			throw new Refusal('native_phrase_invalid', `${path.slice(out.length + 1)}: ${why}`);
 		}
 	}
+}
+
+function stageWords(catalog, out, compiled) {
+	compileCatalog(catalog, out);
+	const keys = filesUnder(compiled)
+		.filter((name) => name.endsWith('.stringsdata'))
+		.flatMap((name) => (JSON.parse(readFileSync(name, 'utf8')).tables[WORDS] ?? []).map(({ key }) => key));
+	const missing = missingWords(out, keys);
+	if (missing.length > 0) throw new Refusal('native_words_missing', missing.join('; '));
 }
 
 function linkedLibraries(archive, build) {
@@ -171,13 +219,15 @@ export function stage({
 			]);
 			return at(`${module}.o`);
 		};
+		mkdirSync(at('words'));
 		const twin = compile(TWIN[target], [
 			'-emit-module', '-emit-module-path', at(`${TWIN[target]}.swiftmodule`)
 		]);
 		const kit = compile(KIT, [
 			'-I', build, ...(target === 'stub' ? ['-D', 'SHELL_NATIVE_KIT_STUB'] : []),
 			'-emit-const-values', '-emit-const-values-path', at('kit.swiftconstvalues'),
-			'-const-gather-protocols-list', at('protocols.json')
+			'-const-gather-protocols-list', at('protocols.json'),
+			'-emit-localized-strings', '-emit-localized-strings-path', at('words')
 		]);
 		must('xcrun', processorArgs({
 			toolchain,
@@ -190,7 +240,8 @@ export function stage({
 		if (!existsSync(at('out/Metadata.appintents/extract.actionsdata'))) {
 			throw new Refusal('native_metadata_missing', 'the processor exited 0 and wrote nothing');
 		}
-		stagePhrases(phrasesBeside(sources), at('out'));
+		stagePhrases(catalogBeside(sources, PHRASES), at('out'));
+		stageWords(catalogBeside(sources, WORDS), at('out'), at('words'));
 		must('xcrun', ['libtool', '-static', '-o', at(ARCHIVE), kit, twin]);
 		const libraries = linkedLibraries(at(ARCHIVE), build);
 		mustBeWeak(libraries);
@@ -242,7 +293,7 @@ export function verifyFailures({
 		const file = join(binaries, 'native', name);
 		if (!existsSync(file) || sha256File(file) !== sha256) failures.push(`native_kit_changed: ${name}`);
 	}
-	return failures;
+	return failures.length > 0 ? failures : wordFailures(join(binaries, 'native', 'out'));
 }
 
 export function placeAnswers({ app, binaries = BINARIES }) {
@@ -296,7 +347,10 @@ function main(command, bundle) {
 		if (failures.length > 0) process.exit(1);
 		console.log('native kit: the staged files match their record and this tree');
 	} else if (command === 'siri' && bundle !== undefined) {
-		const failures = siriFailures(resolve(bundle));
+		const failures = [
+			...siriFailures(resolve(bundle)),
+			...wordFailures(join(resolve(bundle), 'Contents', 'Resources'))
+		];
 		for (const failure of failures) console.error(`FAIL ${failure}`);
 		if (failures.length > 0) process.exit(1);
 		console.log('siri: every action is there and the analyzer has no findings');
