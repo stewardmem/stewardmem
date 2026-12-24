@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::grants::{self, read_capped};
-use crate::mirror::{self, Entry, Nudge, Source as _};
+use crate::mirror::{self, Entry, Seat, Source as _};
 use crate::sidecar::Kernel;
 use crate::surface::{self, Settings};
 
@@ -537,7 +536,7 @@ fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
     };
     let still = || {
         wanted_in(surface::settings_in(data)) == asked
-            && running().is_some_and(|kernel| kernel == *app)
+            && INDEXING.kernel().is_some_and(|kernel| kernel == *app)
             && running_store().is_some_and(|running| running == root)
     };
     match sync(
@@ -558,34 +557,10 @@ fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
     }
 }
 
-pub(crate) struct Runner {
-    pub(crate) tx: Sender<Nudge>,
-    pub(crate) kernel: Kernel,
-    pub(crate) root: PathBuf,
-    pub(crate) ticket: crate::jobs::Ticket,
-}
-
-impl Runner {
-    pub(crate) fn tell(&mut self, kernel: Kernel, root: &Path, changed: bool) -> bool {
-        let news = changed || self.kernel != kernel || self.root != root;
-        self.kernel = kernel;
-        self.root = root.to_path_buf();
-        !news || self.tx.send(Nudge::Launch).is_ok()
-    }
-}
-
-static RUNNER: Mutex<Option<Runner>> = Mutex::new(None);
-
-fn runner() -> MutexGuard<'static, Option<Runner>> {
-    RUNNER.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn running() -> Option<Kernel> {
-    runner().as_ref().map(|runner| runner.kernel.clone())
-}
+static INDEXING: Seat = Seat::empty();
 
 fn running_store() -> Option<PathBuf> {
-    runner().as_ref().map(|runner| runner.root.clone())
+    INDEXING.held().as_ref().map(|runner| runner.root.clone())
 }
 
 pub(crate) fn follow(
@@ -595,34 +570,24 @@ pub(crate) fn follow(
     changed: bool,
     gate: crate::jobs::Gate,
 ) {
-    let mut held = runner();
-    if let Some(runner) = held.as_mut()
-        && !runner.ticket.stopped()
-        && runner.tell(kernel.clone(), &root, changed)
-    {
-        return;
-    }
     let ticket = gate.ticket;
-    let (tx, rx) = mpsc::channel();
-    *held = Some(Runner {
-        tx: tx.clone(),
-        kernel,
-        root,
-        ticket,
-    });
+    let Some((tx, rx)) = INDEXING.seat(kernel, &root, changed, ticket) else {
+        return;
+    };
     std::thread::spawn(move || {
-        mirror::follow_while(running, gate, tx, &rx, |kernel| {
-            match sync_now(kernel, &data) {
+        mirror::follow_while(
+            || INDEXING.kernel(),
+            gate,
+            tx,
+            &rx,
+            |kernel| match sync_now(kernel, &data) {
                 Ok(again) => again,
                 Err(code) => {
                     eprintln!("brain-shell: the Spotlight index was not synced: {code}");
                     None
                 }
-            }
-        });
-        let mut held = runner();
-        if held.as_ref().is_some_and(|kept| kept.ticket.same(&ticket)) {
-            *held = None;
-        }
+            },
+        );
+        INDEXING.leave(&ticket);
     });
 }

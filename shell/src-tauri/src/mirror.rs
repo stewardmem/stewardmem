@@ -837,18 +837,14 @@ pub fn chosen_kernel_gate() -> Gate {
 }
 
 pub fn follow_folder(
-    kernel: &Kernel,
+    kernel: impl Fn() -> Option<Kernel> + Clone + Send + 'static,
     dirs: &Dirs,
     gate: Gate,
     tx: Sender<Nudge>,
     rx: &mpsc::Receiver<Nudge>,
 ) {
-    let (index, followed) = (dirs.index.clone(), kernel.clone());
-    let kept = move || {
-        fs::symlink_metadata(&index)
-            .is_ok()
-            .then(|| followed.clone())
-    };
+    let index = dirs.index.clone();
+    let kept = move || kernel().filter(|_| fs::symlink_metadata(&index).is_ok());
     follow_while(kept, gate, tx, rx, |kernel| {
         if let Err(code) = sync_now(kernel, dirs) {
             eprintln!("brain-shell: the copy was not synced: {code}");
@@ -895,11 +891,70 @@ pub(crate) fn follow_while(
     }
 }
 
-static RUNNER: Mutex<Option<(Ticket, Sender<Nudge>)>> = Mutex::new(None);
-
-fn runner() -> MutexGuard<'static, Option<(Ticket, Sender<Nudge>)>> {
-    RUNNER.lock().unwrap_or_else(PoisonError::into_inner)
+pub(crate) struct Runner {
+    pub(crate) tx: Sender<Nudge>,
+    pub(crate) kernel: Kernel,
+    pub(crate) root: PathBuf,
+    pub(crate) ticket: Ticket,
 }
+
+impl Runner {
+    pub(crate) fn tell(&mut self, kernel: Kernel, root: &Path, changed: bool) -> bool {
+        let news = changed || self.kernel != kernel || self.root != root;
+        self.kernel = kernel;
+        self.root = root.to_path_buf();
+        !news || self.tx.send(Nudge::Launch).is_ok()
+    }
+}
+
+pub(crate) struct Seat(Mutex<Option<Runner>>);
+
+impl Seat {
+    pub(crate) const fn empty() -> Self {
+        Seat(Mutex::new(None))
+    }
+
+    pub(crate) fn held(&self) -> MutexGuard<'_, Option<Runner>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn kernel(&self) -> Option<Kernel> {
+        self.held().as_ref().map(|runner| runner.kernel.clone())
+    }
+
+    pub(crate) fn seat(
+        &self,
+        kernel: Kernel,
+        root: &Path,
+        changed: bool,
+        ticket: Ticket,
+    ) -> Option<(Sender<Nudge>, mpsc::Receiver<Nudge>)> {
+        let mut held = self.held();
+        if let Some(runner) = held.as_mut()
+            && !runner.ticket.stopped()
+            && runner.tell(kernel.clone(), root, changed)
+        {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        *held = Some(Runner {
+            tx: tx.clone(),
+            kernel,
+            root: root.to_path_buf(),
+            ticket,
+        });
+        Some((tx, rx))
+    }
+
+    pub(crate) fn leave(&self, ticket: &Ticket) {
+        let mut held = self.held();
+        if held.as_ref().is_some_and(|kept| kept.ticket.same(ticket)) {
+            *held = None;
+        }
+    }
+}
+
+static COPYING: Seat = Seat::empty();
 
 pub fn ensure(app: &AppHandle, channel: &str) {
     start(app, channel, false);
@@ -907,13 +962,6 @@ pub fn ensure(app: &AppHandle, channel: &str) {
 
 fn start(app: &AppHandle, channel: &str, kick: bool) {
     if !available() {
-        return;
-    }
-    let mut held = runner();
-    if let Some((ticket, tx)) = held.as_ref()
-        && !ticket.stopped()
-        && (!kick || tx.send(Nudge::Launch).is_ok())
-    {
         return;
     }
     let Some(dirs) = dirs_of(app)
@@ -930,14 +978,17 @@ fn start(app: &AppHandle, channel: &str, kick: bool) {
     let ticket = Ticket::now(&jobs::STREAMS);
     let trusted = app.clone();
     let gate = Gate::new(ticket, move |port| crate::trust::answers(&trusted, port));
-    let (tx, rx) = mpsc::channel();
-    *held = Some((ticket, tx.clone()));
+    copy_on(&COPYING, kernel, dirs, gate, kick);
+}
+
+pub(crate) fn copy_on(seat: &'static Seat, kernel: Kernel, dirs: Dirs, gate: Gate, kick: bool) {
+    let ticket = gate.ticket;
+    let Some((tx, rx)) = seat.seat(kernel, &dirs.index, kick, ticket) else {
+        return;
+    };
     std::thread::spawn(move || {
-        follow_folder(&kernel, &dirs, gate, tx, &rx);
-        let mut held = runner();
-        if held.as_ref().is_some_and(|(kept, _)| kept.same(&ticket)) {
-            *held = None;
-        }
+        follow_folder(|| seat.kernel(), &dirs, gate, tx, &rx);
+        seat.leave(&ticket);
     });
 }
 

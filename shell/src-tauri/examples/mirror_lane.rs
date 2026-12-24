@@ -52,7 +52,8 @@ fn lane(args: &[String]) -> Result<String, String> {
         ("status", []) => json(mirror::status(&dirs)?),
         ("run", []) => {
             let (tx, rx) = std::sync::mpsc::channel();
-            mirror::follow_folder(&kernel, &dirs, mirror::chosen_kernel_gate(), tx, &rx);
+            let kernel = move || Some(kernel.clone());
+            mirror::follow_folder(kernel, &dirs, mirror::chosen_kernel_gate(), tx, &rx);
             json("stopped")
         }
         _ => Err("mirror_lane_usage".to_string()),

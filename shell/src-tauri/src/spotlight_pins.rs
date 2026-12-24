@@ -8,11 +8,12 @@ use serde_json::{Value, json};
 
 use crate::mirror::Entry;
 use crate::mirror::Nudge;
+use crate::mirror::Runner;
 use crate::mirror_pins::stub;
 use crate::proof_pins::external;
 use crate::sidecar::Kernel;
 use crate::spotlight::{
-    CHANGED, Index, QUOTA, REFRESH_SECONDS, Record, Room, Runner, Shelf, Source, Wanted, Wire,
+    CHANGED, Index, QUOTA, REFRESH_SECONDS, Record, Room, Shelf, Source, Wanted, Wire,
     index_attributes, index_in, load, obey, record_in, sync, withdraw_from, writing,
 };
 use crate::surface_pins::scratch;

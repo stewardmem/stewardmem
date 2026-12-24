@@ -408,7 +408,9 @@ Once the kernel is ready and a copy is kept, the app follows
 change in a burst (the burst is one sync), at once on every reconnect of
 that stream (a dropped event is healed by the manifest), and once an hour.
 The stream reconnects after one second, doubling to thirty; a `revoked`
-frame ends it. Once the copy is stopped, the loop ends at its next wake.
+frame ends it. After a restart on another port, or with another token, the same
+loop goes on with the kernel that runs now and syncs at once. Once the copy is
+stopped, the loop ends at its next wake.
 
 Both bundles declare Markdown (`net.daringfireball.markdown`, `.md`) with
 the role Viewer and the rank Alternate: StewardMem is offered under Open

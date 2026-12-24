@@ -386,10 +386,13 @@ async fn rotate_kernel(
     token: String,
 ) -> Result<sidecar::RotationDto, String> {
     // The rotation is fs work, so it runs on the blocking pool too.
-    let rotated =
-        tauri::async_runtime::spawn_blocking(move || sidecar::rotate_running_auth(&app, &token))
-            .await
-            .map_err(|_| "rotation_task_failed".to_string())?;
+    let rotated = tauri::async_runtime::spawn_blocking(move || {
+        let rotated = sidecar::rotate_running_auth(&app, &token);
+        rejoin_jobs(&app);
+        rotated
+    })
+    .await
+    .map_err(|_| "rotation_task_failed".to_string())?;
 
     // A failed rotation is REPORTED, not propagated: the DTO carries the
     // refusal, so the caller renders it rather than losing the state.
@@ -531,12 +534,9 @@ async fn kernel_heal_credential(app: tauri::AppHandle) -> Result<heal::HealDto, 
             .home_dir()
             .map_err(|error| format!("home_dir: {error}"))?;
         let bearer = crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
-        Ok(heal::heal_running(
-            &data_root,
-            &service_root,
-            &home,
-            bearer.as_deref(),
-        ))
+        let healed = heal::heal_running(&data_root, &service_root, &home, bearer.as_deref());
+        rejoin_jobs(&app);
+        Ok(healed)
     })
     .await
     .map_err(|_| "heal task failed".to_string())?

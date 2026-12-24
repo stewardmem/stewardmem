@@ -15,8 +15,8 @@ use crate::jobs::{Gate, JobStreamError, Streams, Ticket};
 static PINS: Streams = Streams::new();
 use crate::mirror::{
     DEBOUNCE, Dirs, Entry, Fetched, HOURLY, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Nudge,
-    Pace, Plan, Source, Trigger, Wire, adopt, available, follow_changes, load, mirror_on_store,
-    plan_sync, record_at, removable, resolve_inside, save, sync,
+    Pace, Plan, Seat, Source, Trigger, Wire, adopt, available, copy_on, follow_changes, load,
+    mirror_on_store, plan_sync, record_at, removable, resolve_inside, save, sync,
 };
 use crate::proof_pins::external;
 use crate::sidecar::Kernel;
@@ -1114,6 +1114,72 @@ fn a_follower_acts_on_the_kernel_that_runs_now_and_ends_with_it() {
     nudges.send(Nudge::Launch).expect("a runner");
     follower.join().expect("the follower ends");
     assert!(acts.try_recv().is_err());
+}
+
+#[test]
+fn the_copy_goes_on_with_a_kernel_on_another_port_and_with_another_token() {
+    static COPY: Seat = Seat::empty();
+    let base = scratch("moved-kernel");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    let refuses = || {
+        let everything = ["/ump/subscribe", "/ump/mirror/manifest", "/grants"];
+        stub(
+            everything
+                .map(|path| (path, "401 Unauthorized".to_string(), String::new()))
+                .to_vec(),
+        )
+    };
+    let ((before, first), (after, second)) = (refuses(), refuses());
+    let streams: &'static Streams = Box::leak(Box::new(Streams::new()));
+    let ticket = Ticket::now(streams);
+    let runs = |port, bearer: &str| {
+        let kernel = Kernel {
+            port,
+            bearer: external(bearer),
+        };
+        copy_on(
+            &COPY,
+            kernel,
+            Dirs::under(&base.join("data")),
+            Gate::new(ticket, |_| true),
+            false,
+        );
+    };
+    let asked = |seen: &Mutex<Vec<String>>, bearer: &str| {
+        let bearer = format!("Bearer {bearer}\r\n");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let heads = seen.lock().expect("heads").clone();
+            if heads.iter().any(|head| head.contains(&bearer)) {
+                return true;
+            }
+            std::thread::sleep(ms(20));
+        }
+        false
+    };
+    runs(before, "one");
+    assert!(asked(&first, "one"), "the copy starts");
+    runs(after, "one");
+    assert!(asked(&second, "one"), "another port");
+    runs(after, "two");
+    assert!(asked(&second, "two"), "another token");
+    streams.stop();
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_new_token_reaches_what_follows_the_kernel() {
+    let lib = include_str!("lib.rs");
+    for name in [
+        "async fn rotate_kernel(",
+        "async fn kernel_heal_credential(",
+    ] {
+        let body = lib.split_once(name).expect(name).1;
+        let body = body.split_once("\n}\n").expect("its end").0;
+        assert!(body.contains("rejoin_jobs(&app);"), "{name}");
+    }
 }
 
 #[test]
