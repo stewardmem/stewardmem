@@ -407,6 +407,15 @@ impl HandlerError {
             inner: ApiError::new("model_not_ready", message.into()),
         }
     }
+    pub(crate) fn no_embedding(model: &dyn crate::embed::Embedder) -> Self {
+        model
+            .model_error()
+            .filter(|reason| reason.contains(crate::embed::DOWNLOAD_NOT_ALLOWED))
+            .map_or_else(
+                || Self::internal("embedding generation failed"),
+                Self::model_not_ready,
+            )
+    }
     /// HTTP 507 — new ingests are refused because the server
     /// is over its capacity envelope. Read routes (`/search`, `/recall`, `/get`)
     /// never return this; an over-capacity brain still answers.

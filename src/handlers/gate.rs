@@ -651,7 +651,7 @@ pub(crate) fn create_proposal_core(
     // consolidate machinery, salience via the length/entity heuristic.
     let embedding = model.encode_one(&content_for_task);
     if embedding.is_empty() {
-        return Err(HandlerError::internal("embedding generation failed"));
+        return Err(HandlerError::no_embedding(model));
     }
     let novelty = crate::gate::novelty(conn, &embedding).unwrap_or(1.0); // first memory / no index → max novelty
     let conflict_with = crate::service::review::find_conflict(conn, &content_for_task);
@@ -1985,7 +1985,7 @@ pub async fn approve_proposal(
                     .map(|l| l[2..].trim().to_string());
                 let embedding = model.encode_one(&content);
                 if embedding.is_empty() {
-                    return Err(HandlerError::internal("embedding generation failed"));
+                    return Err(HandlerError::no_embedding(model.as_ref()));
                 }
                 let content_hash =
                     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(content.as_bytes()));
@@ -2092,7 +2092,7 @@ pub async fn approve_proposal(
         // Embed + store the chunk through the same knowledge + vec0 path.
         let embedding = model.encode_one(&content);
         if embedding.is_empty() {
-            return Err(HandlerError::internal("embedding generation failed"));
+            return Err(HandlerError::no_embedding(model.as_ref()));
         }
         let content_hash = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(content.as_bytes()));
         let source_kind = source.clone().unwrap_or_else(|| "manual".to_string());
@@ -2781,7 +2781,7 @@ pub async fn edit_proposal(
             // Re-score the edited content deterministically (the ingest path).
             let embedding = model.encode_one(&content);
             if embedding.is_empty() {
-                return Err(HandlerError::internal("embedding generation failed"));
+                return Err(HandlerError::no_embedding(model.as_ref()));
             }
             let new_novelty = crate::gate::novelty(&tx, &embedding).unwrap_or(1.0);
             let new_conflict = crate::service::review::find_conflict(&tx, &content);
