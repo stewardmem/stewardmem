@@ -16900,3 +16900,10 @@ gave 500 for more than half of them, on the previous build too.
 Left open: the unchanged-file check (record above), which makes such a re-send
 use up ids quickly; and a reused id also names the tombstone of the text that had
 it before.
+
+## 2026-12-24: the macOS 27 line and the x86_64 Tools variant (R148)
+
+The macOS 27 line does not depend on R148, the x86_64 Tools variant, and plans
+no x86_64 work. Apple's macOS 27.0 notes say that Intel-based software stops
+working in macOS 28.0, except older games. Whether R148 is cancelled stays an
+open commitment in `AGENTS.md`; it does not hold up the release of this line.
