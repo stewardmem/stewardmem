@@ -149,13 +149,16 @@ test('settings_keeps_the_button_and_shows_the_download_to_its_end', async () => 
 	expect(said()).toContain('Not downloaded');
 	expect(screen.getByTestId('settings-model-terms').textContent).toContain('131 MB');
 	expect(document.body.textContent).not.toContain('model_download_not_allowed');
+	expect(document.body.textContent).not.toContain('Recall works');
 	bridge.health = [
 		{ model_state: 'loading', model: 'potion' },
 		{ model_state: 'ready', model: 'potion' }
 	];
 	await userEvent.setup().click(button);
 	await waitFor(() => expect(said()).toContain('Downloading potion'));
+	expect(document.body.textContent).not.toContain('Recall works');
 	await waitFor(() => expect(said()).toContain('potion: ready'), { timeout: 4000 });
+	expect(document.body.textContent).toContain('Recall works');
 	expect(screen.queryByTestId('settings-model-download')).toBeNull();
 });
 

@@ -75,7 +75,9 @@
 			{/if}
 		{/if}
 	</p>
-	<p class="text-xs text-muted-foreground">{m['settings.model.hint']()}</p>
+	{#if modelPosture === 'ready'}
+		<p class="text-xs text-muted-foreground">{m['settings.model.hint']()}</p>
+	{/if}
 	{#if modelPosture === 'failed' && ours}
 		<p class="text-xs text-muted-foreground" data-testid="settings-model-terms">{searchModel.terms}</p>
 		<Button
