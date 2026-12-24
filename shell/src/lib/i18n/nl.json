@@ -812,6 +812,7 @@
   "settings.ingest.malformed": "Het antwoord van de kernel kon niet worden gelezen. Niets is bevestigd.",
   "review.provenance.operator": "Ingediend door de operator.",
   "review.provenance.agent": "Geschreven door het model (agent): gecontroleerd, wacht op je beslissing.",
+  "review.provenance.surface": "Bewaard via Siri of Opdrachten: wacht op je beslissing.",
   "review.provenance.watch": "Geschreven door de research-watch.",
   "review.provenance.legacy": "Herkomst onbekend: ontstaan voordat provenantiemarkers bestonden.",
   "review.provenance.ref": "Producentreferentie: {ref}",

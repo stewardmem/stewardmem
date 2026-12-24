@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { m } from '$paraglide/messages.js';
 import { shellRoot } from './fixtures';
 import { CENSUS_ROUTES, ROUTE_FLOOR } from './route-census';
 import { QUEUE_CACHE_KEY } from '../src/lib/queue/model.js';
@@ -202,6 +203,29 @@ test('P1 a quarantined row is visibly marked', async () => {
 	await waitForTestId('review-list-row');
 	expect(screen.getByTestId('review-row-quarantine')).toBeTruthy();
 	expect(screen.queryByTestId('review-row-clean')).toBeNull();
+});
+
+test('P1 a note saved through Siri or Shortcuts is not called the work of the model', async () => {
+	const digits = '00ff00ff00ff00ff';
+	const owners = [
+		['stewardmem-surface', 'agent', 'surface'],
+		[`stewardmem-surface-${digits}`, 'agent', 'surface'],
+		[`stewardmem-surface-text-${digits}`, 'agent', 'agent'],
+		[`stewardmem-surface-${digits}0`, 'agent', 'agent'],
+		['stewardmem-surface-00ff', 'agent', 'agent'],
+		['stewardmem-surfaces', 'agent', 'agent'],
+		['my-stewardmem-surface', 'agent', 'agent'],
+		[null, 'agent', 'agent'],
+		['stewardmem-surface', 'watch', 'watch']
+	] as const;
+	responder = async () =>
+		jsonResponse(owners.map(([owner, derived_from], id) => proposalRow({ id, owner, derived_from })));
+	await renderRoute();
+	await waitFor(() => expect(screen.getAllByTestId('review-list-row')).toHaveLength(owners.length));
+	expect(screen.getAllByTestId('review-row-derived-from').map((said) => said.textContent?.trim())).toEqual(
+		owners.map(([, , said]) => m[`review.provenance.${said}`]())
+	);
+	expect(m['review.provenance.surface']()).toBe('Saved through Siri or Shortcuts: awaiting your decision.');
 });
 
 // ── P2 · the offline render shows METADATA and NO content ───────────────────

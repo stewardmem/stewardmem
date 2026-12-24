@@ -812,6 +812,7 @@
   "settings.ingest.malformed": "Die Antwort des Kernels konnte nicht gelesen werden. Nichts ist bestätigt.",
   "review.provenance.operator": "Vom Operator eingereicht.",
   "review.provenance.agent": "Vom Modell (Agent) verfasst: geregelt, wartet auf Ihre Entscheidung.",
+  "review.provenance.surface": "Über Siri oder Kurzbefehle gesichert: wartet auf Ihre Entscheidung.",
   "review.provenance.watch": "Vom Research-Watch verfasst.",
   "review.provenance.legacy": "Herkunft unbekannt: entstand vor den Provenienz-Markern.",
   "review.provenance.ref": "Produzenten-Referenz: {ref}",

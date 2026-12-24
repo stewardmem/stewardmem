@@ -178,6 +178,12 @@ function derivedFrom(value: unknown): DerivedFrom | null {
 		: null;
 }
 
+const SURFACE_OWNER = /^stewardmem-surface(?:-[0-9a-f]{16})?$/;
+
+export function savedThroughSiri(row: Pick<QueueRowCore, 'derivedFrom' | 'owner'>): boolean {
+	return row.derivedFrom === 'agent' && row.owner !== null && SURFACE_OWNER.test(row.owner);
+}
+
 /**
  * Parse ONE wire row. Every field is proved, every collection bounded, and a
  * row that cannot be proved is REFUSED — the whole page is then refused,

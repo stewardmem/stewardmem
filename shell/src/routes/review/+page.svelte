@@ -39,6 +39,7 @@
 		queueScoreLabel,
 		queueTimeLabel,
 		readQueueCache,
+		savedThroughSiri,
 		toDisplayRow,
 		toQueueMetadata,
 		writeQueueCache,
@@ -204,7 +205,7 @@
 						</Badge>
 					{/if}
 					<Badge variant="outline" data-testid="review-row-derived-from">
-						{provenanceLabel[row.derivedFrom]()}
+						{savedThroughSiri(row) ? m['review.provenance.surface']() : provenanceLabel[row.derivedFrom]()}
 					</Badge>
 					{#if row.sharedPendingCount >= 2}
 						<Badge variant="outline" data-testid="review-row-shared-batch">

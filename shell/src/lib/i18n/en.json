@@ -812,6 +812,7 @@
   "settings.ingest.malformed": "The kernel's answer could not be read. Nothing is confirmed.",
   "review.provenance.operator": "Filed by the operator.",
   "review.provenance.agent": "Written by the model (agent): gate-checked, awaiting your decision.",
+  "review.provenance.surface": "Saved through Siri or Shortcuts: awaiting your decision.",
   "review.provenance.watch": "Written by the research watch.",
   "review.provenance.legacy": "Provenance unknown: created before provenance markers existed.",
   "review.provenance.ref": "Producer reference: {ref}",

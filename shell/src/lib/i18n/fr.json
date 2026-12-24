@@ -812,6 +812,7 @@
   "settings.ingest.malformed": "La réponse du noyau n'a pas pu être lue. Rien n'est confirmé.",
   "review.provenance.operator": "Déposé par l'opérateur.",
   "review.provenance.agent": "Rédigé par le modèle (agent) : contrôlé, en attente de votre décision.",
+  "review.provenance.surface": "Gardé avec Siri ou Raccourcis : en attente de votre décision.",
   "review.provenance.watch": "Rédigé par la veille de recherche.",
   "review.provenance.legacy": "Provenance inconnue : créé avant l'existence des marqueurs de provenance.",
   "review.provenance.ref": "Référence du producteur : {ref}",

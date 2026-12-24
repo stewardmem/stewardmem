@@ -812,6 +812,7 @@
   "settings.ingest.malformed": "No se pudo leer la respuesta del kernel. Nada queda confirmado.",
   "review.provenance.operator": "Presentado por el operador.",
   "review.provenance.agent": "Redactado por el modelo (agente): verificado, espera tu decisión.",
+  "review.provenance.surface": "Guardado con Siri o Atajos: espera tu decisión.",
   "review.provenance.watch": "Redactado por la vigilancia de investigación.",
   "review.provenance.legacy": "Procedencia desconocida: creado antes de que existieran los marcadores.",
   "review.provenance.ref": "Referencia del productor: {ref}",
