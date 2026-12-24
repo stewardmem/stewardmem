@@ -104,9 +104,9 @@ test('the menu bar is told the language when the page starts and when it is chos
 	vi.resetModules();
 	const { chooseLocale } = await import('../src/lib/shell/locale.svelte');
 	await waitFor(() => expect(invoke).toHaveBeenCalledWith('resident_language', { language: 'en' }));
-	chooseLocale('nl');
-	await waitFor(() => expect(invoke).toHaveBeenCalledWith('resident_language', { language: 'nl' }));
-	chooseLocale('en');
+	await chooseLocale('nl');
+	expect(invoke).toHaveBeenCalledWith('resident_language', { language: 'nl' });
+	await chooseLocale('en');
 });
 
 test('the import section shows only an import, and an ended job shows its state', async () => {

@@ -1,0 +1,48 @@
+import { expect, test, type Page } from '@playwright/test';
+
+test.use({ locale: 'nl-NL' });
+
+async function settingsWithoutCookies(page: Page) {
+	await page.addInitScript(() => {
+		Object.defineProperty(Document.prototype, 'cookie', { get: () => '', set: () => {} });
+		const invoke = async (command: string, args?: { language: string }) => {
+			if (command === 'kernel_status') return { state: 'ready', consentGranted: true, proven: true };
+			if (command === 'resident_language' && args) {
+				const told = window.sessionStorage.getItem('told');
+				window.sessionStorage.setItem('told', told ? `${told} ${args.language}` : args.language);
+				return null;
+			}
+			throw new Error('unknown_command');
+		};
+		Object.assign(window, { __TAURI_INTERNALS__: { invoke, transformCallback: () => 0 } });
+	});
+	const loads: string[] = [];
+	page.on('request', (request) => {
+		if (request.isNavigationRequest()) loads.push(request.url());
+	});
+	await page.goto('/app/settings');
+	const shows = async (language: string, general: string) => {
+		await expect(page.getByRole('heading', { name: general, exact: true })).toBeVisible({ timeout: 15_000 });
+		await expect(page.locator('html')).toHaveAttribute('lang', language);
+	};
+	const told = () => page.evaluate(() => window.sessionStorage.getItem('told'));
+	return { loads, shows, told };
+}
+
+test('a_page_that_keeps_no_cookie_starts_once_in_the_language_of_the_mac', async ({ page }) => {
+	const { loads, shows, told } = await settingsWithoutCookies(page);
+	await shows('nl', 'Algemeen');
+	await expect(page.getByLabel('Taal')).toHaveValue('nl');
+	expect(await told()).toBe('nl');
+	expect(loads).toHaveLength(1);
+});
+
+test('a_chosen_language_loads_the_page_once_more_and_stays', async ({ page }) => {
+	const { loads, shows, told } = await settingsWithoutCookies(page);
+	await shows('nl', 'Algemeen');
+	await page.getByLabel('Taal').selectOption('de');
+	await shows('de', 'Allgemein');
+	await expect(page.getByLabel('Sprache')).toHaveValue('de');
+	expect(await told()).toBe('nl de de');
+	expect(loads).toHaveLength(2);
+});

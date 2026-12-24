@@ -52,7 +52,8 @@ let currentLocale = $state(initial);
 
 // Paraglide types the locale as a literal union; assert narrows the runtime
 // string the fallbacks produced without widening the catalog.
-setLocale(assertIsLocale(initial));
+setLocale(assertIsLocale(initial), { reload: false });
+document.documentElement.lang = initial;
 void native('resident_language', { language: initial });
 
 /** The current locale's code. */
@@ -60,17 +61,16 @@ export function currentLocaleCode(): string {
 	return currentLocale;
 }
 
-/** The picker's act: set the runtime locale and persist the choice for this
- * session only. */
-export function chooseLocale(code: string): void {
-	currentLocale = code;
-	// Paraglide types the locale as a literal union; assert narrows the
-	// runtime string the picker produced without widening the catalog.
-	setLocale(assertIsLocale(code));
-	void native('resident_language', { language: code });
+/** The picker's act: persist the choice for this session only, tell the core,
+ * and set the runtime locale, which loads the page again. */
+export async function chooseLocale(code: string): Promise<void> {
+	const locale = assertIsLocale(code);
+	currentLocale = locale;
 	try {
-		sessionStorage.setItem(LOCALE_KEY, code);
+		sessionStorage.setItem(LOCALE_KEY, locale);
 	} catch {
-		// private mode: the choice stays live for this session only
+		// private mode: nothing persisted
 	}
+	await native('resident_language', { language: locale });
+	setLocale(locale);
 }
