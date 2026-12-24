@@ -152,8 +152,9 @@ on-device model.
 - **Full answers in Shortcuts and Siri**: the same place. Off at first.
 - A picked project: **Remove**, in Settings under Advanced. None is picked at
   first.
-- The status of a job in the menu bar, on macOS 27.3 and later: Live Activities
-  in System Settings.
+- The status of a job in the menu bar, on macOS 27.3 and later: System Settings ›
+  Menu Bar › Live Activities, one switch for each app. The section "What
+  StewardMem can read" in Settings names this place.
 - Apple's Private Cloud Compute for a long conversation: no switch today. See
   the next section.
 

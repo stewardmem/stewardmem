@@ -124,6 +124,9 @@ fn the_controls_are_named_as_settings_names_them() {
     ] {
         says("5.1.1 (iv)", &format!("**{}**", string(key)));
     }
+    let switch = "System Settings › Menu Bar › Live Activities";
+    assert!(string("settings.privacy.liveActivities").contains(switch));
+    says("5.1.1 (iv)", &format!("{switch}, one switch for each app"));
     says("5.1.1 (iii)", "ask for an unlocked Mac");
     says(
         "5.1.2 (i)",

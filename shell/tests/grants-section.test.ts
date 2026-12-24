@@ -238,6 +238,34 @@ describe('what StewardMem can read, and what it may change', () => {
 		}
 	});
 
+	test('the_live_activities_switch_is_named_where_macos_has_it', async () => {
+		for (const channel of ['direct', 'mas'] as const) {
+			core.channel = channel;
+			for (const [os, named] of [['26.4', false], ['27.2', false], ['27.3', true], ['28.0', true]] as const) {
+				core.os = os;
+				const shown = render(PrivacySection);
+				await screen.findByTestId('settings-privacy-steps');
+				const line = screen.queryByTestId('settings-privacy-live-activities');
+				expect(line?.textContent?.trim(), `${channel} ${os}`).toBe(
+					named ? 'settings.privacy.liveActivities' : undefined
+				);
+				shown.unmount();
+			}
+		}
+		for (const [locale, path] of [
+			['en', 'System Settings › Menu Bar › Live Activities'],
+			['de', 'Systemeinstellungen › Menüleiste › Live-Aktivitäten'],
+			['es', 'Ajustes del Sistema › Barra de menús › Actividades en directo'],
+			['fr', 'Réglages Système › Barre des menus › Activités en direct'],
+			['nl', 'Systeeminstellingen › Menubalk › Live activiteiten']
+		]) {
+			const catalog = JSON.parse(
+				readFileSync(join(shellRoot, `src/lib/i18n/${locale}.json`), 'utf8')
+			) as Record<string, string>;
+			expect(catalog['settings.privacy.liveActivities'], locale).toContain(path);
+		}
+	});
+
 	test('the_branch_is_read_from_the_version_alone', () => {
 		const table: [string, string][] = [
 			['15.7', 'before-27'],

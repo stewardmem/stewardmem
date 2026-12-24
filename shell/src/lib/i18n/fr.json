@@ -711,6 +711,7 @@
   "settings.privacy.steps.chosen": "StewardMem ne lit que les dossiers que vous choisissez. Ouvrez Réglages Système pour les voir, sous Confidentialité et sécurité.",
   "settings.privacy.steps.limit": "macOS peut proposer de limiter StewardMem aux dossiers que vous choisissez. Choisir des dossiers est la bonne réponse : StewardMem lit ces dossiers et rien d’autre.",
   "settings.privacy.open": "Ouvrir Confidentialité et sécurité",
+  "settings.privacy.liveActivities": "Pendant un long travail, comme un import, une activité en direct montre son avancement dans la barre des menus. Son interrupteur est dans Réglages Système › Barre des menus › Activités en direct, un pour chaque app.",
   "settings.privacy.policy": "Politique de confidentialité",
   "settings.privacy.receipt.heading": "Ce que chaque partie lit, écrit et contacte",
   "settings.privacy.receipt.reads": "Lit",

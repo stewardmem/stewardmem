@@ -711,6 +711,7 @@
   "settings.privacy.steps.chosen": "StewardMem liest nur die Ordner, die du auswählst. Öffne die Systemeinstellungen, um sie unter Datenschutz & Sicherheit zu sehen.",
   "settings.privacy.steps.limit": "macOS bietet vielleicht an, StewardMem auf Ordner zu beschränken, die du auswählst. Ordner auszuwählen ist die richtige Antwort: StewardMem liest diese Ordner und sonst nichts.",
   "settings.privacy.open": "Datenschutz & Sicherheit öffnen",
+  "settings.privacy.liveActivities": "Bei langer Arbeit wie einem Import zeigt eine Live-Aktivität in der Menüleiste, wie weit sie ist. Der Schalter dafür ist in den Systemeinstellungen › Menüleiste › Live-Aktivitäten, einer für jede App.",
   "settings.privacy.policy": "Datenschutzerklärung",
   "settings.privacy.receipt.heading": "Was jeder Teil liest, schreibt und womit er sich verbindet",
   "settings.privacy.receipt.reads": "Liest",

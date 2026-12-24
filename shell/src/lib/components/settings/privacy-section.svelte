@@ -64,6 +64,11 @@
 				{m['settings.privacy.open']()}
 			</button>
 		</div>
+		{#if step === '27.3'}
+			<p class="text-xs text-muted-foreground" data-testid="settings-privacy-live-activities">
+				{m['settings.privacy.liveActivities']()}
+			</p>
+		{/if}
 	{/if}
 	<div>
 		<a class="text-sm underline" href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer" onclick={openPolicy}>

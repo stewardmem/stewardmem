@@ -305,7 +305,9 @@ by the macOS version says what to expect (from 27.3, macOS may offer to limit
 StewardMem to folders you choose, and choosing folders is the right answer),
 and **Open Privacy & Security** opens that pane through `open_external_url`,
 which admits `x-apple.systempreferences:com.apple.preference.security?Privacy`
-by its whole text and no other System Settings link. **Privacy policy** opens
+by its whole text and no other System Settings link. From 27.3 on, one more
+sentence names where Live Activities are switched off: System Settings › Menu
+Bar › Live Activities, one switch for each app. **Privacy policy** opens
 <https://stewardmem.com/privacy> in the browser. Below the list the permission
 receipt is shown as it stands (`permission_receipt`): what each process reads,
 writes, connects to and asks macOS for. Settings › Advanced › **Projects
