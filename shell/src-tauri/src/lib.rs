@@ -841,6 +841,9 @@ fn system_symbols(
     if names.len() > MAX_SYMBOL_NAMES {
         return Err("too_many_names");
     }
+    if names.iter().any(|name| name.len() > MAX_SYMBOL_NAME_BYTES) {
+        return Err("name_too_long");
+    }
     Ok(names
         .into_iter()
         .filter_map(|name| draw_symbol(&name).map(|symbol| (name, symbol)))
@@ -848,6 +851,7 @@ fn system_symbols(
 }
 
 const MAX_SYMBOL_NAMES: usize = 64;
+const MAX_SYMBOL_NAME_BYTES: usize = 128;
 
 #[cfg(target_os = "macos")]
 fn draw_symbol(name: &str) -> Option<SystemSymbol> {
@@ -1213,7 +1217,7 @@ pub fn run() {
 
 #[cfg(all(test, target_os = "macos"))]
 mod symbol_pins {
-    use super::{MAX_SYMBOL_NAMES, draw_symbol, system_symbols};
+    use super::{MAX_SYMBOL_NAME_BYTES, MAX_SYMBOL_NAMES, draw_symbol, system_symbols};
 
     /// A misspelled name draws nothing and the app silently shows the drawn
     /// fallback, so every name `icons.ts` asks for is drawn here.
@@ -1247,5 +1251,15 @@ mod symbol_pins {
             .matches("= icon('")
             .count();
         assert!((1..=MAX_SYMBOL_NAMES).contains(&asked), "{asked}");
+    }
+
+    #[test]
+    fn bounded_page_refuses_a_name_that_is_too_long() {
+        let ask = |bytes: usize| {
+            system_symbols(vec!["xmark".to_string(), "a".repeat(bytes)]).map(|drawn| drawn.len())
+        };
+        assert_eq!(ask(MAX_SYMBOL_NAME_BYTES), Ok(1));
+        assert_eq!(ask(MAX_SYMBOL_NAME_BYTES + 1), Err("name_too_long"));
+        assert_eq!(MAX_SYMBOL_NAME_BYTES, 128);
     }
 }
