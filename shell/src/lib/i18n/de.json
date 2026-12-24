@@ -708,6 +708,7 @@
   "settings.surfaces.full.hint": "Siri kann dann den Anfang eines Eintrags lesen, nicht nur den Titel.",
   "settings.surfaces.line": "Spotlight: {count} Einträge",
   "settings.surfaces.limited": "Spotlight ist voll und zeigt nur Titel",
+  "settings.surfaces.owed": "Ein alter Zugangsschlüssel von Siri, Kurzbefehlen und Spotlight ist noch nicht zurückgezogen. StewardMem benutzt ihn nicht mehr und zieht ihn zurück, sobald es dessen Einträge wieder öffnet.",
   "settings.privacy.steps.chosen": "StewardMem liest nur die Ordner, die du auswählst. Öffne die Systemeinstellungen, um sie unter Datenschutz & Sicherheit zu sehen.",
   "settings.privacy.steps.limit": "macOS bietet vielleicht an, StewardMem auf Ordner zu beschränken, die du auswählst. Ordner auszuwählen ist die richtige Antwort: StewardMem liest diese Ordner und sonst nichts.",
   "settings.privacy.open": "Datenschutz & Sicherheit öffnen",

@@ -3,7 +3,6 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,7 +17,6 @@ use crate::sidecar::{self, KernelState, SidecarCommand};
 use crate::spotlight;
 use crate::token::{MAX_TOKEN_CHARS, normalize};
 
-pub(crate) const PRINCIPAL: &str = "stewardmem-surface";
 pub(crate) const ROUTES: [&str; 4] = [
     "/health",
     "/ump/recall",
@@ -26,14 +24,13 @@ pub(crate) const ROUTES: [&str; 4] = [
     "/ump/remember",
 ];
 pub(crate) const TEXT_ROUTES: [&str; 2] = ["/ump/recall", "/ump/memory/{id}"];
-pub(crate) const TOKEN_FILE: &str = "surface.token";
+pub(crate) const INDEX_ROUTES: [&str; 1] = ["/ump/memory/{id}"];
 const ROLE: &str = "surface";
-const TEXT_ROLE: &str = "surface-text";
-const TEXT_PREFIX: &str = "stewardmem-surface-text-";
-const PERSON: &str = "loopback";
+const EARLIER_FILE: &str = "surface.token";
 const TOKEN_SUFFIX: &str = ".token";
 const LEAVING_SUFFIX: &str = ".leaving";
 const NAME_DIGITS: usize = 16;
+const DB_FILE: &str = "brain.db";
 const SETTINGS_FILE: &str = "surface.json";
 const MAX_SETTINGS_BYTES: usize = 1024;
 const MAX_DATA_ENTRIES: usize = 4_096;
@@ -41,13 +38,84 @@ const STORE_UNKNOWN: &str = "surface_store_unknown";
 pub(crate) const KERNEL_DOWN: &str = "surface_kernel_down";
 pub(crate) const REFUSED: &str = "surface_refused";
 const TOKEN_UNREADABLE: &str = "surface_token_unreadable";
+const NOT_ACCEPTED: &str = "principal_unknown";
 const NOT_REVOKED: &str = "surface_text_not_revoked";
 const UNWRITABLE: &str = "surface_settings_unwritable";
 const GRANT_DEADLINE: Duration = Duration::from_millis(sidecar::WAIT_MS);
 const GRANT_POLL: Duration = Duration::from_millis(sidecar::POLL_MS);
 const MAX_GRANT_SAID: u64 = 4 * 1024;
 
-static TRIED: AtomicBool = AtomicBool::new(false);
+pub(crate) struct Credential {
+    pub(crate) name: &'static str,
+    role: &'static str,
+    owner: Option<&'static str>,
+    routes: &'static [&'static str],
+    wanted: fn(Settings) -> bool,
+}
+
+pub(crate) const READING: Credential = Credential {
+    name: "stewardmem-surface",
+    role: ROLE,
+    owner: None,
+    routes: &ROUTES,
+    wanted: |settings| settings.intents,
+};
+pub(crate) const TEXT: Credential = Credential {
+    name: "stewardmem-surface-text",
+    role: "surface-text",
+    owner: Some("loopback"),
+    routes: &TEXT_ROUTES,
+    wanted: Settings::reads_text,
+};
+pub(crate) const INDEX: Credential = Credential {
+    name: "stewardmem-surface-index",
+    role: ROLE,
+    owner: None,
+    routes: &INDEX_ROUTES,
+    wanted: |settings| settings.find && !settings.intents,
+};
+
+impl Credential {
+    fn holds(&self, name: &str) -> bool {
+        name.strip_prefix(self.name).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+        })
+    }
+
+    fn files(&self, root: &Path, suffix: &str) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(root) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .take(MAX_DATA_ENTRIES)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter_map(|file| file.strip_suffix(suffix).map(str::to_string))
+            .filter(|name| self.holds(name))
+            .collect()
+    }
+
+    pub(crate) fn token(&self, root: &Path) -> Option<PathBuf> {
+        self.files(root, TOKEN_SUFFIX)
+            .first()
+            .map(|name| root.join(format!("{name}{TOKEN_SUFFIX}")))
+    }
+
+    fn bearer(&self, root: &Path) -> Result<String, String> {
+        bearer(&self.token(root).unwrap_or_default())
+    }
+}
+
+pub(crate) fn titles_bearer(root: &Path) -> Result<String, String> {
+    READING.bearer(root).or_else(|_| INDEX.bearer(root))
+}
+
+pub(crate) fn text_bearer(root: &Path) -> Result<String, String> {
+    TEXT.bearer(root)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Minted {
@@ -67,45 +135,29 @@ fn roster_command(sidecar: &Path, words: &[&str], store: &Path) -> SidecarComman
     }
 }
 
-pub(crate) fn grant_command(sidecar: &Path, store: &Path, out: &Path) -> SidecarCommand {
-    let words = [
-        "--principal-grant",
-        "--name",
-        PRINCIPAL,
-        "--role",
-        ROLE,
-        "--domain",
-        "global",
-        "--routes",
-        &ROUTES.join(","),
-        "--out",
-        &out.display().to_string(),
-    ];
-    roster_command(sidecar, &words, store)
-}
-
-pub(crate) fn text_grant_command(
+pub(crate) fn grant_command(
+    credential: &Credential,
     sidecar: &Path,
     store: &Path,
     name: &str,
     out: &Path,
 ) -> SidecarCommand {
-    let words = [
-        "--principal-grant",
-        "--name",
-        name,
-        "--role",
-        TEXT_ROLE,
-        "--domain",
-        "global",
-        "--manages",
-        PERSON,
-        "--routes",
-        &TEXT_ROUTES.join(","),
-        "--out",
-        &out.display().to_string(),
-    ];
+    let (routes, out) = (credential.routes.join(","), out.display().to_string());
+    let mut words = vec!["--principal-grant", "--name", name];
+    words.extend(["--role", credential.role, "--domain", "global"]);
+    words.extend(
+        credential
+            .owner
+            .iter()
+            .flat_map(|owner| ["--manages", owner]),
+    );
+    words.extend(["--routes", &routes, "--out", &out]);
     roster_command(sidecar, &words, store)
+}
+
+pub(crate) fn holds_command(sidecar: &Path, store: &Path, token: &Path) -> SidecarCommand {
+    let token = token.display().to_string();
+    roster_command(sidecar, &["--principal-holds", "--token", &token], store)
 }
 
 pub(crate) fn revoke_command(sidecar: &Path, store: &Path, name: &str) -> SidecarCommand {
@@ -118,25 +170,39 @@ pub(crate) fn store_path(
     service_store: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<PathBuf, String> {
     match store {
-        Some(Store::Kernel) => Some(data_root.join("brain.db")),
+        Some(Store::Kernel) => Some(data_root.join(DB_FILE)),
         Some(Store::Service) => service_store().filter(|db| db.is_absolute()),
         None => None,
     }
     .ok_or_else(|| STORE_UNKNOWN.to_string())
 }
 
+fn grant(
+    credential: &Credential,
+    sidecar: &Path,
+    root: &Path,
+    store: &Path,
+    fresh: impl FnOnce() -> Result<String, String>,
+    spawn: impl FnOnce(&SidecarCommand) -> Result<(), String>,
+) -> Result<(), String> {
+    let name = format!("{}-{}", credential.name, fresh()?);
+    let out = root.join(format!("{name}{TOKEN_SUFFIX}"));
+    spawn(&grant_command(credential, sidecar, store, &name, &out))?;
+    bearer(&out).map(drop)
+}
+
 pub(crate) fn mint(
     sidecar: &Path,
-    out: &Path,
+    root: &Path,
     store: Result<PathBuf, String>,
     settings: Settings,
+    fresh: impl FnOnce() -> Result<String, String>,
     spawn: impl FnOnce(&SidecarCommand) -> Result<(), String>,
 ) -> Result<Minted, String> {
-    if !settings.intents || fs::symlink_metadata(out).is_ok() {
+    if !settings.intents || READING.token(root).is_some() {
         return Ok(Minted::Kept);
     }
-    spawn(&grant_command(sidecar, &store?, out))?;
-    bearer(out).map(|_| Minted::Minted)
+    grant(&READING, sidecar, root, &store?, fresh, spawn).map(|()| Minted::Minted)
 }
 
 pub(crate) fn bearer(path: &Path) -> Result<String, String> {
@@ -159,6 +225,7 @@ pub(crate) fn access(
     store: &Result<PathBuf, String>,
     port: Option<u16>,
     data: &Path,
+    root: &Path,
 ) -> Result<Option<Access>, String> {
     let settings = settings_in(data);
     if !settings.intents {
@@ -167,25 +234,28 @@ pub(crate) fn access(
     store.as_ref().map_err(String::clone)?;
     Ok(Some(Access {
         port: port.ok_or(STORE_UNKNOWN)?,
-        bearer: bearer(&data.join(TOKEN_FILE))?,
+        bearer: READING.bearer(root)?,
         text_bearer: settings
             .answers_in_full()
-            .then(|| text_token(data).and_then(|path| bearer(&path).ok()))
+            .then(|| TEXT.bearer(root).ok())
             .flatten(),
     }))
 }
 
-pub(crate) fn for_the_kit<'a>(
+pub(crate) fn for_the_kit(
     store: &Result<PathBuf, String>,
     port: Option<u16>,
     data: &Path,
-    trust: &'a proof::Trust,
-) -> Result<Option<(Access, Vec<&'a str>)>, String> {
-    let Some(access) = access(store, port, data)? else {
+    root: &Path,
+    trust: &proof::Trust,
+) -> Result<Option<(Access, proof::ProofKey)>, String> {
+    let Some(access) = access(store, port, data, root)? else {
         return Ok(None);
     };
-    let keys = trust.kit_keys().ok_or(STORE_UNKNOWN)?;
-    Ok((!keys.is_empty()).then_some((access, keys)))
+    if *trust == proof::Trust::External {
+        return Err(STORE_UNKNOWN.to_string());
+    }
+    Ok(trust.kit_key(root).map(|key| (access, key)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,66 +296,139 @@ pub(crate) fn save(data: &Path, settings: Settings) -> Result<(), String> {
         .map_err(|_| UNWRITABLE.to_string())
 }
 
-fn text_names(data: &Path, suffix: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(data) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .take(MAX_DATA_ENTRIES)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter_map(|file| file.strip_suffix(suffix).map(str::to_string))
-        .filter(|name| {
-            name.strip_prefix(TEXT_PREFIX).is_some_and(|digits| {
-                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-        })
-        .collect()
+pub(crate) const STORES: [Store; 2] = [Store::Kernel, Store::Service];
+
+fn earlier(data: &Path) -> Vec<(PathBuf, String)> {
+    let mut left = Vec::new();
+    if fs::symlink_metadata(data.join(EARLIER_FILE)).is_ok() {
+        let name = format!("{}{TOKEN_SUFFIX}", READING.name);
+        left.push((data.join(EARLIER_FILE), name));
+    }
+    for suffix in [TOKEN_SUFFIX, LEAVING_SUFFIX] {
+        let files = TEXT.files(data, suffix).into_iter();
+        left.extend(files.map(|name| {
+            let file = format!("{name}{suffix}");
+            (data.join(&file), file)
+        }));
+    }
+    left
 }
 
-pub(crate) fn text_token(data: &Path) -> Option<PathBuf> {
-    text_names(data, TOKEN_SUFFIX)
-        .first()
-        .map(|name| data.join(format!("{name}{TOKEN_SUFFIX}")))
+fn make_private(path: &Path) -> Result<(), String> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .and_then(|_| fs::set_permissions(path, fs::Permissions::from_mode(0o600)).ok())
+        .ok_or_else(|| TOKEN_UNREADABLE.to_string())
 }
 
-pub(crate) fn settle_text(
+pub(crate) fn adopt(
     sidecar: &Path,
     data: &Path,
+    spawn: impl Fn(&SidecarCommand) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut done = Ok(());
+    for (left, file) in earlier(data) {
+        let sound = bearer(&left).is_ok();
+        if !sound && make_private(&left).and_then(|()| bearer(&left)).is_err() {
+            fs::remove_file(&left).ok();
+            continue;
+        }
+        let mut asked = Ok(None);
+        for root in STORES.map(|store| store.root(data)) {
+            let store = root.join(DB_FILE);
+            if !store.is_file() {
+                continue;
+            }
+            match spawn(&holds_command(sidecar, &store, &left)) {
+                Ok(()) => {
+                    asked = Ok(Some(root));
+                    break;
+                }
+                Err(said) if said.contains(NOT_ACCEPTED) => {}
+                Err(said) => asked = Err(said),
+            }
+        }
+        let moved = asked.and_then(|root| {
+            match root {
+                Some(root) if sound => fs::rename(&left, root.join(&file)),
+                Some(root) => {
+                    fs::rename(&left, root.join(file.replace(TOKEN_SUFFIX, LEAVING_SUFFIX)))
+                }
+                None => fs::remove_file(&left),
+            }
+            .map_err(|error| format!("{TOKEN_UNREADABLE}: {error}"))
+        });
+        done = done.and(moved);
+    }
+    done
+}
+
+pub(crate) fn owe(credential: &Credential, root: &Path, wanted: bool) -> Result<(), String> {
+    for name in credential.files(root, TOKEN_SUFFIX) {
+        let live = root.join(format!("{name}{TOKEN_SUFFIX}"));
+        if !wanted || bearer(&live).is_err() {
+            crate::mirror::place(root, &format!("{name}{LEAVING_SUFFIX}"), b"", 0o600)
+                .and_then(|_| fs::remove_file(live))
+                .map_err(|error| format!("{NOT_REVOKED}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_owed(data: &Path) -> bool {
+    !earlier(data).is_empty()
+        || STORES.iter().any(|store| {
+            [READING, TEXT, INDEX].iter().any(|credential| {
+                let left = credential.files(&store.root(data), LEAVING_SUFFIX);
+                !left.is_empty()
+            })
+        })
+}
+
+fn pay(
+    credential: &Credential,
+    sidecar: &Path,
+    root: &Path,
+    store: &Result<PathBuf, String>,
+    spawn: impl Fn(&SidecarCommand) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut left = Ok(());
+    for name in credential.files(root, LEAVING_SUFFIX) {
+        let revoked = store
+            .clone()
+            .and_then(|store| spawn(&revoke_command(sidecar, &store, &name)))
+            .or_else(|said| said.contains(NOT_ACCEPTED).then_some(()).ok_or(said))
+            .and_then(|()| {
+                fs::remove_file(root.join(format!("{name}{LEAVING_SUFFIX}")))
+                    .map_err(|error| format!("{NOT_REVOKED}: {error}"))
+            });
+        left = left.and(revoked);
+    }
+    left
+}
+
+pub(crate) fn settle(
+    credential: &Credential,
+    sidecar: &Path,
+    root: &Path,
     store: &Result<PathBuf, String>,
     wanted: bool,
     fresh: impl FnOnce() -> Result<String, String>,
     spawn: impl Fn(&SidecarCommand) -> Result<(), String>,
 ) -> Result<(), String> {
-    let stuck = |error: std::io::Error| format!("{NOT_REVOKED}: {error}");
-    let file = |name: &str, suffix: &str| data.join(format!("{name}{suffix}"));
-    for name in text_names(data, TOKEN_SUFFIX) {
-        let live = file(&name, TOKEN_SUFFIX);
-        if !wanted || bearer(&live).is_err() {
-            fs::rename(live, file(&name, LEAVING_SUFFIX)).map_err(stuck)?;
-        }
-    }
-    let mut left = Ok(());
-    for name in text_names(data, LEAVING_SUFFIX) {
-        let revoked = store
-            .clone()
-            .and_then(|store| spawn(&revoke_command(sidecar, &store, &name)))
-            .and_then(|()| fs::remove_file(file(&name, LEAVING_SUFFIX)).map_err(stuck));
-        left = left.and(revoked);
-    }
+    owe(credential, root, wanted)?;
+    let left = pay(credential, sidecar, root, store, &spawn);
     if !wanted {
         return left;
     }
     if let Err(code) = left {
-        eprintln!("brain-shell: an old text credential: {code}");
+        eprintln!("brain-shell: an old credential of the system surfaces: {code}");
     }
-    if text_token(data).is_some() {
+    if credential.token(root).is_some() {
         return Ok(());
     }
-    let name = format!("{TEXT_PREFIX}{}", fresh()?);
-    let out = file(&name, TOKEN_SUFFIX);
-    spawn(&text_grant_command(sidecar, &store.clone()?, &name, &out))?;
-    bearer(&out).map(drop)
+    grant(credential, sidecar, root, &store.clone()?, fresh, spawn)
 }
 
 fn run(command: &SidecarCommand, code: &str) -> Result<(), String> {
@@ -381,11 +524,38 @@ pub(crate) fn kernel_lost(
     forget().map_err(|error| error.code)
 }
 
-struct Place {
-    runs: Option<Store>,
-    sidecar: PathBuf,
-    data: PathBuf,
-    store: Result<PathBuf, String>,
+pub(crate) trait Roster {
+    fn act(&self, command: &SidecarCommand) -> Result<(), String>;
+    fn fresh(&self) -> Result<String, String>;
+}
+
+struct Bundled;
+
+impl Roster for Bundled {
+    fn act(&self, command: &SidecarCommand) -> Result<(), String> {
+        let revoking = command.args.iter().any(|word| word == "--principal-revoke");
+        run(
+            command,
+            if revoking {
+                NOT_REVOKED
+            } else {
+                TOKEN_UNREADABLE
+            },
+        )
+    }
+
+    fn fresh(&self) -> Result<String, String> {
+        sidecar::generate_token()
+            .map(|token| token[..NAME_DIGITS].to_string())
+            .map_err(|_| TOKEN_UNREADABLE.to_string())
+    }
+}
+
+pub(crate) struct Place {
+    pub(crate) runs: Option<Store>,
+    pub(crate) sidecar: PathBuf,
+    pub(crate) data: PathBuf,
+    pub(crate) store: Result<PathBuf, String>,
 }
 
 fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -406,46 +576,83 @@ impl Place {
         })
     }
 
-    fn mint(&self, settings: Settings) -> Result<Minted, String> {
-        let grant = |command: &SidecarCommand| run(command, TOKEN_UNREADABLE);
+    pub(crate) fn root(&self) -> PathBuf {
+        self.runs.unwrap_or(Store::Kernel).root(&self.data)
+    }
+
+    pub(crate) fn mint(&self, settings: Settings, roster: &impl Roster) -> Result<Minted, String> {
         mint(
             &self.sidecar,
-            &self.data.join(TOKEN_FILE),
+            &self.root(),
             self.store.clone(),
             settings,
-            grant,
+            || roster.fresh(),
+            |command| roster.act(command),
         )
     }
 
-    fn settle_text(&self, wanted: bool) -> Result<(), String> {
-        settle_text(
+    pub(crate) fn settle(
+        &self,
+        credential: &Credential,
+        wanted: bool,
+        roster: &impl Roster,
+    ) -> Result<(), String> {
+        if self.runs.is_none() && !wanted {
+            return Ok(());
+        }
+        settle(
+            credential,
             &self.sidecar,
-            &self.data,
+            &self.root(),
             &self.store,
             wanted,
-            || {
-                sidecar::generate_token()
-                    .map(|token| token[..NAME_DIGITS].to_string())
-                    .map_err(|_| TOKEN_UNREADABLE.to_string())
-            },
-            |command| {
-                let granting = command.args.iter().any(|word| word == "--out");
-                run(
-                    command,
-                    if granting {
-                        TOKEN_UNREADABLE
-                    } else {
-                        NOT_REVOKED
-                    },
-                )
-            },
+            || roster.fresh(),
+            |command| roster.act(command),
         )
+    }
+
+    pub(crate) fn settle_the_rest(
+        &self,
+        settings: Settings,
+        roster: &impl Roster,
+    ) -> Result<(), String> {
+        let act = |command: &SidecarCommand| roster.act(command);
+        let mut done = Ok(());
+        for store in STORES.into_iter().filter(|store| self.runs != Some(*store)) {
+            for credential in [&READING, &TEXT, &INDEX] {
+                let wanted = (credential.wanted)(settings);
+                done = done.and(owe(credential, &store.root(&self.data), wanted));
+            }
+        }
+        if self.runs.is_none() {
+            return done;
+        }
+        let reading = if settings.intents {
+            pay(&READING, &self.sidecar, &self.root(), &self.store, act)
+        } else {
+            self.settle(&READING, false, roster)
+        };
+        let index = self.settle(&INDEX, (INDEX.wanted)(settings), roster);
+        done.and(reading).and(index)
+    }
+
+    pub(crate) fn arrive(
+        &self,
+        settings: Settings,
+        roster: &impl Roster,
+    ) -> Result<Minted, String> {
+        let adopted = adopt(&self.sidecar, &self.data, |command| roster.act(command));
+        let rest = self.settle_the_rest(settings, roster);
+        let text = self.settle(&TEXT, (TEXT.wanted)(settings), roster);
+        let minted = self.mint(settings, roster);
+        adopted.and(rest).and(text).and(minted)
     }
 
     fn tell_the_kit(&self, kernel: &KernelState) -> Result<(), String> {
         let port = jobs::dial_port(crate::channel(), sidecar::active_port());
         let trust = proof::Trust::now();
-        let Some((access, keys)) = for_the_kit(&self.store, port, &self.data, &trust)? else {
+        let told = for_the_kit(&self.store, port, &self.data, &self.root(), &trust)?;
+        let Some((access, key)) = told else {
             return brain_shell_native::surface_off().map_err(|error| error.code);
         };
         hand_over(self.runs, kernel, || {
@@ -453,7 +660,7 @@ impl Place {
                 access.port,
                 &access.bearer,
                 access.text_bearer.as_deref(),
-                Some(&keys),
+                Some(&[key.told_to_the_kit()]),
             )
         })
     }
@@ -466,7 +673,7 @@ impl Place {
             let gate = jobs::Gate::new(jobs::Ticket::now(&jobs::STREAMS), move |port| {
                 crate::trust::answers(&trusted, port)
             });
-            spotlight::follow(kernel, self.data.clone(), changed, gate);
+            spotlight::follow(kernel, self.data.clone(), self.root(), changed, gate);
         }
     }
 }
@@ -506,6 +713,33 @@ pub(crate) fn turn(
     settled.and(withdrawn)
 }
 
+static ARRIVED: Mutex<Option<Store>> = Mutex::new(None);
+
+pub(crate) fn come_to(
+    last: &Mutex<Option<Store>>,
+    runs: Option<Store>,
+    forget: impl FnOnce() -> Result<(), NativeError>,
+    arrive: impl FnOnce() -> Result<Minted, String>,
+) -> Result<Minted, String> {
+    let before = std::mem::replace(
+        &mut *last.lock().unwrap_or_else(PoisonError::into_inner),
+        runs,
+    );
+    if before == runs {
+        return Ok(Minted::Kept);
+    }
+    let forgotten = {
+        let _told = telling();
+        forget().map_err(|error| error.code)
+    };
+    let arrived = if runs.is_some() {
+        arrive()
+    } else {
+        Ok(Minted::Kept)
+    };
+    forgotten.and(arrived)
+}
+
 pub(crate) fn follow(app: &AppHandle, state: &str) {
     if !matches!(state, "ready" | "started" | "alreadyRunning") {
         return;
@@ -513,21 +747,18 @@ pub(crate) fn follow(app: &AppHandle, state: &str) {
     let app = app.clone();
     std::thread::spawn(move || {
         let _held = settling();
-        let first = !TRIED.swap(true, Ordering::SeqCst);
         let settled = Place::of(&app).and_then(|place| {
             let settings = settings_in(&place.data);
             let withdrawn = spotlight::withdraw(&place.data, settings);
-            let (minted, settled) = if first {
-                (
-                    place.mint(settings),
-                    place.settle_text(settings.reads_text()),
-                )
-            } else {
-                (Ok(Minted::Kept), Ok(()))
-            };
+            let settled = come_to(
+                &ARRIVED,
+                place.runs,
+                brain_shell_native::surface_forget,
+                || place.arrive(settings, &Bundled),
+            );
             let told = place.tell_the_kit(app.state::<KernelState>().inner());
             place.keep_the_index(&app, false);
-            told.and(settled).and(withdrawn).and(minted)
+            told.and(withdrawn).and(settled)
         });
         match settled {
             Ok(Minted::Minted) => {
@@ -544,6 +775,7 @@ pub struct Status {
     pub settings: Settings,
     pub records: usize,
     pub full: bool,
+    pub owed: bool,
 }
 
 impl Status {
@@ -553,6 +785,7 @@ impl Status {
             settings: settings_in(data),
             records: index.records.len(),
             full: index.is_full(),
+            owed: is_owed(data),
         }
     }
 }
@@ -578,10 +811,11 @@ pub async fn surface_set(app: AppHandle, settings: Settings) -> Result<Status, S
         let turned = turn(
             &place.data,
             settings,
-            || place.mint(settings).map(drop),
-            |wanted| place.settle_text(wanted),
+            || place.mint(settings, &Bundled).map(drop),
+            |wanted| place.settle(&TEXT, wanted, &Bundled),
             || spotlight::withdraw(&place.data, settings),
         );
+        let turned = turned.and(place.settle_the_rest(settings_in(&place.data), &Bundled));
         if let Err(code) = place.tell_the_kit(app.state::<KernelState>().inner()) {
             eprintln!("brain-shell: the system surfaces' credential: {code}");
         }

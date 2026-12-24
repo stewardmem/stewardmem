@@ -264,17 +264,25 @@ fn a_nudge_carries_the_kernel_that_runs_now() {
     let mut runner = Runner {
         tx,
         kernel: kernel(8765),
+        root: "/data/kernel".into(),
         ticket: crate::jobs::Ticket::now(&crate::jobs::STREAMS),
     };
-    assert!(runner.tell(kernel(8765), false));
+    let (app, service) = (Path::new("/data/kernel"), Path::new("/data/service"));
+    assert!(runner.tell(kernel(8765), app, false));
     assert!(rx.try_recv().is_err(), "the same kernel is no news");
-    assert!(runner.tell(kernel(8765), true));
+    assert!(runner.tell(kernel(8765), app, true));
     assert_eq!(rx.try_recv(), Ok(Nudge::Launch));
-    assert!(runner.tell(kernel(8766), false));
+    assert!(runner.tell(kernel(8766), app, false));
     assert_eq!(rx.try_recv(), Ok(Nudge::Launch));
     assert_eq!(runner.kernel, kernel(8766));
+    assert!(runner.tell(kernel(8766), service, false));
+    assert_eq!(rx.try_recv(), Ok(Nudge::Launch), "the other store");
+    assert_eq!(runner.root, service);
     drop(rx);
-    assert!(!runner.tell(kernel(8767), false), "a runner that is gone");
+    assert!(
+        !runner.tell(kernel(8767), app, false),
+        "a runner that is gone"
+    );
 }
 
 #[test]
@@ -488,7 +496,7 @@ fn text_is_read_with_the_text_credential_and_the_rest_with_the_first() {
     };
     let refused = Wire::of(&app, &data).record(1, false);
     assert_eq!(refused, Err("surface_token_unreadable".into()));
-    token(&data.join("surface.token"), "titles-bearer");
+    token(&data.join("stewardmem-surface.token"), "titles-bearer");
     let names = "stewardmem-surface-text-00ff.token";
     let wire = Wire::of(&app, &data);
     assert_eq!(wire.record(1, true), Err("surface_token_unreadable".into()));

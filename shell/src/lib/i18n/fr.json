@@ -708,6 +708,7 @@
   "settings.surfaces.full.hint": "Siri peut alors lire le début d’un enregistrement, pas seulement son titre.",
   "settings.surfaces.line": "Spotlight : {count} enregistrements",
   "settings.surfaces.limited": "Spotlight est plein et ne montre que les titres",
+  "settings.surfaces.owed": "Une ancienne clé d’accès de Siri, Raccourcis et Spotlight n’est pas encore retirée. StewardMem ne l’utilise plus et la retirera quand il rouvrira ses enregistrements.",
   "settings.privacy.steps.chosen": "StewardMem ne lit que les dossiers que vous choisissez. Ouvrez Réglages Système pour les voir, sous Confidentialité et sécurité.",
   "settings.privacy.steps.limit": "macOS peut proposer de limiter StewardMem aux dossiers que vous choisissez. Choisir des dossiers est la bonne réponse : StewardMem lit ces dossiers et rien d’autre.",
   "settings.privacy.open": "Ouvrir Confidentialité et sécurité",

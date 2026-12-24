@@ -708,6 +708,7 @@
   "settings.surfaces.full.hint": "Siri can then read the start of a record, not only its title.",
   "settings.surfaces.line": "Spotlight: {count} records",
   "settings.surfaces.limited": "Spotlight is full, showing titles only",
+  "settings.surfaces.owed": "An old access key of Siri, Shortcuts and Spotlight is not withdrawn yet. StewardMem no longer uses it, and withdraws it when it next opens the records it was made for.",
   "settings.privacy.steps.chosen": "StewardMem reads only the folders you choose. Open System Settings to see them, under Privacy & Security.",
   "settings.privacy.steps.limit": "macOS may offer to limit StewardMem to folders you choose. Choosing folders is the right answer: StewardMem reads those folders and nothing else.",
   "settings.privacy.open": "Open Privacy & Security",

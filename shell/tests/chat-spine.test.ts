@@ -1336,7 +1336,11 @@ describe('the envelope law', () => {
 		// lists read again after a run-mode switch, the direct download's
 		// line on folders picked for reading, and 2 keys × five locales →
 		// 1_884_028 (+807), measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_884_028;
+		// 2026-12-24, one credential for each store (M27-6, 6.12): the line under
+		// the Siri and Spotlight switches that says an old key is not withdrawn
+		// yet, 1 key × five locales → 1_884_961 (+933), measured on two
+		// builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_884_961;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

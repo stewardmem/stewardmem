@@ -51,6 +51,10 @@ impl fmt::Debug for ProofKey {
 }
 
 impl ProofKey {
+    pub(crate) fn told_to_the_kit(&self) -> &str {
+        &self.0
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         is_hex(text).then(|| ProofKey(text.to_string()))
     }
@@ -180,9 +184,16 @@ impl Trust {
         return Trust::of_roots(&[&roots.app]);
     }
 
-    pub(crate) fn kit_keys(&self) -> Option<Vec<&str>> {
-        match self {
-            Trust::Keys(keys) => Some(keys.iter().map(|key| key.0.as_str()).collect()),
+    pub fn within(&self, root: &Path) -> Self {
+        match self.settled() {
+            Trust::External => Trust::External,
+            _ => Trust::of_roots(&[root]),
+        }
+    }
+
+    pub(crate) fn kit_key(&self, root: &Path) -> Option<ProofKey> {
+        match self.within(root) {
+            Trust::Keys(keys) => keys.into_iter().next(),
             _ => None,
         }
     }
@@ -236,6 +247,10 @@ impl Bearer {
 
     pub fn beside(&self, token: impl Into<String>) -> Self {
         Bearer::new(token, self.trust.clone())
+    }
+
+    pub fn within(&self, root: &Path) -> Self {
+        Bearer::new(self.token.clone(), self.trust.within(root))
     }
 
     pub fn shown_on(&self, stream: &mut TcpStream, port: u16, wait: Duration) -> Option<&str> {

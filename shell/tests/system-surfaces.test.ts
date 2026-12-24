@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 
 type Settings = { intents: boolean; find: boolean; text: boolean; full_answers: boolean };
-type Status = { settings: Settings; records: number; full: boolean };
+type Status = { settings: Settings; records: number; full: boolean; owed: boolean };
 
 const FIRST: Settings = { intents: true, find: true, text: false, full_answers: false };
 
@@ -47,7 +47,7 @@ const shown = () => NAMES.map((name) => toggle(name).checked);
 const line = () => screen.getByTestId('settings-surfaces-line').textContent?.trim();
 
 async function open(status: Partial<Status> = {}): Promise<void> {
-	core.status = { settings: FIRST, records: 3412, full: false, ...status };
+	core.status = { settings: FIRST, records: 3412, full: false, owed: false, ...status };
 	render(SystemSurfacesSection);
 	await screen.findByTestId('settings-surfaces');
 }
@@ -77,6 +77,14 @@ describe('Siri & Spotlight', () => {
 		cleanup();
 		await open({ full: true });
 		expect(line()).toBe('settings.surfaces.limited');
+	});
+
+	test('a_key_that_is_not_withdrawn_yet_is_said_until_it_is', async () => {
+		await open();
+		expect(screen.queryByTestId('settings-surfaces-owed')).toBeNull();
+		cleanup();
+		await open({ owed: true });
+		expect(screen.getByTestId('settings-surfaces-owed').textContent).toBe('settings.surfaces.owed');
 	});
 
 	test('each_switch_changes_its_own_setting_and_no_other', async () => {
@@ -116,7 +124,7 @@ describe('Siri & Spotlight', () => {
 	test('the_line_follows_the_index_while_the_page_is_open', async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		await open({ records: 0 });
-		core.status = { settings: FIRST, records: 50, full: false };
+		core.status = { settings: FIRST, records: 50, full: false, owed: false };
 		await vi.advanceTimersByTimeAsync(5_000);
 		await waitFor(() => expect(line()).toBe('settings.surfaces.line 50'));
 	});

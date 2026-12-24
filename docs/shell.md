@@ -429,31 +429,47 @@ only. **Let Shortcuts and Siri use StewardMem** and **Let Spotlight find my
 records** start on; **Let Spotlight search the text of my records** and **Full
 answers in Shortcuts and Siri** start off. `surface_status` reads them and
 `surface_set` writes them, to `surface.json` in the app data folder. A switch
-that could not be turned goes back, and the reason is named.
+that could not be turned goes back, and the reason is named. While an old
+credential is not withdrawn yet (`owed`), a line under the switches says so.
 
 With **Let Shortcuts and Siri use StewardMem** off the core mints no first
 credential and hands the kit none (`surface.off`), and **Full answers** counts
 as off. An action that would find or save says that it is turned off
 (`surface_off`); opening StewardMem, a record or a search still works, because
-those only open the app. Spotlight has its own switch. It reads titles with
-the first credential, so if that was never minted it stays empty until the
-actions are turned on once.
+those only open the app. Spotlight has its own switch and goes on without the
+actions: it then reads titles with a credential of its own.
 
 ### The system surfaces' credential
 
-Spotlight, Shortcuts and Siri reach the kernel with a credential of their
-own, never the app's. The first time the kernel this app runs is ready and
-`surface.token` is not in the app data folder, the core runs the bundled
+Spotlight, Shortcuts and Siri reach the kernel with credentials of their own,
+never the app's. Each store has its own, in that store's folder: `kernel/` for
+the kernel the app runs, `service/` for the background service, whose folder
+and credentials go together when its data is removed. The first time a kernel is
+ready on a store without one, the core runs the bundled
 `brain-server --principal-grant` once, and names with `--db` the store that
 kernel serves: `kernel/brain.db`, or the `BRAIN_DB_PATH` in the background
-service's plist. The grant is the roster principal `stewardmem-surface`,
-role `surface`, admitted to `/health`, `/ump/recall`, `/ump/memory/{id}` and
-`/ump/remember` and nothing else. Its token is written to `surface.token`,
-mode 0600, and its roster row and audit row land in one transaction. A file
-that exists is never minted again. With a kernel this app did not start, the
-core cannot name the store (`surface_store_unknown`) and runs nothing; a
-token file that is not the person's alone, or that cannot be read, is
-`surface_token_unreadable`.
+service's plist. The grant is a roster principal, `stewardmem-surface-` and
+sixteen random hex digits, role `surface`, admitted to `/health`,
+`/ump/recall`, `/ump/memory/{id}` and `/ump/remember` and nothing else. Its
+token is written to a file with that name, mode 0600, and its roster row and
+audit row land in one transaction. A file that exists is never minted again,
+so going from one store to the other and back mints once for each. With a
+kernel this app did not start, the core cannot name the store
+(`surface_store_unknown`) and runs nothing; a token file that is not the
+person's alone, or that cannot be read, is `surface_token_unreadable`.
+
+When the store changes, the kit first forgets what it held
+(`surface.forget`). It is then told the credentials of the new store and the
+one key that proves that store's kernel. The other store's kernel cannot prove
+itself with that key, so it is sent nothing. The Spotlight index asks the same
+way.
+
+An earlier build kept one credential for both stores in the app data folder
+(`surface.token`). The core asks each store whether it accepts that file, with
+`brain-server --principal-holds`, which reads the store and changes nothing;
+the token is sent to no port. The store that accepts it keeps the file. A file
+no store accepts is deleted, and one that no store could be asked about stays
+where it is, unused, until the next launch.
 
 That credential reads titles, dates and topics, and no text. A second one reads
 text, and exists only while **Full answers in Shortcuts and Siri** or **Let
@@ -464,14 +480,22 @@ records), and the two read routes `/ump/recall` and `/ump/memory/{id}`; when
 both settings are off, `--principal-revoke`, and the file is deleted. Each act
 is one transaction with its audit row. A revoked name never works again, so
 every grant has a new name, `stewardmem-surface-text-` and sixteen random hex
-digits, and the token file is named after it. When the settings go off the file
-is first renamed to end in `.leaving`, which nothing reads, so a revoke that
-fails (`surface_text_not_revoked`) leaves no usable token and is tried again at
-the next launch. A `surface.json` that cannot be read counts as both text
-settings off.
+digits, and the token file is named after it. A `surface.json` that cannot be
+read counts as both text settings off.
+
+With the actions off and **Let Spotlight find my records** on, a third one,
+`stewardmem-surface-index-`, admitted to `/ump/memory/{id}` alone, reads the
+titles for the index. Turning the actions on again replaces it.
+
+A credential no setting wants is withdrawn in both stores. Its file is replaced
+by an empty one that ends in `.leaving`, so no usable token is left, and the
+revoke runs at once in the store the running kernel serves. In the other store
+it runs the next time the app starts on that store. A revoke that fails
+(`surface_text_not_revoked`) is tried again then. Until it is done Settings
+says so.
 
 The Swift kit asks the kernel itself, over loopback, when the system wants a
-record. The core hands it the port and the first credential
+record. The core hands it the port, the first credential and the key
 (`surface.configure`) once both are known, and only for a kernel whose store
 it can name; before that every question is `surface_kernel_down`. When a kernel
 the app started ends by itself, the core has the kit forget the port, both
@@ -509,7 +533,7 @@ Files imported in bulk are not tagged.
 `shell/src-tauri/src/spotlight.rs` keeps this Mac's Spotlight index equal to
 the current records. It lists them the way the folder copy does (`GET
 /ump/manifest`, with the app's own credential), reads each new or changed one
-with the first system credential, and hands the kit its title, topics and date
+with the first system credential of that store, and hands the kit its title, topics and date
 (`index.record`). A record that is no longer current is taken out
 (`index.remove`). It runs at launch, two seconds after a change, and every
 hour. A new record without topics is read once more after a minute, because

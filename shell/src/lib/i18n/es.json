@@ -708,6 +708,7 @@
   "settings.surfaces.full.hint": "Siri puede leer entonces el comienzo de un registro, no solo su título.",
   "settings.surfaces.line": "Spotlight: {count} registros",
   "settings.surfaces.limited": "Spotlight está lleno y solo muestra títulos",
+  "settings.surfaces.owed": "Una clave de acceso antigua de Siri, Atajos y Spotlight aún no se ha retirado. StewardMem ya no la usa y la retira cuando vuelva a abrir sus registros.",
   "settings.privacy.steps.chosen": "StewardMem solo lee las carpetas que eliges. Abre Ajustes del Sistema para verlas, en Privacidad y seguridad.",
   "settings.privacy.steps.limit": "Puede que macOS ofrezca limitar StewardMem a las carpetas que elijas. Elegir carpetas es la respuesta correcta: StewardMem lee esas carpetas y nada más.",
   "settings.privacy.open": "Abrir Privacidad y seguridad",

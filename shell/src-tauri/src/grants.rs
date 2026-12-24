@@ -64,13 +64,16 @@ pub enum Store {
     Service,
 }
 
-#[cfg(not(feature = "mas"))]
 impl Store {
     pub fn as_str(self) -> &'static str {
         match self {
             Store::Kernel => "kernel",
             Store::Service => "service",
         }
+    }
+
+    pub(crate) fn root(self, data: &Path) -> PathBuf {
+        data.join(self.as_str())
     }
 }
 

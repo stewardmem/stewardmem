@@ -430,17 +430,17 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
-    pub(crate) fn of(app: &Kernel, data: &Path) -> Self {
-        let with = |path: &Path| {
-            surface::bearer(path).map(|bearer| Kernel {
+    pub(crate) fn of(app: &Kernel, root: &Path) -> Self {
+        let with = |bearer: Result<String, String>| {
+            bearer.map(|bearer| Kernel {
                 port: app.port,
-                bearer: app.bearer.beside(bearer),
+                bearer: app.bearer.beside(bearer).within(root),
             })
         };
         Wire {
             app: app.clone(),
-            titles: with(&data.join(surface::TOKEN_FILE)),
-            text: with(&surface::text_token(data).unwrap_or_default()),
+            titles: with(surface::titles_bearer(root)),
+            text: with(surface::text_bearer(root)),
         }
     }
 }
@@ -526,6 +526,9 @@ pub(crate) fn withdraw(data: &Path, settings: Settings) -> Result<(), String> {
 }
 
 fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
+    let Some(root) = running_store() else {
+        return Ok(None);
+    };
     let _held = writing();
     let asked = wanted_in(surface::settings_in(data));
     let wanted = Wanted {
@@ -535,9 +538,10 @@ fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
     let still = || {
         wanted_in(surface::settings_in(data)) == asked
             && running().is_some_and(|kernel| kernel == *app)
+            && running_store().is_some_and(|running| running == root)
     };
     match sync(
-        &Wire::of(app, data),
+        &Wire::of(app, &root),
         &Mac,
         data,
         wanted,
@@ -557,13 +561,15 @@ fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
 pub(crate) struct Runner {
     pub(crate) tx: Sender<Nudge>,
     pub(crate) kernel: Kernel,
+    pub(crate) root: PathBuf,
     pub(crate) ticket: crate::jobs::Ticket,
 }
 
 impl Runner {
-    pub(crate) fn tell(&mut self, kernel: Kernel, changed: bool) -> bool {
-        let news = changed || self.kernel != kernel;
+    pub(crate) fn tell(&mut self, kernel: Kernel, root: &Path, changed: bool) -> bool {
+        let news = changed || self.kernel != kernel || self.root != root;
         self.kernel = kernel;
+        self.root = root.to_path_buf();
         !news || self.tx.send(Nudge::Launch).is_ok()
     }
 }
@@ -578,11 +584,21 @@ fn running() -> Option<Kernel> {
     runner().as_ref().map(|runner| runner.kernel.clone())
 }
 
-pub(crate) fn follow(kernel: Kernel, data: PathBuf, changed: bool, gate: crate::jobs::Gate) {
+fn running_store() -> Option<PathBuf> {
+    runner().as_ref().map(|runner| runner.root.clone())
+}
+
+pub(crate) fn follow(
+    kernel: Kernel,
+    data: PathBuf,
+    root: PathBuf,
+    changed: bool,
+    gate: crate::jobs::Gate,
+) {
     let mut held = runner();
     if let Some(runner) = held.as_mut()
         && !runner.ticket.stopped()
-        && runner.tell(kernel.clone(), changed)
+        && runner.tell(kernel.clone(), &root, changed)
     {
         return;
     }
@@ -591,6 +607,7 @@ pub(crate) fn follow(kernel: Kernel, data: PathBuf, changed: bool, gate: crate::
     *held = Some(Runner {
         tx: tx.clone(),
         kernel,
+        root,
         ticket,
     });
     std::thread::spawn(move || {

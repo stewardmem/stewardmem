@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -9,14 +10,15 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::grants::Store;
-use crate::proof::{self, Trust};
+use crate::proof::{self, ProofKey, Trust};
 use crate::sidecar::{self, KernelState, SidecarCommand};
 use crate::sidecar_pins::held_child;
 use crate::spotlight::{Record, index_attributes};
 use crate::surface::{
-    Minted, ROUTES, Settings, TEXT_ROUTES, access, bearer, for_the_kit, grant_command, hand_over,
-    kernel_lost, mint, revoke_command, save, settings_in, settle_text, store_path,
-    text_grant_command, text_token, turn,
+    Access, INDEX, INDEX_ROUTES, Minted, Place, READING, ROUTES, Roster, Settings, TEXT,
+    TEXT_ROUTES, access, adopt, bearer, come_to, for_the_kit, grant_command, hand_over,
+    holds_command, is_owed, kernel_lost, mint, revoke_command, save, settings_in, settle,
+    store_path, titles_bearer, turn,
 };
 
 const TOKEN: &str = "5f0e6c2a9b8d7e1f4a3c2b1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
@@ -52,8 +54,10 @@ fn flag<'a>(command: &'a SidecarCommand, name: &str) -> Option<&'a str> {
 #[test]
 fn the_grant_is_exactly_the_bundled_kernels_command_line() {
     let command = grant_command(
+        &READING,
         Path::new("/Applications/StewardMem.app/Contents/MacOS/brain-server"),
         Path::new("/data/kernel/brain.db"),
+        "stewardmem-surface",
         Path::new("/data/surface.token"),
     );
     assert_eq!(
@@ -96,40 +100,51 @@ fn the_kit_hears_only_of_a_kernel_whose_store_the_app_names() {
     let store = Ok(PathBuf::from("/data/kernel/brain.db"));
     let unknown = Err("surface_store_unknown".to_string());
     let unreadable = Err("surface_token_unreadable".to_string());
-    assert_eq!(access(&store, Some(8765), &data), unreadable);
-    let token = data.join("surface.token");
+    assert_eq!(access(&store, Some(8765), &data, &data), unreadable);
+    let token = data.join("stewardmem-surface.token");
     written(&token, 0o600, TOKEN);
-    let told = access(&store, Some(8765), &data)
+    let told = access(&store, Some(8765), &data, &data)
         .expect("told")
         .expect("on");
     assert_eq!((told.port, told.bearer.as_str()), (8765, TOKEN));
-    assert_eq!(access(&store, None, &data), unknown);
+    assert_eq!(access(&store, None, &data, &data), unknown);
     let nameless = Err("surface_store_unknown".to_string());
-    assert_eq!(access(&nameless, Some(8765), &data), unknown);
+    assert_eq!(access(&nameless, Some(8765), &data, &data), unknown);
     fs::set_permissions(&token, fs::Permissions::from_mode(0o640)).expect("mode");
-    assert_eq!(access(&store, Some(8765), &data), unreadable);
+    assert_eq!(access(&store, Some(8765), &data, &data), unreadable);
 }
 
 #[test]
 fn the_kit_is_never_configured_without_a_key_to_prove_its_kernel() {
-    let data = scratch("keys");
-    written(&data.join("surface.token"), 0o600, TOKEN);
-    let (app, service) = (data.join("kernel"), data.join("service"));
-    let store = Ok(service.join("brain.db"));
-    let keys = |trust: &Trust| {
-        for_the_kit(&store, Some(8765), &data, trust).map(|told| told.map(|(_, keys)| keys.len()))
-    };
-    let ours = || Trust::of_roots(&[&app, &service]);
-    assert_eq!(keys(&ours()), Ok(None), "no key, so the kit is off");
-    proof::prepare_key(&app).expect("the app's key");
-    assert_eq!(keys(&ours()), Ok(Some(1)));
-    proof::prepare_key(&service).expect("the key an install makes");
-    assert_eq!(keys(&ours()), Ok(Some(2)), "told again, it has both");
-    assert_eq!(
-        keys(&Trust::External),
-        Err("surface_store_unknown".to_string()),
-        "the run mode changed after the store was named"
-    );
+    for named in [Store::Service, Store::Kernel] {
+        let data = scratch("keys");
+        let (app, service) = (data.join("kernel"), data.join("service"));
+        for root in [&app, &service] {
+            fs::create_dir_all(root).expect("root");
+            written(&root.join("stewardmem-surface.token"), 0o600, TOKEN);
+        }
+        let (own, other) = match named {
+            Store::Kernel => (&app, &service),
+            Store::Service => (&service, &app),
+        };
+        let store = Ok(own.join("brain.db"));
+        let key = |trust: &Trust| {
+            for_the_kit(&store, Some(8765), &data, own, trust).map(|told| told.map(|(_, key)| key))
+        };
+        let ours = || Trust::of_roots(&[&app, &service]);
+        assert_eq!(key(&ours()), Ok(None), "no key, so the kit is off");
+        proof::prepare_key(other).expect("the other store's key");
+        assert_eq!(key(&ours()), Ok(None), "{named:?}: only the other's key");
+        proof::prepare_key(own).expect("the key its own kernel holds");
+        let (held, others) = (ProofKey::read(own), ProofKey::read(other));
+        assert!(held.is_some() && held != others);
+        assert_eq!(key(&ours()), Ok(held), "{named:?}: its own key, never both");
+        assert_eq!(
+            key(&Trust::External),
+            Err("surface_store_unknown".to_string()),
+            "the run mode changed after the store was named"
+        );
+    }
 }
 
 #[cfg(not(feature = "mas"))]
@@ -281,9 +296,10 @@ fn the_kit_reads_text_only_while_full_answers_are_on() {
     let store = Ok(PathBuf::from("/data/kernel/brain.db"));
     let text = data.join("stewardmem-surface-text-00ff.token");
     let reader = TOKEN.replace('5', "6");
-    written(&data.join("surface.token"), 0o600, TOKEN);
+    written(&data.join("stewardmem-surface.token"), 0o600, TOKEN);
     written(&text, 0o600, &reader);
-    let told = || access(&store, Some(8765), &data).map(|access| access.expect("on").text_bearer);
+    let told =
+        || access(&store, Some(8765), &data, &data).map(|access| access.expect("on").text_bearer);
     assert_eq!(told(), Ok(None));
     for (searched, full_answers) in [(true, false), (false, true), (true, true), (false, false)] {
         let wanted = Settings {
@@ -331,7 +347,8 @@ fn the_index_never_carries_a_body_while_text_is_off() {
 
 #[test]
 fn the_text_grant_and_its_revoke_are_exactly_these_command_lines() {
-    let command = text_grant_command(
+    let command = grant_command(
+        &TEXT,
         Path::new("/A/Contents/MacOS/brain-server"),
         Path::new("/data/kernel/brain.db"),
         "stewardmem-surface-text-00ff",
@@ -392,7 +409,8 @@ impl Kernel {
     }
 
     fn settle(&self, dir: &Path, wanted: bool) -> Result<(), String> {
-        settle_text(
+        settle(
+            &TEXT,
             Path::new("/bin/brain-server"),
             dir,
             &Ok(dir.join("brain.db")),
@@ -433,21 +451,21 @@ fn act(verb: &str, name: u32) -> (String, String) {
 #[test]
 fn the_text_credential_exists_only_while_a_setting_wants_it() {
     let dir = scratch("text");
-    written(&dir.join("surface.token"), 0o600, TOKEN);
+    written(&dir.join("stewardmem-surface.token"), 0o600, TOKEN);
     let kernel = Kernel::new();
     assert_eq!(kernel.settle(&dir, false), Ok(()));
     assert_eq!(kernel.asked(), []);
-    assert_eq!(text_token(&dir), None);
+    assert_eq!(TEXT.token(&dir), None);
 
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     assert_eq!(kernel.asked(), [act("grant", 1)]);
-    let held = text_token(&dir).expect("held");
+    let held = TEXT.token(&dir).expect("held");
     assert_eq!(bearer(&held).as_deref(), Ok(TOKEN));
 
     assert_eq!(kernel.settle(&dir, false), Ok(()));
     assert_eq!(kernel.asked(), [act("revoke", 1)]);
-    assert_eq!(text_token(&dir), None);
+    assert_eq!(TEXT.token(&dir), None);
 
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     assert_eq!(kernel.asked(), [act("grant", 2)]);
@@ -456,7 +474,7 @@ fn the_text_credential_exists_only_while_a_setting_wants_it() {
         .expect("dir")
         .map(|entry| entry.expect("entry").file_name())
         .collect();
-    assert_eq!(left, ["surface.token"]);
+    assert_eq!(left, ["stewardmem-surface.token"]);
 }
 
 #[test]
@@ -466,12 +484,15 @@ fn a_revoke_that_fails_leaves_no_usable_token_and_is_tried_again() {
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     kernel.refuses.set(true);
     assert_eq!(kernel.settle(&dir, false), Err("stubbed".to_string()));
-    assert_eq!(text_token(&dir), None);
+    assert_eq!(TEXT.token(&dir), None);
     kernel.asked();
     kernel.refuses.set(false);
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     assert_eq!(kernel.asked(), [act("revoke", 1), act("grant", 2)]);
-    assert!(text_token(&dir).is_some_and(|path| path.ends_with(format!("{}.token", act("", 2).1))));
+    assert!(
+        TEXT.token(&dir)
+            .is_some_and(|path| path.ends_with(format!("{}.token", act("", 2).1)))
+    );
 }
 
 #[test]
@@ -480,11 +501,11 @@ fn a_text_credential_that_cannot_be_read_is_replaced() {
     let kernel = Kernel::new();
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     kernel.asked();
-    let held = text_token(&dir).unwrap_or_default();
+    let held = TEXT.token(&dir).unwrap_or_default();
     fs::set_permissions(&held, fs::Permissions::from_mode(0o644)).expect("mode");
     assert_eq!(kernel.settle(&dir, true), Ok(()));
     assert_eq!(kernel.asked(), [act("revoke", 1), act("grant", 2)]);
-    assert!(text_token(&dir).is_some_and(|path| bearer(&path).is_ok()));
+    assert!(TEXT.token(&dir).is_some_and(|path| bearer(&path).is_ok()));
 }
 
 #[test]
@@ -564,7 +585,8 @@ fn no_text_credential_is_minted_or_revoked_without_its_store() {
     let ran = Cell::new(false);
     let unknown = Err("surface_store_unknown".to_string());
     let settle = |wanted| {
-        settle_text(
+        settle(
+            &TEXT,
             Path::new("/bin/brain-server"),
             &dir,
             &unknown,
@@ -583,7 +605,7 @@ fn no_text_credential_is_minted_or_revoked_without_its_store() {
         TOKEN,
     );
     assert_eq!(settle(false), Err("surface_store_unknown".to_string()));
-    assert_eq!(text_token(&dir), None);
+    assert_eq!(TEXT.token(&dir), None);
     assert!(!ran.get());
 }
 
@@ -626,6 +648,10 @@ fn the_settings_show_no_text_until_the_person_says_so() {
     }
 }
 
+fn fresh() -> Result<String, String> {
+    Ok("00ff".to_string())
+}
+
 const ON: Settings = Settings {
     intents: true,
     find: true,
@@ -636,7 +662,7 @@ const ON: Settings = Settings {
 #[test]
 fn intents_off_mints_no_credential() {
     let dir = scratch("intents-off");
-    let out = dir.join("surface.token");
+    let out = dir.join("stewardmem-surface-00ff.token");
     let store = Ok(dir.join("brain.db"));
     let off = Settings {
         intents: false,
@@ -649,9 +675,10 @@ fn intents_off_mints_no_credential() {
     let minted = |settings| {
         mint(
             Path::new("/bin/brain-server"),
-            &out,
+            &dir,
             store.clone(),
             settings,
+            fresh,
             |_| {
                 asked.set(asked.get() + 1);
                 written(&out, 0o600, TOKEN);
@@ -666,15 +693,15 @@ fn intents_off_mints_no_credential() {
     assert_eq!(minted(ON), Ok(Minted::Minted));
     let text = dir.join("stewardmem-surface-text-00ff.token");
     written(&text, 0o600, TOKEN);
-    assert_eq!(access(&store, Some(8765), &dir), Ok(None));
+    assert_eq!(access(&store, Some(8765), &dir, &dir), Ok(None));
     let nameless = Err("surface_store_unknown".to_string());
     assert_eq!(
-        access(&nameless, None, &dir),
+        access(&nameless, None, &dir, &dir),
         Ok(None),
         "off needs no kernel"
     );
     assert_eq!(save(&dir, ON), Ok(()));
-    assert!(access(&store, Some(8765), &dir).is_ok_and(|told| told.is_some()));
+    assert!(access(&store, Some(8765), &dir, &dir).is_ok_and(|told| told.is_some()));
 }
 
 #[test]
@@ -725,7 +752,7 @@ fn turning_the_actions_on_mints_first_and_off_never_does() {
 #[test]
 fn a_token_file_that_exists_is_never_minted_again() {
     let dir = scratch("kept");
-    let out = dir.join("surface.token");
+    let out = dir.join("stewardmem-surface.token");
     let spawned = Cell::new(0);
     for (case, make) in [
         ("owner-only", 0o600),
@@ -736,9 +763,10 @@ fn a_token_file_that_exists_is_never_minted_again() {
         written(&out, make, if case == "empty" { "" } else { TOKEN });
         let kept = mint(
             Path::new("/bin/brain-server"),
-            &out,
+            &dir,
             Ok(dir.join("brain.db")),
             ON,
+            fresh,
             |_| {
                 spawned.set(spawned.get() + 1);
                 Ok(())
@@ -750,9 +778,10 @@ fn a_token_file_that_exists_is_never_minted_again() {
     std::os::unix::fs::symlink(dir.join("elsewhere"), &out).expect("link");
     let kept = mint(
         Path::new("/bin/brain-server"),
-        &out,
+        &dir,
         Ok(dir.join("brain.db")),
         ON,
+        fresh,
         |_| {
             spawned.set(spawned.get() + 1);
             Ok(())
@@ -765,12 +794,13 @@ fn a_token_file_that_exists_is_never_minted_again() {
 #[test]
 fn the_token_is_read_only_from_an_owner_only_file() {
     let dir = scratch("mode");
-    let out = dir.join("surface.token");
+    let out = dir.join("stewardmem-surface-00ff.token");
     let minted = mint(
         Path::new("/bin/brain-server"),
-        &out,
+        &dir,
         Ok(dir.join("brain.db")),
         ON,
+        fresh,
         |command| {
             written(
                 Path::new(flag(command, "--out").expect("out")),
@@ -787,12 +817,13 @@ fn the_token_is_read_only_from_an_owner_only_file() {
     );
     assert_eq!(bearer(&out).as_deref(), Ok(TOKEN));
 
-    let loose = dir.join("loose.token");
+    let loose = scratch("loose");
     let refused = mint(
         Path::new("/bin/brain-server"),
         &loose,
         Ok(dir.join("brain.db")),
         ON,
+        fresh,
         |command| {
             written(
                 Path::new(flag(command, "--out").expect("out")),
@@ -806,9 +837,10 @@ fn the_token_is_read_only_from_an_owner_only_file() {
 
     let failed = mint(
         Path::new("/bin/brain-server"),
-        &dir.join("none.token"),
+        &scratch("none"),
         Ok(dir.join("brain.db")),
         ON,
+        fresh,
         |_| Err("surface_token_unreadable: the grant ended with exit status: 1".to_string()),
     );
     assert!(failed.is_err_and(|code| code.starts_with("surface_token_unreadable")));
@@ -835,9 +867,10 @@ fn every_grant_names_its_store_and_none_runs_without_one() {
     let mut asked = None;
     let minted = mint(
         Path::new("/bin/brain-server"),
-        &dir.join("surface.token"),
+        &dir,
         Ok(store.clone()),
         ON,
+        fresh,
         |command| {
             asked = Some(command.clone());
             Err("surface_token_unreadable: stubbed".to_string())
@@ -851,9 +884,10 @@ fn every_grant_names_its_store_and_none_runs_without_one() {
     let spawned = Cell::new(false);
     let refused = mint(
         Path::new("/bin/brain-server"),
-        &dir.join("surface.token"),
+        &dir,
         Err("surface_store_unknown".to_string()),
         ON,
+        fresh,
         |_| {
             spawned.set(true);
             Ok(())
@@ -861,7 +895,7 @@ fn every_grant_names_its_store_and_none_runs_without_one() {
     );
     assert_eq!(refused, Err("surface_store_unknown".to_string()));
     assert!(!spawned.get());
-    assert!(!dir.join("surface.token").exists());
+    assert_eq!(READING.token(&dir), None);
 }
 
 #[test]
@@ -928,4 +962,383 @@ fn the_service_plist_names_the_store_the_grant_writes() {
     );
     assert_eq!(plist_env(&xml, "NO_SUCH_KEY"), None);
     assert_eq!(plist_env("<plist></plist>", "BRAIN_DB_PATH"), None);
+}
+
+#[derive(Default)]
+struct Mac {
+    data: PathBuf,
+    rosters: RefCell<BTreeMap<PathBuf, Vec<(String, String)>>>,
+    said: RefCell<Vec<String>>,
+    names: Cell<u32>,
+    mute: Cell<bool>,
+}
+
+impl Mac {
+    fn new(name: &str) -> Self {
+        let mac = Mac {
+            data: scratch(name),
+            ..Mac::default()
+        };
+        for store in [Store::Kernel, Store::Service] {
+            let root = store.root(&mac.data);
+            fs::create_dir_all(&root).expect("root");
+            fs::write(root.join("brain.db"), "").expect("store");
+            proof::prepare_key(&root).expect("key");
+        }
+        mac
+    }
+
+    fn knows(&self, store: Store, name: &str, token: &str) {
+        let db = store.root(&self.data).join("brain.db");
+        let row = (name.to_string(), token.to_string());
+        self.rosters.borrow_mut().entry(db).or_default().push(row);
+    }
+
+    fn accepts(&self, store: Store, token: &str) -> bool {
+        let rosters = self.rosters.borrow();
+        let roster = rosters.get(&store.root(&self.data).join("brain.db"));
+        roster.is_some_and(|rows| rows.iter().any(|(_, held)| held == token))
+    }
+
+    fn place(&self, runs: Option<Store>) -> Place {
+        Place {
+            runs,
+            sidecar: PathBuf::from("/bin/brain-server"),
+            data: self.data.clone(),
+            store: store_path(runs, &Store::Kernel.root(&self.data), || {
+                Some(Store::Service.root(&self.data).join("brain.db"))
+            }),
+        }
+    }
+
+    fn said(&self) -> Vec<String> {
+        self.said.take()
+    }
+
+    fn kit(&self, store: Store) -> Option<(Access, ProofKey)> {
+        let place = self.place(Some(store));
+        let (app, service) = (Store::Kernel, Store::Service);
+        let trust = Trust::of_roots(&[&app.root(&self.data), &service.root(&self.data)]);
+        for_the_kit(&place.store, Some(8765), &self.data, &place.root(), &trust).expect("told")
+    }
+}
+
+impl Roster for Mac {
+    fn act(&self, command: &SidecarCommand) -> Result<(), String> {
+        let db = PathBuf::from(flag(command, "--db").expect("--db"));
+        let root = db.parent().expect("root").to_path_buf();
+        let store = root.file_name().and_then(|name| name.to_str());
+        let store = store.expect("store");
+        let verb = command.args[0].trim_start_matches("--principal-");
+        let name = flag(command, "--name").unwrap_or_default().to_string();
+        let said = format!("{store} {verb} {name}").trim_end().to_string();
+        self.said.borrow_mut().push(said);
+        if self.mute.get() {
+            return Err("the kernel did not start".to_string());
+        }
+        let mut rosters = self.rosters.borrow_mut();
+        let rows = rosters.entry(db).or_default();
+        let unknown = Err("principal_unknown: no".to_string());
+        match verb {
+            "grant" => {
+                let token = format!("{store}-{name}");
+                let out = PathBuf::from(flag(command, "--out").expect("--out"));
+                assert_eq!(out.parent(), Some(root.as_path()));
+                written(&out, 0o600, &token);
+                rows.push((name, token));
+                Ok(())
+            }
+            "revoke" => {
+                let held = rows.len();
+                rows.retain(|(row, _)| *row != name);
+                if rows.len() < held { Ok(()) } else { unknown }
+            }
+            _ => {
+                let token = flag(command, "--token").expect("--token");
+                let token = bearer(Path::new(token)).expect("the kernel reads it");
+                let known = rows.iter().any(|(_, held)| *held == token);
+                if known { Ok(()) } else { unknown }
+            }
+        }
+    }
+
+    fn fresh(&self) -> Result<String, String> {
+        self.names.set(self.names.get() + 1);
+        Ok(format!("{:04x}", self.names.get()))
+    }
+}
+
+const FULL: Settings = Settings {
+    full_answers: true,
+    ..ON
+};
+const OFF: Settings = Settings {
+    intents: false,
+    find: false,
+    text: false,
+    full_answers: false,
+};
+
+#[test]
+fn after_a_switch_the_kit_holds_only_the_new_stores_credential_and_key() {
+    let mac = Mac::new("told-again");
+    save(&mac.data, FULL).expect("settings");
+    let (last, kit) = (Mutex::new(None), RefCell::new(None));
+    let start = |runs: Store| {
+        let settled = come_to(
+            &last,
+            Some(runs),
+            || {
+                kit.replace(None);
+                Ok(())
+            },
+            || {
+                assert_eq!(*kit.borrow(), None, "{runs:?}: nothing in between");
+                mac.place(Some(runs)).arrive(FULL, &mac)
+            },
+        );
+        kit.replace(mac.kit(runs));
+        settled
+    };
+    let (app, service) = (Store::Kernel, Store::Service);
+    let mut minted = Vec::new();
+    for runs in [app, app, service, service, app, service] {
+        minted.push(start(runs).expect("settled"));
+        let held = kit.borrow();
+        let (told, key) = held.as_ref().expect("told");
+        assert_eq!(Some(key), ProofKey::read(&runs.root(&mac.data)).as_ref());
+        let other = if runs == app { service } else { app };
+        for token in [&told.bearer, told.text_bearer.as_ref().expect("text")] {
+            assert!(mac.accepts(runs, token), "{runs:?} {token}");
+            assert!(!mac.accepts(other, token), "{other:?} {token}");
+        }
+    }
+    let (new, kept) = (Minted::Minted, Minted::Kept);
+    assert_eq!(minted, [new, kept, new, kept, kept, kept]);
+    assert_eq!(
+        mac.said(),
+        [
+            "kernel grant stewardmem-surface-text-0001",
+            "kernel grant stewardmem-surface-0002",
+            "service grant stewardmem-surface-text-0003",
+            "service grant stewardmem-surface-0004",
+        ],
+        "once for each store"
+    );
+    assert!(!is_owed(&mac.data));
+}
+
+#[test]
+fn a_kernel_the_app_does_not_name_leaves_the_kit_with_nothing() {
+    let (last, forgot) = (Mutex::new(Some(Store::Service)), Cell::new(0));
+    let to = |runs, answer: Result<(), &'static str>| {
+        come_to(
+            &last,
+            runs,
+            || {
+                forgot.set(forgot.get() + 1);
+                answer.map_err(Into::into)
+            },
+            || Ok(Minted::Minted),
+        )
+    };
+    assert_eq!(to(Some(Store::Service), Ok(())), Ok(Minted::Kept));
+    assert_eq!(forgot.get(), 0, "no switch");
+    assert_eq!(to(None, Ok(())), Ok(Minted::Kept));
+    assert_eq!(forgot.get(), 1);
+    assert_eq!(
+        to(Some(Store::Service), Err("native_out_invalid")),
+        Err("native_out_invalid".to_string()),
+        "a kit that did not forget is said"
+    );
+    let follow = include_str!("surface.rs")
+        .split("pub(crate) fn follow(")
+        .nth(1)
+        .expect("follow");
+    let at = |part: &str| follow.find(part).unwrap_or_else(|| panic!("{part}"));
+    assert!(at("brain_shell_native::surface_forget,") < at("place.tell_the_kit("));
+}
+
+#[test]
+fn an_earlier_builds_files_are_kept_by_the_store_that_accepts_them() {
+    let mac = Mac::new("adopted");
+    let text = "stewardmem-surface-text-0a0b";
+    let left = "stewardmem-surface-text-0c0d";
+    written(&mac.data.join("surface.token"), 0o600, "first");
+    written(&mac.data.join(format!("{text}.token")), 0o600, "second");
+    written(&mac.data.join(format!("{left}.leaving")), 0o600, "third");
+    mac.knows(Store::Service, "stewardmem-surface", "first");
+    mac.knows(Store::Service, text, "second");
+    mac.knows(Store::Kernel, left, "third");
+    save(&mac.data, FULL).expect("settings");
+    assert!(is_owed(&mac.data));
+
+    let minted = mac.place(Some(Store::Kernel)).arrive(FULL, &mac);
+    assert_eq!(minted, Ok(Minted::Minted));
+    let (told, _) = mac.kit(Store::Kernel).expect("on");
+    assert!(mac.accepts(Store::Kernel, &told.bearer));
+    assert!(!mac.accepts(Store::Kernel, "third"), "revoked where it was");
+    let (told, _) = mac.kit(Store::Service).expect("on");
+    assert_eq!(
+        (told.bearer.as_str(), told.text_bearer.as_deref()),
+        ("first", Some("second"))
+    );
+    assert!(!is_owed(&mac.data));
+    mac.said();
+    let kept = mac.place(Some(Store::Service)).arrive(FULL, &mac);
+    assert_eq!(kept, Ok(Minted::Kept));
+    assert_eq!(mac.said(), [""; 0]);
+}
+
+#[test]
+fn an_earlier_file_no_store_accepts_goes_and_one_nobody_can_judge_stays_unused() {
+    let mac = Mac::new("orphan");
+    let file = mac.data.join("surface.token");
+    let ask = || {
+        adopt(Path::new("/bin/brain-server"), &mac.data, |command| {
+            mac.act(command)
+        })
+    };
+    written(&file, 0o600, "first");
+    mac.mute.set(true);
+    assert_eq!(ask(), Err("the kernel did not start".to_string()));
+    assert!(file.exists() && is_owed(&mac.data));
+    for store in [Store::Kernel, Store::Service] {
+        assert_eq!(READING.token(&store.root(&mac.data)), None);
+    }
+    mac.mute.set(false);
+    mac.said();
+    assert_eq!(ask(), Ok(()));
+    assert_eq!(mac.said(), ["kernel holds", "service holds"]);
+    assert!(!file.exists() && !is_owed(&mac.data));
+
+    mac.knows(Store::Service, "stewardmem-surface", "first");
+    written(&file, 0o644, "first");
+    assert_eq!(ask(), Ok(()));
+    let service = Store::Service.root(&mac.data);
+    assert_eq!(READING.token(&service), None, "others could read it");
+    assert!(service.join("stewardmem-surface.leaving").exists());
+}
+
+#[test]
+fn off_is_off_in_both_stores_and_what_is_owed_is_shown_until_it_is_done() {
+    let mac = Mac::new("off");
+    save(&mac.data, FULL).expect("settings");
+    for runs in [Store::Kernel, Store::Service] {
+        mac.place(Some(runs)).arrive(FULL, &mac).expect("settled");
+    }
+    let (app, service) = (Store::Kernel, Store::Service);
+    let (app, service) = (app.root(&mac.data), service.root(&mac.data));
+    mac.said();
+    save(&mac.data, OFF).expect("settings");
+    let place = mac.place(Some(Store::Service));
+    assert_eq!(place.settle(&TEXT, false, &mac), Ok(()));
+    assert_eq!(place.settle_the_rest(OFF, &mac), Ok(()));
+    assert_eq!(
+        mac.said(),
+        [
+            "service revoke stewardmem-surface-text-0003",
+            "service revoke stewardmem-surface-0004",
+        ]
+    );
+    for root in [&app, &service] {
+        assert_eq!((READING.token(root), TEXT.token(root)), (None, None));
+    }
+    assert_eq!(mac.kit(Store::Service), None);
+    assert!(is_owed(&mac.data));
+    let owed = app.join("stewardmem-surface-0002.leaving");
+    assert_eq!(fs::read(&owed).expect("the note"), b"", "no token is kept");
+    let mode = fs::metadata(&owed).expect("note").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    save(&mac.data, FULL).expect("settings");
+    let place = mac.place(Some(Store::Kernel));
+    assert_eq!(place.arrive(FULL, &mac), Ok(Minted::Minted));
+    let said = mac.said();
+    let verbs: Vec<_> = said
+        .iter()
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    assert_eq!(verbs, ["revoke", "revoke", "grant", "grant"], "{said:?}");
+    assert!(!is_owed(&mac.data));
+    let (told, _) = mac.kit(Store::Kernel).expect("on");
+    assert!(mac.accepts(Store::Kernel, &told.bearer));
+}
+
+#[test]
+fn turned_off_without_a_named_store_every_store_owes() {
+    let mac = Mac::new("off-nameless");
+    let arrived = mac.place(Some(Store::Kernel)).arrive(FULL, &mac);
+    assert_eq!(arrived, Ok(Minted::Minted));
+    mac.said();
+    let place = mac.place(None);
+    assert_eq!(place.settle(&TEXT, false, &mac), Ok(()));
+    assert_eq!(place.settle_the_rest(OFF, &mac), Ok(()));
+    assert_eq!(mac.said(), [""; 0], "nothing runs without a store");
+    let root = Store::Kernel.root(&mac.data);
+    assert_eq!((READING.token(&root), TEXT.token(&root)), (None, None));
+    assert!(is_owed(&mac.data));
+}
+
+#[test]
+fn a_store_that_forgot_a_credential_owes_nothing() {
+    let mac = Mac::new("forgot");
+    let place = mac.place(Some(Store::Kernel));
+    assert_eq!(place.arrive(ON, &mac), Ok(Minted::Minted));
+    mac.rosters.borrow_mut().clear();
+    assert_eq!(place.settle_the_rest(OFF, &mac), Ok(()));
+    assert!(!is_owed(&mac.data));
+}
+
+#[test]
+fn spotlight_keeps_one_route_of_its_own_while_the_actions_are_off() {
+    let mac = Mac::new("index");
+    let place = mac.place(Some(Store::Kernel));
+    place.arrive(ON, &mac).expect("settled");
+    let root = place.root();
+    let first = titles_bearer(&root).expect("titles");
+    mac.said();
+    let find = Settings {
+        intents: false,
+        ..ON
+    };
+    save(&mac.data, find).expect("settings");
+    assert_eq!(place.settle_the_rest(find, &mac), Ok(()));
+    assert_eq!(
+        mac.said(),
+        [
+            "kernel revoke stewardmem-surface-0001",
+            "kernel grant stewardmem-surface-index-0002",
+        ]
+    );
+    let second = titles_bearer(&root).expect("titles");
+    assert!(mac.accepts(Store::Kernel, &second) && !mac.accepts(Store::Kernel, &first));
+    assert_eq!(mac.kit(Store::Kernel), None, "the actions get nothing");
+    assert_eq!(INDEX_ROUTES, ["/ump/memory/{id}"]);
+
+    save(&mac.data, ON).expect("settings");
+    assert_eq!(place.mint(ON, &mac), Ok(Minted::Minted));
+    assert_eq!(place.settle_the_rest(ON, &mac), Ok(()));
+    assert_eq!(INDEX.token(&root), None);
+    assert_ne!(titles_bearer(&root), Ok(second));
+}
+
+#[test]
+fn a_store_is_asked_about_a_credential_by_the_files_name_alone() {
+    let command = holds_command(
+        Path::new("/A/Contents/MacOS/brain-server"),
+        Path::new("/data/service/brain.db"),
+        Path::new("/data/surface.token"),
+    );
+    assert_eq!(
+        command.args,
+        [
+            "--principal-holds",
+            "--token",
+            "/data/surface.token",
+            "--db",
+            "/data/service/brain.db",
+        ]
+    );
+    assert!(command.env.is_empty());
 }

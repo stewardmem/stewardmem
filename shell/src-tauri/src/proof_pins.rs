@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -17,6 +17,7 @@ use crate::jobs::{self, Gate, JobStreamError, Streams, Ticket};
 use crate::jobs_report::{self, Job, JobReportError, Progress};
 use crate::proof::{self, Bearer, KEY_FILE, KeyFile, ProofKey, Trust, UNPROVEN};
 use crate::sidecar::{self, APP_ORIGIN, Kernel, WireOutcome};
+use crate::spotlight::{Source, Wire};
 
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const OTHER_KEY: &str = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -672,12 +673,46 @@ fn the_key_is_made_once_kept_private_and_replaced_when_it_is_not() {
 
 #[test]
 fn the_kit_is_handed_the_keys_unless_the_user_runs_the_kernel() {
-    let held = Trust::Keys(vec![key(KEY), key(OTHER_KEY)]);
-    assert_eq!(held.kit_keys(), Some(vec![KEY, OTHER_KEY]));
-    assert_eq!(Trust::External.kit_keys(), None);
+    let [app, service] = two_stores("kit-key");
+    let held = Trust::of_roots(&[&app, &service]);
+    assert_eq!(held.kit_key(&app), Some(key(KEY)));
+    assert_eq!(held.kit_key(&service), Some(key(OTHER_KEY)));
+    assert_eq!(held.kit_key(&scratch("no-key")), None);
+    assert_eq!(Trust::External.kit_key(&app), None);
     let surface = include_str!("surface.rs");
     assert_eq!(surface.matches("surface_configure(").count(), 1);
-    assert!(surface.contains("Some(&keys),"));
+    assert!(surface.contains("Some(&[key.told_to_the_kit()]),"));
+}
+
+fn two_stores(name: &str) -> [PathBuf; 2] {
+    let data = scratch(name);
+    [("kernel", KEY), ("service", OTHER_KEY)].map(|(root, key)| {
+        let root = data.join(root);
+        fs::create_dir_all(&root).expect("root");
+        for (file, held) in [("proof-key", key), ("stewardmem-surface.token", TOKEN)] {
+            fs::write(root.join(file), held).expect("written");
+            let private = fs::Permissions::from_mode(0o600);
+            fs::set_permissions(root.join(file), private).expect("mode");
+        }
+        root
+    })
+}
+
+#[test]
+fn one_stores_credential_is_never_sent_to_the_other_stores_kernel() {
+    for (held, own) in [(KEY, 0), (OTHER_KEY, 1)] {
+        let roots = two_stores("sent");
+        let kernel = Listener::kernel(0, held);
+        let running = sidecar::Kernel {
+            port: kernel.port,
+            bearer: Bearer::new("the-apps-own", Trust::of_roots(&[&roots[0], &roots[1]])),
+        };
+        let ask = |root: &Path| Wire::of(&running, root).record(1, false);
+        assert_eq!(ask(&roots[1 - own]), Err("surface_kernel_down".to_string()));
+        assert!(!kernel.told_the_bearer(), "store {own}");
+        let answered = ask(&roots[own]);
+        assert!(kernel.told_the_bearer(), "store {own}: {answered:?}");
+    }
 }
 
 #[test]

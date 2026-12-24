@@ -5,7 +5,7 @@
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 
 	type Settings = { intents: boolean; find: boolean; text: boolean; full_answers: boolean };
-	type Status = { settings: Settings; records: number; full: boolean };
+	type Status = { settings: Settings; records: number; full: boolean; owed: boolean };
 
 	const REFRESH_MS = 5_000;
 
@@ -52,7 +52,7 @@
 </script>
 
 {#if status}
-	{@const { settings, records, full } = status}
+	{@const { settings, records, full, owed } = status}
 	<div class="grid gap-3" data-testid="settings-surfaces">
 		<h3 class="text-sm font-semibold">{m['settings.surfaces.heading']()}</h3>
 		{#each switches as { key, label, hint } (key)}
@@ -78,6 +78,9 @@
 				? m['settings.surfaces.limited']()
 				: m['settings.surfaces.line']({ count: new Intl.NumberFormat(currentLocaleCode()).format(records) })}
 		</p>
+		{#if owed}
+			<p class="text-xs text-muted-foreground" data-testid="settings-surfaces-owed">{m['settings.surfaces.owed']()}</p>
+		{/if}
 		{#if refused}
 			<p class="text-sm text-destructive">{refused}</p>
 		{/if}

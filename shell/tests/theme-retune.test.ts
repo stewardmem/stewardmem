@@ -664,6 +664,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.surfaces.full.hint': 'law',
 	'settings.surfaces.line': 'verdict',
 	'settings.surfaces.limited': 'verdict',
+	'settings.surfaces.owed': 'law',
 	'settings.projects.heading': 'hint',
 	'settings.projects.hint': 'law',
 	'settings.projects.add': 'label',
