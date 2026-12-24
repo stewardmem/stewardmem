@@ -74,6 +74,28 @@ extension KernelPins {
             #expect(await everyAsk(kernel) == Array(repeating: nil, count: 4))
         }
 
+        @Test func what_opens_the_kernel_is_sent_on_the_connection_that_was_proven() async throws {
+            let kernel = try StubKernel.answering(served, text: "text-bearer", proving: [key], holding: key)
+            #expect(await everyAsk(kernel) == Array(repeating: nil, count: 4))
+            #expect(told().map(\.connection) == [1, 1, 2, 2, 3, 3, 4, 4])
+            var answers = served
+            answers["/proof"] = .init(closing: true)
+            let leaving = try StubKernel.answering(answers, text: "text-bearer", proving: [key], holding: key)
+            #expect(await everyAsk(leaving) == Array(repeating: .kernelDown, count: 4))
+            #expect(told().map(\.path) == Array(repeating: "/proof", count: 4))
+            #expect(StubKernel.connections.withLock { $0 } == 4)
+        }
+
+        @Test func nobody_there_and_nobody_answering_are_both_told_in_time() async throws {
+            let clock = ContinuousClock()
+            let took = try await clock.measure {
+                #expect(await everyAsk(try StubKernel.gone(proving: [key])) == Array(repeating: .kernelDown, count: 4))
+                let mute = try StubKernel.answering(["/health": .init(silent: true)])
+                await #expect(throws: SurfaceRefusal.kernelDown) { try await mute.ask("/health", waiting: 0.2) }
+            }
+            #expect(took < .seconds(5))
+        }
+
         @Test func the_users_own_kernel_is_asked_for_no_proof() async throws {
             let kernel = try StubKernel.answering(served, text: "text-bearer")
             #expect(await everyAsk(kernel) == Array(repeating: nil, count: 4))

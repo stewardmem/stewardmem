@@ -40,13 +40,6 @@ private func isBearer(_ bearer: String) -> Bool {
     (1...maxBearerBytes).contains(bearer.utf8.count) && bearer.utf8.allSatisfy { (0x21...0x7E).contains($0) }
 }
 
-private final class StayPut: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
-        newRequest _: URLRequest
-    ) async -> URLRequest? { nil }
-}
-
 struct Surface: Sendable {
     static let current = Mutex<Result<Surface, SurfaceRefusal>?>(nil)
 
@@ -54,9 +47,8 @@ struct Surface: Sendable {
     private let bearer: String
     private let textBearer: String?
     private let proof: KernelProof?
-    private let session: URLSession
 
-    init(_ args: [String: Any], through protocols: [AnyClass] = []) throws {
+    init(_ args: [String: Any]) throws {
         guard let port = args["port"] as? Int, (1...65_535).contains(port),
             let bearer = args["bearer"] as? String, isBearer(bearer)
         else { throw refusal("native_args_invalid", "a port and a bearer are needed") }
@@ -71,12 +63,6 @@ struct Surface: Sendable {
         }
         self.bearer = bearer
         textBearer = text
-        let settings = URLSessionConfiguration.ephemeral
-        settings.protocolClasses = protocols + (settings.protocolClasses ?? [])
-        settings.connectionProxyDictionary = [:]
-        settings.timeoutIntervalForRequest = answerWait
-        settings.timeoutIntervalForResource = answerWait
-        session = URLSession(configuration: settings)
     }
 
     static func ready(
@@ -106,50 +92,26 @@ struct Surface: Sendable {
         _ path: String, _ body: [String: Any]? = nil, as other: String? = nil,
         waiting wait: TimeInterval = answerWait
     ) async throws -> [String: Any]? {
-        var request = try request(for: path, waiting: wait)
-        if let body {
-            request.httpMethod = "POST"
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        let (status, told) = try await Wire.open(on: port, within: wait) { wire in
+            try await prove(on: wire)
+            return try await wire.ask(path, body, as: other ?? bearer, upTo: maxKernelBytes)
         }
-        try await prove(waiting: wait)
-        request.setValue("Bearer \(other ?? bearer)", forHTTPHeaderField: "Authorization")
-        let (status, told) = try await send(request, upTo: maxKernelBytes)
         if status == 404 { return nil }
         if status == 503, isMissingModel(told) { throw SurfaceRefusal.noModel }
-        guard let status, (200..<300).contains(status),
+        guard (200..<300).contains(status),
             let answer = try? JSONSerialization.jsonObject(with: told) as? [String: Any]
         else { throw SurfaceRefusal.refused }
         return answer
     }
 
-    private func prove(waiting wait: TimeInterval) async throws {
+    private func prove(on wire: Wire) async throws {
         guard let proof else { return }
         let nonce = KernelProof.nonce()
-        let asked = try request(for: "/proof?nonce=\(nonce)", waiting: wait)
-        guard let (status, told) = try? await send(asked, upTo: maxProofBytes), status == 200,
+        guard let (status, told) = try? await wire.ask("/proof?nonce=\(nonce)", upTo: maxProofBytes), status == 200,
             let answer = try? JSONSerialization.jsonObject(with: told) as? [String: Any],
             let proven = answer["proof"] as? String, proof.accepts(proven, for: nonce, on: port)
         else { throw SurfaceRefusal.kernelDown }
-    }
-
-    private func request(for path: String, waiting wait: TimeInterval) throws -> URLRequest {
-        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { throw SurfaceRefusal.refused }
-        return URLRequest(url: url, timeoutInterval: wait)
-    }
-
-    private func send(_ request: URLRequest, upTo cap: Int) async throws -> (Int?, Data) {
-        var told = Data()
-        do {
-            let (bytes, response) = try await session.bytes(for: request, delegate: StayPut())
-            for try await byte in bytes {
-                guard told.count < cap else { throw SurfaceRefusal.refused }
-                told.append(byte)
-            }
-            return ((response as? HTTPURLResponse)?.statusCode, told)
-        } catch is URLError {
-            throw SurfaceRefusal.kernelDown
-        }
     }
 }
 

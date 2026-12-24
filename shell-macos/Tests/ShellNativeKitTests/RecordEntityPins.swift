@@ -1,89 +1,9 @@
-import CryptoKit
 import AppIntents
 import Foundation
 import Synchronization
 import Testing
 
 @testable import ShellNativeKit
-
-struct Told: Sendable {
-    let path: String
-    let bearer: String?
-    let body: Data
-}
-
-final class StubKernel: URLProtocol, @unchecked Sendable {
-    struct Answer: Sendable {
-        var status = 200
-        var body = Data()
-        var redirect: String?
-        var down = false
-    }
-
-    static let told = Mutex<[Told]>([])
-    static let answers = Mutex<[String: Answer]>([:])
-
-    static let key = Mutex<String?>(nil)
-
-    static func answering(
-        _ answers: [String: Answer], text: String? = nil, proving: [String]? = nil, holding: String? = nil
-    ) throws -> Surface {
-        key.withLock { $0 = holding }
-        told.withLock { $0 = [] }
-        Self.answers.withLock { $0 = answers }
-        var args: [String: Any] = ["port": 8765, "bearer": "surface-bearer"]
-        args["text_bearer"] = text
-        args["proof_keys"] = proving
-        return try Surface(args, through: [StubKernel.self])
-    }
-
-    private func proof(for url: URL) -> Answer? {
-        guard url.path == "/proof", let key = Self.key.withLock({ $0 }),
-            let nonce = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
-        else { return nil }
-        let told = Data("brain-kernel-proof-v1\n\(url.port ?? 0)\n\(nonce)".utf8)
-        let mac = HMAC<SHA256>.authenticationCode(for: told, using: SymmetricKey(data: Data(key.utf8)))
-        let hex = mac.map { String(format: "%02x", $0) }.joined()
-        return Answer(body: Data("{\"proof\":\"\(hex)\"}".utf8))
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
-
-    override func startLoading() {
-        guard let url = request.url else { return }
-        var body = Data()
-        if let stream = request.httpBodyStream {
-            stream.open()
-            var buffer = [UInt8](repeating: 0, count: 4_096)
-            while case let read = stream.read(&buffer, maxLength: buffer.count), read > 0 {
-                body.append(contentsOf: buffer[..<read])
-            }
-        }
-        let told = Told(
-            path: url.path, bearer: request.value(forHTTPHeaderField: "Authorization"), body: body)
-        Self.told.withLock { $0.append(told) }
-        let answer = proof(for: url) ?? Self.answers.withLock { $0[url.path] } ?? Answer(status: 404)
-        guard !answer.down else {
-            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
-            return
-        }
-        guard
-            let response = HTTPURLResponse(
-                url: url, statusCode: answer.status, httpVersion: "HTTP/1.1",
-                headerFields: answer.redirect.map { ["Location": $0] })
-        else { return }
-        if let redirect = answer.redirect.flatMap(URL.init(string:)) {
-            var next = request
-            next.url = redirect
-            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: answer.body)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-}
 
 func recordAnswer(_ id: Int, title: String? = "Garden plan", text: String = "[redacted]") -> [String: Any] {
     [
