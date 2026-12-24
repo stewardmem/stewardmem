@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { delimiter, dirname, join } from 'node:path';
+import { afterAll, expect, test } from 'vitest';
 import { shellRoot } from './fixtures';
 
 type PackageManifest = {
@@ -360,3 +360,309 @@ test('both bundles open a Markdown file as a viewer that never asks to be the de
 	expect(lib).toContain('if link.scheme() == "file" {');
 	expect(lib).toContain('crate::mirror::opened(app, link)');
 });
+
+const HARDENED = 'com.apple.security.hardened-process';
+const KEYS = {
+	[HARDENED]: true,
+	[`${HARDENED}.enhanced-security-version-string`]: '2',
+	[`${HARDENED}.platform-restrictions-string`]: '2',
+	[`${HARDENED}.dyld-ro`]: true
+};
+const PLACES: Record<string, string> = {
+	'brain-shell': 'Contents/MacOS/brain-shell',
+	'brain-server': 'Contents/MacOS/brain-server',
+	'brain-afm': 'Contents/Helpers/brain-afm.app/Contents/MacOS/brain-afm',
+	'shell-vision': 'Contents/MacOS/shell-vision',
+	'shell-talk': 'Contents/MacOS/shell-talk'
+};
+const PROVENANCE = 'Contents/Resources/binaries/SIDECAR_PROVENANCE.json';
+const EVIDENCE = join(shellRoot, '..', 'docs', 'MACOS_27_ENHANCED_SECURITY_EVIDENCE.md');
+const HEAD =
+	'| Program | Time without | Time with | Ratio | Memory without | Memory with | Ratio | Date | Commit | Verdict |\n|---|---|---|---|---|---|---|---|---|---|\n';
+const scratches: string[] = [];
+afterAll(() => {
+	for (const folder of scratches) rmSync(folder, { recursive: true, force: true });
+});
+
+const toolsOf = (programs: Record<string, string>): string => {
+	const folder = mkdtempSync(join(tmpdir(), 'enhanced-security-tools-'));
+	scratches.push(folder);
+	for (const [name, text] of Object.entries(programs)) writeFileSync(join(folder, name), text, { mode: 0o755 });
+	return folder;
+};
+const SIGNING = toolsOf({
+	codesign: `#!/bin/bash
+for last; do :; done
+on="$last"
+[ -d "$last" ] && case "$last" in *brain-afm.app) on="$last/Contents/MacOS/brain-afm" ;; *) on="$last/Contents/MacOS/brain-shell" ;; esac
+[ "$1" = -d ] && { [ -f "$on.ents" ] || exit 1; printf '%s\\n' "$(<"$on.ents")"; exit; }
+while [ "$1" != --entitlements ]; do shift; done
+printf '%s\\n' "$(<"$2")" > "$on.ents"
+printf '%s\\n' "\${last#"$SCRATCH/"}" >> "$SCRATCH/signed.log"
+`
+});
+const HOSTED = toolsOf({
+	cc: '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n',
+	codesign: '#!/bin/bash\nexit 0\n',
+	scp: '#!/bin/bash\nexit 0\n',
+	ssh: `#!/bin/bash
+asked="$*"
+case "$asked" in
+  *mktemp*) echo /tmp/sm-es.abc; exit ;;
+  *"rm -rf"*) echo "$asked" >> "$SCRATCH/removed"; exit ;;
+  *DiagnosticReports*) echo '{"app_name":"x"}'
+    echo '{"faultingThread":0,"threads":[{"frames":[{"imageIndex":0,"symbol":"guard_object_check","imageOffset":9}]}],"usedImages":[{"name":"libsystem_malloc.dylib"}]}'
+    exit ;;
+esac
+printf '%s\\n' "$(</dev/stdin)" > "$SCRATCH/task-\${asked##*/}"
+side=baseline; case "$asked" in */variant/*) side=variant ;; esac
+mapfile() { lines=(); while IFS= read -r line; do lines+=("$line"); done < "$1"; }
+mapfile "$SCRATCH/$side"
+printf '%s\\n' "\${lines[@]:1}" "\${lines[0]}" | { rest=(); while IFS= read -r line; do [ -n "$line" ] && rest+=("$line"); done; printf '%s\\n' "\${rest[@]}" > "$SCRATCH/$side"; }
+[ "\${lines[0]}" = died ] && exit 1
+set -- \${lines[0]}
+printf '        %s real         0.10 user         0.05 sys\\n            %s  peak memory footprint\\n' "$1" "$2"
+`
+});
+
+const plistOf = (keys: Record<string, unknown>): string =>
+	`<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${Object.entries(keys)
+		.map(([key, value]) => {
+			const written = value === true ? '<true/>' : typeof value === 'number' ? `<integer>${value}</integer>` : `<string>${String(value)}</string>`;
+			return `<key>${key}</key>${written}`;
+		})
+		.join('')}</dict></plist>\n`;
+
+function rowOf(program: string, cells: { time?: [string, string]; memory?: [string, string]; verdict: string }): string {
+	const [t1, t2] = cells.time ?? ['-', '-'];
+	const [m1, m2] = cells.memory ?? ['-', '-'];
+	return `| ${program} | ${t1} | ${t2} | - | ${m1} | ${m2} | - | 2026-12-24 | abc1234 | ${cells.verdict} |\n`;
+}
+const KEPT = { time: ['10.00', '10.40'] as [string, string], memory: ['100.0', '110.0'] as [string, string], verdict: 'keeps' };
+const REFUSED = { time: ['10.00', '11.50'] as [string, string], memory: ['100.0', '110.0'] as [string, string], verdict: 'left out: time 1.150, memory 1.100' };
+
+function hardened(carried: Record<string, Record<string, unknown>>, rows = '', extra: string[] = []) {
+	const root = mkdtempSync(join(tmpdir(), 'enhanced-security-'));
+	scratches.push(root);
+	const app = join(root, 'StewardMem.app');
+	const put = (path: string, text: string, mode = 0o644): string => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, text);
+		chmodSync(path, mode);
+		return path;
+	};
+	for (const place of [...Object.values(PLACES), ...extra]) {
+		put(join(app, place), 'program', 0o755);
+		put(join(app, `${place}.ents`), plistOf({ 'com.apple.security.app-sandbox': true }));
+	}
+	for (const [place, keys] of Object.entries(carried)) {
+		put(join(app, `${PLACES[place] ?? place}.ents`), plistOf({ 'com.apple.security.app-sandbox': true, ...keys }));
+	}
+	put(join(app, PROVENANCE), JSON.stringify({ kernel_commit: 'abc1234def5678900000' }));
+	const evidence = put(join(root, 'evidence.md'), `# Evidence\n\n${HEAD}${rows}\nAfter.\n`);
+	const signed = join(root, 'signed.log');
+	const run = (args: string[], tools = SIGNING) =>
+		spawnSync('bash', [join(shellRoot, '..', 'scripts', 'enhanced-security.sh'), ...args], {
+			encoding: 'utf8',
+			env: { ...process.env, SCRATCH: root, PATH: `${tools}${delimiter}${process.env['PATH'] ?? ''}` }
+		});
+	return {
+		app,
+		root,
+		put,
+		run,
+		evidence,
+		signed: () => (existsSync(signed) ? readFileSync(signed, 'utf8').trim().split('\n') : []),
+		carries: (program: string) => readFileSync(join(app, `${PLACES[program] ?? program}.ents`), 'utf8'),
+		check: () => run(['entitlements', '--app', app, '--evidence', evidence])
+	};
+}
+
+test('the_enhanced_security_keys_match_the_verdict', () => {
+	const none = hardened({});
+	expect(none.check().status, none.check().stderr).toBe(0);
+
+	const kept = hardened({ 'brain-server': KEYS }, rowOf('brain-server', KEPT));
+	const said = kept.check();
+	expect(said.status, said.stderr).toBe(0);
+	expect(said.stdout).toContain('brain-server: ');
+	for (const key of Object.keys(KEYS)) expect(said.stdout).toContain(key);
+	expect(said.stdout).toContain('brain-afm: none of the keys');
+
+	const wrong: [string, ReturnType<typeof hardened>][] = [
+		['no row', hardened({ 'brain-server': KEYS })],
+		["another program's row", hardened({ 'shell-talk': KEYS }, rowOf('brain-server', KEPT))],
+		['refused keys', hardened({ 'brain-server': KEYS }, rowOf('brain-server', REFUSED))],
+		['a verdict without a number', hardened({ 'brain-server': KEYS }, rowOf('brain-server', { verdict: 'keeps' }))],
+		[
+			'a verdict its numbers do not give',
+			hardened({ 'brain-server': KEYS }, rowOf('brain-server', { ...REFUSED, verdict: 'keeps' }))
+		],
+		['one key of four', hardened({ 'brain-server': { [HARDENED]: true } }, rowOf('brain-server', KEPT))],
+		[
+			'the spelling Xcode calls superseded',
+			hardened(
+				{ 'brain-server': { ...KEYS, [`${HARDENED}.enhanced-security-version`]: 2 } },
+				rowOf('brain-server', KEPT)
+			)
+		],
+		[
+			'the key that turns guard objects off',
+			hardened({ 'brain-server': { ...KEYS, [`${HARDENED}.no-guard-objects`]: true } }, rowOf('brain-server', KEPT))
+		],
+		['a kept verdict the build ignored', hardened({}, rowOf('brain-server', KEPT))]
+	];
+	for (const [why, bundle] of wrong) {
+		const { status, stderr } = bundle.check();
+		expect(status, why).toBe(1);
+		expect(stderr, why).toContain('enhanced_security_unmeasured');
+	}
+	const jobs = 'Contents/PlugIns/StewardMemJobs.appex/Contents/MacOS/StewardMemJobs';
+	const extension = hardened({ [jobs]: KEYS }, '', [jobs]).check();
+	expect(extension.status).toBe(1);
+	expect(extension.stderr).toContain('enhanced_security_unmeasured: StewardMemJobs');
+});
+
+test('the_verdict_comes_from_the_numbers', () => {
+	const cases: [Parameters<typeof rowOf>[1], string][] = [
+		[{ time: ['10.00', '11.00'], memory: ['100.0', '125.0'], verdict: '-' }, 'keeps'],
+		[{ time: ['10.00', '9.00'], memory: ['100.0', '90.0'], verdict: '-' }, 'keeps'],
+		[{ time: ['10.00', '11.01'], memory: ['100.0', '100.0'], verdict: 'keeps' }, 'left out: time 1.101, memory 1.000'],
+		[{ time: ['10.00', '10.00'], memory: ['100.0', '125.1'], verdict: 'keeps' }, 'left out: time 1.000, memory 1.251'],
+		[{ time: ['10.00', 'died: free (libsystem)'], memory: ['100.0', '-'], verdict: 'keeps' }, 'left out: died: free (libsystem)'],
+		[{ verdict: 'keeps' }, 'not measured'],
+		[{ time: ['0', '1.00'], memory: ['100.0', '100.0'], verdict: 'keeps' }, 'not measured']
+	];
+	for (const [cells, verdict] of cases) {
+		const bundle = hardened({}, rowOf('brain-server', cells) + rowOf('shell-talk', KEPT));
+		const ran = bundle.run(['verdict', '--evidence', bundle.evidence]);
+		expect(ran.status, ran.stderr).toBe(0);
+		const text = readFileSync(bundle.evidence, 'utf8');
+		expect(text).toContain(rowOf('brain-server', { ...cells, verdict }));
+		expect(text).toContain(rowOf('shell-talk', KEPT));
+		expect(text.startsWith('# Evidence\n')).toBe(true);
+		expect(text.endsWith('\nAfter.\n')).toBe(true);
+	}
+});
+
+test('a_normal_build_is_signed_as_before_and_a_measuring_build_is_never_packaged', () => {
+	const today = hardened({}, readFileSync(EVIDENCE, 'utf8').split('\n').filter((line) => /^\| [a-z]+-[a-z]+ \|/.test(line)).join('\n') + '\n');
+	const apply = (bundle: ReturnType<typeof hardened>, ...more: string[]) =>
+		bundle.run(['apply', '--app', bundle.app, '--sign', 'Test Identity', '--evidence', bundle.evidence, ...more]);
+	expect(apply(today).status).toBe(0);
+	expect(today.signed()).toEqual([]);
+
+	const one = hardened({}, rowOf('shell-vision', KEPT) + rowOf('brain-server', REFUSED));
+	expect(apply(one).status).toBe(0);
+	expect(one.signed()).toEqual(['StewardMem.app/Contents/MacOS/shell-vision', 'StewardMem.app']);
+	expect(one.carries('brain-server')).not.toContain(HARDENED);
+	expect(one.carries('brain-shell')).not.toContain(HARDENED);
+	expect(one.check().status).toBe(0);
+
+	const all = hardened({});
+	expect(apply(all, '--measuring').status).toBe(0);
+	expect(all.signed()).toEqual([
+		'StewardMem.app/Contents/MacOS/brain-server',
+		'StewardMem.app/Contents/Helpers/brain-afm.app',
+		'StewardMem.app/Contents/MacOS/shell-vision',
+		'StewardMem.app/Contents/MacOS/shell-talk',
+		'StewardMem.app'
+	]);
+	for (const program of Object.keys(PLACES)) {
+		for (const key of Object.keys(KEYS)) expect(all.carries(program), program).toContain(`<key>${key}</key>`);
+		expect(all.carries(program), program).toContain('com.apple.security.app-sandbox');
+		expect(all.carries(program), program).not.toContain('no-guard-objects');
+	}
+	expect(all.check().status).toBe(1);
+
+	const lane = readFileSync(join(shellRoot, '..', 'scripts', 'release-app-store.sh'), 'utf8');
+	const at = (text: string): number => {
+		expect(lane.split(text), text).toHaveLength(2);
+		return lane.indexOf(text);
+	};
+	expect(lane).toContain('--enhanced-security) ENHANCED_SECURITY=1; shift ;;');
+	const applied = at('\nscripts/enhanced-security.sh apply --app "$APP" --sign "$IDENTITY_NAME" ${MEASURING[@]+"${MEASURING[@]}"} \\\n  --evidence docs/MACOS_27_ENHANCED_SECURITY_EVIDENCE.md \\\n  || fail ');
+	const checked = at('\nscripts/enhanced-security.sh entitlements --app "$APP" --evidence docs/MACOS_27_ENHANCED_SECURITY_EVIDENCE.md \\\n  || fail ');
+	const stopped = at('\nif [[ "$ENHANCED_SECURITY" == "1" ]]; then\n');
+	expect(applied).toBeGreaterThan(lane.lastIndexOf('\ncodesign --force'));
+	expect(applied).toBeLessThan(lane.indexOf('\nnode shell/scripts/privacy-manifest.mjs scan'));
+	expect(stopped).toBeGreaterThan(applied);
+	expect(lane.slice(stopped, checked)).toMatch(/\n {2}exit 0\nfi$/);
+	expect(checked).toBeLessThan(lane.indexOf('\nproductbuild --component'));
+});
+
+test('the_evidence_rows_name_all_five_binaries', () => {
+	const text = readFileSync(EVIDENCE, 'utf8');
+	const rows = text.split('\n').filter((line) => /^\| [a-z]+-[a-z]+ \|/.test(line));
+	const store = JSON.parse(readFileSync(join(shellRoot, 'src-tauri', 'tauri.appstore.conf.json'), 'utf8')) as {
+		bundle: { externalBin: string[] };
+	};
+	const shipped = ['brain-shell', ...store.bundle.externalBin.map((bin) => bin.replace(/^.*\//, ''))];
+	expect(rows.map((row) => row.split(' | ')[0]?.replace('| ', ''))).toEqual(shipped);
+	expect(Object.keys(PLACES).sort()).toEqual([...shipped].sort());
+	expect(text).toContain(HEAD);
+	for (const file of ['Entitlements', 'Entitlements-sidecar', 'Entitlements-afm-helper', 'Entitlements-extension']) {
+		expect(readFileSync(join(shellRoot, 'src-tauri', `${file}.plist`), 'utf8')).not.toContain(`<key>${HARDENED}`);
+	}
+	const measured = rows.filter((row) => !row.endsWith('| not measured |'));
+	if (measured.length === 0) expect(text).toContain('No program has been measured yet.');
+	for (const program of shipped) expect(text).toContain(`- \`${program}\`: `);
+	const again = hardened({}, `${rows.join('\n')}\n`);
+	expect(again.run(['verdict', '--evidence', again.evidence]).status).toBe(0);
+	expect(readFileSync(again.evidence, 'utf8')).toContain(rows.join('\n'));
+});
+
+test('a_measurement_writes_what_the_host_answered', () => {
+	const measure = (answers: { baseline: string[]; variant: string[] }, ...only: string[]) => {
+		const bundle = hardened({}, Object.keys(PLACES).map((program) => rowOf(program, { verdict: 'not measured' })).join(''));
+		const { root, put } = bundle;
+		for (const side of ['baseline', 'variant'] as const) put(join(root, side), `${answers[side].join('\n')}\n`);
+		const ran = bundle.run(['measure', '--baseline', bundle.app, '--variant', bundle.app, '--host', 'person@192.0.2.7', '--out', bundle.evidence, ...only], HOSTED);
+		return { ...ran, root, text: readFileSync(bundle.evidence, 'utf8'), removed: existsSync(join(root, 'removed')) };
+	};
+	const good = measure({ baseline: ['10.00 104857600'], variant: ['10.50 110100480'] });
+	expect(good.status, good.stderr).toBe(0);
+	for (const program of Object.keys(PLACES)) {
+		expect(good.text).toMatch(
+			new RegExp(`\\| ${program} \\| 10\\.00 \\| 10\\.50 \\| 1\\.050 \\| 100\\.0 \\| 105\\.0 \\| 1\\.050 \\| \\d{4}-\\d\\d-\\d\\d \\| abc1234d \\| not judged \\|`)
+		);
+	}
+	expect(good.removed).toBe(true);
+	for (const program of Object.keys(PLACES)) {
+		const task = join(good.root, `task-${program}`);
+		expect(spawnSync('bash', ['-n', task], { encoding: 'utf8' }).stderr, program).toBe('');
+		expect(readFileSync(task, 'utf8'), program).not.toMatch(/capabilities|8765\b(?<!18765|28765|38765)/);
+	}
+
+	const dies = measure({ baseline: ['10.00 104857600'], variant: ['died'] }, '--program', 'brain-server');
+	expect(dies.status, dies.stderr).toBe(0);
+	expect(dies.text).toContain(rowOf('shell-talk', { verdict: 'not measured' }));
+	expect(dies.text).toContain('| brain-server | 10.00 | died: guard_object_check (libsystem_malloc.dylib) | - | 100.0 | - | - |');
+
+	const late = measure({ baseline: ['10.00 104857600', '10.00 104857600', '10.00 104857600', '10.00 104857600', 'died'], variant: ['10.00 104857600'] }, '--program', 'brain-shell');
+	expect(late.status).toBe(1);
+	expect(late.stderr).toContain('enhanced_security_baseline_died: brain-shell');
+	const unsteady = measure({ baseline: ['10.00 104857600', '10.60 104857600'], variant: ['10.00 104857600'] }, '--program', 'brain-shell');
+	expect(unsteady.status).toBe(1);
+	expect(unsteady.stderr).toContain('enhanced_security_unsteady: brain-shell');
+	const broken = measure({ baseline: ['died'], variant: ['10.00 104857600'] }, '--program', 'brain-shell');
+	expect(broken.status).toBe(1);
+	expect(broken.stderr).toContain('enhanced_security_baseline_died: brain-shell');
+	for (const refused of [unsteady, broken, late]) {
+		expect(refused.text).not.toContain('10.00');
+		expect(refused.removed).toBe(true);
+	}
+	const bundle = hardened({});
+	const later = hardened({});
+	later.put(join(later.app, PROVENANCE), JSON.stringify({ kernel_commit: 'fff1234def5678900000' }));
+	const mixed = bundle.run(['measure', '--baseline', bundle.app, '--variant', later.app, '--host', 'person@192.0.2.7', '--out', bundle.evidence]);
+	expect(mixed.status).toBe(1);
+	expect(mixed.stderr).toContain('enhanced_security_argument_invalid: the two apps are of two commits');
+	for (const host of ['person@host; touch x', '-oProxyCommand=x@y', 'nohost']) {
+		const ran = bundle.run(['measure', '--baseline', bundle.app, '--variant', bundle.app, '--host', host, '--out', bundle.evidence]);
+		expect(ran.status, host).toBe(1);
+		expect(ran.stderr, host).toContain('enhanced_security_argument_invalid');
+	}
+	const unknown = bundle.run(['measure', '--program', 'gjc']);
+	expect(unknown.stderr).toContain('enhanced_security_argument_invalid: no program gjc');
+}, 30_000);

@@ -69,6 +69,7 @@ API_ISSUER=""
 API_KEY=""
 BUILD_NUMBER_OVERRIDE=""
 DRY_RUN=0
+ENHANCED_SECURITY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2 ;;
@@ -89,7 +90,8 @@ while [[ $# -gt 0 ]]; do
     # version+build pair, so an override must never reuse a processed number.
     --build-number) BUILD_NUMBER_OVERRIDE="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    *) echo "usage: $0 --profile <embedded.provisionprofile> --helper-profile <StewardMem_MAS_AFM.provisionprofile> [--api-issuer <id> --api-key <keyid>] [--build-number <n>] [--dry-run]" >&2; exit 2 ;;
+    --enhanced-security) ENHANCED_SECURITY=1; shift ;;
+    *) echo "usage: $0 --profile <embedded.provisionprofile> --helper-profile <StewardMem_MAS_AFM.provisionprofile> [--api-issuer <id> --api-key <keyid>] [--build-number <n>] [--dry-run] [--enhanced-security]" >&2; exit 2 ;;
   esac
 done
 
@@ -394,6 +396,11 @@ codesign --force --options runtime --timestamp \
   --entitlements shell/src-tauri/Entitlements.plist \
   --sign "$IDENTITY_NAME" "$APP" \
   || fail "the bundle could not be re-sealed after the nested re-sign."
+MEASURING=()
+[[ "$ENHANCED_SECURITY" == "1" ]] && MEASURING=(--measuring)
+scripts/enhanced-security.sh apply --app "$APP" --sign "$IDENTITY_NAME" ${MEASURING[@]+"${MEASURING[@]}"} \
+  --evidence docs/MACOS_27_ENHANCED_SECURITY_EVIDENCE.md \
+  || fail "the Enhanced Security keys could not be signed in (named above)."
 echo ">> nested executables re-signed: app-sandbox + inherit, NO application-identifier (ITMS-90885)"
 echo ">> brain-afm helper app signed: app-sandbox + inherit + the PCC key, under its own profile"
 
@@ -518,6 +525,14 @@ for f in "${NESTED_BINS[@]}"; do
   codesign -d --entitlements - "$f" 2>/dev/null | grep "$PCC_KEY" >/dev/null \
     && fail "the nested executable $(basename "$f") carries the PCC key — a bare nested executable claiming it is killed at launch; it belongs to the brain-afm helper alone."
 done
+
+if [[ "$ENHANCED_SECURITY" == "1" ]]; then
+  scripts/enhanced-security.sh entitlements --app "$APP"
+  echo ">> a measuring build: $APP. It is not packaged and not uploaded."
+  exit 0
+fi
+scripts/enhanced-security.sh entitlements --app "$APP" --evidence docs/MACOS_27_ENHANCED_SECURITY_EVIDENCE.md \
+  || fail "a program carries Enhanced Security keys that its measurement does not allow (named above)."
 
 echo ">> the MAS edition's shape is green: sandboxed, updater-free, manifest present."
 

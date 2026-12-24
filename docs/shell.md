@@ -600,6 +600,12 @@ never from a file. Three things are not noticed: another build signed by the
 same team, a file changed between the question and the start, and a kernel that
 launchd starts at login while the app is closed.
 
+Apple's Enhanced Security keys can make a program harder to attack, and can make
+it slower. No program of the app carries them today. The App Store lane gives a
+program these keys only after it was measured with and without them, and refuses
+a build that says otherwise (`enhanced_security_unmeasured`). The bounds and the
+rows are in [the measurements](MACOS_27_ENHANCED_SECURITY_EVIDENCE.md).
+
 ## The menu bar and `stewardmem://` links
 
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
