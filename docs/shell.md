@@ -299,7 +299,8 @@ by the macOS version says what to expect (from 27.3, macOS may offer to limit
 StewardMem to folders you choose, and choosing folders is the right answer),
 and **Open Privacy & Security** opens that pane through `open_external_url`,
 which admits `x-apple.systempreferences:com.apple.preference.security?Privacy`
-by its whole text and no other System Settings link. Below the list the permission
+by its whole text and no other System Settings link. **Privacy policy** opens
+<https://stewardmem.com/privacy> in the browser. Below the list the permission
 receipt is shown as it stands (`permission_receipt`): what each process reads,
 writes, connects to and asks macOS for. Settings › Advanced › **Projects
 StewardMem may change** lists the `coding` grants the same way, with **Add a

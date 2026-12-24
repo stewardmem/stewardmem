@@ -131,7 +131,7 @@
 			],
 			"connects": [
 				"huggingface.co, for a chat model that is not yet on this Mac",
-				"Apple's Private Cloud Compute, through the system's own model framework, when the person allows it"
+				"store channel: Apple's Private Cloud Compute, through the system's own model framework, when a conversation is too long for the on-device model"
 			],
 			"privacy_api": [],
 			"required_reason_api": [

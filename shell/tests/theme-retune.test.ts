@@ -632,6 +632,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.privacy.steps.chosen': 'law',
 	'settings.privacy.steps.limit': 'law',
 	'settings.privacy.open': 'hint',
+	'settings.privacy.policy': 'hint',
 	'settings.privacy.receipt.heading': 'verdict',
 	'settings.privacy.receipt.reads': 'label',
 	'settings.privacy.receipt.writes': 'label',

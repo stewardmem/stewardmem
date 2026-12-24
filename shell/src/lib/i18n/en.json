@@ -709,6 +709,7 @@
   "settings.privacy.steps.chosen": "StewardMem reads only the folders you choose. Open System Settings to see them, under Privacy & Security.",
   "settings.privacy.steps.limit": "macOS may offer to limit StewardMem to folders you choose. Choosing folders is the right answer: StewardMem reads those folders and nothing else.",
   "settings.privacy.open": "Open Privacy & Security",
+  "settings.privacy.policy": "Privacy policy",
   "settings.privacy.receipt.heading": "What each part reads, writes and connects to",
   "settings.privacy.receipt.reads": "Reads",
   "settings.privacy.receipt.writes": "Writes",

@@ -16,16 +16,17 @@
 	};
 
 	const PANE = 'x-apple.systempreferences:com.apple.preference.security?Privacy';
+	const PRIVACY_POLICY_URL = 'https://stewardmem.com/privacy';
 
 	let channel = $state<BuildChannel | null>(null);
 	let step = $state<PrivacyStep | null>(null);
 	let unopened = $state('');
 	let receipt = $state<ReceiptRow[]>([]);
 
-	async function openPane() {
+	async function open(url: string) {
 		unopened = '';
 		try {
-			await ask('open_external_url', { url: PANE });
+			await ask('open_external_url', { url });
 		} catch (error) {
 			unopened = String(error);
 		}
@@ -36,6 +37,12 @@
 		if (channel !== 'pwa') step = privacyStep((await platformCapabilities()).os_version);
 		receipt = (await native<{ rows: ReceiptRow[] }>('permission_receipt'))?.rows ?? [];
 	});
+
+	function openPolicy(event: MouseEvent) {
+		if (channel === 'pwa') return;
+		event.preventDefault();
+		void open(PRIVACY_POLICY_URL);
+	}
 
 	const parts = (row: ReceiptRow) => [
 		{ label: m['settings.privacy.receipt.reads'](), items: row.reads },
@@ -53,13 +60,18 @@
 			{step === '27.3' ? m['settings.privacy.steps.limit']() : m['settings.privacy.steps.chosen']()}
 		</p>
 		<div>
-			<button type="button" class="text-sm" onclick={openPane} data-testid="settings-privacy-open">
+			<button type="button" class="text-sm" onclick={() => open(PANE)} data-testid="settings-privacy-open">
 				{m['settings.privacy.open']()}
 			</button>
 		</div>
-		{#if unopened}
-			<p class="text-sm text-destructive">{m['settings.grants.refused']({ reason: unopened })}</p>
-		{/if}
+	{/if}
+	<div>
+		<a class="text-sm underline" href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer" onclick={openPolicy}>
+			{m['settings.privacy.policy']()}
+		</a>
+	</div>
+	{#if unopened}
+		<p class="text-sm text-destructive">{m['settings.grants.refused']({ reason: unopened })}</p>
 	{/if}
 	<GrantList
 		kinds={['workspace', 'export']}

@@ -32,6 +32,7 @@ const core = vi.hoisted(() => ({
 	channel: 'direct' as string,
 	os: '27.3',
 	calls: [] as string[],
+	refuse: '',
 	receipt: null as unknown
 }));
 
@@ -50,7 +51,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return null;
 		}
 		if (command === 'pick_folder') return null;
-		if (command === 'open_external_url') return null;
+		if (command === 'open_external_url') {
+			if (core.refuse) throw core.refuse;
+			return null;
+		}
 		throw new Error(`unexpected command ${command}`);
 	})
 }));
@@ -120,6 +124,7 @@ beforeEach(() => {
 	core.calls.length = 0;
 	core.channel = 'direct';
 	core.os = '27.3';
+	core.refuse = '';
 	core.receipt = receipt;
 });
 
@@ -229,6 +234,47 @@ describe('what StewardMem can read, and what it may change', () => {
 		expect(core.calls.filter((call) => call.startsWith('open_external_url'))).toEqual([
 			'open_external_url:x-apple.systempreferences:com.apple.preference.security?Privacy'
 		]);
+	});
+
+	test('the_privacy_policy_is_one_link_on_every_edition', async () => {
+		const policy = 'https://stewardmem.com/privacy';
+		const user = userEvent.setup();
+		for (const channel of ['direct', 'mas'] as const) {
+			core.channel = channel;
+			core.calls.length = 0;
+			const app = render(PrivacySection);
+			const link = await screen.findByRole('link', { name: 'settings.privacy.policy' });
+			expect(link.getAttribute('href')).toBe(policy);
+			const clicked = vi.fn((event: Event) => event.defaultPrevented);
+			document.addEventListener('click', clicked, { once: true });
+			await user.click(link);
+			expect(clicked).toHaveReturnedWith(true);
+			expect(core.calls.filter((call) => call.startsWith('open_external_url'))).toEqual([
+				`open_external_url:${policy}`
+			]);
+			app.unmount();
+		}
+		delete (globalThis as Record<string, unknown>)['__TAURI_INTERNALS__'];
+		core.calls.length = 0;
+		render(PrivacySection);
+		const link = await screen.findByRole('link', { name: 'settings.privacy.policy' });
+		expect(link.getAttribute('target')).toBe('_blank');
+		expect(link.getAttribute('rel')).toContain('noreferrer');
+		link.addEventListener('click', (event) => {
+			expect(event.defaultPrevented).toBe(false);
+			event.preventDefault();
+		});
+		await user.click(link);
+		expect(core.calls).toEqual([]);
+		expect(codeOf('privacy-section.svelte').split(policy)).toHaveLength(2);
+	});
+
+	test('a_link_that_did_not_open_says_why', async () => {
+		core.refuse = 'chat_link_open_failed: no browser';
+		const user = userEvent.setup();
+		render(PrivacySection);
+		await user.click(await screen.findByRole('link', { name: 'settings.privacy.policy' }));
+		await screen.findByText('settings.grants.refused chat_link_open_failed: no browser');
 	});
 
 	test('a_browser_shows_no_steps_and_no_screen_names_the_dead_anchor', async () => {
