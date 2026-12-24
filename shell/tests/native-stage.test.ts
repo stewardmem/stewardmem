@@ -394,11 +394,17 @@ describe('the status of a running job', () => {
 		const source = readFileSync(join(kernelRoot, 'shell-macos/Sources/JobsWidget/JobsWidget.swift'), 'utf8');
 		const asked = [...source.matchAll(/"(jobs\.[\w.]+)"/g)].map(([, key]) => key ?? '');
 		expect(asked.length).toBeGreaterThan(1);
+		const drawn = source.slice(source.indexOf('private var words'), source.indexOf('var symbol'));
+		expect(drawn).toContain('Text(verbatim: phase)');
+		expect(drawn).toContain('format: format, phase, content.done, content.total');
+		expect(drawn).not.toContain('content.phase');
 		for (const locale of ['de', 'en', 'es', 'fr', 'nl']) {
 			const said = read(join(made, `Contents/Resources/${locale}.lproj/Localizable.strings`));
 			const app = JSON.parse(readFileSync(join(shellRoot, `src/lib/i18n/${locale}.json`), 'utf8')) as Record<string, string>;
 			const states = ['running', 'waiting_approval', 'completed', 'failed'].map((state) => `jobs.state.${state}`);
-			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.stale', ...states]) {
+			const phases = Object.keys(app).filter((key) => key.startsWith('jobs.phase.'));
+			expect(phases).toHaveLength(6);
+			for (const key of ['jobs.kind.coding', 'jobs.kind.import', 'jobs.kind.reindex', 'jobs.stale', ...states, ...phases]) {
 				expect(said[key], `${locale} ${key}`).toBe(app[key]);
 			}
 			expect(said['jobs.progress']).toMatch(/^%1\$@ ?: %2\$lld \p{L}+ %3\$lld$/u);

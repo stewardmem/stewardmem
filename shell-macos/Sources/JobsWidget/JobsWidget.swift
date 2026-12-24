@@ -68,11 +68,16 @@ struct JobView {
         }
     }
 
+    private var phase: String {
+        let working = NSLocalizedString("jobs.phase.working", comment: "")
+        return NSLocalizedString("jobs.phase." + content.phase, value: working, comment: "")
+    }
+
     private var words: Text {
         if let state { return state }
-        guard share != nil else { return Text(verbatim: content.phase) }
+        guard share != nil else { return Text(verbatim: phase) }
         let format = NSLocalizedString("jobs.progress", comment: "")
-        return Text(verbatim: String(format: format, content.phase, content.done, content.total))
+        return Text(verbatim: String(format: format, phase, content.done, content.total))
     }
 
     var symbol: some View {
