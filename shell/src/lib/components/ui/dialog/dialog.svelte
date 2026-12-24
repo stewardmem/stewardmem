@@ -48,7 +48,7 @@
 	// mergeProps (not a raw spread) keeps the machine's button props and the
 	// design-system props in one object without the union TS cannot reduce.
 	const closeProps = $derived(
-		mergeProps([api.getCloseTriggerProps(), { variant: 'ghost', size: 'icon-sm', class: 'absolute top-4 right-4' }])
+		mergeProps(api.getCloseTriggerProps(), { variant: 'ghost', size: 'icon-sm', class: 'absolute top-4 right-4' })
 	);
 </script>
 
@@ -87,7 +87,7 @@
 			     mousedown target — hence it rides BOTH the strip and the
 			     title; the strip holds NO interactive children. -->
 			<div
-				class="-mx-6 -mt-6 mb-4 flex items-center justify-between px-6 pb-2 pt-6"
+				class="-mx-6 -my-6 flex items-center justify-between pt-6 pr-[calc(var(--control-icon-sm)+1.25rem)] pl-6"
 				data-tauri-drag-region
 			>
 				<h2
