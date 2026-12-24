@@ -120,8 +120,61 @@ private func real(_ path: String?) -> String? {
         #expect(again["stopped"] as? Bool == false)
     }
 
+    @Test func read_only_grant_starts_access() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func stored(_ more: [String: Any]) throws -> String {
+            let answer = call("bookmark.store", try object(more.merging(["path": folder.path]) { $1 })).answer
+            return try #require((answer["value"] as? [String: Any])?["bookmark"] as? String)
+        }
+        let reading = try stored(["readOnly": true])
+        let changing = try stored(["readOnly": false])
+        #expect(try stored([:]) == changing)
+        #expect(try stored(["readOnly": true]) == reading)
+        #expect(reading != changing)
+        for bookmark in [reading, changing] {
+            let id = UUID().uuidString.lowercased()
+            let started = try #require(
+                call("access.start", try object(["id": id, "bookmark": bookmark])).answer["value"] as? [String: Any])
+            #expect(real(started["path"] as? String) == real(folder.path))
+            #expect(started["started"] as? Bool == true)
+            let given = call("access.give_back", try object(["path": folder.path])).answer
+            #expect((given["value"] as? [String: Any])?["held"] as? Int == 1)
+            let stopped = call("access.stop", try object(["id": id])).answer["value"] as? [String: Any]
+            #expect(stopped?["stopped"] as? Bool == true)
+        }
+        let nothing = call("access.give_back", try object(["path": folder.path])).answer
+        #expect((nothing["value"] as? [String: Any])?["held"] as? Int == 0)
+    }
+
+    @Test func the_panels_access_is_stopped_while_no_other_access_to_that_folder_runs() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let alias = folder.appendingPathExtension("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+        defer { try? FileManager.default.removeItem(at: alias) }
+        let inside = folder.appendingPathComponent("inside", isDirectory: true)
+        for (starts, left) in [(true, ["inside", "same"]), (false, ["inside"])] {
+            var held = ["same": folder, "inside": inside]
+            var told: [String] = []
+            let count = giveBack(
+                alias, &held, stop: { told.append("stop \($0.lastPathComponent)") },
+                start: { told.append("start \($0.lastPathComponent)"); return starts })
+            #expect(count == 1)
+            #expect(
+                told == [
+                    "stop \(folder.lastPathComponent)", "stop \(alias.lastPathComponent)",
+                    "start \(folder.lastPathComponent)",
+                ])
+            #expect(held.keys.sorted() == left)
+        }
+    }
+
     @Test func bookmark_arguments_are_refused_by_name() throws {
         let wrong: [(String, [String: Any])] = [
+            ("access.give_back", [:]),
+            ("access.give_back", ["path": "relative/folder"]),
+            ("bookmark.store", ["path": "/", "readOnly": "yes"]),
             ("bookmark.store", [:]),
             ("bookmark.store", ["path": "relative/folder"]),
             ("bookmark.store", ["path": "/" + String(repeating: "a", count: 5_000)]),

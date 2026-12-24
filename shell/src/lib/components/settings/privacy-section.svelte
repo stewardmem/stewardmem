@@ -80,7 +80,11 @@
 		empty={m['settings.import.folders.none']()}
 		testid="settings-privacy"
 	/>
-	{#if channel === 'mas'}
+	{#if channel === 'direct'}
+		<p class="text-xs text-muted-foreground" data-testid="settings-privacy-not-enforced">
+			{m['settings.privacy.notEnforced']()}
+		</p>
+	{:else if channel === 'mas'}
 		<p class="text-xs text-muted-foreground" data-testid="settings-privacy-store-only">
 			{m['settings.privacy.storeOnly']()}
 		</p>

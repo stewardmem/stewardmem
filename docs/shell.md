@@ -314,13 +314,39 @@ holds two file entitlements and no others: `files.user-selected.read-write`
 and `files.bookmarks.app-scope` (the store lane fails on any other
 `com.apple.security.files.*` key). When the person picks a folder there, the
 core keeps a security-scoped bookmark of it beside its note
-(`grants/<id>.bookmark`, mode 0600). Each time the kernel starts, the core
-starts access for every live grant it made; a bookmark that is missing or no
-longer resolves to the grant's folder is refused as `grant_bookmark_stale`
-and logged, never used. **Remove** deletes the bookmark with the note and
-stops the access. The kit carries this as four operations:
-`bookmark.store`, `bookmark.resolve`, `access.start` and `access.stop`.
-Importing a folder stays on the direct download.
+(`grants/<id>.bookmark`, mode 0600). The grant's kind decides what the bookmark
+gives: only reading for `workspace` (a folder picked for reading; the file then
+starts with `read-only:`), reading and writing for `export` and `coding`. The
+folder panel itself always gives reading and writing. So when the pick is over,
+also when the kernel refused the folder, the core gives the panel's access back
+and starts the bookmark's in its place. macOS counts this access by folder, so
+the core stops what it already holds on that folder for a moment and starts it
+again.
+
+Each time the kernel starts, the core starts access for every live grant it
+made; a bookmark that is missing or no longer resolves to the grant's folder is
+refused as `grant_bookmark_stale` and logged, never used. A bookmark kept by an
+older version still starts. For `export` and `coding` it gives what it gave. For
+`workspace` it could also write: the core starts it once, keeps a read-only
+bookmark in its place and starts that one. **Remove** deletes the bookmark with
+the note and stops the access. The kit carries this as five operations:
+`bookmark.store`, `bookmark.resolve`, `access.start`, `access.stop` and
+`access.give_back`. Importing a folder stays on the direct download, and the
+store edition's screens ask only for projects, so today it has no folder picked
+for reading.
+
+The read-only mark has a limit. The app and its kernel share one sandbox, so a
+folder is read-only only while nothing in the app holds a wider access to it.
+Nothing in the store edition refuses two grants of different kinds on one
+folder, or on a folder and one inside it. macOS then allows whatever either of
+them allows. A folder picked for reading that is also a project can be changed.
+A project inside it can be changed, and the rest of it cannot. A project around
+it makes all of it changeable. When the project is removed, the folder is
+read-only again at once. A single file picked in a panel, such as a PDF, is also
+open to the app for writing until the app quits, wherever the file lies.
+
+The direct download has no sandbox. macOS does not enforce the mark there, and
+**What StewardMem can read** says so.
 
 ### A copy of the records as files
 

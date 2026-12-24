@@ -20,6 +20,8 @@ const LEDGER: &str = "grants";
 const OWN_SUFFIX: &str = ".grant";
 const BOOKMARK_SUFFIX: &str = ".bookmark";
 #[cfg(any(test, feature = "mas"))]
+const READ_ONLY_MARK: &str = "read-only:";
+#[cfg(any(test, feature = "mas"))]
 const MAX_BOOKMARK_BYTES: usize = 32 * 1024;
 const MAX_LEDGER_ENTRIES: usize = 4_096;
 const MAX_ROOT_BYTES: usize = 4_096;
@@ -277,7 +279,7 @@ pub(crate) fn sync_access(
     ledger: &Path,
     live: &[GrantRow],
     started: &mut BTreeSet<String>,
-    start: impl Fn(&str, &str) -> Result<String, String>,
+    start: impl Fn(&GrantRow, &str) -> Result<String, String>,
     stop: impl Fn(&str),
 ) -> Vec<(String, String)> {
     let bookmark = |id: &str| {
@@ -308,7 +310,7 @@ pub(crate) fn sync_access(
             refused.push((row.id.clone(), "grant_bookmark_stale".to_string()));
             continue;
         };
-        match start(&row.id, &kept) {
+        match start(row, &kept) {
             Ok(path) if path == row.root => {
                 started.insert(row.id.clone());
             }
@@ -322,6 +324,72 @@ pub(crate) fn sync_access(
         }
     }
     refused
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) trait FolderKit {
+    fn bookmark(&self, root: &str, read_only: bool) -> Result<String, String>;
+    fn start(&self, id: &str, bookmark: &str) -> Result<(String, bool), String>;
+    fn give_back(&self, picked: &Path);
+}
+
+#[cfg(any(test, feature = "mas"))]
+fn keep_new_bookmark(
+    kit: &impl FolderKit,
+    ledger: &Path,
+    id: &str,
+    root: &str,
+    read_only: bool,
+) -> Result<String, String> {
+    let made = kit.bookmark(root, read_only)?;
+    let mark = if read_only { READ_ONLY_MARK } else { "" };
+    keep_bookmark(ledger, id, &format!("{mark}{made}"))?;
+    Ok(made)
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn open_kept(
+    kit: &impl FolderKit,
+    ledger: &Path,
+    row: &GrantRow,
+    kept: &str,
+) -> Result<String, String> {
+    let read_only = row.kind == Kind::Workspace.as_str();
+    let marked = kept.strip_prefix(READ_ONLY_MARK);
+    let (path, stale) = kit.start(&row.id, marked.unwrap_or(kept))?;
+    let root = canonical_root(Path::new(&path)).map_err(|_| "grant_bookmark_stale")?;
+    let too_wide = read_only && marked.is_none();
+    if stale || too_wide {
+        let made = keep_new_bookmark(kit, ledger, &row.id, &root, read_only)?;
+        if too_wide {
+            kit.start(&row.id, &made)?;
+        }
+    }
+    Ok(root)
+}
+
+#[cfg(any(test, feature = "mas"))]
+pub(crate) fn pick_kept(
+    kit: &impl FolderKit,
+    ledger: &Path,
+    picked: Option<PathBuf>,
+    kind: Kind,
+    record: impl FnOnce(&str) -> Result<GrantRow, String>,
+) -> Result<Option<PickedFolder>, String> {
+    let panel = picked.clone();
+    let mut made = String::new();
+    let folder = chosen(picked, |root| {
+        let row = record(root)?;
+        made = keep_new_bookmark(kit, ledger, &row.id, root, kind == Kind::Workspace)?;
+        Ok(row.id)
+    });
+    if let Some(panel) = panel {
+        kit.give_back(&panel);
+    }
+    if let Ok(Some(folder)) = &folder {
+        kit.start(&folder.id, &made)?;
+    }
+    folder
 }
 
 pub(crate) fn own_roots(ledger: &Path) -> BTreeMap<String, String> {
@@ -532,12 +600,38 @@ pub(crate) fn revoke(routes: &impl GrantRoutes, ledger: &Path, id: &str) -> Resu
 #[cfg(feature = "mas")]
 mod access {
     use std::collections::BTreeSet;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard};
 
-    use super::{GrantRow, Kernel, Kind, canonical_root, held, keep_bookmark, sync_access};
+    use super::{
+        FolderKit, GrantRow, Kernel, Kind, PickedFolder, held, open_kept, pick_kept, sync_access,
+    };
 
     static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+    struct NativeKit;
+
+    impl FolderKit for NativeKit {
+        fn bookmark(&self, root: &str, read_only: bool) -> Result<String, String> {
+            brain_shell_native::bookmark_store(root, read_only).map_err(stale)
+        }
+
+        fn start(&self, id: &str, bookmark: &str) -> Result<(String, bool), String> {
+            brain_shell_native::access_start(id, bookmark)
+                .map(|opened| (opened.path, opened.stale))
+                .map_err(stale)
+        }
+
+        fn give_back(&self, picked: &Path) {
+            let given = brain_shell_native::access_give_back(&picked.to_string_lossy());
+            if let Err(error) = given {
+                eprintln!(
+                    "brain-shell: the folder panel's access was not given back: {}",
+                    error.code
+                );
+            }
+        }
+    }
 
     fn started() -> MutexGuard<'static, BTreeSet<String>> {
         STARTED
@@ -547,11 +641,6 @@ mod access {
 
     fn stale<T>(_: T) -> String {
         "grant_bookmark_stale".to_string()
-    }
-
-    pub(crate) fn keep(ledger: &Path, id: &str, root: &str) -> Result<(), String> {
-        let bookmark = brain_shell_native::bookmark_store(root).map_err(stale)?;
-        keep_bookmark(ledger, id, &bookmark)
     }
 
     fn release(id: &str) {
@@ -566,19 +655,23 @@ mod access {
         }
     }
 
+    pub(crate) fn pick(
+        ledger: &Path,
+        picked: Option<PathBuf>,
+        kind: Kind,
+        record: impl FnOnce(&str) -> Result<GrantRow, String>,
+    ) -> Result<Option<PickedFolder>, String> {
+        let folder = pick_kept(&NativeKit, ledger, picked, kind, record)?;
+        started().extend(folder.iter().map(|folder| folder.id.clone()));
+        Ok(folder)
+    }
+
     pub(crate) fn sync(kernel: &Kernel, ledger: &Path) -> Result<Vec<(String, String)>, String> {
         let mut live: Vec<GrantRow> = Vec::new();
         for kind in [Kind::Workspace, Kind::Export, Kind::Coding] {
             live.extend(held(kernel, ledger, kind)?);
         }
-        let start = |id: &str, bookmark: &str| {
-            let opened = brain_shell_native::access_start(id, bookmark).map_err(stale)?;
-            let root = canonical_root(Path::new(&opened.path)).map_err(stale)?;
-            if opened.stale {
-                keep(ledger, id, &root)?;
-            }
-            Ok(root)
-        };
+        let start = |row: &GrantRow, kept: &str| open_kept(&NativeKit, ledger, row, kept);
         Ok(sync_access(ledger, &live, &mut started(), start, release))
     }
 }
@@ -959,12 +1052,16 @@ pub async fn pick_folder(app: AppHandle, kind: String) -> Result<Option<PickedFo
     let kind = kind_named(&kind)?;
     tauri::async_runtime::spawn_blocking(move || {
         let ledger = ledger_dir(&app)?;
-        chosen(panel(&app), |root| {
-            let row = record(&app_kernel()?, &ledger, store_of(&app), root, kind, "panel")?;
-            #[cfg(feature = "mas")]
-            access::keep(&ledger, &row.id, root)?;
-            Ok(row.id)
-        })
+        let record =
+            |root: &str| record(&app_kernel()?, &ledger, store_of(&app), root, kind, "panel");
+        #[cfg(feature = "mas")]
+        {
+            access::pick(&ledger, panel(&app), kind, record)
+        }
+        #[cfg(not(feature = "mas"))]
+        {
+            chosen(panel(&app), |root| record(root).map(|row| row.id))
+        }
     })
     .await
     .map_err(|_| "grant_pick_failed".to_string())?

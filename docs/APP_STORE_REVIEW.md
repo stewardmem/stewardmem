@@ -35,9 +35,12 @@ settings, the log and the search model are in the app's container.
 A folder outside the container is reached only after the person picks it in
 macOS's own Open panel. One place in this edition asks for a folder: **Projects
 StewardMem may change**, in Settings under Advanced. The app keeps the choice as
-a security-scoped bookmark, which allows reading and writing in that folder.
-**Remove** deletes the bookmark and ends the access. This edition carries no
-coding engine, so today nothing reads or changes what is in a picked project.
+a security-scoped bookmark: a project's bookmark allows reading and writing in
+that folder, and the bookmark of a folder picked only for reading allows only
+reading. This edition asks for no such folder today. Once the bookmark is made,
+the app gives back the wider access that came with the panel. **Remove** deletes
+the bookmark and ends the access. This edition carries no coding engine, so today
+nothing reads or changes what is in a picked project.
 Importing a folder, and keeping a copy of the records as files, are in the
 direct download only. A single PDF to remember, or a file with terminal colors,
 is picked in the same panel.

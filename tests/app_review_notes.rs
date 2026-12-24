@@ -85,11 +85,22 @@ fn the_resident_app_is_told_as_the_app_tells_it() {
 #[test]
 fn a_picked_folder_is_described_with_the_access_its_bookmark_gives() {
     let kit = read("shell-macos/Sources/ShellNativeKit/Bookmarks.swift");
-    let read_only = kit.contains("securityScopeAllowOnlyReadAccess");
+    let core = one_line(&read("shell/src-tauri/src/grants.rs"));
     let clause = "2.5.2";
+    says(clause, "a project's bookmark allows reading and writing");
     assert_eq!(
-        section(clause).contains("allows reading and writing in that folder"),
-        !read_only
+        section(clause).contains("a folder picked only for reading allows only reading"),
+        kit.contains("securityScopeAllowOnlyReadAccess")
+            && core.contains("root, kind == Kind::Workspace)")
+    );
+    assert_eq!(
+        section(clause).contains("gives back the wider access that came with the panel"),
+        core.contains("kit.give_back(&panel)")
+    );
+    let page = read("shell/src/lib/components/settings/privacy-section.svelte");
+    assert_eq!(
+        section(clause).contains("This edition asks for no such folder today"),
+        page.contains("add={channel === 'direct' ? 'workspace' : null}")
     );
     says(
         clause,

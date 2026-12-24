@@ -127,16 +127,19 @@ fn a_folder_bookmark_round_trips_and_access_stops_by_id() {
     let folder = std::env::temp_dir().join(format!("smn-ffi-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let real = std::fs::canonicalize(&folder).unwrap();
-    let bookmark = crate::bookmark_store(real.to_str().unwrap()).unwrap();
+    let bookmark = crate::bookmark_store(real.to_str().unwrap(), false).unwrap();
+    let reading = crate::bookmark_store(real.to_str().unwrap(), true).unwrap();
+    assert_ne!(reading, bookmark);
     let resolved = crate::bookmark_resolve(&bookmark).unwrap();
     assert_eq!(std::fs::canonicalize(&resolved.path).unwrap(), real);
     assert!(!resolved.stale);
     let started = crate::access_start("a-grant", &bookmark).unwrap();
     assert_eq!(std::fs::canonicalize(&started.path).unwrap(), real);
+    assert_eq!(crate::access_give_back(real.to_str().unwrap()), Ok(()));
     assert_eq!(crate::access_stop("a-grant"), Ok(()));
     assert_eq!(crate::access_stop("a-grant"), Ok(()));
     assert_eq!(
-        crate::bookmark_store("relative").unwrap_err().code,
+        crate::bookmark_store("relative", true).unwrap_err().code,
         "native_args_invalid"
     );
     assert!(crate::bookmark_resolve("AAAAAAAA").is_err());

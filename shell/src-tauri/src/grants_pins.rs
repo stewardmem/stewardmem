@@ -1,12 +1,12 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::grants::{
-    GrantRow, Kind, Note, chosen, forget_own, keep_bookmark, mark_own, own_roots, revoke_line,
-    sync_access, walkable,
+    FolderKit, GrantRow, Kind, Note, chosen, forget_own, keep_bookmark, mark_own, open_kept,
+    own_roots, pick_kept, revoke_line, sync_access, walkable,
 };
 
 fn note(root: &str) -> Note {
@@ -159,7 +159,8 @@ fn a_revoked_grant_loses_its_bookmark_and_the_next_sync_starts_no_access() {
         0o600
     );
     let calls = std::cell::RefCell::new(Vec::new());
-    let start = |id: &str, bookmark: &str| {
+    let start = |row: &GrantRow, bookmark: &str| {
+        let id = row.id.as_str();
         calls.borrow_mut().push(format!("start {id}"));
         assert_eq!(bookmark, format!("bookmark-of-{id}"));
         Ok(if id == MOVED {
@@ -220,6 +221,163 @@ fn a_revoked_grant_loses_its_bookmark_and_the_next_sync_starts_no_access() {
         Err("grant_ledger_unwritable".to_string())
     );
     fs::remove_dir_all(&dir).ok();
+}
+
+struct ToldKit {
+    calls: RefCell<Vec<String>>,
+    opens: String,
+    stale: bool,
+}
+
+impl ToldKit {
+    fn opening(folder: &Path) -> Self {
+        ToldKit {
+            calls: RefCell::default(),
+            opens: folder.display().to_string(),
+            stale: false,
+        }
+    }
+}
+
+impl FolderKit for ToldKit {
+    fn bookmark(&self, root: &str, read_only: bool) -> Result<String, String> {
+        assert_eq!(root, self.opens);
+        let access = if read_only { "reading" } else { "changing" };
+        self.calls.borrow_mut().push(format!("bookmark {access}"));
+        Ok(format!("made-for-{access}"))
+    }
+
+    fn start(&self, id: &str, bookmark: &str) -> Result<(String, bool), String> {
+        assert_eq!(id, OWN);
+        self.calls.borrow_mut().push(format!("start {bookmark}"));
+        Ok((self.opens.clone(), self.stale))
+    }
+
+    fn give_back(&self, picked: &Path) {
+        assert!(picked.ends_with("picked"), "{}", picked.display());
+        self.calls.borrow_mut().push("give back".to_string());
+    }
+}
+
+fn picked_folder(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let real = dir.join("Notes");
+    fs::create_dir_all(&real).expect("fixture");
+    std::os::unix::fs::symlink(&real, dir.join("picked")).expect("fixture link");
+    let picked = dir.join("picked");
+    (
+        dir.join("ledger"),
+        real.canonicalize().expect("fixture"),
+        picked,
+    )
+}
+
+fn kept_text(ledger: &Path) -> String {
+    fs::read_to_string(ledger.join(format!("{OWN}.bookmark"))).expect("the bookmark is kept")
+}
+
+#[test]
+fn read_only_grant_is_stored_read_only() {
+    for (kind, access) in [
+        (Kind::Workspace, "reading"),
+        (Kind::Export, "changing"),
+        (Kind::Coding, "changing"),
+    ] {
+        let (ledger, real, picked) = picked_folder("read-only");
+        let kit = ToldKit::opening(&real);
+        let root = real.display().to_string();
+        let mut held = row(OWN, &root);
+        held.kind = kind.as_str().to_string();
+        let answer = pick_kept(&kit, &ledger, Some(picked), kind, |sent| {
+            assert_eq!(sent, root);
+            Ok(held.clone())
+        })
+        .expect("the folder is recorded")
+        .expect("the panel chose a folder");
+        assert_eq!((answer.id.as_str(), &answer.root), (OWN, &root));
+        assert_eq!(
+            kit.calls.take(),
+            [
+                format!("bookmark {access}"),
+                "give back".to_string(),
+                format!("start made-for-{access}"),
+            ],
+            "{kind:?}"
+        );
+
+        assert_eq!(
+            open_kept(&kit, &ledger, &held, &kept_text(&ledger)),
+            Ok(root)
+        );
+        assert_eq!(
+            kit.calls.take(),
+            [format!("start made-for-{access}")],
+            "{kind:?} after a relaunch"
+        );
+        fs::remove_dir_all(ledger.parent().expect("the fixture dir")).ok();
+    }
+}
+
+#[test]
+fn read_only_grant_with_a_bookmark_from_before_starts_and_keeps_only_reading() {
+    for (kind, then) in [
+        (
+            Kind::Workspace,
+            vec![
+                "start from-before",
+                "bookmark reading",
+                "start made-for-reading",
+            ],
+        ),
+        (Kind::Export, vec!["start from-before"]),
+        (Kind::Coding, vec!["start from-before"]),
+    ] {
+        let (ledger, real, _) = picked_folder("from-before");
+        let kit = ToldKit::opening(&real);
+        let root = real.display().to_string();
+        let mut held = row(OWN, &root);
+        held.kind = kind.as_str().to_string();
+        keep_bookmark(&ledger, OWN, "from-before").expect("the bookmark is kept");
+        let open = |kit: &ToldKit| open_kept(kit, &ledger, &held, &kept_text(&ledger));
+        assert_eq!(open(&kit), Ok(root.clone()), "{kind:?}");
+        assert_eq!(kit.calls.take(), then, "{kind:?}");
+        assert_eq!(open(&kit), Ok(root.clone()), "{kind:?}");
+        assert_eq!(kit.calls.take(), then[then.len() - 1..], "{kind:?} again");
+
+        let renewed = ToldKit {
+            stale: true,
+            ..ToldKit::opening(&real)
+        };
+        assert_eq!(open(&renewed), Ok(root), "{kind:?}");
+        let access = if kind == Kind::Workspace {
+            "reading"
+        } else {
+            "changing"
+        };
+        assert_eq!(
+            renewed.calls.take()[1..],
+            [format!("bookmark {access}")],
+            "{kind:?}: a stale bookmark is renewed with the same access"
+        );
+        fs::remove_dir_all(ledger.parent().expect("the fixture dir")).ok();
+    }
+}
+
+#[test]
+fn a_pick_the_kernel_refuses_gives_the_panels_access_back() {
+    let (ledger, real, picked) = picked_folder("refused");
+    let kit = ToldKit::opening(&real);
+    let refused = |picked| {
+        pick_kept(&kit, &ledger, picked, Kind::Coding, |_| {
+            Err("grant_already_held".to_string())
+        })
+    };
+    assert_eq!(refused(Some(picked)), Err("grant_already_held".to_string()));
+    assert_eq!(kit.calls.take(), ["give back"]);
+    assert!(!ledger.exists(), "a refused pick keeps no bookmark");
+    assert_eq!(refused(None), Ok(None));
+    assert!(kit.calls.take().is_empty(), "a closed panel gave nothing");
+    fs::remove_dir_all(ledger.parent().expect("the fixture dir")).ok();
 }
 
 #[test]

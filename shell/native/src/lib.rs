@@ -68,8 +68,9 @@ fn resolved(told: &Value) -> Result<Resolved, NativeError> {
     }
 }
 
-pub fn bookmark_store(path: &str) -> Result<String, NativeError> {
-    call("bookmark.store", &json!({ "path": path }))?["bookmark"]
+pub fn bookmark_store(path: &str, read_only: bool) -> Result<String, NativeError> {
+    let told = json!({ "path": path, "readOnly": read_only });
+    call("bookmark.store", &told)?["bookmark"]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| "native_out_invalid".into())
@@ -88,6 +89,10 @@ pub fn access_start(id: &str, bookmark: &str) -> Result<Resolved, NativeError> {
 
 pub fn access_stop(id: &str) -> Result<(), NativeError> {
     call("access.stop", &json!({ "id": id })).map(|_| ())
+}
+
+pub fn access_give_back(path: &str) -> Result<(), NativeError> {
+    call("access.give_back", &json!({ "path": path })).map(|_| ())
 }
 
 pub fn surface_configure(
@@ -251,7 +256,11 @@ fn every_operation_is_refused_away_from_the_mac() {
     assert_eq!(capabilities(), Err("unsupported_platform".into()));
     assert_eq!(open_login_items(), Err("unsupported_platform".into()));
     assert_eq!(buffers_alive(), Err("unsupported_platform".into()));
-    assert_eq!(bookmark_store("/"), Err("unsupported_platform".into()));
+    assert_eq!(
+        bookmark_store("/", true),
+        Err("unsupported_platform".into())
+    );
+    assert_eq!(access_give_back("/"), Err("unsupported_platform".into()));
     assert_eq!(access_stop("a"), Err("unsupported_platform".into()));
     assert_eq!(index_state(), Err("unsupported_platform".into()));
     assert_eq!(index_clear(), Err("unsupported_platform".into()));

@@ -182,6 +182,17 @@ describe('what StewardMem can read, and what it may change', () => {
 		expect(screen.queryByTestId('settings-privacy-add')).toBeNull();
 	});
 
+	test('the_direct_download_says_macos_does_not_hold_a_folder_to_reading', async () => {
+		const direct = render(PrivacySection);
+		const said = await screen.findByTestId('settings-privacy-not-enforced');
+		expect(said.textContent?.trim()).toBe('settings.privacy.notEnforced');
+		direct.unmount();
+		core.channel = 'mas';
+		render(PrivacySection);
+		await screen.findByTestId('settings-privacy-store-only');
+		expect(screen.queryByTestId('settings-privacy-not-enforced')).toBeNull();
+	});
+
 	test('the_receipt_renders_as_it_stands', async () => {
 		render(PrivacySection);
 		const shown = await screen.findByTestId('settings-privacy-receipt');

@@ -682,6 +682,7 @@
   "settings.privacy.heading": "Ce que StewardMem peut lire",
   "settings.privacy.hint": "StewardMem ne lit que les dossiers listés ici. Retirez-en un et il n’est plus lu.",
   "settings.privacy.storeOnly": "L’import d’un dossier et la copie des enregistrements en fichiers sont disponibles dans la version téléchargée directement.",
+  "settings.privacy.notEnforced": "Dans la version téléchargée directement, macOS n’empêche pas StewardMem de modifier un dossier choisi pour la lecture.",
   "settings.mirror.heading": "Garder une copie de mes enregistrements en fichiers",
   "settings.mirror.disclosure": "Les fichiers de ce dossier peuvent être lus par toute app que vous autorisez, et Spotlight indexera leur texte.",
   "settings.mirror.copy": "StewardMem écrit ce dossier. Un fichier que vous modifiez ici est rétabli à la prochaine synchronisation.",

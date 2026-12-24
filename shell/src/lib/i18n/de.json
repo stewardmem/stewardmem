@@ -682,6 +682,7 @@
   "settings.privacy.heading": "Was StewardMem lesen darf",
   "settings.privacy.hint": "StewardMem liest nur die Ordner, die hier stehen. Entfernst du einen, wird er nicht mehr gelesen.",
   "settings.privacy.storeOnly": "Einen Ordner importieren und eine Kopie der Einträge als Dateien behalten kannst du in der direkt geladenen Ausgabe.",
+  "settings.privacy.notEnforced": "In der direkt geladenen Ausgabe hindert macOS StewardMem nicht daran, einen Ordner zu ändern, den du zum Lesen ausgewählt hast.",
   "settings.mirror.heading": "Eine Kopie meiner Einträge als Dateien behalten",
   "settings.mirror.disclosure": "Dateien in diesem Ordner kann jede App lesen, die du zulässt, und Spotlight indexiert ihren Text.",
   "settings.mirror.copy": "StewardMem schreibt diesen Ordner. Eine Datei, die du hier änderst, wird beim nächsten Abgleich zurückgesetzt.",
