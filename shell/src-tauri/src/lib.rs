@@ -357,10 +357,17 @@ async fn store_kernel_token(
 ) -> Result<sidecar::RotationDto, String> {
     let token = token::from_page(build_channel(), token).map_err(|e| e.code().to_string())?;
     let for_keychain = token.clone();
-    tauri::async_runtime::spawn_blocking(move || token::write_platform(&for_keychain))
-        .await
-        .map_err(|_| "keychain_write_failed".to_string())?
-        .map_err(|e| e.code().to_string())?;
+    let config = app
+        .path()
+        .app_config_dir()
+        .map_err(|_| token::TokenError::NoteFailed.code().to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        token::note_set(&config, &for_keychain)?;
+        token::write_platform(&for_keychain)
+    })
+    .await
+    .map_err(|_| "keychain_write_failed".to_string())?
+    .map_err(|e| e.code().to_string())?;
     rotate_kernel(app, token).await
 }
 
@@ -401,6 +408,18 @@ async fn clear_kernel_token() -> Result<(), String> {
         .await
         .map_err(|_| "keychain_clear_failed".to_string())?
         .map_err(|e| e.code().to_string())
+}
+
+#[tauri::command]
+async fn token_set_by_person(app: tauri::AppHandle) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let held = token::read_platform().ok().flatten();
+        app.path()
+            .app_config_dir()
+            .is_ok_and(|config| token::set_by_person(&config, held.as_deref()))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub(crate) fn rejoin_jobs(app: &tauri::AppHandle) {
@@ -1084,6 +1103,7 @@ pub fn run() {
             #[cfg(feature = "mas")]
             rotate_kernel_token,
             clear_kernel_token,
+            token_set_by_person,
             kernel_status,
             kernel_start,
             kernel_wire_status,

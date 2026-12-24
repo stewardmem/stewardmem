@@ -259,6 +259,52 @@ fn bounded_page_refuses_a_token_from_the_page() {
 }
 
 #[test]
+fn only_a_token_a_person_set_counts_as_theirs() {
+    use std::os::unix::fs::PermissionsExt;
+    let config = std::env::temp_dir().join(format!("brain-shell-token-set-{}", std::process::id()));
+    std::fs::create_dir_all(&config).expect("a config folder");
+    let theirs = |token| token::set_by_person(&config, token);
+    assert!(!theirs(Some("made-by-the-app")), "nobody set one yet");
+
+    token::note_set(&config, "typed-by-a-person").expect("the note is written");
+    assert!(theirs(Some("typed-by-a-person")));
+    assert!(!theirs(Some("made-by-the-app")), "a later token of the app");
+    assert!(!theirs(None), "nothing is stored any more");
+
+    let file = config.join(token::SET_FILE);
+    let told = std::fs::read_to_string(&file).expect("the note");
+    assert!(!told.contains("typed-by-a-person"), "{told}");
+    let mode = std::fs::metadata(&file)
+        .expect("its mode")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::write(&file, "{").expect("a torn note");
+    assert!(!theirs(Some("typed-by-a-person")));
+    std::fs::remove_dir_all(&config).expect("cleanup");
+    assert_eq!(token::note_set(&config, "t"), Err(TokenError::NoteFailed));
+
+    let commands = include_str!("lib.rs");
+    let store = commands
+        .split_once("async fn store_kernel_token(")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the command");
+    let (noted, kept) = store
+        .split_once("token::note_set(&config, &for_keychain)?;")
+        .expect("the person's token is noted");
+    assert!(
+        !noted.contains("write_platform") && kept.contains("write_platform"),
+        "{store}"
+    );
+    assert_eq!(
+        commands.matches("note_set(").count(),
+        1,
+        "only a person's token is noted"
+    );
+}
+
+#[test]
 fn bounded_page_rotates_in_the_core() {
     let store = mock_store();
     let root = std::env::temp_dir().join(format!("brain-shell-rotate-{}", std::process::id()));

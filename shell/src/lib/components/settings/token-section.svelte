@@ -12,11 +12,13 @@
 	import { bearerWithheld, refreshBearer } from '#lib/api/bootstrap.js';
 	import { buildChannel, type BuildChannel } from '#lib/api/channel.js';
 	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
+	import { native } from '#lib/shell/native.js';
 
 	const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 	let channel = $state<BuildChannel | null>(null);
 	let tokenInput = $state('');
 	let tokenConfigured = $state(false);
+	let setByPerson = $state(false);
 	let tokenState = $state<
 		'idle' | 'saved' | 'rotated' | 'pending' | 'stale' | 'cleared' | 'empty' | 'error'
 	>('idle');
@@ -34,6 +36,7 @@
 
 	async function refreshTokenStatus(): Promise<void> {
 		tokenConfigured = (await refreshBearer()) || bearerWithheld();
+		setByPerson = (await native<boolean>('token_set_by_person')) === true;
 	}
 
 	async function saveToken(): Promise<void> {
@@ -115,9 +118,11 @@
 					bind:value={tokenInput}
 				/>
 				<Button onclick={saveToken}>{m["settings.token.save"]()}</Button>
-				<Button variant="outline" onclick={clearToken}>
-					{m["settings.token.clear"]()}
-				</Button>
+				{#if setByPerson}
+					<Button variant="outline" onclick={clearToken}>
+						{m["settings.token.clear"]()}
+					</Button>
+				{/if}
 			{:else if channel === 'mas'}
 				<Button aria-describedby="setting-token-hint" onclick={() => rotate('rotate_kernel_token')}>
 					{m["settings.token.rotate"]()}

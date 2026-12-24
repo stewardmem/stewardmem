@@ -9,7 +9,10 @@
 //! The store is injected as `&CredentialStore`; every pin drives the mock.
 //! No test constructs the Apple store or touches the login keychain.
 
+use std::path::Path;
+
 use keyring_core::{CredentialStore, Error as KeyringError};
+use sha2::{Digest, Sha256};
 
 // The store edition keeps its OWN entry. Sharing the direct edition's entry
 // let a sandboxed store app read the token the direct edition's self-heal
@@ -27,6 +30,7 @@ pub(crate) const SERVICE: &str = "com.stewardmem.shell.mas/token";
 const RETIRED_LINK_SERVICE: &str = "com.stewardmem.shell.mas/linked-kernel-token";
 pub(crate) const ACCOUNT: &str = "default";
 pub(crate) const MAX_TOKEN_CHARS: usize = 4096;
+pub(crate) const SET_FILE: &str = "token-v1.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenError {
@@ -37,6 +41,7 @@ pub(crate) enum TokenError {
     WriteFailed,
     ClearFailed,
     FromPage,
+    NoteFailed,
 }
 
 impl TokenError {
@@ -49,6 +54,7 @@ impl TokenError {
             Self::WriteFailed => "keychain_write_failed",
             Self::ClearFailed => "keychain_clear_failed",
             Self::FromPage => "token_from_page_refused",
+            Self::NoteFailed => "token_note_failed",
         }
     }
 }
@@ -108,6 +114,30 @@ pub(crate) fn from_page(channel: &str, token: String) -> Result<String, TokenErr
         return Err(TokenError::FromPage);
     }
     normalize(token)
+}
+
+fn mark_of(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(crate) fn note_set(config: &Path, token: &str) -> Result<(), TokenError> {
+    let told = serde_json::json!({ "set": mark_of(token) }).to_string();
+    crate::mirror::place(config, SET_FILE, told.as_bytes(), 0o600)
+        .map(drop)
+        .map_err(|_| TokenError::NoteFailed)
+}
+
+pub(crate) fn set_by_person(config: &Path, token: Option<&str>) -> bool {
+    let noted = std::fs::read_to_string(config.join(SET_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    noted
+        .zip(token)
+        .is_some_and(|(noted, token)| noted["set"] == mark_of(token))
 }
 
 pub(crate) fn normalize(token: String) -> Result<String, TokenError> {
