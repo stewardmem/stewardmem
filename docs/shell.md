@@ -355,6 +355,11 @@ it makes all of it changeable. When the project is removed, the folder is
 read-only again at once. A single file picked in a panel, such as a PDF, is also
 open to the app for writing until the app quits, wherever the file lies.
 
+The app keeps a note of every folder it was handed. When the kernel recorded a
+folder and the note cannot be written, the app takes the folder back. When the
+kernel does not take it back either, the refusal names it:
+`grant_left: id <id>, reason <code>`.
+
 The direct download has no sandbox. macOS does not enforce the mark there, and
 **What StewardMem can read** says so.
 

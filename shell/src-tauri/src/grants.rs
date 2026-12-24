@@ -506,12 +506,16 @@ pub(crate) fn record(
     via: &str,
 ) -> Result<GrantRow, String> {
     let row = routes.post_grant(root, kind, via)?;
-    mark_own(
-        ledger,
-        &row.id,
-        &Note::new(root, kind, via).held_in(store, &row.id),
-    )?;
+    let note = Note::new(root, kind, via).held_in(store, &row.id);
+    mark_own(ledger, &row.id, &note).map_err(|reason| take_back(routes, &row.id, reason))?;
     Ok(row)
+}
+
+fn take_back(routes: &impl GrantRoutes, id: &str, reason: String) -> String {
+    match routes.delete_grant(id) {
+        Ok(()) => reason,
+        Err(_) => format!("grant_left: id {id}, reason {reason}"),
+    }
 }
 
 pub(crate) fn live(routes: &impl GrantRoutes, kind: Kind) -> Result<Vec<GrantRow>, String> {
@@ -882,7 +886,7 @@ pub(crate) mod run_mode {
 
     use super::{
         GrantRoutes, GrantRow, Kind, Note, Own, Store, app_kernel, forget_files, ledger_in,
-        mark_own, notes, writing,
+        mark_own, notes, take_back, writing,
     };
     use crate::sidecar::{KernelState, child_alive};
 
@@ -970,19 +974,19 @@ pub(crate) mod run_mode {
     ) -> Result<(), String> {
         match (note.removed, note.ids.get(&store).cloned()) {
             (false, None) => {
-                let id = match live
+                if let Some(row) = live
                     .iter()
                     .find(|row| row.id == file && row.root == note.root)
                 {
-                    Some(row) => row.id.clone(),
-                    None => {
-                        let row = routes.post_grant(&note.root, note.kind, &note.via)?;
-                        done.recorded.push(row.id.clone());
-                        row.id
-                    }
-                };
-                note.ids.insert(store, id);
+                    note.ids.insert(store, row.id.clone());
+                    return mark_own(ledger, file, &note);
+                }
+                let row = routes.post_grant(&note.root, note.kind, &note.via)?;
+                note.ids.insert(store, row.id.clone());
                 mark_own(ledger, file, &note)
+                    .map_err(|reason| take_back(routes, &row.id, reason))?;
+                done.recorded.push(row.id);
+                Ok(())
             }
             (true, Some(id)) => {
                 if live.iter().any(|row| row.id == id) {

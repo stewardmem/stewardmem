@@ -772,7 +772,7 @@ mod follow {
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use serde_json::json;
 
@@ -799,6 +799,8 @@ mod follow {
         rows: RefCell<Vec<GrantRow>>,
         calls: RefCell<Vec<String>>,
         made: Cell<u32>,
+        loses: Option<PathBuf>,
+        keeps: bool,
     }
 
     impl Fake {
@@ -816,6 +818,16 @@ mod follow {
                 ),
                 calls: RefCell::new(Vec::new()),
                 made: Cell::new(0),
+                loses: None,
+                keeps: false,
+            }
+        }
+
+        fn losing(self, ledger: &Path, keeps: bool) -> Self {
+            Fake {
+                loses: Some(ledger.to_path_buf()),
+                keeps,
+                ..self
             }
         }
 
@@ -869,11 +881,18 @@ mod follow {
             let id = format!("{:08x}-0000-4000-8000-{:012x}", self.tag, self.made.get());
             let row = grant_row(&id, root, kind.as_str(), via);
             self.rows.borrow_mut().push(row.clone());
+            if let Some(ledger) = &self.loses {
+                fs::remove_dir_all(ledger).ok();
+                fs::write(ledger, "").expect("a file where the ledger was");
+            }
             Ok(row)
         }
 
         fn delete_grant(&self, id: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("DELETE {id}"));
+            if self.keeps {
+                return Err("grant_unreachable".to_string());
+            }
             let mut rows = self.rows.borrow_mut();
             let at = rows
                 .iter()
@@ -902,6 +921,68 @@ mod follow {
                 (name, fs::read(&path).expect("a file"))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_grant_the_app_cannot_note_is_taken_back_and_named_when_that_fails_too() {
+        for keeps in [false, true] {
+            let ledger = scratch("unnoted");
+            let app = Fake::new(0xa).losing(&ledger, keeps);
+            let refused = record(
+                &app,
+                &ledger,
+                Some(Store::Kernel),
+                "/Users/ada/Notes",
+                Kind::Workspace,
+                "panel",
+            )
+            .expect_err("the note could not be written");
+            let id = "0000000a-0000-4000-8000-000000000001";
+            let named = format!("grant_left: id {id}, reason grant_ledger_unwritable");
+            let plain = "grant_ledger_unwritable".to_string();
+            assert_eq!(refused, if keeps { named } else { plain });
+            assert_eq!(
+                app.calls(),
+                [
+                    "POST /Users/ada/Notes workspace panel".to_string(),
+                    format!("DELETE {id}")
+                ]
+            );
+            assert_eq!(app.held().is_empty(), !keeps);
+            fs::remove_file(&ledger).ok();
+        }
+    }
+
+    #[test]
+    fn a_grant_that_follows_a_switch_and_cannot_be_noted_is_taken_back_too() {
+        for keeps in [false, true] {
+            let ledger = scratch("unnoted-switch");
+            let first = record(
+                &Fake::new(0xa),
+                &ledger,
+                Some(Store::Kernel),
+                "/Users/ada/Notes",
+                Kind::Workspace,
+                "panel",
+            )
+            .expect("granted under the app posture");
+            let service = Fake::new(0xb).losing(&ledger, keeps);
+            let done = reconcile(&service, &ledger, Store::Service).expect("the service answers");
+            let id = "0000000b-0000-4000-8000-000000000001";
+            let named = format!("grant_left: id {id}, reason grant_ledger_unwritable");
+            let plain = "grant_ledger_unwritable".to_string();
+            assert_eq!(
+                done,
+                Reconciled {
+                    recorded: Vec::new(),
+                    revoked: Vec::new(),
+                    refused: vec![(first.id, if keeps { named } else { plain })],
+                }
+            );
+            assert_eq!(service.calls().last(), Some(&format!("DELETE {id}")));
+            assert_eq!(service.held().is_empty(), !keeps);
+            fs::remove_file(&ledger).ok();
+        }
     }
 
     #[test]
