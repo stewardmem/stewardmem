@@ -529,7 +529,7 @@
 
 	// A credential change (the token section notes it on the frame's epoch)
 	// is the one moment the frame's facts can go from refused to answered
-	// (or back), so the three glance reads re-run on it rather than waiting
+	// (or back), so the glance reads re-run on it rather than waiting
 	// for the next launch. Epoch 0 is the pre-mount state — the mount effect
 	// above already runs the reads.
 	const credentialEpoch = $derived(currentCredentialEpoch());
@@ -538,6 +538,7 @@
 			void refreshQueue();
 			void refreshFacts();
 			void refreshChain();
+			void refreshSessions();
 		}
 	});
 </script>

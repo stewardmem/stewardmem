@@ -433,6 +433,7 @@ async fn rotate_kernel(
     keep: impl FnOnce() -> Result<String, String> + Send + 'static,
 ) -> Result<sidecar::RotationDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _turn = token::turn();
         let ticket = jobs::Ticket::now(&jobs::STREAMS);
         let token = keep()?;
         let bearer = proof::Bearer::of_the_app(token.as_str());
@@ -573,8 +574,19 @@ async fn kernel_heal_credential(app: tauri::AppHandle) -> Result<heal::HealDto, 
             .path()
             .home_dir()
             .map_err(|error| format!("home_dir: {error}"))?;
-        let bearer = crate::token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
-        let healed = heal::heal_running(&data_root, &service_root, &home, bearer.as_deref());
+        let config = app
+            .path()
+            .app_config_dir()
+            .map_err(|error| format!("app_config_dir: {error}"))?;
+        let _turn = token::turn();
+        let bearer = token::resolve_platform(std::env::var("BRAIN_SHELL_TOKEN").ok());
+        let healed = heal::heal_running(
+            &data_root,
+            &service_root,
+            &home,
+            bearer.as_deref(),
+            token::saved_at(&config, bearer.as_deref()),
+        );
         jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));
         Ok(healed)
     })

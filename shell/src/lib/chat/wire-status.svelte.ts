@@ -34,7 +34,8 @@
  * sites all flow through `classifyWireFault`, so the heal lives HERE: one
  * trigger point, every surface covered. A healed wire invalidates the
  * renderer's stale memoized bearer, clears the fault, and the banner the
- * user was about to read is gone because the FACT is. Any other outcome —
+ * user was about to read is gone because the FACT is. It is noted as a
+ * credential change, so what was refused meanwhile is read again. Any other outcome —
  * no source found, a non-credential fault, no Tauri runtime — leaves the
  * banner standing: it still names the live truth, and Restart (the gate
  * flow) remains the manual path. One heal per classification, no loop: a
@@ -93,9 +94,11 @@ async function healCredential(): Promise<void> {
 		// the next request carries the healed credential.
 		const { invalidateBearer } = await import('#lib/api/bootstrap.js');
 		await invalidateBearer();
+		const { noteCredentialChange } = await import('#lib/shell/frame.svelte.js');
 		// Clear ONLY the fault the heal actually repaired: a newer fault
 			// classified while the heal ran is the live fact and stays.
 		if (classified !== null && isCredentialFault(classified)) classified = null;
+		noteCredentialChange();
 	} catch {
 		// No core, or the heal failed: the banner stays, still naming the
 		// live fact.

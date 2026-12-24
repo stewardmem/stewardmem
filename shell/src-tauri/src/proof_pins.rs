@@ -469,6 +469,7 @@ fn a_heal_offers_no_candidate_to_a_listener_that_cannot_prove_itself() {
             let mut kept = Vec::new();
             let report = heal::heal(
                 current,
+                None,
                 std::slice::from_ref(&candidate),
                 &probe,
                 &mut |token| {

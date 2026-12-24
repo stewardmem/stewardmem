@@ -126,6 +126,23 @@ describe('the credential self-heal', () => {
 		expect(store.healInFlight()).toBe(false);
 	});
 
+	test('what_was_refused_is_read_again_once_the_credential_works', async () => {
+		for (const [outcome, noted] of [
+			['healed', 1],
+			['not_needed', 1],
+			['no_source', 0],
+			['kernel_down', 0]
+		] as const) {
+			const { store } = await fresh();
+			const frame = await import('../src/lib/shell/frame.svelte.js');
+			healAnswers.push({ outcome });
+			store.classifyWireFault('unauthorized');
+			await vi.waitFor(() => expect(healCount()).toBe(1));
+			await vi.waitFor(() => expect(store.healInFlight()).toBe(false));
+			expect(frame.currentCredentialEpoch(), outcome).toBe(noted);
+		}
+	});
+
 	test('a_non_credential_fault_never_invokes_the_heal', async () => {
 		const { store } = await fresh();
 		for (const fault of ['unreachable', 'origin_not_allowed', 'unexpected', 'unknown'] as const) {

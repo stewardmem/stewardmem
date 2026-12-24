@@ -22,6 +22,7 @@ const keychain = vi.hoisted(() => ({
 	channel: 'direct',
 	withheld: false,
 	setByPerson: false,
+	taken: null as Promise<void> | null,
 	rotation: null as {
 		kernelSynced: boolean;
 		dataRootMissing: boolean;
@@ -61,6 +62,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'store_kernel_token') {
 			keychain.stored = args?.token ?? null;
 			keychain.setByPerson = true;
+			await keychain.taken;
 			return keychain.rotation;
 		}
 		if (command === 'rotate_kernel_token') {
@@ -138,6 +140,7 @@ beforeEach(() => {
 	keychain.channel = 'direct';
 	keychain.withheld = false;
 	keychain.setByPerson = false;
+	keychain.taken = null;
 	keychain.rotation = null;
 	setBearer(null);
 	vi.clearAllMocks();
@@ -228,7 +231,7 @@ test('the_settings_saves_to_the_keychain_and_clears_it', async () => {
 	expect(input.value).toBe('');
 	expect(await screen.findByText('A kernel token is configured.')).toBeTruthy();
 	await waitFor(() => {
-		expect(vi.mocked(fetchKernelFacts).mock.calls.length, 'the facts re-read after a save').toBe(factsBefore + 1);
+		expect(vi.mocked(fetchKernelFacts).mock.calls.length, 'the facts re-read after a save').toBe(factsBefore + 2);
 		expect(vi.mocked(verifyAuditChain).mock.calls.length, 'the chain re-read after a save').toBe(chainBefore + 1);
 	});
 
@@ -237,8 +240,48 @@ test('the_settings_saves_to_the_keychain_and_clears_it', async () => {
 	await waitFor(() => expect(keychain.stored).toBeNull());
 	expect(await screen.findByText(/No token configured/)).toBeTruthy();
 	await waitFor(() => {
-		expect(vi.mocked(fetchKernelFacts).mock.calls.length, 'the facts re-read after a clear').toBe(factsBefore + 2);
+		expect(vi.mocked(fetchKernelFacts).mock.calls.length, 'the facts re-read after a clear').toBe(factsBefore + 4);
 	});
+});
+
+test('the_page_reads_again_only_after_the_kernel_took_the_token', async () => {
+	keychain.stored = 'the-old-token';
+	keychain.rotation = { kernelSynced: true, dataRootMissing: false, error: null };
+	let taken = () => {};
+	keychain.taken = new Promise((resolve) => (taken = resolve));
+	const { fetchKernelFacts } = await import('#lib/api/kernel-facts.js');
+	const { fetchPendingQueue } = await import('#lib/queue/client.js');
+	const user = userEvent.setup();
+	render(SettingsInFrameHost);
+	await user.click(screen.getByRole('button', { name: 'Advanced' }));
+	await screen.findByText(en['settings.token.status.configured']);
+	const reads = () => [
+		vi.mocked(fetchKernelFacts).mock.calls.length,
+		vi.mocked(fetchPendingQueue).mock.calls.length,
+		vi.mocked(invoke).mock.calls.filter(([command]) => command === 'kernel_token').length
+	];
+
+	await user.type(screen.getByLabelText(en['settings.token.label']), SENTINEL);
+	const before = reads();
+	const save = screen.getByRole('button', { name: en['settings.token.save'] });
+	await user.click(save);
+	await waitFor(() => expect(save.hasAttribute('disabled')).toBe(true));
+	await user.click(save);
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	expect(reads(), 'nothing is read while the kernel is still asked').toEqual(before);
+	expect(authHeaders()['Authorization']).toBe('Bearer the-old-token');
+	expect(screen.queryByText(en['settings.token.rotated'])).toBeNull();
+
+	taken();
+	expect(await screen.findByText(en['settings.token.rotated'])).toBeTruthy();
+	await waitFor(() => {
+		expect(authHeaders()['Authorization']).toBe(`Bearer ${SENTINEL}`);
+		const after = reads();
+		expect(after.every((count, at) => count > (before[at] ?? 0))).toBe(true);
+	});
+	expect(save.hasAttribute('disabled')).toBe(false);
+	const saved = vi.mocked(invoke).mock.calls.filter(([command]) => command === 'store_kernel_token');
+	expect(saved).toHaveLength(1);
 });
 
 test('clear_is_offered_only_for_a_token_a_person_set', async () => {

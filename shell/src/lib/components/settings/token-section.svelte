@@ -19,6 +19,7 @@
 	let tokenInput = $state('');
 	let tokenConfigured = $state(false);
 	let setByPerson = $state(false);
+	let busy = $state(false);
 	let tokenState = $state<
 		'idle' | 'saved' | 'rotated' | 'pending' | 'stale' | 'cleared' | 'empty' | 'error'
 	>('idle');
@@ -49,6 +50,9 @@
 	}
 
 	async function rotate(command: string, args?: { token: string }): Promise<void> {
+		if (busy) return;
+		busy = true;
+		tokenState = 'idle';
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
 			// The core answers with the ROTATION's outcome: the keychain holds
@@ -80,6 +84,7 @@
 			// over a stale one left the sidebar reading "integrity not
 			// verified" until relaunch).
 			if (tokenState !== 'error') noteCredentialChange();
+			busy = false;
 		}
 	}
 
@@ -117,14 +122,14 @@
 					placeholder={tokenConfigured ? '••••••••' : undefined}
 					bind:value={tokenInput}
 				/>
-				<Button onclick={saveToken}>{m["settings.token.save"]()}</Button>
+				<Button disabled={busy} onclick={saveToken}>{m["settings.token.save"]()}</Button>
 				{#if setByPerson}
-					<Button variant="outline" onclick={clearToken}>
+					<Button variant="outline" disabled={busy} onclick={clearToken}>
 						{m["settings.token.clear"]()}
 					</Button>
 				{/if}
 			{:else if channel === 'mas'}
-				<Button aria-describedby="setting-token-hint" onclick={() => rotate('rotate_kernel_token')}>
+				<Button aria-describedby="setting-token-hint" disabled={busy} onclick={() => rotate('rotate_kernel_token')}>
 					{m["settings.token.rotate"]()}
 				</Button>
 			{/if}

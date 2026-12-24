@@ -10,10 +10,12 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 use crate::heal::{self, HealReport, HealSkip};
 use crate::proof_pins::external;
 use crate::sidecar::{APP_ORIGIN, WireOutcome};
+use crate::token;
 
 /// What the stub kernel accepts and what it has seen.
 struct Stub {
@@ -130,6 +132,7 @@ fn heal_adopts_a_proven_candidate_into_the_keychain() {
     };
     let report = heal::heal(
         Some("stale-bearer-the-kernel-rejects"),
+        None,
         std::slice::from_ref(&source),
         &probe,
         &mut keychain,
@@ -161,6 +164,7 @@ fn heal_never_adopts_a_candidate_the_kernel_rejects() {
     let mut keychain = |_token: &str| -> Result<(), ()> { Ok(()) };
     let report = heal::heal(
         Some("current"),
+        None,
         std::slice::from_ref(&source),
         &probe,
         &mut keychain,
@@ -201,6 +205,7 @@ fn heal_refuses_a_world_readable_source_and_names_it() {
     };
     let report = heal::heal(
         Some("current"),
+        None,
         std::slice::from_ref(&source),
         &probe,
         &mut keychain,
@@ -233,6 +238,7 @@ fn heal_skips_a_fragment_that_cannot_travel_the_wire() {
     let mut keychain = |_token: &str| -> Result<(), ()> { Ok(()) };
     let report = heal::heal(
         Some("current"),
+        None,
         std::slice::from_ref(&source),
         &probe,
         &mut keychain,
@@ -267,7 +273,7 @@ fn heal_adopts_the_first_whitespace_fragment_of_a_multi_token_file() {
         *writer.lock().expect("slot") = Some(token.to_string());
         Ok(())
     };
-    let report = heal::heal(Some("stale"), &[source], &probe, &mut keychain);
+    let report = heal::heal(Some("stale"), None, &[source], &probe, &mut keychain);
     assert!(matches!(report, HealReport::Healed { .. }), "heals");
     assert_eq!(
         stored.lock().expect("slot").as_deref(),
@@ -286,7 +292,7 @@ fn heal_does_nothing_when_the_wire_already_works() {
     let mut keychain = |_token: &str| -> Result<(), ()> {
         panic!("a healthy wire must not be touched");
     };
-    let report = heal::heal(Some("current"), &[source], &probe, &mut keychain);
+    let report = heal::heal(Some("current"), None, &[source], &probe, &mut keychain);
     assert_eq!(report, HealReport::NotNeeded);
     assert_eq!(
         stub.stats_hits.load(Ordering::SeqCst),
@@ -307,7 +313,7 @@ fn heal_reports_kernel_down_and_reads_nothing() {
     let mut keychain = |_token: &str| -> Result<(), ()> {
         panic!("nothing is listening; nothing may be written");
     };
-    let report = heal::heal(Some("current"), &[source], &probe, &mut keychain);
+    let report = heal::heal(Some("current"), None, &[source], &probe, &mut keychain);
     assert_eq!(
         report,
         HealReport::KernelDown,
@@ -326,6 +332,7 @@ fn heal_refuses_to_reeat_the_bearer_the_kernel_just_rejected() {
     let mut keychain = |_token: &str| -> Result<(), ()> { Ok(()) };
     let report = heal::heal(
         Some("stale-and-rejected"),
+        None,
         std::slice::from_ref(&source),
         &probe,
         &mut keychain,
@@ -361,6 +368,7 @@ fn heal_names_an_absent_source_and_tries_the_next_candidate() {
     let mut keychain = |_token: &str| -> Result<(), ()> { Ok(()) };
     let report = heal::heal(
         Some("stale"),
+        None,
         &[missing.clone(), present.clone()],
         &probe,
         &mut keychain,
@@ -443,6 +451,103 @@ fn the_first_wire_safe_token_refuses_control_characters() {
         None,
         "an empty file yields no fragment"
     );
+}
+
+#[test]
+fn a_repair_never_puts_back_a_token_older_than_the_saved_one() {
+    let dir = tempfile_dir();
+    let (old, new) = ("the-replaced-token", "the-saved-token");
+    let (port, _stub) = Stub::spawn(Some(old.to_string()));
+    let mode_file = token_file(&dir, "kernel", &format!("{new}\n"));
+    let other_file = token_file(&dir, "service", &format!("{old}\n"));
+    let written = |path: &Path, ago: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| {
+                file.set_modified(SystemTime::now() - std::time::Duration::from_secs(ago))
+            })
+            .expect("its time");
+    };
+    written(&other_file, 60);
+    let config = dir.join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    token::note_set(&config, new).expect("the note");
+    let saved_at = token::saved_at(&config, Some(new));
+    assert!(saved_at.is_some(), "a person saved it");
+    assert_eq!(token::saved_at(&config, Some(old)), None);
+    assert_eq!(token::saved_at(&config, None), None);
+
+    let candidates = [mode_file.clone(), other_file.clone()];
+    let probe = prove(port);
+    let repaired = |current: &str, saved_at| {
+        let mut kept = Vec::new();
+        let report = heal::heal(Some(current), saved_at, &candidates, &probe, &mut |token| {
+            kept.push(token.to_string());
+            Ok(())
+        });
+        (report, kept)
+    };
+    assert_eq!(
+        repaired(new, saved_at),
+        (
+            HealReport::NoSource {
+                tried: vec![
+                    (mode_file, HealSkip::AlreadyRejected),
+                    (other_file.clone(), HealSkip::OlderThanSaved),
+                ]
+            },
+            vec![]
+        ),
+        "the kernel still accepts the old token until its next look"
+    );
+    assert_eq!(
+        repaired("made-by-the-app", None),
+        (
+            HealReport::Healed {
+                source: other_file.clone()
+            },
+            vec![old.to_string()]
+        ),
+        "with no token saved by a person the repair works as before"
+    );
+    written(&other_file, 0);
+    let (report, _) = repaired(new, saved_at);
+    assert_eq!(
+        report,
+        HealReport::Healed { source: other_file },
+        "a kernel that got another token later is followed"
+    );
+}
+
+#[test]
+fn a_repair_waits_for_the_token_that_is_being_saved() {
+    let lib = include_str!("lib.rs");
+    let of = |name: &str| {
+        let body = lib.split_once(name).expect(name).1;
+        body.split_once("\n}\n").expect("its end").0
+    };
+    let before = |body: &str, first: &str, then: &str| {
+        let at = |text: &str| body.find(text).unwrap_or_else(|| panic!("{text}"));
+        assert!(at(first) < at(then), "{first} comes before {then}");
+    };
+    let turn = "let _turn = token::turn();";
+    before(of("async fn rotate_kernel("), turn, "keep()?");
+    let repair = of("async fn kernel_heal_credential(");
+    before(repair, turn, "token::resolve_platform(");
+    before(repair, turn, "heal::heal_running(");
+
+    let held = token::turn();
+    let (told, waits) = std::sync::mpsc::channel();
+    let repair = std::thread::spawn(move || {
+        let _turn = token::turn();
+        told.send(()).expect("told");
+    });
+    let wait = std::time::Duration::from_millis(100);
+    assert!(waits.recv_timeout(wait).is_err(), "the turn is held");
+    drop(held);
+    repair.join().expect("the turn is free again");
+    assert!(waits.try_recv().is_ok());
 }
 
 // ── the harness ─────────────────────────────────────────────────────────

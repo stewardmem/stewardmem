@@ -767,7 +767,11 @@ frame; then a second line names why (`job_stream_unauthorized`, for
 example). A refusal holds until the streams start anew. After a token is saved,
 rotated or healed the core asks the kernel once a second, at most twelve times,
 whether it accepts that token, because the kernel looks at its token file every
-five seconds. Then it ends every stream and opens them again. Before every reconnect, and before each timed sync of the records
+five seconds. Then it ends every stream and opens them again. The page hears
+that a token was saved only after that answer; then it drops the bearer it held
+and reads everything again. A repair waits while a token is being saved, and
+never takes a token from a file older than the one a person saved
+(`older_than_saved`). Before every reconnect, and before each timed sync of the records
 mirror and the Spotlight index, the core checks who holds the port: in the
 service posture the listener's pid must be the agent's pid in `launchctl
 list`, in the app posture the app's own child; an external kernel is the
