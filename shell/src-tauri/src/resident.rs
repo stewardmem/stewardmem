@@ -22,6 +22,8 @@ const CATALOGS: [(&str, &str); 5] = [
     ("es", include_str!("../../src/lib/i18n/es.json")),
 ];
 const LOST: &str = "kernel://lost";
+const JOB: &str = "job";
+const QUIT: &str = "quit";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
@@ -45,14 +47,6 @@ pub fn close_policy(channel: &str, enabled: bool, told: bool) -> Close {
         ("mas", true, false) => Close::Tell,
         ("mas" | "direct", true, _) => Close::Hide,
         _ => Close::Quit,
-    }
-}
-
-pub fn quit_label(holds_kernel: bool) -> &'static str {
-    if holds_kernel {
-        "Quit and Stop Memory"
-    } else {
-        "Quit (Memory Keeps Running)"
     }
 }
 
@@ -119,30 +113,36 @@ pub fn speak(language: &str) -> bool {
 #[tauri::command]
 pub fn resident_language(app: AppHandle, language: String) {
     if speak(&language) {
+        relabel(&app, |id| id != JOB);
         activity::reworded(&app);
     }
 }
 
-pub fn tray_items(holds_kernel: bool) -> [TrayItem; 4] {
+pub fn tray_items(holds_kernel: bool, language: &str) -> [TrayItem; 4] {
+    let quit = if holds_kernel {
+        "menu.quit.stop"
+    } else {
+        "menu.quit.keep"
+    };
     [
         TrayItem {
             id: "show",
-            label: "Show StewardMem",
+            label: word(language, "menu.show"),
             enabled: true,
         },
         TrayItem {
-            id: "job",
-            label: word(ENGLISH, "jobs.none"),
+            id: JOB,
+            label: word(language, "jobs.none"),
             enabled: false,
         },
         TrayItem {
             id: "settings",
-            label: "Settings…",
+            label: word(language, "menu.settings"),
             enabled: true,
         },
         TrayItem {
-            id: "quit",
-            label: quit_label(holds_kernel),
+            id: QUIT,
+            label: word(language, quit),
             enabled: true,
         },
     ]
@@ -164,15 +164,14 @@ impl Resident {
     }
 }
 
-struct QuitItem(MenuItem<Wry>);
-struct JobItem(MenuItem<Wry>);
+struct Entries(Vec<MenuItem<Wry>>);
 
 fn holds_kernel(app: &AppHandle) -> bool {
     sidecar::child_alive(app.state::<sidecar::KernelState>().inner())
 }
 
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let items = tray_items(holds_kernel(app))
+    let items = tray_items(holds_kernel(app), language())
         .iter()
         .map(|item| MenuItem::with_id(app, item.id, item.label, item.enabled, None::<&str>))
         .collect::<tauri::Result<Vec<_>>>()?;
@@ -181,12 +180,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .map(|item| item as &dyn IsMenuItem<Wry>)
         .collect();
     let menu = Menu::with_items(app, &entries)?;
-    if let Some(quit) = items.last() {
-        app.manage(QuitItem(quit.clone()));
-    }
-    if let Some(job) = items.get(1) {
-        app.manage(JobItem(job.clone()));
-    }
+    app.manage(Entries(items));
     TrayIconBuilder::with_id(MAIN)
         .icon_templated(tauri::include_image!("icons/tray.png"))
         .tooltip("StewardMem")
@@ -196,12 +190,28 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn refresh_quit(app: &AppHandle) {
-    if let Some(quit) = app.try_state::<QuitItem>()
-        && let Err(error) = quit.0.set_text(quit_label(holds_kernel(app)))
+fn say(app: &AppHandle, id: &str, label: &str) {
+    let entries = app.try_state::<Entries>();
+    let entry = entries
+        .as_ref()
+        .and_then(|entries| entries.0.iter().find(|entry| entry.id() == id));
+    if let Some(entry) = entry
+        && let Err(error) = entry.set_text(label)
     {
-        eprintln!("shell: the tray's Quit label was not refreshed: {error}");
+        eprintln!("shell: the tray's {id} entry was not refreshed: {error}");
     }
+}
+
+fn relabel(app: &AppHandle, wanted: impl Fn(&str) -> bool) {
+    for item in tray_items(holds_kernel(app), language()) {
+        if wanted(item.id) {
+            say(app, item.id, item.label);
+        }
+    }
+}
+
+pub fn refresh_quit(app: &AppHandle) {
+    relabel(app, |id| id == QUIT);
 }
 
 pub fn watch_kernel(app: &AppHandle, pid: u32) {
@@ -226,11 +236,7 @@ pub fn watch_kernel(app: &AppHandle, pid: u32) {
 }
 
 pub fn refresh_job(app: &AppHandle, line: &str) {
-    if let Some(job) = app.try_state::<JobItem>()
-        && let Err(error) = job.0.set_text(line)
-    {
-        eprintln!("shell: the tray's job line was not refreshed: {error}");
-    }
+    say(app, JOB, line);
 }
 
 pub fn show_main(app: &AppHandle) {
@@ -245,7 +251,7 @@ pub fn show_main(app: &AppHandle) {
 pub fn on_tray_item(app: &AppHandle, id: &str) -> bool {
     match id {
         "show" => show_main(app),
-        "quit" => app.exit(0),
+        QUIT => app.exit(0),
         _ => return false,
     }
     true

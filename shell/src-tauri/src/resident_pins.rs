@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use super::resident::{
-    Close, ENGLISH, close_policy, job_line, known_phase, language, quit_label, resident_default,
-    speak, tray_items,
+    Close, ENGLISH, close_policy, job_line, known_phase, language, resident_default, speak,
+    tray_items,
 };
 use crate::jobs::Job;
 
@@ -40,13 +40,14 @@ fn resident_is_the_default_on_both_channels_only() {
 #[test]
 fn the_tray_holds_exactly_four_items_and_none_writes() {
     for holds in [true, false] {
-        let items = tray_items(holds);
+        let items = tray_items(holds, ENGLISH);
         let ids: Vec<&str> = items.iter().map(|item| item.id).collect();
         assert_eq!(ids, ["show", "job", "settings", "quit"]);
         let enabled: Vec<bool> = items.iter().map(|item| item.enabled).collect();
         assert_eq!(enabled, [true, false, true, true]);
+        assert_eq!(items[0].label, "Show StewardMem");
         assert_eq!(items[1].label, "No activity");
-        assert_eq!(items[3].label, quit_label(holds));
+        assert_eq!(items[2].label, "Settings…");
     }
 }
 
@@ -129,6 +130,12 @@ fn the_tray_uses_the_words_of_the_page_in_every_language() {
         let words: serde_json::Value = serde_json::from_str(catalog).expect("the catalog");
         let word = |key: String| words[key.as_str()].as_str().expect("a word").to_owned();
         assert_eq!(job_line(None, language), word("jobs.none".to_owned()));
+        for (holds, quit) in [(true, "menu.quit.stop"), (false, "menu.quit.keep")] {
+            assert_eq!(
+                tray_items(holds, language).map(|item| item.label.to_owned()),
+                ["menu.show", "jobs.none", "menu.settings", quit].map(|key| word(key.to_owned()))
+            );
+        }
         for kind in ["import", "reindex", "coding"] {
             for state in ["queued", "running", "waiting_approval"] {
                 let line = job_line(Some(&running(kind, state, "", 0)), language);
@@ -170,8 +177,22 @@ fn the_tray_speaks_only_a_language_of_the_catalogs() {
 
 #[test]
 fn quit_says_whether_the_memory_stops() {
-    assert_eq!(quit_label(true), "Quit and Stop Memory");
-    assert_eq!(quit_label(false), "Quit (Memory Keeps Running)");
+    let quit = |holds| tray_items(holds, ENGLISH)[3].label;
+    assert_eq!(quit(true), "Quit and Stop Memory");
+    assert_eq!(quit(false), "Quit (Memory Keeps Running)");
+}
+
+#[test]
+fn a_language_the_page_shows_reaches_the_whole_tray() {
+    let resident = include_str!("resident.rs");
+    let body = |name: &str| {
+        let rest = resident.split_once(name).expect(name).1;
+        rest.split_once("\n}\n").expect("its end").0
+    };
+    let told = body("pub fn resident_language(");
+    assert!(told.contains("relabel(&app, |id| id != JOB);"), "{told}");
+    assert!(told.contains("activity::reworded(&app);"), "{told}");
+    assert!(body("pub fn build_tray(").contains("tray_items(holds_kernel(app), language())"));
 }
 
 fn command_body(name: &str) -> &'static str {
