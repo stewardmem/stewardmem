@@ -383,12 +383,26 @@ fn revoke_named(argv: &[String]) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "revoked": name }))
 }
 
+type NamedAct = fn(&[String]) -> Result<serde_json::Value, String>;
+
+const NAMED_ACTS: [(&str, NamedAct); 2] = [
+    ("--principal-grant", grant_named),
+    ("--principal-revoke", revoke_named),
+];
+
+fn act_named(word: Option<&String>) -> Option<NamedAct> {
+    NAMED_ACTS
+        .iter()
+        .find(|(name, _)| word.is_some_and(|word| word == name))
+        .map(|(_, act)| *act)
+}
+
+pub fn names_an_act(word: Option<&String>) -> bool {
+    act_named(word).is_some()
+}
+
 pub fn run_named_act(argv: &[String]) -> Option<i32> {
-    let done = match argv.first().map(String::as_str) {
-        Some("--principal-grant") => grant_named(argv),
-        Some("--principal-revoke") => revoke_named(argv),
-        _ => return None,
-    };
+    let done = act_named(argv.first())?(argv);
     Some(match done {
         Ok(line) => {
             println!("{line}");

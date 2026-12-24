@@ -1479,18 +1479,29 @@ pub fn public_bind_deprecation_active_from(
             .unwrap_or(true)
 }
 
+fn is_stray(flag: &str, args: &[String]) -> bool {
+    let without = |act: &str| !args.iter().any(|arg| arg == act);
+    match flag {
+        "--re-embed" | "--re-audit" | "--ingest-dir" => false,
+        "--import" => cfg!(not(feature = "migrate")),
+        "--source" | "--dest" | "--commit-batch" | "--revert-batch" | "--dry-run" => {
+            without("--import")
+        }
+        "--progress" => without("--ingest-dir"),
+        _ => flag.starts_with('-'),
+    }
+}
+
 /// Handle CLI flags before any side effect. Prints version/usage and exits;
 /// rejects unknown `-`-prefixed flags so the server never starts silently on
 /// a typo (e.g. `brain-server --version` previously launched the server).
 /// Positional args are allowed through (back-compat for any wrapper script).
 pub fn handle_cli_args() {
-    if matches!(
-        std::env::args().nth(1).as_deref(),
-        Some("--principal-grant" | "--principal-revoke")
-    ) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if crate::auth::principals::names_an_act(args.first()) {
         return;
     }
-    for arg in std::env::args().skip(1) {
+    for arg in &args {
         match arg.as_str() {
             "-V" | "--version" => {
                 println!("brain-server {}", SERVER_VERSION);
@@ -1528,14 +1539,8 @@ pub fn handle_cli_args() {
                 );
                 std::process::exit(0);
             }
-            // Offline one-shot modes handled later — passthrough. The import's
-            // own sub-flags ride along (the import parses them itself).
-            "--re-embed" | "--re-audit" => {}
-            "--import" | "--source" | "--dest" | "--commit-batch" | "--revert-batch"
-            | "--dry-run" => {}
-            "--ingest-dir" | "--progress" => {}
-            other if other.starts_with('-') => {
-                eprintln!("brain-server: unknown flag '{other}'");
+            flag if is_stray(flag, &args) => {
+                eprintln!("brain-server: unknown flag '{flag}'");
                 eprintln!("  pass --help for usage, or run with no args to start the server");
                 std::process::exit(2);
             }

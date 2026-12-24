@@ -654,3 +654,33 @@ async fn a_person_and_an_admin_are_not_narrowed_by_a_roster_row_of_their_name() 
     .await;
     assert_eq!(code(&missing), "not_found", "{missing}");
 }
+
+#[test]
+fn a_flag_no_act_reads_is_refused_before_anything_is_opened() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    for flags in [
+        &["--principal-nothing", "--db", "/tmp/a.db"][..],
+        &["--name", "a", "--principal-grant"],
+        &["--import-this"],
+        &["--progress", "jsonl"],
+        &["--source", "/tmp/a.db", "--dry-run"],
+        &["--commit-batch", "7"],
+        #[cfg(not(feature = "migrate"))]
+        &["--import", "--source", "/tmp/a.db"],
+    ] {
+        let ran = bundled_kernel::bundled_kernel()
+            .args(flags)
+            .env("BRAIN_DATA_ROOT", scratch.path())
+            .env("BRAIN_DB_PATH", scratch.path().join("brain.db"))
+            .output()
+            .expect("brain-server runs");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(
+            said.starts_with(&format!("brain-server: unknown flag '{}'", flags[0])),
+            "{flags:?} {said}"
+        );
+        assert_eq!(ran.status.code(), Some(2), "{flags:?}");
+        let left = std::fs::read_dir(scratch.path()).expect("scratch").count();
+        assert_eq!(left, 0, "{flags:?}");
+    }
+}
