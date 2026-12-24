@@ -716,7 +716,8 @@ host outside this Mac; the search model is its one download.
 The desktop app has a menu-bar item with four entries: **Show StewardMem**, a
 status line (the running import, reindex or coding run as "Import · Adding
 records: 12 of 40", or **No activity**), **Settings…** and **Quit**. All four are
-in the language the page shows, from the same catalogs. Closing the window
+in the language the page shows, from the same catalogs. So is every entry StewardMem
+puts in the menu at the top of the screen. Closing the window
 hides it and leaves StewardMem in the menu bar; **Show** or a click on the Dock
 icon brings it back. Settings → General → **Keep in the menu bar** turns this
 off, and then closing the window quits. In the App Store edition the first close

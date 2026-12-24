@@ -74,6 +74,7 @@ mod trust;
 pub mod rerank;
 
 mod activity;
+mod app_menu;
 mod appearance;
 mod capabilities;
 pub mod choice;
@@ -95,6 +96,8 @@ mod token;
 
 #[cfg(test)]
 mod activity_pins;
+#[cfg(test)]
+mod app_menu_pins;
 #[cfg(test)]
 mod capabilities_pins;
 #[cfg(test)]
@@ -186,34 +189,56 @@ use tauri_plugin_window_state::{Builder as WindowStateBuilder, StateFlags};
 fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::*;
 
-    let settings = MenuItemBuilder::with_id("settings", "Settings…")
-        .accelerator("CmdOrCtrl+,")
-        .build(app)?;
+    let mut entries = app_menu::AppMenu::new();
+    let settings = entries.says("menu.settings", |text| {
+        MenuItemBuilder::with_id("settings", text)
+            .accelerator("CmdOrCtrl+,")
+            .build(app)
+    })?;
+    let about = entries.says("menu.app.about", |text| {
+        PredefinedMenuItem::about(app, Some(text), None)
+    })?;
+    let services = entries.standard(app, "menu.app.services", PredefinedMenuItem::services)?;
+    let hide = entries.standard(app, "menu.app.hide", PredefinedMenuItem::hide)?;
+    let others = entries.standard(app, "menu.app.others", PredefinedMenuItem::hide_others)?;
+    let all = entries.standard(app, "menu.app.all", PredefinedMenuItem::show_all)?;
+    let quit = entries.standard(app, "menu.app.quit", PredefinedMenuItem::quit)?;
 
     let app_submenu = SubmenuBuilder::new(app, "StewardMem")
-        .about(None)
+        .item(&about)
         .item(&settings)
         .separator()
-        .services()
+        .item(&services)
         .separator()
-        .hide()
-        .hide_others()
-        .show_all()
+        .item(&hide)
+        .item(&others)
+        .item(&all)
         .separator()
-        .quit()
+        .item(&quit)
         .build()?;
 
-    let file_submenu = SubmenuBuilder::new(app, "File").close_window().build()?;
+    let close = entries.standard(app, "menu.close", PredefinedMenuItem::close_window)?;
+    let file_submenu = entries.says("menu.file", |text| {
+        SubmenuBuilder::new(app, text).item(&close).build()
+    })?;
 
-    let edit_submenu = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
-        .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
-        .build()?;
+    let undo = entries.standard(app, "menu.undo", PredefinedMenuItem::undo)?;
+    let redo = entries.standard(app, "menu.redo", PredefinedMenuItem::redo)?;
+    let cut = entries.standard(app, "menu.cut", PredefinedMenuItem::cut)?;
+    let copy = entries.standard(app, "chat.actions.copy", PredefinedMenuItem::copy)?;
+    let paste = entries.standard(app, "menu.paste", PredefinedMenuItem::paste)?;
+    let select_all = entries.standard(app, "menu.all", PredefinedMenuItem::select_all)?;
+    let edit_submenu = entries.says("menu.edit", |text| {
+        SubmenuBuilder::new(app, text)
+            .item(&undo)
+            .item(&redo)
+            .separator()
+            .item(&cut)
+            .item(&copy)
+            .item(&paste)
+            .item(&select_all)
+            .build()
+    })?;
 
     // The proof surfaces' toggles: the View menu mirrors the sidebar's
     // right-click menu, so every surface has a keyboard-reachable path
@@ -222,67 +247,93 @@ fn build_native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<
     // state (muda toggles on macOS before the event fires), and every
     // change comes back through `surfaces://sync` so the checkmarks never
     // disagree with the store.
-    let memory_item = CheckMenuItemBuilder::with_id("surface:memory", "Memory")
-        .checked(false)
-        .build(app)?;
-    let review_item = CheckMenuItemBuilder::with_id("surface:review", "Review")
-        .checked(false)
-        .build(app)?;
-    let audit_item = CheckMenuItemBuilder::with_id("surface:audit", "Audit")
-        .checked(false)
-        .build(app)?;
-    let governance_item = CheckMenuItemBuilder::with_id("surface:governance", "Governance")
-        .checked(false)
-        .build(app)?;
-    let journey_item = CheckMenuItemBuilder::with_id("surface:journey", "Journey")
-        .checked(false)
-        .build(app)?;
+    let memory_item = entries.says("nav.memory", |text| {
+        CheckMenuItemBuilder::with_id("surface:memory", text)
+            .checked(false)
+            .build(app)
+    })?;
+    let review_item = entries.says("nav.review", |text| {
+        CheckMenuItemBuilder::with_id("surface:review", text)
+            .checked(false)
+            .build(app)
+    })?;
+    let audit_item = entries.says("nav.audit", |text| {
+        CheckMenuItemBuilder::with_id("surface:audit", text)
+            .checked(false)
+            .build(app)
+    })?;
+    let governance_item = entries.says("nav.governance", |text| {
+        CheckMenuItemBuilder::with_id("surface:governance", text)
+            .checked(false)
+            .build(app)
+    })?;
+    let journey_item = entries.says("nav.journey", |text| {
+        CheckMenuItemBuilder::with_id("surface:journey", text)
+            .checked(false)
+            .build(app)
+    })?;
     // The Today surface (2026-12-13, decision 7): shipped hidden, like the
     // proof surfaces — the View menu carries the keyboard-reachable reveal.
-    let today_item = CheckMenuItemBuilder::with_id("surface:today", "Today")
-        .checked(false)
-        .build(app)?;
+    let today_item = entries.says("nav.today", |text| {
+        CheckMenuItemBuilder::with_id("surface:today", text)
+            .checked(false)
+            .build(app)
+    })?;
 
     // Text size, as Messages words it. The page owns the size (Settings →
     // Appearance shows the same number); the menu only asks for a step.
     // Only the Mac app's type scale follows the size, so only it has them.
-    let text_bigger = MenuItemBuilder::with_id("text:bigger", "Make Text Bigger")
-        .accelerator("CmdOrCtrl+=")
-        .build(app)?;
-    let text_normal = MenuItemBuilder::with_id("text:normal", "Make Text Normal Size")
-        .accelerator("CmdOrCtrl+0")
-        .build(app)?;
-    let text_smaller = MenuItemBuilder::with_id("text:smaller", "Make Text Smaller")
-        .accelerator("CmdOrCtrl+-")
-        .build(app)?;
+    let text_bigger = entries.says("menu.text.bigger", |text| {
+        MenuItemBuilder::with_id("text:bigger", text)
+            .accelerator("CmdOrCtrl+=")
+            .build(app)
+    })?;
+    let text_normal = entries.says("menu.text.normal", |text| {
+        MenuItemBuilder::with_id("text:normal", text)
+            .accelerator("CmdOrCtrl+0")
+            .build(app)
+    })?;
+    let text_smaller = entries.says("menu.text.smaller", |text| {
+        MenuItemBuilder::with_id("text:smaller", text)
+            .accelerator("CmdOrCtrl+-")
+            .build(app)
+    })?;
 
-    let mut view_submenu = SubmenuBuilder::new(app, "View");
-    if cfg!(target_os = "macos") {
-        view_submenu = view_submenu
-            .item(&text_bigger)
-            .item(&text_normal)
-            .item(&text_smaller)
-            .separator();
-    }
-    let view_submenu = view_submenu
-        .item(&memory_item)
-        .item(&review_item)
-        .item(&audit_item)
-        .item(&governance_item)
-        .item(&journey_item)
-        .item(&today_item)
-        .separator()
-        .fullscreen()
-        .build()?;
+    let fullscreen = entries.standard(app, "menu.fullscreen", PredefinedMenuItem::fullscreen)?;
+    let view_submenu = entries.says("menu.view", |text| {
+        let mut view_submenu = SubmenuBuilder::new(app, text);
+        if cfg!(target_os = "macos") {
+            view_submenu = view_submenu
+                .item(&text_bigger)
+                .item(&text_normal)
+                .item(&text_smaller)
+                .separator();
+        }
+        view_submenu
+            .item(&memory_item)
+            .item(&review_item)
+            .item(&audit_item)
+            .item(&governance_item)
+            .item(&journey_item)
+            .item(&today_item)
+            .separator()
+            .item(&fullscreen)
+            .build()
+    })?;
 
-    let window_submenu = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .separator()
-        .close_window()
-        .build()?;
+    let minimize = entries.standard(app, "menu.minimize", PredefinedMenuItem::minimize)?;
+    let close = entries.standard(app, "menu.close", PredefinedMenuItem::close_window)?;
+    let window_submenu = entries.says("menu.window", |text| {
+        SubmenuBuilder::new(app, text)
+            .item(&minimize)
+            .separator()
+            .item(&close)
+            .build()
+    })?;
 
-    let help_submenu = SubmenuBuilder::new(app, "Help").build()?;
+    let help_submenu = entries.says("menu.help", |text| SubmenuBuilder::new(app, text).build())?;
 
+    app.manage(entries);
     MenuBuilder::new(app)
         .item(&app_submenu)
         .item(&file_submenu)

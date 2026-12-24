@@ -7,6 +7,7 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent, Wry};
 
+use crate::app_menu::AppMenu;
 use crate::jobs::Job;
 use crate::jobs_report::is_phase;
 use crate::{activity, sidecar, surface};
@@ -60,7 +61,7 @@ static WORDS: LazyLock<HashMap<&str, Words>> = LazyLock::new(|| {
 });
 static LANGUAGE: Mutex<&str> = Mutex::new(ENGLISH);
 
-fn word(language: &str, key: &str) -> &'static str {
+pub fn word(language: &str, key: &str) -> &'static str {
     WORDS
         .get(language)
         .and_then(|words| words.get(key))
@@ -114,6 +115,9 @@ pub fn speak(language: &str) -> bool {
 pub fn resident_language(app: AppHandle, language: String) {
     if speak(&language) {
         relabel(&app, |id| id != JOB);
+        if let Some(menu) = app.try_state::<AppMenu<Wry>>() {
+            menu.reword(&language);
+        }
         activity::reworded(&app);
     }
 }
