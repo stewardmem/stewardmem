@@ -101,7 +101,8 @@ describe.runIf(mac)('the words of Shortcuts and Siri', () => {
 	});
 
 	test('are trained for the edition they are placed in, so a phrase need not be said to the letter', () => {
-		const clean = () => ({ status: 0, stdout: JSON.stringify({ summary: { findingCount: 0 } }), stderr: '' });
+		const report = JSON.stringify({ summary: { findingCount: 0 } });
+		const clean = () => ({ status: 0, signal: null, stdout: report, stderr: '', error: undefined });
 		for (const [id, other] of [
 			['com.stewardmem.shell', 'com.stewardmem.shell.mas'],
 			['com.stewardmem.shell.mas', 'com.stewardmem.shell']
