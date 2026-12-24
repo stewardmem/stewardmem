@@ -198,7 +198,7 @@ test('what_spotlight_and_siri_get_is_written_down_under_the_switches_own_names',
 	]);
 	expect(said('Siri')).toEqual([
 		'Siri: when Siri is used, the question and the titles it finds go to Apple, also with Full answers off; ' +
-			'with Full answers on, the start of a record goes too'
+			'with Full answers on, the start of a record goes too, also of a note saved through Siri or Shortcuts'
 	]);
 	expect(names['settings.surfaces.full']).toMatch(/^Full answers /);
 	for (const locale of ['en', 'nl', 'de', 'fr', 'es']) {
@@ -207,6 +207,8 @@ test('what_spotlight_and_siri_get_is_written_down_under_the_switches_own_names',
 		) as Record<string, string>;
 		expect(words['settings.surfaces.intents.hint'], locale).toContain('Apple');
 		expect(words['settings.surfaces.full.hint'], locale).toContain('Apple');
+		const shortcuts = { en: 'Shortcuts', nl: 'Opdrachten', de: 'Kurzbefehle', fr: 'Raccourcis', es: 'Atajos' }[locale];
+		expect(words['settings.surfaces.full.hint'], locale).toContain(shortcuts);
 	}
 });
 

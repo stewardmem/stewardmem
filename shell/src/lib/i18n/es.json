@@ -732,7 +732,7 @@
   "settings.surfaces.text": "Permitir que Spotlight busque en el texto de mis registros",
   "settings.surfaces.text.hint": "El comienzo del texto de cada registro también va al índice.",
   "settings.surfaces.full": "Respuestas completas en Atajos y Siri",
-  "settings.surfaces.full.hint": "Siri puede leer entonces el comienzo de un registro, no solo su título. Ese comienzo también va entonces a Apple.",
+  "settings.surfaces.full.hint": "Siri puede leer entonces el comienzo de un registro, no solo su título. Esto incluye las notas que guardaste con Siri o Atajos. Lo que Siri lee también va a Apple.",
   "settings.surfaces.line": "Spotlight: {count} registros",
   "settings.surfaces.limited": "Spotlight está lleno y solo muestra títulos",
   "settings.surfaces.owed": "Una clave de acceso antigua de Siri, Atajos y Spotlight aún no se ha retirado. StewardMem ya no la usa y la retira cuando vuelva a abrir tus registros.",

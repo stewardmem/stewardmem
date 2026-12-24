@@ -732,7 +732,7 @@
   "settings.surfaces.text": "Spotlight darf den Text meiner Einträge durchsuchen",
   "settings.surfaces.text.hint": "Auch der Anfang des Textes jedes Eintrags kommt in den Index.",
   "settings.surfaces.full": "Ausführliche Antworten in Kurzbefehlen und Siri",
-  "settings.surfaces.full.hint": "Siri kann dann den Anfang eines Eintrags lesen, nicht nur den Titel. Dieser Anfang geht dann auch an Apple.",
+  "settings.surfaces.full.hint": "Siri kann dann den Anfang eines Eintrags lesen, nicht nur den Titel. Das gilt auch für Notizen, die Sie über Siri oder Kurzbefehle gesichert haben. Was Siri liest, geht auch an Apple.",
   "settings.surfaces.line": "Spotlight: {count} Einträge",
   "settings.surfaces.limited": "Spotlight ist voll und zeigt nur Titel",
   "settings.surfaces.owed": "Ein alter Zugangsschlüssel von Siri, Kurzbefehlen und Spotlight ist noch nicht zurückgezogen. StewardMem benutzt ihn nicht mehr und zieht ihn zurück, sobald es dessen Einträge wieder öffnet.",

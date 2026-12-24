@@ -40,7 +40,7 @@
 				"the clipboard, written when the person copies an answer",
 				"store channel: the files and folders the person picks in an Open panel, and one app-scoped bookmark per picked folder so it stays picked after a relaunch",
 				"Spotlight: writes titles, topics and dates to this Mac's system index; text only when Let Spotlight search the text of my records is on",
-				"Siri: when Siri is used, the question and the titles it finds go to Apple, also with Full answers off; with Full answers on, the start of a record goes too"
+				"Siri: when Siri is used, the question and the titles it finds go to Apple, also with Full answers off; with Full answers on, the start of a record goes too, also of a note saved through Siri or Shortcuts"
 			],
 			"required_reason_api": [
 				{

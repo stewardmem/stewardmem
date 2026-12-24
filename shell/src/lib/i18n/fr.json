@@ -732,7 +732,7 @@
   "settings.surfaces.text": "Autoriser Spotlight à chercher dans le texte de mes enregistrements",
   "settings.surfaces.text.hint": "Le début du texte de chaque enregistrement va aussi dans l’index.",
   "settings.surfaces.full": "Réponses complètes dans Raccourcis et Siri",
-  "settings.surfaces.full.hint": "Siri peut alors lire le début d’un enregistrement, pas seulement son titre. Ce début est alors aussi envoyé à Apple.",
+  "settings.surfaces.full.hint": "Siri peut alors lire le début d’un enregistrement, pas seulement son titre. Cela vaut aussi pour les notes que vous avez gardées avec Siri ou Raccourcis. Ce que Siri lit est aussi envoyé à Apple.",
   "settings.surfaces.line": "Spotlight : {count} enregistrements",
   "settings.surfaces.limited": "Spotlight est plein et ne montre que les titres",
   "settings.surfaces.owed": "Une ancienne clé d’accès de Siri, Raccourcis et Spotlight n’est pas encore retirée. StewardMem ne l’utilise plus et la retirera quand il rouvrira ses enregistrements.",

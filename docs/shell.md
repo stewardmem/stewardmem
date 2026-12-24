@@ -528,7 +528,9 @@ record. A find answers with the title; with **Full answers in Shortcuts and Siri
 hands the kit the text credential, and the answer adds at most the first 200
 characters of the person's own record. Whoever asks through Siri sends the question
 and the titles in the answer to Apple, also with **Full answers** off; with it on,
-those first characters go too. Everything saved goes to the review
+those first characters go too. That covers notes saved through Siri and Shortcuts:
+once approved, such a note is the person's own record like any other, because an
+approved record belongs to who approved it. Everything saved goes to the review
 queue (`POST /ump/remember`): text, a link or a plain text file, together at
 most 10,000 characters. While the kernel starts, an action waits up to ten
 seconds and then says so.

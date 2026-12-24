@@ -732,7 +732,7 @@
   "settings.surfaces.text": "Laat Spotlight de tekst van mijn records doorzoeken",
   "settings.surfaces.text.hint": "Ook het begin van de tekst van elk record komt in de index.",
   "settings.surfaces.full": "Volledige antwoorden in Opdrachten en Siri",
-  "settings.surfaces.full.hint": "Siri kan dan het begin van een record lezen, niet alleen de titel. Dat begin gaat dan ook naar Apple.",
+  "settings.surfaces.full.hint": "Siri kan dan het begin van een record lezen, niet alleen de titel. Dat geldt ook voor notities die je via Siri of Opdrachten hebt bewaard. Wat Siri leest, gaat ook naar Apple.",
   "settings.surfaces.line": "Spotlight: {count} records",
   "settings.surfaces.limited": "Spotlight is vol en toont alleen titels",
   "settings.surfaces.owed": "Een oude toegangssleutel van Siri, Opdrachten en Spotlight is nog niet ingetrokken. StewardMem gebruikt hem niet meer en trekt hem in zodra het de records ervan weer opent.",
