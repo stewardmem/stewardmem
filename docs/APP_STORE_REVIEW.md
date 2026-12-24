@@ -116,7 +116,7 @@ on-device model.
 | brain-shell | asks macOS for | the clipboard, written when the person copies an answer |
 | brain-shell | asks macOS for | the files and folders the person picks in an Open panel, and one app-scoped bookmark per picked folder so it stays picked after a relaunch |
 | brain-shell | asks macOS for | Spotlight: writes titles, topics and dates to this Mac's system index; text only when Let Spotlight search the text of my records is on |
-| brain-shell | asks macOS for | Siri: when Full answers is on and Siri is used, the question and the start of a record go to Apple |
+| brain-shell | asks macOS for | Siri: when Siri is used, the question and the titles it finds go to Apple, also with Full answers off; with Full answers on, the start of a record goes too, also of a note saved through Siri or Shortcuts |
 | brain-server | reads | its own store in the data folder the app gives it: brain.db, one brain-\<domain>.db per extra domain, and the copy it makes before it upgrades an old store |
 | brain-server | reads | audit-chain.key beside the store |
 | brain-server | reads | auth-token in that data folder, and when that file last changed |
@@ -182,9 +182,10 @@ Nothing is sent to us. Three things can leave the Mac:
   such answer, and it has no switch for it.
   To learn whether it may use the service, the app also sends it one fixed line
   that holds nothing of the person's, before the first answer after a start.
-- **A question to Siri.** With **Full answers in Shortcuts and Siri** on, the
-  question and the first 200 characters of a record go to Apple when the person
-  asks through Siri. It is off until the person turns it on.
+- **A question to Siri.** When the person asks through Siri, the question and the
+  titles it finds go to Apple. With **Full answers in Shortcuts and Siri** on, the
+  first 200 characters of a record go too, also of a note saved through Siri or
+  Shortcuts. Full answers is off until the person turns it on.
 - **The download of the search model**, after a yes. huggingface.co sees the Mac's network
   address, and nothing of the records.
 

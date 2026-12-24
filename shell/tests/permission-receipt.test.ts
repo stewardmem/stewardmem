@@ -201,6 +201,10 @@ test('what_spotlight_and_siri_get_is_written_down_under_the_switches_own_names',
 			'with Full answers on, the start of a record goes too, also of a note saved through Siri or Shortcuts'
 	]);
 	expect(names['settings.surfaces.full']).toMatch(/^Full answers /);
+	const review = readFileSync(join(kernelRoot, 'docs/APP_STORE_REVIEW.md'), 'utf8');
+	expect(review).toContain(`| brain-shell | asks macOS for | ${said('Siri')[0]} |`);
+	const answers = review.split('- **A question to Siri.**')[1]?.split('\n- **')[0]?.replace(/\s+/g, ' ');
+	expect(answers).toContain('the question and the titles it finds go to Apple. With **Full answers');
 	for (const locale of ['en', 'nl', 'de', 'fr', 'es']) {
 		const words = JSON.parse(
 			readFileSync(join(shellRoot, 'src', 'lib', 'i18n', `${locale}.json`), 'utf8')
