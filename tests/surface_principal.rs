@@ -444,6 +444,37 @@ async fn the_text_credential_reads_its_named_owners_text_and_no_one_elses() {
 }
 
 #[tokio::test]
+async fn a_note_the_surface_saved_and_the_operator_approved_is_the_operators_own() {
+    use axum::extract::{Path, Query, State};
+    use brain_server::handlers::{auth::OptPrincipal, gate};
+
+    let srv = build_server();
+    let (titles, text) = (surface(&srv), text_surface(&srv, TEXT));
+    let words = "The gate code is kept beside the blue pump.";
+    let note = json!({ "body": { "text": words } });
+    let (status, saved) = call(&srv, &titles, "POST", "/ump/remember", note).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    let approved = gate::approve_proposal(
+        State(srv.state.clone()),
+        OptPrincipal(None),
+        Path(saved["proposal_id"].as_i64().expect("proposal")),
+        Query(gate::ApproveQuery {
+            digest: Some(gate::review_digest(words)),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("approved");
+    let path = format!("/ump/memory/{}", approved.0["chunk_id"]);
+    for (token, shown) in [(&titles, "[redacted]"), (&text, words)] {
+        let (status, held) = call(&srv, token, "GET", &path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{held}");
+        assert_eq!(held["record"]["scope"]["owner"], "loopback");
+        assert_eq!(held["record"]["body"]["text"], shown);
+    }
+}
+
+#[tokio::test]
 async fn a_role_that_does_not_declare_it_reads_its_named_owners_titles_as_before() {
     let srv = build_server();
     let [(mine, _), ..] = garden(&srv);
