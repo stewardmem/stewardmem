@@ -565,8 +565,9 @@ Before the app runs one of them, or gives the kernel to launchd, it asks macOS
 about that file's signature (`shell/src-tauri/src/signature.rs`, the kit's
 `signature.check`). The program runs when the signature is unbroken, leads to
 Apple, names that program and carries the team of the app that is running. No
-kind of certificate is listed, so Developer ID, the App Store, TestFlight and
-Apple Development all pass.
+kind of certificate is listed. A build signed with a Developer ID was seen to
+pass; an App Store, TestFlight or Apple Development build is expected to pass by
+the same rule, and none has been tried yet.
 
 The kernel is asked about at every start, before anything is written, and
 before the background service is installed, reloaded, restarted or repaired.
