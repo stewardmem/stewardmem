@@ -81,10 +81,20 @@ pub fn bookmark_resolve(bookmark: &str) -> Result<Resolved, NativeError> {
 }
 
 pub fn access_start(id: &str, bookmark: &str) -> Result<Resolved, NativeError> {
-    resolved(&call(
-        "access.start",
-        &json!({ "id": id, "bookmark": bookmark }),
-    )?)
+    opened_by(call, id, bookmark)
+}
+
+fn opened_by(
+    kit: impl FnOnce(&str, &Value) -> Result<Value, NativeError>,
+    id: &str,
+    bookmark: &str,
+) -> Result<Resolved, NativeError> {
+    let told = kit("access.start", &json!({ "id": id, "bookmark": bookmark }))?;
+    match told["started"] {
+        Value::Bool(true) => resolved(&told),
+        Value::Bool(false) => Err("grant_bookmark_stale".into()),
+        _ => Err("native_out_invalid".into()),
+    }
 }
 
 pub fn access_stop(id: &str) -> Result<(), NativeError> {
@@ -248,6 +258,25 @@ fn call_through(kit: ffi::Kit, op: &str, args: &Value) -> Result<Value, NativeEr
         code: field("code").ok_or("native_out_invalid")?,
         message: field("message").unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn a_folder_macos_did_not_open_is_refused_by_name() {
+    let answer = |started: Value| {
+        opened_by(
+            |op, args| {
+                assert_eq!((op, &args["id"]), ("access.start", &json!("a-grant")));
+                Ok(json!({ "path": "/a/folder", "stale": false, "started": started }))
+            },
+            "a-grant",
+            "AAAA",
+        )
+    };
+    assert_eq!(answer(json!(true)).unwrap().path, "/a/folder");
+    assert_eq!(answer(json!(false)), Err("grant_bookmark_stale".into()));
+    assert_eq!(answer(json!("yes")), Err("native_out_invalid".into()));
+    assert_eq!(answer(Value::Null), Err("native_out_invalid".into()));
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

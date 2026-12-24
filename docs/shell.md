@@ -332,12 +332,12 @@ the core stops what it already holds on that folder for a moment and starts it
 again.
 
 Each time the kernel starts, the core starts access for every live grant it
-made; a bookmark that is missing or no longer resolves to the grant's folder is
-refused as `grant_bookmark_stale` and logged, never used. A bookmark kept by an
-older version still starts. For `export` and `coding` it gives what it gave. For
-`workspace` it could also write: the core starts it once, keeps a read-only
-bookmark in its place and starts that one. **Remove** deletes the bookmark with
-the note and stops the access. The kit carries this as five operations:
+made; a bookmark that is missing or no longer resolves to the grant's folder, or
+a folder macOS does not open, is refused as `grant_bookmark_stale` and logged,
+never used. A bookmark kept by an older version still starts. For `export` and
+`coding` it gives what it gave. For `workspace` it could also write: the core
+starts it once, keeps a read-only bookmark in its place and starts that one.
+**Remove** deletes the bookmark with the note and stops the access. The kit carries this as five operations:
 `bookmark.store`, `bookmark.resolve`, `access.start`, `access.stop` and
 `access.give_back`. Importing a folder stays on the direct download, and the
 store edition's screens ask only for projects, so today it has no folder picked
