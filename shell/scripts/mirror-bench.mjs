@@ -12,6 +12,7 @@ const records = Number(process.env['MIRROR_BENCH_RECORDS'] ?? 50_000);
 const keep = process.env['MIRROR_BENCH_KEEP'] === '1';
 const LIVE_PORTS = new Set([8765, 18765, 28765, 38765]);
 const kernelBinary = join(kernelRoot, 'target', 'debug', 'brain-server');
+const inScratch = join(kernelRoot, 'scripts', 'in-scratch.sh');
 const laneBinary = join(shellRoot, 'src-tauri', 'target', 'debug', 'examples', 'mirror_lane');
 
 function refuse(code) {
@@ -78,12 +79,10 @@ const scratchEnv = {
 	...env,
 	BRAIN_CHAT_MODEL: '',
 	BIND_HOST: '127.0.0.1',
-	BIND_PORT: String(port),
-	BRAIN_DB_PATH: join(scratch, 'brain.db'),
 	BRAIN_WRITE_POSTURE: 'open',
 	BRAIN_CAPACITY_TARGET: 'desktop'
 };
-const kernel = spawn(kernelBinary, [], { cwd: kernelRoot, env: scratchEnv, stdio: 'ignore' });
+const kernel = spawn(inScratch, [scratch, String(port), kernelBinary], { cwd: kernelRoot, env: scratchEnv, stdio: 'ignore' });
 const stop = () => {
 	kernel.kill('SIGTERM');
 	if (!keep) rmSync(scratch, { recursive: true, force: true });
@@ -102,7 +101,7 @@ for (let n = 1; n <= records; n += 1) {
 }
 const ingestStart = performance.now();
 const walked = JSON.parse(
-	run(kernelBinary, ['--ingest-dir', notes, '--progress', 'jsonl'], { cwd: scratch, env: scratchEnv })
+	run(inScratch, [scratch, String(port), kernelBinary, '--ingest-dir', notes, '--progress', 'jsonl'], { cwd: scratch, env: scratchEnv })
 		.trim()
 		.split('\n')
 		.at(-1)

@@ -398,14 +398,14 @@ export default async function (): Promise<() => Promise<void>> {
 		// pinned so a machine's ambient default can never change what the
 		// specs assert (the tier is part of the contract under test).
 		delete childEnv['BRAIN_CHAT_MODEL'];
-		kernel = spawn(join(kernelRoot, 'target/debug/brain-server'), [], {
+		const kernelBinary = join(kernelRoot, 'target/debug/brain-server');
+		const inScratch = join(kernelRoot, 'scripts/in-scratch.sh');
+		kernel = spawn(inScratch, [dataDir, String(KERNEL_PORT), kernelBinary], {
 			cwd: kernelRoot,
 			env: {
 				...childEnv,
 				BRAIN_CHAT_MODEL: '',
 				BIND_HOST: '127.0.0.1',
-				BIND_PORT: String(KERNEL_PORT),
-				BRAIN_DB_PATH: join(dataDir, 'brain.db'),
 				BRAIN_WRITE_POSTURE: 'open',
 				BRAIN_AUDIT_READ_EVENTS: 'on',
 				CORS_ORIGINS: 'http://127.0.0.1:4173',
@@ -440,7 +440,7 @@ export default async function (): Promise<() => Promise<void>> {
 		const cascadeLog = join(cascadeDataDir, 'kernel.log');
 		process.env['E2E_CASCADE_KERNEL_LOG'] = cascadeLog;
 		process.env['E2E_CASCADE_PORT'] = String(CASCADE_PORT);
-		cascadeKernel = spawn(join(kernelRoot, 'target/debug/brain-server'), [], {
+		cascadeKernel = spawn(inScratch, [cascadeDataDir, String(CASCADE_PORT), kernelBinary], {
 			cwd: kernelRoot,
 			env: {
 				...childEnv,
@@ -450,8 +450,6 @@ export default async function (): Promise<() => Promise<void>> {
 				// untouched by this pin).
 				BRAIN_CHAT_MODEL: '',
 				BIND_HOST: '127.0.0.1',
-				BIND_PORT: String(CASCADE_PORT),
-				BRAIN_DB_PATH: join(cascadeDataDir, 'brain.db'),
 				BRAIN_WRITE_POSTURE: 'open',
 				BRAIN_AUDIT_READ_EVENTS: 'on',
 				CORS_ORIGINS: 'http://127.0.0.1:4173',

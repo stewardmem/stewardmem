@@ -9,6 +9,7 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LOG=/tmp/clean-cycle-drill-$STAMP.log
 D=/home/mark/brain-demo
 B=/home/mark/brain-server/target/release/brain-server
+SCRATCH="$(mktemp -d /tmp/clean-cycle-drill.XXXXXX)"
 
 say() { printf '\n=== %s ===\n' "$1"; }
 run() { printf '$ %s\n' "$*"; "$@" 2>&1; }
@@ -32,7 +33,7 @@ curl -sf -X POST http://127.0.0.1:8766/ingest/memory -H 'content-type: applicati
 # ── 2. the fingerprint BEFORE ─────────────────────────────────────────────────
 say "2. state fingerprint BEFORE the cycle"
 run "$B" --version
-/home/mark/brain-server/target/release/brain anchor --db $D/active/brain.db 2>&1 | head -1 | tee /tmp/r48-anchor-before.txt
+/home/mark/brain-server/scripts/in-scratch.sh "$SCRATCH" 8767 /home/mark/brain-server/target/release/brain anchor --db $D/active/brain.db 2>&1 | head -1 | tee /tmp/r48-anchor-before.txt
 cat /tmp/r48-anchor-before.txt
 
 # ── 3. graceful stop (what an office does at 18:00) ───────────────────────────
@@ -62,7 +63,7 @@ run curl -s http://127.0.0.1:8766/health
 
 # ── 6. the fingerprint AFTER — must be byte-identical ─────────────────────────
 say "6. state fingerprint AFTER the cycle"
-/home/mark/brain-server/target/release/brain anchor --db $D/active/brain.db 2>&1 | head -1 | tee /tmp/r48-anchor-after.txt
+/home/mark/brain-server/scripts/in-scratch.sh "$SCRATCH" 8767 /home/mark/brain-server/target/release/brain anchor --db $D/active/brain.db 2>&1 | head -1 | tee /tmp/r48-anchor-after.txt
 cat /tmp/r48-anchor-after.txt
 
 say "7. THE VERDICT"

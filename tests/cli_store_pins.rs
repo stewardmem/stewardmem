@@ -1,5 +1,7 @@
 #[path = "common/brain_cli.rs"]
 mod brain_cli;
+#[path = "common/bundled_kernel.rs"]
+mod bundled_kernel;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -620,25 +622,224 @@ fn an_answer_is_bound_with_the_served_stores_key() {
     assert!(stores.default_folder() == before);
 }
 
-#[test]
-fn tests_run_the_cli_only_through_the_helper_that_names_a_store() {
-    let needle = ["CARGO_BIN_EXE_", "brain\""].concat();
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut folders = vec![tests.clone()];
+fn files_under(folder: &Path, endings: &[&str]) -> Vec<PathBuf> {
+    let mut folders = vec![folder.to_path_buf()];
     let mut found = Vec::new();
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).expect("list") {
             let path = entry.expect("entry").path();
             if path.is_dir() {
                 folders.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs")
-                && std::fs::read_to_string(&path)
-                    .expect("read")
-                    .contains(&needle)
+            } else if path
+                .extension()
+                .is_some_and(|e| endings.iter().any(|ending| e == *ending))
             {
-                found.push(path.strip_prefix(&tests).expect("inside").to_path_buf());
+                found.push(path);
             }
         }
     }
-    assert_eq!(found, [PathBuf::from("common/brain_cli.rs")]);
+    found.sort();
+    found
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+}
+
+#[test]
+fn tests_run_the_cli_and_the_kernel_only_through_the_helpers_that_name_a_store() {
+    let needle = ["CARGO_BIN_EXE_", "brain"].concat();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let found: Vec<PathBuf> = files_under(&tests, &["rs"])
+        .into_iter()
+        .filter(|path| read(path).contains(&needle))
+        .map(|path| path.strip_prefix(&tests).expect("inside").to_path_buf())
+        .collect();
+    assert_eq!(
+        found,
+        ["common/brain_cli.rs", "common/bundled_kernel.rs"].map(PathBuf::from)
+    );
+}
+
+#[test]
+fn the_bundled_kernel_helper_can_reach_no_store_but_a_scratch_one() {
+    let kernel = bundled_kernel::bundled_kernel();
+    let told: std::collections::BTreeMap<_, _> = kernel
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
+        .collect();
+    let names: Vec<_> = told.keys().copied().collect();
+    assert_eq!(
+        names,
+        ["BIND_PORT", "BRAIN_DATA_ROOT", "BRAIN_DB_PATH", "HOME"]
+    );
+    assert_ne!(told["BIND_PORT"], "8765");
+    for name in ["BRAIN_DATA_ROOT", "BRAIN_DB_PATH", "HOME"] {
+        assert!(
+            told[name].starts_with(env!("CARGO_TARGET_TMPDIR")),
+            "{name}"
+        );
+    }
+}
+
+const SCRATCH_RUNNER: &str = "in-scratch.sh";
+
+fn unguarded_starts(text: &str) -> Vec<String> {
+    let text = text.replace("\\\n", " ");
+    let built = |line: &str| {
+        [
+            "target/release/brain",
+            "target/debug/brain",
+            "'debug', 'brain-server'",
+        ]
+        .iter()
+        .any(|path| line.contains(path))
+    };
+    let named_by = |line: &str| -> Option<String> {
+        let line = line.trim().trim_start_matches("const ");
+        let (name, value) = line.split_once('=')?;
+        let name = name.trim();
+        let word = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let value = value.trim().trim_start_matches("join(");
+        (word && built(value) && !value.contains("$(") && !value.contains(" target/"))
+            .then(|| name.to_string())
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !["#", "//", "*"].iter().any(|mark| line.starts_with(mark)))
+        .collect();
+    let names: Vec<String> = lines.iter().filter_map(|line| named_by(line)).collect();
+    let used = |line: &str| {
+        names.iter().any(|name| {
+            line.contains(&format!("\"${name}\"")) || line.contains(&format!("({name}, ["))
+        })
+    };
+    let harmless = [
+        "cargo build",
+        "[[ -x",
+        "test -x",
+        "pgrep",
+        "--version",
+        "|| die",
+    ];
+    lines
+        .into_iter()
+        .filter(|line| built(line) || used(line))
+        .filter(|line| named_by(line).is_none())
+        .filter(|line| !harmless.iter().any(|act| line.contains(act)))
+        .filter(|line| !line.contains(SCRATCH_RUNNER) && !line.contains("(inScratch, ["))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn scripts_start_a_kernel_or_the_cli_only_in_a_scratch_folder() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut guarded = Vec::new();
+    for folder in ["scripts", "shell/scripts", "shell/e2e", "plugin/scripts"] {
+        for path in files_under(&root.join(folder), &["sh", "py", "mjs", "ts"]) {
+            let text = read(&path);
+            assert_eq!(unguarded_starts(&text), [""; 0], "{path:?}");
+            if text.contains(SCRATCH_RUNNER) && !path.ends_with(SCRATCH_RUNNER) {
+                guarded.push(path.strip_prefix(root).expect("inside").to_path_buf());
+            }
+        }
+    }
+    assert_eq!(
+        guarded,
+        [
+            "scripts/aqueduct-eval.sh",
+            "scripts/aqueduct-smoke.sh",
+            "scripts/clean-cycle-drill.sh",
+            "scripts/confluence-smoke.sh",
+            "scripts/ranker-canary.sh",
+            "scripts/release-app-sign.sh",
+            "scripts/smoke-switchboard.py",
+            "shell/scripts/mirror-bench.mjs",
+            "shell/e2e/global-setup.ts",
+            "shell/e2e/grants.spec.ts",
+        ]
+        .map(PathBuf::from)
+    );
+    let drill = read(&root.join("plugin/scripts/integration-drill.mjs"));
+    let env = drill
+        .split_once("env: {")
+        .and_then(|(_, rest)| rest.split_once("stdio:"))
+        .map(|(env, _)| env)
+        .expect("the drill names its kernel's environment");
+    for name in [
+        "HOME: join(dataRoot",
+        "BRAIN_DATA_ROOT: dataRoot",
+        "BRAIN_DB_PATH: join(dataRoot",
+        "BIND_PORT: String(port)",
+    ] {
+        assert!(env.contains(name), "{name}");
+    }
+}
+
+#[test]
+fn a_start_outside_a_scratch_folder_is_found() {
+    for bare in [
+        "target/release/brain-server >log 2>&1 &",
+        "BIND_PORT=1 \\\ntarget/debug/brain-server &",
+        "OUT=\"$(BRAIN_URL=x target/release/brain ingest-dir y)\"",
+        "BIN=\"$REPO/target/release/brain-server\"\nenv -i HOME=\"$HOME\" \"$BIN\" &",
+        "const kernelBinary = join(root, 'target', 'debug', 'brain-server');\nspawn(kernelBinary, [], {});",
+    ] {
+        assert_eq!(unguarded_starts(bare).len(), 1, "{bare}");
+    }
+}
+
+#[test]
+fn the_scratch_runner_names_the_store_the_home_and_the_port_or_refuses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join(".cache/huggingface")).expect("models");
+    let dir = scratch.path().to_str().expect("utf-8");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(root.join("scripts").join(SCRATCH_RUNNER))
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("BRAIN_DB_PATH", "/elsewhere/brain.db")
+            .output()
+            .expect("the runner runs");
+        let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.code(), said(&out.stdout), said(&out.stderr))
+    };
+    let (code, told, _) = run(&[dir, "18765", "/usr/bin/env"]);
+    assert_eq!(code, Some(0));
+    for line in [
+        format!("HOME={dir}/home"),
+        format!("BRAIN_DATA_ROOT={dir}"),
+        format!("BRAIN_DB_PATH={dir}/brain.db"),
+        "BIND_PORT=18765".to_string(),
+        "BRAIN_URL=http://127.0.0.1:18765".to_string(),
+    ] {
+        assert!(told.lines().any(|told| told == line), "{line}\n{told}");
+    }
+    let models = scratch.path().join("home/.cache/huggingface");
+    assert_eq!(
+        std::fs::read_link(models).expect("a link"),
+        home.path().join(".cache/huggingface")
+    );
+    let live = home.path().join(".openclaw/workspace");
+    for (args, why) in [
+        (vec![dir, "8765", "/usr/bin/env"], "the live kernel's"),
+        (vec![dir, "", "/usr/bin/env"], "not a number"),
+        (vec!["scratch", "18765", "/usr/bin/env"], "absolute path"),
+        (
+            vec![live.to_str().expect("utf-8"), "18765", "/usr/bin/env"],
+            "the live store's folder",
+        ),
+        (vec![dir, "18765"], "a program are needed"),
+    ] {
+        let (code, told, said) = run(&args);
+        assert_eq!((code, told.as_str()), (Some(2), ""), "{args:?}");
+        assert!(said.contains(why), "{args:?} {said}");
+    }
+    assert!(!live.exists());
 }

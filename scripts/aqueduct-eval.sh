@@ -44,7 +44,7 @@ d = pathlib.Path(sys.argv[1])
 for i, doc in enumerate(docs):
     (d / "corpus" / f"doc{i}.md").write_text(f"---\ntitle: doc{i}\n---\n\n{doc}\n")
 EOF
-BIND_PORT="$PORT" BRAIN_DB_PATH="$SCRATCH/brain.db" target/release/brain-server >"$SCRATCH/server.log" 2>&1 &
+scripts/in-scratch.sh "$SCRATCH" "$PORT" target/release/brain-server >"$SCRATCH/server.log" 2>&1 &
 echo $! > /tmp/aqueduct-eval-pid
 i=0
 while [ "$i" -lt 60 ]; do
@@ -53,13 +53,13 @@ while [ "$i" -lt 60 ]; do
   i=$((i+1))
 done
 curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null
-OUT="$(BRAIN_URL="http://127.0.0.1:$PORT" target/release/brain ingest-dir "$SCRATCH/corpus")"
+OUT="$(scripts/in-scratch.sh "$SCRATCH" "$PORT" target/release/brain ingest-dir "$SCRATCH/corpus")"
 echo "$OUT"
 case "$OUT" in
   *"25 ingested"*) ;;
   *) echo "seed ingest failed (expected '25 ingested')" && kill "$(cat /tmp/aqueduct-eval-pid)" 2>/dev/null || true && exit 1 ;;
 esac
-BRAIN_URL="http://127.0.0.1:$PORT" target/release/brain eval \
+scripts/in-scratch.sh "$SCRATCH" "$PORT" target/release/brain eval \
   --floor r5=0.85 --floor r10=0.85 --floor mrr=0.85 2>&1 | tail -6
 STATUS=$?
 kill "$(cat /tmp/aqueduct-eval-pid)" 2>/dev/null || true

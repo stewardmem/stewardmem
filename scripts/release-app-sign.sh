@@ -1292,7 +1292,7 @@ print(next(a["sha256"] for a in rec["artifacts"] if a["name"]=="brain-afm-aarch6
 		esac
 		probe_rc=0
 		probe_out="$(env -u BRAIN_TOKEN -u BRAIN_TOKEN_FILE -u BRAIN_URL "${probe_env[@]}" \
-			timeout 15 "$copy" "${probe_args[@]}" 2>&1)" || probe_rc=$?
+			timeout 15 "$REPO_ROOT/scripts/in-scratch.sh" "$quarantine_dir" 1 "$copy" "${probe_args[@]}" 2>&1)" || probe_rc=$?
 		case "$probe_rc" in
 			0)
 				echo "   quarantine-exec $name: PASS (${probe_out%%$'\n'*})"

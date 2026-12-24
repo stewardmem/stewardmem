@@ -12,12 +12,10 @@ echo "scratch: $SCRATCH"
 sqlite3 ~/.openclaw/workspace/brain.db ".backup '$SCRATCH/brain.db'"
 echo "db copied: $(ls -la "$SCRATCH/brain.db" | awk '{print $5}') bytes"
 
-BIND_PORT="$PORT" \
-BRAIN_DB_PATH="$SCRATCH/brain.db" \
 BRAIN_MULTI_DB=1 \
 BRAIN_AUDIT_READ_EVENTS=true \
 BRAIN_KB_FEEDBACK_SECRET_FILE="$SCRATCH/kb.secret" \
-target/release/brain-server >"$SCRATCH/server.log" 2>&1 &
+scripts/in-scratch.sh "$SCRATCH" "$PORT" target/release/brain-server >"$SCRATCH/server.log" 2>&1 &
 PID=$!
 printf '%s' "smoke-secret" > "$SCRATCH/kb.secret"
 chmod 600 "$SCRATCH/kb.secret"

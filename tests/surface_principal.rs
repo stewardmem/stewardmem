@@ -1,4 +1,4 @@
-use std::process::{Command, Output};
+use std::process::Output;
 
 use axum::http::StatusCode;
 use brain_server::auth::principals;
@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 #[path = "common/brain_cli.rs"]
 mod brain_cli;
+#[path = "common/bundled_kernel.rs"]
+mod bundled_kernel;
 #[path = "common/signed_app.rs"]
 mod signed_app;
 use signed_app::{
@@ -279,9 +281,8 @@ const TEXT: &str = "stewardmem-surface-text-1";
 const TEXT_ROUTES: [&str; 2] = ["/ump/recall", "/ump/memory/{id}"];
 
 fn bundled(args: &[&str]) -> (bool, String) {
-    let ran = Command::new(env!("CARGO_BIN_EXE_brain-server"))
+    let ran = bundled_kernel::bundled_kernel()
         .args(args)
-        .env_clear()
         .output()
         .expect("brain-server runs");
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
@@ -551,7 +552,7 @@ async fn the_bundled_kernel_revokes_the_one_credential_it_names() {
 }
 
 fn bundled_grant(store: Option<&std::path::Path>, out: &std::path::Path) -> Output {
-    let mut grant = Command::new(env!("CARGO_BIN_EXE_brain-server"));
+    let mut grant = bundled_kernel::bundled_kernel();
     grant
         .args(["--principal-grant", "--name", SURFACE, "--role", "surface"])
         .args(["--domain", "global", "--routes", &ROUTES.join(",")])
@@ -560,7 +561,7 @@ fn bundled_grant(store: Option<&std::path::Path>, out: &std::path::Path) -> Outp
     if let Some(store) = store {
         grant.arg("--db").arg(store);
     }
-    grant.env_clear().output().expect("brain-server runs")
+    grant.output().expect("brain-server runs")
 }
 
 #[tokio::test]
@@ -617,7 +618,7 @@ fn the_bundled_kernel_mints_nothing_without_the_store_named() {
     assert!(!ran.status.success());
     assert!(!missing.exists() && !out.exists());
 
-    let ran = Command::new(env!("CARGO_BIN_EXE_brain-server"))
+    let ran = bundled_kernel::bundled_kernel()
         .args([
             "--principal-grant",
             "--name",
@@ -625,7 +626,6 @@ fn the_bundled_kernel_mints_nothing_without_the_store_named() {
             "--tools",
             "ump.forget",
         ])
-        .env_clear()
         .output()
         .expect("brain-server runs");
     let said = String::from_utf8_lossy(&ran.stderr);

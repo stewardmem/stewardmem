@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 const port = process.env['E2E_KERNEL_PORT'] ?? '8799';
 const kernelUrl = `http://127.0.0.1:${port}`;
 const kernelBinary = join(import.meta.dirname, '..', '..', 'target', 'debug', 'brain-server');
+const inScratch = join(import.meta.dirname, '..', '..', 'scripts', 'in-scratch.sh');
 const asJson = { 'content-type': 'application/json' };
 
 async function grant(root: string, kind: 'workspace' | 'coding'): Promise<string> {
@@ -29,6 +30,7 @@ function scratchFolder(name: string): string {
 
 test('a_granted_folder_is_lit_walked_listed_and_refused_by_name_once_removed', async ({ page }) => {
 	const folder = scratchFolder('notes');
+	const scratch = scratchFolder('walker');
 	writeFileSync(join(folder, 'drill.md'), '# Grant drill\n\nzq7 grant drill marker, one note.\n');
 	try {
 		const id = await grant(folder, 'workspace');
@@ -39,8 +41,8 @@ test('a_granted_folder_is_lit_walked_listed_and_refused_by_name_once_removed', a
 		});
 		expect(lit.ok, await lit.clone().text()).toBe(true);
 
-		const walked = spawnSync(kernelBinary, ['--ingest-dir', folder, '--progress', 'jsonl'], {
-			env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', BIND_PORT: port },
+		const walked = spawnSync(inScratch, [scratch, port, kernelBinary, '--ingest-dir', folder, '--progress', 'jsonl'], {
+			env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: process.env['HOME'] ?? '' },
 			encoding: 'utf8',
 			timeout: 60_000
 		});
@@ -70,6 +72,7 @@ test('a_granted_folder_is_lit_walked_listed_and_refused_by_name_once_removed', a
 		expect(again.status).toBe(404);
 		expect(await refusalOf(again)).toBe('grant_unknown');
 	} finally {
+		rmSync(scratch, { recursive: true, force: true });
 		rmSync(folder, { recursive: true, force: true });
 	}
 });

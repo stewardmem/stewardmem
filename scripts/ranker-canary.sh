@@ -104,7 +104,7 @@ declare -a env_args=()
 while IFS= read -r line; do env_args+=("$line"); done < "$WORK/server.env"
 env -i HOME="$HOME" USER="$(id -un)" TMPDIR="${TMPDIR:-/tmp}" \
   PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin" \
-  "${env_args[@]}" "$BIN" >"$BOOT_LOG" 2>&1 &
+  "${env_args[@]}" "$REPO/scripts/in-scratch.sh" "$WORK" "$PORT" "$BIN" >"$BOOT_LOG" 2>&1 &
 SERVER_PID=$!
 
 healthy=0
