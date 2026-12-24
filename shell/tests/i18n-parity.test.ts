@@ -65,6 +65,21 @@ test('a_sentence_says_the_same_facts_in_every_locale', () => {
 	for (const locale of LOCALES.slice(1)) expect(facts(locale), locale).toEqual(english);
 });
 
+test('each_catalog_addresses_the_reader_in_one_form', () => {
+	const other = {
+		nl: 'u|uw|uzelf',
+		de: 'du|dich|dir|dein|deine[nmrs]?|wähle|öffne|speichere|versuche|starte|installiere|führe|erlaube|verbinde|erweitere|schreibe|bewahre|beende',
+		fr: 'tu|toi|tes|tiens|peux|pourras',
+		es: 'usted|ustedes|salga|reinstale|introduzca|escriba|guarde|corrija|compruebe|añada|reformule|recargue|reintente|inténtelo|inícielo|péguelo|edítelo|búsquelo'
+	};
+	for (const [locale, words] of Object.entries(other)) {
+		const form = new RegExp(`(?<!\\p{L})(?:${words})(?!\\p{L})`, 'iu');
+		const raw = JSON.parse(readFileSync(join(i18nDir, `${locale}.json`), 'utf8')) as Record<string, string>;
+		expect(form.test(` ${words.split('|')[0]} `), 'the check can fail').toBe(true);
+		expect(Object.entries(raw).filter(([, value]) => form.test(value)), locale).toEqual([]);
+	}
+});
+
 test('app_shortcut_phrases_exist_in_every_locale_and_name_the_app', () => {
 	const kit = join(i18nDir, '..', '..', '..', '..', 'shell-macos');
 	const source = readFileSync(join(kit, 'Sources/ShellNativeKit/Shortcuts.swift'), 'utf8');
