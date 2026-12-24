@@ -110,6 +110,24 @@ fn talk_bounds_end_an_endless_line() {
 }
 
 #[test]
+fn talk_bounds_clear_the_run_before_its_last_event() {
+    let _turn = turn();
+    for (script, idle) in [
+        (FINAL, TALK_IDLE),
+        ("exit 0", TALK_IDLE),
+        ("exec sleep 20", BRIEF / 3),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        start(Path::new("/bin/sh"), &["-c", script], idle, move |event| {
+            tx.send((event, RUN.lock().expect("lock").is_none())).ok();
+        })
+        .expect("start");
+        let (_, cleared) = rx.recv_timeout(Duration::from_secs(10)).expect(script);
+        assert!(cleared, "{script}");
+    }
+}
+
+#[test]
 fn talk_bounds_kill_a_silent_helper() {
     let _turn = turn();
     let dir = scratch("silent");

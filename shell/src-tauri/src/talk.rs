@@ -146,6 +146,13 @@ fn take_if(id: u64) -> Option<Run> {
     }
 }
 
+fn finish(id: u64, last: TalkEvent, emit: impl Fn(TalkEvent)) {
+    if let Some(run) = take_if(id) {
+        emit(last);
+        end(run.child);
+    }
+}
+
 /// Start one run of `helper listen` and send its events to `emit`. Returns
 /// once the helper has started; the events follow on a thread.
 pub fn start(
@@ -163,9 +170,11 @@ pub fn start(
     };
     *RUN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Run { id, child });
     std::thread::spawn(move || {
-        let mut ended = false;
         for event in events(stdout, MAX_RUN_BYTES, idle) {
-            ended = event.ends_the_run();
+            if event.ends_the_run() {
+                finish(id, event, &emit);
+                return;
+            }
             // A run that was stopped or replaced says nothing more.
             if RUN
                 .lock()
@@ -177,18 +186,11 @@ pub fn start(
                 return;
             }
             emit(event);
-            if ended {
-                break;
-            }
         }
-        if let Some(run) = take_if(id) {
-            if !ended {
-                emit(TalkEvent::Error {
-                    code: "failed".into(),
-                });
-            }
-            end(run.child);
-        }
+        let failed = TalkEvent::Error {
+            code: "failed".into(),
+        };
+        finish(id, failed, &emit);
     });
     Ok(())
 }
