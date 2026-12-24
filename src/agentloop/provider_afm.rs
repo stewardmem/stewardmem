@@ -308,7 +308,15 @@ impl LlmProvider for AfmBridgeProvider {
             }
             let deadline = tokio::time::Instant::now() + AFM_EXCHANGE_DEADLINE;
             loop {
-                let event = match tokio::time::timeout_at(deadline, bridge_rx.recv()).await {
+                let heard = tokio::select! {
+                    biased;
+                    heard = tokio::time::timeout_at(deadline, bridge_rx.recv()) => heard,
+                    () = tx.closed() => {
+                        bridge.cancel(&bridge_id);
+                        return;
+                    }
+                };
+                let event = match heard {
                     Ok(Some(event)) => event,
                     Ok(None) => {
                         // The child exited mid-turn: a named failure, never
@@ -326,12 +334,7 @@ impl LlmProvider for AfmBridgeProvider {
                 match event {
                     BridgeEvent::Delta { .. } => {
                         // Not forwarded (the header's revision law); each
-                        // delta only proves the child is alive. A loop that
-                        // dropped its receiver cancels the TURN here.
-                        if tx.is_closed() {
-                            bridge.cancel(&bridge_id);
-                            return;
-                        }
+                        // delta only proves the child is alive.
                     }
                     BridgeEvent::Final {
                         text,
@@ -392,6 +395,52 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dropped_exchange_is_cancelled_while_the_child_is_silent() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let path = dir.path().join("child");
+        let body = r#"#!/bin/sh
+while read -r line; do
+  printf '%s\n' "$line" >>"$0.heard"
+  case "$line" in *capabilities*)
+    id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+    printf '{"id":"%s","ok":true,"window":4096,"languages":[],"pccGeneration":"stub"}\n' "$id" ;;
+  esac
+done
+"#;
+        std::fs::write(&path, body).expect("child");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        let heard = |what: &str| {
+            std::fs::read_to_string(dir.path().join("child.heard"))
+                .unwrap_or_default()
+                .contains(what)
+        };
+        let until = async |what: &str| {
+            for _ in 0..250 {
+                if heard(what) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            false
+        };
+        let bridge = AfmBridge::spawn(&path).expect("spawn");
+        let provider = AfmBridgeProvider::for_bridge(bridge).await.expect("ready");
+        let events = provider
+            .stream(ProviderRequest {
+                system_prompt: "s".into(),
+                messages: vec![ChatMessage::User { text: "x".into() }],
+                tools: vec![],
+                artifact_schema_json: None,
+            })
+            .expect("begins");
+        assert!(until(r#""op":"turn""#).await, "the child was never asked");
+        assert!(!heard(r#""op":"cancel""#));
+        drop(events);
+        assert!(until(r#""op":"cancel""#).await, "the turn goes on unread");
     }
 
     #[test]

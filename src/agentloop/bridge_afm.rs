@@ -411,7 +411,7 @@ impl AfmBridge {
     ) -> Result<(String, mpsc::Receiver<BridgeEvent>), BridgeError> {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel::<BridgeEvent>(64);
-        let settled = self.expect_replies(&id, tx)?;
+        let settled = self.expect_replies(&id, tx.clone())?;
         let mut running = RunningTurn {
             bridge: Arc::clone(self),
             id: id.clone(),
@@ -454,7 +454,7 @@ impl AfmBridge {
                 .remove(&id);
             return Err(e);
         }
-        tokio::spawn(running.watched(settled));
+        tokio::spawn(running.watched(settled, tx));
         Ok((id, rx))
     }
 
@@ -715,9 +715,13 @@ struct RunningTurn {
 }
 
 impl RunningTurn {
-    async fn watched(mut self, settled: watch::Receiver<bool>) {
+    async fn watched(mut self, settled: watch::Receiver<bool>, tx: mpsc::Sender<BridgeEvent>) {
         let bridge = Arc::clone(&self.bridge);
-        self.settled = bridge.attend(&self.id, settled).await;
+        tokio::select! {
+            biased;
+            settled = bridge.attend(&self.id, settled) => self.settled = settled,
+            () = tx.closed() => {}
+        }
     }
 }
 

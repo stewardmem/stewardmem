@@ -172,6 +172,17 @@ async fn cancelled(helper: &std::path::Path, id: &str) {
 }
 
 #[tokio::test]
+async fn a_turn_nobody_reads_is_cancelled_while_the_helper_is_silent() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = helper(&dir, ANSWERS);
+    let bridge = AfmBridge::spawn(&path).expect("spawn");
+    let (id, events) = bridge.turn(turn("silent".into())).await.expect("begins");
+    drop(events);
+    cancelled(&path, &id).await;
+    assert!(bridge.alive(), "the helper itself goes on");
+}
+
+#[tokio::test]
 async fn a_helper_that_stops_answering_ends_every_turn_by_name() {
     let dir = tempfile::tempdir().expect("dir");
     let bounds = BridgeBounds {
