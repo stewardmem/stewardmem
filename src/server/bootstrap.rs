@@ -1481,8 +1481,11 @@ pub fn public_bind_deprecation_active_from(
 
 fn is_stray(flag: &str, args: &[String]) -> bool {
     let without = |act: &str| !args.iter().any(|arg| arg == act);
+    let leads = args.first().is_some_and(|first| first == flag);
     match flag {
-        "--re-embed" | "--re-audit" | "--ingest-dir" => false,
+        "--re-embed" => !leads || args.len() < 2,
+        "--re-audit" => !leads,
+        "--ingest-dir" => false,
         "--import" => cfg!(not(feature = "migrate")),
         "--source" | "--dest" | "--commit-batch" | "--revert-batch" | "--dry-run" => {
             without("--import")
@@ -1605,6 +1608,25 @@ pub(crate) fn enforce_loopback_bind_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offline_act_that_would_not_run_never_starts_the_server() {
+        let stray = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            args.iter().any(|flag| is_stray(flag, &args))
+        };
+        for refused in [
+            "serve --re-audit",
+            "serve --re-embed bge-m3",
+            "--re-audit --re-embed bge-m3",
+            "--re-embed",
+        ] {
+            assert!(stray(refused), "{refused} started the server");
+        }
+        for runs in ["--re-audit", "--re-embed bge-m3"] {
+            assert!(!stray(runs), "{runs} was refused");
+        }
+    }
 
     /// A present-and-malformed `BIND_PORT` refuses boot; absent keeps
     /// the 8765 default.
