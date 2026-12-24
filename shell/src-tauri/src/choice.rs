@@ -36,7 +36,7 @@ pub(crate) fn store(marker: &Path, enabled: bool) -> Result<(), String> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
-    pub outcome: String, // "restarted" | "starting" | "saved" | "stopped" | "refused" | "failed"
+    pub outcome: String, // "restarted" | "starting" | "saved" | "stopped" | "refused" | "failed" | "notRestarted"
     pub posture: Option<String>,
     pub detail: Option<String>,
     pub error: Option<String>,

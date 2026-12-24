@@ -584,6 +584,7 @@
   "settings.rerank.saved": "Opgeslagen. Het geldt zodra de achtergrondservice de volgende keer start.",
   "settings.rerank.saved_app": "Opgeslagen. Het geldt zodra de app zijn eigen kernel weer start.",
   "settings.rerank.stopped": "De achtergrondservice is gestopt en niet opnieuw gestart.",
+  "settings.rerank.not_restarted": "De wijziging is mislukt. Je eerdere keuze blijft, maar de kernel is niet herstart. Sluit StewardMem af en open het opnieuw.",
   "settings.model.loading": "{model} wordt gedownload: eenmalig.",
   "settings.model.ready": "{model}: klaar.",
   "settings.model.failed": "Download mislukt. Herstart om opnieuw te proberen.",

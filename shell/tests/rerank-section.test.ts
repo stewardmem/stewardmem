@@ -239,7 +239,9 @@ describe('rerank section (CG-12)', () => {
 			['app', 'saved', 'settings.rerank.saved_app'],
 			['service', 'stopped', 'settings.rerank.stopped'],
 			['service', 'refused', 'settings.rerank.external_hint'],
-			['service', 'failed', 'settings.rerank.failed_act']
+			['service', 'failed', 'settings.rerank.failed_act'],
+			['service', 'notRestarted', 'settings.rerank.not_restarted'],
+			['app', 'notRestarted', 'settings.rerank.not_restarted']
 		];
 		for (const [posture, act, sentence] of cases) {
 			ownedPosture(posture);

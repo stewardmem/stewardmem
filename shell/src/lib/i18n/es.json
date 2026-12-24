@@ -584,6 +584,7 @@
   "settings.rerank.saved": "Guardado. Se aplica cuando el servicio en segundo plano vuelva a iniciarse.",
   "settings.rerank.saved_app": "Guardado. Se aplica cuando la app vuelva a iniciar su propio kernel.",
   "settings.rerank.stopped": "El servicio en segundo plano se detuvo y no volvió a iniciarse.",
+  "settings.rerank.not_restarted": "El cambio falló. Se conserva tu elección anterior, pero el kernel no se reinició. Cierra StewardMem y vuelve a abrirlo.",
   "settings.model.loading": "Descargando {model}: una vez.",
   "settings.model.ready": "{model}: listo.",
   "settings.model.failed": "Descarga fallida. Reinicia para reintentar.",

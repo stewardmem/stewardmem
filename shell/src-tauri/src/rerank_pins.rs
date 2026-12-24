@@ -20,8 +20,9 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 
 use crate::rerank::{
     EnablePlan, MODEL_BASE_URL, MODEL_DIR_REL, MODEL_FILES, MODEL_ONNX_SHA256, MODEL_TOTAL_BYTES,
-    RERANK_MARKER, RerankDto, RerankOutcomeDto, boot_wait_ms, enable_plan, marker_enabled,
-    marker_json, put_back_on_failure, spawn_env, stage_model_with, staging_complete,
+    NOT_RESTARTED, RERANK_MARKER, RerankDto, RerankOutcomeDto, boot_wait_ms, enable_plan,
+    marker_enabled, marker_json, put_back_on_failure, spawn_env, stage_model_with,
+    staging_complete,
 };
 
 // ── the marker (the CHOICE) ────────────────────────────────────────────────
@@ -520,10 +521,14 @@ fn a_failed_restart_puts_the_previous_choice_back() {
     assert!(detail.contains("previous choice was put back"), "{detail}");
     assert_eq!(outcome.error.as_deref(), Some("serviceDidNotAnswer"));
 
-    let outcome = put_back_on_failure(act("failed"), || Ok(()), || act("failed"));
-    assert_eq!(outcome.outcome, "failed");
-    let detail = outcome.detail.expect("detail");
-    assert!(detail.contains("did not restart"), "{detail}");
+    for ended in ["failed", "stopped", "refused"] {
+        let outcome = put_back_on_failure(act("failed"), || Ok(()), || act(ended));
+        assert_eq!(outcome.outcome, NOT_RESTARTED, "{ended}");
+        let detail = outcome.detail.expect("detail");
+        assert!(detail.contains("did not restart"), "{detail}");
+    }
+    let page = include_str!("../../src/lib/components/settings/rerank-section.svelte");
+    assert!(page.contains(&format!("case '{NOT_RESTARTED}':")));
 
     let outcome = put_back_on_failure(
         act("failed"),

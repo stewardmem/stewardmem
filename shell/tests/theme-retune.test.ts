@@ -722,6 +722,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.rerank.saved': 'verdict',
 	'settings.rerank.saved_app': 'verdict',
 	'settings.rerank.stopped': 'verdict',
+	'settings.rerank.not_restarted': 'law',
 	// The wizard's Settings surface (the W-2 round): every transition's
 	// outcome sentence is a verdict, the actions are labels, and the
 	// uninstall's removal list + offered data path ride params.

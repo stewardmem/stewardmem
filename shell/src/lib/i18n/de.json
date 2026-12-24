@@ -584,6 +584,7 @@
   "settings.rerank.saved": "Gespeichert. Es gilt, sobald der Hintergrunddienst das nächste Mal startet.",
   "settings.rerank.saved_app": "Gespeichert. Es gilt beim nächsten Start des eigenen Kernels der App.",
   "settings.rerank.stopped": "Der Hintergrunddienst wurde beendet und ist nicht wieder gestartet.",
+  "settings.rerank.not_restarted": "Die Änderung ist fehlgeschlagen. Ihre frühere Auswahl bleibt, aber der Kernel wurde nicht neu gestartet. Beenden Sie StewardMem und öffnen Sie es erneut.",
   "settings.model.loading": "{model} wird geladen: einmalig.",
   "settings.model.ready": "{model}: bereit.",
   "settings.model.failed": "Laden fehlgeschlagen. Neustart versucht erneut.",

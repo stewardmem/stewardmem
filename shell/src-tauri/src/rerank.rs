@@ -452,6 +452,8 @@ pub fn rerank_set_enabled(
     }
 }
 
+pub const NOT_RESTARTED: &str = "notRestarted";
+
 pub fn put_back_on_failure(
     outcome: RerankOutcomeDto,
     store_previous: impl FnOnce() -> Result<(), String>,
@@ -467,16 +469,18 @@ pub fn put_back_on_failure(
         ),
         Ok(()) => {
             let again = restart_again();
-            let note = match again.outcome.as_str() {
+            match again.outcome.as_str() {
                 "restarted" | "starting" | "saved" => {
-                    "the previous choice was put back".to_string()
+                    ("failed", "the previous choice was put back".to_string())
                 }
-                _ => format!(
-                    "the previous choice was put back, but the kernel did not restart: {}",
-                    again.error.or(again.detail).unwrap_or(again.outcome)
+                _ => (
+                    NOT_RESTARTED,
+                    format!(
+                        "the previous choice was put back, but the kernel did not restart: {}",
+                        again.error.or(again.detail).unwrap_or(again.outcome)
+                    ),
                 ),
-            };
-            ("failed", note)
+            }
         }
     };
     let detail = match outcome.detail {

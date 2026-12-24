@@ -584,6 +584,7 @@
   "settings.rerank.saved": "Enregistré. Le choix s’applique au prochain démarrage du service d’arrière-plan.",
   "settings.rerank.saved_app": "Enregistré. Le choix s’applique au prochain démarrage du kernel de l’app.",
   "settings.rerank.stopped": "Le service d’arrière-plan s’est arrêté et n’a pas redémarré.",
+  "settings.rerank.not_restarted": "Le changement a échoué. Votre choix précédent est conservé, mais le noyau n’a pas redémarré. Quittez StewardMem et rouvrez-le.",
   "settings.model.loading": "Téléchargement de {model} : une fois.",
   "settings.model.ready": "{model} : prêt.",
   "settings.model.failed": "Échec du téléchargement. Relancez pour réessayer.",

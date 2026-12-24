@@ -584,6 +584,7 @@
   "settings.rerank.saved": "Saved. It takes effect when the background service next starts.",
   "settings.rerank.saved_app": "Saved. It takes effect when the app next starts its own kernel.",
   "settings.rerank.stopped": "The background service stopped and did not start again.",
+  "settings.rerank.not_restarted": "The change failed. Your earlier choice is kept, but the kernel did not restart. Quit StewardMem and open it again.",
   "settings.model.loading": "Downloading {model}: one time.",
   "settings.model.ready": "{model}: ready.",
   "settings.model.failed": "Download failed. Restart to retry.",

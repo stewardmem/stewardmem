@@ -130,6 +130,8 @@
 				return posture === 'service' ? m['settings.rerank.saved']() : m['settings.rerank.saved_app']();
 			case 'stopped':
 				return m['settings.rerank.stopped']();
+			case 'notRestarted':
+				return m['settings.rerank.not_restarted']();
 			case 'refused':
 				return m['settings.rerank.external_hint']();
 			default:
