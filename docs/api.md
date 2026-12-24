@@ -13,6 +13,9 @@ machine-readable contract is at **`GET /openapi.yaml`** at runtime and
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/` · `/app/*` | The shell SPA, served from `BRAIN_CLIENT_DIST` (default `shell/build`; the installer pins the repo-absolute path). `/` redirects to `/app/` (static asset surface — the JSON API routes are unaffected) |
+| GET | `/app/{*path}` | One file of that build; a path without a file answers the shell's `index.html`, so a deep link opens the page. Public, like every `/app` path below: static files, not part of the JSON contract in `openapi.yaml` |
+| GET | `/app/boot.json` · `/app/boot.js` · `/app/boot.pub` | The signed boot: the manifest of the build's files with their SHA-256 (`sig` and `kid` when an operator key is configured), the loader that checks it and refuses to load on any failure, and the raw Ed25519 public key (`404` without one) |
+| GET | `/app/sw.js` · `/app/sw-register.js` | The service worker and the script that registers it, both served from the binary |
 | GET | `/health` | Liveness probe (minimal `{status, version}`; detail on `/health/db`) |
 | GET | `/ready` | Readiness probe for load balancers; includes the redacted `gdl_provider` posture (`disabled`, `configured`, or `invalid`; invalid is `NOT_READY`) |
 | GET | `/health/db` | Admin-gated detail (v1.28.70: the full body — capacity, pool, hardening, model, otel, DPO, concurrency, durability, rerank echo (CG-12: `off`/`loading`/`ready`/`failed` + the model actually loaded + `top_n`) — is operator telemetry); a Read credential gets the reduced probe `{status, version, db_ok}`; Read-only dashboards add the admin credential for the full body |
