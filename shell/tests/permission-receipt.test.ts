@@ -202,6 +202,26 @@ test('what_spotlight_and_siri_get_is_written_down_under_the_switches_own_names',
 	expect(names['settings.surfaces.full']).toMatch(/^Full answers /);
 });
 
+test('the_docs_name_every_host_the_app_downloads_from_and_for_which_edition', () => {
+	const docs = readFileSync(join(kernelRoot, 'docs', 'shell.md'), 'utf8');
+	const section = (docs.split('\n### The hosts the app downloads from\n')[1]?.split('\n## ')[0] ?? '').replace(/\s+/g, ' ');
+	const kernels = receipt.rows.filter((row) => row.process === 'brain-server');
+	expect(kernels.length).toBeGreaterThan(1);
+	for (const row of kernels) {
+		const [, host, model] =
+			row.connects.map((to) => /^([\w.]+), for the search model (\S+), until/.exec(to)).find(Boolean) ?? [];
+		expect(section, row.posture).toContain(`Both editions download the search model \`${model}\` from \`${host}\`, once`);
+	}
+	const direct = receipt.rows
+		.filter((row) => row.process === 'brain-shell')
+		.flatMap((row) => row.connects)
+		.map((to) => /^direct channel: ([a-z]+\.[a-z]+)\b/.exec(to)?.[1])
+		.filter(Boolean);
+	expect(direct).toEqual(['github.com', 'huggingface.co']);
+	const only = section.split('The direct edition also')[1] ?? '';
+	for (const host of direct) expect(only).toContain(`\`${host}\``);
+});
+
 test('a_process_that_records_says_so', () => {
 	const records = receipt.rows.filter((row) => row.privacy_api.some((api) => /microphone/i.test(api)));
 	expect(records.map((row) => row.process).sort()).toEqual(['brain-shell', 'shell-talk']);

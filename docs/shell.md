@@ -642,12 +642,20 @@ rows are in [the measurements](MACOS_27_ENHANCED_SECURITY_EVIDENCE.md).
 
 ### The hosts the app downloads from
 
-The direct edition gets its updates from `github.com`, and the model behind
-better search ranking from `huggingface.co`. From macOS 27.4 a download fails
-when the server leaves out a certificate that macOS used to fetch by itself. So
-the release script reads the certificates both hosts send and publishes nothing
-while one is missing (`tls_chain_incomplete`). The configuration of the App Store
-edition names no host outside this Mac.
+Both editions download the search model `minishlab/potion-retrieval-32M` from
+`huggingface.co`, once: the kernel fetches it when it is not on this Mac yet, and
+then reads that copy. Settings shows "Downloading" and "one time" meanwhile.
+The app answers with Apple's own model and downloads no chat model. When an
+operator sets another one for the background service, `brain-afm` fetches it from
+`huggingface.co` too.
+
+The direct edition also gets its updates from `github.com`, and, when the person
+turns it on, the model behind better search ranking from `huggingface.co`. From
+macOS 27.4 a download fails when the server leaves out a certificate that macOS
+used to fetch by itself. So the direct edition's release script reads the
+certificates both hosts send and publishes nothing while one is missing
+(`tls_chain_incomplete`). The configuration of the App Store edition names no
+host outside this Mac; the search model is its one download.
 
 ## The menu bar and `stewardmem://` links
 
