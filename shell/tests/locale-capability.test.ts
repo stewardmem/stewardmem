@@ -135,6 +135,7 @@ const FRENCH_LOANWORDS = new Set([
 	'today.kind.ticket',
 	'today.minutes',
 	'resident.notice.ok',
+	'menu.app.services',
 	'term.title'
 ]);
 
@@ -214,6 +215,7 @@ const DUTCH_LOANWORDS = new Set([
 	'today.kind.ticket',
 	'today.kind.chat',
 	'resident.notice.ok',
+	'menu.help',
 	'term.title'
 ]);
 
