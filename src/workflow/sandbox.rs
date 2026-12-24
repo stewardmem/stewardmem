@@ -24,8 +24,7 @@
 //!    a typed refusal, never a poisoned server. The handle's `Drop` kills
 //!    and reaps on every path out.
 
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -35,6 +34,7 @@ use brain_engine_sdk::sandbox::{
     Backend, KillReason, SandboxOutcome, SandboxProvider, SandboxSpec, SandboxStatus,
 };
 
+use crate::backup::{PrivateFile, unique_name};
 use crate::workflow::hostcalls::EFFECT_OUTPUT_CAP;
 
 /// What stops a running command early: the run's cancel, polled by the
@@ -240,10 +240,14 @@ pub(crate) struct SandboxHandle {
     child: std::process::Child,
     out_reader: Option<std::thread::JoinHandle<Vec<u8>>>,
     err_reader: Option<std::thread::JoinHandle<Vec<u8>>>,
+    _profile: Option<PrivateFile>,
 }
 
 impl SandboxHandle {
-    fn spawn(command: &mut std::process::Command) -> Result<SandboxHandle, String> {
+    fn spawn(
+        command: &mut std::process::Command,
+        profile: Option<PrivateFile>,
+    ) -> Result<SandboxHandle, String> {
         use std::os::unix::process::CommandExt;
         let mut child = command
             .process_group(0)
@@ -258,6 +262,7 @@ impl SandboxHandle {
             child,
             out_reader: Some(out_reader),
             err_reader: Some(err_reader),
+            _profile: profile,
         })
     }
 
@@ -399,6 +404,7 @@ pub(crate) struct RunningSandbox {
 
 struct PreparedSeatbelt {
     command: std::process::Command,
+    profile: PrivateFile,
     budget: Duration,
 }
 
@@ -411,48 +417,30 @@ fn prepare_seatbelt(spec: &SandboxSpec) -> Result<PreparedSeatbelt, SandboxOutco
     check_profile_safe(&tmpdir_real).map_err(refuse)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let denied = secret_read_denies(home.as_deref()).map_err(refuse)?;
-    let profile = seatbelt_profile(&workdir_real, &tmpdir_real, &denied);
-    let profile_path = tmpdir_real.join(crate::backup::unique_name("brain-sbx-", ".sb"));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&profile_path)
-        .map_err(|e| refuse(format!("profile file: {e}")))?;
-    if let Err(e) = file.write_all(profile.as_bytes()) {
-        let _ = std::fs::remove_file(&profile_path);
-        return Err(refuse(format!("profile file: {e}")));
-    }
+    let rules = seatbelt_profile(&workdir_real, &tmpdir_real, &denied);
+    let profile = PrivateFile::create(tmpdir_real.join(unique_name("brain-sbx-", ".sb")))
+        .map_err(|e| refuse(format!("profile file: {e:#}")))?;
+    std::fs::write(profile.path(), rules).map_err(|e| refuse(format!("profile file: {e}")))?;
 
-    let mut argv = spec.argv.iter();
-    let argv0 = match argv.next() {
-        Some(a) => a.clone(),
-        None => {
-            let _ = std::fs::remove_file(&profile_path);
-            return Err(refuse("exec requires a non-empty argv".into()));
-        }
-    };
+    if spec.argv.is_empty() {
+        return Err(refuse("exec requires a non-empty argv".into()));
+    }
     let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
-    command.arg("-f").arg(&profile_path);
-    command.arg(&argv0);
-    command.args(argv);
+    command.arg("-f").arg(profile.path());
+    command.args(&spec.argv);
     command.current_dir(&spec.workdir);
     minimial_child_env(&mut command, &spec.workdir, &tmpdir);
     Ok(PreparedSeatbelt {
         command,
+        profile,
         budget: spec.budget,
     })
 }
 
 fn spawn_seatbelt(spec: SandboxSpec) -> Result<RunningSandbox, SandboxOutcome> {
-    let prepared = prepare_seatbelt(&spec)?;
-    // The launcher parses the profile at spawn; the file's job is done the
-    // moment the child exists.
-    let mut command = prepared.command;
-    let handle = match SandboxHandle::spawn(&mut command) {
-        Ok(h) => h,
-        Err(reason) => return Err(SandboxOutcome::refused(reason)),
-    };
+    let mut prepared = prepare_seatbelt(&spec)?;
+    let handle = SandboxHandle::spawn(&mut prepared.command, Some(prepared.profile))
+        .map_err(SandboxOutcome::refused)?;
     Ok(RunningSandbox {
         handle,
         budget: prepared.budget,
@@ -630,7 +618,7 @@ mod landlock {
             command.args(argv);
             command.current_dir(&spec.workdir);
             minimial_child_env(&mut command, &spec.workdir, &tmpdir_real);
-            let handle = match SandboxHandle::spawn(&mut command) {
+            let handle = match SandboxHandle::spawn(&mut command, None) {
                 Ok(h) => h,
                 Err(reason) => return SandboxOutcome::refused(reason),
             };
@@ -824,6 +812,65 @@ mod tests {
             workdir: workdir.to_path_buf(),
             budget,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn profiles_of(workdir: &Path) -> usize {
+        let named = realized(workdir).expect("the workdir");
+        std::fs::read_dir(std::env::temp_dir())
+            .expect("the temp dir")
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|kind| kind == "sb"))
+            .filter_map(|path| std::fs::read_to_string(path).ok())
+            .filter(|rules| rules.contains(&*named.to_string_lossy()))
+            .count()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_that_never_starts_leaves_no_profile() {
+        let workdir = scratch_dir("never-starts");
+        for argv in [&[][..], &["/usr/bin/true\0"]] {
+            let outcome = seatbelt().run(spec(argv, &workdir, Duration::from_secs(1)));
+            assert!(
+                matches!(outcome.status, SandboxStatus::Refused { .. }),
+                "{outcome:?}"
+            );
+            assert_eq!(profiles_of(&workdir), 0);
+        }
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_that_ends_leaves_no_profile() {
+        let workdir = scratch_dir("ends");
+        let outcome = seatbelt().run(spec(&["/usr/bin/true"], &workdir, Duration::from_secs(10)));
+        assert!(
+            matches!(outcome.status, SandboxStatus::Exited { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(profiles_of(&workdir), 0);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_that_is_stopped_keeps_its_profile_until_then() {
+        let workdir = scratch_dir("stopped");
+        for (budget, cancelled, reason) in [
+            (Duration::from_secs(30), true, KillReason::Cancelled),
+            (Duration::from_millis(300), false, KillReason::Deadline),
+        ] {
+            let asked = spec(&["/bin/sleep", "30"], &workdir, budget);
+            let running = spawn_sandboxed(asked, Backend::SandboxExec).expect("spawned");
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(profiles_of(&workdir), 1);
+            let outcome = wait_for_child(running.handle, running.budget, &|| cancelled);
+            assert_eq!(outcome.status, SandboxStatus::Killed { reason });
+            assert_eq!(profiles_of(&workdir), 0);
+        }
+        let _ = std::fs::remove_dir_all(&workdir);
     }
 
     #[cfg(target_os = "macos")]

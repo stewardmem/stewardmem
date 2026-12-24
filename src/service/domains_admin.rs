@@ -464,7 +464,7 @@ pub(crate) fn export_snapshot(
     conn: &Connection,
     name: &str,
 ) -> Result<(Vec<u8>, String), DomainAdminError> {
-    let temp = crate::backup::SnapshotGuard::create(std::env::temp_dir().join(
+    let temp = crate::backup::PrivateFile::create(std::env::temp_dir().join(
         crate::backup::unique_name(&format!("brain-export-{name}-"), ".db"),
     ))
     .map_err(|e| DomainAdminError::Database(format!("export snapshot: {e}")))?;

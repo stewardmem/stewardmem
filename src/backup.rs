@@ -289,12 +289,13 @@ pub(crate) fn unique_name(prefix: &str, suffix: &str) -> String {
     format!("{prefix}{}{suffix}", uuid::Uuid::new_v4())
 }
 
+/// A file that goes when its owner does.
 /// Every exit path from [`backup_inner`] removes the plaintext snapshot —
 /// success and failure alike. A crash between creation and cleanup still
 /// leaks a 0600 file (bounded; the file is per-backup, under a name of its own).
-pub(crate) struct SnapshotGuard(PathBuf);
+pub(crate) struct PrivateFile(PathBuf);
 
-impl SnapshotGuard {
+impl PrivateFile {
     pub(crate) fn create(path: PathBuf) -> Result<Self> {
         create_private_file(&path)?;
         Ok(Self(path))
@@ -305,7 +306,7 @@ impl SnapshotGuard {
     }
 }
 
-impl Drop for SnapshotGuard {
+impl Drop for PrivateFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
@@ -620,7 +621,7 @@ fn backup_inner(
     // must never outlive this call, success or failure.
     let snapshot_path = out_path.with_file_name(unique_name(".brain-snapshot-", ".db"));
     snapshot_db(db_path, &snapshot_path).with_context(|| "snapshot live DB failed")?;
-    let _guard = SnapshotGuard(snapshot_path.clone());
+    let _guard = PrivateFile(snapshot_path.clone());
 
     let snapshot_bytes =
         fs::read(&snapshot_path).with_context(|| format!("read snapshot {snapshot_path:?}"))?;
@@ -2154,7 +2155,7 @@ mod tests {
         let theirs = dir.path().join(unique_name(".brain-snapshot-", ".db"));
         fs::write(&theirs, "").unwrap();
         assert!(snapshot_db(&src, &theirs).is_err());
-        assert!(SnapshotGuard::create(theirs.clone()).is_err());
+        assert!(PrivateFile::create(theirs.clone()).is_err());
         assert_eq!(fs::read(&theirs).unwrap(), b"");
     }
 
