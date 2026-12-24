@@ -33,6 +33,13 @@ fn resolve_git_dir(repo_root: &Path) -> Result<PathBuf, CodeIndexError> {
     )))
 }
 
+fn shared_git_dir(git_dir: &Path) -> PathBuf {
+    match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(shared) => git_dir.join(shared.trim()),
+        Err(_) => git_dir.to_path_buf(),
+    }
+}
+
 /// The commit the working tree is pinned to. Detached HEAD (a raw 40-hex
 /// hash in `HEAD`) is honored; anything else unreadable is a named refusal.
 pub fn read_head_commit(repo_root: &Path) -> Result<String, CodeIndexError> {
@@ -46,11 +53,13 @@ pub fn read_head_commit(repo_root: &Path) -> Result<String, CodeIndexError> {
     })?;
     let head = head.trim_end();
     if let Some(ref_name) = head.strip_prefix("ref: ") {
-        let ref_file = git_dir.join(ref_name);
-        if let Ok(sha) = fs::read_to_string(&ref_file) {
-            return Ok(sha.trim().to_string());
+        let shared = shared_git_dir(&git_dir);
+        for refs in [&git_dir, &shared] {
+            if let Ok(sha) = fs::read_to_string(refs.join(ref_name)) {
+                return Ok(sha.trim().to_string());
+            }
         }
-        let packed_path = git_dir.join("packed-refs");
+        let packed_path = shared.join("packed-refs");
         if let Ok(packed) = fs::read_to_string(&packed_path) {
             for line in packed.lines() {
                 if line.starts_with('#') || line.trim().is_empty() {
@@ -100,6 +109,39 @@ mod tests {
         let theirs = String::from_utf8(output.stdout).unwrap().trim().to_string();
         assert_eq!(ours, theirs, "the .git reader and git agree on HEAD");
         assert_eq!(ours.len(), 40);
+    }
+
+    #[test]
+    fn a_worktree_reads_the_ref_from_the_shared_git_dir() {
+        let base =
+            std::env::temp_dir().join(format!("brain-code-core-worktree-{}", std::process::id()));
+        let own = base.join("main/.git/worktrees/copy");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(base.join("main/.git/refs/heads")).unwrap();
+        std::fs::create_dir_all(base.join("copy")).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            base.join("copy/.git"),
+            format!("gitdir: {}\n", own.display()),
+        )
+        .unwrap();
+
+        let (loose, packed) = ("a".repeat(40), "b".repeat(40));
+        std::fs::write(base.join("main/.git/refs/heads/loose"), &loose).unwrap();
+        std::fs::write(
+            base.join("main/.git/packed-refs"),
+            format!("{packed} refs/heads/packed\n"),
+        )
+        .unwrap();
+        let read: Vec<String> = ["loose", "packed"]
+            .iter()
+            .map(|branch| {
+                std::fs::write(own.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+                read_head_commit(&base.join("copy")).unwrap()
+            })
+            .collect();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(read, [loose, packed]);
     }
 
     #[test]
