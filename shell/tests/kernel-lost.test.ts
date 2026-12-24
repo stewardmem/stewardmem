@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { armBearer, dropBearer } from '../src/lib/api/bootstrap';
@@ -190,6 +190,26 @@ test('text_not_yet_sent_is_there_again_after_retry', async () => {
 	expect(composer()).toBe(typed);
 	expect(typed.value).toBe('half a thought');
 	await waitFor(() => expect(document.activeElement).toBe(typed));
+});
+
+test('text_not_yet_sent_is_there_again_after_the_window_loads_anew', async () => {
+	const page = await openChat();
+	await userEvent.type(composer(), 'half a thought');
+	expect(JSON.stringify(sessionStorage), 'only a stopped page writes it down').not.toContain('half a thought');
+	page.lose();
+	await screen.findByTestId('kernel-refusal');
+	core.posture = { posture: 'external', url: 'http://127.0.0.1:9911', chosen: true };
+	await retry();
+	await waitFor(() => expect(sessionStorage.getItem('shell.apiBase')).toBe('http://127.0.0.1:9911'));
+
+	cleanup();
+	core.posture = { posture: 'app', url: null, chosen: true };
+	await openChat();
+	expect(composer().value).toBe('half a thought');
+	expect(JSON.stringify(sessionStorage), 'and it is not left behind').not.toContain('half a thought');
+	cleanup();
+	await openChat();
+	expect(composer().value).toBe('');
 });
 
 test('a_page_behind_the_stopped_screen_sends_nothing_and_answers_no_key', async () => {

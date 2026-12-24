@@ -88,6 +88,7 @@
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
 	import { pageHeld } from '#lib/shell/page-held.js';
+	import { keepUnsent, unsentText } from '#lib/shell/unsent.js';
 	import { reasonOf } from '#lib/reason.js';
 	import {
 		currentActiveKey,
@@ -249,7 +250,8 @@
 	}
 
 	const held = pageHeld();
-	let composer = $state('');
+	let composer = $state(unsentText());
+	$effect(() => keepUnsent(held() ? composer : ''));
 	/** The composer's phase (plan 25 §4): `asking` is pre-grounding, `streaming`
 	 * from the grounding event to the terminal. `idle` is the only phase the
 	 * Send button answers. Stop replaces Send in `streaming`. */
