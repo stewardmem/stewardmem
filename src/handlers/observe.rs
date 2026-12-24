@@ -256,6 +256,7 @@ pub async fn post_dsar(
         .map(|p| p.sub.clone())
         .unwrap_or_else(|| "loopback".to_string());
     let actor_for = actor;
+    let news = super::ump_ops::News::new(&state, "forget");
     let outcome = tokio::task::spawn_blocking(move || -> Result<DsarOutcome, HandlerError> {
         let now = jiff::Timestamp::now().as_second();
         let dry_run = req.dry_run;
@@ -286,6 +287,7 @@ pub async fn post_dsar(
                 req.subject_exact,
                 &actor_for,
             )?;
+            announce_erasure(&news, &run, &action, dry_run);
             if !dry_run {
                 cross_ids.extend(run.purged_ids.iter().copied());
                 if let Some(b) = &run.bundle {
@@ -320,6 +322,7 @@ pub async fn post_dsar(
             req.subject_exact,
             &actor_for,
         )?;
+        announce_erasure(&news, &global_run, &action, dry_run);
         runs.push(global_run);
 
         // 5. Dry-run preview: aggregate the read-only footprint across pools.
@@ -520,6 +523,7 @@ pub(crate) async fn run_dsar_subject(
     let mech_for_cert = mechanism.map(|m| m.trim().to_string());
     let domain_for = domain.to_string();
     let state_for = state.clone();
+    let news = super::ump_ops::News::new(&state, "forget");
     let actor = principal
         .0
         .as_ref()
@@ -545,6 +549,8 @@ pub(crate) async fn run_dsar_subject(
             subject_exact,
             &actor,
         )?;
+        announce_erasure(&news, &run, &action, dry_run);
+        drop(news);
         if dry_run {
             return Ok(DsarResponse {
                 id: 0,
@@ -817,6 +823,20 @@ fn hmac_hex(secret: &[u8], body: &[u8]) -> Option<String> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any length");
     mac.update(body);
     Some(hex::encode(mac.finalize().into_bytes()))
+}
+
+fn announce_erasure(
+    news: &super::ump_ops::News,
+    run: &crate::service::dsar::DsarRun,
+    action: &str,
+    dry_run: bool,
+) {
+    if !dry_run
+        && matches!(action, "purge" | "both")
+        && let Some(&id) = run.purged_ids.first().or(run.kept.first())
+    {
+        news.about(id);
+    }
 }
 
 /// Run one pool's DSAR through the core. The THIN per-pool seam: borrow a

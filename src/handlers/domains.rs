@@ -278,6 +278,7 @@ pub async fn delete_domain(
         .map_err(super::map_domain_error)?;
     let name_for_response = name.clone();
     let root = state.db_path.parent().map(ToOwned::to_owned);
+    let events = Arc::clone(&state);
 
     tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
         // The deadline is computed and checked INSIDE the closure,
@@ -305,6 +306,7 @@ pub async fn delete_domain(
         crate::service::domains_admin::delete_domain_data(&tx, &name, multi_db, root.as_deref())?;
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("tx commit failed: {e}")))?;
+        super::ump_ops::publish(&events, "forget", super::ump_ops::MANY);
         // VACUUM must run outside any transaction. Best-effort: failure here
         // means the file isn't defragmented but the data is gone. The call
         // moved into the already-shipped core, and the error is no longer
@@ -531,6 +533,7 @@ pub async fn import_domain(
         ));
     }
 
+    super::ump_ops::publish(&state, "remember", super::ump_ops::MANY);
     let n = bytes.len();
     // The import's evidence row lands IN the imported store: an entire
     // corpus was just replaced by a file rename, and until now that act
@@ -611,13 +614,17 @@ pub async fn move_domains(
         .map_err(super::map_domain_error)?;
     let to_c = to.clone();
     let ids = req.ids;
+    let events = Arc::clone(&state);
 
     let (moved, from_domains) =
         tokio::task::spawn_blocking(move || -> Result<(usize, Vec<String>), HandlerError> {
             let mut conn = pool.get().map_err(HandlerError::db_down)?;
-            Ok(crate::service::domains_admin::relabel_chunks(
-                &mut conn, &ids, &to_c, &confirm,
-            )?)
+            let relabelled =
+                crate::service::domains_admin::relabel_chunks(&mut conn, &ids, &to_c, &confirm)?;
+            if relabelled.0 > 0 {
+                super::ump_ops::publish(&events, "revise", ids[0]);
+            }
+            Ok(relabelled)
         })
         .await
         .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;

@@ -1985,6 +1985,7 @@ pub async fn approve_proposal(
             // row and bind it. Tracked explicitly so a link-only approval cannot
             // claim an edge it did not create.
             let promoted: Option<i64>;
+            let mut live = false;
             let chunk_id = if crate::workflow::kcs::KIND_LINK_ONLY == kind {
                 promoted = None;
                 article.ok_or_else(|| {
@@ -2035,6 +2036,7 @@ pub async fn approve_proposal(
                 )
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
                 promoted = Some(new_id);
+                live = flagged == 0;
                 new_id
             };
             crate::service::gate::case_article_link(&tx, &case_ref, chunk_id, action, now_ts)
@@ -2072,6 +2074,9 @@ pub async fn approve_proposal(
             }
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+            if live {
+                super::ump_ops::publish(&alert_state, "remember", chunk_id);
+            }
             return Ok(serde_json::json!({
                 "id": chunk_id,
                 "status": "approved",
@@ -2228,6 +2233,11 @@ pub async fn approve_proposal(
 
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if q.supersedes.is_some() {
+            super::ump_ops::publish(&alert_state, "revise", chunk_id);
+        } else if flagged == 0 {
+            super::ump_ops::publish(&alert_state, "remember", chunk_id);
+        }
 
         // Art.14 oversight evidence, linked through a fresh Art.12 decision
         // record. Best-effort (the approval itself is already committed);
@@ -3149,9 +3159,12 @@ pub async fn purge(
     let now = jiff::Timestamp::now().as_second();
     let ids = req.ids;
     let owner = req.owner;
+    let events = Arc::clone(&state);
     let counts = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
+        let named = ids.first().copied().unwrap_or(super::ump_ops::MANY);
         crate::service::lifecycle::purge::purge_targets(&mut conn, ids, owner.as_deref(), now)
+            .inspect(|_| super::ump_ops::publish(&events, "forget", named))
             .map_err(|e| match e {
                 crate::service::lifecycle::purge::LifecyclePurgeError::NoMatch => {
                     HandlerError::not_found("no matching chunks to purge")

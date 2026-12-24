@@ -2055,7 +2055,7 @@ export interface paths {
         };
         /**
          * SSE change signal (v1.17.3 M2, UMP §3.8)
-         * @description Server-sent events over a bounded broadcast channel: a `pending` handshake event, then `{kind, id}` events on remember/revise/forget. Never record bodies — the stream is a change signal, not a data channel. Lagged subscribers drop missed events.
+         * @description Server-sent events over a bounded broadcast channel: a `pending` handshake event, then one `{kind, id}` event per write, whatever route made it: `remember` when a record becomes live (saved, imported, approved, released from quarantine), `revise` when one changes, `forget` when one leaves. A batch sends one event, under the id of one of its records, or `0` when the act names them only as a group, such as a whole domain. Never record bodies — the stream is a change signal, not a data channel. Lagged subscribers drop missed events.
          */
         get: operations["umpSubscribe"];
         put?: never;

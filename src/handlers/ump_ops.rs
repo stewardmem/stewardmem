@@ -218,7 +218,10 @@ pub async fn remember(
             json!({ "proposal_id": p.id, "status": "pending", "result": "proposed" }),
         ));
     }
-    let resp = ingest_one(&state, &principal.0, req, None).await?;
+    let news = News::new(&state, "remember");
+    let resp = ingest_one(&state, &principal.0, req, None, &news).await?;
+    news.about(resp.id);
+    drop(news);
     // §3.3 `created | merged | rejected` — brain's dedup reports "duplicate".
     let result = match resp.status {
         "created" => "created",
@@ -226,7 +229,6 @@ pub async fn remember(
         _ => "rejected",
     };
     let id = stored_ump_id(&state.pool, resp.id).await?;
-    publish(&state, "remember", resp.id);
     tag_after_write(&state, &resp);
     Ok(Json(json!({ "id": id, "result": result })))
 }
@@ -796,9 +798,11 @@ pub async fn revise(
             }),
         ));
     }
-    let resp = ingest_one(&state, &principal.0, new_req, None).await?;
+    let news = News::new(&state, "revise");
+    let resp = ingest_one(&state, &principal.0, new_req, None, &news).await?;
     tag_after_write(&state, &resp);
     let new_id = resp.id;
+    news.about(new_id);
     if new_id != old_id {
         // Expire the old chunk so current recall returns the new revision.
         // `ponytail:` `ingest_one` commits its own transaction first, so the
@@ -806,6 +810,7 @@ pub async fn revise(
         // leaves the new chunk created but unlinked (still retrievable).
         let pool = state.pool.clone();
         tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
+            let _news = news;
             let mut conn = pool.get().map_err(HandlerError::db_down)?;
             let tx = conn
                 .transaction()
@@ -824,7 +829,6 @@ pub async fn revise(
     }
     let supersedes = stored_ump_id(&state.pool, old_id).await?;
     let id = stored_ump_id(&state.pool, new_id).await?;
-    publish(&state, "revise", new_id);
     Ok(Json(json!({ "id": id, "supersedes": vec![supersedes] })))
 }
 
@@ -869,7 +873,8 @@ pub async fn forget(
     // `tools_allowed` is a role grant, not a description: this is the v1.24
     // promise, enforced beside the gates this entry point already runs.
     super::authorize_tool(&principal.0, &pool, "ump.forget")?;
-    let id = tokio::task::spawn_blocking(move || -> Result<i64, HandlerError> {
+    let events = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let id = resolve_row_id(&conn, &id_arg)?;
         let tx = conn
@@ -903,11 +908,11 @@ pub async fn forget(
         }
         tx.commit()
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        Ok(id)
+        publish(&events, "forget", id);
+        Ok(())
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    publish(&state, "forget", id);
     let result = if hard { "erased" } else { "tombstoned" };
     Ok(Json(json!({ "result": result })))
 }
@@ -1012,9 +1017,9 @@ pub async fn feedback(
 }
 
 /// §3.8 `subscribe` — SSE change signal over a tokio broadcast channel.
-/// `pending` handshake first, then `{kind, id}` events on remember/revise/
-/// forget — never record bodies (the stream is a change signal, not a data
-/// channel). Lagged subscribers drop missed events; a closed channel ends
+/// `pending` handshake first, then one `{kind, id}` event per write, whatever
+/// route made it — never record bodies (the stream is a change signal, not a
+/// data channel). Lagged subscribers drop missed events; a closed channel ends
 /// the stream (client reconnects).
 pub async fn subscribe(
     State(state): State<Arc<AppState>>,
@@ -1050,8 +1055,39 @@ pub async fn subscribe(
     )
 }
 
+pub(crate) const MANY: i64 = 0;
+
 pub(crate) fn publish(state: &Arc<AppState>, kind: &'static str, id: i64) {
     let _ = state.ump_events.send(json!({ "kind": kind, "id": id }));
+}
+
+pub(crate) struct News {
+    state: Arc<AppState>,
+    kind: &'static str,
+    record: std::sync::atomic::AtomicI64,
+}
+
+impl News {
+    pub(crate) fn new(state: &Arc<AppState>, kind: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::clone(state),
+            kind,
+            record: std::sync::atomic::AtomicI64::new(0),
+        })
+    }
+
+    pub(crate) fn about(&self, id: i64) {
+        self.record.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for News {
+    fn drop(&mut self) {
+        let id = *self.record.get_mut();
+        if id != 0 {
+            publish(&self.state, self.kind, id);
+        }
+    }
 }
 
 /// §9 `POST /ump/audit` — the reference audit facility: recent hash-chained

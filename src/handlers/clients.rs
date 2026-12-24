@@ -841,6 +841,9 @@ pub async fn client_end(
                 )?;
                 tx.commit()
                     .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+                if out.purged_chunk_count > 0 {
+                    super::ump_ops::publish(&state_for, "forget", super::ump_ops::MANY);
+                }
                 out
             };
             // Archive + audit on the GLOBAL pool after the domain conn is dropped

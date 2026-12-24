@@ -195,6 +195,7 @@ pub async fn apply(
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
     refuse_agent_class(&principal.0)?;
     let pool = state.pool.clone();
+    let events = Arc::clone(&state);
     let links = req.links;
     let now_utc = jiff::Timestamp::now()
         .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
@@ -202,6 +203,7 @@ pub async fn apply(
     let (recorded, rejected) = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let mut recorded = 0usize;
+        let mut superseded = None;
         let mut rejected: Vec<String> = Vec::new();
         let tx = conn
             .transaction()
@@ -214,7 +216,12 @@ pub async fn apply(
             // the handler generic while making supersession atomic.
             let n = if l.kind == consolidate::LINK_SUPERSEDES {
                 match consolidate::resolve_supersession(&tx, l.from_chunk, l.to_chunk, &now_utc) {
-                    Ok(n) => n,
+                    Ok(n) => {
+                        if n > 0 {
+                            superseded = Some(l.to_chunk);
+                        }
+                        n
+                    }
                     Err(e) => {
                         rejected.push(format!(
                             "{}->{}:{} ({})",
@@ -239,6 +246,9 @@ pub async fn apply(
         }
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if let Some(id) = superseded {
+            super::ump_ops::publish(&events, "revise", id);
+        }
         Ok::<_, HandlerError>((recorded, rejected))
     })
     .await
@@ -274,22 +284,32 @@ pub async fn undo(
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
     refuse_agent_class(&principal.0)?;
     let pool = state.pool.clone();
+    let events = Arc::clone(&state);
     let chunks = req.old_chunks;
     let (undone, rejected) = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let mut undone = 0usize;
+        let mut restored = None;
         let mut rejected: Vec<String> = Vec::new();
         let tx = conn
             .transaction()
             .map_err(|e| HandlerError::internal(format!("tx failed: {e}")))?;
         for cid in &chunks {
             match consolidate::undo_supersession(&tx, *cid) {
-                Ok(n) => undone += n,
+                Ok(n) => {
+                    undone += n;
+                    if n > 0 {
+                        restored = Some(*cid);
+                    }
+                }
                 Err(e) => rejected.push(format!("chunk {cid}: {e}")),
             }
         }
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if let Some(id) = restored {
+            super::ump_ops::publish(&events, "revise", id);
+        }
         Ok::<_, HandlerError>((undone, rejected))
     })
     .await
