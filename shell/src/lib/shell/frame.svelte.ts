@@ -43,14 +43,16 @@ export function currentConversationEpoch(): number {
  * re-runs its three glance reads on it. A credential change is the one
  * moment the facts can go from refused to answered (or back) — measured
  * 2026-10-24: a token saved over a stale one left the sidebar reading
- * "integrity not verified" until relaunch.
+ * "integrity not verified" until relaunch. A finished run-mode switch is
+ * noted here too: another store answers, so the folder lists in Settings
+ * read again with the frame.
  */
 export function currentCredentialEpoch(): number {
 	return credentialEpoch;
 }
 
-/** The token section's note that a credential changed (saved, rotated,
- * pending or cleared). */
+/** The note that a credential changed (saved, rotated, pending or cleared)
+ * or that another kernel answers. */
 export function noteCredentialChange(): void {
 	credentialEpoch += 1;
 }

@@ -87,6 +87,7 @@ vi.mock('#lib/api/capabilities.js', async (importOriginal) => ({
 import { privacyStep } from '../src/lib/api/capabilities.js';
 import PrivacySection from '../src/lib/components/settings/privacy-section.svelte';
 import ProjectsSection from '../src/lib/components/settings/projects-section.svelte';
+import { noteCredentialChange } from '../src/lib/shell/frame.svelte.js';
 
 const grant = (id: string, root: string, kind: string, light: string | null = null) => ({
 	id,
@@ -157,6 +158,26 @@ describe('what StewardMem can read, and what it may change', () => {
 		]);
 		expect(wire.reads).toEqual(['GET /grants', 'GET /grants']);
 		expect(screen.getByText('/Users/u/Exports')).toBeTruthy();
+	});
+
+	test('both_lists_read_the_other_store_after_a_run_mode_switch', async () => {
+		render(PrivacySection);
+		render(ProjectsSection);
+		await screen.findByText('/Users/u/Notes');
+		await screen.findByText('/Users/u/Code/garden');
+		expect(wire.reads).toHaveLength(2);
+		wire.grants = [
+			grant('a2', '/Users/u/Notes', 'workspace'),
+			grant('c2', '/Users/u/Code/kitchen', 'coding')
+		];
+		noteCredentialChange();
+		await screen.findByText('/Users/u/Code/kitchen');
+		expect(screen.queryByText('/Users/u/Code/garden')).toBeNull();
+		await vi.waitFor(() => expect(screen.queryByText('/Users/u/Exports')).toBeNull());
+		expect(wire.reads).toHaveLength(4);
+		const remove = screen.getByRole('button', { name: 'settings.grants.removeNamed /Users/u/Notes' });
+		await userEvent.setup().click(remove);
+		await vi.waitFor(() => expect(core.calls).toContain('revoke_folder:a2'));
 	});
 
 	test('add_a_folder_and_add_a_project_pick_through_the_core', async () => {

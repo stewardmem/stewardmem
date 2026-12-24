@@ -454,7 +454,7 @@ async fn kernel_start(app: tauri::AppHandle, consent: bool) -> Result<sidecar::S
             grants::keep_access(&app);
         }
         #[cfg(not(feature = "mas"))]
-        grants::follow(&app, &started.state);
+        grants::follow_now(&app, &started.state);
         surface::follow(&app, &started.state);
         resident::refresh_quit(&app);
         follow_jobs(&app, &started);

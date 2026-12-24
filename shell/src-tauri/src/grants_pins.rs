@@ -730,6 +730,25 @@ mod light {
 }
 
 #[cfg(not(feature = "mas"))]
+#[test]
+fn a_kernel_start_answers_after_its_folders_followed() {
+    let start = include_str!("lib.rs")
+        .split("\nasync fn kernel_start(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the start command");
+    assert!(start.contains("grants::follow_now(&app, &started.state);"));
+    assert!(!start.contains("grants::follow("));
+    let followed = include_str!("grants.rs")
+        .split("pub(crate) fn follow_now(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("the reconcile of a start");
+    assert!(followed.contains("tell(&followed(app))"));
+    assert!(!followed.contains("spawn"));
+}
+
+#[cfg(not(feature = "mas"))]
 mod follow {
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};

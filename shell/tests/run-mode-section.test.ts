@@ -11,7 +11,9 @@ const bridge = vi.hoisted(() => ({
 	status: { state: 'ready' } as unknown,
 	starts: [{ state: 'started', consentGranted: true }] as unknown[],
 	startConsent: [] as unknown[],
-	calls: [] as string[]
+	calls: [] as string[],
+	epoch: (): number => 0,
+	epochs: {} as Record<string, number>
 }));
 
 /** The machine's report with or without a kernel answering on 8765. */
@@ -33,6 +35,7 @@ function report(kernelRunning: boolean): unknown {
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: { consent?: boolean }) => {
 		bridge.calls.push(command);
+		bridge.epochs[command] = bridge.epoch();
 		if (command === 'build_channel') return 'direct';
 		if (command === 'service_posture') return bridge.posture;
 		if (command === 'store_service_posture') return bridge.posture;
@@ -65,6 +68,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import RunModeSection from '../src/lib/components/settings/run-mode-section.svelte';
+import { currentCredentialEpoch } from '../src/lib/shell/frame.svelte.js';
 
 const order = (...commands: string[]) => commands.map((command) => bridge.calls.indexOf(command));
 
@@ -88,6 +92,8 @@ beforeEach(() => {
 	bridge.starts = [{ state: 'started', consentGranted: true }];
 	bridge.startConsent = [];
 	bridge.calls = [];
+	bridge.epoch = currentCredentialEpoch;
+	bridge.epochs = {};
 });
 
 afterEach(() => {
@@ -247,11 +253,38 @@ test('a_service_still_starting_takes_the_folders_once_the_kernel_answers', async
 	await vi.waitFor(() => screen.getByTestId('settings-runmode-outcome'));
 	await vi.waitFor(() => expect(bridge.calls).toContain('kernel_status'));
 	expect(bridge.calls, 'the folders wait for a kernel that answers').not.toContain('reconcile_folders');
+	const waiting = currentCredentialEpoch();
 	bridge.status = { state: 'ready' };
 	await vi.advanceTimersByTimeAsync(2_000);
 	await vi.waitFor(() => expect(bridge.calls).toContain('reconcile_folders'));
 	expect(bridge.calls.filter((call) => call === 'reconcile_folders')).toHaveLength(1);
+	expect(bridge.epochs['reconcile_folders']).toBe(waiting);
+	await vi.waitFor(() => expect(currentCredentialEpoch()).toBe(waiting + 1));
 	vi.useRealTimers();
+});
+
+test('a_finished_switch_is_noted_once_after_the_folders_followed', async () => {
+	const before = currentCredentialEpoch();
+	const user = await choose('service');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await screen.findByTestId('settings-runmode-outcome');
+	expect(bridge.epochs['reconcile_folders']).toBe(before);
+	expect(currentCredentialEpoch()).toBe(before + 1);
+
+	bridge.install = { outcome: 'refused', kind: 'portHeld', holder: 'another kernel' };
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('settings-runmode-outcome').textContent).toContain('another kernel')
+	);
+	expect(currentCredentialEpoch(), 'nothing switched').toBe(before + 1);
+
+	await user.click(screen.getByTestId('settings-runmode-app'));
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('settings-runmode-kernel').textContent).toContain('running')
+	);
+	expect(bridge.epochs['kernel_start']).toBe(before + 1);
+	expect(currentCredentialEpoch()).toBe(before + 2);
 });
 
 const checked = (value: 'app' | 'service') =>

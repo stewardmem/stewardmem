@@ -43,7 +43,7 @@ let nextAnswer: unknown = null;
 let channelAnswer: unknown = 'direct';
 let candidatesRefusal: string | null = null;
 
-const HELD = [
+let HELD = [
 	{ id: 'a', root: '/Users/u/Notes', kind: 'workspace', via: 'panel', light: null, light_errno: null },
 	{ id: 'b', root: '/Users/u/Documents/Mail', kind: 'workspace', via: 'panel', light: null, light_errno: null },
 	{ id: 'c', root: '/Volumes/Stick', kind: 'workspace', via: 'panel', light: null, light_errno: null },
@@ -115,6 +115,7 @@ vi.mock('$paraglide/messages.js', () => {
 
 import ImportSection from '../src/lib/components/settings/import-section.svelte';
 import FolderImport from '../src/lib/components/settings/folder-import.svelte';
+import { noteCredentialChange } from '../src/lib/shell/frame.svelte.js';
 
 /** The tool's OWN report shape — snake_case, byte-for-byte the JSON
  * `brain-server --import` prints (measured on the live wire drive
@@ -273,6 +274,26 @@ describe('the folder import', () => {
 			'import_folder:b',
 			'import_folder:c'
 		]);
+	});
+
+	test('the_folders_are_those_of_the_store_after_a_run_mode_switch', async () => {
+		const before = HELD;
+		render(FolderImport);
+		const user = userEvent.setup();
+		await screen.findByText('/Users/u/Notes');
+		await user.click(screen.getByTestId('settings-folders-run'));
+		await screen.findByTestId('settings-folders-summary');
+		HELD = [{ ...before[3], id: 'd2', root: '/Users/u/Elsewhere' }] as typeof before;
+		try {
+			noteCredentialChange();
+			await screen.findByText('/Users/u/Elsewhere');
+			expect(screen.queryByText('/Users/u/Notes')).toBeNull();
+			expect(screen.queryByTestId('settings-folders-summary')).toBeNull();
+			expect(screen.queryByTestId('settings-folders-retry')).toBeNull();
+			expect(INVOKED.filter((call) => call === 'held_folders')).toHaveLength(2);
+		} finally {
+			HELD = before;
+		}
 	});
 
 	test('nothing_to_retry_means_no_retry_button', async () => {

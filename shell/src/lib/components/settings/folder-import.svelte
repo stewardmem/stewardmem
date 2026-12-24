@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$paraglide/messages.js';
-	import { onMount } from 'svelte';
+	import { currentCredentialEpoch } from '#lib/shell/frame.svelte.js';
 
 	type Folder = { id: string; root: string };
 	type Walked = {
@@ -44,6 +44,16 @@
 		folders = (await call<Folder[] | null>('held_folders', { kind: 'workspace' })) ?? [];
 	}
 
+	async function readAgain() {
+		outcomes = [];
+		refusal = '';
+		try {
+			await refresh();
+		} catch (error) {
+			refusal = String(error);
+		}
+	}
+
 	async function guarded(act: () => Promise<void>) {
 		if (busy) return;
 		busy = true;
@@ -65,7 +75,10 @@
 		return done;
 	}
 
-	onMount(() => guarded(refresh));
+	$effect(() => {
+		void currentCredentialEpoch();
+		void readAgain();
+	});
 
 	const addFolder = () =>
 		guarded(async () => {

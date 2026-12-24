@@ -14,6 +14,7 @@
 	import type { DetectDto } from '#lib/detection.js';
 	import { reasonOf } from '#lib/reason.js';
 	import { startAppKernel } from '#lib/shell/app-kernel.js';
+	import { noteCredentialChange } from '#lib/shell/frame.svelte.js';
 	import { programRefusal } from '#lib/shell/programs.svelte.js';
 
 	interface PostureDto {
@@ -144,6 +145,7 @@
 				error: reasonOf(error)
 			});
 		}
+		noteCredentialChange();
 	}
 
 	function settle(next: PostureDto): void {
@@ -186,8 +188,12 @@
 			};
 			const sentence = installedSentence[install.outcome];
 			if (sentence !== undefined) {
-				if (install.outcome === 'starting') void reconcileWhenAnswered(invoke);
-				else await invoke('reconcile_folders').catch(() => null);
+				if (install.outcome === 'starting') {
+					void reconcileWhenAnswered(invoke).then(noteCredentialChange);
+				} else {
+					await invoke('reconcile_folders').catch(() => null);
+					noteCredentialChange();
+				}
 				outcome = { kind: 'ok', sentence: sentence() };
 				settle({ posture: 'service', url: null, chosen: true });
 				return;

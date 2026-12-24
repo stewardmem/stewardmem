@@ -275,13 +275,17 @@ noted folder the store has never held, and revokes through
 After installing the service, Settings asks for the same step
 (`reconcile_folders`); when the install says the service is still starting,
 it asks once the kernel answers, reading the status every 2 s for at most
-2 minutes. A grant with no note is never moved or revoked, a
-store that took a grant back is not given it again, the external posture is
-never called, and the core logs grant ids, never paths. A note that is too
-large, not UTF-8 or not a canonical folder is skipped and named
-(`grant_note_unreadable`). A note written before this (the folder alone)
-takes its kind from the grant it names once that grant's store answers. The
-store edition has one mode, so nothing moves there.
+2 minutes. When the app starts its own kernel, `kernel_start` answers after this
+step. The switch is then finished, and the folder lists in Settings (**What
+StewardMem can read**, **Projects StewardMem may change** and the import) read
+again, because each store gives a grant its own id. The copy section reads the
+app's own list and needs no second reading. A grant with no note is never moved
+or revoked, a store that took a grant back is not given it again, the external
+posture is never called, and the core logs grant ids, never paths. A note that
+is too large, not UTF-8 or not a canonical folder is skipped and named
+(`grant_note_unreadable`). A note written before this (the folder alone) takes
+its kind from the grant it names once that grant's store answers. The store
+edition has one mode, so nothing moves there.
 
 Settings › Import lists the folders the person picked, with **Add a
 folder…** and **Import the folders**. Each import ends with one sentence:

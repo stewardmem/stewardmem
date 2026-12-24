@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { m } from '$paraglide/messages.js';
-	import { onMount } from 'svelte';
 	import { listGrants, type Grant } from '#lib/api/grants.js';
+	import { currentCredentialEpoch } from '#lib/shell/frame.svelte.js';
 	import { ask } from '#lib/shell/native.js';
 
 	let {
@@ -52,7 +52,10 @@
 		return '';
 	}
 
-	onMount(refresh);
+	$effect(() => {
+		void currentCredentialEpoch();
+		void refresh();
+	});
 </script>
 
 <div class="grid gap-2">

@@ -868,7 +868,7 @@ pub(crate) fn store_of(_: &AppHandle) -> Option<Store> {
 }
 
 #[cfg(not(feature = "mas"))]
-pub(crate) use run_mode::{Reconciled, follow, store_of};
+pub(crate) use run_mode::{Reconciled, follow, follow_now, store_of};
 
 #[cfg(not(feature = "mas"))]
 pub(crate) mod run_mode {
@@ -1034,12 +1034,17 @@ pub(crate) mod run_mode {
         }
     }
 
-    pub(crate) fn follow(app: &AppHandle, state: &str) {
-        if !matches!(state, "ready" | "started" | "alreadyRunning") {
-            return;
+    pub(crate) fn follow_now(app: &AppHandle, state: &str) {
+        if crate::opens_streams(state) {
+            tell(&followed(app));
         }
-        let app = app.clone();
-        std::thread::spawn(move || tell(&followed(&app)));
+    }
+
+    pub(crate) fn follow(app: &AppHandle, state: &str) {
+        if crate::opens_streams(state) {
+            let app = app.clone();
+            std::thread::spawn(move || tell(&followed(&app)));
+        }
     }
 }
 
