@@ -60,26 +60,9 @@ pub async fn export_audit(
     }
     let targets = crate::handlers::domain_pools(&state.registry, &state.pool);
     let since = q.since;
-    let records: Vec<(String, crate::audit::decision::DecisionRecord)> =
-        tokio::task::spawn_blocking(
-            move || -> Vec<(String, crate::audit::decision::DecisionRecord)> {
-                let mut all = Vec::new();
-                for (domain, pool) in &targets {
-                    let Some(pool) = pool else { continue };
-                    let Ok(conn) = pool.get() else { continue };
-                    match crate::audit::decision::list_decisions(&conn, since, 10_000) {
-                        Ok(rows) => all.extend(rows.into_iter().map(|r| (domain.clone(), r))),
-                        Err(_) => continue, // table absent (feature added later) exports empty
-                    }
-                }
-                // ids are per-domain sequences — sort by (domain, id) so the
-                // merged bundle stays attributable and per-domain ordered.
-                all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-                all
-            },
-        )
+    let records = tokio::task::spawn_blocking(move || swept_decisions(&targets, since))
         .await
-        .map_err(|e| HandlerError::internal(format!("task join error: {e}")))?;
+        .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     let labels: Vec<String> = records.iter().map(|(d, _)| d.clone()).collect();
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
 
@@ -256,78 +239,104 @@ pub async fn inventory(
     }
     let targets = crate::handlers::domain_pools(&state.registry, &state.pool);
     let now = jiff::Timestamp::now().as_second();
-    let items = tokio::task::spawn_blocking(move || -> Vec<serde_json::Value> {
-        let mut counts = InventoryCounts::default();
-        for (_, pool) in &targets {
-            let Some(pool) = pool else { continue };
-            let Ok(conn) = pool.get() else { continue };
-            let c = crate::service::compliance::evidence_counts(&conn);
-            counts.decisions = counts.decisions.max(c.decisions);
-            counts.oversight = counts.oversight.max(c.oversight);
-            counts.dsar = counts.dsar.max(c.dsar);
-            counts.incidents = counts.incidents.max(c.incidents);
-            counts.transfers = counts.transfers.max(c.transfers);
-            counts.ropa = counts.ropa.max(c.ropa);
-            counts.promoted_retracted = counts.promoted_retracted.max(c.promoted_retracted);
-            counts.promoted_freshness_overdue = counts
-                .promoted_freshness_overdue
-                .max(c.promoted_freshness_overdue);
-        }
-        vec![
-            art(
-                "art12_decision_log",
-                counts.decisions > 0,
-                counts.decisions,
-                None,
-            ),
-            art(
-                "art14_oversight_evidence",
-                counts.oversight > 0,
-                counts.oversight,
-                None,
-            ),
-            art("art17_dsar_ledger", counts.dsar > 0, counts.dsar, None),
-            art(
-                "art73_incident_log",
-                counts.incidents > 0,
-                counts.incidents,
-                None,
-            ),
-            art(
-                "gdpr_transfers_register",
-                counts.transfers > 0,
-                counts.transfers,
-                None,
-            ),
-            art("gdpr_ropa", counts.ropa > 0, counts.ropa, None),
-            art("retention_window_months", true, 12, Some(now)),
-            // The promoted-content health findings: `present` = the finding
-            // EXISTS (a non-zero cohort) — a present finding holds the
-            // inventory's `complete` false until it is resolved (the HITL
-            // retraction lift, or the freshness review). Absent-honest: an
-            // empty cohort reads present=false and never fakes a count.
-            art(
-                "promoted_retracted_finding",
-                counts.promoted_retracted > 0,
-                counts.promoted_retracted,
-                None,
-            ),
-            art(
-                "promoted_freshness_overdue_finding",
-                counts.promoted_freshness_overdue > 0,
-                counts.promoted_freshness_overdue,
-                None,
-            ),
-        ]
-    })
-    .await
-    .map_err(|e| HandlerError::internal(format!("task join error: {e}")))?;
-    let complete = items
-        .iter()
-        .all(|i| i["present"].as_bool().unwrap_or(false));
+    let items =
+        tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>, HandlerError> {
+            let mut counts = InventoryCounts::default();
+            for (_, pool) in &targets {
+                let Some(pool) = pool else { continue };
+                let Ok(conn) = pool.get() else { continue };
+                let c = crate::service::compliance::evidence_counts(&conn)
+                    .map_err(|e| HandlerError::internal(e.to_string()))?;
+                counts.decisions = counts.decisions.max(c.decisions);
+                counts.oversight = counts.oversight.max(c.oversight);
+                counts.dsar = counts.dsar.max(c.dsar);
+                counts.incidents = counts.incidents.max(c.incidents);
+                counts.transfers = counts.transfers.max(c.transfers);
+                counts.ropa = counts.ropa.max(c.ropa);
+                counts.promoted_retracted = counts.promoted_retracted.max(c.promoted_retracted);
+                counts.promoted_freshness_overdue = counts
+                    .promoted_freshness_overdue
+                    .max(c.promoted_freshness_overdue);
+            }
+            Ok(vec![
+                art(
+                    "art12_decision_log",
+                    counts.decisions > 0,
+                    counts.decisions,
+                    None,
+                ),
+                art(
+                    "art14_oversight_evidence",
+                    counts.oversight > 0,
+                    counts.oversight,
+                    None,
+                ),
+                art("art17_dsar_ledger", counts.dsar > 0, counts.dsar, None),
+                art(
+                    "art73_incident_log",
+                    counts.incidents > 0,
+                    counts.incidents,
+                    None,
+                ),
+                art(
+                    "gdpr_transfers_register",
+                    counts.transfers > 0,
+                    counts.transfers,
+                    None,
+                ),
+                art("gdpr_ropa", counts.ropa > 0, counts.ropa, None),
+                art("retention_window_months", true, 12, Some(now)),
+                // The promoted-content health findings: `present` = the finding
+                // EXISTS (a non-zero cohort) — a present finding holds the
+                // inventory's `complete` false until it is resolved (the HITL
+                // retraction lift, or the freshness review). Absent-honest: an
+                // empty cohort reads present=false and never fakes a count.
+                art(
+                    "promoted_retracted_finding",
+                    counts.promoted_retracted > 0,
+                    counts.promoted_retracted,
+                    None,
+                ),
+                art(
+                    "promoted_freshness_overdue_finding",
+                    counts.promoted_freshness_overdue > 0,
+                    counts.promoted_freshness_overdue,
+                    None,
+                ),
+            ])
+        })
+        .await
+        .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
+    let complete = is_complete(&items);
     Ok(Json(
         serde_json::json!({ "complete": complete, "items": items }),
     ))
+}
+
+type DomainDecision = (String, crate::audit::decision::DecisionRecord);
+
+/// Every domain's decision records, in domain and id order.
+fn swept_decisions(
+    targets: &[(String, Option<crate::Pool>)],
+    since: Option<i64>,
+) -> Result<Vec<DomainDecision>, HandlerError> {
+    let mut all = Vec::new();
+    for (domain, pool) in targets {
+        let Some(pool) = pool else { continue };
+        let Ok(conn) = pool.get() else { continue };
+        match crate::audit::decision::list_decisions(&conn, since, 10_000) {
+            Ok(rows) => all.extend(rows.into_iter().map(|r| (domain.clone(), r))),
+            Err(_) => continue, // table absent (feature added later) exports empty
+        }
+    }
+    all.sort_by(|a: &DomainDecision, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    Ok(all)
+}
+
+fn is_complete(items: &[serde_json::Value]) -> bool {
+    items
+        .iter()
+        .all(|i| i["present"].as_bool().unwrap_or(false))
 }
 
 #[derive(Default)]
@@ -483,6 +492,47 @@ pub(crate) mod tests {
     // assertions did not — and its fixture now carries the full 9-column
     // evidence table the write actually targets, fixing the latent
     // column-count mismatch these handler copies never exercised).
+
+    fn pool_of(schema: &str) -> crate::Pool {
+        let pool = r2d2::Pool::builder()
+            .max_size(1)
+            .build(crate::pool::SqliteConnectionManager::memory())
+            .expect("a pool in memory");
+        let conn = pool.get().expect("its connection");
+        conn.execute_batch(schema).expect("the schema");
+        drop(conn);
+        pool
+    }
+
+    #[test]
+    fn an_export_that_cannot_read_a_domain_is_refused_not_shortened() {
+        let sound = || {
+            (
+                "acme".to_string(),
+                Some(pool_of(crate::audit::decision::DDL)),
+            )
+        };
+        let older = ("older".to_string(), Some(pool_of("")));
+        assert!(swept_decisions(&[sound(), older], None).is_ok());
+        let unopened = ("lost".to_string(), None);
+        assert!(swept_decisions(&[sound(), unopened], None).is_err());
+        let damaged = pool_of("CREATE TABLE decision_records(id INTEGER PRIMARY KEY)");
+        let damaged = ("damaged".to_string(), Some(damaged));
+        assert!(swept_decisions(&[sound(), damaged], None).is_err());
+    }
+
+    #[test]
+    fn an_inventory_with_an_open_finding_is_not_complete() {
+        let items = |evidence: i64, findings: i64| {
+            [
+                art("gdpr_ropa", evidence > 0, evidence, None),
+                art("promoted_retracted_finding", findings > 0, findings, None),
+            ]
+        };
+        assert!(is_complete(&items(1, 0)));
+        assert!(!is_complete(&items(1, 1)));
+        assert!(!is_complete(&items(0, 0)));
+    }
 
     #[test]
     fn wire_input_caps_reject_absurd_sizes() {

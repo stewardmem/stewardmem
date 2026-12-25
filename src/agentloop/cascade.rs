@@ -670,6 +670,8 @@ pub(crate) enum EscalationRefusal {
     ProviderInvalid,
     /// No per-task grant: the config's existence is not a permission.
     NotGranted,
+    /// The request row could not be written, so the request is not made.
+    AuditUnavailable,
 }
 
 /// The refusal gate — pure, so the pins can hold it without env or network.
@@ -769,12 +771,12 @@ pub(crate) async fn escalate_frontier(
     let profile = crate::config::GdlProviderProfile::from_env()
         .map_err(|_| EscalationRefusal::ProviderInvalid)?;
     escalation_refusal(profile.as_ref(), Some(grant))?;
-    let profile = profile.expect("refusal gate passed");
+    let profile = profile.ok_or(EscalationRefusal::ProviderUnconfigured)?;
     let query_sha = crate::doc_corrector::sha256_hex(query.as_bytes());
 
     // THE AUDIT ROW PRECEDES THE NETWORK CALL (TC-5).
-    let request_row =
-        audit_frontier_request(conn, &grant.reason, &query_sha).expect("audit-per-write");
+    let request_row = audit_frontier_request(conn, &grant.reason, &query_sha)
+        .ok_or(EscalationRefusal::AuditUnavailable)?;
 
     // The provider: the same construction seam the GDL lane uses — shape
     // validation, the secret read, then `HttpProvider::new` (the SSRF
@@ -929,6 +931,48 @@ pub(crate) mod tests {
     //! in-module rather than in a test binary.
 
     use super::*;
+
+    /// The request row comes before the network call. Where the row cannot
+    /// be written the escalation is refused; the server neither ends nor
+    /// calls out unrecorded.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_escalation_that_cannot_be_recorded_is_refused() {
+        let _env = crate::test_support::lock_env();
+        let root = tempfile::tempdir().expect("root");
+        let profile = [
+            (
+                "BRAIN_GDL_PROVIDER_BASE_URL",
+                "https://provider.invalid".to_string(),
+            ),
+            ("BRAIN_GDL_PROVIDER_MODEL", "m".to_string()),
+            ("BRAIN_GDL_PROVIDER_SECRET_FILE", "k".to_string()),
+            (
+                "BRAIN_GDL_PROVIDER_SECRET_ROOT",
+                root.path().display().to_string(),
+            ),
+        ];
+        // SAFETY: the crate-wide env lock is held.
+        for (name, value) in &profile {
+            unsafe { std::env::set_var(name, value) };
+        }
+        // A database with no audit table: every audit write fails.
+        let conn = rusqlite::Connection::open_in_memory().expect("db");
+        conn.execute_batch("PRAGMA query_only=ON;")
+            .expect("read only");
+        let grant = EscalationGrant {
+            reason: "the operator asked".to_string(),
+        };
+        let refused = escalate_frontier(&conn, "q", "e", &grant).await;
+        for (name, _) in &profile {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(name) };
+        }
+        assert_eq!(
+            refused.expect_err("no row, no call"),
+            EscalationRefusal::AuditUnavailable
+        );
+    }
 
     /// Hardening B2: a hit whose byte 1,000 falls inside a multibyte
     /// character is cut on the character boundary before it, never sliced

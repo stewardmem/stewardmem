@@ -23,6 +23,12 @@
 //!    refusal, never unconfined execution; the worker thread panicking is
 //!    a typed refusal, never a poisoned server. The handle's `Drop` kills
 //!    and reaps on every path out.
+//!
+//! What a command may read differs by platform. Seatbelt denies the store,
+//! the keys and the usual credential files by name. Landlock only grants:
+//! it cannot take a path back out of the read grant on `/`, so on Linux a
+//! sandboxed command can read whatever the service user can. There, run the
+//! server as a user that owns nothing else.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -192,43 +198,161 @@ pub(crate) fn check_profile_safe(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The directories under the service user's home that hold keys and the
-/// server's token (`docs/configuration.md`): a sandboxed command has no
-/// reason to read them.
-const SECRET_DIRS: [&str; 2] = [".ssh", ".config/brain-server"];
+/// What under the service user's home holds keys, tokens and passwords: the
+/// server's own (`docs/configuration.md`), and those of the tools people
+/// commonly have installed. A sandboxed command has no reason to read them.
+const SECRET_PATHS: [&str; 24] = [
+    ".ssh",
+    ".config/brain-server",
+    "Library/Application Support/com.stewardmem.shell",
+    "Library/Keychains",
+    ".aws",
+    ".azure",
+    ".config/gcloud",
+    ".config/gh",
+    ".config/op",
+    ".config/git/credentials",
+    ".gnupg",
+    ".password-store",
+    ".kube",
+    ".docker/config.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".git-credentials",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".gem/credentials",
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+];
 
-/// The realized paths of [`SECRET_DIRS`] under `home` (hardening A1, part
-/// 3). A directory that exists is canonicalized, so a symlinked `.ssh`
-/// denies its target; one that does not is denied at its textual path.
-/// A path carrying a profile metacharacter, or no known home, is a
-/// refusal: the profile is never rendered without its deny list.
+/// The realized paths of [`SECRET_PATHS`] under `home` (hardening A1, part
+/// 3). A path that exists is canonicalized, so a symlinked `.ssh` denies its
+/// target; one that does not is denied at its textual path. A path carrying
+/// a profile metacharacter, or no known home, is a refusal: the profile is
+/// never rendered without its deny list.
 pub(crate) fn secret_read_denies(home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let home = home.ok_or_else(|| {
         "HOME is not set; the sandbox cannot name the secret directories to deny".to_string()
     })?;
     let home = realized(home)?;
-    SECRET_DIRS
+    SECRET_PATHS
         .iter()
-        .map(|rel| {
-            let path = home.join(rel);
-            let path = std::fs::canonicalize(&path).unwrap_or(path);
-            check_profile_safe(&path)?;
-            Ok(path)
+        .map(|rel| deniable(home.join(rel)))
+        .collect()
+}
+
+/// `path` as the profile names it: realized as far as it exists.
+fn deniable(path: PathBuf) -> Result<PathBuf, String> {
+    let named = match (path.parent(), path.file_name()) {
+        _ if path.exists() => realized(&path)?,
+        (Some(parent), Some(name)) if parent.exists() => realized(parent)?.join(name),
+        _ => path,
+    };
+    check_profile_safe(&named)?;
+    Ok(named)
+}
+
+/// Whether this environment variable names a file or folder of the server's
+/// own secrets. By shape, so that a setting added later is covered.
+fn names_a_secret(variable: &str) -> bool {
+    matches!(variable, "AUTH_TOKEN_FILE" | "AGENT_TOKEN_FILE")
+        || (variable.starts_with("BRAIN_")
+            && ["_FILE", "_SECRET_ROOT", "_KEY_DIR", "_CONNECTOR_CONFIG_DIR"]
+                .iter()
+                .any(|shape| variable.ends_with(shape)))
+}
+
+/// What a sandboxed command may not open: whole paths, and the file names of
+/// a store wherever one lives.
+#[derive(Default)]
+struct Denied {
+    paths: Vec<PathBuf>,
+    patterns: Vec<String>,
+}
+
+/// The store this server serves and the one it would serve by default, with
+/// every journal, backup and key beside them. Named by file, not by folder:
+/// a coding run's worktree may live in the same folder.
+fn store_denies(home: &Path, denied: &mut Denied) -> Result<(), String> {
+    let db = crate::config::brain_db_path();
+    let mut roots = vec![home.join(".openclaw/workspace")];
+    roots.extend(db.parent().map(Path::to_path_buf));
+    if let Ok(layout) = crate::storage_layout::StorageLayout::detect() {
+        roots.push(layout.root().to_path_buf());
+    }
+    let mut roots = roots
+        .into_iter()
+        .filter(|root| root.is_absolute())
+        .map(deniable)
+        .collect::<Result<Vec<_>, _>>()?;
+    roots.sort();
+    roots.dedup();
+    for root in roots {
+        let folder = pattern_literal(&root.to_string_lossy());
+        // brain.db, brain-<domain>.db, global.db, registry.db, and whatever
+        // follows the name: -wal, -shm, a snapshot's suffix.
+        denied
+            .patterns
+            .push(format!("^{folder}/(brain(-[^/]*)?|global|registry)\\.db"));
+        denied.paths.push(root.join("backups"));
+        denied.paths.push(root.join("audit-chain.key"));
+    }
+    if db.is_absolute() {
+        let db = deniable(db)?;
+        denied
+            .patterns
+            .push(format!("^{}", pattern_literal(&db.to_string_lossy())));
+    }
+    Ok(())
+}
+
+/// `text` as a pattern that matches only itself. The characters a profile
+/// cannot carry are refused by [`check_profile_safe`] before this.
+fn pattern_literal(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let special = ".+*?[]^$|".contains(c);
+            special.then_some('\\').into_iter().chain([c])
         })
         .collect()
 }
 
-/// Render the profile: the compiled-in text, then one deny line per secret
-/// directory. Seatbelt applies the last matching rule, so the denies come
-/// after the read-everywhere grant and win over it.
-fn seatbelt_profile(workdir_real: &Path, tmpdir_real: &Path, denied: &[PathBuf]) -> String {
+fn all_denies(home: Option<&Path>) -> Result<Denied, String> {
+    let mut denied = Denied {
+        paths: secret_read_denies(home)?,
+        patterns: Vec::new(),
+    };
+    for (name, value) in std::env::vars_os() {
+        let path = PathBuf::from(value);
+        if names_a_secret(&name.to_string_lossy()) && path.is_absolute() {
+            denied.paths.push(deniable(path)?);
+        }
+    }
+    if let Some(home) = home {
+        store_denies(home, &mut denied)?;
+    }
+    Ok(denied)
+}
+
+/// Render the profile: the compiled-in text, then one deny line per secret.
+/// Seatbelt applies the last matching rule, so the denies come after the
+/// read-everywhere grant and win over it.
+fn seatbelt_profile(workdir_real: &Path, tmpdir_real: &Path, denied: &Denied) -> String {
     let mut profile = SEATBELT_PROFILE
         .replace("{WORKDIR}", &workdir_real.to_string_lossy())
         .replace("{TMPDIR}", &tmpdir_real.to_string_lossy());
-    for path in denied {
+    for path in &denied.paths {
         profile.push_str(&format!(
             "(deny file-read* file-write* (subpath \"{}\"))\n",
             path.to_string_lossy()
+        ));
+    }
+    for pattern in &denied.patterns {
+        profile.push_str(&format!(
+            "(deny file-read* file-write* (regex #\"{pattern}\"))\n"
         ));
     }
     profile
@@ -416,7 +540,7 @@ fn prepare_seatbelt(spec: &SandboxSpec) -> Result<PreparedSeatbelt, SandboxOutco
     check_profile_safe(&workdir_real).map_err(refuse)?;
     check_profile_safe(&tmpdir_real).map_err(refuse)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let denied = secret_read_denies(home.as_deref()).map_err(refuse)?;
+    let denied = all_denies(home.as_deref()).map_err(refuse)?;
     let rules = seatbelt_profile(&workdir_real, &tmpdir_real, &denied);
     let profile = PrivateFile::create(tmpdir_real.join(unique_name("brain-sbx-", ".sb")))
         .map_err(|e| refuse(format!("profile file: {e:#}")))?;
@@ -1011,8 +1135,12 @@ mod tests {
         let denied = secret_read_denies(Some(home.path())).unwrap();
         assert_eq!(
             denied,
-            vec![real.join(".ssh"), real.join(".config/brain-server")]
+            SECRET_PATHS.map(|rel| real.join(rel)).to_vec(),
+            "every listed path, under the realized home"
         );
+        for law in [".ssh", ".config/brain-server", ".aws", ".config/gh"] {
+            assert!(denied.contains(&real.join(law)), "{law}");
+        }
         let bad = home.path().join("we(ird");
         std::fs::create_dir_all(&bad).unwrap();
         let err = secret_read_denies(Some(&bad)).expect_err("metacharacter");
@@ -1026,10 +1154,13 @@ mod tests {
         let rendered = seatbelt_profile(
             Path::new("/w"),
             Path::new("/t"),
-            &[
-                PathBuf::from("/h/.ssh"),
-                PathBuf::from("/h/.config/brain-server"),
-            ],
+            &Denied {
+                paths: vec![
+                    PathBuf::from("/h/.ssh"),
+                    PathBuf::from("/h/.config/brain-server"),
+                ],
+                patterns: vec![format!("^{}/x", pattern_literal("/d.1"))],
+            },
         );
         assert_eq!(
             rendered,
@@ -1045,7 +1176,8 @@ mod tests {
              (allow file-write* (subpath \"/t\"))\n\
              (deny network*)\n\
              (deny file-read* file-write* (subpath \"/h/.ssh\"))\n\
-             (deny file-read* file-write* (subpath \"/h/.config/brain-server\"))\n"
+             (deny file-read* file-write* (subpath \"/h/.config/brain-server\"))\n\
+             (deny file-read* file-write* (regex #\"^/d\\.1/x\"))\n"
         );
     }
 
@@ -1091,9 +1223,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&workdir);
     }
 
+    /// The store, its journals and backups, the audit key and the usual
+    /// credential files are out of a sandboxed command's reach, and the
+    /// worktree beside the store still builds.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn seatbelt_keeps_the_store_and_the_credentials_out_of_reach() {
+        let _g = env_lock();
+        let home = scratch_dir("store-home");
+        let root = home.join("data.d");
+        let tokens = scratch_dir("store-tokens");
+        let work = root.join("brain-project");
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        let secrets = [
+            root.join("brain.db"),
+            root.join("brain.db-wal"),
+            root.join("brain.db-shm"),
+            root.join("brain.db.pre-migrate"),
+            root.join("brain-tenant.db"),
+            root.join("brain-tenant.db-wal"),
+            root.join("global.db"),
+            root.join("registry.db"),
+            root.join("backups/one.age"),
+            root.join("audit-chain.key"),
+            tokens.join("operator-token"),
+            home.join(".aws/credentials"),
+            home.join(".config/gh/hosts.yml"),
+            home.join(".netrc"),
+            home.join(".git-credentials"),
+            home.join(".kube/config"),
+            home.join("Library/Keychains/login.keychain-db"),
+        ];
+        for path in &secrets {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "SECRET-KEY").unwrap();
+        }
+        std::fs::write(work.join("brain.db"), "WORKTREE-FIXTURE").unwrap();
+        std::fs::write(work.join("src/main.rs"), "fn main() {}").unwrap();
+        let names = [
+            "HOME",
+            "BRAIN_DB_PATH",
+            "BRAIN_DATA_ROOT",
+            "AUTH_TOKEN_FILE",
+        ];
+        let saved = names.map(std::env::var_os);
+        // SAFETY: the crate-wide env lock is held.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("BRAIN_DB_PATH", root.join("brain.db"));
+            std::env::remove_var("BRAIN_DATA_ROOT");
+            std::env::set_var("AUTH_TOKEN_FILE", tokens.join("operator-token"));
+        }
+        let run = |argv: &[&str]| seatbelt().run(spec(argv, &work, Duration::from_secs(20)));
+        let read: Vec<PathBuf> = secrets
+            .iter()
+            .filter(|path| {
+                let out = run(&["/bin/cat", &path.to_string_lossy()]);
+                String::from_utf8_lossy(&out.stdout).contains("SECRET-KEY")
+            })
+            .cloned()
+            .collect();
+        let overwrite = run(&[
+            "/bin/sh",
+            "-c",
+            &format!("echo gone > '{}'", secrets[0].display()),
+        ]);
+        let fixture = run(&["/bin/cat", "brain.db"]);
+        let build = run(&[
+            "/bin/sh",
+            "-c",
+            "mkdir -p target && cp src/main.rs target/out && cat target/out",
+        ]);
+        // SAFETY: as above.
+        unsafe {
+            for (name, value) in names.iter().zip(saved) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        let kept = std::fs::read_to_string(&secrets[0]).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&tokens);
+        assert_eq!(read, Vec::<PathBuf>::new(), "read from inside the sandbox");
+        assert_eq!(kept, "SECRET-KEY", "{:?}", overwrite.status);
+        assert_eq!(
+            String::from_utf8_lossy(&fixture.stdout),
+            "WORKTREE-FIXTURE",
+            "a file of the same name in the worktree is the worktree's own"
+        );
+        assert_eq!(String::from_utf8_lossy(&build.stdout), "fn main() {}");
+    }
+
     #[test]
     fn profile_is_deny_default_by_construction() {
-        let rendered = seatbelt_profile(Path::new("/somewhere"), Path::new("/tmp-elsewhere"), &[]);
+        let rendered = seatbelt_profile(
+            Path::new("/somewhere"),
+            Path::new("/tmp-elsewhere"),
+            &Denied::default(),
+        );
         assert!(rendered.starts_with("(version 1)"));
         assert!(rendered.contains("(deny default)"));
         assert!(rendered.contains("(deny network*)"));
@@ -1171,7 +1400,7 @@ mod tests {
                 "realization must be a fixed point"
             );
             // What the renderer receives is the realized form, never the alias.
-            let rendered = seatbelt_profile(&realized_dir, &realized_dir, &[]);
+            let rendered = seatbelt_profile(&realized_dir, &realized_dir, &Denied::default());
             assert!(rendered.contains(&realized_dir.to_string_lossy().to_string()));
             assert!(
                 !rendered.contains("/alias/"),

@@ -69,9 +69,20 @@ impl std::fmt::Display for ArchiveError {
 pub fn read_archive(gzipped: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ArchiveError> {
     let mut decoder = flate2::read::GzDecoder::new(gzipped);
     let mut tar: Vec<u8> = Vec::new();
+    // Every entry costs a header and at most a block of padding on top of its
+    // bytes, and the frame ends in two zero blocks (tar pads to twenty).
+    let limit = MAX_TOTAL_BYTES + (2 * MAX_ENTRIES + 20) * BLOCK;
     decoder
+        .by_ref()
+        .take(limit as u64 + 1)
         .read_to_end(&mut tar)
         .map_err(|_| ArchiveError::NotGzip)?;
+    if tar.len() > limit {
+        return Err(ArchiveError::TooLarge {
+            entries: 0,
+            bytes: tar.len(),
+        });
+    }
 
     let mut entries = Vec::new();
     let mut total = 0usize;
@@ -305,6 +316,23 @@ mod tests {
         assert!(
             matches!(err, ArchiveError::BadHeader(_) | ArchiveError::NotGzip),
             "a corrupted header refuses: {err:?}"
+        );
+    }
+
+    /// The bound is on what the archive becomes, and it holds while it is
+    /// becoming it: a few kilobytes of gzip can name gigabytes.
+    #[test]
+    fn an_archive_that_inflates_past_the_bound_stops_there() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let block = vec![0x41u8; 1 << 20];
+        for _ in 0..(MAX_TOTAL_BYTES / block.len() + 64) {
+            gz.write_all(&block).unwrap();
+        }
+        let bomb = gz.finish().unwrap();
+        assert!(
+            matches!(read_archive(&bomb), Err(ArchiveError::TooLarge { .. })),
+            "the whole stream was inflated before anything was checked"
         );
     }
 }

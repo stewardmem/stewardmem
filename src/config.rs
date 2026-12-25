@@ -1576,16 +1576,61 @@ fn sanitize_origins(raw: &str) -> String {
         .join(",")
 }
 
-/// True for loopback origins (`http(s)://localhost`, `127.0.0.1`, `::1`).
+/// True for loopback origins (`http(s)://localhost`, `127.0.0.1`, `[::1]`).
 fn is_loopback_origin(origin: &str) -> bool {
-    let host = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-        .unwrap_or(origin)
-        .split([':', '/'])
-        .next()
-        .unwrap_or("");
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
+    is_loopback_name(authority_host(origin))
+}
+
+/// The host in `scheme://host:port/path` or `host:port`, brackets off.
+fn authority_host(origin: &str) -> &str {
+    let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or("");
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    }
+}
+
+fn is_loopback_name(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Did somebody on this machine send this, or a web page they have open?
+///
+/// With no token configured, reaching the loopback socket is the whole
+/// credential, and a page in the operator's browser reaches it too. Two
+/// headers are the browser's to set and not the page's: the `Host` it dialled
+/// (a rebound name keeps the attacker's) and the `Origin` it runs at. Both
+/// must be local, or one the operator listed in `CORS_ORIGINS`. A program
+/// that is not a browser sends no `Origin` and a loopback `Host`.
+pub fn is_local_request(uri: &axum::http::Uri, headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::header::{HOST, ORIGIN};
+    let listed = cors_origins();
+    let mut listed = listed.split(',').filter(|o| !o.is_empty());
+    let dialled = match (uri.authority(), headers.get(HOST)) {
+        (Some(authority), _) => Some(authority.as_str()),
+        (None, Some(host)) => match host.to_str() {
+            Ok(host) => Some(host),
+            Err(_) => return false,
+        },
+        (None, None) => None,
+    };
+    let host_ok = dialled.is_none_or(|dialled| {
+        let host = authority_host(dialled);
+        is_loopback_name(host)
+            || listed
+                .clone()
+                .any(|o| authority_host(o).eq_ignore_ascii_case(host))
+    });
+    let origin_ok = headers.get(ORIGIN).is_none_or(|origin| {
+        origin
+            .to_str()
+            .is_ok_and(|origin| is_loopback_origin(origin) || listed.any(|o| o == origin))
+    });
+    host_ok && origin_ok
 }
 
 /// Comma-separated methods. Reads `CORS_METHODS`, falls back to

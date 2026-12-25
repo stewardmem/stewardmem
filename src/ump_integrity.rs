@@ -350,14 +350,15 @@ impl ReplayCache {
         // Pin: a jti is bound to the FIRST (method, path) it presented on.
         // Retries / repeat calls on that exact endpoint stay valid;
         // presentation on ANY other endpoint is a replay.
+        // Only a jti the list does not hold costs it an entry, or one token
+        // repeating itself pushes every other pin out.
         let pinned = list
-            .iter_mut()
-            .find_map(|((j, m, p), _)| (j == jti).then_some((m, p)));
-        let fresh = pinned.is_none_or(|(m, p)| **m == *method && **p == *path);
-        if fresh {
+            .iter()
+            .find_map(|((j, m, p), _)| (j == jti).then_some(m == method && p == path));
+        if pinned.is_none() {
             list.push(((jti.to_string(), method.to_string(), path.to_string()), exp));
         }
-        fresh
+        pinned.unwrap_or(true)
     }
 }
 
@@ -738,5 +739,20 @@ mod tests {
             "the cache must stay <= cap: {}",
             list.len()
         );
+    }
+
+    #[test]
+    fn same_endpoint_re_presentation_never_grows_the_cache_or_evicts_a_neighbour() {
+        let cache = ReplayCache::default();
+        assert!(cache.first_presentation("victim", "POST", "/ump/recall", u64::MAX));
+        for _ in 0..(CAP_REPLAY_CAP + 64) {
+            assert!(cache.first_presentation("attacker", "POST", "/ump/flood", u64::MAX));
+        }
+        assert!(
+            !cache.first_presentation("victim", "GET", "/export", u64::MAX),
+            "a same-endpoint re-presentation must not evict another token's pin"
+        );
+        let list = cache.seen.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(list.len(), 2, "one entry per distinct jti: {}", list.len());
     }
 }

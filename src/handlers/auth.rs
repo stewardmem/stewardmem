@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::AppState;
 use crate::auth::jwt::{TokenType, verify_access_token};
-use crate::auth::revocation::{RefreshError, record_and_rotate, revoke};
+use crate::auth::revocation::{RefreshError, record_and_rotate, revoke_on_request};
 use crate::auth::{AuthError, Claims};
 
 /// Access-token lifetime. OWASP JWT Cheat Sheet: ≤15 min for access tokens.
@@ -45,13 +45,13 @@ const DENYLIST_TTL_CAP_SECS: u64 = 24 * 60 * 60;
 /// token it denies — the silent revocation lapse (a fixed 15-minute row
 /// purged while an external-IdP token is still valid) is closed — clamped to
 /// [`DENYLIST_TTL_CAP_SECS`]. `None` (no verified expiry in scope: the
-/// operator-revoke route without an `expires_at`) keeps the old fixed-TTL
-/// default. Server-minted 15-minute tokens: `exp ≤ now + 15 min`, so the
-/// clamp never bites and the row dies with the token.
+/// operator-revoke route without an `expires_at`) takes the cap: the jti may
+/// name a refresh token, and a row that dies first brings it back to life.
+/// Server-minted 15-minute tokens: `exp ≤ now + 15 min`, so the clamp never
+/// bites and the row dies with the token.
 fn denylist_expires_at(token_exp: Option<u64>, now: u64) -> u64 {
-    token_exp.map_or(now + ACCESS_LIFETIME_SECS, |exp| {
-        exp.min(now + DENYLIST_TTL_CAP_SECS)
-    })
+    let cap = now + DENYLIST_TTL_CAP_SECS;
+    token_exp.map_or(cap, |exp| exp.min(cap))
 }
 
 /// The refresh-phase kill-switch: `/auth/refresh` is a PUBLIC
@@ -239,10 +239,18 @@ pub async fn refresh(
             claims.exp,
         ) {
             Ok(()) => Ok(new_pair),
-            Err(RefreshError::ReuseDetected) | Err(RefreshError::ChainBurned) => {
+            Err(RefreshError::ReuseDetected | RefreshError::ChainBurned) => {
                 Err(AuthHandlerError::reuse_detected())
             }
-            Err(_) => Err(AuthHandlerError::internal()),
+            Err(RefreshError::Revoked) => Err(AuthHandlerError::refresh_revoked()),
+            Err(e @ RefreshError::BurnFailed(_)) => {
+                tracing::error!("{e}");
+                Err(AuthHandlerError::burn_failed())
+            }
+            Err(e) => {
+                tracing::error!("refresh rotation failed: {e}");
+                Err(AuthHandlerError::internal())
+            }
         }
     })
     .await
@@ -280,24 +288,26 @@ pub async fn logout(
     // a failed denylist write must surface. An
     // operator logging out believes the token is dead; if the denylist write failed
     // the token would live its full 15 min with that lie in the client.
-    tokio::task::spawn_blocking(move || -> Result<(), rusqlite::Error> {
+    tokio::task::spawn_blocking(move || -> Result<(), RefreshError> {
         let conn = pool.get().map_err(|e| {
             rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(1), Some(e.to_string()))
         })?;
-        revoke(
+        revoke_on_request(
             &conn,
             &p.jti,
             &issuer,
             Some(&p.sub),
             denylist_expires_at(token_exp, now_unix()),
-            Some(&p.sub),
+            &p.sub,
             "logout",
-        )?;
-        Ok(())
+        )
     })
     .await
     .map_err(|_| AuthHandlerError::internal())?
-    .map_err(|_| AuthHandlerError::revoke_failed("logout denylist write failed"))?;
+    .map_err(|e| {
+        tracing::error!("logout not recorded: {e}");
+        AuthHandlerError::revoke_failed("logout denylist write failed")
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -351,18 +361,21 @@ pub async fn revoke_handler(
     let jti = req.jti.clone();
     let iss = req.iss.clone();
     let reason = req.reason.clone();
+    let actor = super::recall::principal_label(&principal.0);
     // was 204-always — a failed denylist write told
     // the operator the token was dead when it wasn't. Now 500 `revoke_failed`.
-    tokio::task::spawn_blocking(move || -> Result<(), rusqlite::Error> {
+    tokio::task::spawn_blocking(move || -> Result<(), RefreshError> {
         let conn = pool.get().map_err(|e| {
             rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(1), Some(e.to_string()))
         })?;
-        revoke(&conn, &jti, &iss, None, exp, None, &reason)?;
-        Ok(())
+        revoke_on_request(&conn, &jti, &iss, None, exp, &actor, &reason)
     })
     .await
     .map_err(|_| AuthHandlerError::internal())?
-    .map_err(|_| AuthHandlerError::revoke_failed("revocation denylist write failed"))?;
+    .map_err(|e| {
+        tracing::error!("revocation not recorded: {e}");
+        AuthHandlerError::revoke_failed("revocation denylist write failed")
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -453,6 +466,26 @@ impl AuthHandlerError {
             status: StatusCode::FORBIDDEN,
             code: "refresh_reuse_detected",
             message: "refresh token reuse detected; chain revoked".to_string(),
+        }
+    }
+
+    /// Reuse was detected and the family could not be ended, so the other
+    /// holder is still signed in. The retry burns it.
+    pub fn burn_failed() -> Self {
+        AuthHandlerError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "chain_burn_failed",
+            message: "refresh token reuse detected; the chain is NOT yet revoked, retry"
+                .to_string(),
+        }
+    }
+
+    /// The presented refresh token was revoked by name.
+    pub fn refresh_revoked() -> Self {
+        AuthHandlerError {
+            status: StatusCode::UNAUTHORIZED,
+            code: "refresh_revoked",
+            message: "refresh token has been revoked".to_string(),
         }
     }
 
@@ -678,9 +711,7 @@ mod tests {
 
     /// Server-minted 15-minute access tokens: the clamp never bites, so the
     /// row expires exactly at the token's real death — for a token presented
-    /// at mint time that is the old `now + 15min` byte-for-byte. A missing
-    /// expiry (the operator-revoke route without `expires_at`) keeps the old
-    /// fixed-TTL default.
+    /// at mint time that is the old `now + 15min` byte-for-byte.
     #[test]
     fn server_minted_logout_unchanged() {
         let now = 1_800_000_000u64;
@@ -690,7 +721,6 @@ mod tests {
             denylist_expires_at(Some(exp), now),
             now + ACCESS_LIFETIME_SECS
         );
-        assert_eq!(denylist_expires_at(None, now), now + ACCESS_LIFETIME_SECS);
     }
     /// Per-login refresh families: the minted refresh token carries the
     /// passed chain id, and rotation prefers a presented chain over the
@@ -1055,5 +1085,13 @@ mod r47_tests {
     fn read_repo_spec() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("openapi.yaml");
         std::fs::read_to_string(path).expect("openapi.yaml must be readable")
+    }
+
+    /// The operator names a jti and does not know its expiry. The row has to
+    /// outlive the longest token it could be denying.
+    #[test]
+    fn an_operator_revoke_without_an_expiry_covers_a_refresh_token() {
+        let now = 1_800_000_000u64;
+        assert!(denylist_expires_at(None, now) >= now + REFRESH_LIFETIME_SECS);
     }
 }

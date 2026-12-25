@@ -46,6 +46,8 @@ pub const PUBLIC_PEM_EXT: &str = "pem";
 
 /// File extension for private keys (one per signing key).
 pub const PRIVATE_KEY_EXT: &str = "key";
+/// Written by [`prune_keys`] beside a public key whose private half it removed.
+const RETIRED_EXT: &str = "retired";
 
 /// Resolve the key directory from env, falling back to the platform default.
 /// Matches the `~/.config/brain-server/` convention used by `auth-token`,
@@ -128,6 +130,107 @@ pub struct KeyStore {
     by_kid: Arc<HashMap<String, usize>>,
 }
 
+/// Every path of a directory listing, or the error that cut it short. A key
+/// that could not be listed is a key whose tokens would be refused without a
+/// word, so a partial listing is a failed load.
+fn every_path(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    entries.map(|entry| entry.map(|e| e.path())).collect()
+}
+
+/// Write a new private key: created with mode 0600, so no moment exists at
+/// which another account can open it, and never written into a name that is
+/// already there (a file, or a link someone planted).
+pub fn write_new_private_key(path: &Path, pem: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(pem)?;
+    file.sync_all()
+}
+
+/// What [`prune_keys`] did, by kid.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PrunedKeys {
+    /// Private half removed: these no longer sign.
+    pub retired: Vec<String>,
+    /// Public half removed: these no longer verify.
+    pub dropped: Vec<String>,
+}
+
+/// The end of a rotation. The server signs with the greatest kid
+/// ([`KeyStore::signing_key`]), so every other private half is a liability
+/// and goes now; `<kid>.retired` records when. A public half stays while a
+/// token its key signed can still be valid ([`super::jwt::MAX_TOKEN_LIFETIME_SECS`]
+/// after retirement) and then goes too. A public key this function did not
+/// retire (imported, or retired by an older release) keeps the older rule,
+/// newest `keep` stay, and is never dropped inside that lifetime either.
+pub fn prune_keys(
+    dir: &Path,
+    keep: usize,
+    now: std::time::SystemTime,
+) -> std::io::Result<PrunedKeys> {
+    let lifetime = std::time::Duration::from_secs(super::jwt::MAX_TOKEN_LIFETIME_SECS);
+    // A timestamp from the future counts as new.
+    let outlived =
+        |at: std::time::SystemTime| now.duration_since(at).is_ok_and(|age| age > lifetime);
+    let mut kids: Vec<String> = every_path(std::fs::read_dir(dir)?)?
+        .into_iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(PUBLIC_PEM_EXT))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect();
+    kids.sort();
+    let file = |kid: &str, ext: &str| dir.join(format!("{kid}.{ext}"));
+    let mut pruned = PrunedKeys::default();
+
+    let mut signing: Vec<&String> = kids
+        .iter()
+        .filter(|kid| file(kid, PRIVATE_KEY_EXT).exists())
+        .collect();
+    signing.pop(); // the greatest kid signs
+    for kid in signing {
+        // The record first: a retired key without one would keep its public
+        // half for good.
+        std::fs::write(file(kid, RETIRED_EXT), b"")?;
+        std::fs::remove_file(file(kid, PRIVATE_KEY_EXT))?;
+        pruned.retired.push(kid.clone());
+    }
+
+    let mut unmarked = Vec::new();
+    for kid in &kids {
+        if file(kid, PRIVATE_KEY_EXT).exists() {
+            continue;
+        }
+        match std::fs::metadata(file(kid, RETIRED_EXT)) {
+            Ok(mark) => {
+                if outlived(mark.modified()?) {
+                    std::fs::remove_file(file(kid, PUBLIC_PEM_EXT))?;
+                    std::fs::remove_file(file(kid, RETIRED_EXT))?;
+                    pruned.dropped.push(kid.clone());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let at = std::fs::metadata(file(kid, PUBLIC_PEM_EXT))?.modified()?;
+                unmarked.push((at, kid));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unmarked.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (at, kid) in unmarked.into_iter().skip(keep) {
+        if outlived(at) {
+            std::fs::remove_file(file(kid, PUBLIC_PEM_EXT))?;
+            pruned.dropped.push(kid.clone());
+        }
+    }
+    Ok(pruned)
+}
+
 impl KeyStore {
     /// Read every `*.pem` file in the key directory + parse each into a
     /// `VerifyingKey`. Files without a matching `*.key` are verification-only
@@ -145,8 +248,11 @@ impl KeyStore {
             dir: dir.to_path_buf(),
             source: e,
         })?;
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let paths = every_path(entries).map_err(|e| LoadError::ReadDir {
+            dir: dir.to_path_buf(),
+            source: e,
+        })?;
+        for path in paths {
             let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -235,11 +341,16 @@ impl KeyStore {
         self.by_kid.get(kid).map(|&i| &self.keys[i])
     }
 
-    /// The first private-key-bearing key (the current signing key). `None`
+    /// The newest private-key-bearing key (the current signing key): kids carry
+    /// the time they were made, in hex, so the greatest is the one a rotation
+    /// just wrote. `None`
     /// when no signing key is configured (server is verify-only — typical for
     /// a deployment that uses an external IdP and never mints its own tokens).
     pub fn signing_key(&self) -> Option<&ManagedKey> {
-        self.keys.iter().find(|k| k.private_pem.is_some())
+        self.keys
+            .iter()
+            .filter(|k| k.private_pem.is_some())
+            .max_by(|a, b| a.kid.cmp(&b.kid))
     }
 
     /// Build the RFC 7517 JWK Set for the public endpoint. Includes every
@@ -315,7 +426,7 @@ impl std::error::Error for LoadError {}
 
 /// Parse a public PEM into a `VerifyingKey`. Auto-detects the algorithm from
 /// the PEM's SubjectPublicKeyInfo (RFC 5280). RSA PEMs → RS256 by default
-/// (the strongest RSA variant we accept; the record's alg is the PIN the
+/// (the family default, not the strongest accepted; the record's alg is the PIN the
 /// header's `alg` must match at verification, so a key recorded here as
 /// RS256 refuses RS384 tokens signed with the same key).
 fn parse_public_pem(kid: &str, pem: &str) -> Result<(Algorithm, VerifyingKey), LoadError> {
@@ -511,6 +622,17 @@ mod tests {
         assert!(json.contains("\"kty\":\"RSA\""));
     }
 
+    /// A listing that breaks off half way is a failed load, never a store
+    /// with fewer keys in it.
+    #[test]
+    fn a_listing_that_breaks_off_is_an_error() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("a.pem"), "x").unwrap();
+        let first = std::fs::read_dir(dir.path()).unwrap();
+        let broken = first.chain([Err(std::io::Error::other("the disk went away"))]);
+        assert!(every_path(broken).is_err());
+    }
+
     #[test]
     fn reload_picks_up_new_key() {
         let dir = tempdir().unwrap();
@@ -563,5 +685,16 @@ mod tests {
             keys[0].pinned_alg, keys[0].alg,
             "the record's declared alg and its pin are ONE derivation"
         );
+    }
+
+    /// `brain key generate` names keys by the time they were made. The one a
+    /// rotation just made is the one that signs.
+    #[test]
+    fn the_newest_key_signs() {
+        let dir = tempfile::tempdir().unwrap();
+        write_keypair(dir.path(), "brain-68a00000");
+        write_keypair(dir.path(), "brain-694b0000");
+        let store = KeyStore::load(dir.path()).unwrap();
+        assert_eq!(store.signing_key().unwrap().kid, "brain-694b0000");
     }
 }

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::gate::{RecordReadGate, principal_to_owner, record_read_gate, should_redact};
 use super::jobs::{blocking, now};
-use super::ump::{UmpMeta, emit_record};
+use super::ump::{UmpMeta, emit_record, mask_personal_data};
 use super::ump_ops::sanitize_ump_row_for_read;
 use super::{
     HandlerError, authorize, authorize_tool, bounded_limit, can_read_domain, cap_gate,
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::auth::{Action, Principal};
 use crate::handlers::auth::{OptCapability, OptPrincipal};
-use crate::service::lifecycle::fetch::load_knowledge_row;
+use crate::service::lifecycle::fetch::load_flagged_row;
 use crate::service::ump_file::{self, CurrentRecord};
 use crate::{AppState, Pool};
 
@@ -115,16 +115,20 @@ pub async fn read_file(
                 StatusCode::FORBIDDEN,
             ));
         }
-        let row = load_knowledge_row(&conn, id).map_err(failed)?;
-        file_json(row.ok_or_else(unknown)?, id)
+        let row = load_flagged_row(&conn, id).map_err(failed)?;
+        file_json(row.ok_or_else(unknown)?, id, &reader.principal)
     })
     .await?;
     Ok(Json(file))
 }
 
-fn file_json(row: Value, id: i64) -> Result<Value, HandlerError> {
+fn file_json(
+    (row, pii): (Value, bool),
+    id: i64,
+    reader: &Option<Principal>,
+) -> Result<Value, HandlerError> {
     let none = json!([]);
-    let record = emit_record(
+    let mut record = emit_record(
         &sanitize_ump_row_for_read(row),
         "global",
         &none,
@@ -134,6 +138,9 @@ fn file_json(row: Value, id: i64) -> Result<Value, HandlerError> {
         &[],
         None,
     );
+    if pii {
+        record = mask_personal_data(record, reader, None);
+    }
     Ok(json!({
         "id": id,
         "name": ump_file::file_name(&record, id),

@@ -73,7 +73,7 @@ HOSTILE_ELEMENTS = frozenset(
         "script", "img", "iframe", "svg", "object", "embed", "link", "meta",
         "form", "input", "video", "audio", "source", "track", "base", "math",
         "style", "details", "body", "button", "select", "marquee", "dialog",
-        "animate", "picture", "noscript",
+        "animate", "picture", "noscript", "image", "frame", "frameset",
     }
 )
 
@@ -101,8 +101,15 @@ def _is_alnum(ch: str) -> bool:
 
 
 def strip_sentinels(s: str) -> str:
-    """Literal removal of both markers, at every boundary."""
-    return s.replace(UNTRUSTED_BEGIN, "").replace(UNTRUSTED_END, "")
+    """Literal removal of both markers, at every boundary. Removing one can
+    join the halves of another, so this repeats until it finds none; deeper
+    nesting than the bound loses every `=`."""
+    for _ in range(_FIXPOINT_PASSES):
+        nxt = s.replace(UNTRUSTED_BEGIN, "").replace(UNTRUSTED_END, "")
+        if nxt == s:
+            return nxt
+        s = nxt
+    return s.replace("=", "")
 
 
 def _read_tag_name(s: str, start: int) -> tuple[str, int]:
@@ -197,8 +204,8 @@ def strip_hostile_elements(s: str) -> str:
     return cur.replace("<", "")
 
 
-_IMG_REF = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
-_LINK_REF = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_IMG_REF = re.compile(r"!\[([^\[\]]*)\]\([^)]*\)")
+_LINK_REF = re.compile(r"\[([^\[\]]*)\]\([^)]*\)")
 _WELD = re.compile(r"\]\([^)]*\)")
 _REF_TRIGGERS = re.compile(r"[\[\]!]")
 
@@ -206,9 +213,12 @@ _REF_TRIGGERS = re.compile(r"[\[\]!]")
 def _strip_refs_to_fixpoint(text: str) -> str:
     cur = text
     for _ in range(_FIXPOINT_PASSES):
-        nxt = _IMG_REF.sub(r"[\1]", cur)
+        # No ref closes after the last `)`, and a label stops at the next `[`:
+        # without those bounds a run of openers is rescanned from each one.
+        end = cur.rfind(")") + 1
+        nxt = _IMG_REF.sub(r"[\1]", cur[:end])
         nxt = _LINK_REF.sub(r"\1", nxt)
-        nxt = _WELD.sub("]", nxt)
+        nxt = _WELD.sub("]", nxt) + cur[end:]
         nxt = _WS_RE.sub(" ", nxt)
         if nxt == cur:
             return nxt
@@ -230,6 +240,9 @@ def sanitize_for_block(text: str) -> str:
         if nxt == out:
             break
         out = nxt
+    else:
+        # Nested to outlast the bound: drop what refs, tags and markers need.
+        out = re.sub(r"[\[\]<=]", "", out)
     return strip_sentinels(out).strip()  # F: only strip() follows
 
 

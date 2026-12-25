@@ -8988,12 +8988,14 @@ Final paragraph after the rule.";
                 .as_nanos()
         );
         let import_uri = format!("/domains/{unique}/import");
-        let import_db = tempfile::NamedTempFile::new().unwrap();
-        rusqlite::Connection::open(import_db.path())
+        let snapshot = root.path().join("snapshot.db");
+        state
+            .pool
+            .get()
             .unwrap()
-            .execute_batch("CREATE TABLE t(x);")
+            .execute("VACUUM INTO ?1", [snapshot.display().to_string()])
             .unwrap();
-        let bytes = std::fs::read(import_db.path()).unwrap();
+        let bytes = std::fs::read(&snapshot).unwrap();
         let resp = app
             .oneshot(
                 Request::builder()

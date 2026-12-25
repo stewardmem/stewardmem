@@ -691,7 +691,23 @@ pub async fn auth_middleware(
     // no valid tokens). Only a truly unconfigured store keeps the loopback
     // pass-through.
     let accepted: std::collections::HashSet<String> = match s.tokens.tokens() {
-        auth::TokenRead::NotConfigured => return next.run(req).await,
+        auth::TokenRead::NotConfigured
+            if crate::config::is_local_request(req.uri(), req.headers()) =>
+        {
+            return next.run(req).await;
+        }
+        auth::TokenRead::NotConfigured => {
+            audit_auth_failure(&s.db_path, &path, "foreign_origin").await;
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "no token is configured, so only this machine may call; \
+                              set AUTH_TOKEN_FILE, or list the origin in CORS_ORIGINS",
+                    "code": "foreign_origin"
+                })),
+            )
+                .into_response();
+        }
         auth::TokenRead::ReadFailed => {
             return (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,

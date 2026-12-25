@@ -85,18 +85,24 @@ fn load_webhook_secret() -> Option<Vec<u8>> {
             // a world-readable copy lets any local user forge signatures.
             // Fail closed like the auth token file: a group/world-accessible
             // secret is refused (None) rather than trusted.
-            if crate::auth::check_secret_permissions(std::path::Path::new(&secret_path)).is_err() {
-                // The secret's PATH is operator-config-derived, so it
-                // rides the `LogValue` newtype — the diagnostic is worth
-                // keeping, and an unsanitised path in it could forge a log entry.
-                tracing::warn!(path = %crate::server::router::memory::LogValue::new(&secret_path),
-                    "webhook secret file is not owner-only; refusing to trust it");
-                return None;
-            }
-            return std::fs::read(&secret_path).ok();
+            return signing_secret("github", &secret_path);
         }
     }
     None
+}
+
+/// The one way a webhook lane gets its key. A refusal is logged by lane; the
+/// path is operator-config-derived, so it rides the `LogValue` newtype.
+fn signing_secret(lane: &str, path: &str) -> Option<Vec<u8>> {
+    crate::secret_file::read_signing_secret(std::path::Path::new(path))
+        .inspect_err(|e| {
+            tracing::error!(
+                lane,
+                path = %crate::server::router::memory::LogValue::new(path),
+                "webhook secret refused: {e}"
+            );
+        })
+        .ok()
 }
 
 pub async fn receive(
@@ -609,13 +615,10 @@ fn deny(state: &Arc<AppState>, kind: &str, detail: &str) {
 /// (0600-checked, fail-closed like every secret file). Absent/unreadable → None
 /// → the route 500s rather than accepting unverified feedback.
 fn load_kb_feedback_secret() -> Option<Vec<u8>> {
-    let path = std::env::var("BRAIN_KB_FEEDBACK_SECRET_FILE").ok()?;
-    if crate::auth::check_secret_permissions(std::path::Path::new(&path)).is_err() {
-        tracing::warn!(path = %crate::server::router::memory::LogValue::new(&path),
-            "kb-feedback secret file is not owner-only; refusing to trust it");
-        return None;
-    }
-    std::fs::read(path).ok()
+    signing_secret(
+        "kb-feedback",
+        &std::env::var("BRAIN_KB_FEEDBACK_SECRET_FILE").ok()?,
+    )
 }
 
 /// A verified kb-feedback payload: aggregate counters only, no PII by
@@ -730,24 +733,18 @@ async fn receive_kb_feedback(state: &Arc<AppState>, headers: &HeaderMap, body: &
         .into_response();
     }
 
-    let queue = WebhookQueue::new(Arc::new(state.pool.clone()));
-    let claim_id = id.clone();
-    let claim_body = body.clone();
-    let first_sight = tokio::task::spawn_blocking(move || {
-        // Standard Webhooks bind `{id}.{timestamp}.{body}` into the MAC, so
-        // this id is unforgeable and keying the claim on it is lossless.
-        queue.seen_claim(&claim_id, &claim_body, crate::webhook::ClaimKey::DeliveryId)
-    })
-    .await
-    .unwrap_or_else(|e| Err(crate::handlers::HandlerError::internal(format!("{e}"))));
-    match first_sight {
-        Ok(true) => {}
-        Ok(false) => {
-            return (StatusCode::OK, axum::Json(json!({ "status": "duplicate" }))).into_response();
-        }
-        Err(e) => return e.into_response(),
-    }
+    WebhookQueue::new(Arc::new(state.pool.clone()))
+        .land_once(
+            "kb-feedback".into(),
+            id,
+            body.clone(),
+            land_kb_feedback(state, payload),
+        )
+        .await
+}
 
+/// The half of [`receive_kb_feedback`] a first sight reaches.
+async fn land_kb_feedback(state: Arc<AppState>, payload: KbFeedbackPayload) -> Response {
     let source = if payload.helpful {
         "kb-feedback:helpful"
     } else {
@@ -809,21 +806,18 @@ async fn receive_kb_feedback(state: &Arc<AppState>, headers: &HeaderMap, body: &
 /// The Signal signing secret (`BRAIN_SIGNAL_WEBHOOK_SECRET_FILE`, 0600-checked
 /// fail-closed — same discipline as the kb-feedback secret).
 fn load_signal_secret() -> Option<Vec<u8>> {
-    let path = std::env::var("BRAIN_SIGNAL_WEBHOOK_SECRET_FILE").ok()?;
-    let meta = std::fs::metadata(&path).ok()?;
-    use std::os::unix::fs::PermissionsExt;
-    if (meta.permissions().mode() & 0o077) != 0 {
-        warn!("webhook: signal secret file is not owner-only; refusing to trust it");
-        return None;
-    }
-    std::fs::read(path).ok()
+    signing_secret(
+        "signal",
+        &std::env::var("BRAIN_SIGNAL_WEBHOOK_SECRET_FILE").ok()?,
+    )
 }
 
 /// Flood bound for the synchronous signal path (503 = back off; the relay
-/// retries later). Counted over the shared `webhook_seen` trailing hour (the
+/// retries later). Counted over this lane's `webhook_seen` trailing hour (the
 /// replay-claim table every verified delivery already touches — the audit
-/// chain stores only hashes, so it cannot count details). A crash-valve,
-/// not a guarantee: the relay backs off on the 503 and retries later.
+/// chain stores only hashes, so it cannot count details), the delivery in
+/// hand included. A crash-valve, not a guarantee: the relay backs off on the
+/// 503 and retries later.
 pub(crate) const SIGNAL_MAX_PER_HOUR: i64 = 1_000;
 
 /// The quorum act's actor label on this lane. Reserved to the machine and
@@ -998,25 +992,19 @@ async fn receive_signal(state: &Arc<AppState>, headers: &HeaderMap, body: &Bytes
         .into_response();
     }
 
-    let queue = WebhookQueue::new(Arc::new(state.pool.clone()));
-    let claim_id = id.clone();
-    let claim_body = body.clone();
-    let first_sight = tokio::task::spawn_blocking(move || {
-        // Standard Webhooks bind `{id}.{timestamp}.{body}` into the MAC, so
-        // this id is unforgeable and keying the claim on it is lossless.
-        queue.seen_claim(&claim_id, &claim_body, crate::webhook::ClaimKey::DeliveryId)
-    })
-    .await
-    .unwrap_or_else(|e| Err(crate::handlers::HandlerError::internal(format!("{e}"))));
-    match first_sight {
-        Ok(true) => {}
-        Ok(false) => {
-            return (StatusCode::OK, axum::Json(json!({ "status": "duplicate" }))).into_response();
-        }
-        Err(e) => return e.into_response(),
-    }
+    WebhookQueue::new(Arc::new(state.pool.clone()))
+        .land_once(
+            "signal".into(),
+            id.clone(),
+            body.clone(),
+            land_signal(state, payload.text, id),
+        )
+        .await
+}
 
-    let cmd = parse_signal_message(&payload.text);
+/// The half of [`receive_signal`] a first sight reaches.
+async fn land_signal(state: Arc<AppState>, text: String, id: String) -> Response {
+    let cmd = parse_signal_message(&text);
     let actor = format!("signal:{id}");
     enum Outcome {
         Steering,
@@ -1030,9 +1018,9 @@ async fn receive_signal(state: &Arc<AppState>, headers: &HeaderMap, body: &Bytes
         move || -> Result<Outcome, String> {
             let mut conn = state.pool.get().map_err(|e| format!("{e}"))?;
             // Flood bound for the synchronous path.
-            let recent = crate::service::webhook_ingest::signal_flood_count(&conn)
+            let recent = crate::service::webhook_ingest::lane_flood_count(&conn, "signal")
                 .map_err(|e| format!("{e}"))?;
-            if recent >= SIGNAL_MAX_PER_HOUR {
+            if recent > SIGNAL_MAX_PER_HOUR {
                 return Err("flood".to_string());
             }
             match cmd {
@@ -1771,12 +1759,13 @@ mod valet_tests {
             // process env var takes THIS lock) — `quorum_gate` reads the knob
             // per call, so it must not move under a concurrent reader.
             let _env = crate::test_support::lock_env();
+            // The lane's other tests read the knob under this lock alone.
+            let _sig = SIGNAL_ENV_LOCK.blocking_lock();
             let prev = std::env::var("BRAIN_APPROVAL_QUORUM").ok();
             // SAFETY: the shared env fence is held for the whole block.
             unsafe { std::env::set_var("BRAIN_APPROVAL_QUORUM", "2") };
             let rt = test_runtime();
             let out = rt.block_on(async {
-                let _sig = SIGNAL_ENV_LOCK.lock().await;
                 let secret = install_secret(&dir);
                 let one = signed_request(
                     &secret,
@@ -1855,12 +1844,13 @@ mod valet_tests {
 
         let res = {
             let _env = crate::test_support::lock_env();
+            // The lane's other tests read the knob under this lock alone.
+            let _sig = SIGNAL_ENV_LOCK.blocking_lock();
             let prev = std::env::var("BRAIN_APPROVAL_QUORUM").ok();
             // SAFETY: the shared env fence is held for the whole block.
             unsafe { std::env::remove_var("BRAIN_APPROVAL_QUORUM") };
             let rt = test_runtime();
             let out = rt.block_on(async {
-                let _sig = SIGNAL_ENV_LOCK.lock().await;
                 let secret = install_secret(&dir);
                 let req = signed_request(
                     &secret,

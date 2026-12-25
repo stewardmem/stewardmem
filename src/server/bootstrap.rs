@@ -103,6 +103,18 @@ pub(crate) fn enforce_private_mode(path: &std::path::Path) {
 /// nothing until an operator overrides via env. `journal_mode=WAL` stays
 /// migration-owned (persistent in the DB file; deliberately not duplicated
 /// here).
+/// Arm the rerank tier where the profile calls for it; says whether it did.
+fn arm_rerank_for(profile: &str, switch: &crate::search::RerankSwitch) -> bool {
+    let arms = matches!(
+        profile,
+        config::PROFILE_ENTERPRISE | config::PROFILE_DESKTOP | config::PROFILE_QUALITY_LOCAL
+    );
+    if arms {
+        switch.arm();
+    }
+    arms
+}
+
 fn main_pool_connection_init(
     durability: crate::capacity::Durability,
 ) -> impl Fn(&mut Connection) -> rusqlite::Result<()> {
@@ -785,23 +797,10 @@ pub fn bootstrap() -> Result<BootOutcome> {
     let model: std::sync::Arc<dyn crate::embed::Embedder> = lazy;
 
     // Enable the cross-encoder rerank tier on the profiles
-    // whose hardware can afford it (enterprise/desktop). search/mod.rs is lib
-    // code and can't read the server-private profile, so the gate is an env var
-    // the boot owns. edge-default/air-gapped stay rerank-free.
-    let profile_arms_rerank = matches!(
-        profile,
-        config::PROFILE_ENTERPRISE | config::PROFILE_DESKTOP | config::PROFILE_QUALITY_LOCAL
-    );
+    // whose hardware can afford it (enterprise/desktop). edge-default and
+    // air-gapped stay rerank-free.
+    let profile_arms_rerank = arm_rerank_for(profile, &crate::search::RERANK);
     if profile_arms_rerank {
-        // SAFETY: env mutation is unsafe in this edition because getenv /
-        // setenv race with concurrent readers. This write happens during
-        // single-threaded boot, before the server spawns any worker thread
-        // and before the reranker's load-once LazyLock forces the read, so
-        // no concurrent env reader exists in this window.
-        #[allow(unsafe_code)]
-        unsafe {
-            std::env::set_var("BRAIN_RERANK_ENABLED", "1")
-        };
         info!(
             "rerank tier armed (profile={profile}); loading mxbai-rerank-large-v1 (fallback bge-reranker-v2-m3)…"
         );
@@ -814,7 +813,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // first-query 503 `recall timed out` while the reranker downloaded). On a
     // feature-less binary the warm is compiled out and a preset flag stays a
     // harmless no-op.
-    if std::env::var("BRAIN_RERANK_ENABLED").as_deref() == Ok("1") {
+    if crate::search::RERANK.is_on() {
         #[cfg(feature = "rerank-tier")]
         {
             crate::search::rerank::warmup();
@@ -1608,6 +1607,27 @@ pub(crate) fn enforce_loopback_bind_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_profile_arms_rerank_without_touching_the_environment() {
+        let _env = crate::test_support::lock_env();
+        let before = std::env::var_os("BRAIN_RERANK_ENABLED");
+        for (profile, arms) in [
+            (config::PROFILE_ENTERPRISE, true),
+            (config::PROFILE_DESKTOP, true),
+            (config::PROFILE_QUALITY_LOCAL, true),
+            ("edge-default", false),
+            ("air-gapped", false),
+        ] {
+            let switch = crate::search::RerankSwitch::new();
+            assert_eq!(arm_rerank_for(profile, &switch), arms, "{profile}");
+            assert_eq!(
+                switch.is_on(),
+                arms || before.as_deref() == Some("1".as_ref())
+            );
+        }
+        assert_eq!(std::env::var_os("BRAIN_RERANK_ENABLED"), before);
+    }
 
     #[test]
     fn an_offline_act_that_would_not_run_never_starts_the_server() {

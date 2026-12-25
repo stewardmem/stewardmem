@@ -757,6 +757,8 @@ fn run_one_shot(
     use std::process::{Command, Stdio};
     let deadline = std::time::Instant::now() + bound;
     let mut child = Command::new(exe)
+        .env_clear()
+        .envs(crate::child_env::handed(&[]))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1182,6 +1184,53 @@ pub fn run_converter(
     result
 }
 
+/// What the converters documented in docs/DOCLING_TOOL_PROTOCOL.md read: where
+/// their models are, and how to stay offline.
+const CONVERTER_ENV: [&str; 10] = [
+    "BRAIN_DOCLING_ARTIFACTS",
+    "BRAIN_VLM_PYTHON",
+    "GLM_OCR_MODEL",
+    "DOCLING_ARTIFACTS_PATH",
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "HF_HUB_OFFLINE",
+    "TRANSFORMERS_OFFLINE",
+    "ORT_DYLIB_PATH",
+    "XDG_CACHE_HOME",
+];
+
+/// The remote-services settings a converter refuses to run under (exit 5).
+/// It is told THAT one is set, so its refusal still happens, and never the
+/// value: some of these are API keys.
+const CONVERTER_REFUSALS: [&str; 8] = [
+    "DOCLING_SERVICE_URL",
+    "DOCLING_SERVICE_API_KEY",
+    "DOCLING_RS_VLM_ENDPOINT",
+    "GLM_OCR_ENDPOINT",
+    "GLM_OCR_API_KEY",
+    "GLM_OCR_BASE_URL",
+    "VLM_ENDPOINT",
+    "VLM_API_KEY",
+];
+
+/// How much of a converter's error output is kept while it runs. The rest is
+/// read and dropped, so a tool that talks a lot never waits on a full pipe.
+const CONVERTER_STDERR_KEEP: usize = 8 * 1024;
+
+fn last_bytes(mut from: impl std::io::Read, keep: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while let Ok(n) = from.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        kept.extend_from_slice(&chunk[..n]);
+        let excess = kept.len().saturating_sub(keep);
+        kept.drain(..excess);
+    }
+    kept
+}
+
 /// The testable core of [`run_converter`]: the same lifecycle against a
 /// caller-provided directory (the pins use it to keep the stub's outputs
 /// inspectable; the pure `run_converter` is this plus the private temp dir).
@@ -1190,7 +1239,6 @@ pub fn run_converter_in(
     pdf_bytes: &[u8],
     work: &std::path::Path,
 ) -> Result<ConverterOutput, ConverterError> {
-    use std::io::Read as _;
     use std::process::{Command, Stdio};
 
     let in_pdf = work.join("input.pdf");
@@ -1207,26 +1255,32 @@ pub fn run_converter_in(
     let mut child = Command::new(tool)
         .arg(&in_pdf)
         .arg(&out_dir)
+        .env_clear()
+        .envs(crate::child_env::handed(&CONVERTER_ENV))
+        .envs(
+            CONVERTER_REFUSALS
+                .iter()
+                .filter(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+                .map(|name| (name, "set")),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| ConverterError::Failed(format!("the tool could not be spawned: {e}")))?;
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(CONVERTER_TIMEOUT_SECS);
-    let mut timed_out = false;
-    let mut exited: Option<std::process::ExitStatus> = None;
-    loop {
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || last_bytes(pipe, CONVERTER_STDERR_KEEP)));
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                exited = Some(status);
-                break;
-            }
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
-                    timed_out = true;
                     let _ = child.kill();
                     let _ = child.wait();
-                    break;
+                    return Err(ConverterError::Timeout);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -1236,11 +1290,7 @@ pub fn run_converter_in(
                 )));
             }
         }
-    }
-    if timed_out {
-        return Err(ConverterError::Timeout);
-    }
-    let status = exited.expect("the loop exits only with a status or the timeout");
+    };
 
     // The protocol's exit vocabulary. A kill-by-signal or any other
     // non-protocol exit is the Failed posture (the tool's internals are its
@@ -1252,19 +1302,16 @@ pub fn run_converter_in(
         // A self-timed tool that refuses to emit a partial document (exit 4,
         // the protocol's reserved code) is the honest-timeout posture: the
         // kernel answers converter_timeout for it too. The kernel's own kill
-        // at CONVERTER_TIMEOUT_SECS lands in the same arm via `timed_out`.
+        // at CONVERTER_TIMEOUT_SECS lands in the timeout above.
         Some(4) => return Err(ConverterError::Timeout),
         Some(0) => {}
         _ => {
-            let tail = child
-                .stderr
-                .take()
-                .map(|mut s| {
-                    let mut buf = Vec::new();
-                    let _ = s.read_to_end(&mut buf);
-                    bounded_stderr_tail(&buf)
-                })
-                .unwrap_or_else(|| "<no stderr>".into());
+            // The tool is gone; a process it left behind may still hold the
+            // pipe, and is not waited for.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let tail = stderr
+                .and_then(|reader| join_by(reader, until))
+                .map_or_else(|| "<no stderr>".into(), |bytes| bounded_stderr_tail(&bytes));
             return Err(ConverterError::Failed(tail));
         }
     }
@@ -1590,6 +1637,74 @@ mod tests {
         );
         let corrected_body = "## Page 1\nThe cat sat on the mat.\n<!-- anchor: p1 -->\n";
         assemble_corrected_markdown(corrected_body, header).expect("the body has structure")
+    }
+
+    fn tool(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("tool.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("tool");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    /// A tool that talks a lot while it works is not a hung tool.
+    #[test]
+    fn a_converter_that_fills_its_error_pipe_still_finishes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let tool = tool(
+            dir.path(),
+            r#"head -c 1048576 /dev/zero | tr '\0' 'e' >&2
+printf 'page one' > "$2/doc.md"
+printf '{"tool":"stub","version":"1","pages":1}' > "$2/meta.json""#,
+        );
+        let started = std::time::Instant::now();
+        let (done, answer) = std::sync::mpsc::channel();
+        let work = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _sent = done.send(run_converter_in(&tool, b"%PDF", &work).map(|out| out.pages));
+        });
+        let pages = answer
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the tool is stuck on a full pipe")
+            .expect("the tool did its work");
+        assert_eq!(pages.len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    /// The server's environment holds bearer tokens and signing keys. A
+    /// document tool is handed the names it needs, and nothing else.
+    #[test]
+    fn a_document_tool_never_sees_the_servers_secrets() {
+        let _env = crate::test_support::lock_env();
+        let secret = "PLANTED-SECRET-VALUE";
+        // SAFETY: the crate-wide env lock is held.
+        unsafe {
+            std::env::set_var("AUTH_TOKEN_PLANTED", secret);
+            std::env::set_var("DOCLING_SERVICE_API_KEY", secret);
+            std::env::set_var("BRAIN_DOCLING_ARTIFACTS", "/models/here");
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let converter = tool(dir.path(), "env >&2; exit 3");
+        let refused = run_converter_in(&converter, b"%PDF", dir.path());
+        let helper = run_one_shot(
+            std::path::Path::new("/usr/bin/env"),
+            Vec::new(),
+            1 << 20,
+            std::time::Duration::from_secs(10),
+        );
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("AUTH_TOKEN_PLANTED");
+            std::env::remove_var("DOCLING_SERVICE_API_KEY");
+            std::env::remove_var("BRAIN_DOCLING_ARTIFACTS");
+        }
+        let Err(ConverterError::Failed(converter)) = refused else {
+            panic!("the stub fails by design");
+        };
+        let helper = String::from_utf8(helper.ok().expect("env answers").stdout).expect("text");
+        for (who, seen) in [("converter", converter), ("helper", helper)] {
+            assert!(!seen.contains(secret), "{who} was handed a secret: {seen}");
+        }
     }
 
     #[test]

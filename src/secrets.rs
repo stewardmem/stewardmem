@@ -42,9 +42,14 @@ pub fn resolve(name: &str) -> Result<String, SecretError> {
     if let Ok(path) = std::env::var(file_var(name)) {
         check_secret_permissions(std::path::Path::new(&path))
             .map_err(SecretError::AuthStoreUnavailable)?;
-        return std::fs::read_to_string(&path)
-            .map(|s| s.trim().to_string())
-            .map_err(|e| SecretError::AuthStoreUnavailable(format!("read failed: {e}")));
+        let key = std::fs::read_to_string(&path)
+            .map_err(|e| SecretError::AuthStoreUnavailable(format!("read failed: {e}")))?;
+        return match key.trim() {
+            "" => Err(SecretError::AuthStoreUnavailable(
+                "the key file is blank".into(),
+            )),
+            key => Ok(key.to_string()),
+        };
     }
     match std::env::var(format!("BRAIN_{}_KEY", name.to_ascii_uppercase())) {
         Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_string()),
@@ -124,5 +129,24 @@ mod tests {
         let out = resolve(name);
         del_env(file_var(name));
         assert_eq!(out.unwrap(), "material");
+    }
+
+    /// "Never an empty secret": a key file that came out blank is a broken
+    /// store, not a key.
+    #[test]
+    fn a_blank_key_file_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blank.key");
+        std::fs::write(&path, " \n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let name = "broker_blank_test";
+        set_env(file_var(name), path.to_string_lossy().as_ref());
+        let out = resolve(name);
+        del_env(file_var(name));
+        assert!(
+            matches!(out, Err(SecretError::AuthStoreUnavailable(_))),
+            "{out:?}"
+        );
     }
 }

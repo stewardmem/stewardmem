@@ -243,6 +243,37 @@ pub fn parse_rerank_top_n(raw: Option<&str>) -> usize {
         .map_or(RERANK_TOP_N_DEFAULT, |n| n.min(RERANK_TOP_N_CEILING))
 }
 
+/// Whether the rerank tier runs in this process: the operator set
+/// `BRAIN_RERANK_ENABLED=1`, or the server's profile armed it at boot. The
+/// boot tells this switch rather than writing the variable, because writing
+/// the environment races every thread that reads it.
+pub struct RerankSwitch(std::sync::atomic::AtomicBool);
+
+pub static RERANK: RerankSwitch = RerankSwitch::new();
+
+impl RerankSwitch {
+    pub const fn new() -> Self {
+        Self(std::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// Arm the tier for this process. Call it before the first recall: the
+    /// model is loaded once.
+    pub fn arm(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+            || std::env::var("BRAIN_RERANK_ENABLED").as_deref() == Ok("1")
+    }
+}
+
+impl Default for RerankSwitch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod rerank_top_n_tests {
     use super::{RERANK_TOP_N_CEILING, RERANK_TOP_N_DEFAULT, parse_rerank_top_n};

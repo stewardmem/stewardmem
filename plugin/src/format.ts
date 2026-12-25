@@ -213,7 +213,17 @@ export function normalizeRecallQuery(text: string, maxChars: number): string {
  */
 function stripSentinels(s: string): string {
   // split/join is literal-safe (no regex escaping); used at BOTH boundaries.
-  return s.split(UNTRUSTED_BEGIN).join("").split(UNTRUSTED_END).join("");
+  // Removing a marker can join the halves of another one, so this repeats
+  // until it finds none. Deeper nesting than the bound loses every `=`.
+  let cur = s;
+  for (let pass = 0; pass < FIXPOINT_PASSES; pass++) {
+    const next = cur.split(UNTRUSTED_BEGIN).join("").split(UNTRUSTED_END).join("");
+    if (next === cur) {
+      return next;
+    }
+    cur = next;
+  }
+  return cur.replace(/=/g, "");
 }
 
 /**
@@ -236,11 +246,10 @@ export const INVISIBLE_CLASSES =
 
 /**
  * R-01 (v1.28.85 + remainder): the hostile-ELEMENT mirror of the server
- * read seam (`src/gate.rs` `strip_hostile_elements`). Closed 26-name base
- * set pinned by `plugin/fixtures/hostile-elements.json` v1 (the vitest
+ * read seam (`src/gate.rs` `strip_hostile_elements`). Closed 29-name base
+ * set pinned by `plugin/fixtures/hostile-elements.json` v2 (the vitest
  * lane below fails if the two drift), plus the code-side 30-name
- * MathML-children appendix (documented v1 delta until the fixture takes
- * its deliberate v2 bump — the fork tree cannot take it yet either).
+ * MathML-children appendix (not in the fixture).
  *
  * Two modes, mirroring the server exactly: TAG (tags die, inner prose
  * survives) for the base 24 + all children; OPAQUE (tag + inner content
@@ -276,6 +285,9 @@ export const HOSTILE_ELEMENTS: ReadonlySet<string> = new Set([
   "animate",
   "picture",
   "noscript",
+  "image",
+  "frame",
+  "frameset",
 ]);
 
 export const MATHML_CHILDREN: ReadonlySet<string> = new Set([
@@ -449,12 +461,17 @@ export function stripHostileElements(s: string): string {
 function stripRefsToFixpoint(input: string): string {
   let cur = input;
   for (let pass = 0; pass < FIXPOINT_PASSES; pass++) {
-    const next = cur
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "[$1]")
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      // the weld-closer, inside the loop so a welded result is re-reduced
-      .replace(/\]\([^)]*\)/g, "]")
-      .replace(/\s+/g, " ");
+    // No ref closes after the last `)`, and a label stops at the next `[`:
+    // without those two bounds a run of openers is rescanned from each one.
+    const end = cur.lastIndexOf(")") + 1;
+    const next = (
+      cur
+        .slice(0, end)
+        .replace(/!\[([^[\]]*)\]\([^)]*\)/g, "[$1]")
+        .replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1")
+        // the weld-closer, inside the loop so a welded result is re-reduced
+        .replace(/\]\([^)]*\)/g, "]") + cur.slice(end)
+    ).replace(/\s+/g, " ");
     if (next === cur) {
       return next;
     }
@@ -488,12 +505,16 @@ export function sanitizeForBlock(text: string): string {
   out = stripRefsToFixpoint(out);
   // E. Hostile elements, then the ref strip again: deleting a tag can weld a
   //    live ref (`![x]<script></script>(url)`). Alternate to a fixed point.
-  for (let i = 0; i < 4; i++) {
+  //    What still moves after four passes was nested to outlast them, and
+  //    loses the characters refs, tags and markers are made of.
+  let settled = false;
+  for (let i = 0; i < 4 && !settled; i++) {
     const next = stripRefsToFixpoint(stripSentinels(stripHostileElements(out)));
-    if (next === out) {
-      break;
-    }
+    settled = next === out;
     out = next;
+  }
+  if (!settled) {
+    out = out.replace(/[[\]<=]/g, "");
   }
   // F. FINAL strip — only trim follows, so no marker can synthesize after it.
   return stripSentinels(out).trim();

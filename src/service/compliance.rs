@@ -113,8 +113,10 @@ pub(crate) struct InventoryCounts {
 
 /// The six table counts behind the inventory checker. Per-table
 /// `.unwrap_or(-1)`: an unreadable table reads as `absent` (-1), never a
-/// failed request — the documented posture, verbatim.
-pub(crate) fn evidence_counts(conn: &Connection) -> InventoryCounts {
+/// failed request — the documented posture, verbatim. The health findings are
+/// the exception: a scan that could not run has not found nothing, so its
+/// failure is the caller's error and never a count of 0.
+pub(crate) fn evidence_counts(conn: &Connection) -> Result<InventoryCounts, ComplianceError> {
     let mut counts = InventoryCounts::default();
     let n = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(-1) };
     counts.decisions = counts
@@ -136,15 +138,12 @@ pub(crate) fn evidence_counts(conn: &Connection) -> InventoryCounts {
     // lifted row is not a finding). No ML, no model: metadata arithmetic.
     let now = jiff::Timestamp::now().as_second();
     {
-        let mut stmt = conn
-            .prepare("SELECT scholar_meta, freshness_review_due FROM knowledge")
-            .expect("knowledge scan prepares");
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?))
-            })
-            .expect("knowledge scan queries");
-        for row in rows.flatten() {
+        let mut stmt = conn.prepare("SELECT scholar_meta, freshness_review_due FROM knowledge")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
+        for row in rows {
+            let row = row?;
             let (retracted, lifted) = crate::scholar::scholar_meta_floor(row.0.as_deref());
             if retracted && !lifted {
                 counts.promoted_retracted += 1;
@@ -154,7 +153,7 @@ pub(crate) fn evidence_counts(conn: &Connection) -> InventoryCounts {
             }
         }
     }
-    counts
+    Ok(counts)
 }
 
 /// The RoPA register, id order. Legacy JSON map rows — byte-for-byte wire
@@ -285,6 +284,28 @@ pub(crate) fn ropa_upsert_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scan that could not run is an error, neither a crash nor a clean
+    /// bill of health.
+    #[test]
+    fn an_unreadable_store_is_never_reported_as_no_findings() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(
+            evidence_counts(&conn).is_err(),
+            "there is no knowledge table"
+        );
+        conn.execute_batch(
+            "CREATE TABLE knowledge(scholar_meta, freshness_review_due);
+             INSERT INTO knowledge VALUES (NULL, 'not a number');",
+        )
+        .unwrap();
+        assert!(evidence_counts(&conn).is_err(), "a row that cannot be read");
+        conn.execute_batch("UPDATE knowledge SET freshness_review_due = 1;")
+            .unwrap();
+        let counts = evidence_counts(&conn).expect("a readable store");
+        assert_eq!(counts.promoted_freshness_overdue, 1);
+        assert_eq!(counts.decisions, -1, "an absent table stays absent");
+    }
 
     /// The decision signing key resolves once per process from the env; the
     /// oversight pins install the same fixed seed under the crate-wide

@@ -176,7 +176,7 @@ use serde_json::json;
 /// screen; the masking fix this round landed first (the grouped card) is
 /// what makes a share safe without the person remembering.
 pub(crate) fn redact(s: &str) -> String {
-    crate::pii_mask::redact_unconditional(s)
+    crate::pii_mask::redact_unconditional(&crate::strip_invisible::strip_invisible(s))
 }
 
 /// PURE. The markdown shape (plan 03 §3): the title, the totals line, the
@@ -284,5 +284,16 @@ fn singular(kind: &str) -> &str {
         "admin" => "Admin",
         "task" => "Task",
         _ => "Other",
+    }
+}
+
+#[cfg(test)]
+mod redaction_pins {
+    #[test]
+    fn a_shared_line_masks_an_address_split_by_an_invisible() {
+        assert_eq!(
+            super::redact("mail ali\u{200b}ce@corp.com today"),
+            "mail [redacted:email] today"
+        );
     }
 }

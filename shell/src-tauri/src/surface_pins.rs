@@ -685,7 +685,7 @@ fn the_settings_show_no_text_until_the_person_says_so() {
         ),
     ] {
         fs::write(&file, wrong).expect("spoil");
-        assert_eq!(settings_in(&dir), first, "{wrong}");
+        assert_eq!(settings_in(&dir), OFF, "{wrong}");
     }
 }
 

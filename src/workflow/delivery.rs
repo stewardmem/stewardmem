@@ -4406,6 +4406,7 @@ mod tests {
     #[test]
     fn a_cited_trace_joins_the_registry_on_its_own_key() {
         let mut conn = seed();
+        let _operator = crate::test_support::operator_key_guard();
         let digest = "b".repeat(64);
         let config = "c".repeat(64);
         seed_model_at(

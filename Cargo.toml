@@ -545,6 +545,9 @@ name = "classify-probe"
 path = "src/bin/classify_probe.rs"
 
 [profile.release]
+# F-50a: arithmetic near the i64 edge must abort, never wrap silently. This key
+# belongs to THIS table; a table inserted above it once took it away.
+overflow-checks = true
 # v1.28.5 "Groundwork" (M6): opt-level "z" (size-minimal) → 2 (speed) — the
 # release binary is now an in-process vector store; the bench binary measures
 # the sha we ship.
@@ -564,10 +567,6 @@ panic = "abort"
 debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
-# F-50a: arithmetic near the i64 edge (paginated listings, DSAR/purge
-# offsets) must abort, never wrap silently — with panic=abort an overflow is
-# fail-stop. Measured cost on the synthetic bench: < 1% (see CHANGELOG 1.28.5).
-overflow-checks = true
 
 [lints.rust]
 # F-50b: no `unsafe fn` is defined in this crate today; keeping the lint at

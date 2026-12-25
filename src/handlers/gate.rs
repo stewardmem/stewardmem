@@ -1741,12 +1741,12 @@ pub async fn approve_proposal(
             // exist and be discoverable, or nothing here is lawful (the edge
             // that would deliver it is not even registered).
             let dir = super::channel_webhook::connector_config_dir();
-            let cfgs = crate::workflow::channels::discover_bridge_configs(&dir);
-            let Some(cfg) = cfgs
-                .iter()
-                .find(|c| c.kind == "whatsapp" && c.tenant == tenant)
-                .cloned()
-            else {
+            let cfgs = crate::workflow::channels::discover_bridge_configs(&dir, Some("whatsapp"))
+                .map_err(|e| {
+                    tracing::error!("{e}");
+                    HandlerError::internal("a whatsapp channel config refuses to load")
+                })?;
+            let Some(cfg) = cfgs.into_iter().find(|c| c.tenant == tenant) else {
                 return Err(HandlerError::bad_request(
                     "unknown_bridge",
                     format!("no channel-whatsapp-{tenant} config is registered"),
@@ -3237,7 +3237,7 @@ pub async fn export(
     // clone so the original is still usable for the UMP render below.
     let redact_closure = redact_owner.clone();
 
-    let body = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, HandlerError> {
+    let (body, flagged) = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let conn = pool
             .get()
             .map_err(HandlerError::db_down)?;
@@ -3267,6 +3267,8 @@ pub async fn export(
         // streaming JSON encoder is a v2.x change; this guard prevents the OOM
         // today without rewriting the response shape callers depend on.
         let total = bundle.total;
+        let flagged = crate::service::lifecycle::fetch::flagged_ids(&conn)
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
         if total > MAX_EXPORT_ROWS {
             return Err(HandlerError::payload_too_large(format!(
                 "export exceeds {MAX_EXPORT_ROWS} rows ({total} present); use GET /domains/{{name}}/export for a single domain snapshot"
@@ -3362,7 +3364,7 @@ pub async fn export(
                 *by_source.entry(s).or_insert(0) += 1;
             }
         }
-        Ok(serde_json::json!({
+        Ok((serde_json::json!({
             "export_format_version": 2,
             "exported_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
             // Boundary label: exported memory is untrusted retrieved content.
@@ -3389,7 +3391,7 @@ pub async fn export(
                 "entities": withheld_entities,
                 "relationships": withheld_edges,
             },
-        }))
+        }), flagged))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
@@ -3405,13 +3407,14 @@ pub async fn export(
             // export was hash-only. L2 (no key) stays hash-only, documented.
             let operator_key = crate::handlers::ump::operator_signing_key();
             let signer = operator_key.as_ref().map(|(did, sk)| (did.as_str(), sk));
-            let rendered = render_ump(&body, redact_owner.as_deref(), signer);
+            let masked = Some((&flagged, &principal.0));
+            let rendered = render_ump(&body, redact_owner.as_deref(), masked, signer);
             if fmt == "ump-md" {
                 // §6.3: the markdown projection per record,
                 // records joined by the `\n---\n` separator.
                 // ponytail: a body containing a bare `---` line (setext /
                 // thematic break) is a documented split ceiling.
-                let content = render_ump_md(&body, redact_owner.as_deref())
+                let content = render_ump_md(&body, redact_owner.as_deref(), masked)
                     .map_err(HandlerError::internal)?;
                 let n = rendered["records"].as_array().map(|a| a.len()).unwrap_or(0);
                 return Ok(Json(json!({
@@ -3446,9 +3449,16 @@ pub(super) fn should_redact(row_owner: Option<&str>, redact_owner: Option<&str>)
     redact_owner.is_some() && row_owner.map(|o| Some(o) != redact_owner).unwrap_or(true)
 }
 
+/// The rows flagged as holding personal data, and who is reading them.
+type Masked<'a> = Option<(
+    &'a std::collections::HashSet<i64>,
+    &'a Option<crate::auth::Principal>,
+)>;
+
 fn render_ump(
     body: &serde_json::Value,
     redact_owner: Option<&str>,
+    masked: Masked,
     signer: Option<(&str, &ed25519_dalek::SigningKey)>,
 ) -> serde_json::Value {
     let entities = body["entities"].as_array().cloned().unwrap_or_default();
@@ -3516,7 +3526,7 @@ fn render_ump(
                 row["owner"] = serde_json::json!(crate::gate::sanitize_stored(o, false, &none));
             }
             let meta = crate::handlers::ump_ops::sanitize_ump_meta_for_read(&meta);
-            crate::handlers::ump::emit_record(
+            let record = crate::handlers::ump::emit_record(
                 &row,
                 "global",
                 &serde_json::json!([]),
@@ -3528,7 +3538,13 @@ fn render_ump(
                 // carries `superseded_by` on live reads.
                 &[],
                 signer,
-            )
+            );
+            match masked {
+                Some((flagged, reader)) if flagged.contains(&id) => {
+                    crate::handlers::ump::mask_personal_data(record, reader, signer)
+                }
+                _ => record,
+            }
         })
         .collect();
     serde_json::json!({
@@ -3540,8 +3556,12 @@ fn render_ump(
 
 /// `?format=ump-md` — the §6.3 markdown projection per record,
 /// joined by the `\n---\n` record separator (pure; the handler wires it).
-fn render_ump_md(body: &serde_json::Value, redact_owner: Option<&str>) -> Result<String, String> {
-    let rendered = render_ump(body, redact_owner, None);
+fn render_ump_md(
+    body: &serde_json::Value,
+    redact_owner: Option<&str>,
+    masked: Masked,
+) -> Result<String, String> {
+    let rendered = render_ump(body, redact_owner, masked, None);
     let parts = rendered["records"]
         .as_array()
         .cloned()
@@ -3775,7 +3795,7 @@ mod tests {
                 {"id": 101, "from_entity_id": 10, "to_entity_id": 11, "relation_type": "works_at", "knowledge_id": 2},
             ],
         });
-        let out = render_ump(&body, None, None);
+        let out = render_ump(&body, None, None, None);
         assert_eq!(out["ump"], "1.0");
         let recs = out["records"].as_array().unwrap();
         assert_eq!(recs.len(), 2);
@@ -3805,7 +3825,7 @@ mod tests {
             "entities": [],
             "relationships": [],
         });
-        let md = render_ump_md(&body, None).expect("md render");
+        let md = render_ump_md(&body, None, None).expect("md render");
         assert!(md.contains("ump: \"1.0\""), "frontmatter present: {md}");
         let chunks: Vec<&str> = md.split(crate::handlers::ump::MD_RECORD_SEP).collect();
         assert_eq!(chunks.len(), 2, "one projection per record");
@@ -3832,7 +3852,7 @@ mod tests {
             "entities": [],
             "relationships": [],
         });
-        let out = render_ump(&body, Some("user-1"), None);
+        let out = render_ump(&body, Some("user-1"), None, None);
         let recs = out["records"].as_array().unwrap();
         assert_eq!(recs[0]["body"]["text"], "Mine.");
         assert_eq!(recs[1]["body"]["text"], "[redacted]");

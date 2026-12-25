@@ -47,14 +47,16 @@ pub fn is_valid_slug(s: &str) -> bool {
         && !s.contains("--")
 }
 
-/// The STRICT public render seam. Unconditional PII redaction (`pii=true`,
-/// no principal ⇒ `has_pii_read` can never pass), invisible-Unicode strip,
+/// The STRICT public render seam: invisible-Unicode strip, unconditional PII
+/// redaction (`pii=true`, no principal ⇒ `has_pii_read` can never pass),
 /// markdown-ref strip — in the same order as [`crate::gate::sanitize_read`].
+/// The invisibles go FIRST: one inside an address hides it from the mask and
+/// is then gone for the reader.
 /// There is deliberately NO privileged variant: what the approver previews is
 /// byte-identical to what ships.
 pub fn sanitize_public(s: &str) -> String {
-    crate::fence::strip_markdown_refs(&crate::strip_invisible::strip_invisible(
-        &crate::pii_mask::redact_unconditional(s),
+    crate::fence::strip_markdown_refs(&crate::pii_mask::redact_unconditional(
+        &crate::strip_invisible::strip_invisible(s),
     ))
 }
 
@@ -1563,5 +1565,15 @@ mod tests {
         // Manifest digests cover the status files (Anchor discipline).
         let manifest = manifest_json(&files);
         assert!(manifest.contains("status/NOIDXREFXXXXXXXXXXXXXXXXXXX.json"));
+    }
+
+    /// A zero-width character inside an address must not shield it from the
+    /// mask and then vanish.
+    #[test]
+    fn an_address_split_by_an_invisible_is_masked_whole() {
+        assert_eq!(
+            sanitize_public("contact ali\u{200b}ce@corp.com end"),
+            "contact [redacted:email] end"
+        );
     }
 }

@@ -121,6 +121,14 @@ fn evict_webhook_seen(conn: &rusqlite::Connection) {
     }
 }
 
+fn lane_key(lane: &str, delivery_id: &str, payload: &[u8], claim_key: ClaimKey) -> String {
+    let claimed = match claim_key {
+        ClaimKey::DeliveryId => delivery_id.as_bytes(),
+        ClaimKey::PayloadOnly => payload,
+    };
+    format!("{lane}:{:016x}", xxh3_64(claimed))
+}
+
 impl WebhookQueue {
     pub fn new(pool: Arc<Pool>) -> Self {
         Self { pool }
@@ -138,6 +146,10 @@ impl WebhookQueue {
             Ok(b) => b,
             Err(_) => return false,
         };
+        // Everybody holds the empty key.
+        if secret.is_empty() {
+            return false;
+        }
         let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any length");
         mac.update(body);
         mac.verify_slice(&expected).is_ok()
@@ -164,6 +176,9 @@ impl WebhookQueue {
             Ok(b) => b,
             Err(_) => return false,
         };
+        if secret.is_empty() {
+            return false;
+        }
         let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any length");
         mac.update(id.as_bytes());
         mac.update(b".");
@@ -290,8 +305,12 @@ impl WebhookQueue {
     /// The Beacon kb-feedback receiver uses this — its payload is consumed
     /// synchronously into a findings row, so there is nothing to enqueue.
     /// Synchronous claim, same law as [`Self::enqueue`] — see [`ClaimKey`].
+    ///
+    /// `lane` names the sender's door and leads the stored key, so two doors
+    /// never share an id and each one's volume can be counted alone.
     pub fn seen_claim(
         &self,
+        lane: &str,
         delivery_id: &str,
         payload: &[u8],
         claim_key: ClaimKey,
@@ -301,17 +320,87 @@ impl WebhookQueue {
             .get()
             .map_err(|e| HandlerError::internal(format!("webhook pool: {e}")))?;
         evict_webhook_seen(&conn);
-        let key = match claim_key {
-            ClaimKey::DeliveryId => format!("{:016x}", xxh3_64(delivery_id.as_bytes())),
-            ClaimKey::PayloadOnly => format!("{:016x}", xxh3_64(payload)),
-        };
         let changed = conn
             .execute(
                 "INSERT OR IGNORE INTO webhook_seen(delivery_hash) VALUES (?1)",
-                params![key],
+                params![lane_key(lane, delivery_id, payload, claim_key)],
             )
             .map_err(|e| HandlerError::internal(format!("webhook seen-write: {e}")))?;
         Ok(changed > 0)
+    }
+
+    /// Give a claim back when its delivery did not land, so the sender's
+    /// retry is a first sight and not a duplicate.
+    pub fn seen_release(
+        &self,
+        lane: &str,
+        delivery_id: &str,
+        payload: &[u8],
+        claim_key: ClaimKey,
+    ) -> Result<(), HandlerError> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| HandlerError::internal(format!("webhook pool: {e}")))?;
+        conn.execute(
+            "DELETE FROM webhook_seen WHERE delivery_hash = ?1",
+            params![lane_key(lane, delivery_id, payload, claim_key)],
+        )
+        .map_err(|e| HandlerError::internal(format!("webhook seen-release: {e}")))?;
+        Ok(())
+    }
+
+    /// Run `land` for a delivery nobody has seen. A landing that answers 5xx
+    /// asks the sender to retry, so its claim is given back first.
+    pub async fn land_once<F>(
+        self,
+        lane: String,
+        delivery_id: String,
+        payload: axum::body::Bytes,
+        land: F,
+    ) -> axum::response::Response
+    where
+        F: std::future::Future<Output = axum::response::Response>,
+    {
+        use axum::response::IntoResponse;
+        // Standard Webhooks bind `{id}.{timestamp}.{body}` into the MAC, so
+        // the id is unforgeable and keying the claim on it is lossless.
+        let queue = Arc::new(self);
+        let claim = {
+            let (queue, lane, id, body) = (
+                Arc::clone(&queue),
+                lane.clone(),
+                delivery_id.clone(),
+                payload.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                queue.seen_claim(&lane, &id, &body, ClaimKey::DeliveryId)
+            })
+            .await
+            .unwrap_or_else(|e| Err(HandlerError::internal(format!("{e}"))))
+        };
+        match claim {
+            Ok(true) => {}
+            Ok(false) => {
+                return axum::Json(serde_json::json!({ "status": "duplicate" })).into_response();
+            }
+            Err(e) => return e.into_response(),
+        }
+        let response = land.await;
+        if response.status().is_server_error() {
+            let released = tokio::task::spawn_blocking(move || {
+                queue.seen_release(&lane, &delivery_id, &payload, ClaimKey::DeliveryId)
+            })
+            .await
+            .unwrap_or_else(|e| Err(HandlerError::internal(format!("{e}"))));
+            if let Err(e) = released {
+                tracing::error!(
+                    "a refused delivery keeps its claim, its retry will be dropped: {}",
+                    e.inner.message
+                );
+            }
+        }
+        response
     }
 
     /// Like [`enqueue`], but with an optional caller-supplied receipt time.
@@ -468,6 +557,9 @@ const IPV4_DENY: &[(u32, u8, &str)] = &[
     //     carry a routable v4 inside its bits.
     (0xE000_0000, 4, "multicast 224/4"),
     (0xC058_6300, 24, "6to4-relay-anycast 192.88.99/24"),
+    (0xC01F_C400, 24, "as112 192.31.196/24"),
+    (0xC034_C100, 24, "amt 192.52.193/24"),
+    (0xC0AF_3000, 24, "as112-direct 192.175.48/24"),
     (0xFFFF_FFFF, 32, "broadcast 255.255.255.255"),
     (0xF000_0000, 4, "reserved 240/4"),
 ];
@@ -490,6 +582,12 @@ const IPV6_DENY: &[(u128, u8, &str)] = &[
     (0x0064_FF9B_0001 << 80, 48, "nat64-local-use 64:ff9b:1::/48"),
     (0x2002 << 112, 16, "6to4 2002::/16"),
     (0x2001_0000 << 96, 32, "teredo 2001::/32"),
+    (0x2001_0000 << 96, 23, "ietf-protocol-assignments 2001::/23"),
+    (0x2620_004F_8000 << 80, 48, "as112-direct 2620:4f:8000::/48"),
+    (0x3FFF << 112, 20, "documentation 3fff::/20"),
+    (0x5F00 << 112, 16, "srv6-sids 5f00::/16"),
+    (0x0100_0000_0000_0001 << 64, 64, "dummy 100:0:0:1::/64"),
+    (0xFEC0 << 112, 10, "site-local fec0::/10"),
     (0x0100 << 112, 64, "discard-only 100::/64"),
 ];
 
@@ -593,8 +691,8 @@ fn ipv4_compatible(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     // which the `0.0.0.0/8` row then refuses with a useless label; the
     // class-label assertions in `r70_ipv4_compatible_form_is_normalised_into_
     // the_v4_table` are what caught it.)
-    let [a, b, c, d, e, f, g, h, _, _, _, _, m, n, o, p] = ip.octets();
-    if a != 0 || b != 0 || c != 0 || d != 0 || e != 0 || f != 0 || g != 0 || h != 0 {
+    let [head @ .., m, n, o, p] = ip.octets();
+    if head != [0u8; 12] {
         return None;
     }
     // `::` and `::1` are not embeddings — keep their v6 labels.
@@ -1972,15 +2070,15 @@ mod tests {
         // having already claimed these bytes.
         let other = b"{\"after\":\"beef\"}";
         assert!(
-            q.seen_claim("claim-a", other, ClaimKey::PayloadOnly)
+            q.seen_claim("lane", "claim-a", other, ClaimKey::PayloadOnly)
                 .expect("first sight")
         );
         assert!(
-            !q.seen_claim("claim-a", other, ClaimKey::PayloadOnly)
+            !q.seen_claim("lane", "claim-a", other, ClaimKey::PayloadOnly)
                 .expect("replay")
         );
         assert!(
-            !q.seen_claim("claim-b", other, ClaimKey::PayloadOnly)
+            !q.seen_claim("lane", "claim-b", other, ClaimKey::PayloadOnly)
                 .expect("fresh id, same body")
         );
     }
@@ -2006,5 +2104,50 @@ mod tests {
             EnqueueOutcome::Enqueued,
             "on a signed-id lane the id is the identity, so this is a new delivery"
         );
+    }
+
+    /// Everybody can sign with the empty key.
+    #[test]
+    fn an_empty_key_verifies_no_signature() {
+        let sig = std_signature(b"", "m-1", "1", b"{}");
+        assert!(!WebhookQueue::verify_standard_signature(
+            b"", "m-1", "1", b"{}", &sig
+        ));
+        let mut mac = HmacSha256::new_from_slice(b"").unwrap();
+        mac.update(b"{}");
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+        assert!(!WebhookQueue::verify_github_signature(b"", b"{}", &sig));
+    }
+
+    /// One address from each special-purpose block a sink must not reach.
+    #[test]
+    fn every_special_purpose_block_is_refused() {
+        for ip in [
+            "192.31.196.1",
+            "192.52.193.1",
+            "192.175.48.1",
+            "2001:1::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2620:4f:8000::1",
+            "3fff::1",
+            "5f00::1",
+            "100:0:0:1::1",
+            "fec0::1",
+        ] {
+            let addr = SocketAddr::new(ip.parse().unwrap(), 443);
+            assert!(
+                validate_public_addrs("sink.example", &[addr]).is_err(),
+                "{ip} was admitted"
+            );
+        }
+        for ip in ["93.184.216.34", "2606:4700:4700::1111", "2a00:1450::1"] {
+            let addr = SocketAddr::new(ip.parse().unwrap(), 443);
+            assert!(
+                validate_public_addrs("sink.example", &[addr]).is_ok(),
+                "{ip} was refused"
+            );
+        }
     }
 }

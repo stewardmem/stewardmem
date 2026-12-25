@@ -414,35 +414,40 @@ fn valid_config_segment(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Load ALL channel configs under `dir`, sorted by (kind, tenant) so candidate
-/// matching never depends on filesystem enumeration order (the lexicographic
-/// law from the GitHub glob). Anything suspicious REFUSES loudly rather than
-/// being skipped: a misconfigured bridge must be visible, never silently dark
-/// (fail-closed everywhere).
-pub(crate) fn discover_bridge_configs(dir: &std::path::Path) -> Vec<ChannelBridgeConfig> {
+/// Load the channel configs under `dir`, `kind`'s or all of them, sorted by
+/// (kind, tenant) so candidate matching never depends on filesystem
+/// enumeration order (the lexicographic law from the GitHub glob). A bad file
+/// is an ERROR that names it, never a skip: a misconfigured bridge must be
+/// visible. It is one kind's error; the file name says whose. It is never a
+/// panic, because an unsigned request reaches this and a release build ends
+/// the process on one.
+pub(crate) fn discover_bridge_configs(
+    dir: &std::path::Path,
+    kind: Option<&str>,
+) -> Result<Vec<ChannelBridgeConfig>, String> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
+        return Ok(out);
     };
+    let wanted = kind.map_or("channel-".to_string(), |kind| format!("channel-{kind}-"));
     let mut files: Vec<std::path::PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("channel-") && n.ends_with(".json"))
+                .map(|n| n.starts_with(&wanted) && n.ends_with(".json"))
                 .unwrap_or(false)
         })
         .collect();
     files.sort();
     for path in files {
-        match load_one_bridge_config(&path) {
-            Ok(cfg) => out.push(cfg),
-            Err(e) => panic!("channel config {} refuses at load: {e}", path.display()),
-        }
+        let cfg = load_one_bridge_config(&path)
+            .map_err(|e| format!("channel config {} refuses at load: {e}", path.display()))?;
+        out.push(cfg);
     }
     out.sort_by(|a, b| (&a.kind, &a.tenant).cmp(&(&b.kind, &b.tenant)));
-    out
+    Ok(out)
 }
 
 fn load_one_bridge_config(path: &std::path::Path) -> Result<ChannelBridgeConfig, String> {
@@ -514,6 +519,9 @@ pub(crate) fn verify_bridge_signature(
     let Ok(presented) = base64::engine::general_purpose::STANDARD.decode(mac_b64) else {
         return false;
     };
+    if secret.is_empty() {
+        return false;
+    }
     let mut mac = match HmacSha256::new_from_slice(secret) {
         Ok(m) => m,
         Err(_) => return false,
@@ -1809,18 +1817,6 @@ pub(crate) fn file_user_map_proposal(
     )
 }
 
-/// The inbound channel-webhook trailing-hour delivery count over the SHARED
-/// `webhook_seen` replay window (the flood bound the synchronous path
-/// enforces; the queue cap does not cover it).
-pub(crate) fn recent_inbound_count(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COUNT(*) FROM webhook_seen
-          WHERE seen_at >= datetime('now', '-1 hour')",
-        [],
-        |r| r.get(0),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2952,7 +2948,7 @@ mod tests {
             br#"{"domain":"acme","webhook_secret":"s1"}"#,
             0o600,
         );
-        let list = discover_bridge_configs(dir);
+        let list = discover_bridge_configs(dir, None).unwrap();
         assert_eq!(
             list.iter().map(|c| c.bridge_id()).collect::<Vec<_>>(),
             vec!["signal/acme", "signal/zeta"],
@@ -2966,10 +2962,9 @@ mod tests {
             br#"{"domain":"NOT A DOMAIN","webhook_secret":"s"}"#,
             0o600,
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            discover_bridge_configs(dir)
-        }));
-        assert!(result.is_err(), "invalid-domain configs refuse loudly");
+        let refusal = discover_bridge_configs(dir, None).unwrap_err();
+        assert!(refusal.contains("channel-signal-bad.json"), "{refusal}");
+        assert!(discover_bridge_configs(dir, Some("signal")).is_err());
         std::fs::remove_file(dir.join("channel-signal-bad.json")).unwrap();
 
         // Phase 3: a WORLD-READABLE config is refused too — the config is a
@@ -2979,10 +2974,13 @@ mod tests {
             br#"{"domain":"acme","webhook_secret":"s"}"#,
             0o644,
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            discover_bridge_configs(dir)
-        }));
-        assert!(result.is_err(), "non-owner-readable configs refuse loudly");
+        assert!(discover_bridge_configs(dir, None).is_err());
+        assert!(discover_bridge_configs(dir, Some("whatsapp")).is_err());
+        assert_eq!(
+            discover_bridge_configs(dir, Some("signal")).unwrap().len(),
+            2,
+            "another kind's bad file does not darken this one"
+        );
     }
 
     // ── Signature verify: tamper fails, valid passes, wrong secret fails ───

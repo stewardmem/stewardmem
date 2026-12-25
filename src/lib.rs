@@ -164,6 +164,7 @@ pub mod auth;
 /// middleware that runs it is a protocol adapter in `server::router::auth`.
 pub mod authz;
 pub mod breach;
+mod child_env;
 pub mod chunker;
 pub mod coder_bench;
 pub mod coder_bench_check;

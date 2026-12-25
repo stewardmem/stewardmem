@@ -76,14 +76,12 @@ fn resolve_model_dir() -> Option<std::path::PathBuf> {
 }
 
 /// The process-wide reranker handle, loaded lazily on first recall iff
-/// `BRAIN_RERANK_ENABLED=1`. The server boot sets that env var when the active
-/// profile is `enterprise`/`desktop` (search/mod.rs is lib code and must not
-/// depend on the server-private `config` module, so the gate is an env flag the
-/// server owns). Mirrors `screen::CLASSIFIER`'s LazyLock<Option<...>> posture:
+/// [`crate::search::RERANK`] is on: `BRAIN_RERANK_ENABLED=1`, or the server's
+/// boot armed it for an `enterprise`/`desktop` profile. Mirrors `screen::CLASSIFIER`'s LazyLock<Option<...>> posture:
 /// load-on-first-use, fail-soft to None on a model fault (recall falls back to
 /// the RRF order — never stalls on a reranker fault).
 static RERANKER: LazyLock<Option<Reranker>> = LazyLock::new(|| {
-    if std::env::var("BRAIN_RERANK_ENABLED").as_deref() != Ok("1") {
+    if !crate::search::RERANK.is_on() {
         return None;
     }
     let top_n =
