@@ -464,7 +464,8 @@ shows the next files.
 argv[0], after the danger screen; the arguments are not restricted. It runs
 under the OS sandbox `BRAIN_ENGINE_SANDBOX_BACKEND` selects, by default the
 platform's (macOS `sandbox-exec`, Linux Landlock): no network, and writes
-only in the workspace and the temp directory. A coding run never runs exec
+only in the workspace and the temp directory. On macOS it also cannot read
+the places secrets are kept or the brain store; on Linux it can. A coding run never runs exec
 without one: with `inherited` the tool is not offered and refuses by name. In a coding run it
 runs in the run's own workspace (for a chat run, the detached worktree), never
 in the server's directory, for at most `BRAIN_CODER_EXEC_TIMEOUT_SECS`

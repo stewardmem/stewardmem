@@ -54,6 +54,18 @@ pub struct RosterRow {
 
 const ROUTE_BOUND_ROLES: &[&str] = &["surface", "surface-text"];
 
+/// Whether this is one of the app's own surface credentials (Siri, Shortcuts,
+/// Spotlight). The role comes from the roster row the token resolved to: the
+/// same role claimed in a person's JWT is not one, nor is a roster row that
+/// only carries the name.
+pub(crate) fn is_surface(principal: &Principal) -> bool {
+    principal.kind == PrincipalKind::Plugin
+        && principal
+            .roles
+            .iter()
+            .any(|role| ROUTE_BOUND_ROLES.contains(&role.as_str()))
+}
+
 #[derive(Debug, Clone)]
 pub struct RosterGrant {
     pub principal: Principal,

@@ -77,8 +77,8 @@ pub(crate) fn lane_flood_count(conn: &Connection, lane: &str) -> rusqlite::Resul
     conn.query_row(
         "SELECT COUNT(*) FROM webhook_seen
           WHERE seen_at >= datetime('now', '-1 hour')
-            AND delivery_hash >= ?1 || ':' AND delivery_hash < ?1 || ';'",
-        [lane],
+            AND delivery_hash >= ?1 AND delivery_hash < ?2",
+        [format!("{lane}:"), format!("{lane};")],
         |r| r.get(0),
     )
 }

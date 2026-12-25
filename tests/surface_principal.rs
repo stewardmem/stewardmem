@@ -485,6 +485,63 @@ async fn a_role_that_does_not_declare_it_reads_its_named_owners_titles_as_before
     }
 }
 
+fn title_of(answer: &Value) -> &Value {
+    &answer["record"]["body"]["structured"]["title"]
+}
+
+#[tokio::test]
+async fn only_the_apps_own_credentials_read_the_title_of_a_withheld_record() {
+    let srv = build_server();
+    let [(mine, _), (hers, _), ..] = garden(&srv);
+    for token in [surface(&srv), text_surface(&srv, TEXT)] {
+        for answer in answers(&srv, &token, hers).await {
+            assert_eq!(answer["record"]["body"]["text"], "[redacted]");
+            assert_eq!(title_of(&answer), "Garden tools");
+        }
+    }
+    // The role in a person's own token is a claim, not a roster row; and a
+    // roster row of another role is not the app, whatever it is called.
+    let person = |jti: &str, name: &str, role: &str| {
+        let scopes = ["read:global/*", "write:global/*"];
+        mint(&srv, jti, name, &scopes, &[role])
+    };
+    let named = granted(&srv, "stewardmem-surface-2", "agent", None);
+    for (who, token) in [
+        ("a person", person("bob-jti", "bob", "agent")),
+        (
+            "a person who claims the role",
+            person("eve-jti", "stewardmem-surface", "surface"),
+        ),
+        ("a supervisor", roster(&srv, "supervisor", &["loopback"])),
+        ("an agent", roster(&srv, "agent", &["loopback"])),
+        ("a borrowed name", named),
+    ] {
+        for answer in answers(&srv, &token, mine).await {
+            assert_eq!(answer["record"]["body"]["text"], "[redacted]", "{who}");
+            assert_eq!(title_of(&answer), &Value::Null, "{who}");
+            assert!(!answer.to_string().contains("Garden plan"), "{who}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn personal_data_in_a_shown_title_stays_masked() {
+    let srv = build_server();
+    let title = "Garden visit bob@corp.example";
+    let plain = keep(&srv, Some("ada"), title, "The gate is open.");
+    let flagged = keep(&srv, Some("ada"), title, "Ask ann@corp.example.");
+    let conn = srv.state.pool.get().expect("conn");
+    conn.execute("UPDATE knowledge SET pii = 1 WHERE id = ?1", [flagged])
+        .expect("flag");
+    for token in [surface(&srv), text_surface(&srv, TEXT)] {
+        for id in [plain, flagged] {
+            for answer in answers(&srv, &token, id).await {
+                assert_eq!(title_of(&answer), "Garden visit [redacted:email]");
+            }
+        }
+    }
+}
+
 async fn answers(srv: &TestServer, token: &str, id: i64) -> [Value; 2] {
     let (_, held) = call(srv, token, "GET", &format!("/ump/memory/{id}"), Value::Null).await;
     let query = json!({ "query": "Garden", "limit": 50 });

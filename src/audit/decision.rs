@@ -314,6 +314,17 @@ pub fn record_decision(conn: &Connection, input: &DecisionInput<'_>) -> Option<D
     })
 }
 
+/// Whether this store has a decision ledger. One made before the feature has
+/// none, which is not the same as a ledger that cannot be read.
+pub fn has_ledger(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                        WHERE type = 'table' AND name = 'decision_records')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// List records newer than `since` (unix seconds), newest first, bounded.
 pub fn list_decisions(
     conn: &Connection,

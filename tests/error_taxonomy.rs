@@ -60,7 +60,7 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
     ),
     ("LoadError", "auth/jwks.rs", "auth", "display"),
     ("AuthError", "auth/jwt.rs", "auth", "display"),
-    ("RefreshError", "auth/revocation.rs", "auth", "gap"),
+    ("RefreshError", "auth/revocation.rs", "auth", "display"),
     (
         "StorageLayoutError",
         "storage_layout.rs",
@@ -240,20 +240,13 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
 
 /// Accepted renderer gaps: (error type, reason, owner). The test pins this
 /// list exactly — see the module docs.
-const KNOWN_GAPS: &[(&str, &str, &str)] = &[
-    (
-        "RefreshError",
-        "no Display: renders Debug-only; file is no-touch on the A3 track",
-        "auth",
-    ),
-    (
-        "QuarantineError",
-        "no Display by design: the router maps each variant to AppError \
+const KNOWN_GAPS: &[(&str, &str, &str)] = &[(
+    "QuarantineError",
+    "no Display by design: the router maps each variant to AppError \
          (404/403/409/500) and never formats it; NotFound and PurgeForbidden \
          share one answer so the route is not an id-existence oracle",
-        "service",
-    ),
-];
+    "service",
+)];
 
 fn src_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")

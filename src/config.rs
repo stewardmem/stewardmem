@@ -1585,10 +1585,10 @@ fn is_loopback_origin(origin: &str) -> bool {
 fn authority_host(origin: &str) -> &str {
     let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
     let authority = rest.split('/').next().unwrap_or("");
-    match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    }
+    let (from, end) = authority
+        .strip_prefix('[')
+        .map_or((authority, ':'), |v6| (v6, ']'));
+    from.split(end).next().unwrap_or("")
 }
 
 fn is_loopback_name(host: &str) -> bool {

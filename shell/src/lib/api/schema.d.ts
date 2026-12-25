@@ -1915,7 +1915,7 @@ export interface paths {
         };
         /**
          * Read one record by id (v1.17.3 M2)
-         * @description Returns `{record}` with integrity re-verified on read (§5.3); rows whose stored integrity fails verification are treated as absent. Other owners' rows are §2.7-redacted for authenticated principals. `card` stands beside the record with its row id and up to five topics from the on-device tagger; it is absent when the text is redacted, unless the caller's role declares `record_topics`.
+         * @description Returns `{record}` with integrity re-verified on read (§5.3); rows whose stored integrity fails verification are treated as absent. Other owners' rows are §2.7-redacted for authenticated principals: the text is a placeholder and `body.structured.title` is null. Only a credential granted the role `surface` or `surface-text` (the app's own Siri, Shortcuts and Spotlight) still gets the title. Personal data is masked for a caller without the right to read it, in that title too. `card` stands beside the record with its row id and up to five topics from the on-device tagger; it is absent when the text is redacted, unless the caller's role declares `record_topics`.
          */
         get: operations["umpGetMemory"];
         put?: never;
@@ -1997,7 +1997,7 @@ export interface paths {
         put?: never;
         /**
          * Patch a record (v1.17.3 M2, UMP §3.5)
-         * @description `{id, patch}` — the patch is deep-merged over the stored record (`id`/`integrity` are server-authoritative and never patched), lowered through the ingest path as a new chunk, and the old chunk is expired via `resolve_supersession` (default recall returns the new revision; `?at=<past>` still finds the old). Target-row bound: the caller's record gate decides the id (a foreign private row answers 404, indistinguishable from a missing one). Returns `{id, supersedes}`.
+         * @description `{id, patch}` — the patch is deep-merged over the stored record (`id`/`integrity` are server-authoritative and never patched), lowered through the ingest path as a new chunk, and the old chunk is expired via `resolve_supersession` (default recall returns the new revision; `?at=<past>` still finds the old). Target-row bound: the caller's record gate decides the id (a foreign private row answers 404, indistinguishable from a missing one). Where the caller sees the record's text withheld, the patch has to bring its own `body.text`, or the answer is 409. Returns `{id, supersedes}`.
          */
         post: operations["umpRevise"];
         delete?: never;
@@ -2396,7 +2396,7 @@ export interface paths {
         put?: never;
         /**
          * Restore a previously-exported .db snapshot into a NEW domain
-         * @description Body is the raw bytes of a brain-<domain>.db. Target domain must NOT already exist on disk (no overwrite of live data). `global` is protected. Bytes are written via temp file + atomic rename.
+         * @description Body is the raw bytes of a brain-<domain>.db. Target domain must NOT already exist on disk (no overwrite of live data). `global` is protected. The body is at most 1 GiB and is written to a private temp file. It is opened read-only and checked before it takes the domain's name: SQLite's own check must pass (`import_invalid`), and it may hold only tables, triggers and views of this server's own schema (`import_untrusted_schema`). A refused import leaves nothing behind. If two imports ask for one name at once, one gets it and the other gets `domain_exists`.
          */
         post: operations["importDomain"];
         delete?: never;
@@ -2582,7 +2582,7 @@ export interface paths {
         put?: never;
         /**
          * Revoke the request's access token (v1.2 AuthN)
-         * @description Adds the request's access-token `jti` to the `(jti, iss)` denylist with `reason='logout'`. v1.27.16 "Drawbridge" (M3.4): sits BEHIND the bearer middleware — the presented access token is verified first (a public logout could only ever "succeed" at revoking nothing, so an unauthenticated call gets a middleware 401). Reads the `Principal` injected by the JWT middleware on the verified access-token request.
+         * @description Adds the request's access-token `jti` to the `(jti, iss)` denylist with `reason='logout'`. It ends this access token only: the refresh token stays valid until it expires or is revoked by its own `jti`. v1.27.16 "Drawbridge" (M3.4): sits BEHIND the bearer middleware — the presented access token is verified first (a public logout could only ever "succeed" at revoking nothing, so an unauthenticated call gets a middleware 401). Reads the `Principal` injected by the JWT middleware on the verified access-token request.
          */
         post: operations["authLogout"];
         delete?: never;
@@ -2602,7 +2602,7 @@ export interface paths {
         put?: never;
         /**
          * Operator/admin revoke a specific token by jti (v1.2 AuthN)
-         * @description Revokes a specific `jti` without the holder presenting it. Requires admin auth. Body: `{ jti, iss, reason, expires_at? }`. Used for incident response (suspected compromise) without waiting for natural expiry. Invalidates the negative-lookup cache for the revoked `(jti, iss)`.
+         * @description Revokes a specific `jti` without the holder presenting it. Requires admin auth. Body: `{ jti, iss, reason, expires_at? }`. Used for incident response (suspected compromise) without waiting for natural expiry. A `jti` that ever headed a refresh family ends that family too. Without `expires_at` the entry stands for 24 hours, the longest life a token can have. Invalidates the negative-lookup cache for the revoked `(jti, iss)`.
          */
         post: operations["authRevoke"];
         delete?: never;
@@ -6392,7 +6392,7 @@ export interface components {
              * @default operator_revoked
              */
             reason: string;
-            /** @description Unix epoch; defaults to now + 15 min */
+            /** @description Unix epoch; defaults to now + 24 h, the longest life a token can have */
             expires_at?: number | null;
         };
         /** @description v1.2 AuthN — OIDC Discovery metadata (RFC 8414). Empty placeholder when JWT is unconfigured. */
@@ -8411,7 +8411,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Per-artifact presence flags; `complete` false when any class is missing */
+            /** @description Per-artifact presence flags; `complete` is true when every class is there and no `_finding` item is present */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -11002,6 +11002,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The record's text is withheld from this caller and the patch brings none of its own */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     umpForget: {
@@ -12028,7 +12035,7 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
-            /** @description Refresh token invalid / expired / wrong type */
+            /** @description Refresh token invalid, expired or of the wrong type; or revoked by name through `/auth/revoke` (`refresh_revoked`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -12049,6 +12056,19 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @example refresh_reuse_detected */
+                        code?: string;
+                        error?: string;
+                    };
+                };
+            };
+            /** @description Reuse was detected and ending the family could not be written, so the family is still live. Send the same request again: the retry ends it. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @example chain_burn_failed */
                         code?: string;
                         error?: string;
                     };

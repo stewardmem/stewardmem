@@ -304,7 +304,7 @@ mod tests {
             .unwrap();
         let counts = evidence_counts(&conn).expect("a readable store");
         assert_eq!(counts.promoted_freshness_overdue, 1);
-        assert_eq!(counts.decisions, -1, "an absent table stays absent");
+        assert_eq!(counts.decisions, 0, "an absent table counts nothing");
     }
 
     /// The decision signing key resolves once per process from the env; the

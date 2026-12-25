@@ -16944,3 +16944,25 @@ The macOS 27 line does not depend on R148, the x86_64 Tools variant, and plans
 no x86_64 work. Apple's macOS 27.0 notes say that Intel-based software stops
 working in macOS 28.0, except older games. Whether R148 is cancelled stays an
 open commitment in `AGENTS.md`; it does not hold up the release of this line.
+
+## 2026-12-25: a security round over the whole server
+
+What changed is in `CHANGELOG.md`. What a next round needs to know:
+
+- A schema row's `type` column is a label; the text is what SQLite runs. The
+  import check reads the text, keeps every row (a trigger may share a table's
+  name), and lists SQLite's own tables by name.
+- A tool the server starts gets a named environment (`src/child_env.rs`). A new
+  knob for a tool has to be added to that tool's list, or it never arrives.
+- `overflow-checks` belongs to `[profile.release]`. Inserting a table above it
+  moved it once; `tests/surface_hardening_pins.rs` holds it.
+
+Left open:
+
+- Connections the command line opens directly, outside the pool, do not get
+  `distrust_schema`.
+- gjc's own macOS profile does not confine reads.
+- A Linux coding run can read the store (Landlock).
+- The Mac app looks for the store of a credential file from an earlier build
+  only in its own folder. When the service keeps its store elsewhere, the file
+  is deleted and the credential stays in that store's roster, unused.

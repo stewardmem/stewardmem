@@ -44,7 +44,7 @@ brain token rotate
 # 2. Generate JWT signing keys (RSA-2048, if you run JWT mode with an IdP).
 brain key generate
 brain key list
-brain key prune --keep 3
+brain key prune   # after the restart: ends signing with older keys
 
 # 3. Rotate the UMP operator signing key (provenance marks on exports).
 brain key rotate

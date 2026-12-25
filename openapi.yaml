@@ -1846,7 +1846,7 @@ paths:
       operationId: complianceInventory
       responses:
         "200":
-          description: Per-artifact presence flags; `complete` false when any class is missing
+          description: Per-artifact presence flags; `complete` is true when every class is there and no `_finding` item is present
           content:
             application/json:
               schema:
@@ -4045,7 +4045,12 @@ paths:
       description: >
         Returns `{record}` with integrity re-verified on read (§5.3); rows
         whose stored integrity fails verification are treated as absent. Other
-        owners' rows are §2.7-redacted for authenticated principals. `card`
+        owners' rows are §2.7-redacted for authenticated principals: the text
+        is a placeholder and `body.structured.title` is null. Only a
+        credential granted the role `surface` or `surface-text` (the app's own
+        Siri, Shortcuts and Spotlight) still gets the title. Personal data is
+        masked for a caller without the right to read it, in that title too.
+        `card`
         stands beside the record with its row id and up to five topics from
         the on-device tagger; it is absent when the text is redacted, unless
         the caller's role declares `record_topics`.
@@ -4187,7 +4192,9 @@ paths:
         via `resolve_supersession` (default recall returns the new revision;
         `?at=<past>` still finds the old). Target-row bound: the caller's
         record gate decides the id (a foreign private row answers 404,
-        indistinguishable from a missing one). Returns `{id, supersedes}`.
+        indistinguishable from a missing one). Where the caller sees the
+        record's text withheld, the patch has to bring its own
+        `body.text`, or the answer is 409. Returns `{id, supersedes}`.
       responses:
         "200":
           description: "{id, supersedes: [old_id]}"
@@ -4199,6 +4206,8 @@ paths:
                 description: 'the patched record id + the superseded old revision id(s); default recall returns the new revision'
         "404":
           description: not_found (missing id, or a target row the caller's record gate does not admit)
+        "409":
+          description: The record's text is withheld from this caller and the patch brings none of its own
   /ump/forget:
     post:
       summary: Delete or soft-delete a record (v1.17.3 M2, UMP §3.4)
@@ -4994,7 +5003,13 @@ paths:
       description: >
         Body is the raw bytes of a brain-<domain>.db. Target domain must NOT
         already exist on disk (no overwrite of live data). `global` is
-        protected. Bytes are written via temp file + atomic rename.
+        protected. The body is at most 1 GiB and is written to a private
+        temp file. It is opened read-only and checked before it takes the
+        domain's name: SQLite's own check must pass (`import_invalid`), and it
+        may hold only tables, triggers and views of this server's own schema
+        (`import_untrusted_schema`). A refused import leaves nothing behind.
+        If two imports ask for one name at once, one gets it and the other
+        gets `domain_exists`.
       parameters:
         - name: name
           in: path
@@ -5316,7 +5331,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/TokenPair"
         "401":
-          description: Refresh token invalid / expired / wrong type
+          description: >
+            Refresh token invalid, expired or of the wrong type; or revoked by
+            name through `/auth/revoke` (`refresh_revoked`).
           content:
             application/json:
               schema:
@@ -5333,12 +5350,25 @@ paths:
                 properties:
                   code: { type: string, example: refresh_reuse_detected }
                   error: { type: string }
+        "503":
+          description: >
+            Reuse was detected and ending the family could not be written, so
+            the family is still live. Send the same request again: the retry
+            ends it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: chain_burn_failed }
+                  error: { type: string }
   /auth/logout:
     post:
       summary: Revoke the request's access token (v1.2 AuthN)
       description: >
         Adds the request's access-token `jti` to the `(jti, iss)` denylist with
-        `reason='logout'`. v1.27.16 "Drawbridge" (M3.4): sits BEHIND the bearer
+        `reason='logout'`. It ends this access token only: the refresh token
+        stays valid until it expires or is revoked by its own `jti`. v1.27.16 "Drawbridge" (M3.4): sits BEHIND the bearer
         middleware — the presented access token is verified first (a public
         logout could only ever "succeed" at revoking nothing, so an
         unauthenticated call gets a middleware 401). Reads the `Principal`
@@ -5356,7 +5386,9 @@ paths:
         Revokes a specific `jti` without the holder presenting it. Requires
         admin auth. Body: `{ jti, iss, reason, expires_at? }`. Used for
         incident response (suspected compromise) without waiting for natural
-        expiry. Invalidates the negative-lookup cache for the revoked `(jti, iss)`.
+        expiry. A `jti` that ever headed a refresh family ends that family too.
+        Without `expires_at` the entry stands for 24 hours, the longest life a
+        token can have. Invalidates the negative-lookup cache for the revoked `(jti, iss)`.
       operationId: authRevoke
       requestBody:
         required: true
@@ -11628,7 +11660,9 @@ components:
       description: >
         Bearer token authentication. Accepted credentials: a JWT signed by a
         `BRAIN_JWT_KEY_DIR` key, or the static bearer token from
-        `BRAIN_TOKEN_FILE`/`BRAIN_TOKEN`. Authz is scope-based
+        `BRAIN_TOKEN_FILE`/`BRAIN_TOKEN`. With no token configured, a request
+        whose `Host` or `Origin` is neither local nor listed in `CORS_ORIGINS`
+        is answered 403 `foreign_origin` on every route that needs auth. Authz is scope-based
         (`<action>:<team>/<domain>`; see the `Scope` schema); the per-route role
         matrix (public / read / write / admin) lives in
         src/server/router/route_guards.rs
@@ -13477,7 +13511,7 @@ components:
         jti: { type: string, description: Token id to revoke }
         iss: { type: string, description: Issuer (jti is unique per iss only) }
         reason: { type: string, default: operator_revoked, description: "compromise | operator_revoked | rotation | custom" }
-        expires_at: { type: integer, nullable: true, description: "Unix epoch; defaults to now + 15 min" }
+        expires_at: { type: integer, nullable: true, description: "Unix epoch; defaults to now + 24 h, the longest life a token can have" }
       required: [jti, iss]
     OidcConfig:
       type: object

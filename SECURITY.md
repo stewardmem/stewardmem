@@ -427,8 +427,11 @@ cover key storage, token minting, and the boundaries of that model.
 - **Capability tokens (§5.2)** — `alg.payload.sig` compact EdDSA tokens
   `{iss, verbs, scope, exp}`. Accepted only on `/ump/*` + `/export`;
   signature, key, and `exp` are checked at the auth middleware, verbs ×
-  scope at handler entry (`cap_gate` after `authorize`). No admin verb
-  exists — `audit`/`audit/verify` always deny token bearers. Off-surface
+  scope at handler entry (`cap_gate` after `authorize`). A capability
+  token names no person. The owner filter and the masking of personal data
+  therefore do not apply to it: a `read` token reads every owner's records in
+  full, and an `export` token takes the whole store. Hand one out as you
+  would the store itself. No admin verb exists — `audit`/`audit/verify` always deny token bearers. Off-surface
   paths (e.g. `/search`, `/ingest`) reject capability tokens with 401.
 - **Injection-resistant rehydration (§5.3)** — server-side obligations
   are the recall pipeline order already: integrity verify-before-emit,
@@ -515,6 +518,8 @@ OWASP Secrets Management Cheat Sheet (Context7-verified 2026-07-26):
    at startup (fail-closed).
 2. **JWT signing keys (v1.2)**: `~/.config/brain-server/keys/` mode 0700;
    private keys mode 0600; rotated via `brain key generate/list/prune` CLI.
+   A new private key is created 0600 and never through a link that is already
+   there.
 3. **External KMS (v3.7, BYOK pattern)**:
    - `BRAIN_KMS_PROVIDER=file|vault|aws`
    - `FileKeyProvider` (default; mode 0600 keys)
@@ -539,22 +544,29 @@ Per `IMPLEMENTATION_PLAN_v1.2.0_AuthN.md` §5.3 (OWASP Secrets Management).
 
 | Tier | Mechanism | Status |
 |---|---|---|
-| **File-based (default)** | Operator places PEM files in `BRAIN_JWT_KEY_DIR` (default `~/.config/brain-server/keys/`, mode 0700; private keys 0600). `brain key generate` creates a fresh RSA keypair with the right modes. `brain key prune` drops retired keys after the rotation window. | ✅ v1.2 |
+| **File-based (default)** | Operator places PEM files in `BRAIN_JWT_KEY_DIR` (default `~/.config/brain-server/keys/`, mode 0700; private keys 0600). `brain key generate` creates a fresh RSA keypair with the right modes. `brain key prune` ends signing with every key but the newest, and drops a public key 24 hours after that. | ✅ v1.2 |
 | **Customer-managed (multi-tenant)** | Per-tenant key directories scoped by tenant id; the `KeyStore` resolves the verifying set from the request's verified `tenant` claim. The compliance wedge for regulated multi-tenant deployments. | 🚧 v2.0+ |
 | **External KMS** | `BRAIN_KMS_PROVIDER` + `BRAIN_KMS_KEY_ID` are **planned names only** — no code in the tree reads or parses either variable (`git grep` finds them in this document alone); they are not part of the config surface until v3.7 lands. Future impls: HashiCorp Vault (transit secret engine), AWS KMS (envelope encryption). No KMS code ships in v1.2 — file-based is sufficient for the single-host trusted-disk threat model. | 🚧 v3.7 |
 
 **Rotation procedure (v1.2, file-based):**
 
 ```sh
-brain key generate           # mints a new keypair; old key stays in JWKS
-# …wait ≥ max token lifetime (24h refresh)…
-brain key prune              # drops retired keys from JWKS
+brain key generate           # mints a new keypair; the old public key stays in JWKS
+scripts/install-service.sh   # restart: new tokens are signed with the new key
+brain key prune              # deletes the old PRIVATE key: it can sign nothing more
+# …wait 24h, the longest life a token can have…
+brain key prune              # drops the old public key from JWKS
 scripts/install-service.sh   # restart to reload the key set
 ```
 
-Two keys stay live during rotation; the old key drops from JWKS only after
-every cached client token has expired (the 1h JWKS cache header + 24h refresh
-lifetime bound the overlap window).
+The first prune retires: it deletes the private half of every key but the
+newest and notes the time in `<kid>.retired`. Tokens the old key signed stay
+valid, because its public half is kept for 24 hours after that note. A public
+key that never had a private half here (an identity provider's) is not timed;
+`--keep N` keeps the newest N of those.
+
+If a private key may have leaked, do not wait: delete `<kid>.pem` and
+`<kid>.pub.pem` and restart. Every token that key signed stops working.
 
 ### GDL provider execution boundary (R35)
 
@@ -659,7 +671,10 @@ on an unavailable backend; the default since the parity-harden round, before
 it only under the `enterprise` profile or an explicit knob) — but neither is
 a sandbox for hostile code running inside an engine (worker-thread isolation
 is not a security boundary). Under Seatbelt the profile also denies reading
-and writing `$HOME/.ssh` and `$HOME/.config/brain-server`. Landlock cannot
+and writing where secrets are kept: `$HOME/.ssh`, `$HOME/.config/brain-server`,
+the usual cloud, package and password stores, the files the server's own
+variables name, and the brain store itself with its log files, backups and
+chain key. The list is of known places, not of every secret. Landlock cannot
 deny a subpath inside a granted path, so a Linux exec child can still read
 whatever the service user can read, including the store. A Linux kernel
 below Landlock ABI 6 (mainline 6.12) refuses exec by name. DNS-rebinding
@@ -793,6 +808,7 @@ rulings) — the runbook's quarterly re-check rule applies.
 
 | Version | Date | Changes |
 |---|---|---|
+| Unreleased | 2026-12-25 | A security round over the whole server: masking, tokens and key rotation, imports, the audit anchor, child processes, the coding sandbox, webhooks, the portal and the compliance routes (see CHANGELOG). |
 | R35 (unreleased) | 2026-09-25 | GDL launch execution integrity: provider failures finalize exchange/invocation/checkpoint/claim through existing transactions; typed terminal outcomes are non-retryable; total request/body deadline and receiver-driven HTTP cancellation; tri-state provider readiness and workflow-operator role. No recovery API or provider-body/secret reflection. |
 | R34 (unreleased) | 2026-09-25 | GDL provider boundary hardening: ticket-only request, server-owned provider profile, root-confined owner-only secret, HTTPS/URL-shape validation, retained DNS pinning/redirect refusal, fail-closed GDL role gate, and stable provider errors with no raw payload/credential reflection. |
 |---|---|---|

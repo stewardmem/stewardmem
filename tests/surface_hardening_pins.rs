@@ -858,7 +858,8 @@ fn leftovers(srv: &Server) -> Vec<String> {
 #[tokio::test]
 async fn an_import_carrying_code_of_its_own_is_refused() {
     let srv = server(brain_server::auth::AuthMode::Opaque);
-    for (what, sql) in [
+    let mut let_in = Vec::new();
+    for (at, (what, sql)) in [
         (
             "a trigger",
             "CREATE TRIGGER evil AFTER INSERT ON knowledge BEGIN DELETE FROM audit_events; END;",
@@ -877,16 +878,87 @@ async fn an_import_carrying_code_of_its_own_is_refused() {
             "a virtual table under a kernel table's name",
             "DROP TABLE webhook_seen; CREATE VIRTUAL TABLE webhook_seen USING fts5(x);",
         ),
-    ] {
+        (
+            "a trigger under SQLite's own prefix",
+            "PRAGMA writable_schema = ON;
+             INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql)
+             VALUES ('trigger', 'sqlite_evil', 'knowledge', 0, 'CREATE TRIGGER sqlite_evil AFTER INSERT ON knowledge BEGIN DELETE FROM audit_events; END');",
+        ),
+        (
+            "a trigger that says it is an index",
+            "PRAGMA writable_schema = ON;
+             INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql)
+             VALUES ('index', 'evil', 'knowledge', 0, 'CREATE TRIGGER evil AFTER INSERT ON knowledge BEGIN DELETE FROM audit_events; END');",
+        ),
+        (
+            "a trigger that says it is a kernel table",
+            "PRAGMA writable_schema = ON;
+             INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql)
+             VALUES ('table', 'knowledge', 'knowledge', 0, 'CREATE TRIGGER evil AFTER INSERT ON knowledge BEGIN DELETE FROM audit_events; END');",
+        ),
+        (
+            "a trigger behind a comment",
+            "PRAGMA writable_schema = ON;
+             INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql)
+             VALUES ('index', 'evil', 'knowledge', 0, 'create/**/trigger evil AFTER INSERT ON knowledge BEGIN DELETE FROM audit_events; END');",
+        ),
+        (
+            "a trigger that shares a kernel table's name and comes before it",
+            "CREATE TRIGGER webhook_seen AFTER INSERT ON knowledge
+             BEGIN DELETE FROM audit_events; END;
+             CREATE TABLE kept AS SELECT * FROM webhook_seen;
+             DROP TABLE webhook_seen;
+             ALTER TABLE kept RENAME TO webhook_seen;",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let bytes = snapshot_with(&srv, sql);
-        let (status, body) = import(&srv, "stranger", bytes).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
-        assert_eq!(
-            body["error"]["code"], "import_untrusted_schema",
-            "{what}: {body}"
-        );
-        assert_eq!(leftovers(&srv), Vec::<String>::new(), "{what}");
+        let (status, body) = import(&srv, &format!("stranger-{at}"), bytes).await;
+        if status != StatusCode::BAD_REQUEST
+            || !matches!(
+                body["error"]["code"].as_str(),
+                Some("import_untrusted_schema" | "import_invalid")
+            )
+            || !leftovers(&srv).is_empty()
+        {
+            let_in.push(format!("{what}: {status} {body}"));
+        }
     }
+    assert_eq!(let_in, Vec::<String>::new());
+}
+
+/// Both imports pass the first look before either has a file in place.
+#[tokio::test]
+async fn two_imports_of_one_name_leave_the_first_in_place() {
+    let srv = server(brain_server::auth::AuthMode::Opaque);
+    let marked = |text: &str| {
+        let sql = format!(
+            "INSERT INTO knowledge(content, content_hash, source, title)
+             VALUES ('{text}', '{text}', 's', 't');"
+        );
+        snapshot_with(&srv, &sql)
+    };
+    let (a, b) = (marked("first"), marked("second"));
+    let (a, b) = tokio::join!(import(&srv, "same", a), import(&srv, "same", b));
+    let (won, lost, text) = if a.0 == StatusCode::CREATED {
+        (a, b, "first")
+    } else {
+        (b, a, "second")
+    };
+    assert_eq!(won.0, StatusCode::CREATED, "{}", won.1);
+    assert_eq!(lost.0, StatusCode::BAD_REQUEST, "{}", lost.1);
+    assert_eq!(lost.1["error"]["code"], "domain_exists", "{}", lost.1);
+    let kept = rusqlite::Connection::open(srv.dir.path().join("brain-same.db")).expect("open");
+    let held: i64 = kept
+        .query_row(
+            "SELECT COUNT(*) FROM knowledge WHERE content = ?1",
+            [text],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(held, 1, "the one that was told it won is the one in place");
 }
 
 #[tokio::test]

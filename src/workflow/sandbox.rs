@@ -1297,9 +1297,9 @@ mod tests {
         // SAFETY: as above.
         unsafe {
             for (name, value) in names.iter().zip(saved) {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
+                std::env::remove_var(name);
+                if let Some(value) = value {
+                    std::env::set_var(name, value);
                 }
             }
         }

@@ -41,7 +41,9 @@ is the informational summary.
   engine (`BRAIN_CODER_BASE_URL`); the `/v1/pi/stream` upstream
   (`BRAIN_PI_UPSTREAM_URL`, loopback only); the OpenTelemetry exporter (the
   `otel` build feature); and the connectors you set up.
-- **Authentication is explicit.** Off by default if no token resolves; when on, it
+- **Authentication is explicit.** Off by default if no token resolves, and then
+  only this machine and the origins in `CORS_ORIGINS` are answered (403
+  `foreign_origin` otherwise); when on, it
   is either opaque bearer or JWT/JWS.
 - **Least privilege.** A deny-by-default AuthZ layer gates every non-public route.
 
@@ -99,7 +101,8 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
   loopback).
 - **Token lifecycle routes** — `POST /auth/refresh`, `/auth/logout`, and
   `/auth/revoke` cover refresh rotation, logout denylisting, and operator jti
-  revocation (registered in `src/server/router/auth.rs`).
+  revocation. Logout ends the access token only; the refresh token stays valid
+  until it expires or is revoked (registered in `src/server/router/auth.rs`).
 - **Prompt-injection quarantine** — suspicious input is stored but excluded from
   retrieval until reviewed. Two layers: the always-on deterministic structural
   screen (blocklist + normalization), plus an optional local ONNX classifier
@@ -152,7 +155,8 @@ what it may. Capability/scope denials return `403`; resource-visibility paths
   `brain shred` drops physical residue (secure_delete → TRUNCATE checkpoint →
   VACUUM → integrity_check, freelist 0) after logical purge (v1.28.91).
 - **Loop-exec OS boundary** — deny-default sandbox-exec (macOS) / Landlock
-  (Linux), fail-closed on unavailable backend (`src/workflow/sandbox.rs`,
+  (Linux), fail-closed on unavailable backend. The macOS profile also denies
+  reading the known secret places and the store (`src/workflow/sandbox.rs`,
   v1.28.92).
 - **Bulk-read dual gates** — corpus export + account listing require Admin
   scope AND the DPO role, audit per call, de-identify at the seam (v1.28.92).

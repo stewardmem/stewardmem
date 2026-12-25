@@ -129,7 +129,8 @@ closed (a 1024-d DB refuses an `edge-default` start with the `--re-embed` instru
 
 The cross-encoder rerank tier (`rerank-tier` Cargo feature) runs **after** RRF fusion on the profiles
 that arm it (see table above); it is **off by default** (edge stays pure-static, the v0.9.5
-doctrine). The server sets `BRAIN_RERANK_ENABLED=1` at boot for those profiles. It is **fail-open**
+doctrine). The server turns it on at boot for those profiles; `BRAIN_RERANK_ENABLED=1` turns it on for
+any other. It is **fail-open**
 (a model/output fault leaves the RRF order untouched) and **boot-warmed** (never downloaded in the
 request path). Model resolution, in order: the golden **`mixedbread-ai/mxbai-rerank-large-v1`**
 (BYO-ONNX, int8) loaded from a local dir, falling back to the in-enum **`BAAI/bge-reranker-v2-m3`**.
@@ -263,7 +264,7 @@ and no `BRAIN_REDACT_PII` knob (removed v1.20.19).
 | `BRAIN_TOKEN` / `BRAIN_TOKEN_FILE` | `~/.config/brain-server/auth-token` | The `brain` CLI's bearer resolution ladder (server side: `AUTH_TOKEN_FILE` → `AUTH_TOKEN`). |
 | `BRAIN_DPO_CONTACT` / `BRAIN_SECURITY_CONTACT` | — | DPO + security contact strings surfaced on `/health/db` and `/.well-known/security.txt`. |
 | `BRAIN_ENGINE_EXEC_ALLOWLIST` / `BRAIN_ENGINE_HTTP_ALLOWLIST` / `BRAIN_ENGINE_WORKDIR` | — | The hostcall door's allowlists (the engine's tool-effect boundary). `BRAIN_ENGINE_WORKDIR` is read only by the unrooted test path; production exec runs in the coding run's worktree. |
-| `BRAIN_ENGINE_SANDBOX_BACKEND` | the platform's OS backend (`sandbox-exec` on macOS, `landlock` on Linux) | The exec path's OS boundary: `sandbox-exec` (macOS Seatbelt, deny-default profile; it also denies `$HOME/.ssh` and `$HOME/.config/brain-server`), `landlock` (Linux LSM, needs Landlock ABI 6, mainline Linux 6.12; an older kernel refuses exec and the refusal names its ABI), or `inherited` (screened, same-user, no OS boundary; a coding run then does not offer exec and refuses it by name). Unknown values refuse exec fail-closed; the profile text is compiled-in and never operator-supplied. |
+| `BRAIN_ENGINE_SANDBOX_BACKEND` | the platform's OS backend (`sandbox-exec` on macOS, `landlock` on Linux) | The exec path's OS boundary: `sandbox-exec` (macOS Seatbelt, deny-default profile; it also denies the places secrets are kept, among them `$HOME/.ssh`, `$HOME/.config/brain-server` and the brain store with its backups), `landlock` (Linux LSM, needs Landlock ABI 6, mainline Linux 6.12; an older kernel refuses exec and the refusal names its ABI), or `inherited` (screened, same-user, no OS boundary; a coding run then does not offer exec and refuses it by name). Unknown values refuse exec fail-closed; the profile text is compiled-in and never operator-supplied. |
 | `BRAIN_LEGAL_DB_PATH` | — (unset) | The curated legal-rules DB file the `/legal/rules` diff reads. UNSET by default: the legal route refuses NAMED (`legal_db_unconfigured`) and everything else is unaffected. When set, the file is opened READ-ONLY per request (no restart needed after a DPO import) and never written by the server. See `docs/legal-db-import.md` for the DPO import procedure. |
 | `MCP_TRANSPORT` / `MCP_HTTP_PORT` / `MCP_HTTP_ADDR` / `MCP_HTTP_TOKEN` | stdio | The MCP binary's transport: stdio (default) or Streamable HTTP + SSE. See docs/mcp.md. |
 | `PACKING_WEIGHTS` | `0.4,0.2,0.2,0.2` | Evidence-packing weight overrides, `relevance,coverage,representativeness,diversity` (advanced). The built-in balance admits off-topic rows into the chat evidence fence while on-topic chunks fall out (measured 2026-12-09: the spike-protein fence packed a skill-cluster stub); the installer provisions `0.7,0.1,0.1,0.1` (relevance-dominant) on desktop when absent — operator-set values untouched. |
@@ -316,7 +317,7 @@ server process — so they sit outside the main table.
 | `BRAIN_PORTAL_KERNEL_URL` | loopback | The kernel base URL the portal process calls |
 | `BRAIN_PORTAL_KERNEL_TOKEN` | required | The bearer token the portal presents to the kernel |
 | `BRAIN_PORTAL_CLIENT` | required | The portal's client assets directory |
-| `BRAIN_PORTAL_PASSCODE` | required | The portal's login passcode |
+| `BRAIN_PORTAL_PASSCODE` | required | The portal's login passcode. Sign-in is limited to 10 tries a minute per address and 60 in all |
 | `BRAIN_FPR_CORPUS` | bench default | The false-positive-rate corpus path for the `bench` harness |
 | `BRAIN_FPR_VERBOSE` | off | `1` prints the bench harness's per-query FPR detail |
 | `BRAIN_PILOT_LIVE` | off | `1` permits the GDL pilot's LIVE provider calls; without it the pilot eval never leaves the machine |

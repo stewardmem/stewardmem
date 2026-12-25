@@ -514,10 +514,12 @@ pub(crate) fn vet_import(path: &std::path::Path) -> Result<(), ImportRefusal> {
     crate::pool::distrust_schema(&conn).map_err(invalid)?;
     let theirs = schema_objects(&conn).map_err(invalid)?;
     let ours = kernel_objects().map_err(ImportRefusal::Invalid)?;
-    for (name, object) in &theirs {
-        let known = ours.get(name).is_some_and(|kernel| kernel == object)
+    for entry @ (name, object) in &theirs {
+        let known = ours.contains(entry)
             || is_region_stamp(name, object)
-            || RETIRED_TABLES.contains(&name.as_str()) && object.kind == "table";
+            || object.is_plain_table()
+                && (RETIRED_TABLES.contains(&name.as_str())
+                    || SQLITE_TABLES.contains(&name.as_str()));
         if !known {
             return Err(ImportRefusal::UntrustedSchema(format!(
                 "{} '{name}'",
@@ -540,6 +542,10 @@ pub(crate) fn vet_import(path: &std::path::Path) -> Result<(), ImportRefusal> {
 /// make: dropped by a later release, or made by a feature on first use.
 const RETIRED_TABLES: [&str; 3] = ["pii_map", "proposals_v1_32_34", "domain_route_prototypes"];
 
+/// The tables SQLite keeps for itself. Named one by one: a file can hold any
+/// name, the ones SQLite keeps from everyone else included.
+const SQLITE_TABLES: [&str; 3] = ["sqlite_sequence", "sqlite_stat1", "sqlite_stat4"];
+
 /// One entry of a schema, as far as it can run something: what it is, the
 /// module behind a virtual table, and a trigger's or view's whole text.
 #[derive(Debug, PartialEq, Eq)]
@@ -549,38 +555,52 @@ struct SchemaObject {
     program: String,
 }
 
-type SchemaObjects = std::collections::BTreeMap<String, SchemaObject>;
-
-fn schema_objects(conn: &Connection) -> rusqlite::Result<SchemaObjects> {
-    let mut stmt = conn
-        .prepare("SELECT type, name, COALESCE(sql, '') FROM sqlite_master WHERE type <> 'index'")?;
-    let rows = stmt.query_map([], |r| {
-        let (kind, name, sql): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        let words = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-        let upper = words.to_ascii_uppercase();
-        let module = upper
-            .starts_with("CREATE VIRTUAL TABLE")
-            .then(|| upper.split_once(" USING ").map(|(_, rest)| rest))
-            .flatten()
-            .map(|rest| rest.split(['(', ' ']).next().unwrap_or("").to_string())
-            .unwrap_or_default();
-        let program = if kind == "table" {
-            String::new()
-        } else {
-            words
+impl SchemaObject {
+    /// Read from the text, which is what SQLite runs. The entry's own `type`
+    /// column is only a label and must agree with it. A text that is none of
+    /// the forms SQLite writes is kept whole, so it equals nothing known.
+    fn read(label: &str, name: &str, sql: &str) -> Self {
+        let text = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words: Vec<&str> = text.split(' ').collect();
+        let is_named = |word: &&str| word.trim_matches(['"', '`', '[', ']', '\'']) == name;
+        let (kind, module, program) = match words.as_slice() {
+            ["CREATE", "TABLE", ..] => ("table", "", ""),
+            ["CREATE", "VIRTUAL", "TABLE", named, using, module, ..]
+                if is_named(named) && using.eq_ignore_ascii_case("USING") =>
+            {
+                ("table", module.split('(').next().unwrap_or(""), "")
+            }
+            ["CREATE", "INDEX", ..] | ["CREATE", "UNIQUE", "INDEX", ..] => ("index", "", ""),
+            ["CREATE", "TRIGGER", ..] => ("trigger", "", text.as_str()),
+            ["CREATE", "VIEW", ..] => ("view", "", text.as_str()),
+            // The index behind a UNIQUE or PRIMARY KEY has no text.
+            [""] if label == "index" => ("index", "", ""),
+            _ => ("unknown entry", "", text.as_str()),
         };
-        Ok((
-            name,
-            SchemaObject {
-                kind,
-                module,
-                program,
-            },
-        ))
+        SchemaObject {
+            kind: if kind == label { kind } else { "unknown entry" }.to_string(),
+            module: module.to_ascii_uppercase(),
+            program: program.to_string(),
+        }
+    }
+
+    fn is_plain_table(&self) -> bool {
+        self.kind == "table" && self.module.is_empty()
+    }
+}
+
+/// Every entry, not one per name: a trigger may share a table's name.
+type SchemaObjects = Vec<(String, SchemaObject)>;
+
+/// The whole schema but its indexes, which run nothing.
+fn schema_objects(conn: &Connection) -> rusqlite::Result<SchemaObjects> {
+    let mut stmt = conn.prepare("SELECT type, name, COALESCE(sql, '') FROM sqlite_master")?;
+    let rows = stmt.query_map([], |r| {
+        let (label, name, sql): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let object = SchemaObject::read(&label, &name, &sql);
+        Ok((name, object))
     })?;
-    // SQLite's own bookkeeping (sqlite_sequence, sqlite_stat1): it refuses
-    // that prefix to everyone else.
-    rows.filter(|row| !matches!(row, Ok((name, _)) if name.starts_with("sqlite_")))
+    rows.filter(|row| !matches!(row, Ok((_, object)) if object.kind == "index"))
         .collect()
 }
 
@@ -735,6 +755,45 @@ mod tests {
     use axum::http::StatusCode;
     use rusqlite::params;
     use std::sync::Arc;
+
+    #[test]
+    fn a_schema_entry_is_what_its_text_says() {
+        let kind = |label: &str, sql: &str| SchemaObject::read(label, "it", sql).kind;
+        for (label, sql) in [
+            ("table", "CREATE TABLE it(x)"),
+            ("table", "CREATE VIRTUAL TABLE \"it\" USING fts5(x)"),
+            ("index", "CREATE UNIQUE INDEX it ON t(x)"),
+            ("index", ""),
+            (
+                "trigger",
+                "CREATE TRIGGER it AFTER INSERT ON t BEGIN SELECT 1; END",
+            ),
+            ("view", "CREATE VIEW it AS SELECT 1"),
+        ] {
+            assert_eq!(kind(label, sql), label, "{sql}");
+        }
+        for (label, sql) in [
+            (
+                "index",
+                "CREATE TRIGGER it AFTER INSERT ON t BEGIN SELECT 1; END",
+            ),
+            (
+                "table",
+                "CREATE TRIGGER it AFTER INSERT ON t BEGIN SELECT 1; END",
+            ),
+            (
+                "trigger",
+                "create/**/trigger it AFTER INSERT ON t BEGIN SELECT 1; END",
+            ),
+            (
+                "table",
+                "CREATE VIRTUAL TABLE \"a USING fts5\" USING other(x)",
+            ),
+            ("table", ""),
+        ] {
+            assert_eq!(kind(label, sql), "unknown entry", "{label}: {sql}");
+        }
+    }
 
     #[test]
     fn many_exports_of_one_domain_at_once_all_succeed() {

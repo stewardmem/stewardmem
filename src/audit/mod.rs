@@ -3675,6 +3675,61 @@ mod tests {
         assert!(verify_chain(&db));
     }
 
+    /// A row that cannot be read is not an empty chain: the pins stay, and
+    /// the act that asked for new ones fails.
+    #[test]
+    fn an_unreadable_row_never_deletes_the_pins() {
+        let _gate = key_gate();
+        set_chain_key_for_test(None);
+        let db = db_with_meta();
+        record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+        let scheme = current_scheme(&db).expect("scheme");
+        db.execute("UPDATE audit_events SET actor = x'ff00'", [])
+            .expect("damage");
+        assert!(refresh_head_pin(&db, &scheme).is_err());
+        assert!(read_head_pin(&db).is_some(), "the head pin is gone");
+        assert!(read_genesis_pin(&db).is_some(), "the genesis pin is gone");
+    }
+
+    /// A chain that is keyed already only gets its pins written again, and
+    /// that write is the whole act.
+    #[test]
+    fn a_keyed_chain_reports_a_pin_it_could_not_write() {
+        let _gate = key_gate();
+        set_chain_key_for_test(Some([7u8; 32]));
+        let db = db_with_meta();
+        assert!(write_epoch_stamp(&db, EPOCH_HMAC));
+        record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+        assert_eq!(reanchor_to_hmac(&db).expect("keyed already"), 0);
+        no_pin_writes(&db);
+        assert!(reanchor_to_hmac(&db).is_err());
+        set_chain_key_for_test(None);
+    }
+
+    /// A prune that empties the chain takes its pins with it, or does not
+    /// happen: a pin left behind reads as a deleted chain.
+    #[test]
+    fn a_prune_that_cannot_drop_the_pins_keeps_the_rows() {
+        let _gate = key_gate();
+        set_chain_key_for_test(None);
+        let db = db_with_meta();
+        db.execute_batch(
+            "CREATE TABLE recall_traces(audit_id INTEGER);
+             CREATE TRIGGER keep_pin BEFORE DELETE ON schema_meta
+             BEGIN SELECT RAISE(ABORT, 'the pin cannot be deleted'); END;",
+        )
+        .expect("fixture");
+        record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+        db.execute("UPDATE audit_events SET ts = '2001-01-01 00:00:00'", [])
+            .expect("age");
+        let scheme = current_scheme(&db).expect("scheme");
+        refresh_head_pin(&db, &scheme).expect("re-pin");
+        assert!(verify_chain(&db), "the fixture verifies");
+        assert_eq!(prune_audit_retention(&db, 30), None);
+        assert_eq!(row_count(&db), 1, "the evidence is still there");
+        assert!(verify_chain(&db));
+    }
+
     /// A pin that cannot be read is not a pin that was never written.
     #[test]
     fn an_unreadable_pin_never_verifies() {

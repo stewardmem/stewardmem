@@ -224,7 +224,8 @@ pub fn app(state: Arc<AppState>) -> Router {
         .merge(pi::router())
         .merge(work::router())
         .merge(jobs::router())
-        .merge(grants::router());
+        .merge(grants::router())
+        .merge(compliance::pack_router());
     // the shared 1 MiB body limit FIRST, then the 1 GiB import dial merged
     // AFTER it (tower-http eager-application pitfall: an outer limit can
     // never be raised by an inner one — see memory::import_router).
@@ -232,8 +233,6 @@ pub fn app(state: Arc<AppState>) -> Router {
         config::MAX_REQUEST_SIZE,
     ))
     .merge(memory::import_router())
-    // the compliance pack merges after the shared cap like the chain did
-    .merge(compliance::pack_router())
     // Inner layers (closest to handler)
     //
     // The duration now comes from the shared constant rather than an

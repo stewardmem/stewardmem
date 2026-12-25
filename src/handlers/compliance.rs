@@ -242,9 +242,8 @@ pub async fn inventory(
     let items =
         tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>, HandlerError> {
             let mut counts = InventoryCounts::default();
-            for (_, pool) in &targets {
-                let Some(pool) = pool else { continue };
-                let Ok(conn) = pool.get() else { continue };
+            for (domain, pool) in &targets {
+                let conn = swept(domain, pool)?;
                 let c = crate::service::compliance::evidence_counts(&conn)
                     .map_err(|e| HandlerError::internal(e.to_string()))?;
                 counts.decisions = counts.decisions.max(c.decisions);
@@ -315,6 +314,18 @@ pub async fn inventory(
 
 type DomainDecision = (String, crate::audit::decision::DecisionRecord);
 
+/// The connection to one swept domain. A domain that does not open is an
+/// error: evidence that leaves it out would read as whole.
+fn swept(
+    domain: &str,
+    pool: &Option<crate::Pool>,
+) -> Result<crate::pool::PooledConn, HandlerError> {
+    pool.as_ref()
+        .ok_or_else(|| HandlerError::internal(format!("domain '{domain}' does not open")))?
+        .get()
+        .map_err(HandlerError::db_down)
+}
+
 /// Every domain's decision records, in domain and id order.
 fn swept_decisions(
     targets: &[(String, Option<crate::Pool>)],
@@ -322,21 +333,26 @@ fn swept_decisions(
 ) -> Result<Vec<DomainDecision>, HandlerError> {
     let mut all = Vec::new();
     for (domain, pool) in targets {
-        let Some(pool) = pool else { continue };
-        let Ok(conn) = pool.get() else { continue };
-        match crate::audit::decision::list_decisions(&conn, since, 10_000) {
-            Ok(rows) => all.extend(rows.into_iter().map(|r| (domain.clone(), r))),
-            Err(_) => continue, // table absent (feature added later) exports empty
+        let conn = swept(domain, pool)?;
+        let broken = |e: rusqlite::Error| HandlerError::internal(e.to_string());
+        if !crate::audit::decision::has_ledger(&conn).map_err(broken)? {
+            continue;
         }
+        let rows = crate::audit::decision::list_decisions(&conn, since, 10_000).map_err(broken)?;
+        all.extend(rows.into_iter().map(|r| (domain.clone(), r)));
     }
     all.sort_by(|a: &DomainDecision, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
     Ok(all)
 }
 
+/// Every kind of evidence is there, and no finding is open.
 fn is_complete(items: &[serde_json::Value]) -> bool {
-    items
-        .iter()
-        .all(|i| i["present"].as_bool().unwrap_or(false))
+    items.iter().all(|item| {
+        let finding = item["artifact"]
+            .as_str()
+            .is_some_and(|name| name.ends_with("_finding"));
+        item["present"].as_bool() == Some(!finding)
+    })
 }
 
 #[derive(Default)]

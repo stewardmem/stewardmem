@@ -327,6 +327,21 @@ pub fn emit_record(
     rec
 }
 
+/// Put the title back on a record whose text is withheld, for a caller that
+/// finds records by title, and seal the record again. Personal data in it is
+/// masked whether or not the row is flagged for it.
+pub(crate) fn show_title(
+    mut rec: Value,
+    title: Option<&str>,
+    reader: &Option<crate::auth::Principal>,
+    signer: Option<(&str, &SigningKey)>,
+) -> Value {
+    rec["body"]["structured"]["title"] =
+        json!(title.map(|title| crate::gate::sanitize_stored(title, true, reader)));
+    seal_record(&mut rec, signer);
+    rec
+}
+
 /// Mask the personal data in an emitted record for `reader`, and seal the
 /// record again. A reader who may see it gets the record unchanged.
 ///

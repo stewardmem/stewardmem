@@ -19,7 +19,7 @@
 //
 // The stub tool: a POSIX-sh script the test writes into a temp dir — it
 // speaks the tool FILE contract minimally and deterministically on any OS,
-// steered by VLM_STUB_* env (the improve05/06 recording-stub pattern). Zero
+// steered by VLM_STUB_* knobs (the improve05/06 recording-stub pattern). Zero
 // live model calls; the real-tool runs are the plans repo's evidence
 // (improve161-vlm-gate/).
 
@@ -180,15 +180,8 @@ fn header_field(markdown: &str, key: &str) -> Option<String> {
 // every env-touching test holds this lock for its whole body.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const ENV_KEYS: [&str; 12] = [
+const ENV_KEYS: [&str; 5] = [
     "BRAIN_VLM_OCR_PATH",
-    "VLM_STUB_EXIT",
-    "VLM_STUB_PAGES",
-    "VLM_STUB_META_PAGES",
-    "VLM_STUB_TOOL",
-    "VLM_STUB_VERSION",
-    "VLM_STUB_BODY_MODE",
-    "VLM_STUB_BIGSTDERR",
     "BRAIN_DOC_CORRECTOR_BASE_URL",
     "BRAIN_DOC_CORRECTOR_MODEL",
     "BRAIN_DOC_CORRECTOR_SECRET_FILE",
@@ -237,14 +230,29 @@ fn stub_env() -> (VlmEnv, PathBuf) {
 
 // ── the stub tool ────────────────────────────────────────────────────────────
 
+/// Set one of the stub's knobs for the pin that holds the env guard.
+fn knob(name: &str, value: &str) {
+    use std::io::Write as _;
+    let stub = std::env::var("BRAIN_VLM_OCR_PATH").expect("the stub is configured");
+    let mut knobs = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(format!("{stub}.knobs"))
+        .expect("knobs");
+    writeln!(knobs, "{name}='{value}'").expect("knob");
+}
+
 /// Write a one-shot stub vlm tool: honors the protocol's exit vocabulary and
-/// the two output files, steered by VLM_STUB_* env. The kernel cannot tell
+/// the two output files, steered by the VLM_STUB_* knobs in
+/// the file beside it ([`knob`]): the kernel hands a tool no environment to
+/// read them from. The kernel cannot tell
 /// it from the real shim; that is the point.
 fn write_stub(dir: &Path) -> PathBuf {
     let path = dir.join("vlm-ocr-stub");
     let script = r#"#!/bin/sh
-# the VO-pin stub tool: the FILE contract, deterministic, env-steered.
+# the VO-pin stub tool: the FILE contract, deterministic, knob-steered.
 in="$1"; out="$2"
+[ -f "$0.knobs" ] && . "$0.knobs"
 [ -f "$in" ] || { echo "stub: input is not a file" >&2; exit 3; }
 mkdir -p "$out"
 exit_code=${VLM_STUB_EXIT:-0}
@@ -371,9 +379,8 @@ async fn vo1_the_default_pipeline_is_untouched() {
 async fn vo2_the_stamp_end_to_end_and_a_moved_stamp_refuses() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK (held by stub_env's guard).
-    unsafe { std::env::set_var("VLM_STUB_VERSION", "9.9.9-pin") };
-    unsafe { std::env::set_var("VLM_STUB_PAGES", "2") };
+    knob("VLM_STUB_VERSION", "9.9.9-pin");
+    knob("VLM_STUB_PAGES", "2");
     let pdf = fixture("table.pdf");
     let (status, resp) = post_document(&s.state, document_body(&pdf, "VO-2", "vlm", false)).await;
     assert_eq!(status, StatusCode::OK, "{resp}");
@@ -411,7 +418,7 @@ async fn vo2_the_stamp_end_to_end_and_a_moved_stamp_refuses() {
             .expect("the header agrees with the row (DI-3)");
     }
     // The moved stamp: a re-serve under a moved tool version refuses named.
-    unsafe { std::env::set_var("VLM_STUB_VERSION", "10.0.0-moved") };
+    knob("VLM_STUB_VERSION", "10.0.0-moved");
     let (status, resp) =
         post_document(&s.state, document_body(&pdf, "VO-2-moved", "vlm", false)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{resp}");
@@ -463,8 +470,7 @@ fn crate_find_row(
 async fn vo3_the_trace_strip_crosses_the_vlm_lane() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_BODY_MODE", "think") };
+    knob("VLM_STUB_BODY_MODE", "think");
     let (status, resp) = post_document(
         &s.state,
         document_body(&fixture("table.pdf"), "VO-3-strip", "vlm", false),
@@ -495,8 +501,7 @@ async fn vo3_the_trace_strip_crosses_the_vlm_lane() {
 async fn vo3_a_hostile_tool_structure_cannot_bypass_the_cage() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_BODY_MODE", "hostile_headings") };
+    knob("VLM_STUB_BODY_MODE", "hostile_headings");
     let (status, resp) = post_document(
         &s.state,
         document_body(&fixture("table.pdf"), "VO-3-cage", "vlm", false),
@@ -522,8 +527,7 @@ async fn vo3_a_hostile_tool_structure_cannot_bypass_the_cage() {
 async fn vo3_the_injection_screen_crosses_the_vlm_lane() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_BODY_MODE", "injection") };
+    knob("VLM_STUB_BODY_MODE", "injection");
     let (status, resp) = post_document(
         &s.state,
         document_body(&fixture("table.pdf"), "VO-3-screen", "vlm", false),
@@ -593,8 +597,7 @@ fn vo4_structural_the_wire_contract_carries_the_gate() {
 async fn vo5_the_shims_exit5_is_honored_by_the_kernel() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_EXIT", "5") };
+    knob("VLM_STUB_EXIT", "5");
     let (status, resp) = post_document(
         &s.state,
         document_body(&fixture("table.pdf"), "VO-5", "vlm", false),
@@ -714,8 +717,7 @@ async fn vo6_correct_true_on_a_vlm_row_rides_16s_lane_unchanged() {
     }
     let corrected = ScriptServer::spawn(vec![ScriptServer::completion(&corrected_page_body())]);
     set_corrector_env(&format!("http://{}/v1", corrected.addr), &root);
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_PAGES", "1") };
+    knob("VLM_STUB_PAGES", "1");
     let s = server();
     let pdf = fixture("table.pdf");
     let (status, resp) = post_document(&s.state, document_body(&pdf, "VO-6", "vlm", true)).await;
@@ -786,9 +788,8 @@ async fn vo6_correct_true_on_a_vlm_row_rides_16s_lane_unchanged() {
 async fn vo7_a_meta_pages_marker_disagreement_refuses_named() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_PAGES", "2") };
-    unsafe { std::env::set_var("VLM_STUB_META_PAGES", "3") }; // markers=1, meta says 3
+    knob("VLM_STUB_PAGES", "2");
+    knob("VLM_STUB_META_PAGES", "3"); // markers=1, meta says 3
     let (status, resp) = post_document(
         &s.state,
         document_body(&fixture("table.pdf"), "VO-7", "vlm", false),
@@ -810,8 +811,7 @@ async fn vo7_a_meta_pages_marker_disagreement_refuses_named() {
 async fn vo7_the_kernel_bounds_a_tools_stderr() {
     let s = server();
     let (_env, _stub) = stub_env();
-    // SAFETY: under ENV_LOCK.
-    unsafe { std::env::set_var("VLM_STUB_BIGSTDERR", "1") };
+    knob("VLM_STUB_BIGSTDERR", "1");
     let (status, resp) = post_document(
         &s.state,
         document_body(&fixture("table.pdf"), "VO-7-stderr", "vlm", false),

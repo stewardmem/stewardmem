@@ -61,6 +61,7 @@ struct TextGate {
     caller: Option<String>,
     named: Vec<String>,
     topics: bool,
+    titles: bool,
 }
 
 impl TextGate {
@@ -72,6 +73,9 @@ impl TextGate {
             caller: principal_to_owner(principal),
             named: Vec::new(),
             topics: false,
+            titles: principal
+                .as_ref()
+                .is_some_and(crate::auth::principals::is_surface),
         };
         if let Some(caller) = principal {
             let conn = pool.get().map_err(HandlerError::db_down)?;
@@ -435,8 +439,9 @@ pub async fn get_memory(
         // the meta overlay rides the same seam (raw owner already
         // decided `redact` above).
         let signer = signer.as_ref().map(|(did, sk)| (did.as_str(), sk));
+        let row = sanitize_ump_row_for_read(row);
         let mut rec = ump::emit_record(
-            &sanitize_ump_row_for_read(row),
+            &row,
             "global",
             &json!([]),
             &serde_json::Value::Array(relations_for_chunk(&conn, rid)?),
@@ -445,6 +450,9 @@ pub async fn get_memory(
             &superseded,
             signer,
         );
+        if redact && text_gate.titles {
+            rec = ump::show_title(rec, row["title"].as_str(), &gate_principal, signer);
+        }
         if pii {
             rec = ump::mask_personal_data(rec, &gate_principal, signer);
         }
@@ -606,8 +614,9 @@ pub async fn recall(
                 .or_else(|| meta.owner.clone());
             let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, r.id)?;
+            let row = sanitize_ump_row_for_read(row);
             let mut record = ump::emit_record(
-                &sanitize_ump_row_for_read(row),
+                &row,
                 domain,
                 &json!([]),
                 &serde_json::Value::Array(relations_for_chunk(&conn, r.id)?),
@@ -616,6 +625,9 @@ pub async fn recall(
                 &superseded,
                 signer,
             );
+            if redact && text_gate.titles {
+                record = ump::show_title(record, row["title"].as_str(), &reader, signer);
+            }
             if pii {
                 record = ump::mask_personal_data(record, &reader, signer);
             }

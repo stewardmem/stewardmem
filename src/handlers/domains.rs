@@ -5,7 +5,7 @@
 //! file is the protocol adapter — parse → gate → `spawn_blocking` → core
 //! call → typed-error mapping → response — plus the two pieces that are NOT
 //! storage and therefore stay: the FILESYSTEM orchestration (the multi-db
-//! census's per-file open loop, the import's temp-write/atomic-rename) and
+//! census's per-file open loop, the import's temp-write/link) and
 //! the registry/pool-authority calls (`register`, `pool_for`), which never
 //! cross the service boundary. Every mutation is Admin-gated + hash-chained
 //! into the audit.
@@ -485,12 +485,13 @@ async fn receive_import(
 /// after validation; never echo raw content in error messages"):
 /// - Target domain must NOT already exist on disk (no overwrite of live data).
 /// - Domain name validated before the file is written (path-traversal proof).
-/// - Bytes are written to a temp path and atomically renamed, then opened.
+/// - Bytes are written to a temp path, checked, given the domain's name only if
+///   that is still free, then opened.
 ///
 /// Returns 201 with `{ "name": ..., "imported": true, "bytes": N }`.
 ///
 /// Ceiling (honest): the import path embeds NO storage logic — its
-/// duties are the magic-header check, the filesystem write/rename, and the
+/// duties are the magic-header check, the filesystem write/link, and the
 /// registry `register` (pool authority), all of which stay at the handler by
 /// the layer law. The surface is converged: zero embedded statements remain
 /// in this file to move.
@@ -521,15 +522,18 @@ pub async fn import_domain(
     let final_path = layout.domain_db(&name).map_err(|_| {
         HandlerError::bad_request("domain_invalid", format!("invalid domain: {name}"))
     })?;
-    if final_path.exists() {
-        return Err(HandlerError::bad_request_with(
+    let taken = || {
+        HandlerError::bad_request_with(
             "domain_exists",
             "target domain already has a DB; delete it first",
             serde_json::json!({ "path": final_path.display().to_string() }),
-        ));
+        )
+    };
+    if final_path.exists() {
+        return Err(taken());
     }
 
-    // Atomic write: temp file in the SAME dir (same filesystem → atomic rename
+    // Atomic write: temp file in the SAME dir (same filesystem → atomic link
     // on POSIX), under a name of its own, 0600 from its first byte, and gone
     // on every way out of here.
     let temp_path = final_path.with_extension(crate::backup::unique_name("db-", ".importing"));
@@ -540,7 +544,7 @@ pub async fn import_domain(
     let temp = crate::backup::PrivateFile::create(temp_path)
         .map_err(|e| HandlerError::internal(format!("write import: {e}")))?;
     let n = receive_import(body, temp.path()).await?;
-    // Looked at before it takes the domain's name: from the rename on, the
+    // Looked at before it takes the domain's name: from then on, the
     // kernel's own connections open it.
     let vetted = temp.path().to_path_buf();
     tokio::task::spawn_blocking(move || crate::service::domains_admin::vet_import(&vetted))
@@ -559,9 +563,14 @@ pub async fn import_domain(
                 ),
             }
         })?;
-    std::fs::rename(temp.path(), &final_path)
-        .map_err(|e| HandlerError::internal(format!("rename import: {e}")))?;
-    // The imported DB joins the 0600 family at creation — the rename landed
+    // A link and not a rename: a rename would replace a domain that took this
+    // name while the body was read. The temp name goes when `temp` drops.
+    std::fs::hard_link(temp.path(), &final_path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => taken(),
+        _ => HandlerError::internal(format!("place import: {e}")),
+    })?;
+    drop(temp);
+    // The imported DB joins the 0600 family at creation — the link landed
     // bytes that never passed the registry's own mode enforcement.
     crate::server::bootstrap::enforce_private_mode(&final_path);
 
@@ -581,7 +590,7 @@ pub async fn import_domain(
 
     super::ump_ops::publish(&state, "remember", super::ump_ops::MANY);
     // The import's evidence row lands IN the imported store: an entire
-    // corpus was just replaced by a file rename, and until now that act
+    // corpus was just placed by a file link, and until now that act
     // wrote zero chain rows (the register's domain-lifecycle audit row —
     // import half). Best-effort failure of the row is impossible-by-shape
     // (record returns Option); a store that refuses the row still imports,

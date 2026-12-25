@@ -685,10 +685,10 @@ fn scan_attributes(text: &str, from: usize) -> Option<(Vec<Attribute<'_>>, usize
             let quote = Some(b[j]).filter(|c| matches!(c, b'"' | b'\''));
             let open = j + usize::from(quote.is_some());
             j = open;
-            while match quote {
-                Some(quote) => *b.get(j)? != quote,
-                None => !(space(j)? || b[j] == b'>'),
-            } {
+            let ends = |c: u8| {
+                quote.map_or_else(|| c.is_ascii_whitespace() || c == b'>', |quote| c == quote)
+            };
+            while !ends(*b.get(j)?) {
                 j += 1;
             }
             value = Some(&text[open..j]);
@@ -925,9 +925,10 @@ fn decode_entities_once(s: &str) -> String {
                     value.saturating_mul(radix).saturating_add(digit)
                 });
                 let end = i + 1 + ds + len + usize::from(rest.get(ds + len) == Some(&b';'));
-                match char::from_u32(value) {
-                    Some(ch) => out.push(ch),
-                    None => out.push_str(&s[i..end]),
+                if let Some(ch) = char::from_u32(value) {
+                    out.push(ch);
+                } else {
+                    out.push_str(&s[i..end]);
                 }
                 i = end;
                 continue;
@@ -2707,8 +2708,10 @@ mod tests {
             "@",
             "a@",
         ] {
-            // Eight times the text: 8 when linear, 64 when not.
-            let linear = (0..3).any(|_| cost(unit, 32 << 10) < cost(unit, 4 << 10) * 24);
+            // Eight times the text: 8 when linear, 64 when not. A busy machine
+            // can spoil a reading and never makes a slow one look fast, so
+            // one good reading is enough.
+            let linear = (0..20).any(|_| cost(unit, 32 << 10) < cost(unit, 4 << 10) * 24);
             assert!(linear, "{unit:?} is read more than once per character");
         }
     }

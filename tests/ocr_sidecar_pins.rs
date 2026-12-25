@@ -182,7 +182,6 @@ fn vision_lock() -> &'static Mutex<()> {
 struct VisionEnv {
     _guard: MutexGuard<'static, ()>,
     saved_bridge: Option<String>,
-    saved_record: Option<String>,
     /// The stub's home: held alive for the run's whole body (dropping it
     /// deletes the stub before the route probes it — measured).
     _dir: Option<tempfile::TempDir>,
@@ -193,10 +192,6 @@ impl Drop for VisionEnv {
         match &self.saved_bridge {
             Some(v) => unsafe { std::env::set_var("BRAIN_VISION_BRIDGE", v) },
             None => unsafe { std::env::remove_var("BRAIN_VISION_BRIDGE") },
-        }
-        match &self.saved_record {
-            Some(v) => unsafe { std::env::set_var("OCR_STUB_RECORD", v) },
-            None => unsafe { std::env::remove_var("OCR_STUB_RECORD") },
         }
     }
 }
@@ -209,14 +204,12 @@ fn stub_env(reply: &str) -> (VisionEnv, PathBuf) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::TempDir::new().expect("stub dir");
     let stub = write_stub(dir.path(), reply);
-    let record = dir.path().join("request-record.json");
+    let record = dir.path().join("shell-vision-stub.request");
     let env = VisionEnv {
         saved_bridge: std::env::var("BRAIN_VISION_BRIDGE").ok(),
-        saved_record: std::env::var("OCR_STUB_RECORD").ok(),
         _guard: guard,
         _dir: Some(dir),
     };
-    unsafe { std::env::set_var("OCR_STUB_RECORD", &record) };
     unsafe { std::env::set_var("BRAIN_VISION_BRIDGE", stub.to_str().expect("utf8 stub")) };
     (env, record)
 }
@@ -231,12 +224,10 @@ fn missing_env() -> VisionEnv {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env = VisionEnv {
         saved_bridge: std::env::var("BRAIN_VISION_BRIDGE").ok(),
-        saved_record: std::env::var("OCR_STUB_RECORD").ok(),
         _guard: guard,
         _dir: None,
     };
     unsafe { std::env::set_var("BRAIN_VISION_BRIDGE", "/nonexistent/shell-vision") };
-    unsafe { std::env::remove_var("OCR_STUB_RECORD") };
     env
 }
 
@@ -248,12 +239,10 @@ fn absent_env() -> VisionEnv {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env = VisionEnv {
         saved_bridge: std::env::var("BRAIN_VISION_BRIDGE").ok(),
-        saved_record: std::env::var("OCR_STUB_RECORD").ok(),
         _guard: guard,
         _dir: None,
     };
     unsafe { std::env::remove_var("BRAIN_VISION_BRIDGE") };
-    unsafe { std::env::remove_var("OCR_STUB_RECORD") };
     env
 }
 
@@ -265,7 +254,7 @@ fn recorded_request(record: &std::path::Path) -> serde_json::Value {
 // ── the stub sidecar ─────────────────────────────────────────────────────────
 
 /// Write a one-shot stub sidecar: reads the request line, drains the PDF
-/// bytes, records the request line when OCR_STUB_RECORD names a file, and
+/// bytes, records the request line in the file beside it, and
 /// answers with `reply` (ONE JSON line; the `__ID__` token becomes the
 /// request's echoed id).
 fn write_stub(dir: &std::path::Path, reply: &str) -> PathBuf {
@@ -276,9 +265,7 @@ fn write_stub(dir: &std::path::Path, reply: &str) -> PathBuf {
          # is testable without macOS, deterministically.\n\
          IFS= read -r request_line\n\
          cat > /dev/null\n\
-         if [ -n \"${OCR_STUB_RECORD:-}\" ]; then\n\
-         \x20 printf '%s' \"$request_line\" > \"$OCR_STUB_RECORD\"\n\
-         fi\n\
+         printf '%s' \"$request_line\" > \"$0.request\"\n\
          req_id=$(printf '%s' \"$request_line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
          reply='__REPLY__'\n\
          printf '%s\\n' \"$reply\" | sed \"s/__ID__/$req_id/\"\n"

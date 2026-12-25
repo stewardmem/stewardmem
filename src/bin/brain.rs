@@ -6295,12 +6295,10 @@ fn cmd_key_list(args: &[String]) -> Result<(), String> {
 fn cmd_key_prune(args: &[String]) -> Result<(), String> {
     let (_positionals, flags) = parse_flags(args)?;
     let dir = key_dir(&flags);
-    let keep: usize = match flags.get("keep").and_then(|o| o.as_deref()) {
-        None => 1,
-        Some(raw) => raw
-            .parse()
-            .map_err(|_| format!("--keep takes a number, got '{raw}'"))?,
-    };
+    let raw = flags.get("keep").and_then(|o| o.as_deref()).unwrap_or("1");
+    let keep: usize = raw
+        .parse()
+        .map_err(|_| format!("--keep takes a number, got '{raw}'"))?;
     if !dir.exists() {
         println!("key dir {dir:?} does not exist; nothing to prune");
         return Ok(());

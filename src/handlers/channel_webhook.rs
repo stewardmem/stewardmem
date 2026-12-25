@@ -1366,31 +1366,48 @@ mod tests {
     /// Env-mutating tests serialize on this lock (the hostcalls posture:
     /// env reads are process-global). Poison-tolerant so a panicking sibling
     /// cannot cascade.
-    static CRANK_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn crank_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        CRANK_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+        crate::test_support::lock_env()
     }
 
     /// Set + restore one env var (SAFETY: single-threaded under the lock).
-    struct EnvGuard(&'static str);
+    /// What was there comes back: `PATH` is one of the names, and a test run
+    /// after a guard that only removed it had none.
+    struct EnvGuard(&'static str, Option<std::ffi::OsString>);
     impl EnvGuard {
         fn set(name: &'static str, value: &str) -> EnvGuard {
-            // SAFETY: single-threaded under CRANK_ENV_LOCK.
+            let guard = EnvGuard(name, std::env::var_os(name));
+            // SAFETY: the crate-wide env lock is held.
             unsafe { std::env::set_var(name, value) };
-            EnvGuard(name)
+            guard
         }
         fn remove(name: &'static str) -> EnvGuard {
-            // SAFETY: single-threaded under CRANK_ENV_LOCK.
+            let guard = EnvGuard(name, std::env::var_os(name));
+            // SAFETY: the crate-wide env lock is held.
             unsafe { std::env::remove_var(name) };
-            EnvGuard(name)
+            guard
         }
     }
     impl Drop for EnvGuard {
         fn drop(&mut self) {
-            // SAFETY: single-threaded under CRANK_ENV_LOCK.
-            unsafe { std::env::remove_var(self.0) };
+            // SAFETY: the crate-wide env lock is held.
+            unsafe {
+                if let Some(value) = self.1.take() {
+                    std::env::set_var(self.0, value);
+                } else {
+                    std::env::remove_var(self.0);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn an_env_guard_puts_back_what_was_there() {
+        let _g = crank_env_lock();
+        let before = std::env::var_os("PATH");
+        assert!(before.is_some());
+        drop(EnvGuard::set("PATH", "/nowhere"));
+        assert_eq!(std::env::var_os("PATH"), before);
     }
 
     /// macOS Sonoma+ gives freshly-written executables a

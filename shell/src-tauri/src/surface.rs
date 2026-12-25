@@ -277,15 +277,30 @@ impl Settings {
     }
 }
 
+const FIRST: Settings = Settings {
+    intents: true,
+    find: true,
+    text: false,
+    full_answers: false,
+};
+const NOTHING: Settings = Settings {
+    intents: false,
+    find: false,
+    text: false,
+    full_answers: false,
+};
+
+/// What the person chose. A file that is there but cannot be read may have
+/// said "off", so it turns nothing on.
 pub(crate) fn settings_in(data: &Path) -> Settings {
-    read_capped(&data.join(SETTINGS_FILE), MAX_SETTINGS_BYTES)
+    let file = data.join(SETTINGS_FILE);
+    if fs::symlink_metadata(&file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return FIRST;
+    }
+    read_capped(&file, MAX_SETTINGS_BYTES)
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Settings {
-            intents: true,
-            find: true,
-            text: false,
-            full_answers: false,
-        })
+        .unwrap_or(NOTHING)
 }
 
 pub(crate) fn save(data: &Path, settings: Settings) -> Result<(), String> {
