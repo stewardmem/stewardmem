@@ -427,8 +427,9 @@ that stream (a dropped event is healed by the manifest), and once an hour.
 The stream reconnects after one second, doubling to thirty; a `revoked`
 frame ends it. After a restart on another port the copy goes on with the kernel
 that runs now and syncs at once, and after a new token as soon as the kernel
-accepts it (**What StewardMem is doing**). Once the copy is stopped, the loop ends
-at its next wake.
+accepts it (**What StewardMem is doing**). After every sync, also one with
+nothing to write, the page is told (`mirror://synced`) and its "last synced"
+line follows. Once the copy is stopped, the loop ends at its next wake.
 
 Both bundles declare Markdown (`net.daringfireball.markdown`, `.md`) with
 the role Viewer and the rank Alternate: StewardMem is offered under Open

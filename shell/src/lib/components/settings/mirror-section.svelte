@@ -2,7 +2,6 @@
 	import { m } from '$paraglide/messages.js';
 	import { onMount } from 'svelte';
 	import { ask, native } from '#lib/shell/native.js';
-	import { jobs } from '#lib/shell/jobs.svelte.js';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 
 	type Last = { at: number; withheld: number; unwritten: number };
@@ -17,8 +16,6 @@
 	const count = (n: number): string => new Intl.NumberFormat(currentLocaleCode()).format(n);
 	const clock = (at: number): string =>
 		new Date(at * 1000).toLocaleTimeString(currentLocaleCode(), { hour: '2-digit', minute: '2-digit' });
-
-	const finished = $derived(jobs.newest('mirror')?.finished_at ?? 0);
 
 	async function refresh(): Promise<void> {
 		status = await native<Status>('mirror_status');
@@ -56,11 +53,22 @@
 			await refresh();
 		});
 
-	$effect(() => {
-		if (finished > 0) void refresh();
+	onMount(() => {
+		let gone = false;
+		let stopHearing = () => {};
+		void (async () => {
+			if ('__TAURI_INTERNALS__' in window) {
+				const { listen } = await import('@tauri-apps/api/event');
+				stopHearing = await listen('mirror://synced', () => void refresh()).catch(() => () => {});
+			}
+			if (gone) stopHearing();
+			else await refresh();
+		})();
+		return () => {
+			gone = true;
+			stopHearing();
+		};
 	});
-
-	onMount(refresh);
 </script>
 
 {#if status}

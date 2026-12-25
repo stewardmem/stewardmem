@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::deep_link::is_uuid;
 use crate::grants::{self, Kind, Store};
@@ -842,12 +842,14 @@ pub fn follow_folder(
     gate: Gate,
     tx: Sender<Nudge>,
     rx: &mpsc::Receiver<Nudge>,
+    told: impl Fn(),
 ) {
     let index = dirs.index.clone();
     let kept = move || kernel().filter(|_| fs::symlink_metadata(&index).is_ok());
     follow_while(kept, gate, tx, rx, |kernel| {
-        if let Err(code) = sync_now(kernel, dirs) {
-            eprintln!("brain-shell: the copy was not synced: {code}");
+        match sync_now(kernel, dirs) {
+            Ok(_) => told(),
+            Err(code) => eprintln!("brain-shell: the copy was not synced: {code}"),
         }
         None
     });
@@ -978,16 +980,30 @@ fn start(app: &AppHandle, channel: &str, kick: bool) {
     let ticket = Ticket::now(&jobs::STREAMS);
     let trusted = app.clone();
     let gate = Gate::new(ticket, move |port| crate::trust::answers(&trusted, port));
-    copy_on(&COPYING, kernel, dirs, gate, kick);
+    let page = app.clone();
+    copy_on(&COPYING, kernel, dirs, gate, kick, move || {
+        if let Err(error) = page.emit(SYNCED, ()) {
+            eprintln!("mirror_emit_failed: {error}");
+        }
+    });
 }
 
-pub(crate) fn copy_on(seat: &'static Seat, kernel: Kernel, dirs: Dirs, gate: Gate, kick: bool) {
+const SYNCED: &str = "mirror://synced";
+
+pub(crate) fn copy_on(
+    seat: &'static Seat,
+    kernel: Kernel,
+    dirs: Dirs,
+    gate: Gate,
+    kick: bool,
+    told: impl Fn() + Send + 'static,
+) {
     let ticket = gate.ticket;
     let Some((tx, rx)) = seat.seat(kernel, &dirs.index, kick, ticket) else {
         return;
     };
     std::thread::spawn(move || {
-        follow_folder(|| seat.kernel(), &dirs, gate, tx, &rx);
+        follow_folder(|| seat.kernel(), &dirs, gate, tx, &rx, told);
         seat.leave(&ticket);
     });
 }
