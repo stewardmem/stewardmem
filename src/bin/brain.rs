@@ -9555,6 +9555,8 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         let policy: Option<String> = conn
             .query_row(
                 "SELECT content FROM knowledge WHERE source = ?1
+                   AND valid_to IS NULL AND flagged = 0
+                   AND (expires_at IS NULL OR expires_at >= unixepoch())
                  ORDER BY id DESC LIMIT 1",
                 [brain_server::kb::COMPLAINT_POLICY_SOURCE],
                 |r| r.get::<_, String>(0),
@@ -9563,9 +9565,10 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("read complaints policy: {e}"))?;
         let Some(policy_md) = policy else {
             return Err(
-                "no published complaints policy (knowledge.source = 'complaint_policy'): \
-                 publish one before building status pages — their footer links \
-                 the how-to-complain page"
+                "no published complaints policy (knowledge.source = 'complaint_policy') that \
+                 is current: publish one, or release a quarantined one with \
+                 POST /quarantine/{id}/release, before building status pages — their \
+                 footer links the how-to-complain page"
                     .into(),
             );
         };
