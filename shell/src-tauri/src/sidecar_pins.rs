@@ -2104,7 +2104,7 @@ fn the_port_survey_skips_strangers_and_finds_a_leftover() {
         .port();
 
     let (program, program_thread, seen) = stub_capture(&["HTTP/1.1 404 Not Found\r\n\r\n"]);
-    let (other_kernel, other_thread, _) = stub_capture(&[HEALTH, DENIED]);
+    let (other_kernel, other_thread, _) = stub_capture(&[HEALTH, DENIED, HEALTH]);
     let found = sidecar::survey_own_ports(
         &[program, other_kernel, free],
         Some(&external("our-bearer")),

@@ -998,6 +998,42 @@ fn a_kernel_an_older_app_left_behind_is_waited_for_and_its_port_used_again() {
 }
 
 #[test]
+fn a_kernel_that_ends_while_it_is_asked_leaves_its_port_free() {
+    let start = StoreStart::new("start-ends", "");
+    let ended = Arc::new(AtomicBool::new(false));
+    let (answer, end) = (versioned("1.0.0", "1.0.0"), ended.clone());
+    let leftover = Listener::on(
+        0,
+        Arc::new(move |_, line| {
+            let began = Instant::now();
+            while nonce_in(line).is_some()
+                && !end.load(Ordering::SeqCst)
+                && began.elapsed() < Duration::from_secs(5)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            answer(line)
+        }),
+    );
+    let (port, seen) = (leftover.port, leftover.seen.clone());
+    let ends = std::thread::spawn(move || {
+        let asked = || {
+            let seen = seen.lock().expect("log");
+            seen.iter().any(|(_, head)| nonce_in(head).is_some())
+        };
+        let began = Instant::now();
+        while !asked() && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(leftover);
+        ended.store(true, Ordering::SeqCst);
+    });
+    let (dto, used) = start.on(&[port]);
+    ends.join().expect("it ended");
+    assert_eq!((dto.state.as_str(), used), ("started", port), "{dto:?}");
+}
+
+#[test]
 fn a_port_lost_after_the_survey_costs_one_try_and_shows_no_bearer() {
     let (lost, free) = (free_port(), free_port());
     let marker = std::env::temp_dir().join(format!("brain-proof-lost-{}", std::process::id()));

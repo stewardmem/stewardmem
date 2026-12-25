@@ -2443,6 +2443,11 @@ pub(crate) fn survey_own_ports(ports: &[u16], bearer: Option<&Bearer>) -> OwnPor
             {
                 found.leftover = Some(port);
             }
+            ProbeOutcome::Probe(_) | ProbeOutcome::Inconsistent { .. }
+                if probe(port, timeout) == ProbeOutcome::NotRunning =>
+            {
+                found.free.push(port);
+            }
             _ => {}
         }
     }
