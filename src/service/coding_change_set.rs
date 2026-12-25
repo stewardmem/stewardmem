@@ -88,6 +88,28 @@ pub struct ChangeSetBody {
     pub job: Option<String>,
 }
 
+impl ChangeSetBody {
+    pub(crate) fn added_text(&self) -> (String, bool) {
+        let mut text: String = self
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (mut sections, mut binary) = (0, false);
+        for line in self.diff.lines() {
+            if let Some(added) = line.strip_prefix('+') {
+                text.push('\n');
+                text.push_str(added);
+            }
+            sections += usize::from(line.starts_with("diff --git "));
+            binary |= line == "GIT binary patch";
+        }
+        let whole = !self.diff_truncated && !binary && sections >= self.files.len();
+        (text, whole)
+    }
+}
+
 fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
     git_os(dir, &args)
@@ -312,21 +334,8 @@ pub fn file_change_set(
     // added lines without their `+` marker (inside the JSON body newlines
     // are escaped, and the marker glued to a word hides it from the screen).
     let parsed: ChangeSetBody = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    let mut screened: String = parsed
-        .files
-        .iter()
-        .map(|f| f.path.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    for line in parsed.diff.lines() {
-        if let Some(added) = line.strip_prefix('+')
-            && !line.starts_with("+++")
-        {
-            screened.push('\n');
-            screened.push_str(added);
-        }
-    }
-    if crate::screen::screen(&screened, &title) == crate::screen::ScreenResult::Reject {
+    if crate::screen::screen(&parsed.added_text().0, &title) == crate::screen::ScreenResult::Reject
+    {
         return Err(
             "the change set holds text the injection screen refuses; nothing was filed".to_owned(),
         );

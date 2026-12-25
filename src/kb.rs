@@ -13,6 +13,7 @@
 //! strip. Superseded articles emit redirect pages to their survivor, reusing
 //! the existing `supersedes` evidence chain.
 
+use crate::service::gate::ArticleHold;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -135,6 +136,38 @@ fn sections(body: &str) -> Vec<(String, String)> {
     }
     out.retain(|(_, text)| !text.trim().is_empty());
     out
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PolicyPick {
+    pub current: Option<(i64, String)>,
+    pub passed_over: Vec<(i64, &'static str)>,
+}
+
+pub fn pick_complaint_policy(conn: &Connection) -> rusqlite::Result<PolicyPick> {
+    let mut stmt = conn.prepare(
+        "SELECT id, content, valid_to IS NOT NULL, COALESCE(expires_at < unixepoch(), 0),
+                flagged != 0
+           FROM knowledge WHERE source = ?1 ORDER BY id DESC",
+    )?;
+    let mut rows = stmt.query([COMPLAINT_POLICY_SOURCE])?;
+    let mut passed_over = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        match ArticleHold::of(row.get(2)?, row.get(3)?, row.get(4)?) {
+            Some(hold) => passed_over.push((id, hold.word())),
+            None => {
+                return Ok(PolicyPick {
+                    current: Some((id, row.get(1)?)),
+                    passed_over,
+                });
+            }
+        }
+    }
+    Ok(PolicyPick {
+        current: None,
+        passed_over,
+    })
 }
 
 /// Render the published complaints policy into the public how-to-complain
@@ -287,6 +320,7 @@ pub fn collect_articles(conn: &Connection) -> rusqlite::Result<KbCollect> {
                 origin, content_hash
          FROM knowledge
          WHERE kcs_state = 'published' AND valid_to IS NULL AND public_slug IS NOT NULL
+           AND flagged = 0 AND (expires_at IS NULL OR expires_at >= unixepoch())
          ORDER BY public_slug",
     )?;
     let rows: Vec<KbArticle> = stmt
@@ -404,12 +438,15 @@ pub struct KbTranslation {
 
 /// Collect APPROVED translations for published articles, sanitized through
 /// the same strict seam as the source articles. Deterministic order.
-pub fn collect_translations(conn: &Connection) -> rusqlite::Result<Vec<KbTranslation>> {
+pub fn collect_translations(
+    conn: &Connection,
+) -> rusqlite::Result<(Vec<KbTranslation>, Vec<ArticleLocale>)> {
     let mut stmt = conn.prepare(
         "SELECT t.knowledge_id, t.locale, t.title, t.body_md
          FROM kcs_translations t JOIN knowledge k ON k.id = t.knowledge_id
          WHERE t.state = 'approved' AND k.kcs_state = 'published'
            AND k.valid_to IS NULL AND k.public_slug IS NOT NULL
+           AND k.flagged = 0 AND (k.expires_at IS NULL OR k.expires_at >= unixepoch())
          ORDER BY t.knowledge_id, t.locale",
     )?;
     let rows = stmt
@@ -422,16 +459,24 @@ pub fn collect_translations(conn: &Connection) -> rusqlite::Result<Vec<KbTransla
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, locale, title, body)| KbTranslation {
+    let mut kept = Vec::new();
+    let mut left_out = Vec::new();
+    for (id, locale, title, body) in rows {
+        if crate::screen::screen(&body, &title) != crate::screen::ScreenResult::Clean {
+            left_out.push((id, locale));
+            continue;
+        }
+        kept.push(KbTranslation {
             knowledge_id: id,
             locale,
             title: sanitize_public(&title),
             body_md: sanitize_public(&body),
-        })
-        .collect())
+        });
+    }
+    Ok((kept, left_out))
 }
+
+pub type ArticleLocale = (i64, String);
 
 fn hreflang_head(
     slug: &str,
@@ -833,9 +878,20 @@ pub fn manifest_json(files: &BTreeMap<String, String>) -> String {
 /// operator key the mark is present but visibly unsigned (the documented
 /// degradation; `provenance::verify` refuses it).
 pub fn sealed_manifest_json(files: &BTreeMap<String, String>, now: i64) -> String {
+    sealed_manifest(files, &BTreeMap::new(), now)
+}
+
+fn sealed_manifest(
+    files: &BTreeMap<String, String>,
+    withdrawn: &BTreeMap<String, String>,
+    now: i64,
+) -> String {
     let body: serde_json::Value =
         serde_json::from_str(&manifest_json(files)).unwrap_or(serde_json::json!({}));
     let mut sealed = body;
+    if !withdrawn.is_empty() {
+        sealed[WITHDRAWN] = serde_json::json!(withdrawn);
+    }
     crate::provenance::attach_aigen(&mut sealed, now);
     serde_json::to_string_pretty(&sealed).unwrap_or_else(|_| "{}".into())
 }
@@ -853,23 +909,190 @@ pub fn write_artifact_at(
     files: &BTreeMap<String, String>,
     now: i64,
 ) -> std::io::Result<usize> {
+    let site = write_site(out_dir, files, &[], now)?;
+    match site.refusal() {
+        Some(why) => Err(std::io::Error::other(why)),
+        None => Ok(site.written),
+    }
+}
+
+const WITHDRAWN: &str = "withdrawn";
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MANIFEST_PAGES: usize = 100_000;
+const MAX_PAGE_PATH: usize = 512;
+const MAX_OLD_PAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct SiteWrite {
+    pub written: usize,
+    pub removed: Vec<String>,
+    pub left: Vec<String>,
+}
+
+impl SiteWrite {
+    pub fn refusal(&self) -> Option<String> {
+        (!self.left.is_empty()).then(|| {
+            format!(
+                "the rest of the site is written, but these files are no longer part of it and \
+                 were not removed: {}. Remove them yourself, then build again",
+                self.left.join(", ")
+            )
+        })
+    }
+}
+
+pub fn write_site(
+    out_dir: &Path,
+    files: &BTreeMap<String, String>,
+    once_public: &[String],
+    now: i64,
+) -> std::io::Result<SiteWrite> {
+    let earlier = pages_of_the_last_build(out_dir).map_err(|why| {
+        std::io::Error::other(format!(
+            "{} {why}, so it does not say which pages are old. Nothing was written or removed: \
+             build into an empty folder, or move that file away and build again",
+            out_dir.join(MANIFEST_NAME).display()
+        ))
+    })?;
+    let mut site = SiteWrite::default();
+    let mut withdrawn = BTreeMap::new();
+    for (path, digest) in &earlier {
+        if files.contains_key(path) {
+            continue;
+        }
+        let Some(meta) = standing_page(out_dir, path)? else {
+            continue;
+        };
+        let page = out_dir.join(path);
+        if meta.is_file()
+            && meta.len() <= MAX_OLD_PAGE_BYTES
+            && sha256_hex(&std::fs::read(&page)?) == *digest
+        {
+            std::fs::remove_file(&page)?;
+            site.removed.push(path.clone());
+        } else {
+            withdrawn.insert(path.clone(), digest.clone());
+            site.left
+                .push(format!("{path} (changed since it was built)"));
+        }
+    }
+    for path in once_public {
+        if !files.contains_key(path)
+            && !earlier.contains_key(path)
+            && standing_page(out_dir, path)?.is_some()
+        {
+            site.left
+                .push(format!("{path} (not named by the last build)"));
+        }
+    }
     std::fs::create_dir_all(out_dir)?;
     let articles_dir = out_dir.join("articles");
     std::fs::create_dir_all(&articles_dir)?;
-    let mut n = 0;
     for (path, content) in files {
         let dest = out_dir.join(path);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(dest, content)?;
-        n += 1;
     }
     std::fs::write(
         out_dir.join(MANIFEST_NAME),
-        sealed_manifest_json(files, now),
+        sealed_manifest(files, &withdrawn, now),
     )?;
-    Ok(n + 1)
+    site.written = files.len() + 1;
+    Ok(site)
+}
+
+pub fn holds_a_build(out_dir: &Path, once_public: &[String]) -> bool {
+    std::fs::symlink_metadata(out_dir.join(MANIFEST_NAME)).is_ok()
+        || once_public
+            .iter()
+            .any(|path| matches!(standing_page(out_dir, path), Ok(Some(_))))
+}
+
+pub fn once_public_pages(conn: &Connection, locales: &[String]) -> rusqlite::Result<Vec<String>> {
+    let texts = |sql: &str| -> rusqlite::Result<Vec<String>> {
+        conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
+    };
+    let mut slugs = texts("SELECT public_slug FROM knowledge WHERE public_slug IS NOT NULL")?;
+    for asked in
+        texts("SELECT content FROM proposals WHERE kind = 'kcs_publish' AND status = 'approved'")?
+    {
+        let asked: serde_json::Value = serde_json::from_str(&asked).unwrap_or_default();
+        slugs.extend(asked["public_slug"].as_str().map(String::from));
+    }
+    let mut folders = texts("SELECT DISTINCT locale FROM kcs_translations")?;
+    folders.extend_from_slice(locales);
+    folders.retain(|locale| locale_matches_cli_contract(locale));
+    folders.push("articles".into());
+    let mut pages = std::collections::BTreeSet::new();
+    for slug in slugs.iter().filter(|slug| is_valid_slug(slug)) {
+        for folder in &folders {
+            pages.insert(format!("{folder}/{slug}.html"));
+        }
+    }
+    Ok(pages
+        .into_iter()
+        .filter(|page| is_page_path(page))
+        .collect())
+}
+
+fn is_page_path(path: &str) -> bool {
+    path.len() <= MAX_PAGE_PATH
+        && path.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| (b == b' ' || b.is_ascii_graphic()) && b != b'\\')
+        })
+}
+
+fn standing_page(out_dir: &Path, path: &str) -> std::io::Result<Option<std::fs::Metadata>> {
+    use std::io::ErrorKind;
+    let mut at = out_dir.to_path_buf();
+    let mut found = None;
+    for part in path.split('/') {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => return Ok(Some(meta)),
+            Ok(meta) => found = Some(meta),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
+}
+
+fn pages_of_the_last_build(out_dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = out_dir.join(MANIFEST_NAME);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("cannot be read ({e})")),
+    };
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return Err("is not a plain file of a size that a build writes".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot be read ({e})"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("cannot be read ({e})"))?;
+    if !manifest["files"].is_object() || !crate::provenance::is_from_this_operator(&manifest) {
+        return Err("was not written by this brain-server, or was changed since".into());
+    }
+    let mut pages = BTreeMap::new();
+    for field in ["files", WITHDRAWN] {
+        for (page, digest) in manifest[field].as_object().into_iter().flatten() {
+            match digest.as_str() {
+                Some(digest) if is_page_path(page) && pages.len() < MAX_MANIFEST_PAGES => {
+                    pages.insert(page.clone(), digest.to_string());
+                }
+                _ => return Err("names a file that a build does not write".into()),
+            }
+        }
+    }
+    Ok(pages)
 }
 
 /// Wall-clock seconds — the KB build's only clock read (the provenance
@@ -1414,6 +1637,65 @@ mod tests {
         assert!(dir.join("articles/art.html").exists());
         assert_eq!(n, files.len() + 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_newest_current_complaints_policy_is_picked() {
+        let conn = db();
+        assert_eq!(
+            pick_complaint_policy(&conn).expect("pick"),
+            PolicyPick {
+                current: None,
+                passed_over: vec![]
+            }
+        );
+        for (id, change) in [
+            (1, "flagged = 0"),
+            (2, "expires_at = unixepoch() + 9999"),
+            (3, "valid_to = '2026-01-01 00:00:00'"),
+            (4, "expires_at = 1000"),
+            (5, "flagged = 1"),
+        ] {
+            conn.execute_batch(&format!(
+                "INSERT INTO knowledge(id, content, source, content_hash)
+                 VALUES ({id}, 'policy {id}', 'complaint_policy', 'policy-{id}');
+                 UPDATE knowledge SET {change} WHERE id = {id}"
+            ))
+            .expect("a policy");
+        }
+        let newer = vec![(5, "quarantined"), (4, "expired"), (3, "superseded")];
+        assert_eq!(
+            pick_complaint_policy(&conn).expect("pick"),
+            PolicyPick {
+                current: Some((2, "policy 2".into())),
+                passed_over: newer
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_path_stays_inside_the_site() {
+        for path in ["index.html", "articles/a.html", "zh-Hant/a-1.html"] {
+            assert!(is_page_path(path), "{path}");
+        }
+        let long = "a".repeat(MAX_PAGE_PATH + 1);
+        for path in [
+            "",
+            "/",
+            "/etc/passwd",
+            "..",
+            "../a",
+            "a/../b",
+            "./a",
+            "a//b",
+            "a/",
+            "a\\b",
+            "a\u{1b}[2J",
+            "a\0b",
+            &long,
+        ] {
+            assert!(!is_page_path(path), "{path:?}");
+        }
     }
 
     // ── The public case-status artifact.

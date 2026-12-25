@@ -740,6 +740,18 @@ pub(crate) fn propose_translation(
     Ok(conn.last_insert_rowid())
 }
 
+#[derive(Debug)]
+pub(crate) enum TranslationRefusal {
+    Quarantined,
+    Invalid(String),
+}
+
+impl From<rusqlite::Error> for TranslationRefusal {
+    fn from(error: rusqlite::Error) -> Self {
+        TranslationRefusal::Invalid(error.to_string())
+    }
+}
+
 /// The gate's sole promotion path for `kcs_translate`: parse the approved
 /// proposal's payload and upsert the per-locale row as `approved`, pinned to
 /// the source revision AT approval time (`based_revision`). Returns the
@@ -748,7 +760,7 @@ pub(crate) fn apply_translation_approval(
     tx: &Connection,
     content_json: &str,
     now: i64,
-) -> rusqlite::Result<i64> {
+) -> Result<i64, TranslationRefusal> {
     let v: serde_json::Value = serde_json::from_str(content_json)
         .map_err(|_| rusqlite::Error::InvalidParameterName("kcs_translate_content".into()))?;
     let knowledge_id = v
@@ -766,9 +778,10 @@ pub(crate) fn apply_translation_approval(
         .and_then(|x| x.as_str())
         .unwrap_or_default();
     if title.is_empty() || body_md.is_empty() {
-        return Err(rusqlite::Error::InvalidParameterName(
-            "translation_empty".into(),
-        ));
+        return Err(rusqlite::Error::InvalidParameterName("translation_empty".into()).into());
+    }
+    if crate::screen::screen(body_md, title) != crate::screen::ScreenResult::Clean {
+        return Err(TranslationRefusal::Quarantined);
     }
     let translator = v.get("translator").and_then(|x| x.as_str()).unwrap_or("");
     // Pin the revision the translation is based on — the CURRENT source hash
@@ -966,13 +979,15 @@ pub(crate) fn article_lifecycle_row(
 pub(crate) fn approve_article(
     conn: &Connection,
     id: i64,
-    freshness_review_due: i64,
-) -> rusqlite::Result<usize> {
+    now: i64,
+) -> Result<usize, crate::service::gate::KcsStateError> {
+    crate::service::gate::refuse_held_article(conn, id, now)?;
     conn.execute(
         "UPDATE knowledge SET kcs_state = 'approved', freshness_review_due = ?2
          WHERE id = ?1 AND kcs_state = 'draft'",
-        params![id, freshness_review_due],
+        params![id, now + KCS_FRESHNESS_SECS],
     )
+    .map_err(|e| crate::service::gate::KcsStateError::Failed(format!("state update failed: {e}")))
 }
 
 /// The content-health worklist: every article-carrying row with its open

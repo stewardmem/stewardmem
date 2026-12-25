@@ -9518,7 +9518,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Kind-dependent. Memory kinds promote to a knowledge row. A text that already is a record in the proposal's domain makes no second row: `chunk_id` names that record, which stays as it is (its owner, and whether it is superseded, expired or quarantined), and the approver is named beside its owner. `channel/template` (Caravel) CASes approved and DISPATCHES the governed send in the SAME tx — `{moved:true, enqueued:true, case_run_id, opened_case}` on dispatch, `{moved:false}` as the decided receipt when the proposal was already decided (replay- safe, never double-sends), or — only when the kernel's own gates still refuse (e.g. no standing consent for business-initiated contact) — 409 with the approval rolled back and nothing written. `coding_change_set` (a coding run's change set, filed only by the kernel at the run's end) APPLIES the set to the registered project's checkout through the rooted seam, the approval and one audit row per applied file in one transaction: `{id, status:"approved", kind:"coding_change_set", project, applied:[path]}`. Before any write it re-checks that the project is still registered, the run's worktree still digests to what was shown, the stored set names exactly the files the run changed, and the user's own file at each path is still the run's base. The bytes written are the staged blobs the digest covers. A miss refuses by name and writes nothing (400 coding_change_set_malformed · coding_project_unregistered · coding_change_set_path_unknown · coding_change_set_not_text; 409 coding_change_set_drift · coding_change_set_conflict · coding_change_set_workspace_gone · coding_change_set_unseen). A set whose preview was cut (`diff_truncated`) is refused as unseen: an approval applies only what the reviewer could read, and the run's copy is kept. A write that fails restores every file already written. */
+            /** @description Kind-dependent. Memory kinds promote to a knowledge row. A text that already is a record in the proposal's domain makes no second row: `chunk_id` names that record, which stays as it is (its owner, and whether it is superseded, expired or quarantined), and the approver is named beside its owner. `channel/template` (Caravel) CASes approved and DISPATCHES the governed send in the SAME tx — `{moved:true, enqueued:true, case_run_id, opened_case}` on dispatch, `{moved:false}` as the decided receipt when the proposal was already decided (replay- safe, never double-sends), or — only when the kernel's own gates still refuse (e.g. no standing consent for business-initiated contact) — 409 with the approval rolled back and nothing written. `coding_change_set` (a coding run's change set, filed only by the kernel at the run's end) APPLIES the set to the registered project's checkout through the rooted seam, the approval and one audit row per applied file in one transaction: `{id, status:"approved", kind:"coding_change_set", project, applied:[path]}`. Before any write it re-checks that the project is still registered, the run's worktree still digests to what was shown, the stored set names exactly the files the run changed, and the user's own file at each path is still the run's base. The bytes written are the staged blobs the digest covers. A miss refuses by name and writes nothing (400 coding_change_set_malformed · coding_project_unregistered · coding_change_set_path_unknown · coding_change_set_not_text; 409 coding_change_set_drift · coding_change_set_conflict · coding_change_set_workspace_gone · coding_change_set_unseen). A set whose preview was cut (`diff_truncated`) is refused as unseen: an approval applies only what the reviewer could read, and the run's copy is kept. A write that fails restores every file already written. `kcs_publish` moves the article to published. An article that is no longer current is refused by name, the proposal stays pending and nothing is written (409 kcs_article_quarantined, release it first with `POST /quarantine/{id}/release` · kcs_article_superseded · kcs_article_expired). A retract is never refused for these. `kcs_translate` writes the approved translation, unless the screen holds its title or text (409 kcs_translation_quarantined): the proposal stays pending and nothing is written. Change the text with `POST /proposals/{id}/edit`, or reject the proposal. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12372,7 +12372,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description translation_invalid (bounds | locale | missing article) */
+            /** @description translation_invalid (bounds | locale | missing article) · kcs_translation_quarantined when the screen holds the title or the text (nothing is filed: change it, then file it again) · input_rejected for the same text when the injection policy is `reject` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12422,7 +12422,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
-            /** @description Article is not in the draft state (or changed concurrently) */
+            /** @description Article is not in the draft state (or changed concurrently), or it is no longer current: `kcs_article_quarantined` (release it first with `POST /quarantine/{id}/release`), `kcs_article_superseded` or `kcs_article_expired`. Nothing is written. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12471,7 +12471,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
-            /** @description Article is not in the state the action requires */
+            /** @description Article is not in the state the action requires. For `action=publish` also when it is no longer current: `kcs_article_quarantined` (release it first with `POST /quarantine/{id}/release`), `kcs_article_superseded` or `kcs_article_expired`. A retract is never refused for these. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12507,6 +12507,15 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            /** @description The article is no longer current, so it has no public page: `kcs_article_quarantined` (release it first with `POST /quarantine/{id}/release`), `kcs_article_superseded` or `kcs_article_expired`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     opsShifts: {

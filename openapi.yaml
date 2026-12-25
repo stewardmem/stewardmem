@@ -2975,6 +2975,15 @@ paths:
             unseen: an approval applies only what the reviewer could read,
             and the run's copy is kept. A write that fails restores
             every file already written.
+            `kcs_publish` moves the article to published. An article that is no
+            longer current is refused by name, the proposal stays pending and
+            nothing is written (409 kcs_article_quarantined, release it first
+            with `POST /quarantine/{id}/release` · kcs_article_superseded ·
+            kcs_article_expired). A retract is never refused for these.
+            `kcs_translate` writes the approved translation, unless the screen
+            holds its title or text (409 kcs_translation_quarantined): the
+            proposal stays pending and nothing is written. Change the text with
+            `POST /proposals/{id}/edit`, or reject the proposal.
           content:
             application/json:
               schema:
@@ -5748,7 +5757,12 @@ paths:
                   status: { type: string, enum: [pending] }
                   kind: { type: string, enum: [kcs_translate] }
         "400":
-          description: translation_invalid (bounds | locale | missing article)
+          description: >
+            translation_invalid (bounds | locale | missing article) ·
+            kcs_translation_quarantined when the screen holds the title or the
+            text (nothing is filed: change it, then file it again) ·
+            input_rejected for the same text when the injection policy is
+            `reject`
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -5786,7 +5800,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Article is not in the draft state (or changed concurrently)
+          description: >
+            Article is not in the draft state (or changed concurrently), or it
+            is no longer current: `kcs_article_quarantined` (release it first
+            with `POST /quarantine/{id}/release`), `kcs_article_superseded` or
+            `kcs_article_expired`. Nothing is written.
           content:
             application/json:
               schema:
@@ -5843,7 +5861,12 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Article is not in the state the action requires
+          description: >
+            Article is not in the state the action requires. For
+            `action=publish` also when it is no longer current:
+            `kcs_article_quarantined` (release it first with
+            `POST /quarantine/{id}/release`), `kcs_article_superseded` or
+            `kcs_article_expired`. A retract is never refused for these.
           content:
             application/json:
               schema:
@@ -5879,6 +5902,16 @@ paths:
                     type: string
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: >
+            The article is no longer current, so it has no public page:
+            `kcs_article_quarantined` (release it first with
+            `POST /quarantine/{id}/release`), `kcs_article_superseded` or
+            `kcs_article_expired`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /ops/shifts:
     get:
       summary: The shift ring view — which site owns the queue right now (Watchbill)
