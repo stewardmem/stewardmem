@@ -164,7 +164,7 @@ export async function verifyClaim(
 		return {
 			state: 'unreachable',
 			status: 0,
-			detail: `the verify transport failed: ${reasonOf(error)}`
+			detail: reasonOf(error)
 		};
 	}
 

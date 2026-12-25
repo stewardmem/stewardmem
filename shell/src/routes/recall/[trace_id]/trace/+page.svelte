@@ -140,12 +140,12 @@
 					<table class="w-full text-sm">
 						<thead>
 							<tr class="border-b text-xs text-muted-foreground">
-								<th class="px-3 py-2 text-start">id</th>
-								<th class="px-3 py-2 text-start">score</th>
-								<th class="px-3 py-2 text-start">source</th>
-								<th class="px-3 py-2 text-start">relevance</th>
-								<th class="px-3 py-2 text-start">assertion_kind</th>
-								<th class="px-3 py-2 text-start">decayed</th>
+								<th class="px-3 py-2 text-start">ID</th>
+								<th class="px-3 py-2 text-start">{m["recall.trace.hits.score"]()}</th>
+								<th class="px-3 py-2 text-start">{m["recall.trace.hits.source"]()}</th>
+								<th class="px-3 py-2 text-start">{m["recall.trace.hits.relevance"]()}</th>
+								<th class="px-3 py-2 text-start">{m["recall.trace.hits.assertion_kind"]()}</th>
+								<th class="px-3 py-2 text-start">{m["recall.trace.hits.decayed"]()}</th>
 							</tr>
 						</thead>
 						<tbody>

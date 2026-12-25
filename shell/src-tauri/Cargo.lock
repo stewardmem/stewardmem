@@ -297,6 +297,7 @@ version = "1.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "brain-shell-native",
+ "dispatch2",
  "hmac",
  "keyring-core",
  "objc2",

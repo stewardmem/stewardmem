@@ -361,7 +361,7 @@ export async function recallMemory(
 		return {
 			state: 'unreachable',
 			status: 0,
-			detail: `the recall transport failed: ${reasonOf(error)}`
+			detail: reasonOf(error)
 		};
 	}
 

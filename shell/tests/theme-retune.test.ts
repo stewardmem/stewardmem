@@ -547,6 +547,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	// settings.*
 	'settings.title': 'label',
 	'settings.description': 'hint',
+	'settings.advanced.hint': 'law',
 	'settings.origin.label': 'label',
 	'settings.origin.save': 'label',
 	'settings.origin.saved': 'verdict',

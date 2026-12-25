@@ -43,6 +43,7 @@ pub struct CurrentRecord {
     pub owner: Option<String>,
     pub access_scope: Option<String>,
     pub exportable: bool,
+    pub expires_at: Option<i64>,
 }
 
 pub fn current_records(
@@ -52,7 +53,8 @@ pub fn current_records(
     now: i64,
 ) -> rusqlite::Result<Vec<CurrentRecord>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, title, content, domain, owner, access_scope, ump_meta FROM knowledge
+        "SELECT id, title, content, domain, owner, access_scope, ump_meta, expires_at
+         FROM knowledge
          WHERE id > ?1 AND flagged = 0 AND valid_to IS NULL
            AND (expires_at IS NULL OR expires_at >= ?2)
          ORDER BY id LIMIT ?3",
@@ -88,6 +90,7 @@ fn current_from_row(row: &Row<'_>) -> rusqlite::Result<CurrentRecord> {
         owner: row.get(4)?,
         access_scope: row.get(5)?,
         exportable: exportable(meta.as_deref()),
+        expires_at: row.get(7)?,
     })
 }
 

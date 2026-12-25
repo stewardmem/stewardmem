@@ -22,10 +22,11 @@
  *
  * ## THE FOUR FAULTS THAT MATTER HERE
  *
- * - `drift` — the kernel said the bytes moved (409). The displayed digest
- *   no longer matches; reload and decide again.
- * - a refusal (401, 403, or any other non-success status) — the kernel
- *   said no. Named, never swallowed.
+ * - `drift` — a 409 that names no code: the displayed digest no longer
+ *   matches; read the row again and decide.
+ * - a refusal (any other non-success status) — the kernel said no. Named by
+ *   its status and code, never swallowed. A 404 or a 409 alone does not say
+ *   that the row changed or was decided: the list read after it does.
  * - `offline` — the kernel could not be reached; nothing was approved.
  * - anything else — an answer this module cannot prove. `malformed`, and
  *   nothing was approved.
@@ -39,7 +40,12 @@ import type { WireFault } from '#lib/api/client.js';
 export type ApproveOutcome =
 	| { readonly kind: 'approved'; readonly chunkId: number | null; readonly current: boolean }
 	| { readonly kind: 'drift' }
-	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
+	| {
+			readonly kind: 'refused';
+			readonly status: number | null;
+			readonly code: string;
+			readonly fault: WireFault;
+	  }
 	| { readonly kind: 'notReady' }
 	| { readonly kind: 'offline'; readonly fault: WireFault }
 	| { readonly kind: 'malformed' };
@@ -55,11 +61,11 @@ export async function approveProposal(id: number, digest: string): Promise<Appro
 		const result = await client.POST('/proposals/{id}/approve', {
 			params: { path: { id }, query: { digest } }
 		});
-		if (result.response.status === 409) return { kind: 'drift' };
-		if (namedError(result.error).code === NOT_READY) return { kind: 'notReady' };
-		if (result.response.status !== 200) {
-			return { kind: 'refused', status: result.response.status, fault: 'unknown' };
-		}
+		const { status } = result.response;
+		const { code } = namedError(result.error);
+		if (status === 409 && code === '') return { kind: 'drift' };
+		if (code === NOT_READY) return { kind: 'notReady' };
+		if (status !== 200) return { kind: 'refused', status, code, fault: 'unknown' };
 		const data = result.data as Record<string, unknown> | undefined;
 		const chunkId = data?.['chunk_id'];
 		if (chunkId !== undefined && chunkId !== null && typeof chunkId !== 'number') {
@@ -73,6 +79,6 @@ export async function approveProposal(id: number, digest: string): Promise<Appro
 	} catch (error) {
 		const fault = faultOf(error);
 		if (fault === 'unreachable') return { kind: 'offline', fault };
-		return { kind: 'refused', status: null, fault };
+		return { kind: 'refused', status: null, code: '', fault };
 	}
 }

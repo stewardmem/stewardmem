@@ -51,7 +51,17 @@ const state = vi.hoisted(() => ({ wireStatus: 'unreachable' }));
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		if (command === 'kernel_wire_status') return { kind: state.wireStatus };
+		if (command === 'kernel_proven') return true;
+		if (command === 'kernel_token') return null;
 		throw new Error(`unexpected command ${command}`);
+	})
+}));
+
+const heard = new Map<string, () => void>();
+vi.mock('@tauri-apps/api/event', () => ({
+	listen: vi.fn(async (event: string, run: () => void) => {
+		heard.set(event, run);
+		return () => heard.delete(event);
 	})
 }));
 
@@ -162,6 +172,7 @@ afterEach(() => {
 		// no storage
 	}
 	cleanup();
+	Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
 	vi.clearAllMocks();
 });
 
@@ -698,4 +709,317 @@ test('P7 the offline render shows NO affordance — metadata only, no displayed 
 	await waitForTestId('review-offline');
 	expect(screen.queryByTestId('review-row-approve')).toBeNull();
 	expect(screen.queryByTestId('review-approve-outcome')).toBeNull();
+});
+
+// ── P8 · the list follows a decision made elsewhere ─────────────────────────
+
+const rowTitles = () => screen.queryAllByTestId('review-row-title').map((row) => row.textContent?.trim());
+const titled = (...ids: number[]) => ids.map((id) => m['review.row.title']({ id: String(id) }));
+const outcome = () => screen.queryByTestId('review-approve-outcome')?.textContent?.trim();
+const approveButton = (at: number) => screen.getAllByTestId('review-row-approve')[at] as HTMLButtonElement;
+const reads = () =>
+	fetchMock.mock.calls.filter(([input, init]) => {
+		const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+		return method === 'GET' && String(input instanceof Request ? input.url : input).includes('/proposals?');
+	}).length;
+
+test('P8 the list follows a focus, a synced copy and an ended job stream, without a flash', async () => {
+	Object.assign(window, { __TAURI_INTERNALS__: {} });
+	const { jobs } = await import('../src/lib/shell/jobs.svelte.js');
+	let waiting = [44, 43, 42].map((id) => proposalRow({ id }));
+	responder = async () => jsonResponse(waiting);
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(44, 43, 42)));
+	const last = screen.getAllByTestId('review-list-row')[2];
+	const flashes: string[] = [];
+	const watcher = new MutationObserver(() => {
+		if (screen.queryByTestId('review-loading') !== null) flashes.push('loading');
+	});
+	watcher.observe(document.body, { childList: true, subtree: true });
+
+	waiting = waiting.slice(1);
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles()).toEqual(titled(43, 42)));
+
+	waiting = waiting.slice(1);
+	await waitFor(() => expect(heard.has('mirror://synced')).toBe(true));
+	heard.get('mirror://synced')!();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42)));
+
+	waiting = [proposalRow({ id: 45 }), ...waiting];
+	jobs.ended = 'job_stream_closed';
+	await waitFor(() => expect(rowTitles()).toEqual(titled(45, 42)));
+
+	expect(screen.getAllByTestId('review-list-row')[1], 'the row that stays is the same row').toBe(last);
+	watcher.disconnect();
+	expect(flashes).toEqual([]);
+	jobs.ended = null;
+	cleanup();
+	await waitFor(() => expect(heard.has('mirror://synced'), 'a page that is gone does not listen').toBe(false));
+});
+
+test('P8 a kernel that is away for a moment does not take the list, a refusal does', async () => {
+	responder = async () => jsonResponse([proposalRow()]);
+	await renderRoute();
+	await waitForTestId('review-list-row');
+	const before = reads();
+	responder = async () => {
+		throw new Error('the port is dead');
+	};
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(reads()).toBe(before + 1));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(rowTitles()).toEqual(titled(42));
+	expect(screen.queryByTestId('review-offline')).toBeNull();
+
+	responder = async () => jsonResponse({ error: 'forbidden' }, 403);
+	window.dispatchEvent(new Event('focus'));
+	await waitForTestId('review-refused');
+	expect(rowTitles()).toEqual([]);
+});
+
+test('P8 nothing is read again while an approval is under way, and one read follows it', async () => {
+	let waiting = [proposalRow(), proposalRow({ id: 43 })];
+	let answerRead = (): void => {};
+	let answerApproval = (): void => {};
+	responder = async () => jsonResponse(waiting);
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) => {
+		if (method === 'POST') {
+			await new Promise<void>((resolve) => (answerApproval = resolve));
+			waiting = [proposalRow({ id: 43 })];
+			return jsonResponse({ proposal_id: 42, chunk_id: 7, status: 'approved', current: false });
+		}
+		const now = waiting;
+		await new Promise<void>((resolve) => (answerRead = resolve));
+		return jsonResponse(now);
+	};
+	const start = reads();
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(reads()).toBe(start + 1));
+	const lateRead = answerRead;
+	waiting = [];
+	approveButton(0).click();
+	await waitFor(() => expect(outcome()).toBe(m['review.approve.busy']()));
+	lateRead();
+	window.dispatchEvent(new Event('focus'));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(reads(), 'the focus waits for the approval').toBe(start + 1);
+	expect(rowTitles(), 'a read from before the approval changes nothing').toEqual(titled(42, 43));
+	expect(outcome()).toBe(m['review.approve.busy']());
+
+	answerApproval();
+	await waitFor(() => expect(reads()).toBe(start + 2));
+	answerRead();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(43)));
+	expect(outcome()).toBe(m['review.approve.inactive']());
+
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(reads()).toBe(start + 3));
+	answerRead();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(outcome(), 'the message outlives a later read').toBe(m['review.approve.inactive']());
+});
+
+test('P8 a row that was just decided elsewhere says so and leaves', async () => {
+	const elsewhere = 'This proposal was already decided elsewhere. Nothing changed.';
+	const decided = [
+		jsonResponse({ error: { code: 'not_found', message: 'no pending proposal with id 42' } }, 404),
+		jsonResponse({ error: { code: 'conflict', message: 'proposal 42 was already decided' } }, 409)
+	];
+	for (const answer of decided) {
+		let waiting = [proposalRow(), proposalRow({ id: 43 })];
+		responder = async (_url: string, _init: RequestInit | undefined, method: string) => {
+			if (method !== 'POST') return jsonResponse(waiting);
+			waiting = waiting.slice(1);
+			return answer;
+		};
+		await renderRoute();
+		await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+		approveButton(0).click();
+		await waitFor(() => expect(rowTitles()).toEqual(titled(43)), { timeout: 3000 });
+		expect(outcome()).toBe(elsewhere);
+		expect(document.body.textContent).not.toMatch(/404|409|no pending/);
+		cleanup();
+	}
+});
+
+test('P8 a changed row is shown anew, and nobody is said to have decided it without knowing', async () => {
+	let queue = (): Response => jsonResponse([proposalRow()]);
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) =>
+		method === 'POST' ? new Response(null, { status: 409 }) : queue();
+	await renderRoute();
+	await waitForTestId('review-row-approve');
+	queue = () => jsonResponse([proposalRow({ content: 'the new words', content_digest: 'b'.repeat(64) })]);
+	approveButton(0).click();
+	await waitFor(() => expect(screen.getByTestId('review-row-content').textContent).toBe('the new words'));
+	expect(screen.getByTestId('review-row-digest').textContent).toContain('b'.repeat(64));
+	expect(outcome()).toBe('This row changed since it was shown. Read it again and decide.');
+
+	queue = () => jsonResponse({ error: 'forbidden' }, 403);
+	approveButton(0).click();
+	await waitForTestId('review-refused');
+	expect(outcome(), 'the list was not read, so nothing is known').toBeUndefined();
+});
+
+async function refusedApproval(
+	status: number,
+	code: string,
+	after: (rows: Record<string, unknown>[]) => Response = (rows) => jsonResponse(rows)
+): Promise<{ sent: () => number }> {
+	const rows = [proposalRow(), proposalRow({ id: 43 })];
+	let sent = 0;
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) => {
+		if (method !== 'POST') return sent === 0 ? jsonResponse(rows) : after(rows);
+		sent += 1;
+		return jsonResponse({ error: { code, message: 'raw words of the kernel' } }, status);
+	};
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+	const before = reads();
+	approveButton(0).click();
+	await waitFor(() => expect(reads()).toBe(before + 1));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(document.body.textContent).not.toContain('raw words');
+	return { sent: () => sent };
+}
+
+test('P8 a refusal that leaves the row waiting is not called a decision or a change', async () => {
+	for (const [status, code] of [
+		[404, 'not_found'],
+		[409, 'conflict'],
+		[409, 'kcs_state_invalid'],
+		[409, 'registry_transition_illegal'],
+		[409, 'registry_row_changed'],
+		[409, 'public_slug_taken'],
+		[409, 'coding_change_set_workspace_gone'],
+		[409, 'constructor'],
+		[400, 'kcs_translate_invalid']
+	] as const) {
+		await refusedApproval(status, code);
+		expect(rowTitles(), code).toEqual(titled(42, 43));
+		expect(outcome(), code).toBe(`The kernel refused the approval (HTTP ${status} ${code}).`);
+		cleanup();
+	}
+});
+
+test('P8 a refusal with a plain reason gives that reason', async () => {
+	const reasons = {
+		kcs_article_quarantined: 'Not approved: the content check holds this text back.',
+		kcs_translation_quarantined: 'Not approved: the content check holds this text back.',
+		kcs_article_superseded: 'Not approved: a newer version has replaced this article.',
+		kcs_article_expired: 'Not approved: this article has expired.',
+		quorum_same_principal: 'Your approval already counts. The second one has to come from someone else.'
+	};
+	for (const [code, reason] of Object.entries(reasons)) {
+		await refusedApproval(409, code);
+		expect(rowTitles(), code).toEqual(titled(42, 43));
+		expect(outcome(), code).toBe(reason);
+		cleanup();
+	}
+});
+
+test('P8 only the read that follows says that a row changed or has left', async () => {
+	const changed = 'This row changed since it was shown. Read it again and decide.';
+	const elsewhere = 'This proposal was already decided elsewhere. Nothing changed.';
+	const renewed = { content: 'the new words', content_digest: 'b'.repeat(64) };
+
+	await refusedApproval(409, 'conflict', ([, other]) => jsonResponse([proposalRow(renewed), other]));
+	expect(screen.getAllByTestId('review-row-content')[0]?.textContent).toBe('the new words');
+	expect(outcome()).toBe(changed);
+	cleanup();
+
+	for (const [status, code] of [
+		[404, 'not_found'],
+		[409, 'conflict'],
+		[409, 'proposal_not_pending']
+	] as const) {
+		await refusedApproval(status, code, (rows) => jsonResponse(rows.slice(1)));
+		expect(rowTitles(), code).toEqual(titled(43));
+		expect(outcome(), code).toBe(elsewhere);
+		cleanup();
+
+		await refusedApproval(status, code, () => jsonResponse({ error: 'forbidden' }, 403));
+		await waitForTestId('review-refused');
+		expect(outcome(), 'the list was not read, so only the refusal is known').toBe(
+			`The kernel refused the approval (HTTP ${status} ${code}).`
+		);
+		cleanup();
+	}
+
+	await refusedApproval(400, 'proposal_expired', (rows) => jsonResponse(rows.slice(1)));
+	expect(rowTitles()).toEqual(titled(43));
+	expect(outcome(), 'the row does not leave without a word').toBe(
+		'The kernel refused the approval (HTTP 400 proposal_expired).'
+	);
+});
+
+test('P8 a text that changed elsewhere is never approved unread', async () => {
+	let waiting = [proposalRow(), proposalRow({ id: 43 })];
+	const sent: string[] = [];
+	responder = async (url: string, _init: RequestInit | undefined, method: string) => {
+		if (method !== 'POST') return jsonResponse(waiting);
+		const digest = new URL(url).searchParams.get('digest') ?? '';
+		sent.push(digest);
+		return digest === 'a'.repeat(64)
+			? new Response(null, { status: 409 })
+			: jsonResponse({ proposal_id: 42, chunk_id: 7, status: 'approved' });
+	};
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+	const texts = () => screen.getAllByTestId('review-row-content').map((said) => said.textContent);
+	const read = texts()[0];
+
+	waiting = [proposalRow({ content: 'words nobody has read', content_digest: 'b'.repeat(64) })];
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles(), 'the list itself did follow').toEqual(titled(42)));
+	expect(texts(), 'the text under the reader stays').toEqual([read]);
+
+	approveButton(0).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+	await waitFor(() => expect(texts()).toEqual(['words nobody has read']));
+	expect(sent, 'the call carried what was read').toEqual(['a'.repeat(64)]);
+	expect(outcome()).toBe(m['review.approve.drift']());
+
+	approveButton(0).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(sent, 'the second half of a double click decides nothing').toHaveLength(1);
+
+	approveButton(0).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+	await waitFor(() => expect(sent).toEqual(['a'.repeat(64), 'b'.repeat(64)]));
+});
+
+test('P8 the row being read stays where it is when rows above it come and go', async () => {
+	let waiting = [44, 43, 42].map((id) => proposalRow({ id }));
+	responder = async () => jsonResponse(waiting);
+	const column = document.createElement('main');
+	column.dataset['slot'] = 'scroll-column';
+	document.body.append(column);
+	const module = await import('../src/routes/review/+page.svelte');
+	const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+		const at = [...column.querySelectorAll('[data-testid="review-list-row"]')].indexOf(this);
+		return at < 0 ? new DOMRect(0, 0, 100, 500) : new DOMRect(0, 200 + at * 300 - column.scrollTop, 100, 280);
+	});
+	render(module.default, { target: column });
+	await waitFor(() => expect(rowTitles()).toEqual(titled(44, 43, 42)));
+
+	column.scrollTop = 550;
+	waiting = waiting.slice(1);
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles()).toEqual(titled(43, 42)));
+	await waitFor(() => expect(column.scrollTop, 'one row less above').toBe(250));
+
+	waiting = [46, 45, 43, 42].map((id) => proposalRow({ id }));
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles()).toEqual(titled(46, 45, 43, 42)));
+	await waitFor(() => expect(column.scrollTop, 'two rows more above').toBe(850));
+
+	column.scrollTop = 0;
+	waiting = [47, 46, 45, 43, 42].map((id) => proposalRow({ id }));
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles()).toEqual(titled(47, 46, 45, 43, 42)));
+	expect(column.scrollTop, 'the top shows what is new').toBe(0);
+	rects.mockRestore();
+	column.remove();
 });

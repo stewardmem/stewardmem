@@ -1364,7 +1364,20 @@ describe('the envelope law', () => {
 		// called downloading only when the kernel said so, 1 key × five locales
 		// → 1_893_480 (+743, of which 498 came with what landed before it),
 		// measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_893_480;
+		// 2026-12-25, the texts that stood in the page itself: the trace and
+		// decision tables, the diagram's three lines, how long a record is
+		// valid, the word beside a score and the fold-out of Advanced, 27 keys
+		// × five locales → 1_895_875 (+2,395, of which 318 came with what
+		// landed before it), measured on two builds. Named act, midpoint moves.
+		// 2026-12-25, the review list follows what is decided elsewhere: it is
+		// read again in place, the reader's row stays put, and an approval that
+		// came second says so, 1 key × five locales → 1_896_836 (+961),
+		// measured on two builds. Named act, midpoint moves.
+		// 2026-12-25, a refused approval gives its own reason, and the list read
+		// after it says whether the row changed or left, 4 keys × five locales
+		// → 1_897_615 (+779), measured on two builds. Named act, midpoint
+		// moves.
+		const R0_BASELINE = 1_897_615;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

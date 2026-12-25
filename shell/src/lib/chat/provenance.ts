@@ -32,6 +32,7 @@
  * absent fact for an empty one.
  */
 
+import { m } from '$paraglide/messages.js';
 import type { Passage, TrustTier } from '../api/recall';
 
 /**
@@ -121,8 +122,8 @@ export function validityOf(passage: Passage, nowMs: number): Validity {
 			historical: true,
 			summary:
 				passage.valid_from !== null
-					? `historical — was valid ${passage.valid_from} to ${passage.valid_to}, not current`
-					: `historical — expired ${passage.valid_to}, not current`
+					? m['chat.validity.was']({ from: passage.valid_from, to: passage.valid_to })
+					: m['chat.validity.expired']({ to: passage.valid_to })
 		};
 	}
 	if (passage.valid_to !== null) {
@@ -132,8 +133,8 @@ export function validityOf(passage: Passage, nowMs: number): Validity {
 			historical: false,
 			summary:
 				passage.valid_from !== null
-					? `valid ${passage.valid_from} to ${passage.valid_to}`
-					: `valid until ${passage.valid_to}`
+					? m['chat.validity.between']({ from: passage.valid_from, to: passage.valid_to })
+					: m['chat.validity.until']({ to: passage.valid_to })
 		};
 	}
 	if (passage.valid_from !== null) {
@@ -141,14 +142,14 @@ export function validityOf(passage: Passage, nowMs: number): Validity {
 			validFrom: passage.valid_from,
 			validTo: null,
 			historical: false,
-			summary: `valid from ${passage.valid_from}`
+			summary: m['chat.validity.from']({ from: passage.valid_from })
 		};
 	}
 	return {
 		validFrom: null,
 		validTo: null,
 		historical: false,
-		summary: 'validity not stated by the kernel'
+		summary: m['chat.validity.unstated']()
 	};
 }
 

@@ -7,6 +7,7 @@
 	// acts, not onboarding steps. Native <details>/<summary>: collapsed by
 	// default, keyboard-accessible, zero new dependencies, and the summary
 	// names what is folded so nothing is hidden SILENTLY.
+	import { m } from '$paraglide/messages.js';
 	import OriginSection from './origin-section.svelte';
 	import TokenSection from './token-section.svelte';
 </script>
@@ -21,12 +22,11 @@
 					class="transition-transform group-open:rotate-90 text-xs"
 					aria-hidden="true">▶</span
 				>
-				Advanced
+				{m['settings.cats.advanced']()}
 			</span>
 		</summary>
 		<p class="mt-1 text-xs text-muted-foreground">
-			Kernel overrides and credential rotation — configured automatically;
-			only touch these when you know why.
+			{m['settings.advanced.hint']()}
 		</p>
 		<div class="mt-4 grid gap-5">
 			<OriginSection />

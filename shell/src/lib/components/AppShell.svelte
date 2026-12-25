@@ -36,7 +36,7 @@
 	import { verifyAuditChain } from '#lib/api/audit.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
-	import { jobs } from '#lib/shell/jobs.svelte.js';
+	import { onKernelNews } from '#lib/shell/kernel-news.svelte.js';
 	import {
 		classifyWireFault,
 		clearWireFault,
@@ -396,9 +396,7 @@
 	});
 
 	function onFocus(): void {
-		if (held()) return;
-		void refreshQueue();
-		void refreshSessions();
+		if (!held()) void refreshSessions();
 	}
 
 	function runItem(run: () => void): void {
@@ -410,9 +408,10 @@
 	//
 	// The count's wire is the queue read ITSELF (the proposal path publishes
 	// NO event, so there is nothing to subscribe to). It refreshes at the
-	// GLANCE moments — app mount, window focus, palette open — three
-	// triggers, no loop: a polling interval would tax every idle second for
-	// a fact that changes rarely. The read is bounded by `QUEUE_LIMITS`; the
+	// GLANCE moments — app mount, palette open, and what `onKernelNews`
+	// hears (window focus, a synced copy, an ended job stream) — no loop: a
+	// polling interval would tax every idle second for a fact that changes
+	// rarely. The read is bounded by `QUEUE_LIMITS`; the
 	// entry needs EXISTENCE, and the count in its label is the count the
 	// read happened to return.
 	//
@@ -441,12 +440,7 @@
 		// not "empty".
 	}
 
-	let streamEnded = jobs.ended;
-	$effect(() => {
-		if (jobs.ended === streamEnded) return;
-		streamEnded = jobs.ended;
-		if (!held()) void refreshQueue();
-	});
+	onKernelNews(() => void refreshQueue());
 
 	// ── the store's facts: version, rows, integrity ───────────────────────
 	//
