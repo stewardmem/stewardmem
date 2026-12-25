@@ -167,13 +167,34 @@ pub(crate) fn proposal_verdict(
     content: &str,
     title: &str,
 ) -> crate::screen::ScreenResult {
-    if kind == crate::workflow::kcs::KIND_TRANSLATE
-        && let Ok(filed) = serde_json::from_str::<serde_json::Value>(content)
-    {
-        let text = |field: &str| filed[field].as_str().unwrap_or_default().to_string();
-        return crate::screen::screen(&text("body_md"), &text("title"));
+    match crate::screen::screen(content, title) {
+        crate::screen::ScreenResult::Clean => packed_text_verdict(kind, content, title),
+        held => held,
     }
-    crate::screen::screen(content, title)
+}
+
+pub(crate) fn packed_text_verdict(
+    kind: &str,
+    content: &str,
+    title: &str,
+) -> crate::screen::ScreenResult {
+    use crate::service::coding_change_set::{ChangeSetBody, PROP_KIND_CODING_CHANGE_SET};
+    let fields = |text: &str, heading: &str| {
+        let packed: serde_json::Value = serde_json::from_str(content).ok()?;
+        let word = |field: &str| packed[field].as_str().unwrap_or_default().to_string();
+        Some((word(text), word(heading)))
+    };
+    let packed = match kind {
+        crate::workflow::kcs::KIND_TRANSLATE => fields("body_md", "title"),
+        crate::workflow::channels::PROP_KIND_CHANNEL_TEMPLATE => fields("body", "template"),
+        PROP_KIND_CODING_CHANGE_SET => serde_json::from_str::<ChangeSetBody>(content)
+            .ok()
+            .map(|set| (set.added_text(), title.to_string())),
+        _ => None,
+    };
+    packed.map_or(crate::screen::ScreenResult::Clean, |(text, heading)| {
+        crate::screen::screen(&text, &heading)
+    })
 }
 
 /// the review deadline + SLA bands, shared by every
