@@ -599,6 +599,7 @@
   "review.row.approve": "Aprobar",
   "review.approve.busy": "Aprobando…",
   "review.approve.done": "Aprobado en la memoria.",
+  "review.approve.inactive": "Aprobado. El registro con este texto no está activo, así que la búsqueda no lo muestra.",
   "review.approve.drift": "Esta fila cambió desde que se mostró: recarga la cola y decide de nuevo.",
   "review.approve.refused": "El kernel rechazó la aprobación (HTTP {status}).",
   "review.approve.offline": "No se pudo contactar al kernel: no se aprobó nada.",

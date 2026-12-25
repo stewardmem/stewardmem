@@ -599,6 +599,7 @@
   "review.row.approve": "Goedkeuren",
   "review.approve.busy": "Goedkeuren…",
   "review.approve.done": "Goedgekeurd in het geheugen.",
+  "review.approve.inactive": "Goedgekeurd. Het record met deze tekst is niet actief, dus de zoekfunctie toont het niet.",
   "review.approve.drift": "Deze regel is gewijzigd sinds de weergave: laad de wachtrij opnieuw en beslis opnieuw.",
   "review.approve.refused": "De kernel heeft de goedkeuring geweigerd (HTTP {status}).",
   "review.approve.offline": "De kernel was niet bereikbaar: er is niets goedgekeurd.",

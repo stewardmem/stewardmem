@@ -599,6 +599,7 @@
   "review.row.approve": "Genehmigen",
   "review.approve.busy": "Genehmigen…",
   "review.approve.done": "In den Speicher übernommen.",
+  "review.approve.inactive": "Genehmigt. Der Eintrag mit diesem Text ist nicht aktiv, daher zeigt die Suche ihn nicht an.",
   "review.approve.drift": "Diese Zeile hat sich seit der Anzeige geändert: Liste neu laden und erneut entscheiden.",
   "review.approve.refused": "Der Kernel hat die Genehmigung abgelehnt (HTTP {status}).",
   "review.approve.offline": "Der Kernel war nicht erreichbar: nichts wurde genehmigt.",

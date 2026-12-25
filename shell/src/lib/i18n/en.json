@@ -599,6 +599,7 @@
   "review.row.approve": "Approve",
   "review.approve.busy": "Approving…",
   "review.approve.done": "Approved into memory.",
+  "review.approve.inactive": "Approved. The record with this text is not active, so search does not show it.",
   "review.approve.drift": "This row changed since it was shown: reload the queue and decide again.",
   "review.approve.refused": "The kernel refused the approval (HTTP {status}).",
   "review.approve.offline": "The kernel could not be reached: nothing was approved.",

@@ -83,6 +83,13 @@
 	let approveState = $state<ApproveState | null>(null);
 	let generation = 0;
 
+	const inactive = $derived.by(() => {
+		if (approveState?.phase !== 'done' || approveState.outcome.kind !== 'approved') return null;
+		const { id, outcome } = approveState;
+		const listed = view.kind === 'live' && view.rows.some((row) => row.id === id);
+		return outcome.current || listed ? null : approveOutcomeMessage(outcome);
+	});
+
 	function waiting(count: number): string {
 		return count === 1 ? m['review.count_one']() : m['review.count']({ count });
 	}
@@ -107,7 +114,7 @@
 	function approveOutcomeMessage(outcome: ApproveOutcome): string {
 		switch (outcome.kind) {
 			case 'approved':
-				return m['review.approve.done']();
+				return outcome.current ? m['review.approve.done']() : m['review.approve.inactive']();
 			case 'drift':
 				return m['review.approve.drift']();
 			case 'notReady':
@@ -319,6 +326,10 @@
 	<p class="text-xs text-muted-foreground" data-testid="review-disclaimer">
 		{m['review.disclaimer']()}
 	</p>
+
+	{#if inactive !== null}
+		<p role="status" class="text-sm" data-testid="review-approve-outcome">{inactive}</p>
+	{/if}
 
 	{#if view.kind === 'loading'}
 		<div aria-busy="true" data-testid="review-loading">

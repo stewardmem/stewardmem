@@ -37,7 +37,7 @@ import { faultOf, namedError } from '#lib/api/wire-fault.js';
 import type { WireFault } from '#lib/api/client.js';
 
 export type ApproveOutcome =
-	| { readonly kind: 'approved'; readonly chunkId: number | null }
+	| { readonly kind: 'approved'; readonly chunkId: number | null; readonly current: boolean }
 	| { readonly kind: 'drift' }
 	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
 	| { readonly kind: 'notReady' }
@@ -65,7 +65,11 @@ export async function approveProposal(id: number, digest: string): Promise<Appro
 		if (chunkId !== undefined && chunkId !== null && typeof chunkId !== 'number') {
 			return { kind: 'malformed' };
 		}
-		return { kind: 'approved', chunkId: typeof chunkId === 'number' ? chunkId : null };
+		return {
+			kind: 'approved',
+			chunkId: typeof chunkId === 'number' ? chunkId : null,
+			current: data?.['current'] !== false
+		};
 	} catch (error) {
 		const fault = faultOf(error);
 		if (fault === 'unreachable') return { kind: 'offline', fault };

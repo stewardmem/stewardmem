@@ -599,6 +599,7 @@
   "review.row.approve": "Approuver",
   "review.approve.busy": "Approbation…",
   "review.approve.done": "Approuvé en mémoire.",
+  "review.approve.inactive": "Approuvé. L’enregistrement qui contient ce texte n’est pas actif, donc la recherche ne l’affiche pas.",
   "review.approve.drift": "Cette ligne a changé depuis l’affichage : rechargez la file et décidez à nouveau.",
   "review.approve.refused": "Le noyau a refusé l’approbation (HTTP {status}).",
   "review.approve.offline": "Le noyau était injoignable : rien n’a été approuvé.",
