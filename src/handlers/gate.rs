@@ -1921,7 +1921,21 @@ pub async fn approve_proposal(
                 &content,
                 now_ts,
             )
-            .map_err(|e| HandlerError::bad_request("kcs_translate_invalid", e.to_string()))?;
+            .map_err(|e| match e {
+                crate::workflow::kcs::TranslationRefusal::Quarantined => {
+                    HandlerError::conflict_with(
+                        "kcs_translation_quarantined",
+                        format!(
+                            "the text of this translation is quarantined: change it with \
+                             POST /proposals/{id}/edit, or reject it"
+                        ),
+                        serde_json::json!([]),
+                    )
+                }
+                crate::workflow::kcs::TranslationRefusal::Invalid(why) => {
+                    HandlerError::bad_request("kcs_translate_invalid", why)
+                }
+            })?;
             crate::audit::record_tenant(
                 &tx,
                 crate::audit::AuditKind::Workflow,

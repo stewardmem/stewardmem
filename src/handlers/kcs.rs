@@ -50,6 +50,12 @@ pub(crate) async fn post_kcs_translate(
     super::authorize(&principal, crate::auth::Action::Write, "", "global")?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
+    if crate::screen::screen(&body.body_md, &body.title) == crate::screen::ScreenResult::Reject {
+        return Err(HandlerError::bad_request(
+            "input_rejected",
+            "input contains suspicious patterns",
+        ));
+    }
     let translator = super::recall::principal_label(&principal);
     let proposal_id = tokio::task::spawn_blocking(move || -> Result<i64, rusqlite::Error> {
         let draft = crate::workflow::kcs::TranslationDraft {

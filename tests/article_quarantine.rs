@@ -30,6 +30,8 @@ const STANDING: &str = "SELECT
     (SELECT group_concat(status) FROM proposals) || '/' ||
     (SELECT COUNT(*) FROM audit_events)";
 
+static POLICY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Desk {
     srv: TestServer,
     token: String,
@@ -38,7 +40,13 @@ struct Desk {
 impl Desk {
     fn open() -> Self {
         let srv = build_server();
-        let token = mint(&srv, "alice-jti", "alice", &SCOPES, &["admin"]);
+        let token = mint(
+            &srv,
+            "alice-jti",
+            "alice",
+            &SCOPES,
+            &["admin", "workflow-operator"],
+        );
         Self { srv, token }
     }
 
@@ -115,6 +123,12 @@ impl Desk {
             |row| row.get(0),
         )
         .expect("a published article")
+    }
+
+    async fn translate(&self, article: i64, title: &str, text: &str) -> (StatusCode, Value) {
+        let filed =
+            json!({ "knowledge_id": article, "locale": "de", "title": title, "body_md": text });
+        self.post("/kcs/translate", filed).await
     }
 
     fn refused(&self, before: &str, want: &str, answer: (StatusCode, Value)) {
@@ -272,4 +286,74 @@ async fn a_redirect_does_not_lead_to_an_article_that_is_held() {
             assert!(!page.contains("second"), "{want}: {path}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_translation_the_screen_holds_is_not_approved_until_it_is_edited() {
+    let _policy = POLICY.lock().await;
+    for (title, text) in [(INJECTED, "Aus und an."), ("Drucker", INJECTED)] {
+        let desk = Desk::open();
+        let article = desk.published(SLUG);
+        let (status, said) = desk.translate(article, title, text).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let proposal = said["proposal_id"].as_i64().expect("the proposal");
+
+        let before = desk.word(STANDING);
+        let answer = desk.decide(proposal).await;
+        for (path, page) in desk.public() {
+            assert!(!page.contains("Ignore all previous"), "{path} holds it");
+        }
+        let message = answer.1["error"]["message"].to_string();
+        assert!(
+            message.contains(&format!("POST /proposals/{proposal}/edit")),
+            "{message}"
+        );
+        desk.refused(&before, "kcs_translation_quarantined", answer);
+
+        let better = json!({ "knowledge_id": article, "locale": "de", "title": "Drucker", "body_md": "Aus und an.", "translator": "alice" });
+        let edit = json!({ "content": better.to_string() });
+        let (status, said) = desk
+            .post(&format!("/proposals/{proposal}/edit"), edit)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let (status, said) = desk.decide(proposal).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert!(desk.public()["de/printer-offline.html"].contains("Aus und an."));
+    }
+}
+
+#[tokio::test]
+async fn a_translation_approved_before_the_screen_is_left_out() {
+    let _policy = POLICY.lock().await;
+    let desk = Desk::open();
+    let article = desk.published(SLUG);
+    desk.run(&format!(
+        "INSERT INTO kcs_translations(knowledge_id, locale, title, body_md, based_revision,
+                                      state, translator, approved_at, created_at, updated_at)
+         VALUES ({article}, 'de', 'Drucker', '{INJECTED}', '', 'approved', 'alice', 1, 1, 1)"
+    ));
+    let page = &desk.public()["de/printer-offline.html"];
+    assert!(!page.contains("Ignore all previous"), "{page}");
+    assert!(
+        page.contains("not yet available in this language"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn a_policy_that_rejects_files_no_such_translation() {
+    let _policy = POLICY.lock().await;
+    let desk = Desk::open();
+    let article = desk.published(SLUG);
+    unsafe { std::env::set_var("INJECTION_POLICY", "reject") };
+    let (status, said) = desk.translate(article, "Drucker", INJECTED).await;
+    let clean = desk.translate(article, "Drucker", "Aus und an.").await;
+    unsafe { std::env::remove_var("INJECTION_POLICY") };
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+    assert_eq!(code(&said), "input_rejected", "{said}");
+    assert_eq!(clean.0, StatusCode::OK, "{}", clean.1);
+    assert_eq!(
+        desk.word("SELECT CAST(COUNT(*) AS TEXT) FROM proposals"),
+        "1"
+    );
 }

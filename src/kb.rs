@@ -424,6 +424,9 @@ pub fn collect_translations(conn: &Connection) -> rusqlite::Result<Vec<KbTransla
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
+        .filter(|(_, _, title, body)| {
+            crate::screen::screen(body, title) == crate::screen::ScreenResult::Clean
+        })
         .map(|(id, locale, title, body)| KbTranslation {
             knowledge_id: id,
             locale,

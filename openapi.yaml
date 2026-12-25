@@ -2976,6 +2976,10 @@ paths:
             nothing is written (409 kcs_article_quarantined, release it first
             with `POST /quarantine/{id}/release` · kcs_article_superseded ·
             kcs_article_expired). A retract is never refused for these.
+            `kcs_translate` writes the approved translation, unless the screen
+            holds its title or text (409 kcs_translation_quarantined): the
+            proposal stays pending and nothing is written. Change the text with
+            `POST /proposals/{id}/edit`, or reject the proposal.
           content:
             application/json:
               schema:
@@ -5711,7 +5715,10 @@ paths:
                   status: { type: string, enum: [pending] }
                   kind: { type: string, enum: [kcs_translate] }
         "400":
-          description: translation_invalid (bounds | locale | missing article)
+          description: >
+            translation_invalid (bounds | locale | missing article), or
+            input_rejected when the injection policy is `reject` and the screen
+            holds the title or the text
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
