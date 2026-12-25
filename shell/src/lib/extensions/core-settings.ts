@@ -1,6 +1,6 @@
 /**
  * coreSettings — the settings dialog's sections, contributed IN ORDER: the
- * kernel-origin override, the session locale, the kernel token (Tauri only)
+ * kernel-origin override, the locale, the kernel token (Tauri only)
  * and the software update (Tauri only). The four were the dialog's inline
  * markup; the dialog now renders `{#each settingsSections}` and the frame
  * carries none of their state — the sections own it (the locale through the

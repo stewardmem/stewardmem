@@ -36,6 +36,7 @@ test('a_page_that_keeps_no_cookie_starts_once_in_the_language_of_the_mac', async
 	await expect(page.getByLabel('Taal')).toHaveValue('nl');
 	expect(await told()).toBe('nl');
 	expect(loads).toHaveLength(1);
+	expect(await page.evaluate(() => Object.values(window.localStorage))).not.toContain('nl');
 });
 
 test('a_chosen_language_loads_the_page_once_more_and_stays', async ({ page }) => {
@@ -46,6 +47,25 @@ test('a_chosen_language_loads_the_page_once_more_and_stays', async ({ page }) =>
 	await expect(page.getByLabel('Sprache')).toHaveValue('de');
 	expect(await told()).toBe('nl de de');
 	expect(loads).toHaveLength(2);
+});
+
+test('each_chosen_language_is_there_when_the_app_is_opened_again', async ({ page, context }) => {
+	let open = page;
+	const languages = { de: 'Allgemein', fr: 'Général', es: 'General', en: 'General', nl: 'Algemeen' };
+	for (const [language, general] of Object.entries(languages)) {
+		const chosen = await settingsWithoutCookies(open);
+		await open.locator('#setting-locale').selectOption(language);
+		await chosen.shows(language, general);
+		await open.close();
+		open = await context.newPage();
+		const again = await settingsWithoutCookies(open);
+		await again.shows(language, general);
+		await expect(open.locator('#setting-locale')).toHaveValue(language);
+		expect(await again.told()).toBe(language);
+		expect(again.loads).toHaveLength(1);
+		await open.close();
+		open = await context.newPage();
+	}
 });
 
 test('a_language_chosen_in_one_window_leaves_the_other_window_alone', async ({ page, context }) => {

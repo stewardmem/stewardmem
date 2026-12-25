@@ -124,8 +124,8 @@
 	// ── the sidebar's width: open or rail ─────────────────────────────────
 	//
 	// Collapsed is a rail of icons with their names in the accessible tree;
-	// the choice persists for the session only (sessionStorage, like the
-	// locale), so a fresh launch opens the sidebar the way the design does.
+	// the choice persists for the session only (sessionStorage), so a fresh
+	// launch opens the sidebar the way the design does.
 	const SIDEBAR_KEY = 'shell.sidebar';
 
 	// The sidebar's layout (the dsh AppFrame pattern): the width preference

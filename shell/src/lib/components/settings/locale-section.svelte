@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The session locale's picker. The state lives in `#lib/shell/locale` —
+	// The locale's picker. The state lives in `#lib/shell/locale` —
 	// the frame's relative session times read the SAME source, so the picker
 	// and the clock cannot disagree.
 	import { m } from '$paraglide/messages.js';
