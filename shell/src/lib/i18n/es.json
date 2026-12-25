@@ -102,7 +102,7 @@
   "jobs.kind.reindex": "Reindexación",
   "jobs.kind.coding": "Programación",
   "jobs.kind.index": "Indexación",
-  "jobs.kind.mirror": "Espejo",
+  "jobs.kind.mirror": "Copia de mis registros como archivos",
   "jobs.state.queued": "En cola",
   "jobs.state.running": "En curso",
   "jobs.state.waiting_approval": "Esperando aprobación",

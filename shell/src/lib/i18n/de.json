@@ -102,7 +102,7 @@
   "jobs.kind.reindex": "Neuindexierung",
   "jobs.kind.coding": "Programmierung",
   "jobs.kind.index": "Indexierung",
-  "jobs.kind.mirror": "Spiegelung",
+  "jobs.kind.mirror": "Kopie meiner Einträge als Dateien",
   "jobs.state.queued": "Wartend",
   "jobs.state.running": "Läuft",
   "jobs.state.waiting_approval": "Wartet auf Freigabe",

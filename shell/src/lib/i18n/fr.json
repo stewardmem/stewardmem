@@ -102,7 +102,7 @@
   "jobs.kind.reindex": "Réindexation",
   "jobs.kind.coding": "Programmation",
   "jobs.kind.index": "Indexation",
-  "jobs.kind.mirror": "Miroir",
+  "jobs.kind.mirror": "Copie de mes enregistrements en fichiers",
   "jobs.state.queued": "En attente",
   "jobs.state.running": "En cours",
   "jobs.state.waiting_approval": "En attente d'approbation",

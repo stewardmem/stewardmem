@@ -102,7 +102,7 @@
   "jobs.kind.reindex": "Herindexering",
   "jobs.kind.coding": "Programmeren",
   "jobs.kind.index": "Indexering",
-  "jobs.kind.mirror": "Spiegel",
+  "jobs.kind.mirror": "Kopie van mijn records als bestanden",
   "jobs.state.queued": "In de wachtrij",
   "jobs.state.running": "Bezig",
   "jobs.state.waiting_approval": "Wacht op goedkeuring",

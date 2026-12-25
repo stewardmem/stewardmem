@@ -99,6 +99,26 @@ test('a phase is told in the language of the reader, and an unknown one as a gen
 	expect(m['jobs.phase.working']()).toBe('Working');
 });
 
+test('the copy of the records is called what settings calls it', async () => {
+	await jobs.start();
+	render(JobStatus);
+	emit({ kind: 'job', job: job({ kind: 'mirror', state: 'completed' }) });
+	const names = {
+		en: 'Copy of my records as files',
+		nl: 'Kopie van mijn records als bestanden',
+		de: 'Kopie meiner Einträge als Dateien',
+		fr: 'Copie de mes enregistrements en fichiers',
+		es: 'Copia de mis registros como archivos'
+	};
+	for (const [locale, name] of Object.entries(names)) {
+		await setLocale(locale as keyof typeof names, { reload: false });
+		emit({ kind: 'job', job: job({ id: locale, kind: 'mirror', state: 'completed' }) });
+		expect(screen.getByTestId('job-status').textContent?.trim()).toBe(`${name} · ${m['jobs.state.completed']()}`);
+		expect(m['settings.mirror.heading']().toLowerCase(), locale).toContain(name.toLowerCase());
+	}
+	await setLocale('en', { reload: false });
+});
+
 test('the menu bar is told the language when the page starts and when it is chosen', async () => {
 	const { invoke } = await import('@tauri-apps/api/core');
 	vi.resetModules();
