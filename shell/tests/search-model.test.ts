@@ -162,6 +162,22 @@ test('settings_keeps_the_button_and_shows_the_download_to_its_end', async () => 
 	expect(screen.queryByTestId('settings-model-download')).toBeNull();
 });
 
+test('settings_says_downloading_only_when_the_kernel_said_so', async () => {
+	const said = () => screen.getByTestId('settings-model-state').textContent;
+	bridge.health = [{}, { model_state: 'loading', model: 'potion' }];
+	render(Section);
+	const before = said();
+	await waitFor(() => expect(bridge.calls).toContain('health 28765'));
+	const unanswered = said();
+	expect([before, unanswered].map((line) => line?.trim())).toEqual(Array(2).fill('Checking the local kernel…'));
+	await waitFor(() => expect(said()).toContain('Downloading potion'), { timeout: 4000 });
+	bridge.health = [{}, { model_state: 'ready', model: 'potion' }];
+	const asked = bridge.calls.length;
+	await waitFor(() => expect(bridge.calls.length).toBeGreaterThan(asked), { timeout: 4000 });
+	expect(said()).toContain('Downloading potion');
+	await waitFor(() => expect(said()).toContain('potion: ready'), { timeout: 4000 });
+}, 15_000);
+
 test('a_download_that_broke_off_has_the_same_button_and_a_foreign_kernel_has_none', async () => {
 	bridge.health = [{ model_state: 'failed', model: 'potion', model_error: 'the line went dead' }];
 	render(Section);
