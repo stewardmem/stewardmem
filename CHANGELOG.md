@@ -24,6 +24,33 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-25 — Mac app: a failed update check says why
+
+- **The bug.** Settings, About, "Check for updates" in the direct (Developer
+  ID) edition said "The update endpoint could not be reached." for every
+  failure. The core knew the cause and the page dropped it. A 404, a manifest
+  with no build for this Mac, an unreadable answer and a missing updater key
+  all read as a network fault.
+- **What was measured.** The configured address
+  (`github.com/stewardmem/stewardmem/releases/latest/download/latest.json`)
+  answers with the v1.29.56 manifest, which carries `darwin-aarch64`, kernel
+  1.29.56 and a signature from the pinned key. The real updater plugin with
+  the shipped config reads it fine, and the gate's answer for a 1.29.56 app is
+  "up to date". The failure on the operator's run could not be reproduced on
+  this machine, and its cause was not recorded anywhere.
+- **The fix.** The core sorts a failed check: no update information at the
+  address is its own state ("No update information is published yet."); no
+  build for this Mac, an unreadable answer and a missing updater key are named
+  refusals; only a real transport failure says "could not be reached", and it
+  now shows the cause (DNS, TLS, refused connection, the 10 second limit),
+  without the URL.
+- **About.** The update section no longer repeats the app and kernel versions
+  from the line above it. It names the kernel the app carries only when that
+  differs from the kernel answering now, since that is the one updates compare
+  against.
+- The App Store edition is unchanged: it has no update check, and the store
+  updates it.
+
 ## [Unreleased] — 2026-12-19 — a DSAR erasure takes the person's own chats and work entries
 
 - **The bug.** A DSAR erasure found saved chats only by searching their text for
