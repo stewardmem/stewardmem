@@ -3555,8 +3555,8 @@ pub fn run_migration_with_store_dim(
     }
 
     db.execute(
-        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.40')
-         ON CONFLICT(key) DO UPDATE SET value = '1.32.40';",
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1.32.44')
+         ON CONFLICT(key) DO UPDATE SET value = '1.32.44';",
         [],
     )?;
 
@@ -3900,6 +3900,7 @@ pub fn run_migration_with_store_dim(
             domain     TEXT NOT NULL,
             tools      TEXT NOT NULL DEFAULT '',
             manages    TEXT,
+            routes     TEXT,
             token_hash TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
             expires_at INTEGER
@@ -3913,8 +3914,7 @@ pub fn run_migration_with_store_dim(
     // where a JWT reads its `manages` claim. NULL = manages nothing (every
     // pre-existing row). Presence-guarded ALTER so a DB created before the
     // column replay-safely gains it; the CREATE TABLE above covers fresh DBs.
-    {
-        let col = "manages";
+    for col in ["manages", "routes"] {
         let present: bool = db
             .query_row(
                 &format!("SELECT COUNT(*) FROM pragma_table_info('principals') WHERE name='{col}'"),
@@ -4219,6 +4219,54 @@ pub fn run_migration_with_store_dim(
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS idx_rels_unique(
             this_store_needs_a_build_with_schema_1_32_40_or_newer INTEGER
+         );",
+    )?;
+
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS jobs(
+            id          TEXT PRIMARY KEY,
+            kind        TEXT NOT NULL CHECK(kind IN ('import','reindex','coding','index','mirror')),
+            state       TEXT NOT NULL CHECK(state IN
+                          ('queued','running','waiting_approval','completed','failed','cancelled')),
+            phase       TEXT NOT NULL DEFAULT '',
+            done        INTEGER NOT NULL DEFAULT 0,
+            total       INTEGER NOT NULL DEFAULT 0,
+            message     TEXT NOT NULL DEFAULT '',
+            source      TEXT NOT NULL CHECK(source IN ('api','shell','surface')),
+            owner       TEXT NOT NULL,
+            error       TEXT NOT NULL DEFAULT '',
+            created_at  INTEGER NOT NULL,
+            updated_at  INTEGER NOT NULL,
+            finished_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS jobs_updated ON jobs(updated_at);",
+    )?;
+
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS folder_grants(
+            id           TEXT PRIMARY KEY,
+            root         TEXT NOT NULL,
+            kind         TEXT NOT NULL CHECK(kind IN ('workspace','export','coding')),
+            via          TEXT NOT NULL CHECK(via IN ('panel','legacy_workspace','env')),
+            owner        TEXT NOT NULL,
+            light        TEXT NOT NULL DEFAULT ''
+                           CHECK(light IN ('','reading','asking','blocked')),
+            light_errno  INTEGER,
+            light_at     INTEGER,
+            created_at   INTEGER NOT NULL,
+            last_used_at INTEGER,
+            revoked_at   INTEGER
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS folder_grants_live
+             ON folder_grants(root, kind) WHERE revoked_at IS NULL;",
+    )?;
+
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS record_topics(
+            record_id  INTEGER NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+            topic      TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (record_id, topic)
          );",
     )?;
 

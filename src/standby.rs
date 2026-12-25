@@ -444,13 +444,9 @@ pub fn promote_check(
         }
     };
     let manifest = verify_follower_pinned(dir, &expected)?;
-    let workdir = std::env::temp_dir().join(format!(
-        "brain-standby-promote-{}-{}",
-        manifest.cycle,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+    let workdir = std::env::temp_dir().join(crate::backup::unique_name(
+        &format!("brain-standby-promote-{}-", manifest.cycle),
+        "",
     ));
     // 0700 workdir + 0600 artifacts (2026-09-11 fix): the drill fully
     // decrypts the store inside shared /tmp — the dir must be

@@ -11,7 +11,11 @@
 	import { m } from '$paraglide/messages.js';
 	import { settingsSections } from '#lib/extensions/registry.js';
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
+	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import BackButton from '#lib/components/BackButton.svelte';
 
 	type CategoryId = 'general' | 'appearance' | 'advanced' | 'about';
 
@@ -41,6 +45,15 @@
 		}
 	});
 
+	$effect(() => {
+		const wanted = page.url.searchParams.get('section');
+		const found = settingsSections.find((section) => section.id === wanted);
+		const category = CATEGORIES.find((cat) => cat.id === found?.category);
+		if (found === undefined || category === undefined) return;
+		active = category.id;
+		void tick().then(() => document.getElementById(`settings-${found.id}`)?.scrollIntoView({ block: 'start' }));
+	});
+
 	const sectionsIn = (category: CategoryId) =>
 		settingsSections.filter((section) => section.category === category);
 </script>
@@ -49,6 +62,7 @@
 	<!-- The category rail: the macOS System-Settings shape. A nav landmark
 	     named for the screen reader; the current row carries aria-current. -->
 	<nav aria-label={m['settings.title']()} data-testid="settings-rail" class="sm:pt-2">
+		<BackButton label={m['common.back']()} data-testid="settings-back" onclick={() => goto(resolve('/'))} />
 		<ul class="grid gap-1 sm:sticky sm:top-2">
 			{#each CATEGORIES as cat (cat.id)}
 				<li>
@@ -89,7 +103,9 @@
 					{/if}
 					{#each sectionsIn(cat.id) as section (section.id)}
 						{@const Section = section.component}
-						<Section />
+						<div id="settings-{section.id}" class="grid" data-testid="settings-section-{section.id}">
+							<Section />
+						</div>
 					{/each}
 					{#if sectionsIn(cat.id).length === 0}
 						<p class="text-sm text-muted-foreground">{m['settings.empty']()}</p>

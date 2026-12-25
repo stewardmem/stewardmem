@@ -104,6 +104,7 @@ fn server() -> Server {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -832,4 +833,182 @@ fn di3_row_check_fails_a_tampered_map_or_engine_by_name() {
     let moved = md.replacen("@BUILD", "@MOVED", 1);
     let err = ig::verify_document_header(&moved, &row).expect_err("moved engine");
     assert!(err.starts_with("ocr-engine"), "{err}");
+}
+
+const LARGE_TEXT_BYTES: usize = 200 * 1024;
+const LARGE_PDF_BYTES: usize = 1024 * 1024;
+
+struct StubHelper {
+    exe: PathBuf,
+    pid_file: PathBuf,
+    _dir: tempfile::TempDir,
+    _guard: MutexGuard<'static, ()>,
+}
+
+fn stub_helper(body: &str) -> StubHelper {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = vision_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::TempDir::new().expect("helper dir");
+    let exe = dir.path().join("helper");
+    let pid_file = dir.path().join("helper.pid");
+    let script = format!("#!/bin/sh\necho $$ > '{}'\n{body}\n", pid_file.display());
+    std::fs::write(&exe, script).expect("helper written");
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+        .expect("helper executable");
+    StubHelper {
+        exe,
+        pid_file,
+        _dir: dir,
+        _guard: guard,
+    }
+}
+
+impl StubHelper {
+    fn assert_killed_and_reaped(&self) {
+        let pid = std::fs::read_to_string(&self.pid_file).expect("the helper recorded its pid");
+        let pid = pid.trim();
+        let alive = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("kill -0 {pid} 2>/dev/null"))
+            .status()
+            .expect("sh")
+            .success();
+        assert!(!alive, "helper {pid} is still there");
+    }
+}
+
+fn seconds(n: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(n)
+}
+
+#[test]
+fn a_scan_reply_larger_than_the_pipe_is_read_while_the_helper_runs() {
+    use brain_server::ingest_document as ig;
+    let _guard = vision_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::TempDir::new().expect("helper dir");
+    let text = "scanned ".repeat(LARGE_TEXT_BYTES / 8);
+    let reply = canned_reply(serde_json::json!([
+        {"confidence": 0.9, "index": 1, "text": text}
+    ]));
+    let exe = write_stub(dir.path(), &reply);
+    let read = ig::ocr_pages_via_sidecar_within(&exe, b"%PDF-stub", None, 0, seconds(10))
+        .expect("a reply over 64 KiB is read");
+    assert_eq!(read.pages.len(), 1);
+    assert_eq!(read.pages[0].text, text);
+}
+
+#[test]
+fn a_scan_helper_that_never_reads_ends_at_the_deadline() {
+    use brain_server::ingest_document as ig;
+    let helper = stub_helper("exec sleep 12");
+    let pdf = vec![0u8; LARGE_PDF_BYTES];
+    let started = std::time::Instant::now();
+    let outcome = ig::ocr_pages_via_sidecar_within(&helper.exe, &pdf, None, 0, seconds(2));
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(outcome, Err(ig::OcrSidecarError::SidecarFailed)),
+        "{outcome:?}"
+    );
+    assert!(elapsed < seconds(8), "the caller was held for {elapsed:?}");
+    helper.assert_killed_and_reaped();
+}
+
+#[test]
+fn a_scan_helper_that_never_answers_ends_at_the_deadline() {
+    use brain_server::ingest_document as ig;
+    let helper = stub_helper("cat > /dev/null\nexec sleep 12");
+    let started = std::time::Instant::now();
+    let outcome = ig::ocr_pages_via_sidecar_within(&helper.exe, b"%PDF-stub", None, 0, seconds(2));
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(outcome, Err(ig::OcrSidecarError::SidecarFailed)),
+        "{outcome:?}"
+    );
+    assert!(elapsed < seconds(8), "the caller was held for {elapsed:?}");
+    helper.assert_killed_and_reaped();
+}
+
+#[test]
+fn a_scan_helper_that_never_stops_printing_ends_at_the_reply_cap() {
+    use brain_server::ingest_document as ig;
+    let helper = stub_helper("cat > /dev/null\nexec yes");
+    let started = std::time::Instant::now();
+    let outcome = ig::ocr_pages_via_sidecar_within(&helper.exe, b"%PDF-stub", None, 0, seconds(12));
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(outcome, Err(ig::OcrSidecarError::SidecarFailed)),
+        "{outcome:?}"
+    );
+    assert!(
+        elapsed < seconds(8),
+        "the deadline ended it, not the cap: {elapsed:?}"
+    );
+    helper.assert_killed_and_reaped();
+}
+
+#[test]
+fn a_scan_reply_to_a_half_read_document_is_refused() {
+    use brain_server::ingest_document as ig;
+    let reply = canned_reply(serde_json::json!([
+        {"confidence": 0.9, "index": 1, "text": "read from half a document"}
+    ]));
+    let helper = stub_helper(&format!(
+        "IFS= read -r line\n\
+         id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         printf '%s\\n' '{reply}' | sed \"s/__ID__/$id/\""
+    ));
+    let pdf = vec![0u8; LARGE_PDF_BYTES];
+    let outcome = ig::ocr_pages_via_sidecar_within(&helper.exe, &pdf, None, 0, seconds(10));
+    assert!(
+        matches!(outcome, Err(ig::OcrSidecarError::SidecarFailed)),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_named_refusal_before_the_document_was_read_keeps_its_name() {
+    use brain_server::ingest_document as ig;
+    let helper = stub_helper(
+        "IFS= read -r line\n\
+         id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         printf '{\"code\":\"raster_failed\",\"id\":\"%s\",\"message\":\"m\",\"ok\":false}\\n' \"$id\"\n\
+         exit 3",
+    );
+    let pdf = vec![0u8; LARGE_PDF_BYTES];
+    let outcome = ig::ocr_pages_via_sidecar_within(&helper.exe, &pdf, None, 0, seconds(10));
+    assert!(
+        matches!(outcome, Err(ig::OcrSidecarError::RasterFailed)),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn an_extraction_larger_than_the_pipe_is_read_while_the_child_runs() {
+    use brain_server::ingest_document as ig;
+    let text = "typed ".repeat(LARGE_TEXT_BYTES / 6);
+    let payload = serde_json::json!({ "pages": [text] });
+    let helper = stub_helper(&format!("cat > /dev/null\nprintf '%s\\n' '{payload}'"));
+    let read = ig::extract_pages_via_child_within(&helper.exe, b"%PDF-stub", seconds(10))
+        .expect("a text layer over 64 KiB is read");
+    assert_eq!(read.pages, vec![text]);
+}
+
+#[test]
+fn an_extraction_child_that_never_reads_ends_at_the_deadline() {
+    use brain_server::ingest_document as ig;
+    let helper = stub_helper("exec sleep 12");
+    let pdf = vec![0u8; LARGE_PDF_BYTES];
+    let started = std::time::Instant::now();
+    let outcome = ig::extract_pages_via_child_within(&helper.exe, &pdf, seconds(2));
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(outcome, Err(ig::ChildExtractError::ChildFailed)),
+        "{outcome:?}"
+    );
+    assert!(elapsed < seconds(8), "the caller was held for {elapsed:?}");
+    helper.assert_killed_and_reaped();
 }

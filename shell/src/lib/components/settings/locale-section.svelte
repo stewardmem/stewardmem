@@ -9,7 +9,7 @@
 	const currentLocale = $derived(currentLocaleCode());
 
 	function onSelect(event: Event): void {
-		chooseLocale((event.currentTarget as HTMLSelectElement).value);
+		void chooseLocale((event.currentTarget as HTMLSelectElement).value);
 	}
 </script>
 

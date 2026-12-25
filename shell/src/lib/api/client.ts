@@ -13,7 +13,7 @@
 import createClient, { type Middleware } from 'openapi-fetch';
 import type { paths } from './schema';
 import { authHeaders } from './token';
-import { bootstrapToken } from './bootstrap';
+import { bootstrapToken, kernelProven } from './bootstrap';
 import { noteUnauthorizedResponse } from '#lib/chat/wire-status.svelte.js';
 
 export const DEFAULT_BASE = 'http://127.0.0.1:8765';
@@ -28,6 +28,7 @@ export type WireFault =
 	| 'origin_not_allowed'
 	| 'no_credential'
 	| 'unauthorized'
+	| 'unproven'
 	| 'unexpected'
 	| 'unknown';
 
@@ -48,6 +49,7 @@ const WIRE_FAULTS: readonly WireFault[] = [
 	'origin_not_allowed',
 	'no_credential',
 	'unauthorized',
+	'unproven',
 	'unexpected'
 ];
 
@@ -99,6 +101,12 @@ export function apiBase(): string {
 	return activeBase;
 }
 
+export async function proveKernel(base: string): Promise<void> {
+	if (await kernelProven(base)) return;
+	const fault = await diagnoseWire();
+	throw new WireError(fault === 'unknown' ? 'unproven' : fault);
+}
+
 /** Injects the runtime-held bearer (D7) — the token lives in token.ts and
  * nowhere else. */
 const bearerMiddleware: Middleware = {
@@ -110,6 +118,7 @@ const bearerMiddleware: Middleware = {
 		// Awaiting the shared, memoized promise makes the credential a
 		// PRECONDITION of the first request.
 		await bootstrapToken();
+		await proveKernel(new URL(request.url).origin);
 		for (const [name, value] of Object.entries(authHeaders())) {
 			request.headers.set(name, value);
 		}

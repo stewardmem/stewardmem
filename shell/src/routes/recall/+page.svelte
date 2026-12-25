@@ -17,13 +17,15 @@
 	// "Add memory" files a PROPOSAL. It never writes a memory: the candidate
 	// waits in Review until a human approves it, which is the product's law
 	// and the reason the button goes to /ingest/proposal and nowhere else.
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { PlusIcon, SearchIcon } from '#lib/icons.js';
 	import { client } from '#lib/api/client.js';
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 	import { proposeMemory, PROPOSAL_CONTENT_MAX, type ProposalKind, type ProposeOutcome } from '#lib/api/propose.js';
+	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { confidenceWord, validityOf } from '#lib/chat/provenance.js';
 	import type { Passage } from '#lib/api/recall.js';
 	import { sanitizeTemplateText } from '#lib/sanitize.js';
@@ -104,8 +106,21 @@
 	});
 	onDestroy(() => setStatusContext(null));
 
-	async function run(event: SubmitEvent): Promise<void> {
+	$effect(() => {
+		const asked = page.url.searchParams.get('q');
+		if (asked === null || asked.trim().length === 0) return;
+		untrack(() => {
+			query = asked;
+			void search();
+		});
+	});
+
+	function run(event: SubmitEvent): void {
 		event.preventDefault();
+		void search();
+	}
+
+	async function search(): Promise<void> {
 		const q = query.trim();
 		if (q.length === 0 || busy) return;
 		busy = true;
@@ -406,6 +421,8 @@
 				<p class="text-sm text-brand" role="status" data-outcome="filed" data-testid="memory-add-filed">
 					{m['memory.add.filed']({ id: outcome.id })}
 				</p>
+			{:else if outcome.kind === 'notReady'}
+				<p class="text-sm text-destructive" role="alert" data-outcome="notReady">{notReady()}</p>
 			{:else if outcome.kind === 'refused'}
 				<p class="text-sm text-destructive" role="alert" data-outcome="refused">
 					{m['memory.add.refused']({ status: outcome.status ?? '—' })}

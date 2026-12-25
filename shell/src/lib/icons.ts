@@ -9,6 +9,7 @@ import SystemIcon from '#lib/components/SystemIcon.svelte';
 // By path, one file each: the package's index would load every icon it has
 // while developing.
 import ArrowUp from '@lucide/svelte/icons/arrow-up';
+import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 import CalendarCheck from '@lucide/svelte/icons/calendar-check';
 import Check from '@lucide/svelte/icons/check';
 import ClipboardCheck from '@lucide/svelte/icons/clipboard-check';
@@ -36,6 +37,7 @@ import ShieldCheck from '@lucide/svelte/icons/shield-check';
 import Split from '@lucide/svelte/icons/split';
 import Square from '@lucide/svelte/icons/square';
 import SquarePen from '@lucide/svelte/icons/square-pen';
+import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 import Trash2 from '@lucide/svelte/icons/trash-2';
 import Volume2 from '@lucide/svelte/icons/volume-2';
 import X from '@lucide/svelte/icons/x';
@@ -69,12 +71,14 @@ export const ShieldCheckIcon = icon('checkmark.shield', ShieldCheck);
 
 // The composer
 export const ArrowUpIcon = icon('arrow.up', ArrowUp);
+export const ArrowLeftIcon = icon('arrow.left', ArrowLeft);
 /** Stop, for a running answer and for reading aloud. */
 export const SquareIcon = icon('stop.fill', Square);
 /** The symbol AppKit puts on its own Start Dictation menu item. */
 export const MicrophoneIcon = icon('microphone', Mic);
 /** Talk: a spoken conversation with the chat. */
 export const TalkIcon = icon('waveform', AudioLines);
+export const TerminalIcon = icon('apple.terminal', SquareTerminal);
 export const LockIcon = icon('lock', Lock);
 
 // The row under an answer

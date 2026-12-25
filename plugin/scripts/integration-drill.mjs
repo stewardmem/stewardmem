@@ -64,7 +64,7 @@ import {
 	writeFileSync
 } from 'node:fs';
 import { register } from 'node:module';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
@@ -304,8 +304,11 @@ async function startKernel(kernelPath, dataRoot) {
 		{
 			env: {
 				PATH: process.env.PATH ?? '',
+				HOME: join(dataRoot, 'home'),
+				HF_HOME: process.env.HF_HOME ?? join(homedir(), '.cache', 'huggingface'),
 				BIND_HOST: '127.0.0.1',
 				BIND_PORT: String(port),
+				BRAIN_DATA_ROOT: dataRoot,
 				BRAIN_DB_PATH: join(dataRoot, 'brain.db'),
 				AUTH_TOKEN_FILE: tokenFile
 			},

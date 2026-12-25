@@ -157,6 +157,7 @@ async fn killing_the_bridge_mid_chat_loses_no_in_context_answer() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -188,11 +189,7 @@ async fn killing_the_bridge_mid_chat_loses_no_in_context_answer() {
     );
 
     // ── kill brain-afm mid-chat ──
-    let killed = std::process::Command::new("pkill")
-        .args(["-f", "brain-afm"])
-        .status()
-        .expect("pkill runs");
-    assert!(killed.success(), "the bridge process was killed");
+    common::kill_own_helper();
     // The dead child's reader task notices asynchronously; give it a beat.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 

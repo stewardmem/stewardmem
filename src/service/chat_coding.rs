@@ -41,12 +41,12 @@ impl ResolveError {
     pub fn message(&self) -> String {
         match self {
             Self::NoneRegistered => {
-                "no projects are registered for coding; the operator registers them with BRAIN_CODING_PROJECTS"
+                "no projects are registered for coding; add one in Settings, under Projects StewardMem may change, or the operator registers them with BRAIN_CODING_PROJECTS"
                     .to_owned()
             }
             Self::Unregistered { named } => {
                 format!(
-                    "{named:?} is not a registered project; the operator registers projects with BRAIN_CODING_PROJECTS, or ask from memory instead"
+                    "{named:?} is not a registered project; add it in Settings, under Projects StewardMem may change, or the operator registers projects with BRAIN_CODING_PROJECTS, or ask from memory instead"
                 )
             }
         }
@@ -180,6 +180,28 @@ pub fn remove_worktree(root: &Path, worktree: &Path) -> Result<(), String> {
                 ))
             }
         })
+}
+
+pub fn remove_run_copy(parent: &Path, copy: &Path) -> Result<(), String> {
+    let named = copy
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("coding-run-"))
+        .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()));
+    let placed = match (copy.parent().map(Path::canonicalize), parent.canonicalize()) {
+        (Some(Ok(holds)), Ok(expected)) => holds == expected,
+        _ => false,
+    };
+    if !named || !placed {
+        return Err("the path is not a run's copy".to_owned());
+    }
+    match std::fs::symlink_metadata(copy) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(copy)
+            .map_err(|e| format!("the run's copy could not be removed: {}", e.kind())),
+        Ok(_) => Err("the path is not a run's copy".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("the run's copy could not be read: {}", e.kind())),
+    }
 }
 
 /// How many coding runs the server drives at once, across all projects.
@@ -327,7 +349,7 @@ pub fn route_message(route: &crate::service::chat_route::ChatRoute) -> Option<St
             ))
         }
         ChatRoute::Unregistered { named } => Some(format!(
-            "{named} is not a registered project, so I will not touch it. The operator registers projects with BRAIN_CODING_PROJECTS; or ask me to answer from memory."
+            "{named} is not a registered project, so I will not touch it. Add it in Settings, under Projects StewardMem may change, or the operator registers projects with BRAIN_CODING_PROJECTS; or ask me to answer from memory."
         )),
     }
 }
@@ -336,6 +358,37 @@ pub fn route_message(route: &crate::service::chat_route::ChatRoute) -> Option<St
 mod tests {
     use super::*;
     use crate::service::chat_route::ChatRoute;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_folder_a_run_made_is_removed_without_its_project() {
+        let parent = tempfile::TempDir::new().expect("tmp");
+        let kept = parent.path().join("kept");
+        std::fs::create_dir_all(kept.join("coding-run-7")).expect("elsewhere");
+        for other in ["notes", "coding-run-", "coding-run-7x"] {
+            std::fs::create_dir(parent.path().join(other)).expect("other");
+        }
+        std::os::unix::fs::symlink(&kept, parent.path().join("coding-run-8")).expect("link");
+        for path in [
+            parent.path().join("notes"),
+            parent.path().join("coding-run-"),
+            parent.path().join("coding-run-7x"),
+            parent.path().join("coding-run-8"),
+            kept.join("coding-run-7"),
+            parent.path().join("kept/../notes/../coding-run-7x"),
+        ] {
+            assert!(remove_run_copy(parent.path(), &path).is_err(), "{path:?}");
+            assert!(path.exists(), "{path:?} was removed");
+        }
+
+        let copy = parent.path().join("coding-run-9");
+        std::fs::create_dir_all(copy.join("src")).expect("copy");
+        std::os::unix::fs::symlink(&kept, copy.join("link")).expect("link inside");
+        remove_run_copy(parent.path(), &copy).expect("removed");
+        assert!(!copy.exists());
+        assert!(kept.join("coding-run-7").exists(), "a link was followed");
+        remove_run_copy(parent.path(), &copy).expect("already gone");
+    }
 
     #[test]
     fn the_route_message_says_nothing_changes_without_a_yes() {
@@ -377,8 +430,8 @@ mod tests {
         assert!(err.message().contains("BRAIN_CODING_PROJECTS"));
     }
 
-    /// loops-harden item 8: every refusal names the registration that
-    /// exists (`BRAIN_CODING_PROJECTS`), never a settings page.
+    /// loops-harden item 8: every refusal names the registrations that
+    /// exist: the Settings row and the operator's `BRAIN_CODING_PROJECTS`.
     #[test]
     fn the_refusals_name_the_real_registration() {
         let none = resolve_project("x", &[]).expect_err("none");
@@ -389,7 +442,10 @@ mod tests {
         .expect("speaks");
         for text in [none.message(), unreg.message(), named] {
             assert!(text.contains("BRAIN_CODING_PROJECTS"), "{text}");
-            assert!(!text.to_lowercase().contains("settings"), "{text}");
+            assert!(
+                text.contains("Settings, under Projects StewardMem may change"),
+                "{text}"
+            );
         }
     }
 

@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 /**
@@ -15,12 +13,11 @@ import { expect, test } from '@playwright/test';
  */
 test('webkit_no_bypass_renders_the_built_pwa', async ({ page }) => {
 	// The shipped artifact's CSP pin is present on the bytes being served.
-	const built = readFileSync(join(process.cwd(), 'build/index.html'), 'utf8');
+	const response = await page.goto('/');
+	const built = await response?.text();
 	expect(built).toContain('Content-Security-Policy');
 	expect(built).toContain("script-src 'self' 'sha256-");
 	expect(built).toContain("connect-src 'self' http://127.0.0.1:8765");
-
-	await page.goto('/');
 
 	// The app chrome RENDERS under the strict CSP on WebKit (no blank page):
 	// the app title comes from the i18n bundle inside the hashed external

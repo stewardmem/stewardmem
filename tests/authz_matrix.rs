@@ -30,6 +30,9 @@
 //! as the pass cell everywhere, with the literal-200 list as the positive
 //! anchor.
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
+
 use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use brain_server::server::router::route_guards::AUTHZ_GATES;
@@ -159,6 +162,7 @@ fn build_server() -> TestServer {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -230,6 +234,8 @@ fn registered_methods() -> std::collections::HashMap<&'static str, Vec<(&'static
         include_str!("../src/server/router/auth.rs"),
         include_str!("../src/server/router/pi.rs"),
         include_str!("../src/server/router/work.rs"),
+        include_str!("../src/server/router/jobs.rs"),
+        include_str!("../src/server/router/grants.rs"),
     );
     let flat: &'static str = Box::leak(
         chain
@@ -576,6 +582,8 @@ fn rows() -> Vec<(&'static str, String, &'static str, &'static str)> {
             "/work/entries" => ("GET", ""),
             // the targets listing: the same shape.
             "/work/targets" => ("GET", ""),
+            "/jobs" | "/jobs/{id}" | "/grants" => ("GET", ""),
+            "/grants/{id}/report" => ("POST", r#"{"light":"reading"}"#),
             // the kill-switch carries a typed body — the matrix probe names
             // a throwaway principal so the pass cell exercises the real
             // revocation path (isolated test app).
@@ -803,6 +811,10 @@ const EMPTY_SAFE_200: &[&str] = &[
     "/ops/coverage",
     "/ops/agents/cards",
     "/work/entries",
+    "/jobs",
+    "/grants",
+    "/coding/projects",
+    "/ump/manifest",
     "/ops/agents/bom",
     "/parcels",
     "/kcs/articles",
@@ -1272,6 +1284,7 @@ async fn authz_matrix_opaque_mode_superuser_and_none() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -1834,6 +1847,7 @@ async fn authz_matrix_revoked_principal_row_per_class() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -1925,6 +1939,7 @@ fn build_opaque_token_server(
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -3470,6 +3485,7 @@ async fn delivery_attestation_read_refuses_with_409_on_a_keyless_host() {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -3580,6 +3596,7 @@ fn grant_plugin_on(srv: &TestServer, name: &str, domain: &str, token: &str) {
         domain,
         &[],
         &[],
+        None,
         &brain_server::auth::principals::hash_token(token),
         1_000,
         None,
@@ -3607,6 +3624,7 @@ fn grant_roster_on(
         domain,
         &[],
         manages,
+        None,
         &brain_server::auth::principals::hash_token(token),
         1_000,
         None,
@@ -3729,6 +3747,38 @@ async fn plugin_principal_round_trip_grant_to_401_is_live() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert_eq!(text, revoked_body("malformed_token"));
+}
+
+#[tokio::test]
+async fn a_token_file_server_holds_a_surface_grant_to_its_routes() {
+    let lines = format!("{TWOKEY_OP}\n");
+    let srv = build_opaque_token_server(&lines, vec![TWOKEY_OP.to_string()], None);
+    brain_server::auth::principals::grant(
+        &srv.state.pool.get().expect("pool"),
+        "stewardmem-surface",
+        "surface",
+        "global",
+        &[],
+        &[],
+        Some(&["/ump/memory/{id}"]),
+        &brain_server::auth::principals::hash_token("surface-bearer"),
+        1_000,
+        None,
+    )
+    .expect("grant");
+    for (path, status, said) in [
+        ("/ump/memory/1", StatusCode::NOT_FOUND, "not_found"),
+        (
+            "/ump/manifest",
+            StatusCode::FORBIDDEN,
+            "principal_route_refused",
+        ),
+        ("/stats", StatusCode::FORBIDDEN, "principal_route_refused"),
+    ] {
+        let (st, text) = send_body(&srv, Some("surface-bearer"), path, "GET", "").await;
+        assert_eq!(st, status, "{path} {text}");
+        assert!(text.contains(said), "{path} {text}");
+    }
 }
 
 /// CROSS-DOMAIN IS REFUSED, NOT REACHED (no oracle). The plugin holds
@@ -3906,6 +3956,7 @@ fn a_plugin_principals_tool_reach_is_exactly_the_roster_row() {
             "education",
             &["ump.recall"],
             &[],
+            None,
             &brain_server::auth::principals::hash_token("unused-here"),
             1_000,
             None,
@@ -3960,7 +4011,6 @@ fn a_plugin_principals_tool_reach_is_exactly_the_roster_row() {
 /// parses, the column lands, the audit detail names it.
 #[test]
 fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let dir = tempfile::TempDir::new().expect("tmp");
     let db = dir.path().join("brain.db");
     {
@@ -3969,7 +4019,7 @@ fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
         brain_server::migration::run_migration(&mut c, 0).expect("migration");
     }
     let out_file = dir.path().join("support-supervisor.token");
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args([
             "principal",
             "grant",
@@ -4000,7 +4050,7 @@ fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
     );
 
     // the roster holds the set, and `principal list` reads it back.
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args(["--json", "principal", "list", "--db"])
         .arg(&db)
         .output()
@@ -4029,7 +4079,7 @@ fn the_grant_manages_flag_lands_the_roster_column_and_the_list_shows_it() {
 
     // a manages entry that is not a principal name is REFUSED — the flag's
     // vocabulary is the principal charset, through the real binary.
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args([
             "principal",
             "grant",
@@ -4833,8 +4883,8 @@ async fn every_non_roster_refusal_actor_stays_byte_identical() {
 /// THE SEAMS CANNOT DRIFT BACK TOGETHER (structural): `audit_auth_failure`
 /// keeps the literal `api` actor and carries no attribution — it is the
 /// authN vocabulary, pinned — and the handler-refusal audits ride the
-/// attributed seam (`audit_handler_refusal_as`), whose callers are exactly
-/// the two `plugin_forbidden` sites. A third `plugin_forbidden` through the
+/// attributed seam (`audit_handler_refusal_as`), whose one caller is the
+/// roster lane both middlewares share (`run_as_roster_grant`). A third `plugin_forbidden` through the
 /// authN seam, or an attribution inside the authN writer, reds this scan.
 #[test]
 fn audit_auth_failure_stays_the_api_label_and_the_seams_cannot_drift() {
@@ -4866,18 +4916,31 @@ fn audit_auth_failure_stays_the_api_label_and_the_seams_cannot_drift() {
     );
     let attributed = src.matches("audit_handler_refusal_as(").count();
     assert_eq!(
-        attributed, 3,
-        "the attributed seam is the definition + exactly its two \
-         plugin_forbidden callers — a third caller must update the inventory \
-         (found {attributed})"
+        attributed, 2,
+        "the attributed seam is the definition + the one roster lane both \
+         middlewares run (`run_as_roster_grant`) — another caller must update \
+         the inventory (found {attributed})"
     );
+    assert_eq!(
+        src.matches("return run_as_roster_grant(").count(),
+        2,
+        "each middleware hands a resolved roster bearer to the shared lane"
+    );
+    let lane = src
+        .split("async fn run_as_roster_grant(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the shared lane");
+    for code in ["\"plugin_forbidden\"", "\"principal_route_refused\""] {
+        assert!(lane.contains(code), "the lane audits {code}");
+    }
 }
 
 /// THE INVENTORY MATCHES THE SOURCE (structural): every `AuditStatus::Denied`
 /// site in the router's auth boundary is accounted for — the middleware deny
 /// arm attributes through the kind fence, the authN writer and the
 /// unknown-bearer deny stay the literal `api`, and the attributed write seam
-/// serves the two plugin_forbidden arms — and the count is CLOSED: a fourth
+/// serves the one roster lane both middlewares share — and the count is CLOSED: a fourth
 /// site added without attribution (or without an inventory note) reds this
 /// scan and forces the register table to meet the source.
 #[test]
@@ -4889,7 +4952,7 @@ fn the_deny_arm_inventory_matches_the_source() {
         "the auth boundary carries exactly the three inventoried Denied \
          sites: the middleware deny arm, audit_auth_failure (the \
          unknown-bearer deny writes through it), and the attributed write \
-         seam (the shared write path of the two plugin_forbidden arms, a \
+         seam (the write path of the one roster lane, a \
          write path, not a new decision site). A new site must join the \
          inventory table (found {sites})"
     );

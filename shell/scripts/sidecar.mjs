@@ -143,9 +143,10 @@ export const GJC_ENTITLEMENT_KEYS = [
 ];
 
 // shell-talk (2026-12-17): Talk's listener, the one process that records
-// from the microphone. In the Developer ID app it carries this set, applied
-// by scripts/seal-talk-in-app.sh from shell/src-tauri/Entitlements-talk
-// .plist; the verify walk demands it on shell-talk and refuses it on every
+// from the microphone. In the Developer ID app it and the app's main
+// executable carry this set (TCC checks the app that launched shell-talk),
+// applied by scripts/seal-talk-in-app.sh from shell/src-tauri/Entitlements-
+// talk.plist; the verify walk demands it on both and refuses it on every
 // other Mach-O. In the App Store app it inherits the app's sandbox instead.
 const TALK_NAME = 'shell-talk';
 export const TALK_ENTITLEMENT_KEYS = ['com.apple.security.device.audio-input'];
@@ -391,7 +392,7 @@ export function readVersions(root = REPO_ROOT) {
 	};
 }
 
-function run(command, args, options = {}) {
+export function run(command, args, options = {}) {
 	const result = spawnSync(command, args, {
 		encoding: 'utf8',
 		maxBuffer: 64 * 1024 * 1024,
@@ -406,7 +407,7 @@ function run(command, args, options = {}) {
 	};
 }
 
-function output(result) {
+export function output(result) {
 	return `${result.stdout}${result.stderr}`.trim();
 }
 
@@ -752,6 +753,26 @@ function identityFailures(details, label, expectedIdentity) {
 	return failures;
 }
 
+const INTENTS = ['AddJournalRecordIntent', 'FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent'];
+const NEWEST_INTENT = 'SearchInAppIntent';
+
+export function intentFailures(bundle) {
+	const path = join(bundle, 'Contents', 'Resources', 'Metadata.appintents', 'extract.actionsdata');
+	let actions;
+	try {
+		actions = Object.entries(JSON.parse(readFileSync(path, 'utf8')).actions);
+	} catch (error) {
+		return [`siri_intents_unreadable ${path}: ${error instanceof Error ? error.message : String(error)}`];
+	}
+	const named = new Set(actions.map(([name]) => name));
+	const newest = actions.some(([, { systemProtocols = [] }]) =>
+		systemProtocols.some((protocol) => protocol.endsWith('.ToolIntent'))
+	);
+	return [...INTENTS, ...(newest ? [NEWEST_INTENT] : [])]
+		.filter((name) => !named.has(name))
+		.map((name) => `siri_intent_missing ${name}`);
+}
+
 function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 	const bundle = resolve(bundleArgument);
 	if (!existsSync(bundle) || !statSync(bundle).isDirectory()) {
@@ -813,6 +834,16 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 		}
 	}
 
+	const plugins = join(bundle, 'Contents', 'PlugIns');
+	for (const name of existsSync(plugins) ? readdirSync(plugins) : []) {
+		const sealed = run('codesign', ['--verify', '--strict', join(plugins, name)]);
+		if (sealed.status !== 0) {
+			failures.push(`extension_unsigned Contents/PlugIns/${name}: ${output(sealed)}`);
+		}
+	}
+
+	failures.push(...intentFailures(bundle));
+
 	const main = mainExecutable(bundle, entries);
 	if (main === undefined) {
 		failures.push('arch main: CFBundleExecutable is not among the Mach-O files');
@@ -865,8 +896,10 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 	if (gjcRecorded && !entries.some((entry) => entry.path === gjcPath)) {
 		failures.push(`membership: ${gjcPath} is not among the Mach-O files — the Developer ID app ships gjc`);
 	}
-	// THE TALK ENTITLEMENT LAW: shell-talk carries exactly the microphone
-	// key and nothing else, and no other Mach-O carries it.
+	// THE TALK ENTITLEMENT LAW: shell-talk and the app's main executable
+	// carry exactly the microphone key and nothing else, and no other Mach-O
+	// carries it. TCC reads the key on the app that launched shell-talk, and
+	// the system's dictation asks as the app (tccd, 2026-12-18).
 	const talkPath = `Contents/MacOS/${TALK_NAME}`;
 	const talkRecorded =
 		Array.isArray(record?.artifacts) &&
@@ -891,10 +924,10 @@ function verifyBundle(bundleArgument, stagedArgument, expectedIdentity = null) {
 				failures.push(`entitlements ${entry.path}: carries gjc's JIT entitlements [${leaked.join(' ')}] — they are gjc's alone`);
 			}
 		}
-		if (entry.path === talkPath) {
+		if (entry.path === talkPath || entry.path === main?.path) {
 			exactly(entry.path, granted, TALK_ENTITLEMENT_KEYS, 'Talk', 'scripts/seal-talk-in-app.sh');
 		} else if (granted.some((key) => TALK_ENTITLEMENT_KEYS.includes(key))) {
-			failures.push(`entitlements ${entry.path}: carries the microphone key — it is shell-talk's alone`);
+			failures.push(`entitlements ${entry.path}: carries the microphone key — it is the app's and shell-talk's alone`);
 		}
 	}
 

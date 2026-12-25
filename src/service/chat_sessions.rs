@@ -131,10 +131,20 @@ impl OwnerScope {
             owner_in: Some(owners),
         }
     }
+    pub(crate) fn reads_everyone(&self) -> bool {
+        self.owner_in.is_none()
+    }
+
+    pub(crate) fn admits(&self, owner: &str) -> bool {
+        self.owner_in
+            .as_ref()
+            .is_none_or(|owners| owners.iter().any(|o| o == owner))
+    }
+
     /// The SQL fragment + bindings for this scope, with the IN-list's
     /// placeholders starting AFTER `offset` bound parameters (so a caller's
     /// own `?1..` predicates cannot collide with the scope's).
-    fn clause_for(&self, offset: usize) -> (String, Vec<String>) {
+    pub(crate) fn clause_for(&self, offset: usize) -> (String, Vec<String>) {
         match &self.owner_in {
             None => ("1=1".to_owned(), Vec::new()),
             Some(owners) => {

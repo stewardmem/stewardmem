@@ -3,10 +3,12 @@
 <!--
   The Mac App Store edition's entitlements (PLAN_MAS_FORK §3, 2026-10-30).
   Referenced ONLY by tauri.appstore.conf.json — the direct channel
-  (Developer ID DMG) signs with NO entitlements, deliberately: the store
-  edition is the sandboxed one.
+  (Developer ID DMG) has no sandbox, deliberately: the store edition is the
+  sandboxed one. Its app carries one key, the microphone
+  (Entitlements-talk.plist, applied by scripts/seal-talk-in-app.sh).
 
-  The set is the plan's sanctioned v1, plus two keys added 2026-12-17:
+  The set is the plan's sanctioned v1, plus keys added 2026-12-17 and
+  2026-12-22:
     app-sandbox          — the store's hard requirement; the kernel's data
                            root (app_data_dir()/kernel) is container-
                            redirected by construction, so nothing relocates
@@ -16,11 +18,18 @@
     network.client       — the webview's fetches to the loopback kernel, the
                            model fetch, and the gateway DETECT probe
     application-identifier / team-identifier — the store's signing identity
-    files.user-selected.read-only — (2026-12-17) read access to a file the
-                           person picks in an Open panel, until the app quits:
-                           a theme import (Settings → Appearance) and the PDF
-                           picker. Read-only; nothing is written through it,
-                           and no bookmark keeps the access past a relaunch.
+    files.user-selected.read-write — (2026-12-22; read-only since
+                           2026-12-17) access to a file or folder the person
+                           picks in an Open panel: a theme import, the PDF
+                           picker, and a folder or project in Settings. Write,
+                           because the app writes exports into a folder the
+                           person picked. Nothing outside a picked item.
+    files.bookmarks.app-scope — (2026-12-22) a picked folder outlives a
+                           relaunch: the core keeps one security-scoped
+                           bookmark per folder grant (grants/<id>.bookmark,
+                           mode 0600) and deletes it when the grant is
+                           removed. No other bookmark is kept.
+    The release lane fails unless the files.* keys are exactly these two.
     device.audio-input   — (2026-12-17) Talk: shell-talk records the person's
                            question from the microphone and turns it into
                            text on the Mac. It runs inside this sandbox
@@ -47,7 +56,9 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
-	<key>com.apple.security.files.user-selected.read-only</key>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
 	<true/>
 	<key>com.apple.security.device.audio-input</key>
 	<true/>

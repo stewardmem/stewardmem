@@ -109,6 +109,11 @@ if [ -n "$SIGN" ]; then
     # "the public proof lanes walk for shape, not runtime" — was measured
     # false by that run: the walk is unconditional.)
     RESEAL_ARGS=(--force --sign "$SIGN" --options runtime)
+    # The owner keeps the entitlements an earlier seal gave it: the Developer
+    # ID app carries the microphone key from scripts/seal-talk-in-app.sh, and
+    # a bare --force re-sign would drop it (2026-12-18). An owner with none
+    # keeps none.
+    RESEAL_ARGS+=(--preserve-metadata=entitlements)
     if [ "$SIGN" != "-" ]; then
         RESEAL_ARGS+=(--timestamp)
     fi

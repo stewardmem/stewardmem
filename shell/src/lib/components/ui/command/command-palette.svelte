@@ -11,6 +11,7 @@
 	import * as combobox from '@zag-js/combobox';
 	import * as dialog from '@zag-js/dialog';
 	import { normalizeProps, portal, useMachine } from '@zag-js/svelte';
+	import { pageHeld } from '#lib/shell/page-held.js';
 	import { cn } from '#lib/utils.js';
 	import type { Component } from 'svelte';
 
@@ -41,6 +42,7 @@
 	// One component id, suffixed per machine — Svelte allows a single
 	// `$props.id()` call, and each machine still needs a distinct DOM id root.
 	const uid = $props.id();
+	const held = pageHeld();
 
 	// Filtering is client-side and case-insensitive; the collection is rebuilt
 	// from the surviving items whenever the query changes.
@@ -94,7 +96,7 @@
 	const dialogService = useMachine(dialog.machine, {
 		id: `${uid}-dialog`,
 		get open() {
-			return open;
+			return open && !held();
 		},
 		onOpenChange(details) {
 			open = details.open;

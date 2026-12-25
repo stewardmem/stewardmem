@@ -1025,21 +1025,10 @@ pub fn tombstone_hashes(conn: &Connection) -> Result<HashSet<String>> {
 /// minting a fresh key would forge links a verifier must refuse. An
 /// unkeyed target resolves nothing and changes nothing.
 fn load_target_chain_key(dest: &Path) {
-    let env_key = std::env::var("BRAIN_AUDIT_CHAIN_KEY")
-        .ok()
-        .is_some_and(|s| !s.trim().is_empty());
-    let env_file = std::env::var("BRAIN_AUDIT_CHAIN_KEY_FILE")
-        .ok()
-        .is_some_and(|s| !s.trim().is_empty());
-    let dir = dest.parent().unwrap_or_else(|| Path::new("."));
-    let key_file = dir.join("audit-chain.key");
-    if !env_key && !env_file && !key_file.is_file() {
-        return;
-    }
     if audit::chain_key().is_some() {
         return; // this process already holds a key; never second-guess it
     }
-    if let Err(error) = audit::init_chain_key(dir) {
+    if let Err(error) = crate::store_key::load_key_beside(dest) {
         eprintln!(
             "import: audit chain key unavailable ({error}) — an act on a \
              keyed chain cannot land its audit row"

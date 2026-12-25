@@ -55,6 +55,7 @@ use brain_coder_core::stream::{
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
+use tokio_util::sync::CancellationToken;
 
 use super::provider::ProviderError;
 use super::provider_http::{DEFAULT_MAX_RESPONSE_BYTES, MAX_SSE_LINE_BYTES};
@@ -319,6 +320,7 @@ impl WireTransport {
         ChannelByteSource {
             handle: self.handle.clone(),
             rx: self.open(headers, body),
+            stop: None,
             finished: false,
         }
     }
@@ -545,10 +547,12 @@ fn stream_error(failure: WireFailure) -> StreamError {
 
 /// The sync side of the bridge: each pull blocks on the runtime handle for
 /// the next chunk. An error ends the source (nothing after it is read);
-/// dropping the source drops the receiver — the pump's cancel.
+/// dropping the source drops the receiver — the pump's cancel. With a
+/// `stop`, a pull that waits on a silent upstream also ends when it fires.
 pub(crate) struct ChannelByteSource {
     handle: tokio::runtime::Handle,
     rx: mpsc::Receiver<Result<Vec<u8>, WireFailure>>,
+    stop: Option<CancellationToken>,
     finished: bool,
 }
 
@@ -559,7 +563,18 @@ impl Iterator for ChannelByteSource {
         if self.finished {
             return None;
         }
-        match self.handle.block_on(self.rx.recv()) {
+        let (rx, stop) = (&mut self.rx, &self.stop);
+        let next = self.handle.block_on(async {
+            match stop {
+                Some(stop) => tokio::select! {
+                    biased;
+                    next = rx.recv() => next,
+                    () = stop.cancelled() => Some(Err(WireFailure::Provider(ProviderError::Cancelled))),
+                },
+                None => rx.recv().await,
+            }
+        });
+        match next {
             Some(Ok(bytes)) => Some(Ok(bytes)),
             Some(Err(failure)) => {
                 self.finished = true;
@@ -580,6 +595,7 @@ pub(crate) struct WireStream {
     protocol: Protocol,
     transport: WireTransport,
     headers: HeaderMap,
+    stop: Option<CancellationToken>,
 }
 
 impl WireStream {
@@ -617,7 +633,13 @@ impl WireStream {
             protocol,
             transport,
             headers,
+            stop: None,
         })
+    }
+
+    pub(crate) fn until(mut self, stop: CancellationToken) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     pub(crate) fn protocol(&self) -> Protocol {
@@ -648,7 +670,8 @@ impl StreamFn for WireStream {
             .map_err(|reason| StreamError::Protocol(reason.to_string()))?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| StreamError::Protocol("the request body did not serialize".into()))?;
-        let source = self.transport.open_source(self.headers.clone(), bytes);
+        let mut source = self.transport.open_source(self.headers.clone(), bytes);
+        source.stop.clone_from(&self.stop);
         Ok(self.protocol.stream(source))
     }
 }

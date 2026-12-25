@@ -17,6 +17,11 @@ import RunModeSection from '#lib/components/settings/run-mode-section.svelte';
 import ImportSection from '#lib/components/settings/import-section.svelte';
 import IngestSection from '#lib/components/settings/ingest-section.svelte';
 import AppearanceSection from '#lib/components/settings/appearance-section.svelte';
+import MenuBarSection from '#lib/components/settings/menu-bar-section.svelte';
+import PrivacySection from '#lib/components/settings/privacy-section.svelte';
+import ProjectsSection from '#lib/components/settings/projects-section.svelte';
+import MirrorSection from '#lib/components/settings/mirror-section.svelte';
+import SystemSurfacesSection from '#lib/components/settings/system-surfaces-section.svelte';
 import type { ExtensionManifest } from './types.js';
 
 export const coreSettings: ExtensionManifest = {
@@ -35,6 +40,7 @@ export const coreSettings: ExtensionManifest = {
 			// ride here for a kernel the app does not own (P-9).
 			{ id: 'rerank', component: RerankSection, category: 'advanced' },
 			{ id: 'locale', component: LocaleSection, category: 'general' },
+			{ id: 'menu-bar', component: MenuBarSection, category: 'general' },
 			// Light or dark, a colour theme, fonts and text size (2026-12-17):
 			// its own pane, as in System Settings.
 			{ id: 'appearance', component: AppearanceSection, category: 'appearance' },
@@ -57,6 +63,9 @@ export const coreSettings: ExtensionManifest = {
 			// and is HTTP-honest in both channels. It sits with the import
 			// section's family: the store's content, arriving by name.
 			{ id: 'ingest', component: IngestSection, category: 'general' },
+			{ id: 'privacy', component: PrivacySection, category: 'general' },
+			{ id: 'mirror', component: MirrorSection, category: 'general' },
+			{ id: 'system-surfaces', component: SystemSurfacesSection, category: 'general' },
 			// UI2 S13: the update surface folds into ABOUT (the version facts'
 			// own pane; the 'updates' category retired). The verdict copy —
 			// refusals naming both versions — is unchanged.
@@ -65,6 +74,7 @@ export const coreSettings: ExtensionManifest = {
 			// connect-your-own-gateway surface — describe + detect, nothing more —
 			// so it lives with the operator acts, not the onboarding steps.
 			{ id: 'signal', component: SignalSection, category: 'advanced' },
+			{ id: 'projects', component: ProjectsSection, category: 'advanced' },
 			// The operator affordances FOLDED (the operator's UX call,
 			// 2026-10-30): origin + token are rotation/override acts — the
 			// credential bootstraps automatically, so they are not onboarding

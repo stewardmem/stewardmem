@@ -49,6 +49,8 @@ jobs:
   shell-macos:
     runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -79,10 +81,21 @@ jobs:
           echo "macOS SDK: ${sdk}"
           if [ "${sdk%%.*}" -lt 27 ]; then
             echo "::error::need the macOS 27 SDK for FoundationModels AFM 3; found ${sdk}. " \
-                 "The xcode-27 image carries 27.0 by default — select it explicitly."
+                 "The xcode-27 image carries 27.1 by default; DEVELOPER_DIR above selects 27.3."
             exit 1
           fi
           swift --version 2>&1 | head -3
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
+      - name: Native kit target
+        run: |
+          set -euo pipefail
+          kit="$(node shell/scripts/native.mjs target)"
+          echo "SHELL_NATIVE_KIT=$kit" >> "$GITHUB_ENV"
+          echo "native-kit: $kit"
 
       # The compile gate. Deliberately a SwiftPM package rather than an
       # app target: no bundle, no signing, no entitlements, no Info.plist —

@@ -1,6 +1,9 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { shellRoot } from './fixtures';
 
 /**
  * III-3 — the gate above the chrome, pinned at the IPC seam.
@@ -19,7 +22,9 @@ import userEvent from '@testing-library/user-event';
 
 const bridge = vi.hoisted(() => ({
 	status: null as unknown,
+	statusQueue: [] as unknown[],
 	start: null as unknown,
+	startQueue: [] as unknown[],
 	token: 'test-token' as string | null,
 	channel: 'direct' as string,
 	posture: { posture: 'app', url: null, chosen: true } as unknown,
@@ -46,8 +51,13 @@ const emptyReport = () => ({
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: unknown) => {
 		bridge.calls.push({ command, args });
-		if (command === 'kernel_status') return bridge.status;
-		if (command === 'kernel_start') return bridge.start;
+		if (command === 'kernel_status') {
+			return bridge.statusQueue.length > 0 ? bridge.statusQueue.shift() : bridge.status;
+		}
+		if (command === 'kernel_start') {
+			return bridge.startQueue.length > 0 ? bridge.startQueue.shift() : bridge.start;
+		}
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return bridge.token;
 		if (command === 'build_channel') return bridge.channel;
 		if (command === 'service_posture') return bridge.posture;
@@ -69,9 +79,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { setBearer } from '../src/lib/api/token';
+import { kernelRefusal } from '../src/lib/shell/app-kernel.js';
 import KernelGateHost from './KernelGateHost.svelte';
+import { searchModel } from '../src/lib/shell/search-model.svelte.js';
 
 const DATA_ROOT = '/Users/test/Library/Application Support/com.stewardmem.shell/kernel';
+const SERVICE_ROOT = '/Users/test/Library/Application Support/com.stewardmem.shell/service';
 const SIDECAR = '/Applications/StewardMem.app/Contents/MacOS/brain-server';
 
 function setTauri(): void {
@@ -111,7 +124,9 @@ beforeEach(() => {
 	setTauri();
 	setBearer(null);
 	bridge.status = status();
+	bridge.statusQueue = [];
 	bridge.start = status({ state: 'started', version: '1.29.23', pid: 4242, consentGranted: true });
+	bridge.startQueue = [];
 	bridge.token = 'test-token';
 	bridge.channel = 'direct';
 	bridge.posture = { posture: 'app', url: null, chosen: true };
@@ -122,6 +137,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	clearTauri();
 	setBearer(null);
 	vi.clearAllMocks();
@@ -469,9 +485,10 @@ test('a_held_port_refuses_posture_b_naming_the_holder', async () => {
 	bridge.status = status({ consentGranted: true });
 	bridge.posture = { posture: 'app', url: null, chosen: false };
 	bridge.install = {
-		outcome: 'portHeld',
+		outcome: 'refused',
 		kind: 'portHeld',
-		holder: 'a kernel that answers as a Brain kernel, not started by this app'
+		holder: 'a kernel that answers as a Brain kernel, not started by this app',
+		error: 'the port 127.0.0.1:8765 is held by a kernel that answers as a Brain kernel, not started by this app; posture B was not installed'
 	};
 	render(KernelGateHost);
 
@@ -481,6 +498,9 @@ test('a_held_port_refuses_posture_b_naming_the_holder', async () => {
 
 	const outcome = await screen.findByTestId('posture-outcome');
 	expect(outcome.textContent).toContain('not started by this app');
+	// The install answers `outcome: 'refused'` with `kind: 'portHeld'`; the
+	// held-port sentence is chosen by the kind.
+	expect(outcome.textContent).toContain('is using the port StewardMem needs');
 	// No start was attempted over the refused install: the app never spawns
 	// a kernel of its own while the service owns the port.
 	expect(bridge.calls.filter((call) => call.command === 'kernel_start')).toHaveLength(0);
@@ -587,4 +607,320 @@ test('the_wire_follows_the_port_the_core_names', async () => {
 	} finally {
 		resetApiBase();
 	}
+});
+
+function serviceChosen(): void {
+	bridge.status = status({ consentGranted: true });
+	bridge.posture = { posture: 'service', url: null, chosen: true };
+}
+
+/**
+ * A cold start of the background service can outlast the install's own
+ * wait. The gate shows a starting state and keeps reading the kernel's
+ * status until it answers, instead of a refusal that never clears.
+ */
+test('a_service_still_starting_after_install_shows_starting_and_opens_when_ready', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	serviceChosen();
+	bridge.install = { outcome: 'starting', dataRoot: SERVICE_ROOT };
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByText(/background service is starting/), { timeout: 2_000 });
+	expect(screen.queryByTestId('kernel-refusal')).toBeNull();
+	bridge.status = status({ state: 'ready', version: '1.29.23', consentGranted: true });
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.advanceTimersByTimeAsync(10);
+	expect(screen.queryByTestId('host-content')).not.toBeNull();
+});
+
+test('an_installed_service_that_is_not_ready_yet_is_waited_for', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	serviceChosen();
+	bridge.install = { outcome: 'installed', dataRoot: SERVICE_ROOT };
+	bridge.statusQueue = [status({ consentGranted: true }), status({ consentGranted: true })];
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByText(/background service is starting/), { timeout: 2_000 });
+	bridge.status = status({ state: 'ready', version: '1.29.23', consentGranted: true });
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.advanceTimersByTimeAsync(10);
+	expect(screen.queryByTestId('host-content')).not.toBeNull();
+});
+
+/**
+ * The wait is bounded: after two minutes the gate refuses, says nothing was
+ * stopped, and names the service's own data folder.
+ */
+test('a_service_that_never_answers_is_refused_after_two_minutes_naming_its_folder', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	serviceChosen();
+	bridge.install = { outcome: 'starting', dataRoot: SERVICE_ROOT };
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByText(/background service is starting/), { timeout: 2_000 });
+	for (let step = 0; step < 62; step += 1) await vi.advanceTimersByTimeAsync(2_000);
+	const refusal = screen.getByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('did not answer within two minutes');
+	expect(refusal.textContent).toContain(SERVICE_ROOT);
+	expect(refusal.textContent).not.toContain(DATA_ROOT);
+	const reads = bridge.calls.filter((call) => call.command === 'kernel_status').length;
+	await vi.advanceTimersByTimeAsync(30_000);
+	expect(bridge.calls.filter((call) => call.command === 'kernel_status').length).toBe(reads);
+});
+
+/** A refusal in the service posture names the service's folder, not the
+ * app kernel's. */
+test('a_refusal_in_the_service_posture_names_the_service_folder', async () => {
+	serviceChosen();
+	bridge.install = { outcome: 'alreadyInstalled', dataRoot: SERVICE_ROOT };
+	bridge.statusQueue = [
+		status({ consentGranted: true }),
+		status({ state: 'refused', kind: 'mismatch', observed: '1.0.0', consentGranted: true })
+	];
+	render(KernelGateHost);
+
+	const refusal = await screen.findByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('not the version this app was built with');
+	expect(refusal.textContent).toContain(SERVICE_ROOT);
+	expect(refusal.textContent).not.toContain(DATA_ROOT);
+});
+
+/**
+ * The app's own kernel still loading at the core's bound is `starting`:
+ * the gate asks again instead of refusing a kernel that is fine.
+ */
+test('the_app_kernel_still_starting_is_waited_for_again', async () => {
+	bridge.status = status({ consentGranted: true });
+	bridge.startQueue = [
+		status({ state: 'starting', expected: '1.29.23', pid: 4242, waitedMs: 30000, consentGranted: true })
+	];
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	render(KernelGateHost);
+
+	const starts = () => bridge.calls.filter((call) => call.command === 'kernel_start');
+	await vi.waitFor(() => expect(starts()).toHaveLength(1), { timeout: 2_000 });
+	expect(screen.queryByTestId('kernel-refusal')).toBeNull();
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => screen.getByTestId('host-content'), { timeout: 2_000 });
+	expect(starts()).toHaveLength(2);
+});
+
+test('a_kernel_that_exited_while_starting_is_named', async () => {
+	bridge.status = status({ consentGranted: true });
+	bridge.start = status({
+		state: 'refused',
+		kind: 'kernelExited',
+		waitedMs: 900,
+		lastError: 'the sidecar exited with exit status: 3; no response on 127.0.0.1:8765',
+		consentGranted: true
+	});
+	render(KernelGateHost);
+
+	const refusal = await screen.findByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('stopped while it was starting');
+	expect(refusal.textContent).toContain('exit status: 3');
+});
+
+test('every_reason_the_core_gives_has_one_sentence_in_one_place', () => {
+	const core = readFileSync(join(shellRoot, 'src-tauri/src/sidecar.rs'), 'utf8');
+	const named = core.split('impl ContractError {')[1]?.split("fn kind(&self) -> &'static str {")[1];
+	const kinds = [...(named?.split('\n    }\n')[0] ?? '').matchAll(/=> "(\w+)"/g)].map((kind) => kind[1] ?? '');
+	expect(kinds.length).toBeGreaterThan(12);
+	expect(kinds).toContain('foreign');
+	const unnamed = kernelRefusal('a reason nobody wrote');
+	const page = ['unproven', 'stillStarting', 'kernelLost', 'serviceTimeout', 'statusFailed', 'startFailed'];
+	for (const kind of [...kinds, ...page]) {
+		expect(kernelRefusal(kind), kind).not.toBe(unnamed);
+		expect(kernelRefusal(kind), kind).toMatch(/^[A-Z].* .*\.$/);
+	}
+	const src = join(shellRoot, 'src');
+	const words = readdirSync(src, { recursive: true })
+		.map(String)
+		.filter((file) => /^(lib|routes)\/.*\.(ts|svelte)$/.test(file))
+		.filter((file) => readFileSync(join(src, file), 'utf8').includes("'gate.refused.foreign'"));
+	expect(words).toEqual(['lib/shell/app-kernel.ts']);
+});
+
+test('a_kernel_with_another_signature_is_refused_in_plain_words', async () => {
+	for (const kind of ['sidecar_signature_mismatch', 'sidecar_signature_unreadable']) {
+		bridge.status = status({ consentGranted: true });
+		bridge.start = status({ state: 'refused', kind, consentGranted: true });
+		const { unmount } = render(KernelGateHost);
+		const refusal = await screen.findByTestId('kernel-refusal');
+		expect(refusal.querySelector('[role="alert"]')?.textContent).toMatch(
+			/brain-server.*Install StewardMem again\.$/
+		);
+		unmount();
+	}
+	bridge.posture = { posture: 'app', url: null, chosen: false };
+	bridge.install = {
+		outcome: 'refused',
+		kind: 'sidecar_signature_mismatch',
+		error: 'the bundled program brain-server does not carry this app\'s signature'
+	};
+	render(KernelGateHost);
+	const user = userEvent.setup();
+	await user.click(await screen.findByTestId('posture-service'));
+	await user.click(screen.getByTestId('posture-continue'));
+	const outcome = await screen.findByTestId('posture-outcome');
+	expect(outcome.textContent).toMatch(/brain-server.*Install StewardMem again\./);
+	expect(outcome.textContent).not.toContain('bundled program');
+
+	bridge.install = { outcome: 'refused', kind: 'launchctl', error: 'launchctl bootstrap failed: 5' };
+	await user.click(screen.getByTestId('posture-continue'));
+	await vi.waitFor(() =>
+		expect(screen.getByTestId('posture-outcome').textContent).toContain('macOS refused the change')
+	);
+	expect(screen.getByTestId('posture-outcome').textContent).not.toContain('bootstrap');
+	expect(bridge.calls.some((call) => call.command === 'programs_refused')).toBe(false);
+});
+
+test('the_programs_are_checked_once_the_kernel_runs', async () => {
+	bridge.status = status({ consentGranted: true });
+	render(KernelGateHost);
+	await screen.findByTestId('host-content');
+	const order: string[] = [];
+	await vi.waitFor(() => {
+		order.splice(0, order.length, ...bridge.calls.map((call) => call.command));
+		expect(order).toContain('programs_refused');
+	});
+	expect(order.filter((command) => command === 'programs_refused')).toHaveLength(1);
+	expect(order.indexOf('programs_refused')).toBeGreaterThan(order.indexOf('kernel_start'));
+});
+
+test('the_search_model_is_asked_about_once_the_kernel_runs', async () => {
+	searchModel.asked = false;
+	bridge.status = status({ consentGranted: true });
+	render(KernelGateHost);
+	await screen.findByTestId('host-content');
+	const order = () => bridge.calls.map((call) => call.command);
+	await vi.waitFor(() => expect(order()).toContain('search_model_status'));
+	expect(order().indexOf('search_model_status')).toBeGreaterThan(order().indexOf('kernel_start'));
+	const layout = readFileSync(join(shellRoot, 'src/routes/+layout.svelte'), 'utf8');
+	expect(layout).toContain('<SearchModelNotice />');
+});
+
+/**
+ * A held port that does not answer in time is a kernel still loading, not
+ * another program: the gate shows its starting state and keeps reading the
+ * status instead of refusing.
+ */
+test('a_silent_port_is_waited_for_and_never_called_foreign', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	bridge.statusQueue = [status({ state: 'refused', kind: 'unanswered', consentGranted: true })];
+	bridge.status = status({ state: 'ready', version: '1.29.23', consentGranted: true });
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByTestId('kernel-starting'), { timeout: 2_000 });
+	expect(screen.queryByTestId('kernel-refusal')).toBeNull();
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => screen.getByTestId('host-content'), { timeout: 2_000 });
+});
+
+test('a_port_silent_for_two_minutes_is_refused_as_silent', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	bridge.status = status({ state: 'refused', kind: 'unanswered', consentGranted: true });
+	render(KernelGateHost);
+
+	await vi.waitFor(() => screen.getByTestId('kernel-starting'), { timeout: 2_000 });
+	for (let step = 0; step < 62; step += 1) await vi.advanceTimersByTimeAsync(2_000);
+	const refusal = screen.getByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('nothing answered');
+	expect(refusal.textContent).not.toContain('does not answer as a Brain kernel');
+});
+
+/**
+ * The gate never shows an empty page while a call is still out. A status
+ * read that has not come back shows the checking line, and a login start
+ * of a service already chosen shows the service's starting line while the
+ * install runs, not the decision screen.
+ */
+test('a_gate_waiting_on_the_core_always_says_what_it_waits_for', async () => {
+	bridge.status = new Promise(() => {}) as never;
+	const pending = render(KernelGateHost);
+	await vi.waitFor(() => screen.getByText(/checking/i), { timeout: 2_000 });
+	expect(screen.getByTestId('kernel-starting').textContent?.trim()).not.toBe('');
+	pending.unmount();
+
+	serviceChosen();
+	bridge.install = new Promise(() => {});
+	render(KernelGateHost);
+	await vi.waitFor(() => screen.getByText(/background service is starting/), { timeout: 2_000 });
+	expect(screen.queryByTestId('posture-screen')).toBeNull();
+});
+
+const answering = (proven: boolean | null) =>
+	status({ state: 'ready', version: '1.29.23', consentGranted: true, proven });
+
+const sent = (command: string) => bridge.calls.filter((call) => call.command === command);
+
+test('a_kernel_that_is_not_ours_is_asked_about_before_the_app_opens', async () => {
+	const user = userEvent.setup();
+	bridge.status = answering(false);
+	bridge.detect = {
+		...emptyReport(),
+		kernelOnPort: { running: true, version: '1.29.38', holder: 'another kernel', evidence: 'GET /health' }
+	};
+	render(KernelGateHost);
+
+	await screen.findByTestId('posture-screen');
+	const outcome = await screen.findByTestId('posture-outcome');
+	expect(outcome.textContent).toContain('was not started by this app');
+	expect(outcome.textContent).toContain('nothing was sent to it');
+	await vi.waitFor(() =>
+		expect((screen.getByTestId('posture-external') as HTMLInputElement).checked).toBe(true)
+	);
+	expect(screen.queryByTestId('host-content')).toBeNull();
+	expect(sent('kernel_token'), 'no token is read for it').toHaveLength(0);
+	expect(await axeViolations()).toEqual([]);
+
+	bridge.start = status({ state: 'alreadyRunning', consentGranted: true, proven: false });
+	await user.click(screen.getByTestId('posture-app'));
+	await user.click(screen.getByTestId('posture-continue'));
+	const refusal = await screen.findByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('was not started by this app');
+	expect(sent('kernel_token')).toHaveLength(0);
+});
+
+test('a_kernel_that_proves_itself_and_one_from_an_older_core_open_the_app', async () => {
+	for (const proven of [true, null]) {
+		bridge.status = answering(proven);
+		const opened = render(KernelGateHost);
+		await screen.findByTestId('host-content');
+		opened.unmount();
+	}
+	expect(sent('service_posture').length, 'only the external choice is read').toBeLessThanOrEqual(2);
+});
+
+test('the_background_service_is_waited_for_until_it_proves_itself', async () => {
+	serviceChosen();
+	bridge.statusQueue = [answering(false), answering(false)];
+	bridge.status = answering(true);
+	vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+	render(KernelGateHost);
+	await vi.waitFor(() => expect(sent('service_install')).toHaveLength(1), { timeout: 2_000 });
+	await vi.waitFor(() => expect(sent('kernel_status')).toHaveLength(2), { timeout: 2_000 });
+	expect(screen.queryByTestId('host-content')).toBeNull();
+	await vi.advanceTimersByTimeAsync(2_000);
+	await vi.waitFor(() => screen.getByTestId('host-content'), { timeout: 2_000 });
+	expect(sent('service_install')).toHaveLength(1);
+});
+
+test('the_external_choice_opens_the_app_without_asking_whose_kernel_it_is', async () => {
+	bridge.posture = { posture: 'external', url: 'http://127.0.0.1:8765', chosen: true };
+	bridge.status = answering(false);
+	render(KernelGateHost);
+	await screen.findByTestId('host-content');
+	expect(sent('kernel_status')).toHaveLength(0);
+	expect(screen.queryByTestId('posture-screen')).toBeNull();
+});
+
+test('the_store_edition_refuses_a_kernel_that_is_not_its_own', async () => {
+	bridge.channel = 'mas';
+	bridge.status = answering(false);
+	render(KernelGateHost);
+	const refusal = await screen.findByTestId('kernel-refusal');
+	expect(refusal.textContent).toContain('was not started by this app');
+	expect(sent('service_posture')).toHaveLength(0);
+	expect(screen.queryByTestId('host-content')).toBeNull();
 });

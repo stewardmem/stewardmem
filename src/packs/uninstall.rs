@@ -209,7 +209,7 @@ pub fn installed_pack_is_live(conn: &Connection, pack_id: &str) -> Result<LiveSt
 pub struct UninstallReceipt {
     pub register_id: i64,
     pub version: String,
-    pub audit_id: Option<i64>,
+    pub audit_id: i64,
 }
 
 /// The REGISTRATION act: mark `removed_at`, write ONE `Plugin` audit row,
@@ -225,7 +225,13 @@ pub fn uninstall_pack(
     pack_id: &str,
     now: i64,
 ) -> Result<UninstallReceipt, String> {
-    let (register_id, version): (i64, String) = conn
+    // BEGIN IMMEDIATE — the installer's own write discipline for a
+    // read-then-mark transition. One tx: the mark and its audit row commit
+    // together or not at all.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("tx: {e}"))?;
+    let (register_id, version): (i64, String) = tx
         .query_row(
             "SELECT id, version FROM installed_packs WHERE pack_id = ?1",
             [pack_id],
@@ -234,7 +240,7 @@ pub fn uninstall_pack(
         .map_err(|_| {
             format!("no installed pack named '{pack_id}' — `brain plugin list` is the register")
         })?;
-    let removed_at: Option<i64> = conn
+    let removed_at: Option<i64> = tx
         .query_row(
             "SELECT removed_at FROM installed_packs WHERE id = ?1",
             [register_id],
@@ -247,17 +253,11 @@ pub fn uninstall_pack(
              HISTORY, not a live registration; installing again is a fresh decision"
         ));
     }
-    let live = installed_pack_is_live(conn, pack_id)?;
+    let live = installed_pack_is_live(&tx, pack_id)?;
     if live.is_live() {
         return Err(live.refusal(pack_id));
     }
 
-    // BEGIN IMMEDIATE — the installer's own write discipline for a
-    // read-then-mark transition. One tx: the mark and its audit row commit
-    // together or not at all.
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| format!("tx: {e}"))?;
     let marked = tx
         .execute(
             "UPDATE installed_packs SET removed_at = ?2
@@ -273,7 +273,7 @@ pub fn uninstall_pack(
     // ONE audit row, the installer's own kind: the chain's evidence the
     // registration ENDED. The detail names the erasure boundary, because a
     // chain reader in five years deserves the law in the row, not in a doc.
-    let audit_id = crate::audit::record(
+    let audit_id = crate::audit::record_tenant_checked(
         &tx,
         crate::audit::AuditKind::Plugin,
         "operator",
@@ -284,7 +284,9 @@ pub fn uninstall_pack(
              the imported DATA stays; erasure is the doors' work (brain source-delete, \
              brain shred), never the uninstall act's"
         ),
-    );
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("pack:{pack_id} uninstall not audited: {e}"))?;
     tx.commit().map_err(|e| format!("tx commit: {e}"))?;
     Ok(UninstallReceipt {
         register_id,
@@ -398,6 +400,7 @@ mod tests {
             "support",
             &[],
             &[],
+            None,
             &crate::auth::principals::hash_token("bearer"),
             2_000,
             None,
@@ -435,6 +438,7 @@ mod tests {
             "support",
             &[],
             &[],
+            None,
             &crate::auth::principals::hash_token("bearer"),
             2_000,
             None,
@@ -517,7 +521,7 @@ mod tests {
         assert_eq!(before.1, 1, "the fixture's role row is present pre-act");
         let receipt = uninstall_pack(&mut conn, "support-pack", 5_000).expect("the act lands");
         assert_eq!(receipt.version, "0.1.0");
-        assert!(receipt.audit_id.is_some(), "the act is witnessed");
+        assert!(receipt.audit_id > 0, "the act is witnessed");
         let after = (
             count(&conn, "SELECT COUNT(*) FROM rules"),
             count(
@@ -571,6 +575,7 @@ mod tests {
             "support",
             &[],
             &[],
+            None,
             &crate::auth::principals::hash_token("bearer"),
             2_000,
             None,
@@ -601,6 +606,24 @@ mod tests {
         let err = uninstall_pack(&mut conn, "support-pack", 6_000).unwrap_err();
         assert!(err.contains("already removed"), "{err}");
         assert!(err.contains("fresh decision"), "{err}");
+    }
+
+    #[test]
+    fn an_uninstall_that_cannot_be_audited_marks_nothing() {
+        let mut conn = db();
+        install_fixture(&mut conn, None, false);
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+             BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;",
+        )
+        .unwrap();
+        let err = uninstall_pack(&mut conn, "support-pack", 3_000).unwrap_err();
+        assert!(err.contains("not audited"), "{err}");
+        assert_eq!(
+            install::list_installed(&conn).unwrap()[0].removed_at,
+            None,
+            "the registration still reads live"
+        );
     }
 
     /// U-1 — the A-1 replay pattern (the `principals.manages` precedent):

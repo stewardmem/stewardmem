@@ -9,6 +9,7 @@
  * and the page shows no Talk button.
  */
 import { native } from './native.js';
+import { programs } from './programs.svelte.js';
 import { isReading, readAloud, stopReading } from './speech.svelte.js';
 
 type Phase = 'off' | 'starting' | 'listening' | 'answering' | 'speaking';
@@ -106,6 +107,7 @@ async function listenOnce(locale: string): Promise<string | null> {
 			if (endListening !== done) return;
 			failure = 'failed';
 			done(null);
+			void programs.look();
 		}
 	});
 }

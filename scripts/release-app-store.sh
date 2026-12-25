@@ -69,6 +69,7 @@ API_ISSUER=""
 API_KEY=""
 BUILD_NUMBER_OVERRIDE=""
 DRY_RUN=0
+ENHANCED_SECURITY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2 ;;
@@ -89,7 +90,8 @@ while [[ $# -gt 0 ]]; do
     # version+build pair, so an override must never reuse a processed number.
     --build-number) BUILD_NUMBER_OVERRIDE="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    *) echo "usage: $0 --profile <embedded.provisionprofile> --helper-profile <StewardMem_MAS_AFM.provisionprofile> [--api-issuer <id> --api-key <keyid>] [--build-number <n>] [--dry-run]" >&2; exit 2 ;;
+    --enhanced-security) ENHANCED_SECURITY=1; shift ;;
+    *) echo "usage: $0 --profile <embedded.provisionprofile> --helper-profile <StewardMem_MAS_AFM.provisionprofile> [--api-issuer <id> --api-key <keyid>] [--build-number <n>] [--dry-run] [--enhanced-security]" >&2; exit 2 ;;
   esac
 done
 
@@ -210,6 +212,7 @@ JSON
 echo ">> build number: $BUILD_NUMBER"
 echo -n "$BUILD_NUMBER" > "$STAGE/build-number.txt"
 
+node shell/scripts/native.mjs stage || fail "the native kit could not be staged"
 echo ">> building the MAS edition (mas feature, appstore overlay)…"
 # `--target` is PINNED, not implied: without it the bundler outputs to
 # target/release/bundle/ (no triple), while the verification below inspects
@@ -217,8 +220,9 @@ echo ">> building the MAS edition (mas feature, appstore overlay)…"
 # the DIRECT channel's old bundle (no entitlements) and refusing a perfect
 # MAS build. The explicit triple makes the output path the one the lane
 # verifies, and matches the direct lane's own convention.
-( cd shell && pnpm tauri build \
+( cd shell && SHELL_BUILD_DIR=build-app pnpm tauri build \
     --target aarch64-apple-darwin \
+    --config '{"build":{"frontendDist":"../build-app"}}' \
     --config src-tauri/tauri.appstore.conf.json \
     --config "$STAGE/tauri.appstore.profile.conf.json" \
     --features mas )
@@ -291,6 +295,12 @@ plutil -lint "$HELPER/Contents/Info.plist" >/dev/null \
   || fail "the helper's Info.plist does not lint — the wrap is broken."
 [[ -x "$HELPER_MACOS/brain-afm" ]] \
   || fail "the wrapped helper carries no executable brain-afm."
+mkdir -p "$HELPER/Contents/Resources"
+cp shell/src-tauri/privacy/brain-afm/PrivacyInfo.xcprivacy "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy"
+xattr -c "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" \
+  || fail "the helper's privacy manifest keeps its extended attributes; ITMS-91009 would refuse the upload."
+plutil -lint "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" >/dev/null \
+  || fail "the helper's privacy manifest does not lint."
 
 # ── THE METALLIB BUNDLE LAW (round 21, 2026-11-15) ─────────────────────
 # brain-afm loads mlx-swift_Cmlx.bundle from the directory of the INVOKED
@@ -328,6 +338,10 @@ codesign --force --options runtime --timestamp \
   --entitlements "$HELPER_ENTITLEMENTS" \
   --sign "$IDENTITY_NAME" "$HELPER" \
   || fail "the brain-afm helper app could not be signed with its own entitlements — check that its profile matches $HELPER_APP_ID."
+node shell/scripts/extension.mjs jobs "$APP" \
+  || fail "the job status extension could not be built for this app."
+node shell/scripts/extension.mjs place "$APP" --sign "$IDENTITY_NAME" \
+  || fail "the app's extensions could not be placed and sealed."
 
 # ── THE NESTED-EXECUTABLE LAW (ITMS-90885, 2026-10-31) ─────────────────
 # Tauri signed EVERY Mach-O with the FULL entitlements — including
@@ -383,11 +397,20 @@ codesign --force --options runtime --timestamp \
   --entitlements shell/src-tauri/Entitlements.plist \
   --sign "$IDENTITY_NAME" "$APP" \
   || fail "the bundle could not be re-sealed after the nested re-sign."
+MEASURING=()
+[[ "$ENHANCED_SECURITY" == "1" ]] && MEASURING=(--measuring)
+scripts/enhanced-security.sh apply --app "$APP" --sign "$IDENTITY_NAME" ${MEASURING[@]+"${MEASURING[@]}"} \
+  --evidence docs/MACOS_27_ENHANCED_SECURITY_EVIDENCE.md \
+  || fail "the Enhanced Security keys could not be signed in (named above)."
 echo ">> nested executables re-signed: app-sandbox + inherit, NO application-identifier (ITMS-90885)"
 echo ">> brain-afm helper app signed: app-sandbox + inherit + the PCC key, under its own profile"
 
 # ── 5. The verification: the store's shape, ON the bytes ──────────────────
 echo ">> verifying the MAS edition's shape…"
+node shell/scripts/native.mjs siri "$APP" \
+  || fail "siri_findings: the app's actions are not ready for Siri (named above)."
+node shell/scripts/privacy-manifest.mjs scan --bundle "$APP" \
+  || fail "the privacy manifests and the app's programs do not agree (named above)."
 # NO QUARANTINE ANYWHERE (ITMS-91009). One file with com.apple.quarantine
 # fails Apple's processing half an hour after upload, so the whole bundle is
 # walked here, after every copy and every signature. Read-only on the tree:
@@ -403,12 +426,18 @@ QUARANTINED="$(xattr -rl "$APP" 2>/dev/null | grep -c 'com.apple.quarantine' || 
 # then the match's alone.
 codesign -d --entitlements :- "$APP" 2>/dev/null | grep 'com.apple.security.app-sandbox' >/dev/null \
   || fail "the bundle's entitlements do not carry app-sandbox — the store build is the sandboxed one; refusing to ship an unsandboxed edition."
+STORE_FILE_KEYS="com.apple.security.files.bookmarks.app-scope com.apple.security.files.user-selected.read-write"
+FILE_KEYS="$(codesign -d --entitlements :- "$APP" 2>/dev/null | grep -o 'com\.apple\.security\.files\.[A-Za-z0-9._-]*' | sort -u | paste -sd ' ' - || true)"
+[[ "$FILE_KEYS" == "$STORE_FILE_KEYS" ]] \
+  || fail "the bundle's file entitlements are '$FILE_KEYS'; the store edition carries exactly $STORE_FILE_KEYS."
 codesign -dvv "$APP" 2>&1 | grep 'Authority=Apple Distribution' >/dev/null \
   || fail "the bundle is not signed with the Apple Distribution identity."
 codesign -dvv "$APP" 2>&1 | grep 'Identifier=com.stewardmem.shell.mas' >/dev/null \
   || fail "the bundle id is not the store edition's — the overlay's distinct identifier did not apply."
 [[ -f "$APP/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
   || fail "the privacy manifest is missing from Contents/Resources — the ASC upload would take ITMS-91053."
+[[ -f "$HELPER/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
+  || fail "brain-afm.app carries no privacy manifest in its Contents/Resources; the ASC upload would take ITMS-91053 for the helper."
 plutil -p "$APP/Contents/Info.plist" | grep -q 'ITSAppUsesNonExemptEncryption' \
   || fail "ITSAppUsesNonExemptEncryption is missing from Info.plist."
 # THE REQUIREMENTS, on the bytes: macOS 27 or later, Apple silicon only. The
@@ -418,6 +447,11 @@ plutil -p "$APP/Contents/Info.plist" | grep -q 'ITSAppUsesNonExemptEncryption' \
   || fail "LSMinimumSystemVersion is not 27.0 — the store edition requires macOS 27."
 [[ "$(plutil -extract LSRequiresNativeExecution raw "$APP/Contents/Info.plist")" == "true" ]] \
   || fail "LSRequiresNativeExecution is missing — the store edition is Apple silicon only."
+for wanted in 'NSMicrophoneUsageDescription ..*' 'CFBundleURLTypes stewardmem' 'CFBundleDocumentTypes md'; do
+  plutil -extract "${wanted%% *}" xml1 -o - "$APP/Contents/Info.plist" 2>/dev/null \
+    | grep "<string>${wanted#* }</string>" >/dev/null \
+    || fail "info_plist_key_missing: ${wanted%% *} is missing from the built Info.plist, or does not say ${wanted#* }."
+done
 for f in "$APP/Contents/MacOS/"* "$HELPER_MACOS/brain-afm"; do
   [[ -f "$f" && -x "$f" ]] || continue
   [[ "$(lipo -archs "$f")" == "arm64" ]] \
@@ -497,6 +531,14 @@ for f in "${NESTED_BINS[@]}"; do
   codesign -d --entitlements - "$f" 2>/dev/null | grep "$PCC_KEY" >/dev/null \
     && fail "the nested executable $(basename "$f") carries the PCC key — a bare nested executable claiming it is killed at launch; it belongs to the brain-afm helper alone."
 done
+
+if [[ "$ENHANCED_SECURITY" == "1" ]]; then
+  scripts/enhanced-security.sh entitlements --app "$APP"
+  echo ">> a measuring build: $APP. It is not packaged and not uploaded."
+  exit 0
+fi
+scripts/enhanced-security.sh entitlements --app "$APP" --evidence docs/MACOS_27_ENHANCED_SECURITY_EVIDENCE.md \
+  || fail "a program carries Enhanced Security keys that its measurement does not allow (named above)."
 
 echo ">> the MAS edition's shape is green: sandboxed, updater-free, manifest present."
 

@@ -12,6 +12,7 @@
 	// offline, malformed. HTTP routes, both channels: the form is NOT gated
 	// on the Tauri runtime; a dead kernel is `offline`, honestly.
 	import { m } from '$paraglide/messages.js';
+	import { NOT_READY, notReady } from '#lib/shell/search-model.svelte.js';
 	import {
 		INGEST_MAX_BYTES,
 		MARKDOWN_CONTENT_MAX,
@@ -76,6 +77,7 @@
 		status: number | null,
 		fault: WireFault | null
 	): string {
+		if (code === NOT_READY) return notReady();
 		const reason =
 			message !== ''
 				? message

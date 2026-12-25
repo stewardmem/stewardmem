@@ -347,4 +347,6 @@ fn control_audit_kind_vocabulary_exists() {
     // compiles and the kinds used above are real variants.
     let k = audit::AuditKind::Ingest;
     assert!(format!("{k:?}").contains("Ingest"));
+    assert_eq!(format!("{:?}", audit::AuditKind::Job), "Job");
+    assert_eq!(format!("{:?}", audit::AuditKind::Grant), "Grant");
 }

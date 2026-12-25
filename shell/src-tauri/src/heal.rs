@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::proof::Bearer;
 use crate::sidecar::{self, WireOutcome};
 
 /// The one HTTP fact a candidate must produce.
@@ -184,7 +185,9 @@ pub fn heal(
     match outcome {
         WireOutcome::Reachable => return HealReport::NotNeeded,
         WireOutcome::Unreachable => return HealReport::KernelDown,
-        WireOutcome::OriginNotAllowed { .. } | WireOutcome::Unexpected { .. } => {
+        WireOutcome::OriginNotAllowed { .. }
+        | WireOutcome::Unproven
+        | WireOutcome::Unexpected { .. } => {
             return HealReport::NotCredentialFault {
                 kind: outcome.kind().to_string(),
             };
@@ -207,9 +210,17 @@ pub fn heal(
             tried.push((path.clone(), HealSkip::AlreadyRejected));
             continue;
         }
-        if !matches!(probe(&token), WireOutcome::Reachable) {
-            tried.push((path.clone(), HealSkip::AlreadyRejected));
-            continue;
+        match probe(&token) {
+            WireOutcome::Reachable => {}
+            unproven @ WireOutcome::Unproven => {
+                return HealReport::NotCredentialFault {
+                    kind: unproven.kind().to_string(),
+                };
+            }
+            _ => {
+                tried.push((path.clone(), HealSkip::AlreadyRejected));
+                continue;
+            }
         }
         match keychain_write(&token) {
             Ok(()) => {
@@ -317,11 +328,9 @@ pub fn heal_running(
             sidecar::PORT,
             Duration::from_millis(sidecar::PROBE_TIMEOUT_MS),
             sidecar::APP_ORIGIN,
-            if bearer.is_empty() {
-                None
-            } else {
-                Some(bearer)
-            },
+            (!bearer.is_empty())
+                .then(|| Bearer::of_the_app(bearer))
+                .as_ref(),
         )
     };
     let mut keychain_write =

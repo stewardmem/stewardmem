@@ -436,10 +436,12 @@ fn parse_line(line: &[u8]) -> Parsed {
     };
     match kind {
         "message_start" => Parsed::Event(StreamEvent::MessageStart),
-        "text_delta" => v.get("text").and_then(|t| t.as_str()).map_or_else(
-            || Parsed::Refuse(ProviderError::Malformed),
-            |text| Parsed::Event(StreamEvent::TextDelta(text.to_string())),
-        ),
+        "text_delta" => v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map_or(Parsed::Refuse(ProviderError::Malformed), |text| {
+                Parsed::Event(StreamEvent::TextDelta(text.to_string()))
+            }),
         "tool_call_delta" => {
             let field = |name: &str| v.get(name).and_then(|x| x.as_str()).map(str::to_string);
             match (field("id"), field("name"), field("arguments_delta")) {

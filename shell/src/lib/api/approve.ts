@@ -32,13 +32,15 @@
  */
 
 import { client } from '#lib/api/client.js';
-import { faultOf } from '#lib/api/wire-fault.js';
+import { NOT_READY } from '#lib/shell/search-model.svelte.js';
+import { faultOf, namedError } from '#lib/api/wire-fault.js';
 import type { WireFault } from '#lib/api/client.js';
 
 export type ApproveOutcome =
 	| { readonly kind: 'approved'; readonly chunkId: number | null }
 	| { readonly kind: 'drift' }
 	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
+	| { readonly kind: 'notReady' }
 	| { readonly kind: 'offline'; readonly fault: WireFault }
 	| { readonly kind: 'malformed' };
 
@@ -54,6 +56,7 @@ export async function approveProposal(id: number, digest: string): Promise<Appro
 			params: { path: { id }, query: { digest } }
 		});
 		if (result.response.status === 409) return { kind: 'drift' };
+		if (namedError(result.error).code === NOT_READY) return { kind: 'notReady' };
 		if (result.response.status !== 200) {
 			return { kind: 'refused', status: result.response.status, fault: 'unknown' };
 		}

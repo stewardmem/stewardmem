@@ -174,6 +174,17 @@ if [ "$mode" = "entitlements" ]; then
 				;;
 		esac
 	done
+	# The microphone key for files matching STUB_MIC_FOR; unset, the app's
+	# main executable has it, as scripts/seal-talk-in-app.sh leaves it (the
+	# form without the colon: an empty value means no file has it).
+	for want in \${STUB_MIC_FOR-MacOS/brain-shell}; do
+		case "$target" in
+			*"$want")
+				printf '%s' '<?xml version="1.0"?><plist><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>'
+				exit 0
+				;;
+		esac
+	done
 	exit 0
 fi
 if [ "$mode" = "display" ]; then
@@ -277,6 +288,13 @@ function makeFixture(): Fixture {
 		'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>brain-shell</string></dict></plist>\n'
 	);
 	writeFileSync(join(bundle, 'Contents', 'Resources', 'note.txt'), 'not a Mach-O either\n');
+	const metadata = join(bundle, 'Contents', 'Resources', 'Metadata.appintents');
+	mkdirSync(metadata);
+	const actions = ['AddJournalRecordIntent', 'FindNoteIntent', 'OpenAppIntent', 'OpenRecordIntent', 'SaveNoteIntent'];
+	writeFileSync(
+		join(metadata, 'extract.actionsdata'),
+		JSON.stringify({ actions: Object.fromEntries(actions.map((name) => [name, {}])) })
+	);
 
 	const specs: Array<{ name: string; target: string; bytes: Buffer }> = [
 		{ name: 'brain-server-aarch64-apple-darwin', target: 'aarch64-apple-darwin', bytes: thin('arm64') },
@@ -371,6 +389,21 @@ test('the_walker_finds_every_mach_o_by_path_not_by_line', () => {
 	);
 	expect(census).toHaveLength(2);
 	expect(text).toContain('ok — bundle seal, 2 Mach-O files');
+});
+
+test('the_walker_names_every_action_the_bundle_lost', () => {
+	const fixture = makeFixture();
+	const metadata = join(fixture.bundle, 'Contents/Resources/Metadata.appintents/extract.actionsdata');
+	writeFileSync(metadata, JSON.stringify({ actions: { FindNoteIntent: {}, OpenRecordIntent: {} } }));
+	const short = verify(fixture.bundle, fixture.staged);
+	expect(short.status).toBe(1);
+	for (const name of ['AddJournalRecordIntent', 'OpenAppIntent', 'SaveNoteIntent']) {
+		expect(output(short)).toContain(`FAIL siri_intent_missing ${name}`);
+	}
+	rmSync(metadata);
+	const without = verify(fixture.bundle, fixture.staged);
+	expect(without.status).toBe(1);
+	expect(output(without)).toContain('FAIL siri_intents_unreadable');
 });
 
 test('the_walker_names_the_unsigned_mach_o_and_reds', () => {
@@ -818,7 +851,8 @@ test('the_sidecar_is_wired_macos_only_and_its_artifacts_are_ignored', () => {
 		'utf8'
 	);
 	expect(releaseWorkflow).toContain('scripts/stage-metallib-bundle.sh');
-	expect(overlay.app.windows[0]?.windowEffects?.effects).toContain('sidebar');
+	// The window is opaque (2026-12-18): no sidebar material behind the page.
+	expect(overlay.app.windows[0]?.windowEffects).toBeUndefined();
 
 	expect(() =>
 		execFileSync('git', ['check-ignore', '-q', 'shell/src-tauri/binaries/'], { cwd: kernelRoot })
@@ -864,7 +898,8 @@ test('no other sidecar uses the gjc entitlements', () => {
 	const seal = readFileSync(join(kernelRoot, 'scripts', 'seal-gjc-in-app.sh'), 'utf8');
 	expect(seal).toContain('GJC="$APP/Contents/MacOS/gjc"');
 	expect(seal).toContain('--entitlements "$ENTITLEMENTS" "$GJC"');
-	// The parent re-seal carries NO entitlements: the Developer ID app has none.
+	// The gjc parent re-seal carries no entitlements: it runs BEFORE the Talk
+	// seal, which gives the app its one key (the next pins hold the order).
 	expect(seal).toMatch(/codesign --force --sign "\$SIGN" --options runtime \$\{TS\[@\]\+"\$\{TS\[@\]\}"\} "\$APP"/);
 	const sign = readFileSync(join(kernelRoot, 'scripts', 'release-app-sign.sh'), 'utf8');
 	expect(sign).toContain('gjc-*) sign_ents=(--entitlements "$REPO_ROOT/scripts/gjc-entitlements.plist") ;;');
@@ -1066,7 +1101,7 @@ test('a stage older than its sources is refused, a text change is not', () => {
  * file of the app or its helpers grants it, and the store edition gets it on
  * the app (its helpers inherit the app's sandbox).
  */
-test('Entitlements-talk.plist is exactly the microphone key, and only shell-talk gets it', () => {
+test('Entitlements-talk.plist is exactly the microphone key, and only shell-talk and the app get it', () => {
 	const plist = readFileSync(join(shellRoot, 'src-tauri', 'Entitlements-talk.plist'), 'utf8');
 	const body = plist.replace(/<!--[\s\S]*?-->/g, '');
 	expect(grantedEntitlements(body)).toEqual([...TALK_ENTITLEMENT_KEYS]);
@@ -1083,14 +1118,30 @@ test('Entitlements-talk.plist is exactly the microphone key, and only shell-talk
 	expect(info).toMatch(/<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]{10,}<\/string>/);
 });
 
-test('the Talk seal signs shell-talk with its file and re-seals the parent bare', () => {
+/**
+ * TCC reads the microphone key on the RESPONSIBLE process: the app that
+ * launched shell-talk. Measured 2026-12-18 with the key on shell-talk alone:
+ * tccd logged "requires entitlement com.apple.security.device.audio-input but
+ * it is missing for responsible=... brain-shell", refused without a prompt,
+ * and the app never appeared in Privacy & Security > Microphone. So the seal
+ * gives the app the same key, checks it, and every later re-seal keeps it.
+ */
+test('the Talk seal signs shell-talk and re-seals the parent with the microphone key', () => {
 	const seal = readFileSync(join(kernelRoot, 'scripts', 'seal-talk-in-app.sh'), 'utf8');
 	expect(seal).toContain('ENTITLEMENTS="$REPO/shell/src-tauri/Entitlements-talk.plist"');
 	expect(seal).toContain('TALK="$APP/Contents/MacOS/shell-talk"');
 	expect(seal).toContain('--entitlements "$ENTITLEMENTS" "$TALK"');
-	expect(seal).toMatch(/codesign --force --sign "\$SIGN" --options runtime \$\{TS\[@\]\+"\$\{TS\[@\]\}"\} "\$APP"/);
+	expect(seal).toContain('--entitlements "$ENTITLEMENTS" "$APP"');
+	expect(seal).toContain('codesign -d --entitlements - "$APP" 2>/dev/null | grep -q "com.apple.security.device.audio-input"');
+	// The metallib step re-seals the app after this one; it keeps the key.
+	const metallib = readFileSync(join(kernelRoot, 'scripts', 'stage-metallib-bundle.sh'), 'utf8');
+	expect(metallib).toContain('RESEAL_ARGS+=(--preserve-metadata=entitlements)');
+	// The gjc seal re-seals the app bare, so it must come first in every lane.
 	for (const lane of ['release-app-sign.sh', 'install-service.sh']) {
-		expect(readFileSync(join(kernelRoot, 'scripts', lane), 'utf8'), lane).toContain('scripts/seal-talk-in-app.sh');
+		const text = readFileSync(join(kernelRoot, 'scripts', lane), 'utf8');
+		expect(text, lane).toContain('scripts/seal-talk-in-app.sh');
+		expect(text.indexOf('scripts/seal-gjc-in-app.sh" '), lane).toBeGreaterThan(-1);
+		expect(text.indexOf('scripts/seal-gjc-in-app.sh" '), lane).toBeLessThan(text.indexOf('scripts/seal-talk-in-app.sh" '));
 	}
 	// The App Store lane never runs it, and checks the helper is bundled.
 	const mas = readFileSync(join(kernelRoot, 'scripts', 'release-app-store.sh'), 'utf8');
@@ -1108,6 +1159,8 @@ test('the CI app lanes seal shell-talk before the verify walk', () => {
 		const seal = yml.indexOf('scripts/seal-talk-in-app.sh');
 		expect(seal, workflow).toBeGreaterThan(-1);
 		expect(seal, workflow).toBeLessThan(yml.indexOf('node shell/scripts/sidecar.mjs verify'));
+		// After the gjc seal, whose bare re-seal would drop the app's key.
+		expect(yml.indexOf('scripts/seal-gjc-in-app.sh'), workflow).toBeLessThan(seal);
 	}
 });
 
@@ -1192,4 +1245,25 @@ test('the walker demands gjc with its own entitlements and refuses them elsewher
 	const lost = verify(fixture.bundle, fixture.staged, { STUB_JIT_FOR: 'MacOS/gjc' });
 	expect(lost.status).toBe(1);
 	expect(output(lost)).toContain('FAIL membership: Contents/MacOS/gjc');
+});
+
+/**
+ * The app's main executable carries the microphone key (TCC checks the app
+ * that launched shell-talk, and the system's dictation asks as the app);
+ * without it macOS refuses Talk and Dictate without asking. No sidecar but
+ * shell-talk may carry it.
+ */
+test('the walker demands the microphone key on the app and refuses it on the kernel', () => {
+	const fixture = makeFixture();
+	const green = verify(fixture.bundle, fixture.staged);
+	expect(output(green)).not.toContain('FAIL');
+	expect(green.status).toBe(0);
+
+	const bare = verify(fixture.bundle, fixture.staged, { STUB_MIC_FOR: '' });
+	expect(bare.status).toBe(1);
+	expect(output(bare)).toContain('FAIL entitlements Contents/MacOS/brain-shell: [] is not the Talk set');
+
+	const leaked = verify(fixture.bundle, fixture.staged, { STUB_MIC_FOR: 'MacOS/brain-shell MacOS/brain-server' });
+	expect(leaked.status).toBe(1);
+	expect(output(leaked)).toContain('FAIL entitlements Contents/MacOS/brain-server: carries the microphone key');
 });

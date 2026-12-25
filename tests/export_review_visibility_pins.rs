@@ -159,6 +159,7 @@ fn build_server() -> TestServer {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -225,6 +226,7 @@ fn build_opaque_server() -> TestServer {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -517,6 +519,122 @@ async fn operator_export_is_unchanged() {
             body["withheld"][collection],
             serde_json::json!(0),
             "nothing is withheld from the operator, so `{collection}` must read zero"
+        );
+    }
+}
+
+fn seal(pool: &brain_server::Pool, id: i64) {
+    pool.get()
+        .expect("conn")
+        .execute(
+            "UPDATE knowledge SET ump_meta = ?1 WHERE id = ?2",
+            rusqlite::params![r#"{"consent":{"exportable":false}}"#, id],
+        )
+        .expect("seal");
+}
+
+fn knowledge_ids(body: &serde_json::Value) -> Vec<i64> {
+    let rows = body["knowledge"].as_array().expect("knowledge array");
+    rows.iter().filter_map(|k| k["id"].as_i64()).collect()
+}
+
+#[tokio::test]
+async fn export_withholds_a_record_marked_not_exportable() {
+    let srv = build_server();
+    let open = seed_private_row(
+        &srv.state.pool,
+        "user:me",
+        "Open plan",
+        "the open garden plan",
+    );
+    let sealed = seed_private_row(&srv.state.pool, "user:me", "Sealed plan", "the vault plan");
+    seal(&srv.state.pool, sealed);
+    seed_entity_edge(&srv.state.pool, "open-topic", open);
+    seed_entity_edge(&srv.state.pool, "vault-topic", sealed);
+
+    let tok = mint(&srv, "export-sealed", "user:me", &["read:team-a/*"], &[]);
+    let (st, body) = get(&srv, Some(&tok), "/export").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(knowledge_ids(&body), [open], "{body}");
+    assert_eq!(
+        body["knowledge"].as_array().map(Vec::len),
+        Some(2),
+        "{body}"
+    );
+    for (collection, held) in [("knowledge", 1), ("relationships", 1), ("entities", 2)] {
+        assert_eq!(
+            body["withheld"][collection],
+            serde_json::json!(held),
+            "{body}"
+        );
+    }
+    let text = export_text(&body);
+    assert!(
+        text.contains("the open garden plan") && text.contains("open-topic"),
+        "{body}"
+    );
+
+    for path in ["/export", "/export?format=ump", "/export?format=ump-md"] {
+        let (st, body) = get(&srv, Some(&tok), path).await;
+        assert_eq!(st, StatusCode::OK, "{path} {body}");
+        let text = export_text(&body);
+        for leaked in ["Sealed plan", "the vault plan", "vault-topic"] {
+            assert!(!text.contains(leaked), "{path} emitted `{leaked}`: {body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn operator_export_withholds_a_record_marked_not_exportable() {
+    let srv = build_opaque_server();
+    let open = seed_private_row(
+        &srv.state.pool,
+        "user:me",
+        "Open plan",
+        "the open garden plan",
+    );
+    let sealed = seed_private_row(
+        &srv.state.pool,
+        "user:them",
+        "Sealed plan",
+        "the vault plan",
+    );
+    seal(&srv.state.pool, sealed);
+    seed_entity_edge(&srv.state.pool, "vault-topic", sealed);
+    srv.state
+        .pool
+        .get()
+        .expect("conn")
+        .execute(
+            "INSERT INTO entities(name, entity_type) VALUES ('loose-topic', 'concept')",
+            [],
+        )
+        .expect("entity");
+
+    let (st, body) = get(&srv, Some(OP_TOKEN), "/export").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(knowledge_ids(&body), [open], "{body}");
+    for (collection, held) in [
+        ("knowledge", 1),
+        ("relationships", 1),
+        ("entities", 2),
+        ("proposals", 0),
+    ] {
+        assert_eq!(
+            body["withheld"][collection],
+            serde_json::json!(held),
+            "{body}"
+        );
+    }
+    let text = export_text(&body);
+    assert!(
+        text.contains("the open garden plan") && text.contains("loose-topic"),
+        "{body}"
+    );
+    for leaked in ["Sealed plan", "the vault plan", "vault-topic"] {
+        assert!(
+            !text.contains(leaked),
+            "the operator export emitted `{leaked}`: {body}"
         );
     }
 }

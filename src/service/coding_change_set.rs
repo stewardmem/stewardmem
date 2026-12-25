@@ -84,6 +84,8 @@ pub struct ChangeSetBody {
     /// run completed (hardening B5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -241,6 +243,7 @@ pub fn proposal_body(
     set: &ChangeSet,
     ceiling: usize,
     stopped: Option<&str>,
+    job: Option<&str>,
 ) -> Result<String, String> {
     if set.files.len() > MAX_CHANGED_FILES {
         return Err(format!(
@@ -260,6 +263,7 @@ pub fn proposal_body(
             diff_truncated: keep < set.diff.chars().count(),
             diff: preview,
             stopped: stopped.map(str::to_owned),
+            job: job.map(str::to_owned),
         };
         let text = serde_json::to_string(&body).map_err(|e| e.to_string())?;
         if text.chars().count() <= ceiling {
@@ -689,35 +693,63 @@ fn restore_written(root: &Path, written: &[&Step]) {
     }
 }
 
-/// A rejected or expired change set's worktree, removed. Called after the
-/// rejection or the TTL expiry committed; any other kind, an unreadable row, or a path that is not a
-/// run worktree of a registered root is left alone.
-pub fn discard_rejected(conn: &rusqlite::Connection, id: i64, projects: &[RegisteredProject]) {
-    let row: Option<(String, String)> = conn
+fn filed_body(conn: &rusqlite::Connection, id: i64) -> Option<ChangeSetBody> {
+    let content: String = conn
         .query_row(
-            "SELECT kind, content FROM proposals WHERE id = ?1",
-            rusqlite::params![id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            "SELECT content FROM proposals WHERE id = ?1 AND kind = ?2",
+            rusqlite::params![id, PROP_KIND_CODING_CHANGE_SET],
+            |r| r.get(0),
         )
-        .ok();
-    let Some((kind, content)) = row else {
+        .ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+pub fn job_of(conn: &rusqlite::Connection, id: i64) -> Option<String> {
+    filed_body(conn, id)?.job
+}
+
+pub fn jobs_under_review(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut stmt =
+        conn.prepare("SELECT content FROM proposals WHERE kind = ?1 AND status = 'pending'")?;
+    let bodies = stmt
+        .query_map([PROP_KIND_CODING_CHANGE_SET], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(bodies
+        .iter()
+        .filter_map(|text| serde_json::from_str::<ChangeSetBody>(text).ok()?.job)
+        .collect())
+}
+
+/// A rejected or expired change set's worktree, removed. Called after the
+/// rejection or the TTL expiry committed; any other kind or an unreadable row
+/// is left alone. When the project is no longer registered, or its git does
+/// not list the worktree, the user's repository is not opened: only the copy
+/// itself goes, and only when [`remove_run_copy`] knows it as a run's.
+pub fn discard_rejected(conn: &rusqlite::Connection, id: i64) {
+    let Some(body) = filed_body(conn, id) else {
         return;
     };
-    if kind != PROP_KIND_CODING_CHANGE_SET {
-        return;
-    }
-    let Ok(body) = serde_json::from_str::<ChangeSetBody>(&content) else {
-        return;
+    let projects = match crate::service::grants::registered_projects(conn) {
+        Ok(projects) => projects,
+        Err(e) => {
+            tracing::warn!("a rejected run's project was not looked up: {e}");
+            return;
+        }
     };
-    let Ok(project) = crate::service::chat_coding::resolve_project(&body.project, projects) else {
-        return;
-    };
-    let root = PathBuf::from(&project.root);
     let worktree = PathBuf::from(&body.worktree);
-    if is_run_worktree(&root, &worktree)
-        && let Err(e) = crate::service::chat_coding::remove_worktree(&root, &worktree)
-    {
-        tracing::warn!("a rejected run's worktree was not removed: {e}");
+    if let Ok(project) = crate::service::chat_coding::resolve_project(&body.project, &projects) {
+        let root = PathBuf::from(&project.root);
+        if is_run_worktree(&root, &worktree) {
+            match crate::service::chat_coding::remove_worktree(&root, &worktree) {
+                Ok(()) => return,
+                Err(e) => tracing::warn!("a rejected run's worktree was not removed: {e}"),
+            }
+        }
+    }
+    if let Err(e) = crate::service::chat_coding::remove_run_copy(&std::env::temp_dir(), &worktree) {
+        tracing::warn!("a rejected run's copy was not removed: {e}");
     }
 }
 
@@ -767,8 +799,15 @@ mod tests {
             diff: "x".repeat(20_000),
             digest: "d".repeat(64),
         };
-        let body = proposal_body("proj", Path::new("/tmp/coding-run-1"), &set, 10_000, None)
-            .expect("fits");
+        let body = proposal_body(
+            "proj",
+            Path::new("/tmp/coding-run-1"),
+            &set,
+            10_000,
+            None,
+            None,
+        )
+        .expect("fits");
         assert!(body.chars().count() <= 10_000);
         let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
         assert!(parsed.diff_truncated);
@@ -781,8 +820,15 @@ mod tests {
             diff: "tiny".into(),
             ..set
         };
-        let body = proposal_body("proj", Path::new("/tmp/coding-run-1"), &small, 10_000, None)
-            .expect("fits");
+        let body = proposal_body(
+            "proj",
+            Path::new("/tmp/coding-run-1"),
+            &small,
+            10_000,
+            None,
+            None,
+        )
+        .expect("fits");
         let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
         assert!(!parsed.diff_truncated);
         assert_eq!(parsed.diff, "tiny");
@@ -808,6 +854,7 @@ mod tests {
             &set,
             10_000,
             Some("Paused"),
+            None,
         )
         .expect("fits");
         let parsed: ChangeSetBody = serde_json::from_str(&body).expect("json");
@@ -815,8 +862,15 @@ mod tests {
         let title = proposal_title("proj", 1, parsed.stopped.as_deref());
         assert!(title.starts_with("An unfinished change to proj"), "{title}");
         assert!(title.contains("stopped early (Paused)"), "{title}");
-        let done = proposal_body("proj", Path::new("/tmp/coding-run-1"), &set, 10_000, None)
-            .expect("fits");
+        let done = proposal_body(
+            "proj",
+            Path::new("/tmp/coding-run-1"),
+            &set,
+            10_000,
+            None,
+            None,
+        )
+        .expect("fits");
         let parsed: ChangeSetBody = serde_json::from_str(&done).expect("json");
         assert_eq!(parsed.stopped, None);
         assert!(!done.contains("stopped"), "no key when it finished: {done}");
@@ -840,6 +894,46 @@ mod tests {
             checkout_bytes(&dir.path().join("a_dir")).is_err(),
             "a path that exists but cannot be read is refused"
         );
+    }
+
+    #[test]
+    fn a_rejected_run_of_a_project_no_longer_registered_leaves_no_copy() {
+        let _env = crate::test_support::lock_env();
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = rusqlite::Connection::open_in_memory().expect("store");
+        crate::migration::run_migration(&mut conn, 0).expect("migration");
+        let key = crate::service::chat_coding::next_run_key();
+        let copy = std::env::temp_dir().join(format!("coding-run-{key}"));
+        std::fs::create_dir(&copy).expect("copy");
+        std::fs::write(copy.join("plan.md"), "the user's text").expect("file");
+        let set = ChangeSet {
+            base: "abc".into(),
+            files: Vec::new(),
+            digest: "d".into(),
+            diff: String::new(),
+        };
+        let body = proposal_body(
+            "a project that was removed",
+            &copy,
+            &set,
+            10_000,
+            None,
+            None,
+        )
+        .expect("body");
+        conn.execute(
+            "INSERT INTO proposals (content, kind, status, created_at, novelty)
+             VALUES (?1, ?2, 'rejected', 1, 1.0)",
+            rusqlite::params![body, PROP_KIND_CODING_CHANGE_SET],
+        )
+        .expect("row");
+
+        discard_rejected(&conn, conn.last_insert_rowid());
+        let left = copy.exists();
+        if left {
+            std::fs::remove_dir_all(&copy).expect("clean up");
+        }
+        assert!(!left, "the copy of the user's files stayed behind");
     }
 
     #[test]

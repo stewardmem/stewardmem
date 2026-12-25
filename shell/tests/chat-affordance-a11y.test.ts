@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { m } from '$paraglide/messages.js';
@@ -27,9 +27,12 @@ import { m } from '$paraglide/messages.js';
 let nextRecallShape: unknown = null;
 let verifyResult: unknown = null;
 let forgetResult: unknown = null;
+const refusing = vi.hoisted(() => new Map<string, unknown>());
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: Record<string, any>) => {
+		if (refusing.has(command)) throw refusing.get(command);
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		if (command === 'recall_memory') {
 			return { doc: { v: 1, query: 'q', limit: 5, provenance: true }, query_bytes: 1 };
@@ -115,6 +118,58 @@ const TOMBSTONED = {
 	result: 'tombstoned',
 	dsar_certificate: null
 };
+
+async function ask(state: string): Promise<HTMLElement> {
+	render(chatModule.default as any);
+	await userEvent.type(await screen.findByTestId('chat-composer'), 'retention');
+	await userEvent.keyboard('{Meta>}{Enter}{/Meta}');
+	return await screen.findByTestId(state);
+}
+
+const TOO_LARGE = { refusal: 'exchange_too_large', bytes: 4_194_305, max: 4_194_304 };
+const TOO_LARGE_SAID = 'exchange_too_large: bytes 4194305, max 4194304';
+
+afterEach(() => refusing.clear());
+
+describe('a refusal from the core is said in its own words', () => {
+	test.each([
+		['shape_recall_command', TOO_LARGE, TOO_LARGE_SAID],
+		['recall_memory', { refusal: 'query_empty' }, 'query_empty'],
+		['recall_memory', { refusal: 'limit_out_of_range', requested: 90, min: 1, max: 50 }, 'limit_out_of_range: requested 90, min 1, max 50']
+	])('recall: %s refuses with %o', async (command, refusal, said) => {
+		refusing.set(command, refusal);
+		const shown = await ask('chat-unreachable');
+		expect(shown.textContent?.trim()).toBe(m['chat.unreachable.body']({ detail: said }));
+	});
+
+	test.each([
+		['shape_verify_command', TOO_LARGE, TOO_LARGE_SAID],
+		['verify_claim_command', { refusal: 'claim_too_long', chars: 2001, max: 2000 }, 'claim_too_long: chars 2001, max 2000']
+	])('verify: %s refuses with %o', async (command, refusal, said) => {
+		await renderAnswered();
+		refusing.set(command, refusal);
+		await userEvent.click(screen.getByTestId('chat-correct'));
+		await userEvent.type(await screen.findByTestId('chat-claim'), 'Audit rows are retained');
+		await userEvent.click(screen.getByTestId('chat-verify-submit'));
+		const shown = await screen.findByTestId('chat-verify-result');
+		expect(shown.dataset['verifyState']).toBe('unreachable');
+		expect(shown.textContent?.trim()).toBe(m['chat.correct.unreachable']({ detail: said }));
+		expect(shown.textContent).toContain(said);
+	});
+
+	test.each([
+		['shape_forget_command', TOO_LARGE, TOO_LARGE_SAID],
+		['forget_memory', { refusal: 'id_malformed', id: '\u200b7' }, 'id_malformed: id 7']
+	])('forget: %s refuses with %o', async (command, refusal, said) => {
+		await renderAnswered();
+		refusing.set(command, refusal);
+		await userEvent.click(screen.getByTestId('chat-forget'));
+		const shown = await screen.findByTestId('chat-forget-result');
+		expect(shown.dataset['forgetState']).toBe('unavailable');
+		expect(shown.textContent?.trim()).toBe(m['chat.forget.unavailable']({ detail: said }));
+		expect(shown.textContent).toContain(said);
+	});
+});
 
 async function renderAnswered(): Promise<void> {
 	nextRecallShape = ANSWERED;

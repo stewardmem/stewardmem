@@ -38,11 +38,13 @@ start if that port is already taken (a dev machine may run a live kernel on
 the default 8765 — never test against a process you did not boot), declares
 the preview origin in `CORS_ORIGINS` (the kernel's allowlist is explicit and
 loopback-guarded), and stops the kernel after the run. The playwright web
-server rebuilds the page with the e2e origin as the API base (build/ is
-gitignored; the next plain `pnpm build` restores the default origin), and the
-the test context sets `bypassCSP` because the built page's strict CSP pins the
-default origin only — the pin itself is asserted by the spec against
-`build/index.html`.
+server builds the page with the e2e origin as the API base into a gitignored
+folder of its own (`build-e2e/`, set by `SHELL_BUILD_DIR`) and serves that
+folder, so a run never replaces the `build/` a kernel is serving. The size pin
+of `pnpm test` builds into `build-test/` the same way. The browser test
+context sets `bypassCSP` because the built page's strict CSP pins the default
+origin only — the pin itself is asserted by the WebKit spec on the page it is
+served.
 
 ## The universal bundle and its kernel sidecar (III-1)
 
@@ -111,26 +113,37 @@ sits ABOVE the chrome: a refusal renders no nav and no app content.
   a held port is never spawned over — but inside the bounded start only a
   wrong ANSWER ends the wait early. A kernel that has bound the port and is
   still booting says nothing, and a child that died on boot says nothing
-  too: the first is waited for, the second becomes the named
-  `StartTimeout` (with the exit status in `last`) instead of a false "that
-  is not a Brain kernel".
+  too: the first is waited for, and the second ends the wait at once as the
+  named `kernelExited` refusal with its exit status, instead of a false
+  "that is not a Brain kernel".
 - **Start is bounded in Rust.** Consent → token → auth file → spawn → wait
-  at most 10 s (200 ms polls). The webview never owns the wait. A timeout
-  kills the child this process spawned and names the binary, the data root,
-  the wait and the last error.
+  at most 30 s, or 60 s when reranking is on (200 ms polls). The kernel
+  loads the reranker before it binds the port, which took 2 to 10 s on an
+  M1 Pro under load and 30 to 38 s on a cold boot of a 4-core VM. The
+  background service's install, reload and restart wait with the same
+  bound. The webview never owns the wait. A child still running when the
+  bound runs out is `starting`: it keeps loading, and the next start waits
+  for it instead of spawning a second one. The service is `starting` too
+  while launchd still lists its pid: never a failure, never booted out.
 - **Attach, never double-start.** A running kernel with the expected version
   is adopted — even when the bundled binary is absent, because adopting a
-  running kernel does not need the bundle. A mismatch, a foreign listener or
+  running kernel does not need the bundle. It gets the bearer only after it
+  proves this app started it, or when the person chose it as an external
+  kernel (`docs/shell.md`, "Who gets the credential"). A mismatch, a foreign listener or
   an inconsistent answer is a refusal: no spawn, no second port, no kill.
 - **Env allowlist, no shell.** `env_clear()` + `BIND_HOST=127.0.0.1`,
   `BIND_PORT=8765`, `BRAIN_DATA_ROOT`, `BRAIN_DB_PATH`, `AUTH_TOKEN_FILE`,
-  `BRAIN_REQUIRE_AUTH=1`, `RUST_LOG=warn`; no argv, no `sh -c`, no inherited
+  `BRAIN_REQUIRE_AUTH=1`, `RUST_LOG=warn`, `CORS_ORIGINS` (this app's own
+  origin), `BRAIN_CAPACITY_TARGET=desktop` (the kernel's unset default is
+  the small-device envelope, which refuses writes past 10,000 documents or a
+  512 MiB database) and `BRAIN_PROOF_KEY_FILE` (the path of the secret the
+  kernel proves itself with); no argv, no `sh -c`, no inherited
   operator credentials. The auth token is the shell's own (keychain →
   `BRAIN_SHELL_TOKEN`); it is never logged and never enters a DTO.
 - **Paths and modes (macOS).** Data root `~/Library/Application
   Support/com.stewardmem.shell/kernel` (0700); consent marker `~/Library/
   Application Support/com.stewardmem.shell/consent-v1.json` (0600, OUTSIDE the
-  data root); `auth-token` and `brain-server.log` 0600; the kernel's
+  data root); `auth-token`, `proof-key` and `brain-server.log` 0600; the kernel's
   `brain.db` is 0600. Consent Cancel returns before the data root is created.
 - **Exit.** `RunEvent::Exit` kills only the child this process spawned; an
   attached kernel is not ours to stop.
@@ -153,7 +166,7 @@ with no readable bearer refuses; the PWA bypasses without invoking Tauri.
 | Claim | Evidence | Verdict |
 |---|---|---|
 | Detect reads the kernel's version surface | P1–P3 + the real-sidecar curl (`x-api-version: 1.29.23`, body `{"status":"ok","version":"1.29.23"}`) | green |
-| Start is bounded | P4 + P8 + the 10 s/200 ms/300 ms constants | green |
+| Start is bounded | P4 + P8 + the 30 s (60 s with reranking)/200 ms/300 ms constants | green |
 | A booting kernel is waited for, not refused as foreign | P13 (a stub that answers after the probe timeout is adopted) | green |
 | A held port is never spawned over | P14 (a silent holder refuses at preflight) | green |
 | A matching kernel is attached, never respawned | P15 (attached even with the binary absent; a differing one refuses) | green |
@@ -509,7 +522,8 @@ worker on port 8799; the WebKit project remains the static no-bypass CSP leg.
   (`BRAIN_TOKEN_FILE`, `AUTH_TOKEN`, …) are NEVER read by the shell: that is
   the privilege boundary, not a naming preference. The Settings dialog writes
   and clears the keychain item through `store_kernel_token` /
-  `clear_kernel_token`, and every keychain access runs on the blocking pool so
+  `clear_kernel_token` (the App Store edition refuses a token from the page,
+  makes its own with `rotate_kernel_token` and offers no Clear), and every keychain access runs on the blocking pool so
   a system prompt cannot freeze the UI. In the PWA build the operator's serving
   origin still calls `setBearer` from its own bootstrap, and the keychain
   section does not exist. The webview holds the token in memory only; never

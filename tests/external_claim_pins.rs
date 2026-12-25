@@ -1157,8 +1157,19 @@ fn r45_0_correction_leaves_the_audit_chain_module_byte_untouched() {
 // law, the hash-only detail vocabulary) and the module's own battery
 // (keyed hash, tamper controls, genesis + head pins) is untouched and
 // still green.
+// RE-PINNED 2026-12-20 (the job ledger): the touch is ONE enum variant + its
+// as_str arm — `AuditKind::Job`, one row per job create, stored report, end
+// and sweep (the Work/Watch precedent exactly); NO verdict, key, epoch,
+// chain-link, scheme, check, or audit-row WRITE shape moved. The rows are
+// pinned in src/service/jobs.rs's tests (the in-tx CHECKED form, the detail
+// vocabulary, and no job text in a row).
+// RE-PINNED 2026-12-20 (folder grants): the touch is ONE enum variant + its
+// as_str arm — `AuditKind::Grant`, one row per grant, revocation, use, report
+// and refused path (the Job precedent exactly); NO verdict, key, epoch,
+// chain-link, scheme, check, or audit-row WRITE shape moved. The rows are
+// pinned in src/service/grants.rs's tests.
 const CHAIN_MODULE_SHA256: &str =
-    "44165222fe0fcb358ae5a04c30d983b94b89a40c956b4a740fddfb0151d16368";
+    "b0d746f2d617b69a5b2e678902500d1c428505463d060a6d7f0bae572b25722a";
 // (Movement history, each its own round with its own red-first battery, the
 // R45-0 pin's own law: IMPROVE16 added `AuditKind::DocCorrection` — the
 // per-call accounting kind, no verdict/key/epoch/link/scheme/check/row-write
@@ -1319,11 +1330,11 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
     // (file, line-of-call, cfg(test)-boundary) — the boundary is where the test
     // region BEGINS; a call above it is production, at or below it is test.
     let sites: &[(&str, usize, usize)] = &[
-        ("standby.rs", 279, 536),
+        ("standby.rs", 279, 532),
         ("provenance.rs", 122, 269),
         ("provenance.rs", 826, 269),
-        ("workflow/parcels.rs", 242, 524),
-        ("workflow/parcels.rs", 717, 524),
+        ("workflow/parcels.rs", 248, 530),
+        ("workflow/parcels.rs", 746, 530),
         ("ump_integrity.rs", 552, 450),
         ("ump_integrity.rs", 555, 450),
         ("ump_integrity.rs", 564, 450),
@@ -1354,7 +1365,7 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
         measured_production.len(),
         3,
         "measured production call sites = {:?} (expected exactly 3: standby.rs:279, \
-         provenance.rs:122, workflow/parcels.rs:242)",
+         provenance.rs:122, workflow/parcels.rs:248)",
         measured_production
     );
     assert_eq!(

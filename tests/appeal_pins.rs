@@ -93,7 +93,7 @@ fn ap1_the_ceiling_is_the_schema_act() {
     // the lockstep set, moved in the same commit (the mf1 pin's shape):
     assert_eq!(
         brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-        "1.32.40",
+        "1.32.44",
         "the ceiling is the SI0 round (the scaffold registry's three tables; the \
          policy-anchor registry round GOVPACK-1 held it at 1.32.36, and the \
          CustomerProvenance round IMPROVE15 held it at 1.32.35)"
@@ -456,6 +456,7 @@ fn build_server() -> TestServer {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,

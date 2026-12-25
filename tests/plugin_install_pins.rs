@@ -9,9 +9,11 @@
 //! `src/packs/signature.rs` cross-checks), pins the key, and drives the
 //! binary against a fresh migrated DB.
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
+
 use brain_server::packs::archive::write_archive;
 use ed25519_dalek::Signer;
-use std::process::Command;
 
 // ── the fixture kit ────────────────────────────────────────────────────────
 
@@ -159,8 +161,8 @@ fn write_pack(
     path
 }
 
-fn run(bin: &str, db: &std::path::Path, pubkey_file: &str, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(bin)
+fn run(db: &std::path::Path, pubkey_file: &str, args: &[&str]) -> (i32, String, String) {
+    let out = brain_cli::brain(db)
         .args(args)
         .arg("--db")
         .arg(db)
@@ -192,7 +194,6 @@ fn counts(db: &std::path::Path) -> (i64, i64, i64, i64) {
 
 #[test]
 fn the_full_chain_lands_every_declared_row_dry_run_prints_count_for_count() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let packed = setup("happy");
     let entries = pack_entries("support-pack", "0.1.0");
     let path = write_pack(&packed, "pack.tar.gz", &entries, None, packed.key_id);
@@ -202,7 +203,6 @@ fn the_full_chain_lands_every_declared_row_dry_run_prints_count_for_count() {
 
     // THE DEFAULT SURFACE: no --yes → dry-run, nothing written
     let (code, stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_file.display().to_string(),
         &["plugin", "install", &path_str],
@@ -221,7 +221,6 @@ fn the_full_chain_lands_every_declared_row_dry_run_prints_count_for_count() {
 
     // --yes imports: the landed rows == the printed rows, count for count
     let (code, stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_file.display().to_string(),
         &["plugin", "install", &path_str, "--yes"],
@@ -241,7 +240,6 @@ fn the_full_chain_lands_every_declared_row_dry_run_prints_count_for_count() {
 
     // plugin list carries the pack: id, version, kinds
     let (code, stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_file.display().to_string(),
         &["plugin", "list"],
@@ -254,7 +252,6 @@ fn the_full_chain_lands_every_declared_row_dry_run_prints_count_for_count() {
 
 #[test]
 fn a_tampered_archive_is_refused_post_signature_and_a_foreign_key_is_refused_by_name() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let packed = setup("tamper");
     let pinned_file = packed.dir.join("pack.pub");
     std::fs::write(&pinned_file, &packed.pinned).expect("pin the pack key");
@@ -269,7 +266,6 @@ fn a_tampered_archive_is_refused_post_signature_and_a_foreign_key_is_refused_by_
     std::fs::write(&path, &archive).unwrap(); // bytes changed, signature stale
     let path_str = path.display().to_string();
     let (code, _stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_str,
         &["plugin", "install", &path_str, "--yes"],
@@ -290,7 +286,6 @@ fn a_tampered_archive_is_refused_post_signature_and_a_foreign_key_is_refused_by_
         0x9999_8888_7777_6666,
     );
     let (code, _stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_str,
         &["plugin", "install", &path2.display().to_string(), "--yes"],
@@ -309,7 +304,6 @@ fn a_tampered_archive_is_refused_post_signature_and_a_foreign_key_is_refused_by_
     ));
     let path3 = write_pack(&packed, "evil.tar.gz", &evil, None, packed.key_id);
     let (code, _stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_str,
         &["plugin", "install", &path3.display().to_string(), "--yes"],
@@ -323,7 +317,6 @@ fn a_tampered_archive_is_refused_post_signature_and_a_foreign_key_is_refused_by_
 
 #[test]
 fn a_verbatim_reinstall_is_refused_and_an_upgrade_moves_the_register() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let packed = setup("reinstall");
     let pinned_file = packed.dir.join("pack.pub");
     std::fs::write(&pinned_file, &packed.pinned).expect("pin the pack key");
@@ -333,7 +326,6 @@ fn a_verbatim_reinstall_is_refused_and_an_upgrade_moves_the_register() {
     let path = write_pack(&packed, "pack.tar.gz", &entries, None, packed.key_id);
     let path_str = path.display().to_string();
     let (code, _s, stderr) = run(
-        bin,
         &packed.db,
         &pinned_str,
         &["plugin", "install", &path_str, "--yes"],
@@ -343,7 +335,6 @@ fn a_verbatim_reinstall_is_refused_and_an_upgrade_moves_the_register() {
     // the re-install law (CHOSEN, recorded): same id+version REFUSED —
     // idempotent success is how a tampered re-offer would ride in
     let (code, _stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_str,
         &["plugin", "install", &path_str, "--yes"],
@@ -356,7 +347,6 @@ fn a_verbatim_reinstall_is_refused_and_an_upgrade_moves_the_register() {
     let entries2 = pack_entries("support-pack", "0.2.0");
     let path2 = write_pack(&packed, "pack2.tar.gz", &entries2, None, packed.key_id);
     let (code, stdout, stderr) = run(
-        bin,
         &packed.db,
         &pinned_str,
         &["plugin", "install", &path2.display().to_string(), "--yes"],
@@ -374,11 +364,10 @@ fn the_two_key_law_holds_at_the_pin_location_too() {
     // root) — never the updater's BRAIN_RELEASE_PUBKEY post. The env var
     // the binary reads is the PACK one; a release-pubkey env alone leaves
     // the install refused with the unpinned-pack-key message.
-    let bin = env!("CARGO_BIN_EXE_brain");
     let packed = setup("pinlaw");
     let entries = pack_entries("support-pack", "0.1.0");
     let path = write_pack(&packed, "pack.tar.gz", &entries, None, packed.key_id);
-    let out = Command::new(bin)
+    let out = brain_cli::brain(&packed.db)
         .args([
             "plugin",
             "install",

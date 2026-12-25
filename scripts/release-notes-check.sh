@@ -111,6 +111,7 @@ fi
 #    Skipped where git or the tags are absent (the scratch-tree drills),
 #    and the skip is PRINTED, so a disarmed arm is visible, never silent.
 completeness="skipped (no git repository or missing tags)"
+judged="$(sed -nE "s/^## \[${VERSION//./\\.}\].* ([0-9]{4}-[0-9]{2}-[0-9]{2})( .*)?$/\1/p" CHANGELOG.md | head -1)"
 if git rev-parse --git-dir >/dev/null 2>&1; then
   prev=$(sed -nE 's/^## \[([0-9][0-9.]*)\].*/\1/p' CHANGELOG.md | sort -V \
         | awk -v v="$VERSION" '$0 == v { print p } { p = $0 }')
@@ -126,6 +127,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   fi
   if [ -n "$prev" ] \
      && git rev-parse -q --verify "v$prev^{commit}" >/dev/null; then
+    if [ "$range_end" = HEAD ]; then judged=""; fi
     awk -v ver="$VERSION" '
       /^## \[/ { insec = ($0 ~ "^## \\[" ver "\\]"); next }
       !insec { next }
@@ -211,4 +213,10 @@ if [ "$bullets" -lt 1 ]; then
 fi
 
 rm -f /tmp/release-notes-intro.$$ /tmp/release-notes-bullets.$$
-echo "OK  release notes for $VERSION: intro present, $bullets categorized bullet(s), no audit IDs, completeness: $completeness"
+
+watch="skipped (this tree has no scripts/apple-notes-read.sh)"
+if [ -f scripts/apple-notes-read.sh ]; then
+  watch="$(bash scripts/apple-notes-read.sh --check --day "${judged:-$(date +%F)}")" \
+    || fail "Apple's newest macOS notes were not read in the week before this release (named above). docs/MACOS_27_RELEASE_EVIDENCE.md says how to read them."
+fi
+echo "OK  release notes for $VERSION: intro present, $bullets categorized bullet(s), no audit IDs, completeness: $completeness; Apple's notes: $watch"

@@ -4,14 +4,19 @@
 	 *
 	 * ## SECURITY
 	 * mermaid is initialized ONCE with `securityLevel: 'strict'` (the
-	 * library's default and the shell's requirement: HTML labels off,
-	 * scripts stripped, event handlers bound only through mermaid's own
-	 * API). The rendered SVG mounts through a `use:` action — the ONE
-	 * documented exception to the shell's no-raw-HTML posture, because a
-	 * diagram is a graph visualisation and mermaid's output is an SVG
-	 * string by contract. The SVG is GRAMMAR-DERIVED by mermaid's renderer
-	 * from the fence source under strict mode; the model's prose never
-	 * reaches the DOM through this path.
+	 * library's default and the shell's requirement: scripts and event
+	 * handlers are stripped). HTML labels stay ON under strict: a label's
+	 * markup reaches the DOM after DOMPurify, which keeps bold text and
+	 * would also keep an outside image. So nothing that loads may stay, in
+	 * two steps. While mermaid draws, `dompurifyConfig` takes what loads
+	 * out of every label; `secure` lists the settings a diagram's own
+	 * `%%{init}%%` cannot change (mermaid adds them to its own list). Then
+	 * the finished SVG is parsed inert and loses every address and CSS url
+	 * that is not a `#fragment` or `data:`, and that tree is mounted
+	 * through a `use:` action — the ONE documented exception to the shell's
+	 * no-raw-HTML posture, because mermaid's output is an SVG string by
+	 * contract. An image shape and a class's CSS url are still asked for
+	 * while mermaid draws; there the page policy is what refuses them.
 	 *
 	 * ## ERRORS
 	 * A syntax error renders a named error block with the message AND the
@@ -24,6 +29,8 @@
 	 * this component renders the "diagram pending" placeholder then, never
 	 * a premature (half-source) render.
 	 */
+	import { reasonOf } from '#lib/reason.js';
+
 	type MermaidApi = typeof import('mermaid').default;
 
 	let { source, streaming = false }: { source: string; streaming?: boolean } = $props();
@@ -42,7 +49,15 @@
 			// grammars — the whale stays OUT of the initial bundle and loads
 			// only when a fence actually declares itself a diagram.
 			mermaidApi = (await import('mermaid')).default;
-			mermaidApi.initialize({ startOnLoad: false, securityLevel: 'strict' });
+			mermaidApi.initialize({
+				startOnLoad: false,
+				securityLevel: 'strict',
+				secure: ['dompurifyConfig', 'themeCSS', 'fontFamily', 'altFontFamily'],
+				dompurifyConfig: {
+					FORBID_TAGS: ['style', 'img', 'image', 'feimage'],
+					FORBID_ATTR: ['style', 'src', 'srcset', 'poster', 'background']
+				}
+			});
 		}
 		return mermaidApi;
 	}
@@ -60,7 +75,7 @@
 		} catch (err) {
 			if (seq !== renderSeq) return;
 			svgHtml = null;
-			errorText = err instanceof Error ? err.message : String(err);
+			errorText = reasonOf(err);
 		}
 	}
 
@@ -88,7 +103,7 @@
 	<div
 		class="mermaid-island overflow-x-auto rounded-lg border border-border/60 bg-white p-2 dark:bg-surface-2/40"
 		data-testid="mermaid-render"
-		use:setInnerHtml={svgHtml}
+		use:mountDiagram={svgHtml}
 	>
 	</div>
 {:else if errorText !== null}
@@ -106,15 +121,33 @@
 {/if}
 
 <script module lang="ts">
-	// The action: mount mermaid's SVG. The html string is mermaid's own
-	// strict-mode output (see the security note above) — the ONE documented
-	// innerHTML exception in the shell.
-	function setInnerHtml(node: HTMLElement, html: string) {
-		node.innerHTML = html;
-		return {
-			update(newHtml: string) {
-				node.innerHTML = newHtml;
+	const LOADING_ATTRIBUTES = new Set(['href', 'src', 'srcset', 'poster', 'background']);
+	const INSIDE_ADDRESS = /^\s*(?:#|data:)\S*\s*$/i;
+	const OUTSIDE_CSS = /^(?=.*\\).*\(|(?:url|src)\((?!\s*(?:["']\s*)?(?:#|data:))|image-set\(|@import/is;
+
+	function insideCss(css: string): string {
+		return css.replace(/[^;{}]+/g, (part) => (OUTSIDE_CSS.test(part) ? '' : part));
+	}
+
+	function withoutOutside(svg: string): DocumentFragment {
+		const template = document.createElement('template');
+		template.innerHTML = svg;
+		for (const element of template.content.querySelectorAll('*')) {
+			if (element.localName === 'style') element.textContent = insideCss(element.textContent ?? '');
+			for (const attribute of [...element.attributes]) {
+				if (!LOADING_ATTRIBUTES.has(attribute.localName)) {
+					attribute.value = insideCss(attribute.value);
+				} else if (element.localName !== 'a' && !INSIDE_ADDRESS.test(attribute.value)) {
+					element.removeAttributeNode(attribute);
+				}
 			}
-		};
+		}
+		return template.content;
+	}
+
+	function mountDiagram(node: HTMLElement, svg: string) {
+		const update = (next: string) => node.replaceChildren(withoutOutside(next));
+		update(svg);
+		return { update };
 	}
 </script>

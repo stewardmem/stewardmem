@@ -11,34 +11,46 @@
 	// cadence, stopped at ready/failed — never a standing request.
 	import { m } from '$paraglide/messages.js';
 	import { fetchModelState } from '#lib/api/kernel-facts.js';
-	import { onMount } from 'svelte';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { searchModel } from '#lib/shell/search-model.svelte.js';
+	import { onMount, untrack } from 'svelte';
 
 	let modelId = $state<string | null>(null);
 	let modelPosture = $state<'loading' | 'ready' | 'failed'>('loading');
 	let modelError = $state<string | null>(null);
-	let mounted = $state(true);
+	let polls = 0;
 
 	onMount(() => {
-		mounted = true;
-		void poll();
+		void searchModel.look();
 		return () => {
-			mounted = false;
+			polls += 1;
 		};
 	});
 
+	$effect(() => {
+		void searchModel.starts;
+		untrack(() => void poll());
+	});
+
 	async function poll(): Promise<void> {
-		while (mounted && modelPosture === 'loading') {
+		const mine = ++polls;
+		modelPosture = 'loading';
+		modelError = null;
+		while (mine === polls) {
 			const read = await fetchModelState();
-			if (read.state !== 'unknown') {
+			if (mine !== polls) return;
+			modelId = read.model ?? modelId;
+			if (read.state === 'ready' || read.state === 'failed') {
 				modelPosture = read.state;
-				modelId = read.model ?? modelId;
 				modelError = read.error;
 				return; // terminal state — the poll stops
 			}
-			if (read.model) modelId = read.model;
 			await new Promise((r) => setTimeout(r, 1500));
 		}
 	}
+
+	let withheld = $derived(modelError?.includes('model_download_not_allowed') === true);
+	let ours = $derived(searchModel.status?.owned === true);
 </script>
 
 <div class="grid gap-2">
@@ -54,11 +66,31 @@
 			{m['settings.model.ready']({ model: modelId ?? m['settings.model.fallback_name']() })}
 		{:else}
 			<span class="inline-block size-2 shrink-0 rounded-full bg-destructive" aria-hidden="true"></span>
-			{m['settings.model.failed']()}
+			{#if withheld}
+				{m['settings.model.withheld']()}
+			{:else if ours}
+				{m['search.ask.failed']()}
+			{:else}
+				{m['settings.model.failed']()}
+			{/if}
 		{/if}
 	</p>
-	<p class="text-xs text-muted-foreground">{m['settings.model.hint']()}</p>
-	{#if modelPosture === 'failed' && modelError}
+	{#if modelPosture === 'ready'}
+		<p class="text-xs text-muted-foreground">{m['settings.model.hint']()}</p>
+	{/if}
+	{#if modelPosture === 'failed' && ours}
+		<p class="text-xs text-muted-foreground" data-testid="settings-model-terms">{searchModel.terms}</p>
+		<Button
+			variant="outline"
+			class="justify-self-start"
+			data-testid="settings-model-download"
+			disabled={searchModel.busy}
+			onclick={() => void searchModel.download()}
+		>
+			{m['search.ask.yes']()}
+		</Button>
+	{/if}
+	{#if modelPosture === 'failed' && modelError && !withheld}
 		<p class="text-xs text-destructive" role="alert">{modelError}</p>
 	{/if}
 </div>

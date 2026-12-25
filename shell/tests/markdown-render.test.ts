@@ -44,6 +44,18 @@ beforeAll(() => {
 	}
 });
 
+async function drawn(...source: string[]): Promise<HTMLElement> {
+	const { container } = render(Markdown, { md: ['```mermaid', ...source, '```'].join('\n') });
+	return waitFor(
+		() => {
+			const found = container.querySelector('[data-testid="mermaid-render"]');
+			expect(found).not.toBeNull();
+			return found as HTMLElement;
+		},
+		{ timeout: 10_000 }
+	);
+}
+
 describe('the markdown document render', () => {
 	it('renders headings, bold, italic, and links as structured elements', () => {
 		const { container } = render(Markdown, {
@@ -121,6 +133,65 @@ describe('the markdown document render', () => {
 		const imgs = container.querySelectorAll('img');
 		const rawText = container.textContent?.includes('<img') ?? false;
 		expect(imgs.length > 0 || rawText).toBe(true);
+	});
+
+	it('mermaid_renders_an_onclick_inert', async () => {
+		const island = await drawn(
+			'%%{init: {"securityLevel": "loose", "dompurifyConfig": {"ADD_ATTR": ["onclick"]}}}%%',
+			'flowchart TB',
+			`  a["<b onclick='alert(1)'>bold words</b>"] --> b`,
+			'  click a call alert(1)',
+			'  click b href "javascript:alert(1)"'
+		);
+		expect(island.querySelector('svg b')?.textContent).toBe('bold words');
+		expect([...island.children].map((element) => element.tagName)).toEqual(['svg']);
+		expect(document.querySelectorAll('svg')).toHaveLength(1);
+
+		const attributes = [...document.querySelectorAll('*')].flatMap((element) => [...element.attributes]);
+		expect(attributes.filter(({ name }) => /^on/i.test(name)).map(({ name }) => name)).toEqual([]);
+		expect(attributes.filter(({ value }) => /javascript:/i.test(value)).map(({ name }) => name)).toEqual([]);
+	});
+
+	const OUTSIDE = 'https://outside.example';
+	const LOOSER = JSON.stringify({
+		secure: [],
+		securityLevel: 'loose',
+		dompurifyConfig: { ADD_TAGS: ['style'], ADD_ATTR: ['src', 'style'] },
+		themeCSS: `.node rect { fill: url(${OUTSIDE}/theme) }`,
+		fontFamily: `x; background: url(${OUTSIDE}/font)`
+	});
+	it.each([
+		['its own settings', []],
+		['looser settings', [`%%{init: ${LOOSER}}%%`]]
+	])('mermaid_draws_a_label_without_what_it_loads_from_outside, %s', async (_, settings) => {
+		const passed: string[] = [];
+		const watch = new MutationObserver((changes) => {
+			for (const { target } of changes) passed.push((target as Element).outerHTML);
+		});
+		watch.observe(document.body, { childList: true, subtree: true });
+		const island = await drawn(
+			...settings,
+			'flowchart TB',
+			`  a["<b>bold words</b><img src='${OUTSIDE}/a' srcset='${OUTSIDE}/b 2x'>"] --> b`,
+			`  b["<svg><image href='${OUTSIDE}/c'/><image xlink:href='${OUTSIDE}/d'/></svg>"] --> c`,
+			`  c["<i style='background: url(${OUTSIDE}/e)'>x</i><video poster='${OUTSIDE}/f'></video>"]`
+		);
+		watch.disconnect();
+		expect(passed.some((html) => html.includes('bold words'))).toBe(true);
+		expect(passed.filter((html) => html.includes(OUTSIDE))).toEqual([]);
+		expect(island.querySelector('svg b')?.textContent).toBe('bold words');
+		expect(island.querySelector('[marker-end^="url(#"]')).not.toBeNull();
+	});
+
+	it('mermaid_keeps_a_class_and_drops_what_it_loads_from_outside', async () => {
+		const island = await drawn(
+			'stateDiagram-v2',
+			`  classDef hostile stroke:#123456,fill:url(${OUTSIDE}/a),filter:u\\72l(${OUTSIDE}/b),mask:url('//outside.example/c'),background:image-set('${OUTSIDE}/d' 1x)`,
+			'  [*] --> Still',
+			'  class Still hostile'
+		);
+		expect(island.innerHTML).toContain('#123456');
+		expect(island.innerHTML).not.toContain('outside.example');
 	});
 });
 

@@ -276,6 +276,7 @@ fn build_wire_server(op_token: &str) -> WireServer {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -631,9 +632,9 @@ fn mf1_migration_stamps_1_32_34() {
         )
         .expect("stamp");
     assert_eq!(
-        stamp, "1.32.40",
-        "run_migration must stamp the CURRENT ceiling — 1.32.40 is the shared-edge \
-         round's relationship_support (before it shared chunks, the day sheet and SI0; the 1.32.36 ceiling was GOVPACK-1's policy-anchor registry, \
+        stamp, "1.32.44",
+        "run_migration must stamp the CURRENT ceiling — 1.32.44 is the records' \
+         topics (before it the roster's routes column, the folder grants, the job ledger, shared edges, shared chunks, the day sheet and SI0; the 1.32.36 ceiling was GOVPACK-1's policy-anchor registry, \
          and the 1.32.35 ceiling was the CustomerProvenance schema act IMPROVE15, \
          and the MemformStamps ceiling moved before it); the stamp and the \
          vocabulary move together"
@@ -694,23 +695,23 @@ fn mf1_migration_adds_the_closed_column_with_its_check() {
 /// MF-1, the structural half: the known-version bound and the migration's
 /// stamp string agree — either side moving alone reds here. (The const-name
 /// agreement is held by storage_layout's own probe test, which moves to
-/// 1.32.41 in the same commit — the shared-edge round moved the ceiling to
-/// 1.32.40 for `relationship_support`, the shared-chunk round to 1.32.39; the day-sheet round had moved it to 1.32.38
+/// 1.32.45 in the same commit — the records' topics moved the ceiling
+/// to 1.32.44, the roster's `routes` column to 1.32.43, the folder grants to 1.32.42, the job ledger to 1.32.41, the shared-edge round to 1.32.40, the shared-chunk round to 1.32.39; the day-sheet round had moved it to 1.32.38
 /// for the work-entry store family's three tables; the SI0 scaffold-registry
-/// round had moved it to 1.32.40; the GOVPACK-1 policy-anchor
+/// round had moved it to 1.32.37; the GOVPACK-1 policy-anchor
 /// round had moved it to 1.32.36; IMPROVE15 had moved it to 1.32.35.)
 #[test]
 fn mf1_lockstep_ceiling_moves_with_the_stamp() {
     assert_eq!(
         brain_server::storage_layout::LATEST_KNOWN_SCHEMA,
-        "1.32.40",
-        "the ceiling is the shared-edge round's relationship_support (the day sheet's \
+        "1.32.44",
+        "the ceiling is the job ledger's jobs table (the day sheet's \
          1.32.38, GOVPACK-1's 1.32.36 and IMPROVE15's 1.32.35 before it)"
     );
     let migration = read_repo("src/migration.rs");
     assert!(
-        migration.contains("'schema_version', '1.32.40'"),
-        "run_migration must stamp 1.32.40 — the stamp and the ceiling move together"
+        migration.contains("'schema_version', '1.32.44'"),
+        "run_migration must stamp 1.32.44 — the stamp and the ceiling move together"
     );
 }
 

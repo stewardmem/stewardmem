@@ -285,12 +285,28 @@ fn vacuum_into_exclusive(conn: &rusqlite::Connection, path: &Path) -> Result<()>
     Ok(())
 }
 
+pub(crate) fn unique_name(prefix: &str, suffix: &str) -> String {
+    format!("{prefix}{}{suffix}", uuid::Uuid::new_v4())
+}
+
+/// A file that goes when its owner does.
 /// Every exit path from [`backup_inner`] removes the plaintext snapshot —
 /// success and failure alike. A crash between creation and cleanup still
-/// leaks a 0600 file (bounded; the file is per-backup and named by nanos).
-struct SnapshotGuard(PathBuf);
+/// leaks a 0600 file (bounded; the file is per-backup, under a name of its own).
+pub(crate) struct PrivateFile(PathBuf);
 
-impl Drop for SnapshotGuard {
+impl PrivateFile {
+    pub(crate) fn create(path: PathBuf) -> Result<Self> {
+        create_private_file(&path)?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
@@ -301,8 +317,10 @@ fn snapshot_db(db_path: &Path, snapshot_path: &Path) -> Result<()> {
         .with_context(|| format!("open DB for snapshot: {db_path:?}"))?;
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .context("wal_checkpoint before vacuum")?;
-    vacuum_into_exclusive(&conn, snapshot_path)?;
-    Ok(())
+    create_private_file(snapshot_path)?;
+    vacuum_into(&conn, snapshot_path).inspect_err(|_| {
+        let _ = fs::remove_file(snapshot_path);
+    })
 }
 
 fn file_xxh3(path: &Path) -> Result<u64> {
@@ -596,20 +614,14 @@ fn backup_inner(
              move or delete it to allow a backup"
         );
     }
-    let snapshot_path = out_path.with_file_name(format!(
-        ".brain-snapshot-{}.db",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
 
-    // The guard is armed BEFORE the snapshot is written, so a failure
-    // inside snapshot_db (chmod, disk-full VACUUM) still removes the partial
-    // plaintext file rather than leaking it. The plaintext copy
+    // The guard is armed once the file is this backup's own. A failure
+    // inside snapshot_db (disk-full VACUUM) removes the partial plaintext
+    // file there rather than leaking it. The plaintext copy
     // must never outlive this call, success or failure.
-    let _guard = SnapshotGuard(snapshot_path.clone());
+    let snapshot_path = out_path.with_file_name(unique_name(".brain-snapshot-", ".db"));
     snapshot_db(db_path, &snapshot_path).with_context(|| "snapshot live DB failed")?;
+    let _guard = PrivateFile(snapshot_path.clone());
 
     let snapshot_bytes =
         fs::read(&snapshot_path).with_context(|| format!("read snapshot {snapshot_path:?}"))?;
@@ -2095,6 +2107,70 @@ mod tests {
             err.contains("safety snapshot"),
             "error must name the .bak: {err}"
         );
+    }
+
+    #[test]
+    fn many_backups_at_once_each_keep_a_snapshot_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.db");
+        make_db(&src, "one store, many backups").unwrap();
+        let start = std::sync::Barrier::new(16);
+        let failed = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|threads| {
+            for thread in 0..16 {
+                let (dir, src, start, failed) = (dir.path(), &src, &start, &failed);
+                threads.spawn(move || {
+                    for round in 0..4 {
+                        let out = dir.join(format!("{thread}-{round}.enc"));
+                        let config = dir.join("none");
+                        start.wait();
+                        if let Err(error) = backup_with_config_dir_and_format(
+                            src,
+                            &out,
+                            b"pass",
+                            Some(&config),
+                            BackupFormat::V1,
+                        ) {
+                            failed.lock().unwrap().push(format!("{error:#}"));
+                        }
+                    }
+                });
+            }
+        });
+        let failed = failed.into_inner().unwrap();
+        assert!(failed.is_empty(), "{} failed: {failed:?}", failed.len());
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(".brain-snapshot-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_snapshot_that_another_backup_made_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.db");
+        make_db(&src, "data").unwrap();
+        let theirs = dir.path().join(unique_name(".brain-snapshot-", ".db"));
+        fs::write(&theirs, "").unwrap();
+        assert!(snapshot_db(&src, &theirs).is_err());
+        assert!(PrivateFile::create(theirs.clone()).is_err());
+        assert_eq!(fs::read(&theirs).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_snapshot_that_fails_halfway_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.db");
+        make_db(&src, &"plain words ".repeat(4096)).unwrap();
+        let mut pages = fs::read(&src).unwrap();
+        pages[4096..].fill(0xff);
+        fs::write(&src, pages).unwrap();
+        let snap = dir.path().join("snap.db");
+        let failed = format!("{:#}", snapshot_db(&src, &snap).unwrap_err());
+        assert!(failed.contains("VACUUM INTO"), "{failed}");
+        assert!(!snap.exists());
     }
 
     #[test]

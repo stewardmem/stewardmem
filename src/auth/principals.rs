@@ -25,9 +25,10 @@
 //! for [`PrincipalKind::Plugin`] so a JWT `sub` colliding with a roster
 //! name inherits nothing).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::policy::{Action, Principal, PrincipalKind, Scope};
+use crate::server::router::route_guards::OPENAPI_ROUTES;
 
 /// One roster row: the grant as the operator wrote it, plus the kill-switch
 /// state the middleware will honor (`revoked` names live in
@@ -45,9 +46,34 @@ pub struct RosterRow {
     /// Filled at grant time (`--manages a,b`); empty = manages nothing
     /// (deny-by-default: a reports role with no manages set reads nothing).
     pub manages: Vec<String>,
+    pub routes: Option<Vec<String>>,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub revoked: bool,
+}
+
+const ROUTE_BOUND_ROLES: &[&str] = &["surface", "surface-text"];
+
+#[derive(Debug, Clone)]
+pub struct RosterGrant {
+    pub principal: Principal,
+    routes: Option<Vec<String>>,
+}
+
+impl RosterGrant {
+    pub fn admits(&self, route: Option<&str>) -> bool {
+        self.routes
+            .as_ref()
+            .is_none_or(|named| named.iter().any(|r| Some(r.as_str()) == route))
+    }
+}
+
+fn split_names(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Mint one bearer: 64 hex chars from 32 random bytes (the agent-token
@@ -83,6 +109,7 @@ pub fn validate_grant(
     domain: &str,
     tools: &[&str],
     manages: &[&str],
+    routes: Option<&[&str]>,
 ) -> Result<(), String> {
     if !crate::storage_layout::is_valid_domain(name) {
         return Err(format!(
@@ -118,6 +145,23 @@ pub fn validate_grant(
             ));
         }
     }
+    if routes.is_none() && ROUTE_BOUND_ROLES.contains(&role) {
+        return Err(format!(
+            "principal_routes_invalid: role '{role}' is granted only with --routes"
+        ));
+    }
+    if routes.is_some_and(<[&str]>::is_empty) {
+        return Err("principal_routes_invalid: --routes names no route".to_string());
+    }
+    if let Some(unknown) = routes
+        .unwrap_or_default()
+        .iter()
+        .find(|r| !OPENAPI_ROUTES.contains(r))
+    {
+        return Err(format!(
+            "principal_routes_invalid: '{unknown}' is not a route this server serves"
+        ));
+    }
     Ok(())
 }
 
@@ -136,19 +180,24 @@ pub fn grant(
     domain: &str,
     tools: &[&str],
     manages: &[&str],
+    routes: Option<&[&str]>,
     token_hash: &str,
     now: i64,
     expires_at: Option<i64>,
 ) -> Result<(), String> {
-    validate_grant(conn, name, role, domain, tools, manages)?;
-    conn.execute(
-        "INSERT INTO principals(name, role, domain, tools, manages, token_hash, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    validate_grant(conn, name, role, domain, tools, manages, routes)?;
+    let routes = routes.map(|named| named.join(","));
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("principals table: {e}"))?;
+    tx.execute(
+        "INSERT INTO principals(name, role, domain, tools, manages, routes, token_hash, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(name) DO UPDATE SET
              role = excluded.role,
              domain = excluded.domain,
              tools = excluded.tools,
              manages = excluded.manages,
+             routes = excluded.routes,
              token_hash = excluded.token_hash,
              created_at = excluded.created_at,
              expires_at = excluded.expires_at",
@@ -162,25 +211,227 @@ pub fn grant(
             } else {
                 Some(manages.join(","))
             },
+            routes,
             token_hash,
             now,
             expires_at
         ],
     )
     .map_err(|e| format!("principals table: {e} (has the migration run?)"))?;
-    crate::audit::record(
-        conn,
+    crate::audit::record_tenant_checked(
+        &tx,
         crate::audit::AuditKind::Auth,
         "operator",
         &format!("principal:{name}"),
         crate::audit::AuditStatus::Ok,
         &format!(
-            "grant: role={role} domain={domain} tools={} manages={}",
+            "grant: role={role} domain={domain} tools={} manages={} routes={}",
             tools.join(","),
-            manages.join(",")
+            manages.join(","),
+            routes.as_deref().unwrap_or("*")
         ),
-    );
-    Ok(())
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("principal grant not audited: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("principal grant not committed: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn mint_into(
+    conn: &Connection,
+    name: &str,
+    role: &str,
+    domain: &str,
+    tools: &[&str],
+    manages: &[&str],
+    routes: Option<&[&str]>,
+    out: &std::path::Path,
+    now: i64,
+    expires_at: Option<i64>,
+) -> Result<(), String> {
+    let token = mint_token();
+    grant(
+        conn,
+        name,
+        role,
+        domain,
+        tools,
+        manages,
+        routes,
+        &hash_token(&token),
+        now,
+        expires_at,
+    )?;
+    crate::secret_file::write_owner_only_secret(out, &token)
+}
+
+pub fn open_roster(db: &std::path::Path) -> Result<Connection, String> {
+    if !db.is_file() {
+        return Err(format!(
+            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
+        ));
+    }
+    Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| format!("open {db:?}: {e}"))
+}
+
+const GRANT_USAGE: &str = "usage: brain-server --principal-grant --name N --role R --domain D \
+     [--manages p1,p2] [--routes r1,r2] --out PATH --db PATH";
+const REVOKE_USAGE: &str = "usage: brain-server --principal-revoke --name N --db PATH";
+const HOLDS_USAGE: &str = "usage: brain-server --principal-holds --token PATH --db PATH";
+
+type Flags<'a> = std::collections::BTreeMap<&'a str, &'a str>;
+
+fn absolute(flags: &Flags<'_>, key: &str) -> bool {
+    flags
+        .get(key)
+        .is_some_and(|path| std::path::Path::new(path).is_absolute())
+}
+
+fn roster_flags<'a>(
+    argv: &'a [String],
+    known: &[&'static str],
+    usage: &str,
+) -> Result<Flags<'a>, String> {
+    let mut flags = Flags::new();
+    for pair in argv.get(1..).unwrap_or_default().chunks(2) {
+        let [flag, value] = pair else {
+            return Err(usage.to_string());
+        };
+        let Some(key) = known.iter().find(|k| **k == *flag).map(|k| &k[2..]) else {
+            return Err(usage.to_string());
+        };
+        if flags.insert(key, value.as_str()).is_some() {
+            return Err(usage.to_string());
+        }
+    }
+    if !absolute(&flags, "db") {
+        return Err(
+            "principal_store_required: --db names the store this act writes, as an absolute path"
+                .to_string(),
+        );
+    }
+    Ok(flags)
+}
+
+fn roster_of(flags: &Flags<'_>) -> Result<(Connection, i64), String> {
+    let db = std::path::Path::new(flags["db"]);
+    let conn = open_roster(db)?;
+    let dir = db.parent().unwrap_or_else(|| std::path::Path::new("/"));
+    crate::audit::init_chain_key(dir).map_err(|e| format!("audit chain key: {e}"))?;
+    Ok((conn, roster_now()?))
+}
+
+fn roster_now() -> Result<i64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .map_err(|e| format!("clock: {e}"))
+}
+
+fn grant_named(argv: &[String]) -> Result<serde_json::Value, String> {
+    let known = [
+        "--name",
+        "--role",
+        "--domain",
+        "--manages",
+        "--routes",
+        "--out",
+        "--db",
+    ];
+    let flags = roster_flags(argv, &known, GRANT_USAGE)?;
+    if !absolute(&flags, "out")
+        || ["name", "role", "domain"]
+            .iter()
+            .any(|k| !flags.contains_key(k))
+    {
+        return Err(GRANT_USAGE.to_string());
+    }
+    let (conn, now) = roster_of(&flags)?;
+    let named =
+        |key: &str| -> Option<Vec<&str>> { flags.get(key).map(|csv| csv.split(',').collect()) };
+    let role = flags["role"];
+    if flags.contains_key("manages")
+        && !crate::role::load(&conn, role)?.is_some_and(|role| role.can(crate::role::OWNER_TEXT))
+    {
+        return Err(format!(
+            "principal_manages_invalid: role '{role}' does not read its named owners' text"
+        ));
+    }
+    mint_into(
+        &conn,
+        flags["name"],
+        role,
+        flags["domain"],
+        &[],
+        &named("manages").unwrap_or_default(),
+        named("routes").as_deref(),
+        std::path::Path::new(flags["out"]),
+        now,
+        None,
+    )?;
+    Ok(serde_json::json!({ "granted": flags["name"], "token_file": flags["out"] }))
+}
+
+fn revoke_named(argv: &[String]) -> Result<serde_json::Value, String> {
+    let flags = roster_flags(argv, &["--name", "--db"], REVOKE_USAGE)?;
+    let name = *flags.get("name").ok_or(REVOKE_USAGE)?;
+    let (conn, now) = roster_of(&flags)?;
+    if !list(&conn)?.iter().any(|row| row.name == name) {
+        return Err(format!(
+            "principal_unknown: this store's roster holds no '{name}'"
+        ));
+    }
+    revoke_grant(&conn, name, "turned off", "operator", now)?;
+    Ok(serde_json::json!({ "revoked": name }))
+}
+
+fn holds_named(argv: &[String]) -> Result<serde_json::Value, String> {
+    let flags = roster_flags(argv, &["--token", "--db"], HOLDS_USAGE)?;
+    if !absolute(&flags, "token") {
+        return Err(HOLDS_USAGE.to_string());
+    }
+    let token = crate::secret_file::read_owner_only_token(std::path::Path::new(flags["token"]))?;
+    let conn = open_roster(std::path::Path::new(flags["db"]))?;
+    match plugin_principal_for_token(&conn, &token, roster_now()?) {
+        Ok(Some(grant)) => Ok(serde_json::json!({ "holds": grant.principal.sub })),
+        Err(broken) if !broken.starts_with("identity_") => Err(broken),
+        _ => Err("principal_unknown: this store does not accept that credential".to_string()),
+    }
+}
+
+type NamedAct = fn(&[String]) -> Result<serde_json::Value, String>;
+
+const NAMED_ACTS: [(&str, NamedAct); 3] = [
+    ("--principal-grant", grant_named),
+    ("--principal-revoke", revoke_named),
+    ("--principal-holds", holds_named),
+];
+
+fn act_named(word: Option<&String>) -> Option<NamedAct> {
+    NAMED_ACTS
+        .iter()
+        .find(|(name, _)| word.is_some_and(|word| word == name))
+        .map(|(_, act)| *act)
+}
+
+pub fn names_an_act(word: Option<&String>) -> bool {
+    act_named(word).is_some()
+}
+
+pub fn run_named_act(argv: &[String]) -> Option<i32> {
+    let done = act_named(argv.first())?(argv);
+    Some(match done {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    })
 }
 
 /// Revoke one principal: the kill-switch row (same upsert shape the mesh's
@@ -199,7 +450,9 @@ pub fn revoke_grant(
     if name.is_empty() {
         return Err("principal name required".to_string());
     }
-    conn.execute(
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("revoked_principals: {e}"))?;
+    tx.execute(
         "INSERT INTO revoked_principals(principal, revoked_at, reason, revoked_by)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(principal) DO UPDATE SET
@@ -209,50 +462,41 @@ pub fn revoke_grant(
         params![name, now, reason, revoked_by],
     )
     .map_err(|e| format!("revoked_principals: {e} (has the migration run?)"))?;
-    crate::audit::record(
-        conn,
+    crate::audit::record_tenant_checked(
+        &tx,
         crate::audit::AuditKind::Auth,
         revoked_by,
         &format!("principal:{name}"),
         crate::audit::AuditStatus::Ok,
         &format!("revoke:{reason}"),
-    );
-    Ok(())
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("principal revoke not audited: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("principal revoke not committed: {e}"))
 }
 
 /// The roster, oldest first, each row carrying its kill-switch state.
 pub fn list(conn: &Connection) -> Result<Vec<RosterRow>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT p.name, p.role, p.domain, p.tools, p.manages, p.created_at, p.expires_at,
+            "SELECT p.name, p.role, p.domain, p.tools, p.manages, p.routes, p.created_at, p.expires_at,
                     EXISTS(SELECT 1 FROM revoked_principals r WHERE r.principal = p.name)
              FROM principals p ORDER BY p.created_at, p.name",
         )
         .map_err(|e| format!("principals table: {e} (has the migration run?)"))?;
     let rows = stmt
         .query_map([], |r| {
-            let tools_csv: String = r.get(3)?;
-            let manages_csv: Option<String> = r.get(4)?;
             Ok(RosterRow {
                 name: r.get(0)?,
                 role: r.get(1)?,
                 domain: r.get(2)?,
-                tools: tools_csv
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect(),
-                manages: manages_csv
-                    .unwrap_or_default()
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect(),
-                created_at: r.get(5)?,
-                expires_at: r.get(6)?,
-                revoked: r.get::<_, i64>(7)? != 0,
+                tools: split_names(&r.get::<_, String>(3)?),
+                manages: split_names(&r.get::<_, Option<String>>(4)?.unwrap_or_default()),
+                routes: r.get::<_, Option<String>>(5)?.as_deref().map(split_names),
+                created_at: r.get(6)?,
+                expires_at: r.get(7)?,
+                revoked: r.get::<_, i64>(8)? != 0,
             })
         })
         .map_err(|e| format!("principals table: {e}"))?;
@@ -278,11 +522,11 @@ pub fn plugin_principal_for_token(
     conn: &Connection,
     presented: &str,
     now: i64,
-) -> Result<Option<Principal>, String> {
+) -> Result<Option<RosterGrant>, String> {
     let token_hash = hash_token(presented);
     let row = conn
         .query_row(
-            "SELECT name, role, domain, manages, expires_at FROM principals WHERE token_hash = ?1",
+            "SELECT name, role, domain, manages, routes, expires_at FROM principals WHERE token_hash = ?1",
             params![token_hash],
             |r| {
                 Ok((
@@ -290,13 +534,14 @@ pub fn plugin_principal_for_token(
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| format!("principal store error: {e}"))?;
-    let Some((name, role, domain, manages_csv, expires_at)) = row else {
+    let Some((name, role, domain, manages_csv, routes_csv, expires_at)) = row else {
         return Ok(None);
     };
     if expires_at.is_some_and(|exp| exp < now) {
@@ -315,14 +560,9 @@ pub fn plugin_principal_for_token(
     // roster name inherits nothing (a JWT's `manages` comes from its claim
     // alone, byte-for-byte as before this column existed). Empty/NULL =
     // manages nothing — the deny-by-default a reports role already applies.
-    let manages = manages_csv
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    Ok(Some(Principal {
+    let manages = split_names(&manages_csv.unwrap_or_default());
+    let unlisted = ROUTE_BOUND_ROLES.contains(&role.as_str()).then(Vec::new);
+    let principal = Principal {
         sub: name,
         tenant: crate::audit::DEFAULT_TENANT.to_string(),
         scopes: vec![Scope {
@@ -334,6 +574,10 @@ pub fn plugin_principal_for_token(
         roles: vec![role],
         manages,
         kind: PrincipalKind::Plugin,
+    };
+    Ok(Some(RosterGrant {
+        principal,
+        routes: routes_csv.as_deref().map(split_names).or(unlisted),
     }))
 }
 
@@ -350,13 +594,7 @@ pub fn named_tools(conn: &Connection, name: &str) -> Result<Vec<String>, String>
         )
         .optional()
         .map_err(|e| format!("principal store error: {e}"))?;
-    Ok(csv
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect())
+    Ok(split_names(&csv.unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -378,6 +616,7 @@ mod tests {
             "education",
             &["ump.recall", "ump.get"],
             &[],
+            None,
             &hash_token(token),
             1_000,
             None,
@@ -423,6 +662,36 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_whose_audit_row_cannot_land_writes_no_roster_row() {
+        let conn = db();
+        conn.execute_batch("DROP TABLE audit_events").expect("drop");
+        let refused = grant(
+            &conn,
+            "edu-plugin",
+            "plugin",
+            "education",
+            &[],
+            &[],
+            None,
+            &hash_token("bearer-one"),
+            1_000,
+            None,
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(list(&conn).expect("list").is_empty());
+    }
+
+    #[test]
+    fn a_revoke_whose_audit_row_cannot_land_revokes_nothing() {
+        let conn = db();
+        grant_fixture(&conn, "bearer-one");
+        conn.execute_batch("DROP TABLE audit_events").expect("drop");
+        let refused = revoke_grant(&conn, "edu-plugin", "gone", "operator", 2_000);
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(!list(&conn).expect("list")[0].revoked);
+    }
+
+    #[test]
     fn regrant_rotates_the_hash_and_the_roster_stays_one_row() {
         let conn = db();
         grant_fixture(&conn, "bearer-one");
@@ -433,6 +702,7 @@ mod tests {
             "education",
             &[],
             &[],
+            None,
             &hash_token("bearer-two"),
             2_000,
             None,
@@ -461,7 +731,8 @@ mod tests {
         // the happy lane: the principal is the grant, built from the ROSTER
         let p = plugin_principal_for_token(&conn, token, 2_000)
             .unwrap()
-            .expect("a live grant resolves");
+            .expect("a live grant resolves")
+            .principal;
         assert_eq!(p.sub, "edu-plugin");
         assert_eq!(p.roles, vec!["plugin".to_string()]);
         assert_eq!(p.kind, PrincipalKind::Plugin);
@@ -491,6 +762,7 @@ mod tests {
             "education",
             &[],
             &[],
+            None,
             &hash_token("expiring"),
             1_000,
             Some(2_000),
@@ -521,6 +793,7 @@ mod tests {
             "education",
             &[],
             &[],
+            None,
             &hash_token("bearer-two"),
             3_000,
             None,
@@ -536,15 +809,28 @@ mod tests {
     fn validate_refuses_an_unknown_role_and_bad_names() {
         let conn = db();
         // the role must exist — `plugin` ships, `root` does not
-        assert!(validate_grant(&conn, "edu-plugin", "plugin", "education", &[], &[]).is_ok());
+        assert!(validate_grant(&conn, "edu-plugin", "plugin", "education", &[], &[], None).is_ok());
         assert!(
-            validate_grant(&conn, "edu-plugin", "root", "education", &[], &[])
+            validate_grant(&conn, "edu-plugin", "root", "education", &[], &[], None)
                 .unwrap_err()
                 .contains("not in the roles store")
         );
-        assert!(validate_grant(&conn, "Bad Name", "plugin", "education", &[], &[]).is_err());
-        assert!(validate_grant(&conn, "edu-plugin", "plugin", "no such domain", &[], &[]).is_err());
-        assert!(validate_grant(&conn, "edu-plugin", "plugin", "education", &[""], &[]).is_err());
+        assert!(validate_grant(&conn, "Bad Name", "plugin", "education", &[], &[], None).is_err());
+        assert!(
+            validate_grant(
+                &conn,
+                "edu-plugin",
+                "plugin",
+                "no such domain",
+                &[],
+                &[],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            validate_grant(&conn, "edu-plugin", "plugin", "education", &[""], &[], None).is_err()
+        );
         assert!(
             validate_grant(
                 &conn,
@@ -552,7 +838,8 @@ mod tests {
                 "plugin",
                 "education",
                 &["ok-tool"],
-                &[]
+                &[],
+                None
             )
             .is_ok()
         );
@@ -586,6 +873,7 @@ mod tests {
             "support",
             &[],
             &["support-agent"],
+            None,
             &hash_token("sup-bearer"),
             1_000,
             None,
@@ -593,7 +881,8 @@ mod tests {
         .expect("grant");
         let p = plugin_principal_for_token(&conn, "sup-bearer", 2_000)
             .unwrap()
-            .expect("a live grant resolves");
+            .expect("a live grant resolves")
+            .principal;
         assert_eq!(p.kind, PrincipalKind::Plugin);
         assert_eq!(
             p.manages,
@@ -606,7 +895,8 @@ mod tests {
         grant_fixture(&conn, "bare-bearer");
         let bare = plugin_principal_for_token(&conn, "bare-bearer", 2_000)
             .unwrap()
-            .expect("resolves");
+            .expect("resolves")
+            .principal;
         assert!(
             bare.manages.is_empty(),
             "no manages named at grant time = manages nothing"
@@ -626,6 +916,7 @@ mod tests {
             "support",
             &[],
             &["support-agent", "support-agent-2"],
+            None,
             &hash_token("replay-bearer"),
             1_000,
             None,
@@ -638,7 +929,8 @@ mod tests {
         crate::migration::run_migration(&mut conn, 0).expect("a third migration run");
         let p = plugin_principal_for_token(&conn, "replay-bearer", 2_000)
             .unwrap()
-            .expect("the row survived the replay");
+            .expect("the row survived the replay")
+            .principal;
         assert_eq!(
             p.manages,
             vec!["support-agent".to_string(), "support-agent-2".to_string()],
@@ -652,10 +944,14 @@ mod tests {
     #[test]
     fn a_bad_manages_entry_is_refused() {
         let conn = db();
-        assert!(validate_grant(&conn, "sup", "plugin", "support", &[], &["ok-name"]).is_ok());
-        assert!(validate_grant(&conn, "sup", "plugin", "support", &[], &["Bad Name"]).is_err());
+        assert!(validate_grant(&conn, "sup", "plugin", "support", &[], &["ok-name"], None).is_ok());
+        assert!(
+            validate_grant(&conn, "sup", "plugin", "support", &[], &["Bad Name"], None).is_err()
+        );
         let too_long = "a".repeat(64);
-        assert!(validate_grant(&conn, "sup", "plugin", "support", &[], &[&too_long]).is_err());
+        assert!(
+            validate_grant(&conn, "sup", "plugin", "support", &[], &[&too_long], None).is_err()
+        );
     }
 
     /// A re-grant rotates the manages set with the rest of the row — the
@@ -670,6 +966,7 @@ mod tests {
             "support",
             &[],
             &["support-agent"],
+            None,
             &hash_token("rot-bearer"),
             1_000,
             None,
@@ -682,6 +979,7 @@ mod tests {
             "support",
             &[],
             &[],
+            None,
             &hash_token("rot-bearer"),
             2_000,
             None,
@@ -694,7 +992,8 @@ mod tests {
         );
         let p = plugin_principal_for_token(&conn, "rot-bearer", 3_000)
             .unwrap()
-            .expect("resolves");
+            .expect("resolves")
+            .principal;
         assert!(p.manages.is_empty());
     }
 

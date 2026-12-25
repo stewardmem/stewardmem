@@ -33,7 +33,6 @@ use crate::server::router::auth::JwtMiddlewareState;
 use crate::{Pool, alert, auth, domain_registry, integrity, webhook};
 use rusqlite::Connection;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use zerocopy::IntoBytes;
 
 /// What `bootstrap` resolved: serve with this state + address, or an
 /// offline maintenance mode already ran (the process exits Ok).
@@ -168,6 +167,7 @@ pub struct AppState {
     /// `GET /events` SSE live alert feed (`{kind, ts, seq,
     /// payload}` — never content/PII). Published by the four decision cores.
     pub alert_events: tokio::sync::broadcast::Sender<serde_json::Value>,
+    pub job_events: tokio::sync::broadcast::Sender<Arc<crate::service::jobs::JobEvent>>,
     /// monotonic alert sequence (the webhook delivery-id
     /// source + the receiver's idempotency key).
     pub alert_seq: std::sync::atomic::AtomicU64,
@@ -257,32 +257,18 @@ pub fn cors_layer_from_config() -> CorsLayer {
 
 /// The offline `--re-embed <profile>` body. Loads the TARGET
 /// profile's embedder, repoints the vec store at its dim (the fail-closed
-/// guard's sanctioned bypass), then re-embeds every chunk — the same loop shape
-/// as the `/reindex` handler, inline here because the handler needs a live
-/// AppState (a server that can't boot under a dim mismatch) and this runs cold.
+/// guard's sanctioned bypass), then re-embeds every chunk through the same
+/// `reindex_all` as the `/reindex` route.
 fn run_reembed(pool: &Pool, target_profile: &str) -> Result<()> {
     let model = crate::embed::embedder_for_profile(target_profile)?;
     let dim = model.store_dim();
     println!("re-embed → profile={target_profile} dim={dim}");
     let mut conn = pool.get().context("DB connection failed")?;
     crate::migration::rebuild_vec_store_at_dim(&mut conn, dim)?;
-    // Same loop as /reindex: encode → delete + re-insert (vec0 has no UPSERT).
-    let ids = crate::service::reindex::reindex_candidate_ids(&conn)?;
-    let mut reembedded = 0usize;
-    let mut skipped = 0usize;
-    for (id, content) in &ids {
-        let v = model.encode_one(content);
-        if v.is_empty() {
-            skipped += 1;
-            continue;
-        }
-        let tx = conn.unchecked_transaction()?;
-        // was `let _ =` — a failed delete/insert here
-        // would silently lose the vector for `id` (FTS-only retrieval).
-        crate::service::reindex::replace_vector(&tx, *id, v.as_bytes())?;
-        tx.commit()?;
-        reembedded += 1;
-    }
+    let (reembedded, skipped) =
+        crate::service::reindex::reindex_all(&conn, model.as_ref(), &|_, _| {
+            std::ops::ControlFlow::Continue(())
+        })?;
     println!(
         "re-embed complete: {reembedded} re-embedded, {skipped} skipped — boot with BRAIN_MODEL_PROFILE={target_profile}"
     );
@@ -376,6 +362,11 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // `brain-server --version` never logs, opens sockets, or loads the model.
     handle_cli_args();
 
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = crate::auth::principals::run_named_act(&argv) {
+        std::process::exit(code);
+    }
+
     // ── the workspace import (offline one-shot, before every boot effect) ──
     // The migrate tool's merge mode, in the kernel's own binary: the schema,
     // the dedupe, the tombstone registry and the audit chain are kernel-side
@@ -386,11 +377,21 @@ pub fn bootstrap() -> Result<BootOutcome> {
     // sidecar builds with `--features bench,migrate`).
     #[cfg(feature = "migrate")]
     if std::env::args().any(|a| a == "--import") {
-        let argv: Vec<String> = std::env::args().skip(1).collect();
         let inv =
             crate::migrate_merge::parse_import_argv(&argv).map_err(|e| anyhow::anyhow!("{e}"))?;
         let code = crate::migrate_merge::run_import(&inv)?;
         std::process::exit(code);
+    }
+
+    // ── a folder import (client mode, before every boot effect) ──────────
+    // The walker the `brain ingest-dir` command uses, run by the app on a
+    // folder the person granted. It is a CLIENT of the running kernel: it
+    // reads the files and posts each one to the loopback port, so the HTTP
+    // server itself never walks the disk. No store opens, no model loads,
+    // no socket binds. Progress lines go to stderr; the one JSON summary
+    // line is the only stdout.
+    if std::env::args().any(|a| a == "--ingest-dir") {
+        std::process::exit(crate::ingest_walk::run_client(&argv));
     }
 
     // ── fail-closed auth configuration ────────────────
@@ -409,6 +410,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
     if let Some(msg) = config::agent_token_misconfigured() {
         return Err(anyhow::anyhow!(msg));
     }
+    let proof_key = crate::kernel_proof::configured().map_err(|e| anyhow::anyhow!("fatal {e}"))?;
     // No-auth boot is single-user loopback only; operators who need the
     // guarantee set BRAIN_REQUIRE_AUTH=1 and a missing token refuses boot.
     let require_auth =
@@ -829,6 +831,13 @@ pub fn bootstrap() -> Result<BootOutcome> {
         model.store_dim(),
     )?;
     info!("Migration complete (embedding_dim = {})", model.store_dim());
+    let tidied = crate::service::jobs::tidy(
+        &*pool.get().context("job ledger tidy failed")?,
+        jiff::Timestamp::now().as_second(),
+    );
+    if let Err(e) = tidied {
+        warn!("the job ledger was not tidied at start: {e}");
+    }
 
     // ── the embedding-space witness (log-only) ────────────────────────
     // Immediately after the rerank warm block's boot window (still
@@ -1215,6 +1224,7 @@ pub fn bootstrap() -> Result<BootOutcome> {
         oidc_config,
         ump_events: tokio::sync::broadcast::channel(config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: alert::ChainWatchState::default(),
         concurrency: &crate::concurrency::CONCURRENCY,
@@ -1274,6 +1284,9 @@ pub fn bootstrap() -> Result<BootOutcome> {
 
     let bind_host = std::env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let bind_port = resolve_bind_port().map_err(|e| anyhow::anyhow!("fatal bind port: {e}"))?;
+    if let Some(key) = proof_key {
+        crate::kernel_proof::hold(key, bind_port);
+    }
 
     let public_opt_in =
         public_bind_opt_in_from(std::env::var(config::BIND_PUBLIC_OPT_IN).ok().as_deref());
@@ -1466,12 +1479,32 @@ pub fn public_bind_deprecation_active_from(
             .unwrap_or(true)
 }
 
+fn is_stray(flag: &str, args: &[String]) -> bool {
+    let without = |act: &str| !args.iter().any(|arg| arg == act);
+    let leads = args.first().is_some_and(|first| first == flag);
+    match flag {
+        "--re-embed" => !leads || args.len() < 2,
+        "--re-audit" => !leads,
+        "--ingest-dir" => false,
+        "--import" => cfg!(not(feature = "migrate")),
+        "--source" | "--dest" | "--commit-batch" | "--revert-batch" | "--dry-run" => {
+            without("--import")
+        }
+        "--progress" => without("--ingest-dir"),
+        _ => flag.starts_with('-'),
+    }
+}
+
 /// Handle CLI flags before any side effect. Prints version/usage and exits;
 /// rejects unknown `-`-prefixed flags so the server never starts silently on
 /// a typo (e.g. `brain-server --version` previously launched the server).
 /// Positional args are allowed through (back-compat for any wrapper script).
 pub fn handle_cli_args() {
-    for arg in std::env::args().skip(1) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if crate::auth::principals::names_an_act(args.first()) {
+        return;
+    }
+    for arg in &args {
         match arg.as_str() {
             "-V" | "--version" => {
                 println!("brain-server {}", SERVER_VERSION);
@@ -1493,6 +1526,18 @@ pub fn handle_cli_args() {
                 println!(
                     "  brain-server --re-audit     re-anchor the audit chain under hmac256 (v1.27.31), then exit"
                 );
+                println!(
+                    "  brain-server --ingest-dir <folder> --progress jsonl  post a folder's files to the running server, then exit"
+                );
+                println!(
+                    "  brain-server --principal-grant --name N --role R --domain D [--manages p1,p2] [--routes r1,r2] --out PATH --db PATH  mint one roster principal into the store named, then exit"
+                );
+                println!(
+                    "  brain-server --principal-revoke --name N --db PATH  revoke one roster principal in the store named, then exit"
+                );
+                println!(
+                    "  brain-server --principal-holds --token PATH --db PATH  say whether the store named accepts that credential, change nothing, then exit"
+                );
                 println!();
                 println!("Env: BIND_HOST, BIND_PORT, BRAIN_DB_PATH, AUTH_TOKEN_FILE, RUST_LOG");
                 println!(
@@ -1500,13 +1545,8 @@ pub fn handle_cli_args() {
                 );
                 std::process::exit(0);
             }
-            // Offline one-shot modes handled later — passthrough. The import's
-            // own sub-flags ride along (the import parses them itself).
-            "--re-embed" | "--re-audit" => {}
-            "--import" | "--source" | "--dest" | "--commit-batch" | "--revert-batch"
-            | "--dry-run" => {}
-            other if other.starts_with('-') => {
-                eprintln!("brain-server: unknown flag '{other}'");
+            flag if is_stray(flag, &args) => {
+                eprintln!("brain-server: unknown flag '{flag}'");
                 eprintln!("  pass --help for usage, or run with no args to start the server");
                 std::process::exit(2);
             }
@@ -1568,6 +1608,25 @@ pub(crate) fn enforce_loopback_bind_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offline_act_that_would_not_run_never_starts_the_server() {
+        let stray = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            args.iter().any(|flag| is_stray(flag, &args))
+        };
+        for refused in [
+            "serve --re-audit",
+            "serve --re-embed bge-m3",
+            "--re-audit --re-embed bge-m3",
+            "--re-embed",
+        ] {
+            assert!(stray(refused), "{refused} started the server");
+        }
+        for runs in ["--re-audit", "--re-embed bge-m3"] {
+            assert!(!stray(runs), "{runs} was refused");
+        }
+    }
 
     /// A present-and-malformed `BIND_PORT` refuses boot; absent keeps
     /// the 8765 default.

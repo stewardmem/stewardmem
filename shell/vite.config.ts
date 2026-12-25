@@ -30,7 +30,11 @@ export default defineConfig({
 	plugins: [
 		// Compiles project.inlang -> src/paraglide on every build. The output is
 		// generated, never committed; the catalogs in src/lib/i18n are the source.
-		paraglideVitePlugin({ project: './project.inlang', outdir: './src/paraglide' }),
+		paraglideVitePlugin({
+			project: './project.inlang',
+			outdir: './src/paraglide',
+			strategy: ['globalVariable', 'baseLocale']
+		}),
 		tailwindcss(),
 		sveltekit({
 			// The SPA posture (D4): one static build serves the PWA AND the
@@ -39,8 +43,7 @@ export default defineConfig({
 			paths: { base: shellBase },
 			adapter: adapter({
 				fallback: 'index.html',
-				pages: 'build',
-				assets: 'build',
+				pages: process.env.SHELL_BUILD_DIR || 'build',
 				precompress: false,
 				strict: true
 			}),

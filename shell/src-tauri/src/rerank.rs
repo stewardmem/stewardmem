@@ -34,6 +34,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::choice;
+pub use crate::choice::{
+    Outcome as RerankOutcomeDto, app_restart_outcome, marker_enabled, marker_json,
+};
 use crate::service;
 use crate::sidecar;
 
@@ -74,21 +78,6 @@ const SHASUM: &str = "/usr/bin/shasum";
 
 // ── the pure core (hermetic; the pins live here) ───────────────────────────
 
-/// The marker's whole content. One fact: the CHOICE.
-pub fn marker_json(enabled: bool) -> String {
-    serde_json::json!({ "enabled": enabled }).to_string()
-}
-
-/// The marker parse: `{"enabled": true}` — anything else reads OFF. A
-/// corrupt marker is not a choice to honor; the section shows the truth
-/// (off) and a re-enable rewrites it.
-pub fn marker_enabled(raw: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
-        .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()))
-        .unwrap_or(false)
-}
-
 /// The spawn-env decision: `Some` IFF the marker says on. The model dir is
 /// ABSOLUTE by construction (a data root is); a relative data root would
 /// poison the kernel's dir law, so it is refused here too — fail-closed.
@@ -104,6 +93,10 @@ pub fn spawn_env(config_dir: &Path, data_root: &Path) -> Option<sidecar::RerankE
     } else {
         None
     }
+}
+
+pub fn boot_wait_ms(config_dir: &Path, data_root: &Path) -> u64 {
+    sidecar::boot_wait_ms(spawn_env(config_dir, data_root).is_some())
 }
 
 /// The staged-file reality: every file present at exactly its pinned size.
@@ -327,22 +320,11 @@ fn marker_path(config_dir: &Path) -> PathBuf {
 
 /// The marker read: the CHOICE, defaulting off when nothing was chosen.
 pub fn marker_choice(config_dir: &Path) -> bool {
-    fs::read_to_string(marker_path(config_dir))
-        .map(|raw| marker_enabled(&raw))
-        .unwrap_or(false)
+    choice::read(&marker_path(config_dir))
 }
 
-/// The marker write, 0600 — the consent/posture marker's own mode law.
 pub fn marker_store(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    let path = marker_path(config_dir);
-    fs::write(&path, marker_json(enabled)).map_err(|e| format!("marker write failed: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("marker chmod failed: {e}"))?;
-    }
-    Ok(())
+    choice::store(&marker_path(config_dir), enabled)
 }
 
 // ── the DTOs + the AppHandle edges (thin executors of the plan) ────────────
@@ -375,15 +357,6 @@ pub fn rerank_posture(app: &tauri::AppHandle) -> RerankDto {
         posture: posture.posture.clone(),
         error: None,
     }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RerankOutcomeDto {
-    pub outcome: String, // "enabled" | "disabled" | "refused" | "failed"
-    pub posture: Option<String>,
-    pub detail: Option<String>,
-    pub error: Option<String>,
 }
 
 /// The WRITE edge: refuse, stage, mark, restart — per posture.
@@ -455,7 +428,11 @@ pub fn rerank_set_enabled(
                     error: Some(error),
                 };
             }
-            restart(&posture, app, state, &config_dir)
+            put_back_on_failure(
+                restart(&posture, app, state, &config_dir),
+                || marker_store(&config_dir, marker_on),
+                || restart(&posture, app, state, &config_dir),
+            )
         }
         EnablePlan::MarkerRestart | EnablePlan::MarkerOffRestart => {
             if let Err(error) = marker_store(&config_dir, enable) {
@@ -466,55 +443,79 @@ pub fn rerank_set_enabled(
                     error: Some(error),
                 };
             }
-            restart(&posture, app, state, &config_dir)
+            put_back_on_failure(
+                restart(&posture, app, state, &config_dir),
+                || marker_store(&config_dir, marker_on),
+                || restart(&posture, app, state, &config_dir),
+            )
         }
     }
 }
 
+pub const NOT_RESTARTED: &str = "notRestarted";
+
+pub fn put_back_on_failure(
+    outcome: RerankOutcomeDto,
+    store_previous: impl FnOnce() -> Result<(), String>,
+    restart_again: impl FnOnce() -> RerankOutcomeDto,
+) -> RerankOutcomeDto {
+    if outcome.outcome != "failed" {
+        return outcome;
+    }
+    let (verdict, put_back) = match store_previous() {
+        Err(error) => (
+            "saved",
+            format!("the previous choice could not be put back, so the new one is saved: {error}"),
+        ),
+        Ok(()) => {
+            let again = restart_again();
+            match again.outcome.as_str() {
+                "restarted" | "starting" | "saved" => {
+                    ("failed", "the previous choice was put back".to_string())
+                }
+                _ => (
+                    NOT_RESTARTED,
+                    format!(
+                        "the previous choice was put back, but the kernel did not restart: {}",
+                        again.error.or(again.detail).unwrap_or(again.outcome)
+                    ),
+                ),
+            }
+        }
+    };
+    let detail = match outcome.detail {
+        Some(detail) => format!("{detail}; {put_back}"),
+        None => put_back,
+    };
+    RerankOutcomeDto {
+        outcome: verdict.to_string(),
+        detail: Some(detail),
+        ..outcome
+    }
+}
+
 /// The restart per owned posture: A = stop + start the child; B = the
-/// idempotent install (the `AlreadyInstalled` plist repair) + kickstart.
+/// agent's plist rewritten from the marker, then the agent reloaded.
 fn restart(
     posture: &str,
     app: &tauri::AppHandle,
     state: &sidecar::KernelState,
-    _config_dir: &Path,
+    config_dir: &Path,
 ) -> RerankOutcomeDto {
     if posture == "service" {
-        // The repair rewrites the plist from the CURRENT marker (the spec
-        // read happens inside install); the kickstart makes the running
-        // agent re-read it. The DTO carries what actually happened.
-        let install = service::service_install(app, state);
-        if let Err(error) = service::service_kickstart() {
-            return RerankOutcomeDto {
-                outcome: "failed".to_string(),
-                posture: Some(posture.to_string()),
-                detail: Some(format!(
-                    "the plist was repaired (install outcome: {}) but the agent restart failed",
-                    install.outcome
-                )),
-                error: Some(error.to_string()),
-            };
-        }
-        return RerankOutcomeDto {
-            outcome: "restarted".to_string(),
-            posture: Some(posture.to_string()),
-            detail: Some(format!(
-                "plist repaired ({}), agent kickstarted",
-                install.outcome
-            )),
-            error: None,
-        };
+        return service_restart_outcome(
+            service::service_reload_env(app),
+            marker_choice(config_dir),
+        );
     }
-    let report = sidecar::shutdown(state);
-    let consent = false; // consent was granted long ago — the marker exists; start re-reads it
-    let status = sidecar::start(app, state, consent, sidecar::WAIT_MS);
-    RerankOutcomeDto {
-        outcome: "restarted".to_string(),
-        posture: Some(posture.to_string()),
-        detail: Some(format!(
-            "kernel restarted (kill_error: {:?}; kernel state: {})",
-            report.kill_error, status.state
-        )),
-        error: None,
-    }
+    choice::restart_the_apps_kernel(posture, app, state)
+}
+
+pub fn service_restart_outcome(reload: service::EnvReload, rerank_on: bool) -> RerankOutcomeDto {
+    let with = if rerank_on {
+        "reranking on"
+    } else {
+        "reranking off"
+    };
+    choice::service_restart_outcome(reload, with)
 }

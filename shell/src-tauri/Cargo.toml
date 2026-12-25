@@ -14,6 +14,9 @@ readme = "../README.md"
 keywords = ["tauri", "shell", "wizard", "desktop"]
 categories = ["gui"]
 
+[workspace]
+members = ["../native"]
+
 [lib]
 name = "brain_shell_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -31,7 +34,9 @@ mas = []
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.13.0", features = [] }
+brain-shell-native = { path = "../native" }
+tauri = { version = "2.13.0", features = ["tray-icon"] }
+tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-updater = { version = "2.14", features = [] }
 # W-P4/HT-9: the external-link seam (open_external_url). Registered for
 # BOTH channels; the renderer carries no `opener:*` capability, so the
@@ -40,6 +45,7 @@ tauri-plugin-opener = "2"
 # The launch round (2026-12-10): the window remembers its geometry across
 # launches. Rust-side only — no JS guest bindings, no capability grant.
 tauri-plugin-window-state = "2.5.1"
+tauri-plugin-dialog = "2.9.0"
 # Phase I: `recall.rs` reads the kernel's `/recall` response body rather than
 # trusting a caller-shaped object, so `serde` derives the wire types and
 # `serde_json` parses them. Both are already in this workspace's graph through
@@ -49,6 +55,8 @@ tauri-plugin-window-state = "2.5.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1"
+hmac = "0.13"
+sha2 = "0.11"
 # The clean stop: SIGTERM to the child kernel (std's `Child::kill` is SIGKILL,
 # which skips the store's checkpoint). Already in this graph; the crate
 # forbids `unsafe`, and rustix is the safe call.

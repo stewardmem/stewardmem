@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import userEvent from '@testing-library/user-event';
 import { shellRoot } from './fixtures';
 
@@ -39,20 +40,69 @@ const codeOf = (source: string): string =>
 
 const INVOKED: string[] = [];
 let nextAnswer: unknown = null;
+let channelAnswer: unknown = 'direct';
+let candidatesRefusal: string | null = null;
+
+let HELD = [
+	{ id: 'a', root: '/Users/u/Notes', kind: 'workspace', via: 'panel', light: null, light_errno: null },
+	{ id: 'b', root: '/Users/u/Documents/Mail', kind: 'workspace', via: 'panel', light: null, light_errno: null },
+	{ id: 'c', root: '/Volumes/Stick', kind: 'workspace', via: 'panel', light: null, light_errno: null },
+	{ id: 'd', root: '/Users/u/Clean', kind: 'workspace', via: 'panel', light: null, light_errno: null }
+];
+
+const walked = (ingested: number, skipped: number, failed: number, refusedTotal: number) => ({
+	state: 'imported',
+	report: {
+		files: ingested + skipped + failed,
+		ingested,
+		skipped,
+		failed,
+		refused: Array.from({ length: Math.min(refusedTotal, 3) }, (_, at) => ({
+			path: `/Users/u/Notes/r${at}.md`,
+			errno: 13
+		})),
+		refused_total: refusedTotal
+	},
+	exitCode: 0,
+	stderrTail: [],
+	job: null
+});
+
+const FOLDER_ANSWERS: Record<string, unknown> = {
+	a: { id: 'a', light: 'reading', errno: null, run: walked(1194, 4, 1, 35), unreported: null },
+	b: { id: 'b', light: 'asking', errno: 1, run: null, unreported: null },
+	c: { id: 'c', light: 'blocked', errno: 13, run: null, unreported: null },
+	d: { id: 'd', light: 'reading', errno: null, run: walked(6, 0, 0, 0), unreported: null }
+};
+
+const named = (command: string, args?: unknown): string => {
+	const given = (args ?? {}) as Record<string, unknown>;
+	if ('batchId' in given) return `${command}:${given.batchId as string}`;
+	if ('id' in given) return `${command}:${given.id as string}`;
+	if ('ids' in given) return `${command}:${(given.ids as string[]).join(',')}`;
+	return command;
+};
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: unknown) => {
-		INVOKED.push(args && 'batchId' in (args as object) ? `${command}:${(args as { batchId: string }).batchId}` : command);
+		INVOKED.push(named(command, args));
+		if (command === 'held_folders') return HELD;
+		if (command === 'import_folder') return FOLDER_ANSWERS[(args as { id: string }).id];
+		if (command === 'approve_folders') return true;
 		if (command === 'import_workspace_candidates') {
+			if (candidatesRefusal) throw candidatesRefusal;
 			return [
 				{ name: 'brain.db', path: '/home/u/.openclaw/workspace/brain.db', sizeBytes: 197_349_376, modifiedEpoch: 0 },
 				{ name: 'brain-import-dom-x.db', path: '/home/u/.openclaw/workspace/brain-import-dom-x.db', sizeBytes: 8192, modifiedEpoch: 0 }
 			];
 		}
-		if (command === 'build_channel') return 'direct';
+		if (command === 'build_channel') return channelAnswer;
 		return nextAnswer;
 	})
 }));
+
+const model = vi.hoisted(() => ({ state: 'ready' }));
+vi.mock('#lib/api/kernel-facts.js', () => ({ fetchModelState: vi.fn(async () => model) }));
 
 vi.mock('$paraglide/messages.js', () => {
 	const table = new Proxy({}, { get: (_t, key: string) => {
@@ -67,6 +117,8 @@ vi.mock('$paraglide/messages.js', () => {
 });
 
 import ImportSection from '../src/lib/components/settings/import-section.svelte';
+import FolderImport from '../src/lib/components/settings/folder-import.svelte';
+import { noteCredentialChange } from '../src/lib/shell/frame.svelte.js';
 
 /** The tool's OWN report shape — snake_case, byte-for-byte the JSON
  * `brain-server --import` prints (measured on the live wire drive
@@ -90,6 +142,11 @@ const PLANNED_REPORT = {
 		relationships: { to_land: 21103, skipped_chunk_not_landed: 847 }
 	}
 };
+
+beforeEach(() => {
+	channelAnswer = 'direct';
+	candidatesRefusal = null;
+});
 
 const COMMITTED_ANSWER = {
 	state: 'committed',
@@ -182,4 +239,153 @@ describe('the import surface', () => {
 			new Set(['build_channel', 'import_workspace_candidates', 'import_report', 'import_commit', 'import_revert'])
 		);
 	});
+});
+
+describe('the folder import', () => {
+	beforeEach(() => {
+		INVOKED.length = 0;
+		vi.stubGlobal('__TAURI_INTERNALS__', {});
+	});
+
+	test('the_sentence_carries_its_three_numbers', async () => {
+		render(FolderImport);
+		const user = userEvent.setup();
+		await screen.findByText('/Users/u/Notes');
+		await user.click(screen.getByTestId('settings-folders-run'));
+		const sentence = await screen.findByTestId('settings-folders-summary');
+		expect(sentence.textContent?.trim()).toBe('settings.import.folders.summary 1204 36 2');
+		expect(INVOKED.filter((call) => call.startsWith('import_folder:'))).toEqual([
+			'import_folder:a',
+			'import_folder:b',
+			'import_folder:c',
+			'import_folder:d'
+		]);
+	});
+
+	test('files_refused_for_want_of_the_search_model_say_so', async () => {
+		for (const [state, shown] of [['failed', 1], ['loading', 1], ['ready', 0]] as const) {
+			model.state = state;
+			const { unmount } = render(FolderImport);
+			await screen.findByText('/Users/u/Notes');
+			await userEvent.setup().click(screen.getByTestId('settings-folders-run'));
+			await screen.findByTestId('settings-folders-summary');
+			expect(screen.queryAllByTestId('settings-folders-model'), state).toHaveLength(shown);
+			unmount();
+		}
+	});
+
+	test('retry_re_runs_the_refused_roots_only', async () => {
+		render(FolderImport);
+		const user = userEvent.setup();
+		await screen.findByText('/Users/u/Notes');
+		await user.click(screen.getByTestId('settings-folders-run'));
+		await screen.findByTestId('settings-folders-summary');
+		INVOKED.length = 0;
+		await user.click(screen.getByTestId('settings-folders-retry'));
+		await screen.findByTestId('settings-folders-summary');
+		expect(INVOKED).toEqual([
+			'approve_folders:b,c',
+			'import_folder:a',
+			'import_folder:b',
+			'import_folder:c'
+		]);
+	});
+
+	test('the_folders_are_those_of_the_store_after_a_run_mode_switch', async () => {
+		const before = HELD;
+		render(FolderImport);
+		const user = userEvent.setup();
+		await screen.findByText('/Users/u/Notes');
+		await user.click(screen.getByTestId('settings-folders-run'));
+		await screen.findByTestId('settings-folders-summary');
+		HELD = [{ ...before[3], id: 'd2', root: '/Users/u/Elsewhere' }] as typeof before;
+		try {
+			noteCredentialChange();
+			await screen.findByText('/Users/u/Elsewhere');
+			expect(screen.queryByText('/Users/u/Notes')).toBeNull();
+			expect(screen.queryByTestId('settings-folders-summary')).toBeNull();
+			expect(screen.queryByTestId('settings-folders-retry')).toBeNull();
+			expect(INVOKED.filter((call) => call === 'held_folders')).toHaveLength(2);
+		} finally {
+			HELD = before;
+		}
+	});
+
+	test('nothing_to_retry_means_no_retry_button', async () => {
+		const clean = { ...FOLDER_ANSWERS };
+		for (const id of ['a', 'b', 'c']) FOLDER_ANSWERS[id] = FOLDER_ANSWERS.d;
+		try {
+			render(FolderImport);
+			const user = userEvent.setup();
+			await screen.findByText('/Users/u/Notes');
+			await user.click(screen.getByTestId('settings-folders-run'));
+			const sentence = await screen.findByTestId('settings-folders-summary');
+			expect(sentence.textContent?.trim()).toBe('settings.import.folders.summary 24 0 0');
+			expect(screen.queryByTestId('settings-folders-retry')).toBeNull();
+		} finally {
+			Object.assign(FOLDER_ANSWERS, clean);
+		}
+	});
+
+	test('the_folder_import_invokes_only_its_four_commands', () => {
+		const source = readFileSync(
+			join(shellRoot, 'src/lib/components/settings/folder-import.svelte'),
+			'utf8'
+		);
+		const invokes = [...codeOf(source).matchAll(/call(?:<[^>]*>)?\(\s*'([^']+)'/g)].map((mm) => mm[1]);
+		expect(new Set(invokes)).toEqual(
+			new Set(['held_folders', 'pick_folder', 'import_folder', 'approve_folders'])
+		);
+		expect(codeOf(source).includes('invoke(')).toBe(true);
+		expect([...codeOf(source).matchAll(/invoke\(/g)].length).toBe(1);
+	});
+});
+
+describe('the edition decides the import, not the workspace', () => {
+	beforeEach(() => {
+		INVOKED.length = 0;
+		vi.stubGlobal('__TAURI_INTERNALS__', {});
+	});
+
+	const settled = async (command: string) => {
+		await vi.waitFor(() => expect(INVOKED).toContain(command));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await tick();
+	};
+
+	test('a_missing_workspace_still_offers_the_folder_import', async () => {
+		candidatesRefusal = 'import_workspace_missing';
+		render(ImportSection);
+		await settled('import_workspace_candidates');
+		expect(screen.getByTestId('settings-folders')).toBeTruthy();
+		expect(screen.getByTestId('settings-import-picker')).toBeTruthy();
+		expect(screen.queryByTestId('settings-import-inert')).toBeNull();
+		expect(screen.queryByTestId('settings-import-refused')).toBeNull();
+	});
+
+	test('another_listing_refusal_is_named_and_the_folder_import_stays', async () => {
+		candidatesRefusal = 'home_dir: unknown';
+		render(ImportSection);
+		await settled('import_workspace_candidates');
+		expect(screen.getByTestId('settings-folders')).toBeTruthy();
+		expect(screen.getByTestId('settings-import-refused').textContent).toContain('home_dir: unknown');
+		expect(screen.queryByTestId('settings-import-inert')).toBeNull();
+	});
+
+	test('the_store_edition_renders_the_inert_line_and_no_folder_import', async () => {
+		channelAnswer = 'mas';
+		render(ImportSection);
+		await settled('build_channel');
+		expect(screen.getByTestId('settings-import-inert')).toBeTruthy();
+		expect(screen.queryByTestId('settings-folders')).toBeNull();
+		expect(INVOKED).not.toContain('import_workspace_candidates');
+		expect(INVOKED).not.toContain('held_folders');
+	});
+});
+
+test('an_import_tool_with_another_signature_is_named_in_plain_words', async () => {
+	candidatesRefusal = 'sidecar_signature_mismatch';
+	render(ImportSection);
+	expect(await screen.findByText('program.refused.mismatch brain-server')).toBeTruthy();
+	expect(screen.queryByText(/settings.import.refused/)).toBeNull();
 });

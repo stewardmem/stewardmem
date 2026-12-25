@@ -31,6 +31,7 @@ cites, the **deterministic** way brain-server implements it, and the **ceiling**
 - [The Local-Inference Science Round, November 2026](./24-local-inference-science-nov-2026.md), quantized KV, speculative decoding on hybrids, reasoning budgets, and the split that made thinking a channel
 - [DISCERN and the two seams](./25-discern-two-seams.md), the field's independent arrival at preserve-at-write/resolve-at-read — the diff against shipped behavior, both directions, and the four mechanisms worth adopting
 - [The Research Window Register](./26-research-window-register.md), one row per paper and standard: which layer, what we decided, why, and when it was last verified
+- [Source revocation: who else said it](./27-source-revocation.md), a paper on revocation errors in agent memory, the same fault found in our texts and graph edges, the fix, and what stays open
 
 Every mechanism is a deterministic implementation of *specific* published
 techniques over a local store, no LLM in the retrieval loop, no data egress.

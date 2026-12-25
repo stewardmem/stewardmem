@@ -12,14 +12,7 @@
 				"visible": false,
 				"resizable": true,
 				"titleBarStyle": "Overlay",
-				"hiddenTitle": true,
-				"transparent": true,
-				"windowEffects": {
-					"effects": [
-						"sidebar"
-					],
-					"state": "followsWindowActiveState"
-				}
+				"hiddenTitle": true
 			}
 		]
 	},
@@ -33,6 +26,14 @@
 		],
 		"resources": [
 			"binaries/SIDECAR_PROVENANCE.json"
+		],
+		"fileAssociations": [
+			{
+				"ext": ["md"],
+				"role": "Viewer",
+				"rank": "Alternate",
+				"contentTypes": ["net.daringfireball.markdown"]
+			}
 		],
 		"macOS": {
 			"minimumSystemVersion": "15.0",

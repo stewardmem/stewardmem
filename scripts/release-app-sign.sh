@@ -653,12 +653,15 @@ run_chain() {
 	# external Intel-VM verification is retired with the slice. The staged
 	# sidecar stays universal; the aarch64 build resolves the
 	# -aarch64-apple-darwin staged file by its own target triple.
+		node "$SHELL_DIR/scripts/native.mjs" stage || die "the native kit could not be staged"
 		echo ">> building the release artifact (arm64 bundle + Developer ID signature)…"
 		(
 			cd "$SHELL_DIR"
+			SHELL_BUILD_DIR=build-app \
 			TAURI_SIGNING_PRIVATE_KEY="$SIGN_KEY" \
 			TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$PASSPHRASE" \
 				pnpm tauri build --bundles app --target aarch64-apple-darwin \
+					--config '{"build":{"frontendDist":"../build-app"}}' \
 					--config "$RELEASE_CONFIG"
 		)
 	BUNDLE_DIR="$SHELL_DIR/src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
@@ -686,12 +689,20 @@ fi
 # the parent re-sealed, BEFORE the metallib placement (which re-seals again)
 # and before the identity walk, which demands gjc's set on gjc and refuses
 # it on every other Mach-O.
+node "$SHELL_DIR/scripts/extension.mjs" jobs "$BUNDLE" \
+	|| die "the job status extension could not be built for this app"
+node "$SHELL_DIR/scripts/extension.mjs" place "$BUNDLE" --sign "$SIGNING_IDENTITY" \
+	|| die "the app's extensions could not be placed and sealed"
+
 echo ">> sealing gjc with its own entitlements (decision B)…"
 "$REPO_ROOT/scripts/seal-gjc-in-app.sh" "$BUNDLE" --sign "$SIGNING_IDENTITY"
 
-# shell-talk (Talk's listener) gets the microphone key the same way: the
-# bundler gave it none, and under the hardened runtime it reads no audio
-# without it. Re-signed with its own file, parent re-sealed, before the walk.
+# shell-talk (Talk's listener) and the app get the microphone key: the
+# bundler gave them none, and under the hardened runtime macOS refuses the
+# microphone without asking unless the APP carries it (TCC checks the process
+# that launched shell-talk). shell-talk re-signed with its own file, the
+# parent re-sealed with the same key, before the metallib step (whose re-seal
+# keeps it) and the walk.
 echo ">> sealing shell-talk with its own entitlements…"
 "$REPO_ROOT/scripts/seal-talk-in-app.sh" "$BUNDLE" --sign "$SIGNING_IDENTITY"
 
@@ -740,6 +751,18 @@ rm -f "$ARTIFACT.sig"
 # where it costs the least.
 echo ">> walking the real-signed bundle for the pinned identity…"
 node "$SHELL_DIR/scripts/sidecar.mjs" verify "$BUNDLE" --expect-identity "$SIGNING_IDENTITY"
+echo ">> asking Apple's analyzer how Siri reads the app's actions…"
+node "$SHELL_DIR/scripts/native.mjs" siri "$BUNDLE" \
+	|| die "siri_findings: the app's actions are not ready for Siri (named above)"
+echo ">> reading the certificate chain of each host the app downloads from…"
+DOWNLOAD_HOSTS="$("$REPO_ROOT/scripts/tls-chain-check.sh" hosts)"
+[[ -n "$DOWNLOAD_HOSTS" ]] || die "no download host was found in the app's configuration"
+for host in $DOWNLOAD_HOSTS; do
+	openssl s_client -connect "$host:443" -servername "$host" -showcerts </dev/null >"$TMPDIR_SIGN/chain.pem" 2>/dev/null \
+		|| die "$host did not answer, so its certificate chain is not known"
+	"$REPO_ROOT/scripts/tls-chain-check.sh" "$host" --from "$TMPDIR_SIGN/chain.pem" \
+		|| die "macOS 27.4 would refuse $host (named above); nothing is published until its chain is whole"
+done
 
 # ── THE NOTARIZATION + STAPLE GATES (III-5 · S-2, the lane's own steps) ────
 #
@@ -1271,7 +1294,7 @@ print(next(a["sha256"] for a in rec["artifacts"] if a["name"]=="brain-afm-aarch6
 		esac
 		probe_rc=0
 		probe_out="$(env -u BRAIN_TOKEN -u BRAIN_TOKEN_FILE -u BRAIN_URL "${probe_env[@]}" \
-			timeout 15 "$copy" "${probe_args[@]}" 2>&1)" || probe_rc=$?
+			timeout 15 "$REPO_ROOT/scripts/in-scratch.sh" "$quarantine_dir" 1 "$copy" "${probe_args[@]}" 2>&1)" || probe_rc=$?
 		case "$probe_rc" in
 			0)
 				echo "   quarantine-exec $name: PASS (${probe_out%%$'\n'*})"

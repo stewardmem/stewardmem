@@ -121,6 +121,8 @@ pub const OCR_RASTER_DPI: u32 = 300;
 /// (`DOCUMENT_INGEST_TIMEOUT_SECS`, 330 s) leaves the named refusal room
 /// to travel.
 pub const OCR_SIDECAR_TIMEOUT_SECS: u64 = 120;
+pub const EXTRACT_CHILD_TIMEOUT_SECS: u64 = 30;
+pub const DOCUMENT_HELPER_REPLY_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// The Tier-2 converter's wall-clock bound (IMPROVE06). Its own named
 /// constant — the tool cold-loads GB-scale model artifacts, so the 30 s
 /// extract-document/sidecar bound would refuse honest work. The kernel
@@ -726,44 +728,115 @@ pub fn extract_pages_via_child(
     exe: &std::path::Path,
     bytes: &[u8],
 ) -> Result<ExtractedDocument, ChildExtractError> {
-    use std::io::Write;
+    extract_pages_via_child_within(
+        exe,
+        bytes,
+        std::time::Duration::from_secs(EXTRACT_CHILD_TIMEOUT_SECS),
+    )
+}
+
+enum OneShotFailure {
+    NotStarted,
+    NoAnswer,
+}
+
+struct OneShotAnswer {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    input_delivered: bool,
+}
+
+const ONE_SHOT_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
+fn run_one_shot(
+    exe: &std::path::Path,
+    input: Vec<u8>,
+    reply_max_bytes: usize,
+    bound: std::time::Duration,
+) -> Result<OneShotAnswer, OneShotFailure> {
     use std::process::{Command, Stdio};
+    let deadline = std::time::Instant::now() + bound;
     let mut child = Command::new(exe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| ChildExtractError::ChildMissing)?;
-    // write the bytes; a child that dies mid-write surfaces at wait().
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(bytes);
-        // drop closes stdin so the child's read_to_end completes.
+        .map_err(|_| OneShotFailure::NotStarted)?;
+    if let Some(answer) = exchange_one_shot(&mut child, input, reply_max_bytes, deadline) {
+        return Ok(answer);
     }
-    // bounded wait: read stdout to completion with a wall-clock cap.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let output = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                break child
-                    .stdout
-                    .take()
-                    .map(|mut o| {
-                        let mut buf = Vec::new();
-                        let _ = std::io::Read::read_to_end(&mut o, &mut buf);
-                        (status, buf)
-                    })
-                    .unwrap_or((status, Vec::new()));
-            }
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ChildExtractError::ChildFailed);
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            Err(_) => return Err(ChildExtractError::ChildFailed),
+    if let Err(e) = child.kill() {
+        tracing::warn!(error = %e, "document helper: the kill failed");
+    }
+    if let Err(e) = child.wait() {
+        tracing::warn!(error = %e, "document helper: the reap failed");
+    }
+    Err(OneShotFailure::NoAnswer)
+}
+
+fn exchange_one_shot(
+    child: &mut std::process::Child,
+    input: Vec<u8>,
+    reply_max_bytes: usize,
+    deadline: std::time::Instant,
+) -> Option<OneShotAnswer> {
+    use std::io::{Read, Write};
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let writer = std::thread::Builder::new()
+        .spawn(move || stdin.write_all(&input).is_ok())
+        .ok()?;
+    let reader = std::thread::Builder::new()
+        .spawn(move || {
+            let mut reply = Vec::new();
+            let read = stdout
+                .take(reply_max_bytes as u64 + 1)
+                .read_to_end(&mut reply);
+            (read.is_ok() && reply.len() <= reply_max_bytes).then_some(reply)
+        })
+        .ok()?;
+    let stdout = join_by(reader, deadline)??;
+    let status = loop {
+        if let Some(status) = child.try_wait().ok()? {
+            break status;
         }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(ONE_SHOT_POLL);
     };
-    let (status, stdout) = output;
+    let input_delivered = join_by(writer, deadline)?;
+    Some(OneShotAnswer {
+        status,
+        stdout,
+        input_delivered,
+    })
+}
+
+fn join_by<T>(thread: std::thread::JoinHandle<T>, deadline: std::time::Instant) -> Option<T> {
+    while !thread.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(ONE_SHOT_POLL);
+    }
+    thread.join().ok()
+}
+
+pub fn extract_pages_via_child_within(
+    exe: &std::path::Path,
+    bytes: &[u8],
+    bound: std::time::Duration,
+) -> Result<ExtractedDocument, ChildExtractError> {
+    let answer = run_one_shot(exe, bytes.to_vec(), DOCUMENT_HELPER_REPLY_MAX_BYTES, bound)
+        .map_err(|failure| match failure {
+            OneShotFailure::NotStarted => ChildExtractError::ChildMissing,
+            OneShotFailure::NoAnswer => ChildExtractError::ChildFailed,
+        })?;
+    if !answer.input_delivered {
+        return Err(ChildExtractError::ChildFailed);
+    }
+    let (status, stdout) = (answer.status, answer.stdout);
     if status.code() == Some(9) {
         return Err(ChildExtractError::NoTextLayer);
     }
@@ -857,8 +930,22 @@ pub fn ocr_pages_via_sidecar(
     pages: Option<&[usize]>,
     doc_pages: usize,
 ) -> Result<OcrSidecarReply, OcrSidecarError> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    ocr_pages_via_sidecar_within(
+        exe,
+        pdf_bytes,
+        pages,
+        doc_pages,
+        std::time::Duration::from_secs(OCR_SIDECAR_TIMEOUT_SECS),
+    )
+}
+
+pub fn ocr_pages_via_sidecar_within(
+    exe: &std::path::Path,
+    pdf_bytes: &[u8],
+    pages: Option<&[usize]>,
+    doc_pages: usize,
+    bound: std::time::Duration,
+) -> Result<OcrSidecarReply, OcrSidecarError> {
     static OCR_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = format!(
         "ocr-{}",
@@ -872,51 +959,15 @@ pub fn ocr_pages_via_sidecar(
     if let Some(marked) = pages {
         request["pages"] = serde_json::to_value(marked).expect("usize array serializes");
     }
-    let mut request_line =
-        serde_json::to_vec(&request).map_err(|_| OcrSidecarError::SidecarFailed)?;
-    request_line.push(b'\n');
+    let mut input = serde_json::to_vec(&request).map_err(|_| OcrSidecarError::SidecarFailed)?;
+    input.push(b'\n');
+    input.extend_from_slice(pdf_bytes);
 
-    let mut child = Command::new(exe)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let answer = run_one_shot(exe, input, DOCUMENT_HELPER_REPLY_MAX_BYTES, bound)
         .map_err(|_| OcrSidecarError::SidecarFailed)?;
-    // write the request line then the raw PDF bytes; drop stdin so the
-    // child's read-to-EOF completes.
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&request_line);
-        let _ = stdin.write_all(pdf_bytes);
-    }
-    // bounded wait: the extract-document law — a hostile or hung document
-    // cannot pin the child forever.
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(OCR_SIDECAR_TIMEOUT_SECS);
-    let output = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                break child
-                    .stdout
-                    .take()
-                    .map(|mut o| {
-                        let mut buf = Vec::new();
-                        let _ = std::io::Read::read_to_end(&mut o, &mut buf);
-                        (status, buf)
-                    })
-                    .unwrap_or((status, Vec::new()));
-            }
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(OcrSidecarError::SidecarFailed);
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            Err(_) => return Err(OcrSidecarError::SidecarFailed),
-        }
-    };
-    let (status, stdout) = output;
     // ONE reply line (the framing); a reply-less child is a dead child.
-    let line = stdout
+    let line = answer
+        .stdout
         .split(|b| *b == b'\n')
         .find(|l| !l.is_empty())
         .ok_or(OcrSidecarError::SidecarFailed)?;
@@ -938,7 +989,7 @@ pub fn ocr_pages_via_sidecar(
             _ => Err(OcrSidecarError::SidecarFailed),
         };
     }
-    if !status.success() {
+    if !answer.status.success() || !answer.input_delivered {
         return Err(OcrSidecarError::SidecarFailed);
     }
 
@@ -1539,6 +1590,20 @@ mod tests {
         );
         let corrected_body = "## Page 1\nThe cat sat on the mat.\n<!-- anchor: p1 -->\n";
         assemble_corrected_markdown(corrected_body, header).expect("the body has structure")
+    }
+
+    #[test]
+    fn a_reply_is_kept_up_to_the_cap_and_refused_past_it() {
+        let input = vec![b'x'; 200 * 1024];
+        let bound = std::time::Duration::from_secs(10);
+        let run = |cap| run_one_shot(std::path::Path::new("cat"), input.clone(), cap, bound);
+        let kept = run(input.len()).ok().expect("a reply of exactly the cap");
+        assert!(kept.status.success() && kept.input_delivered);
+        assert_eq!(kept.stdout, input);
+        assert!(matches!(
+            run(input.len() - 1),
+            Err(OneShotFailure::NoAnswer)
+        ));
     }
 
     /// The assembled corrected markdown parses, carries the corrected

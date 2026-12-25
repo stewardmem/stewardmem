@@ -53,6 +53,55 @@ test('i18n_catalog_keys_are_parity_complete_en_de_fr_es_nl', () => {
 	}
 });
 
+test('a_sentence_says_the_same_facts_in_every_locale', () => {
+	const facts = (locale: string): Record<string, string[]> => {
+		const raw = JSON.parse(readFileSync(join(i18nDir, `${locale}.json`), 'utf8')) as Record<string, string>;
+		return Object.fromEntries(
+			Object.entries(raw).map(([key, value]) => [key, [...new Set(value.match(/\{\w+\}/g) ?? [])].sort()])
+		);
+	};
+	const english = facts('en');
+	expect(english['chat.unreachable.body']).toEqual(['{detail}']);
+	for (const locale of LOCALES.slice(1)) expect(facts(locale), locale).toEqual(english);
+});
+
+test('each_catalog_addresses_the_reader_in_one_form', () => {
+	const other = {
+		nl: 'u|uw|uzelf',
+		de: 'du|dich|dir|dein|deine[nmrs]?|wähle|öffne|speichere|versuche|starte|installiere|führe|erlaube|verbinde|erweitere|schreibe|bewahre|beende',
+		fr: 'tu|toi|tes|tiens|peux|pourras',
+		es: 'usted|ustedes|salga|reinstale|introduzca|escriba|guarde|corrija|compruebe|añada|reformule|recargue|reintente|inténtelo|inícielo|péguelo|edítelo|búsquelo'
+	};
+	for (const [locale, words] of Object.entries(other)) {
+		const form = new RegExp(`(?<!\\p{L})(?:${words})(?!\\p{L})`, 'iu');
+		const raw = JSON.parse(readFileSync(join(i18nDir, `${locale}.json`), 'utf8')) as Record<string, string>;
+		expect(form.test(` ${words.split('|')[0]} `), 'the check can fail').toBe(true);
+		expect(Object.entries(raw).filter(([, value]) => form.test(value)), locale).toEqual([]);
+	}
+});
+
+test('app_shortcut_phrases_exist_in_every_locale_and_name_the_app', () => {
+	const kit = join(i18nDir, '..', '..', '..', '..', 'shell-macos');
+	const source = readFileSync(join(kit, 'Sources/ShellNativeKit/Shortcuts.swift'), 'utf8');
+	const spoken = [...source.matchAll(/phrases: \[([^\]]*)\]/g)]
+		.flatMap(([, list]) => [...(list ?? '').matchAll(/"([^"]*)"/g)])
+		.map(([, phrase]) => (phrase ?? '').replace('\\(.applicationName)', '${applicationName}'));
+	expect(spoken).toHaveLength(3);
+	const catalog = JSON.parse(readFileSync(join(kit, 'AppShortcuts.xcstrings'), 'utf8')) as {
+		strings: Record<string, { localizations: Record<string, { stringUnit: { value: string } }> }>;
+	};
+	expect(Object.keys(catalog.strings).sort()).toEqual([...spoken].sort());
+	for (const [phrase, { localizations }] of Object.entries(catalog.strings)) {
+		expect(Object.keys(localizations).sort(), phrase).toEqual([...LOCALES].sort());
+		expect(localizations.en?.stringUnit.value).toBe(phrase);
+		for (const [locale, { stringUnit }] of Object.entries(localizations)) {
+			expect(stringUnit.value.split('${applicationName}'), `${locale}: ${phrase}`).toHaveLength(2);
+			expect(dashFailure(locale, phrase, stringUnit.value)).toBeNull();
+			expect(hotAirFailure(locale, phrase, stringUnit.value)).toBeNull();
+		}
+	}
+});
+
 /**
  * AA-3 (improve12) — the AI-disclosure key set exists in EVERY locale. The
  * Art 50(1) plain-language interaction statement is a disclosure only if

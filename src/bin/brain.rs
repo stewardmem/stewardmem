@@ -20,19 +20,13 @@ mod http;
 #[path = "../bin_common/wfm_import.rs"]
 mod wfm_import;
 
+use brain_server::ingest_walk;
 use http::{delete, get, post, url_encode};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::exit;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8765";
-
-/// walk bounds for `ingest-dir`. Guards against pathological vaults
-/// blowing the ingest budget. 50k files / 500 MiB matches the documented RSS ceiling
-/// with headroom for the model + index. ponytail ceiling: a vault larger than
-/// this needs the paid live-sync tier (streaming ingest), not one-shot ingest.
-const MAX_INGEST_FILES: usize = 50_000;
-const MAX_INGEST_BYTES: u64 = 500 * 1024 * 1024;
 
 /// Ground-truth corpus mirrored from `tests/eval.rs` DOCS. Used only by
 /// `brain bench` to map a server result back to its judged doc index so we can
@@ -387,19 +381,19 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "backup",
         json: false,
         run: cmd_backup,
-        usage: "brain backup <out-path> [--passphrase-file PATH] [--format v1|v2|v3] [--allow-weak-legacy (v1 writes only)]",
+        usage: "brain backup <out-path> [--passphrase-file PATH] [--format v1|v2|v3] [--allow-weak-legacy (v1 writes only)] [--db PATH]",
     },
     Subcommand {
         name: "restore",
         json: false,
         run: cmd_restore,
-        usage: "brain restore <in-path> [--passphrase-file PATH] [--allow-chainless]",
+        usage: "brain restore <in-path> [--passphrase-file PATH] [--allow-chainless] [--db PATH]",
     },
     Subcommand {
         name: "standby",
         json: false,
         run: cmd_standby,
-        usage: "brain standby ship --to <dir> [--passphrase-file PATH] [--db PATH]\n  brain standby start --to <dir> [--interval-secs 30] [--passphrase-file PATH]\n  brain standby status [--to <dir>]\n  brain standby promote-check --from <dir> [--passphrase-file PATH] [--expected-signer DID]\n                 (warm standby: encrypted base + WAL chunks + a rehearsed\n                  promote — operator-run, never a server daemon; NO hot failover.\n                  `ship` runs exactly ONE cycle and exits, which is what a timer\n                  or a CronJob needs; `start` loops forever)",
+        usage: "brain standby ship --to <dir> [--passphrase-file PATH] [--db PATH]\n  brain standby start --to <dir> [--interval-secs 30] [--passphrase-file PATH] [--db PATH]\n  brain standby status [--to <dir>]\n  brain standby promote-check --from <dir> [--passphrase-file PATH] [--expected-signer DID] [--db PATH]\n                 (warm standby: encrypted base + WAL chunks + a rehearsed\n                  promote — operator-run, never a server daemon; NO hot failover.\n                  `ship` runs exactly ONE cycle and exits, which is what a timer\n                  or a CronJob needs; `start` loops forever)",
     },
     Subcommand {
         name: "anchor",
@@ -477,7 +471,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "doctor",
         json: false,
         run: cmd_doctor,
-        usage: "brain doctor [--backup <path> [--passphrase-file PATH]]",
+        usage: "brain doctor [--db PATH] [--backup <path> [--passphrase-file PATH]]",
     },
     Subcommand {
         name: "kb",
@@ -522,7 +516,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
         name: "principal grant",
         json: false,
         run: cmd_principal_grant,
-        usage: "brain principal grant --name N --role plugin --domain D\n                     [--tools t1,t2] [--manages p1,p2] [--ttl-days N] [--out PATH]\n                     [--db PATH]\n                     (mint one plugin principal: a 0600 token file + a roster\n                      row + an audit row; --manages names the principals this\n                      identity manages (the reports source a reports-role\n                      roster principal reads); re-granting a name rotates it,\n                      a REVOKED name stays dead — grant a new name instead)",
+        usage: "brain principal grant --name N --role plugin --domain D\n                     [--tools t1,t2] [--manages p1,p2] [--routes r1,r2]\n                     [--ttl-days N] [--out PATH] [--db PATH]\n                     (mint one plugin principal: a 0600 token file + a roster\n                      row + an audit row; --manages names the principals this\n                      identity manages (the reports source a reports-role\n                      roster principal reads); --routes names the only routes\n                      it may call, as docs/api.md spells them; re-granting a name rotates it,\n                      a REVOKED name stays dead — grant a new name instead)",
     },
     Subcommand {
         name: "principal revoke",
@@ -609,28 +603,6 @@ fn main() {
     if args.is_empty() {
         print_usage();
         exit(0);
-    }
-    // Resolve the audit-chain HMAC key before any
-    // subcommand touches a DB — restore certification, connector events and
-    // `doctor` chain checks on an hmac256-epoch DB all need it. Env > key
-    // file > a generated 0600 `audit-chain.key` beside the DB; a failure is a
-    // warning (legacy-epoch DBs need no key — their writes fail closed per-
-    // write with a visible /health counter, not a broken CLI).
-    if let Err(e) = brain_server::audit::init_chain_key(
-        default_db_path()
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new(".")),
-    ) {
-        eprintln!("warning: audit chain key unavailable ({e})");
-    } else {
-        // Same one-shot pin upgrade the server boot runs: the CLI's chain
-        // checks (`doctor`, restore certification) enforce both-pins-present
-        // under the keyed epoch, so an existing chain's pins must be brought
-        // up to that shape before the first verify. Guarded inside — a chain
-        // that does not verify is left verbatim.
-        if let Ok(conn) = rusqlite::Connection::open(default_db_path()) {
-            let _ = brain_server::audit::upgrade_pins(&conn);
-        }
     }
     // `--json` is a global mode: `brain --json recall "…" or per-subcommand.
     if args.iter().any(|a| a == "--json") {
@@ -792,6 +764,9 @@ fn parse_flags(args: &[String]) -> Result<(Vec<String>, FlagMap), String> {
                 }
                 None => None,
             };
+            if k == "db" && v.as_deref().is_none_or(str::is_empty) {
+                return usage_err("--db needs a path".to_string());
+            }
             flags.insert(k, v);
         } else {
             return usage_err(format!("unknown flag '--{k}'"));
@@ -915,6 +890,7 @@ const VALUE_FLAGS: &[&str] = &[
     "repo",
     "retention",
     "role",
+    "routes",
     "safety-violations",
     "session",
     "since",
@@ -1392,6 +1368,44 @@ fn cmd_get(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+struct IngestPrinter<'a> {
+    source: Option<&'a str>,
+    domain: Option<&'a str>,
+}
+
+impl ingest_walk::Sink for IngestPrinter<'_> {
+    fn walked(&mut self, _total: usize) {}
+
+    fn file(&mut self, _done: usize, _total: usize, rel: &Path, step: &ingest_walk::Step<'_>) {
+        if json_mode() {
+            return;
+        }
+        let rel = rel.display();
+        match step {
+            ingest_walk::Step::DryRun { target, bytes } => {
+                let meta = self
+                    .source
+                    .map(|s| format!(", source={s}"))
+                    .unwrap_or_default();
+                let meta = self
+                    .domain
+                    .map(|d| format!("{meta}, domain={d}"))
+                    .unwrap_or(meta);
+                println!("  [dry-run] {rel} -> {target} ({bytes} bytes{meta})");
+            }
+            ingest_walk::Step::Ingested(body) => {
+                println!("  ok   {rel} -> {}", summarize_ingest(body));
+            }
+            ingest_walk::Step::Empty => {}
+            ingest_walk::Step::Unread(e) => println!("  skip {rel}: {e}"),
+            ingest_walk::Step::Failed { status, body } => {
+                println!("  fail {rel} ({status}): {}", truncate(body, 120));
+            }
+            ingest_walk::Step::Unsent(e) => println!("  error {rel}: {e}"),
+        }
+    }
+}
+
 fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
     let path = require_positional(&positionals, "path")?;
@@ -1405,169 +1419,60 @@ fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
         return Err(format!("not a directory: {path}"));
     }
 
-    let ignore = load_brainignore(root);
-    let mut files: Vec<PathBuf> = Vec::new();
-    collect_files(root, root, &ignore, &mut files)?;
-    files.sort();
+    let base = base_url();
+    let token = auth_token();
+    let opts = ingest_walk::Options {
+        base: &base,
+        token: token.as_deref(),
+        dry_run,
+        replace,
+        source: source.as_deref(),
+        domain: domain.as_deref(),
+        proof: None,
+    };
+    let mut printer = IngestPrinter {
+        source: opts.source,
+        domain: opts.domain,
+    };
+    let tally = ingest_walk::ingest(root, &opts, &mut printer)?;
+    let (ingested, skipped, failed, not_read) = (
+        tally.ingested,
+        tally.skipped,
+        tally.failed,
+        tally.refused_total,
+    );
 
-    // bound the walk so a pathological vault can't blow the ingest
-    // budget. Counts/bytes are total file content, not just markdown.
-    if files.len() > MAX_INGEST_FILES {
-        return Err(format!(
-            "too many files: {} (max {MAX_INGEST_FILES}). Narrow the path or use .brainignore.",
-            files.len()
-        ));
-    }
-    let total_bytes: u64 = files
-        .iter()
-        .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
-        .sum();
-    if total_bytes > MAX_INGEST_BYTES {
-        return Err(format!(
-            "vault too large: {} bytes (max {MAX_INGEST_BYTES}). Narrow the path or use .brainignore.",
-            total_bytes
-        ));
-    }
-
-    if files.is_empty() {
+    if tally.files == 0 && not_read == 0 {
         if !json_mode() {
             println!("no ingestable text/markdown files found in {path}");
         }
         return Ok(());
     }
 
-    let mut ingested = 0;
-    let mut skipped = 0;
-    let mut failed = 0;
-    for f in &files {
-        let rel = f.strip_prefix(root).unwrap_or(f);
-        let ext = f
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let is_markdown = matches!(ext.as_str(), "md" | "markdown");
-        let content = match std::fs::read_to_string(f) {
-            Ok(c) => c,
-            Err(e) => {
-                if !json_mode() {
-                    println!("  skip {}: {e}", rel.display());
-                }
-                skipped += 1;
-                continue;
-            }
-        };
-        if content.trim().is_empty() {
-            skipped += 1;
-            continue;
-        }
-
-        if dry_run {
-            ingested += 1;
-            let target = if is_markdown {
-                "/ingest/markdown"
-            } else {
-                "/ingest/memory"
-            };
-            let meta = source
-                .as_ref()
-                .map(|s| format!(", source={s}"))
-                .unwrap_or_default();
-            let meta = domain
-                .as_ref()
-                .map(|d| format!("{meta}, domain={d}"))
-                .unwrap_or(meta);
-            if !json_mode() {
-                println!(
-                    "  [dry-run] {} -> {} ({} bytes{meta})",
-                    rel.display(),
-                    target,
-                    content.len(),
-                );
-            }
-            continue;
-        }
-
-        let outcome = if is_markdown {
-            let title = derive_title(f);
-            // send the absolute path as source_path so the server can
-            // dedup/replace per-file and surface provenance.
-            let abs = std::fs::canonicalize(f)
-                .unwrap_or_else(|_| f.to_path_buf())
-                .to_string_lossy()
-                .to_string();
-            let mut body = serde_json::json!({
-                "content": content,
-                "title": title,
-                "source_path": abs,
-            });
-            if let Some(d) = &domain {
-                body["domain"] = serde_json::json!(d);
-            }
-            if replace {
-                body["replace"] = serde_json::json!(true);
-            }
-            let body = body.to_string();
-            post(
-                &base_url(),
-                "/ingest/markdown",
-                &[],
-                "application/json",
-                &body,
-                auth_token().as_deref(),
-            )
-            .map(|r| (r.status, r.body))
-        } else {
-            let q = source
-                .as_ref()
-                .map(|s| vec![("source".to_string(), s.clone())])
-                .unwrap_or_default();
-            post(
-                &base_url(),
-                "/ingest/memory",
-                &q,
-                "text/plain",
-                &content,
-                auth_token().as_deref(),
-            )
-            .map(|r| (r.status, r.body))
-        };
-
-        match outcome {
-            Ok((status, body)) => {
-                let ok = status == 200 && !body.contains("\"success\":false");
-                if ok {
-                    ingested += 1;
-                    if !json_mode() {
-                        println!("  ok   {} -> {}", rel.display(), summarize_ingest(&body));
-                    }
-                } else {
-                    failed += 1;
-                    if !json_mode() {
-                        println!(
-                            "  fail {} ({}): {}",
-                            rel.display(),
-                            status,
-                            truncate(&body, 120)
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                failed += 1;
-                if !json_mode() {
-                    println!("  error {}: {e}", rel.display());
-                }
-            }
-        }
-    }
-
     if !json_mode() {
-        println!("\ningest-dir complete: {ingested} ingested, {skipped} skipped, {failed} failed");
+        for refused in &tally.refused {
+            println!(
+                "  not read {}: {}",
+                refused.path.display(),
+                if refused.errno == ingest_walk::NOT_FOLLOWED {
+                    "a link, not followed".to_string()
+                } else {
+                    std::io::Error::from_raw_os_error(refused.errno).to_string()
+                }
+            );
+        }
+        let not_read_note = if not_read > 0 {
+            format!(", {not_read} not read")
+        } else {
+            String::new()
+        };
+        println!(
+            "\ningest-dir complete: {ingested} ingested, {skipped} skipped, {failed} failed{not_read_note}"
+        );
     }
     // all-fail must exit non-zero in BOTH modes — checked before the `--json`
     // ok-envelope emit so a JSON consumer also sees `ok:false` + exit 1.
-    if !files.is_empty() && ingested == 0 && failed > 0 {
+    if tally.files > 0 && ingested == 0 && failed > 0 {
         let msg =
             format!("every file failed: {failed} failed, {skipped} skipped, {ingested} ingested");
         emit_json_err("ingest-dir", "all_files_failed", &msg);
@@ -1577,10 +1482,11 @@ fn cmd_ingest_dir(args: &[String]) -> Result<(), String> {
         return emit_json_ok(
             "ingest-dir",
             serde_json::json!({
-                "files": files.len(),
+                "files": tally.files,
                 "ingested": ingested,
                 "skipped": skipped,
                 "failed": failed,
+                "not_read": not_read,
                 "dry_run": dry_run,
             }),
         );
@@ -1618,15 +1524,18 @@ fn cmd_reconcile(args: &[String]) -> Result<(), String> {
     // Reuse ingest-dir's walker + ignore file so the live URI set matches the
     // set ingest-dir would have sent. A URI computed differently here would
     // never match a stored source_path, making reconcile a no-op at best.
-    let ignore = load_brainignore(root);
-    let mut files: Vec<PathBuf> = Vec::new();
-    collect_files(root, root, &ignore, &mut files)?;
-    files.sort();
-
-    if files.len() > MAX_INGEST_FILES {
+    let walk = ingest_walk::walk(root)?;
+    if walk.unreadable > 0 {
         return Err(format!(
-            "too many files: {} (max {MAX_INGEST_FILES}). Narrow the path or use .brainignore.",
-            files.len()
+            "{} entries under {path} could not be read; reconcile needs the whole folder",
+            walk.unreadable
+        ));
+    }
+    let files = walk.files;
+    if files.len() > ingest_walk::MAX_INGEST_FILES {
+        return Err(format!(
+            "too many files: more than {}. Narrow the path or use .brainignore.",
+            ingest_walk::MAX_INGEST_FILES
         ));
     }
 
@@ -1937,17 +1846,8 @@ fn cmd_verify_governance(args: &[String]) -> Result<(), String> {
     if !positionals.is_empty() {
         return usage_err("usage: brain verify-governance [--db PATH]".to_string());
     }
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
-    let conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let db = existing_store(&flags)?;
+    let conn = open_store(&db)?;
     let scan = brain_server::service::ingest::verify_governance(&conn)
         .map_err(|e| format!("governance scan failed (never reported clean): {e}"))?;
     println!(
@@ -1987,18 +1887,13 @@ fn cmd_verify_governance(args: &[String]) -> Result<(), String> {
 /// without it, a missing DB is the refusal (a gate or verify against a
 /// store that does not exist is a refusal, never an empty registry).
 fn policy_open_db(flags: &FlagMap, create: bool) -> Result<rusqlite::Connection, String> {
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !create && !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
+    let db = if create {
+        db_path_of(flags)
+    } else {
+        existing_store(flags)?
+    };
     brain_server::register_sqlite_vec::register_sqlite_vec();
-    let mut conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let mut conn = open_store(&db)?;
     brain_server::migration::run_migration(&mut conn, brain_server::config::DB_MMAP_SIZE_MIB)
         .map_err(|e| format!("migration: {e}"))?;
     Ok(conn)
@@ -2035,6 +1930,7 @@ fn cmd_policy_anchor_seed(args: &[String]) -> Result<(), String> {
     let plan = brain_server::service::policy_anchor::verify_manifest(&json, corpus_root.as_deref())
         .map_err(|refusal| format!("seed refused: {refusal}"))?;
     let conn = policy_open_db(&flags, true)?;
+    refuse_a_chain_without_its_key(&db_path_of(&flags), &conn)?;
     let report = brain_server::service::policy_anchor::seed(&conn, &plan)?;
 
     println!(
@@ -2200,6 +2096,7 @@ fn cmd_policy_anchor_gate(args: &[String]) -> Result<(), String> {
         );
     };
     let conn = policy_open_db(&flags, false)?;
+    refuse_a_chain_without_its_key(&db_path_of(&flags), &conn)?;
     use brain_server::service::policy_anchor as use_pa;
 
     // The knob, with its broken state NAMED. config's reader WARNs through
@@ -2489,6 +2386,7 @@ fn cmd_coder_run(args: &[String]) -> Result<(), String> {
     let max_turns = flag("max-turns")
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(8);
+    ready_store_at(Path::new(&db))?;
     let report = brain_server::coder_cli::run_scripted_coder(
         &objective,
         &workdir,
@@ -2796,6 +2694,7 @@ fn cmd_coder_bench(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
+    ready_store_at(Path::new(&db))?;
     let record = match arm.as_str() {
         "live" => {
             let (Some(wire), Some(base_url), Some(model)) =
@@ -2919,6 +2818,7 @@ fn cmd_coder_print(args: &[String]) -> Result<(), String> {
         }
         None
     };
+    ready_store_at(Path::new(&db))?;
     let code = brain_server::coder_cli::print_coder(
         &objective,
         &workdir,
@@ -3194,13 +3094,78 @@ fn cmd_code_index_recall(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The `--db` flag's resolved path (shared with the registry verbs' echoes).
+/// The `--db` flag's resolved path.
 fn db_path_of(flags: &FlagMap) -> PathBuf {
     flags
         .get("db")
         .and_then(|o| o.clone())
         .map(PathBuf::from)
         .unwrap_or_else(default_db_path)
+}
+
+fn existing_store(flags: &FlagMap) -> Result<PathBuf, String> {
+    let db = db_path_of(flags);
+    if db.exists() {
+        Ok(db)
+    } else {
+        Err(format!(
+            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
+        ))
+    }
+}
+
+fn open_store(db: &Path) -> Result<rusqlite::Connection, String> {
+    let conn = rusqlite::Connection::open(db).map_err(|e| format!("open {db:?}: {e}"))?;
+    ready_store(db, &conn);
+    Ok(conn)
+}
+
+fn open_store_to_write(db: &Path) -> Result<rusqlite::Connection, String> {
+    let conn = open_store(db)?;
+    refuse_a_chain_without_its_key(db, &conn)?;
+    Ok(conn)
+}
+
+fn ready_store(db: &Path, conn: &rusqlite::Connection) {
+    if load_store_key(db) {
+        brain_server::audit::upgrade_pins(conn);
+    }
+}
+
+fn refuse_a_chain_without_its_key(db: &Path, conn: &rusqlite::Connection) -> Result<(), String> {
+    if brain_server::store_key::chain_lacks_its_key(conn) {
+        return Err(format!(
+            "{} has a keyed audit chain and no audit-chain.key beside it, so nothing it does can \
+             be audited — copy its key there or set BRAIN_AUDIT_CHAIN_KEY_FILE",
+            db.display()
+        ));
+    }
+    Ok(())
+}
+
+fn ready_store_at(db: &Path) -> Result<(), String> {
+    if db.is_file() {
+        open_store_to_write(db).map(drop)
+    } else {
+        load_store_key(db);
+        Ok(())
+    }
+}
+
+fn ready_store_or_warn(db: &Path) {
+    if let Err(e) = ready_store_at(db) {
+        eprintln!("warning: {e}");
+    }
+}
+
+fn load_store_key(db: &Path) -> bool {
+    match brain_server::store_key::load_key_beside(db) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("warning: audit chain key unavailable ({e})");
+            false
+        }
+    }
 }
 
 /// Print one live anchor row for the registry tables.
@@ -4409,8 +4374,8 @@ fn cmd_ump_keygen(args: &[String]) -> Result<String, String> {
 /// background anything — rotation happens when an operator runs this.
 fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
     let (positionals, flags) = parse_flags(args)?;
-    if positionals.first().map(|s| s.as_str()) != Some("rotate") {
-        return Err("usage: brain key rotate [--db PATH]".to_string());
+    if !positionals.is_empty() {
+        return usage_err("usage: brain key rotate [--db PATH]".to_string());
     }
     let dir = std::env::var("BRAIN_UMP_KEY_DIR")
         .ok()
@@ -4433,58 +4398,31 @@ fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
              old generation's cards first, then delete {prev:?} deliberately."
         ));
     }
-    // Atomic move: current → prev (verify-only from this moment).
-    std::fs::rename(&current, &prev).map_err(|e| format!("move current key to prev: {e}"))?;
-    // Generate the new seed + write 0600.
+    let db = db_path_of(&flags);
+    let store = if db.exists() {
+        Some(open_store_to_write(&db)?)
+    } else {
+        None
+    };
     use rand::{TryRng, rngs::SysRng};
     let mut seed = [0u8; 32];
     SysRng
         .try_fill_bytes(&mut seed)
         .map_err(|e| format!("OS entropy source failed: {e}"))?;
-    std::fs::write(&current, seed).map_err(|e| {
-        // roll the rename back — never leave the operator keyless
-        let _ = std::fs::rename(&prev, &current);
-        format!("write new {current:?}: {e} (rename rolled back)")
-    })?;
-    set_mode_0600(&current)?;
     let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
     let new_did = brain_server::handlers::ump::did_key(&sk.verifying_key().to_bytes());
     // Bookkeeping in the DB: generation bump + the hash-chained audit row
     // (the audit chain IS the register — no parallel event store for an
     // identity-scoped act).
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if db.exists() {
-        let conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
-        conn.execute(
-            "INSERT INTO schema_meta(key, value) VALUES ('operator_key_generation', '1')
-             ON CONFLICT(key) DO UPDATE SET
-                 value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
-            [],
-        )
-        .map_err(|e| format!("bump key generation: {e}"))?;
-        let generation: String = conn
-            .query_row(
-                "SELECT value FROM schema_meta WHERE key = 'operator_key_generation'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or_else(|_| "?".to_string());
-        let row = brain_server::audit::record(
-            &conn,
-            brain_server::audit::AuditKind::Auth,
-            "operator",
-            "identity:operator-signing-key",
-            brain_server::audit::AuditStatus::Ok,
-            &format!("key_rotation: generation {generation}, new signer {new_did}"),
-        );
-        if row.is_none() {
-            return Err("the rotation audit row failed to write — the rotation is NOT                         evidenced; investigate before relying on the new key"
-                .to_string());
-        }
+    let recorded = store
+        .as_ref()
+        .map(|conn| record_key_rotation(conn, &new_did))
+        .transpose()?;
+    swap_in_operator_key(&current, &prev, &seed)?;
+    if let Some((tx, generation)) = recorded {
+        tx.commit().map_err(|e| {
+            put_back_operator_key(&current, &prev, format!("commit the key rotation: {e}"))
+        })?;
         println!("key generation: {generation}");
     } else {
         println!("note: no DB at {db:?} — generation/audit bookkeeping skipped");
@@ -4497,6 +4435,53 @@ fn cmd_operator_key_rotate(args: &[String]) -> Result<(), String> {
     println!("new signer did: {new_did}");
     println!("re-provision the old generation's cards at leisure; a SECOND rotate orphans them.");
     Ok(())
+}
+
+fn record_key_rotation<'c>(
+    conn: &'c rusqlite::Connection,
+    new_did: &str,
+) -> Result<(rusqlite::Transaction<'c>, String), String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("begin the key rotation: {e}"))?;
+    let generation: String = tx
+        .query_row(
+            "INSERT INTO schema_meta(key, value) VALUES ('operator_key_generation', '1')
+             ON CONFLICT(key) DO UPDATE SET
+                 value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+             RETURNING value",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("bump key generation: {e}"))?;
+    brain_server::audit::record_tenant_checked(
+        &tx,
+        brain_server::audit::AuditKind::Auth,
+        "operator",
+        "identity:operator-signing-key",
+        brain_server::audit::AuditStatus::Ok,
+        &format!("key_rotation: generation {generation}, new signer {new_did}"),
+        brain_server::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| format!("key rotation not audited: {e}; no key was moved"))?;
+    Ok((tx, generation))
+}
+
+fn swap_in_operator_key(current: &Path, prev: &Path, seed: &[u8; 32]) -> Result<(), String> {
+    std::fs::rename(current, prev).map_err(|e| format!("move current key to prev: {e}"))?;
+    std::fs::write(current, seed)
+        .map_err(|e| format!("write new {current:?}: {e}"))
+        .and_then(|()| set_mode_0600(current))
+        .map_err(|e| put_back_operator_key(current, prev, e))
+}
+
+fn put_back_operator_key(current: &Path, prev: &Path, cause: String) -> String {
+    match std::fs::rename(prev, current) {
+        Ok(()) => format!("{cause}. The old key is back at {current:?}; nothing was rotated"),
+        Err(e) => format!(
+            "{cause}. THE OLD KEY COULD NOT BE PUT BACK ({e}): it is at {prev:?} and must be \
+             moved to {current:?} by hand before anything signs"
+        ),
+    }
 }
 
 /// `brain anchor` — the OFF-HOST tamper witness (the "Notary" verb pair).
@@ -4516,17 +4501,8 @@ fn cmd_anchor(args: &[String]) -> Result<(), String> {
             "usage: brain anchor [--db PATH] [--verify \"<recorded line>\"]".to_string(),
         );
     }
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
-    let conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let db = existing_store(&flags)?;
+    let conn = open_store(&db)?;
     match flags.get("verify").and_then(|o| o.clone()) {
         Some(line) => {
             let recorded = brain_server::anchor::parse(&line).ok_or_else(|| {
@@ -4619,19 +4595,10 @@ fn cmd_route(args: &[String]) -> Result<(), String> {
         })
         .transpose()?;
 
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
+    let db = existing_store(&flags)?;
     // Opened the way the other operator verbs open it: a plain connection to the
     // operator's own store, no pool and no registry.
-    let conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let conn = open_store(&db)?;
     let routed = brain_server::service::routing::route_case(
         &conn,
         &domain,
@@ -4724,17 +4691,8 @@ fn cmd_disproof(args: &[String]) -> Result<(), String> {
     if !positionals.is_empty() {
         return usage_err("usage: brain disproof [--claim-id ID] [--db PATH]".to_string());
     }
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
-    let conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let db = existing_store(&flags)?;
+    let conn = open_store(&db)?;
     let readings = brain_server::service::create::sweep_disproofs(&conn)?;
 
     // A named claim is a filter over the SAME sweep, not a second evaluation
@@ -4833,16 +4791,7 @@ fn cmd_shred(args: &[String]) -> Result<(), String> {
     if !positionals.is_empty() {
         return usage_err("usage: brain shred [--db PATH] [--yes]".to_string());
     }
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
+    let db = existing_store(&flags)?;
     let abs = std::fs::canonicalize(&db).unwrap_or_else(|_| db.clone());
     let size = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
     if !flags.contains_key("yes") {
@@ -4853,7 +4802,7 @@ fn cmd_shred(args: &[String]) -> Result<(), String> {
         println!("standby follower chunks, SSD wear-leveling — dispose of those separately.");
         return usage_err("pass --yes to proceed".to_string());
     }
-    let mut conn = rusqlite::Connection::open(&abs).map_err(|e| format!("open {abs:?}: {e}"))?;
+    let mut conn = open_store_to_write(&db)?;
     let report = brain_server::shred::shred(&mut conn)?;
     println!(
         "shredded {}: pages {}->{}, freelist {}->0, secure_delete={}, integrity ok, forget row {}",
@@ -4907,17 +4856,8 @@ fn cmd_census(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
-    let mut conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let db = existing_store(&flags)?;
+    let mut conn = open_store_to_write(&db)?;
     let now = jiff::Timestamp::now().as_second();
     let report = brain_server::census::run(&mut conn, now).map_err(|e| e.to_string())?;
 
@@ -5481,7 +5421,7 @@ fn cmd_connect(args: &[String]) -> Result<(), String> {
 
     // Best-effort audit of connector registration (local-file, but recorded).
     if let Ok(db_path) = std::env::var("BRAIN_DB_PATH")
-        && let Ok(conn) = rusqlite::Connection::open(&db_path)
+        && let Ok(conn) = open_store(Path::new(&db_path))
     {
         brain_server::audit::record(
             &conn,
@@ -5584,13 +5524,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
     }
 
     // Resolve the brain-server DB path (the connector writes checkpoints there).
-    let db_path = match std::env::var("BRAIN_DB_PATH") {
-        Ok(p) => PathBuf::from(p),
-        Err(_) => {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            PathBuf::from(home).join(".openclaw/workspace/brain.db")
-        }
-    };
+    let db_path = db_path_of(&flags);
     if !db_path.is_file() {
         return Err(format!(
             "brain-server DB not found at {db_path:?}. Override with BRAIN_DB_PATH."
@@ -5687,7 +5621,8 @@ fn cmd_backup(args: &[String]) -> Result<(), String> {
         }
         Some(v) => return Err(format!("unknown backup format {v:?} (use v1, v2 or v3)")),
     };
-    let db = default_db_path();
+    let db = db_path_of(&flags);
+    ready_store_or_warn(&db);
     brain_server::backup::backup_with_config_dir_and_format(
         &db,
         Path::new(&out),
@@ -5707,7 +5642,7 @@ fn cmd_restore(args: &[String]) -> Result<(), String> {
         "usage: brain restore <in-path> [--passphrase-file PATH] [--force] [--yes] [--allow-chainless]".to_string()
     })?;
     let pass = resolve_passphrase(&flags)?;
-    let db = default_db_path();
+    let db = db_path_of(&flags);
     let force = flags.contains_key("force");
     // Split-brain guard: restoring while the launchd service holds the DB
     // open leaves the server writing the OLD inode — new connections see the
@@ -5721,6 +5656,7 @@ fn cmd_restore(args: &[String]) -> Result<(), String> {
                 .to_string(),
         );
     }
+    ready_store_or_warn(&db);
     if force {
         // The forced path previously emitted NOTHING: the guard above is
         // skipped, and the blind-spot disclosure below sat inside the same
@@ -5944,14 +5880,11 @@ fn cmd_standby_ship(args: &[String]) -> Result<(), String> {
     }
     let dir = standby_dir_flag(&flags, "to");
     let pass = resolve_passphrase(&flags)?;
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
+    let db = db_path_of(&flags);
     // Resume numbering from the verified manifest (or the highest chunk on
     // disk), so a torn cycle cannot reset the counter and collide chunk names.
     let cycle = brain_server::standby::resume_cycle(&dir) + 1;
+    ready_store_or_warn(&db);
     println!("standby ship: {} → {}", db.display(), dir.display());
     match brain_server::standby::ship_cycle(&db, &dir, &pass, 30, cycle) {
         Ok(_) => {
@@ -5986,7 +5919,7 @@ fn cmd_standby_start(args: &[String]) -> Result<(), String> {
         );
     }
     let pass = resolve_passphrase(&flags)?;
-    let db = default_db_path();
+    let db = db_path_of(&flags);
     let mut cycle = brain_server::standby::resume_cycle(&dir);
     println!(
         "standby shipper: {} → {} every {interval}s (Ctrl-C stops; an \
@@ -5994,6 +5927,7 @@ fn cmd_standby_start(args: &[String]) -> Result<(), String> {
         db.display(),
         dir.display()
     );
+    ready_store_or_warn(&db);
     let mut consecutive_failures = 0u32;
     loop {
         cycle += 1;
@@ -6077,6 +6011,7 @@ fn cmd_standby_promote_check(args: &[String]) -> Result<(), String> {
     };
     let pass = resolve_passphrase(&flags)?;
     let expected = flags.get("expected-signer").and_then(|o| o.clone());
+    load_store_key(&db_path_of(&flags));
     let r = brain_server::standby::promote_check(&dir, &pass, false, expected.as_deref())?;
     println!("standby promote-check — follower cycle {:04}", r.cycle);
     println!(
@@ -6227,7 +6162,7 @@ fn random_hex_token() -> String {
 
 fn cmd_key(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        return Err("usage: brain key <generate|list|prune> [...]".to_string());
+        return Err("usage: brain key <generate|list|prune|rotate> [...]".to_string());
     }
     let sub = args[0].as_str();
     let rest = &args[1..];
@@ -6515,170 +6450,6 @@ fn summarize_ingest(body: &str) -> String {
         .unwrap_or_else(|| "done".into())
 }
 
-fn derive_title(path: &Path) -> String {
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("untitled")
-        .to_string();
-    name.replace(['_', '-'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn load_brainignore(root: &Path) -> Vec<String> {
-    let path = root.join(".brainignore");
-    match std::fs::read_to_string(&path) {
-        Ok(c) => c
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| l.to_string())
-            .collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Recursively collect ingestable files, skipping hidden dirs (`.git`, etc.),
-/// applying `.brainignore` patterns, and bounding depth to avoid runaways.
-fn collect_files(
-    root: &Path,
-    dir: &Path,
-    ignore: &[String],
-    out: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    // ponytail: bounded by filesystem depth (~32) rather than a node count;
-    // a symlink loop is prevented by not following symlinked dirs.
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("read_dir {:?}: {e}", dir))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|e| format!("file_type error: {e}"))?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        if file_type.is_dir() {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if ignore_matches(ignore, &path, root) {
-                continue;
-            }
-            collect_files(root, &path, ignore, out)?;
-        } else if file_type.is_file() {
-            if ignore_matches(ignore, &path, root) {
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(
-                ext.as_str(),
-                "md" | "markdown"
-                    | "txt"
-                    | "rst"
-                    | "org"
-                    | "json"
-                    | "csv"
-                    | "log"
-                    | "rs"
-                    | "py"
-                    | "js"
-                    | "ts"
-                    | "go"
-                    | "c"
-                    | "cpp"
-                    | "h"
-                    | "java"
-                    | "sh"
-                    | "yaml"
-                    | "yml"
-                    | "toml"
-                    | "html"
-                    | "htm"
-            ) {
-                out.push(path);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Check whether `path` (relative to `root`) matches any gitignore-style glob.
-fn ignore_matches(patterns: &[String], path: &Path, root: &Path) -> bool {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    patterns
-        .iter()
-        .any(|p| glob_match(p, &rel_str) || glob_match(p, &name))
-}
-
-/// Minimal glob matcher supporting `*` (any chars) and `**` (across `/`).
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let pat: Vec<char> = pattern.chars().collect();
-    let txt: Vec<char> = text.chars().collect();
-    // Recursive backtracking matcher.
-    fn matches(pat: &[char], p: usize, txt: &[char], t: usize) -> bool {
-        let mut pi = p;
-        let mut ti = t;
-        while pi < pat.len() {
-            match pat[pi] {
-                '*' => {
-                    if pi + 1 < pat.len() && pat[pi + 1] == '*' {
-                        // "**": consume following '/' then match rest greedily
-                        if pi + 2 < pat.len() && pat[pi + 2] == '/' {
-                            pi += 3;
-                            let mut ti2 = ti;
-                            while ti2 <= txt.len() {
-                                if matches(pat, pi, txt, ti2) {
-                                    return true;
-                                }
-                                ti2 += 1;
-                            }
-                            return false;
-                        }
-                        // bare "**" as single star
-                        let mut ti2 = ti;
-                        while ti2 <= txt.len() {
-                            if matches(pat, pi + 1, txt, ti2) {
-                                return true;
-                            }
-                            ti2 += 1;
-                        }
-                        return false;
-                    }
-                    // single '*'
-                    let mut ti2 = ti;
-                    while ti2 <= txt.len() {
-                        if matches(pat, pi + 1, txt, ti2) {
-                            return true;
-                        }
-                        ti2 += 1;
-                    }
-                    return false;
-                }
-                c if pi < pat.len() && c == txt.get(ti).copied().unwrap_or('\0') => {
-                    pi += 1;
-                    ti += 1;
-                }
-                _ => return false,
-            }
-        }
-        ti == txt.len()
-    }
-    matches(&pat, 0, &txt, 0)
-}
-
 fn cmd_status() -> Result<(), String> {
     let resp = get(&base_url(), "/stats", &[], auth_token().as_deref())?;
     if resp.status != 200 {
@@ -6963,7 +6734,7 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
     }
 
     // 3. DB path — not exposed by the API, so we check the expected local file.
-    let db = default_db_path();
+    let db = db_path_of(&flags);
     let exists = db.exists();
     println!(
         "  [{}] local DB file: {}",
@@ -6996,7 +6767,7 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
 
     // 5. local DB integrity + journal mode (reads the file directly).
     if db.exists() {
-        match rusqlite::Connection::open(&db) {
+        match open_store(&db) {
             Ok(conn) => {
                 let integrity: String = conn
                     .query_row("PRAGMA integrity_check", [], |r| r.get(0))
@@ -7710,17 +7481,16 @@ fn truncate(s: &str, n: usize) -> String {
 // in the usage lines and the register).
 
 fn principal_db_conn(flags: &FlagMap) -> Result<rusqlite::Connection, String> {
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
-    rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))
+    let db = db_path_of(flags);
+    let conn = brain_server::auth::principals::open_roster(&db)?;
+    ready_store(&db, &conn);
+    Ok(conn)
+}
+
+fn principal_db_conn_to_write(flags: &FlagMap) -> Result<rusqlite::Connection, String> {
+    let conn = principal_db_conn(flags)?;
+    refuse_a_chain_without_its_key(&db_path_of(flags), &conn)?;
+    Ok(conn)
 }
 
 fn cli_unix_now() -> i64 {
@@ -7732,7 +7502,7 @@ fn cli_unix_now() -> i64 {
 
 fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: brain principal grant --name N --role plugin --domain D \
-         [--tools t1,t2] [--manages p1,p2] [--ttl-days N] [--out PATH] [--db PATH]";
+         [--tools t1,t2] [--manages p1,p2] [--routes r1,r2] [--ttl-days N] [--out PATH] [--db PATH]";
     let (_positionals, flags) = parse_flags(args)?;
     let name = flags
         .get("name")
@@ -7746,26 +7516,14 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
         .get("domain")
         .and_then(|o| o.clone())
         .ok_or_else(|| format!("{USAGE}\n  --domain is required"))?;
-    let tools: Vec<String> = flags
-        .get("tools")
-        .and_then(|o| o.clone())
-        .map(|csv| {
-            csv.split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let manages: Vec<String> = flags
-        .get("manages")
-        .and_then(|o| o.clone())
-        .map(|csv| {
-            csv.split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let names = |flag: &str| -> Option<Vec<&str>> {
+        let csv = flags.get(flag)?.as_deref().unwrap_or_default();
+        let named = csv.split(',').map(str::trim).filter(|n| !n.is_empty());
+        Some(named.collect())
+    };
+    let tools = names("tools").unwrap_or_default();
+    let manages = names("manages").unwrap_or_default();
+    let routes = names("routes");
     let ttl_days: Option<i64> = flags
         .get("ttl-days")
         .and_then(|o| o.clone())
@@ -7774,7 +7532,7 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
                 .map_err(|_| "--ttl-days must be an integer (days)".to_string())
         })
         .transpose()?;
-    let conn = principal_db_conn(&flags)?;
+    let conn = principal_db_conn_to_write(&flags)?;
     let out = flags
         .get("out")
         .and_then(|o| o.clone())
@@ -7785,7 +7543,6 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
                 .join(format!("{name}.token"))
         });
 
-    let token = brain_server::auth::principals::mint_token();
     let now = cli_unix_now();
     let expires_at = ttl_days.map(|d| now + d * 86_400);
     // The roster row FIRST (its hash covers this exact token), the file
@@ -7794,32 +7551,33 @@ fn cmd_principal_grant(args: &[String]) -> Result<(), String> {
     // cleanly (the row upserts, the file creates new). The reverse order
     // would strand a live bearer file for a principal no roster row admits,
     // and the create-new refusal would block the re-run.
-    brain_server::auth::principals::grant(
+    brain_server::auth::principals::mint_into(
         &conn,
         &name,
         &role,
         &domain,
-        &tools.iter().map(String::as_str).collect::<Vec<_>>(),
-        &manages.iter().map(String::as_str).collect::<Vec<_>>(),
-        &brain_server::auth::principals::hash_token(&token),
+        &tools,
+        &manages,
+        routes.as_deref(),
+        &out,
         now,
         expires_at,
     )?;
-    brain_server::secret_file::write_owner_only_secret(&out, &token)?;
     if json_mode() {
         return emit_json_ok(
             "principal grant",
             serde_json::json!({
                 "name": name, "role": role, "domain": domain, "tools": tools,
-                "manages": manages,
+                "manages": manages, "routes": routes,
                 "expires_at": expires_at, "token_file": out.display().to_string(),
             }),
         );
     }
     println!(
-        "granted {name}: role={role} domain={domain} tools={} manages={}",
+        "granted {name}: role={role} domain={domain} tools={} manages={} routes={}",
         tools.join(","),
-        manages.join(",")
+        manages.join(","),
+        routes.map_or_else(|| "any".to_string(), |named| named.join(","))
     );
     println!("token file: {} (0600)", out.display());
     match expires_at {
@@ -7844,7 +7602,7 @@ fn cmd_principal_revoke(args: &[String]) -> Result<(), String> {
         .get("reason")
         .and_then(|o| o.clone())
         .unwrap_or_else(|| "operator revoke".to_string());
-    let conn = principal_db_conn(&flags)?;
+    let conn = principal_db_conn_to_write(&flags)?;
     brain_server::auth::principals::revoke_grant(
         &conn,
         &name,
@@ -7872,7 +7630,7 @@ fn cmd_principal_list(args: &[String]) -> Result<(), String> {
             .map(|r| {
                 serde_json::json!({
                     "name": r.name, "role": r.role, "domain": r.domain,
-                    "tools": r.tools, "manages": r.manages,
+                    "tools": r.tools, "manages": r.manages, "routes": r.routes,
                     "created_at": r.created_at,
                     "expires_at": r.expires_at, "revoked": r.revoked,
                 })
@@ -7881,8 +7639,8 @@ fn cmd_principal_list(args: &[String]) -> Result<(), String> {
         return emit_json_ok("principal list", serde_json::json!({ "principals": data }));
     }
     println!(
-        "{:<24} {:<12} {:<16} {:<28} {:<20} status",
-        "name", "role", "domain", "tools", "manages"
+        "{:<24} {:<12} {:<16} {:<28} {:<20} {:<28} status",
+        "name", "role", "domain", "tools", "manages", "routes"
     );
     for r in &rows {
         let expires = match r.expires_at {
@@ -7895,12 +7653,16 @@ fn cmd_principal_list(args: &[String]) -> Result<(), String> {
             expires
         };
         println!(
-            "{:<24} {:<12} {:<16} {:<28} {:<20} {}",
+            "{:<24} {:<12} {:<16} {:<28} {:<20} {:<28} {}",
             truncate(&r.name, 22),
             truncate(&r.role, 10),
             truncate(&r.domain, 14),
             truncate(&r.tools.join(","), 26),
             truncate(&r.manages.join(","), 18),
+            truncate(
+                &r.routes.as_ref().map_or("any".to_string(), |n| n.join(",")),
+                26
+            ),
             status
         );
     }
@@ -7945,7 +7707,7 @@ fn cmd_rules_insert(args: &[String]) -> Result<(), String> {
             ))
         })?,
     };
-    let conn = principal_db_conn(&flags)?;
+    let conn = principal_db_conn_to_write(&flags)?;
     let id = brain_server::service::rules::insert(&conn, "operator", &row)?;
     if json_mode() {
         return emit_json_ok(
@@ -8105,7 +7867,7 @@ fn cmd_plugin_install(args: &[String]) -> Result<(), String> {
     }
 
     // 4 · IMPORT — one tx, the acts in the law's order, every act audited
-    let mut conn = principal_db_conn(&flags)?;
+    let mut conn = principal_db_conn_to_write(&flags)?;
     let receipt = brain_server::packs::install::apply(
         &mut conn,
         &pack,
@@ -8127,11 +7889,7 @@ fn cmd_plugin_install(args: &[String]) -> Result<(), String> {
 }
 
 fn data_root(flags: &FlagMap) -> Result<PathBuf, String> {
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
+    let db = db_path_of(flags);
     db.parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| format!("the DB path {db:?} has no parent directory"))
@@ -8194,7 +7952,7 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
     // is live and the doors that clear it. The dry-run prints the same
     // check's result and the mark it WOULD land — nothing writes without
     // --yes (the installer's own law, inherited).
-    let mut conn = principal_db_conn(&flags)?;
+    let mut conn = principal_db_conn_to_write(&flags)?;
     let (version, removed_at): (String, Option<i64>) = conn
         .query_row(
             "SELECT version, removed_at FROM installed_packs WHERE pack_id = ?1",
@@ -8236,7 +7994,7 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
     let receipt =
         brain_server::packs::uninstall::uninstall_pack(&mut conn, &pack_id, cli_unix_now())?;
     println!(
-        "uninstalled {pack_id}@{}: register row {} marked removed, audit row {:?} — \
+        "uninstalled {pack_id}@{}: register row {} marked removed, audit row {} — \
          the imported DATA stays (erasure: `brain source-delete`, `brain shred`)",
         receipt.version, receipt.register_id, receipt.audit_id
     );
@@ -8362,7 +8120,6 @@ mod tests {
     }
 
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn doc_indices_parse_recall_hits_and_search_results() {
@@ -8431,50 +8188,6 @@ mod tests {
         assert!(text.contains("--json"));
         assert!(text.contains("exit codes:"));
         assert!(!text.contains("all_files_failed"));
-    }
-
-    #[test]
-    fn glob_matches_simple_name() {
-        assert!(glob_match("*.tmp", "foo.tmp"));
-        assert!(!glob_match("*.tmp", "foo.md"));
-    }
-
-    #[test]
-    fn glob_matches_directory_prefix() {
-        // `**/` spans path separators.
-        assert!(glob_match("draft/**", "draft/note.md"));
-        assert!(glob_match("draft/**", "draft/sub/deep.md"));
-        assert!(!glob_match("draft/**", "final/note.md"));
-    }
-
-    #[test]
-    fn glob_matches_exact_name() {
-        assert!(glob_match("secret.md", "secret.md"));
-        assert!(!glob_match("secret.md", "other.md"));
-    }
-
-    #[test]
-    fn ignore_skips_brainignore_entries() {
-        // Patterns are matched against the path relative to the vault root and
-        // against the bare filename. A `.brainignore` entry must suppress both
-        // whole-subtree and per-file matches.
-        let root = Path::new("/vault");
-        let patterns = vec!["drafts/**".to_string(), "*.tmp".to_string()];
-        assert!(ignore_matches(
-            &patterns,
-            Path::new("/vault/drafts/note.md"),
-            root
-        ));
-        assert!(ignore_matches(
-            &patterns,
-            Path::new("/vault/scratch.tmp"),
-            root
-        ));
-        assert!(!ignore_matches(
-            &patterns,
-            Path::new("/vault/keep.md"),
-            root
-        ));
     }
 
     /// floor specs parse from either separator; unknown metrics and
@@ -9463,23 +9176,14 @@ approve/promote/reject path exists in this verb.)";
         .transpose()
         .map_err(|_| "--case must be an integer run id")?;
 
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
+    let db = existing_store(&flags)?;
     if !all && one_case.is_none() {
         return Err(
             "select what the batch may touch: --all, or --case <id> (the scheduler never sweeps implicitly)"
                 .to_string(),
         );
     }
-    let conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let conn = open_store(&db)?;
     let mut stmt = conn
         .prepare(
             "SELECT id, domain, status, state_json FROM workflow_runs \
@@ -9643,6 +9347,7 @@ brain workflow note <run> <text> [--reask]";
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
                 .and_then(|v| v["pending_question"].as_str().map(str::to_string))
                 .ok_or_else(|| "run has no pending_question".to_string())?;
+            load_store_key(&default_db_path());
             let digest = brain_server::audit::hash(&question);
             let body = if sub == "approve" {
                 format!("[approved:{text}]")
@@ -9805,8 +9510,8 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         return Err(format!("no database file at {}", db_path.display()));
     }
 
-    let mut conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    brain_server::register_sqlite_vec::register_sqlite_vec();
+    let mut conn = open_store(&db_path)?;
     // Idempotent: guarantees the KCS columns exist on a pre-1.28.23 DB.
     brain_server::migration::run_migration(&mut conn, 1).map_err(|e| format!("migration: {e}"))?;
 
@@ -10539,18 +10244,9 @@ fn at_rest_doctor_distinguishes_detected_missing_and_unknown_encryption() {
 /// then the migration (a CLI act rides the same guarded run).
 fn watch_open_db(args: &[String]) -> Result<rusqlite::Connection, String> {
     let (_positionals, flags) = parse_flags(args)?;
-    let db = flags
-        .get("db")
-        .and_then(|o| o.clone())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_db_path);
-    if !db.exists() {
-        return Err(format!(
-            "no DB at {db:?} — pass --db PATH or set BRAIN_DB_PATH"
-        ));
-    }
+    let db = existing_store(&flags)?;
     brain_server::register_sqlite_vec::register_sqlite_vec();
-    let mut conn = rusqlite::Connection::open(&db).map_err(|e| format!("open {db:?}: {e}"))?;
+    let mut conn = open_store(&db)?;
     brain_server::migration::run_migration(&mut conn, brain_server::config::DB_MMAP_SIZE_MIB)
         .map_err(|e| format!("migration: {e}"))?;
     Ok(conn)
@@ -10589,6 +10285,7 @@ fn cmd_watch_add(args: &[String]) -> Result<(), String> {
         destination: destination.as_str(),
     };
     let conn = watch_open_db(args)?;
+    refuse_a_chain_without_its_key(&db_path_of(&flags), &conn)?;
     let created_at = jiff::Timestamp::now()
         .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
         .to_string();
@@ -10632,9 +10329,10 @@ fn watch_cli_model() -> Result<std::sync::Arc<dyn brain_server::embed::Embedder>
 /// CHECKED accounting. External cron drives the cadence; this is never a
 /// daemon (the drift-census posture).
 fn cmd_watch_tick(args: &[String]) -> Result<(), String> {
-    let (positionals, _flags) = parse_flags(args)?;
+    let (positionals, flags) = parse_flags(args)?;
     let lane_name = require_positional(&positionals, "lane")?;
     let mut conn = watch_open_db(args)?;
+    refuse_a_chain_without_its_key(&db_path_of(&flags), &conn)?;
     let model = watch_cli_model()?;
     let lane = brain_server::watch::lane_by_name(&conn, &lane_name)
         .map_err(|e| e.to_string())?

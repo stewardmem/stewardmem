@@ -30,6 +30,7 @@
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import type { WireFault } from '#lib/api/client.js';
 	import { approveProposal, type ApproveOutcome } from '#lib/api/approve.js';
+	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
 	import {
 		queueAgeAmount,
@@ -38,6 +39,7 @@
 		queueScoreLabel,
 		queueTimeLabel,
 		readQueueCache,
+		savedThroughSiri,
 		toDisplayRow,
 		toQueueMetadata,
 		writeQueueCache,
@@ -104,6 +106,8 @@
 				return m['review.approve.done']();
 			case 'drift':
 				return m['review.approve.drift']();
+			case 'notReady':
+				return notReady();
 			case 'refused':
 				return outcome.status !== null
 					? m['review.approve.refused']({ status: String(outcome.status) })
@@ -201,7 +205,7 @@
 						</Badge>
 					{/if}
 					<Badge variant="outline" data-testid="review-row-derived-from">
-						{provenanceLabel[row.derivedFrom]()}
+						{savedThroughSiri(row) ? m['review.provenance.surface']() : provenanceLabel[row.derivedFrom]()}
 					</Badge>
 					{#if row.sharedPendingCount >= 2}
 						<Badge variant="outline" data-testid="review-row-shared-batch">

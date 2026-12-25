@@ -153,8 +153,8 @@ per-line split is the parse the pins test.)
     is not ingested with a hole (the refusal names the indices).
   - `raster_failed` (422) — the sidecar could not rasterize the document
     (the bytes parsed for the text layer, but not for the renderer).
-  - `ocr_sidecar_failed` (502) — the sidecar died, timed out (30 s, the
-    extract-document bound), or answered nonsense; no extraction ran
+  - `ocr_sidecar_failed` (502) — the sidecar died, timed out (120 s,
+    `OCR_SIDECAR_TIMEOUT_SECS`), or answered nonsense; no extraction ran
     in-process as a fallback.
   - The door's own refusals pass through unchanged (the screen's 400, the
     capacity guard's 507, the AuthZ gate's 403).

@@ -77,7 +77,10 @@ const GERMAN_LOANWORDS = new Set([
 	'governance.title',
 	// UI2 S13: the About pane's ONE version line is placeholders + the brand
 	// + "Kernel" (the German technical term) — identical to en by nature.
-	'settings.about.line'
+	'settings.about.line',
+	'settings.surfaces.heading',
+	'resident.notice.ok',
+	'term.title'
 ]);
 // (M3-a: the overview.*/models.* entries retired with their keys — a
 // loanword entry for a key no catalog carries would be dead cover.)
@@ -130,7 +133,10 @@ const FRENCH_LOANWORDS = new Set([
 	// of identical spelling (cognate, not a copy); "Minutes" is the French
 	// word for minutes — a cognate, not a copy.
 	'today.kind.ticket',
-	'today.minutes'
+	'today.minutes',
+	'resident.notice.ok',
+	'menu.app.services',
+	'term.title'
 ]);
 
 const SPANISH_LOANWORDS = new Set([
@@ -158,7 +164,8 @@ const SPANISH_LOANWORDS = new Set([
 	// The day sheet (2026-12-13): "Ticket" and "Chat" are the established
 	// Spanish service-desk loanwords — the words the trade uses.
 	'today.kind.ticket',
-	'today.kind.chat'
+	'today.kind.chat',
+	'term.title'
 ]);
 
 const DUTCH_LOANWORDS = new Set([
@@ -173,6 +180,8 @@ const DUTCH_LOANWORDS = new Set([
 	// (the cats.model/cats.updates/about.kernel entries retired with their
 	// keys).
 	'settings.about.line',
+	'settings.surfaces.heading',
+	'settings.surfaces.line',
 	'nav.chat',
 	// UI2 S12: "Chats" is the Dutch plural of the established loanword
 	// "chat" (the chat.stop precedent: the genuine word, spelled as English).
@@ -204,7 +213,10 @@ const DUTCH_LOANWORDS = new Set([
 	// The day sheet (2026-12-13): "Ticket" and "Chat" are the established
 	// Dutch service-desk loanwords — the words the trade uses.
 	'today.kind.ticket',
-	'today.kind.chat'
+	'today.kind.chat',
+	'resident.notice.ok',
+	'menu.help',
+	'term.title'
 ]);
 
 const LOANWORD_LISTS: Readonly<Record<string, ReadonlySet<string>>> = {

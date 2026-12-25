@@ -146,6 +146,7 @@ pub mod valet_style;
 pub mod server {
     pub mod bootstrap;
     pub mod router;
+    pub mod shutdown;
 }
 
 // The agent-loop driver (the Loop line): the kernel-side async runtime
@@ -194,7 +195,9 @@ pub mod hygiene;
 /// `server::router::memory` (`POST /ingest/document`); this module holds the
 /// pure core and the row machinery. See `docs/DOCUMENT_INGESTION_CONTRACT.md`.
 pub mod ingest_document;
+pub mod ingest_walk;
 pub mod integrity;
+pub mod kernel_proof;
 pub mod legal_hold;
 pub mod linker;
 pub mod loom;
@@ -238,6 +241,7 @@ pub mod shred;
 pub mod sources;
 pub mod sse_reauth;
 pub mod standby;
+pub mod store_key;
 pub mod temporal;
 pub mod trace;
 pub mod transfers;

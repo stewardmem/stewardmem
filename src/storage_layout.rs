@@ -396,6 +396,14 @@ pub const SCHEMA_VERSION_V1_32_39: &str = "1.32.39";
 /// older build never stored who else stated an edge.
 pub const SCHEMA_VERSION_V1_32_40: &str = "1.32.40";
 
+pub const SCHEMA_VERSION_V1_32_41: &str = "1.32.41";
+
+pub const SCHEMA_VERSION_V1_32_42: &str = "1.32.42";
+
+pub const SCHEMA_VERSION_V1_32_43: &str = "1.32.43";
+
+pub const SCHEMA_VERSION_V1_32_44: &str = "1.32.44";
+
 /// v1.32.33 (IMPROVE11): the HITL decision-event ledger — ONE additive
 /// guarded CREATE (`hitl_decision_events`, append-only, one row per decided
 /// act, written in the decision's own tx). Telemetry reads, never gates.
@@ -421,7 +429,7 @@ pub const SCHEMA_VERSION_V0_9_9: &str = "0.9.9";
 /// Security posture: a source DB stamped NEWER than this is refused loudly
 /// ([`refuse_newer_schema`]) — migrating *down* would silently drop columns
 /// the newer release added, i.e. data loss dressed as a migration.
-pub const LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_40;
+pub const LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_44;
 
 /// Numeric dotted-version compare (std-only, no semver dependency).
 /// Non-numeric components are skipped (the `schema_ge` precedent in the
@@ -912,13 +920,19 @@ mod tests {
         // shared-chunk round (`knowledge_support`) moved the ceiling to
         // 1.32.39, so the probe moved to 1.32.40, and the shared-edge round
         // (`relationship_support`) moved the ceiling to 1.32.40, so the probe
-        // moved to 1.32.41.
+        // moved to 1.32.41, and the job ledger (`jobs`) moved the ceiling to
+        // 1.32.41, so the probe moved to 1.32.42, and the folder grants
+        // (`folder_grants`) moved the ceiling to 1.32.42, so the probe moved
+        // to 1.32.43, and the roster's `routes` column moved the ceiling to
+        // 1.32.43, so the probe moved to 1.32.44, and the records' topics
+        // (`record_topics`) moved the ceiling to 1.32.44, so the probe moved
+        // to 1.32.45.
         // A probe
         // pinned AT the ceiling silently tests `Equal`, not `Greater` — the assertion
         // would keep passing while a NEWER-schema database was blessed instead of
         // refused, which is the one failure this function exists to prevent.
-        assert!(is_newer_than_known(Some("1.32.41")));
-        assert!(!is_newer_than_known(Some("1.32.40")));
+        assert!(is_newer_than_known(Some("1.32.45")));
+        assert!(!is_newer_than_known(Some("1.32.44")));
         assert!(!is_newer_than_known(Some("1.32.9")));
         assert!(!is_newer_than_known(Some("1.28.9")));
     }

@@ -22,6 +22,8 @@
 // actually dispatches. Deleting the dispatch entry must fail it; that is the
 // red-proof, and it is the same plant that caught R9's.
 
+#[path = "common/brain_cli.rs"]
+mod brain_cli;
 mod common;
 
 use std::path::PathBuf;
@@ -233,7 +235,6 @@ fn the_three_verdict_states_are_distinct_and_never_collapsed() {
 /// at cost: *reachable* is not *working*.
 #[test]
 fn the_verb_reports_the_three_states_on_a_real_database() {
-    let bin = env!("CARGO_BIN_EXE_brain");
     let dir = std::env::temp_dir().join(format!("brain-disproof-pin-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let db = dir.join("brain.db");
@@ -290,7 +291,7 @@ fn the_verb_reports_the_three_states_on_a_real_database() {
         plant("clm_p", "anything", "audited", None);
     }
 
-    let out = std::process::Command::new(bin)
+    let out = brain_cli::brain(&db)
         .args(["--json", "disproof", "--db"])
         .arg(&db)
         .output()

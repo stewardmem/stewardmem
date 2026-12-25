@@ -577,3 +577,30 @@ fn the_echoed_request_must_be_one_the_core_actually_authorized() {
         Err(RecallRefusal::QueryEmpty)
     );
 }
+
+#[test]
+fn bounded_page_refuses_an_oversized_exchange() {
+    let shaped = |bytes: usize| {
+        shape_recall_command(
+            WireExchange {
+                status: 200,
+                body: " ".repeat(bytes),
+            },
+            doc("q"),
+        )
+    };
+    assert_eq!(MAX_EXCHANGE_BYTES, 4 * 1024 * 1024);
+    assert!(matches!(
+        shaped(MAX_EXCHANGE_BYTES),
+        Ok(RecallOutcome::ContractViolation(_))
+    ));
+    let refusal = shaped(MAX_EXCHANGE_BYTES + 1).expect_err("one byte over");
+    assert_eq!(
+        json!(refusal),
+        json!({
+            "refusal": "exchange_too_large",
+            "bytes": MAX_EXCHANGE_BYTES + 1,
+            "max": MAX_EXCHANGE_BYTES
+        })
+    );
+}

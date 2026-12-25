@@ -220,13 +220,61 @@ pub struct StaticEmbedder {
     sat: SatGauge,
 }
 
+pub const DOWNLOAD_NOT_ALLOWED: &str = "model_download_not_allowed";
+const DOWNLOAD_SWITCH: &str = "BRAIN_MODEL_DOWNLOAD";
+const STATIC_MODEL_FILES: [&str; 3] = ["config.json", "tokenizer.json", "model.safetensors"];
+
+fn download_allowed(switch: Option<&str>) -> bool {
+    switch.is_none_or(|value| matches!(value.trim(), "1" | "on" | "true" | "yes"))
+}
+
+fn whole_on_disk(hub: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    let repo = hub.join(format!("models--{}", id.replace('/', "--")));
+    let commit = std::fs::read_to_string(repo.join("refs/main")).ok()?;
+    let snapshot = repo.join("snapshots").join(commit);
+    STATIC_MODEL_FILES
+        .iter()
+        .all(|file| snapshot.join(file).is_file())
+        .then_some(snapshot)
+}
+
+fn may_download() -> bool {
+    download_allowed(std::env::var(DOWNLOAD_SWITCH).ok().as_deref())
+}
+
+fn not_downloaded(id: &str) -> EmbedError {
+    EmbedError::Load(format!(
+        "{DOWNLOAD_NOT_ALLOWED}: {id} is not on this machine, and {DOWNLOAD_SWITCH} forbids downloading it"
+    ))
+}
+
+fn model_hub() -> Option<std::path::PathBuf> {
+    std::env::var("HF_HOME")
+        .map(std::path::PathBuf::from)
+        .ok()
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cache/huggingface")))
+        .map(|home| home.join("hub"))
+}
+
+fn model_source(id: &str) -> Result<String, EmbedError> {
+    if may_download() {
+        return Ok(id.to_string());
+    }
+    model_hub()
+        .and_then(|hub| whole_on_disk(&hub, id))
+        .map(|snapshot| snapshot.display().to_string())
+        .ok_or_else(|| not_downloaded(id))
+}
+
 impl StaticEmbedder {
     /// Load a model2vec static model. `silent=true` matches the existing
     /// `main.rs` boot call (`from_pretrained(id, None, Some(true), None)`).
     pub fn new(id: impl Into<String>) -> Result<Self, EmbedError> {
         let id = id.into();
-        let inner = model2vec_rs::model::StaticModel::from_pretrained(&id, None, Some(true), None)
-            .map_err(|e| EmbedError::Load(format!("model2vec {id}: {e}")))?;
+        let source = model_source(&id)?;
+        let inner =
+            model2vec_rs::model::StaticModel::from_pretrained(&source, None, Some(true), None)
+                .map_err(|e| EmbedError::Load(format!("model2vec {id}: {e}")))?;
         Ok(Self {
             inner,
             id,
@@ -700,6 +748,10 @@ impl Embedder for LazyEmbedder {
 /// boot, replacing today's `Arc::new(StaticModel::from_pretrained(...))`. The
 /// rewiring + the ~10 call-site edits are the gated follow-up to this module.
 pub fn embedder_for_profile(profile: &str) -> Result<Arc<dyn Embedder>, EmbedError> {
+    let neural = cfg!(feature = "neural-embed") && matches!(profile, "enterprise" | "desktop");
+    if neural && !may_download() {
+        return Err(not_downloaded(profile));
+    }
     match profile {
         #[cfg(feature = "neural-embed")]
         "enterprise" => Ok(Arc::new(neural::NeuralEmbedder::new("BAAI/bge-m3", 1024)?)),
@@ -721,6 +773,16 @@ pub fn embedder_for_profile(profile: &str) -> Result<Arc<dyn Embedder>, EmbedErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_absent_switch_or_a_plain_yes_allows_the_download() {
+        for allowed in [None, Some("1"), Some("on"), Some("true"), Some(" yes ")] {
+            assert!(download_allowed(allowed), "{allowed:?}");
+        }
+        for forbidden in ["off", "0", "no", "false", "", "OFF", "maybe"] {
+            assert!(!download_allowed(Some(forbidden)), "{forbidden:?}");
+        }
+    }
 
     #[test]
     fn embedder_trait_is_object_safe() {

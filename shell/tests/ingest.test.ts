@@ -24,6 +24,7 @@ let wireStatusKind: string = 'unknown';
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		if (command === 'kernel_wire_status') return { kind: wireStatusKind };
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return 'ingest-wire-test-token';
 		throw new Error(`unexpected command ${command}`);
 	})

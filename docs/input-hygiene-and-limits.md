@@ -51,6 +51,9 @@ watchdogs. Wiring lives in `src/server/bootstrap.rs`; the middleware lives in
 **Documented law.**
 
 - Budget: `max_requests = 10_000`, `window = 60 s` (`RateLimiter::new`).
+  `GET /proof` counts in a bucket of its own per address, with the same
+  budget: an app that asks for a proof before each request keeps the full
+  budget for the requests themselves.
 - Bounded memory: at most `config::RATE_LIMIT_MAX_KEYS = 10_000` IP buckets
   (`src/config.rs`); on the cap-hit path the oldest 25% of buckets (by newest
   timestamp) are evicted, then the new IP is tracked. The limiter keeps

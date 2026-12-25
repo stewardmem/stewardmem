@@ -50,9 +50,8 @@ test('base_window_opens_centered_hidden_at_1280x800', () => {
 	for (const [key, value] of Object.entries(SHAPE)) {
 		expect(window[key], `base window.${key}`).toBe(value);
 	}
-	// The launch contract: no opaque first frame anywhere. macOS is
-	// transparent glass; the other platforms rely on the hidden window
-	// plus the reveal-on-ready hook.
+	// The launch contract: no half-painted first frame anywhere. Every
+	// platform relies on the hidden window plus the reveal-on-ready hook.
 	expect(window).not.toHaveProperty('backgroundColor');
 	expect(window).not.toHaveProperty('trafficLightPosition');
 });
@@ -66,10 +65,12 @@ test('macos_window_duplicates_every_shape_field_and_keeps_the_overlay', () => {
 	// must live here; losing one silently changes the titlebar contract.
 	expect(window['titleBarStyle']).toBe('Overlay');
 	expect(window['hiddenTitle']).toBe(true);
-	expect(window['transparent']).toBe(true);
-	expect(window['windowEffects']).toBeDefined();
-	// Transparent + an opaque background is a contradiction, and a light
-	// position is a measured decision, not a default.
+	// Opaque, with no sidebar material (2026-12-18): the page paints Claude's
+	// solid colours and nothing behind the window shows through. The page
+	// sets its own background, and a light position is a measured decision,
+	// not a default.
+	expect(window).not.toHaveProperty('transparent');
+	expect(window).not.toHaveProperty('windowEffects');
 	expect(window).not.toHaveProperty('backgroundColor');
 	expect(window).not.toHaveProperty('trafficLightPosition');
 });

@@ -16930,7 +16930,14 @@ Left open:
   `service/dsar.rs` says there is none). A proposal goes when it names the
   subject or when the text it became is erased, so a pending or rejected one can
   stay. Decision records are kept on purpose, so this needs a decision.
-- The dry run leaves out run dependents, consent, feedback, crew and channel
-  rows.
+- The dry run leaves out run dependents, consent, feedback, crew, channel, job
+  and folder-grant rows.
 - The sweep ignores `subject_exact`, which `openapi.yaml` says covers workflow
   state.
+
+## 2026-12-24: the macOS 27 line and the x86_64 Tools variant (R148)
+
+The macOS 27 line does not depend on R148, the x86_64 Tools variant, and plans
+no x86_64 work. Apple's macOS 27.0 notes say that Intel-based software stops
+working in macOS 28.0, except older games. Whether R148 is cancelled stays an
+open commitment in `AGENTS.md`; it does not hold up the release of this line.

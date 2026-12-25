@@ -484,7 +484,7 @@ fn r48_the_runbook_names_the_offsite_approval_requirement() {
 fn r48_adds_no_table_no_stamp_no_dependency() {
     let layout = read_repo("src/storage_layout.rs");
     assert!(
-        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_40;"),
+        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_44;"),
         "the schema stamp is re-pinned by each schema round: R48 adds no table and no stamp \
          (the ceiling itself is re-pinned by each schema round — R57b moved it, for the \
          trace citation, R60 moved it for the disproof condition's six columns on `claims`, \
@@ -602,7 +602,16 @@ fn r48_the_route_tables_are_unchanged() {
     // +1 row (243): POST /chat/sessions/{session}/branch (2026-12-17) — copy a
     // chat up to one answer into a new session. Additive; a named act, not
     // drift.
-    const OPEN_ROUTES: usize = 243;
+    // +4 rows (247): the job ledger (2026-12-20) — /jobs, /jobs/events,
+    // /jobs/{id} and /jobs/{id}/cancel. Additive; a named act, not drift.
+    // +4 rows (251): the folder grants (2026-12-20) — /grants, /grants/{id},
+    // /grants/{id}/report and /coding/projects. Additive; a named act, not
+    // drift.
+    // +2 rows (253): the records as files (2026-12-20) — /ump/manifest and
+    // /ump/file/{id}. Additive; a named act, not drift.
+    // +1 row (254): GET /proof (2026-12-23) — a kernel proves which app started
+    // it, before any bearer is sent. Additive; a named act, not drift.
+    const OPEN_ROUTES: usize = 254;
     // +4 rows (208): the chat session store — the listing GET, the turn-page
     // GET, and the {session} path carrying PATCH rename (Write) and DELETE
     // erase (Read, the erasure posture) — a named act, not drift.
@@ -647,7 +656,18 @@ fn r48_the_route_tables_are_unchanged() {
     // person's screen, and it audits). A named act, not drift.
     // +1 row (234): the chat branch's Write gate (2026-12-17). A named act, not
     // drift.
-    const OPEN_GATES: usize = 234;
+    // +6 rows (240): the job ledger (2026-12-20) — a Read and a Write on /jobs
+    // and on /jobs/{id}, the stream's Read, the cancel's Write. Starting a
+    // reindex asks for Admin in the handler. A named act, not drift.
+    // +5 rows (245): the folder grants (2026-12-20) — a Read and a Write on
+    // /grants, the Write on /grants/{id} and on its report, the Read on
+    // /coding/projects. A `coding` grant asks for Admin in the handler. A named
+    // act, not drift.
+    // +2 rows (247): the records as files (2026-12-20) — a Read on each of
+    // /ump/manifest and /ump/file/{id}. A named act, not drift.
+    // +1 row (248): GET /proof (2026-12-23) — public by design: it is asked
+    // before any bearer is sent. A named act, not drift.
+    const OPEN_GATES: usize = 248;
 
     let guards = read_repo("src/server/router/route_guards.rs");
     let between = |start: &str| -> String {
@@ -682,14 +702,17 @@ fn r48_the_route_tables_are_unchanged() {
         .expect("PRESETS_RAW must still be declared");
     assert_eq!(
         presets.matches("\"name\":").count(),
-        17,
+        19,
         "the role vocabulary moved to 16 presets as a NAMED ACT (C3, plan 28 \
          §3.2/§3.3: the 15th and 16th are the vertical staff — `educator` on \
          the clinician pattern, `advisor` on the recruiter pattern with its \
          write path pinned to the proposal queue; both recorded on \
          SHARED_POOL_ROLES' absence rows) and to 17 as a NAMED ACT (SI0, \
          A-9, 2026-11-29: `scaffold-signer` — read + scaffold_sign, the \
-         registry's one promotion act's own grant); the freeze's arity \
+         registry's one promotion act's own grant) and to 18 as a NAMED ACT \
+         (M27-6: `surface`, the Mac's system surfaces, on SHARED_POOL_ROLES \
+         with its reason) and to 19 as a NAMED ACT (M27-6: `surface-text`, \
+         the one role that reads its named owners' text); the freeze's arity \
          tracks the named count, never a silent bump"
     );
 }

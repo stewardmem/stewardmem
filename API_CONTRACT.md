@@ -831,6 +831,8 @@ writable:true, audit:true}`.
 |---|---|---|---|
 | `POST /ump/remember` | Write | `write` (`derive` ok) | §3.3 partial record → structured ingest; `scope.owner` must match principal or be absent |
 | `GET /ump/memory/{id}` | Read | `read` | integrity-verified on read; tampered → dropped |
+| `GET /ump/manifest` | Read | `export` | ids and stamps of the current records, never bodies; a held-back record is counted in `withheld` |
+| `GET /ump/file/{id}` | Read | `export` | one current record as a Markdown file, with no front matter; `record_withheld` (403) when it is held back |
 | `POST /ump/recall` | Read | `read` | §3.2 `{results:[{record, score, signals{…}}]}`; same retrieval core as `/recall` |
 | `POST /ump/revise` | Write | `write` (`derive` ok) | patch → new chunk + supersession; `{id, supersedes:[OLD]}` |
 | `POST /ump/forget` | Write | `write` (`derive` ok) | `hard:false` soft / `hard:true` purge; both tombstoned + audited |
@@ -851,9 +853,13 @@ Unknown/malformed/expired → `unauthorized` (401).
 
 ### Redact semantics
 
-`exportable:false` records are never emitted on non-owner/file paths; PII
-redaction (`[redacted:…]`) applies per the v1.14 principal rules on
-`/ump/recall` and `/ump/memory/{id}` reads.
+`exportable:false` records are never emitted on non-owner/file paths.
+`GET /export` (every format), `GET /ump/manifest` and `GET /ump/file/{id}`
+hold them back from every caller, the operator and the record's owner
+included, and count them in `withheld`. `/export` ships such a record as a
+`{"redacted": true}` stub and leaves out the edges over it and the entities
+only those edges name. PII redaction (`[redacted:…]`) applies per the v1.14
+principal rules on `/ump/recall` and `/ump/memory/{id}` reads.
 
 ### §5.3 injection-resistant rehydration (documented obligations)
 

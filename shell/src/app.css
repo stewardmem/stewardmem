@@ -147,6 +147,7 @@
 	--sidebar-active: #dbe2ec;
 	--sidebar-hover: #e5eaf2;
 	--sidebar-border: #d7dde8;
+	--sidebar-head-size: 11px;
 	--titlebar-inset: 0px;
 	/* the status green holds 3.0:1 on every fill the dot is drawn on — the
 	   sidebar foot included, where the 2026-10 value measured 2.97:1 */
@@ -195,14 +196,16 @@
 	   traffic lights. */
 	--titlebar-inset: 2.75rem;
 
-	/* AppKit's metrics, measured on macOS 27 (2026-12-17): 13pt body and
-	   controls; regular controls 24pt with a 6pt corner; large ones 28pt
-	   capsules. The type steps are the system text styles (subheadline, body,
-	   title 3, title 2, title 1, large title). Keyed on the APP, not on
-	   `macos` alone: that also matches an iPhone's browser, where a field
-	   under 16px zooms the page on focus. Every step follows --ui-size, which
-	   Settings → Appearance sets (13 unless chosen); controls only grow. */
-	--ui-size: 13px;
+	/* AppKit's metrics, measured on macOS 27 (2026-12-17): regular controls
+	   24pt with a 6pt corner; large ones 28pt capsules. The type steps are
+	   the system text styles (subheadline, body, title 3, title 2, title 1,
+	   large title). The base is 14px, Claude's desktop text size (measured
+	   2026-12-18: its sidebar rows are SF Pro 14px, its section heads 12px),
+	   one point over AppKit's 13. Keyed on the APP, not on `macos` alone:
+	   that also matches an iPhone's browser, where a field under 16px zooms
+	   the page on focus. Every step follows --ui-size, which Settings →
+	   Appearance sets (14 unless chosen); controls only grow. */
+	--ui-size: 14px;
 	--text-xs: calc(var(--ui-size) - 2px);
 	--text-xs--line-height: calc(14 / 11);
 	--text-sm: var(--ui-size);
@@ -227,6 +230,8 @@
 	--row-h: max(28px, calc(var(--ui-size) * 2.15));
 	--push-fill: color-mix(in srgb, CanvasText 8%, transparent);
 	--push-fill-pressed: color-mix(in srgb, CanvasText 16%, transparent);
+	/* the sidebar's section heads: two under the base, as in Claude */
+	--sidebar-head-size: calc(var(--ui-size) - 2px);
 }
 
 /* macOS wears the SYSTEM's colours: WebKit's names for the AppKit dynamic
@@ -272,17 +277,45 @@
 		}
 	}
 
-	/* The app's window is transparent over the system's sidebar material
-	   (tauri.macos.conf.json). Once the frame is up, nothing is painted under
-	   the sidebar, so that material shows as it does in Finder; the main
-	   column paints itself. macOS turns the material solid for Reduce
-	   Transparency. */
-	:root[data-platform='macos'][data-tauri='true']:has([data-slot='app-shell']) {
-		--sidebar: transparent;
-		background: transparent;
+}
+
+/* The Mac app wears Claude's desktop colours, solid (2026-12-18, Mark's ask:
+   "the same color as Claude, not transparency, no effect or animation, no
+   bleeding over"). The window is opaque (tauri.macos.conf.json has no
+   transparency and no sidebar material), so nothing behind the window shows
+   through. Light is measured from a screenshot of Claude's sidebar: the
+   column #edecea, the main column white, rows at 90% black, section heads at
+   60% black, the selected row and the divider 10% black. Dark is Claude's
+   own dark tokens (sidebar #1f1f1f, page #191919, text 93% / 57% white),
+   read from its app, not measured on screen. */
+:root[data-platform='macos'][data-tauri='true'] {
+	--bg: #ffffff;
+	--text: rgb(0 0 0 / 0.9);
+	--text-muted: rgb(0 0 0 / 0.6);
+	--sidebar: #edecea;
+	--sidebar-active: rgb(0 0 0 / 0.1);
+	--sidebar-hover: rgb(0 0 0 / 0.075);
+	--sidebar-border: rgb(0 0 0 / 0.1);
+}
+@media (prefers-color-scheme: dark) {
+	:root[data-platform='macos'][data-tauri='true'] {
+		--bg: #191919;
+		--text: rgb(255 255 255 / 0.93);
+		--text-muted: rgb(255 255 255 / 0.57);
+		--sidebar: #1f1f1f;
+		--sidebar-active: rgb(255 255 255 / 0.1);
+		--sidebar-hover: rgb(255 255 255 / 0.075);
+		--sidebar-border: rgb(255 255 255 / 0.1);
 	}
-	:root[data-platform='macos'][data-tauri='true'] body:has([data-slot='app-shell']) {
-		background: transparent;
+}
+/* No motion in the frame: pages and rows appear at once, and the sidebar's
+   rows change colour without a fade. */
+:root[data-platform='macos'][data-tauri='true'] {
+	& :is(.page-enter, .row-enter, .verdict-enter) {
+		animation: none;
+	}
+	& :is([data-slot='sidebar'], [data-testid='threads-column']) :is(*, *::before, *::after) {
+		transition: none;
 	}
 }
 

@@ -15,8 +15,11 @@
 	// channel check renders the section inert there (the commands are
 	// compiled out of the mas build).
 	import { m } from '$paraglide/messages.js';
+	import JobStatus from '#lib/components/JobStatus.svelte';
+	import FolderImport from '#lib/components/settings/folder-import.svelte';
 	import { onMount } from 'svelte';
 	import { formatBytes } from '#lib/detection.js';
+	import { programRefusal } from '#lib/shell/programs.svelte.js';
 
 	type Candidate = { name: string; path: string; sizeBytes: number; modifiedEpoch: number };
 	/** The tool's OWN report — the field names are the tool's (snake_case,
@@ -53,6 +56,7 @@
 		report: ImportReport | null;
 		exitCode: number | null;
 		stderrTail: string[];
+		job: string | null;
 	};
 
 	let supported = $state<boolean | null>(null);
@@ -79,10 +83,17 @@
 			if ((await invoke('build_channel')) !== 'direct') return;
 			supported = true;
 			// A null answer from the core is the honest empty list, never a crash.
-			candidates = ((await invoke('import_workspace_candidates')) as Candidate[] | null) ?? [];
+			candidates = await invoke('import_workspace_candidates').then(
+				(listed) => (listed as Candidate[] | null) ?? [],
+				(error: unknown) => {
+					const reason = String(error);
+					if (reason !== 'import_workspace_missing') lastRefusal = reason;
+					return [];
+				}
+			);
 		} catch {
-			// The core did not answer: the section stays inert rather than
-			// pretending a workspace it cannot see.
+			// The core did not name its channel: the section stays inert
+			// rather than offering imports the edition may not have.
 			supported = false;
 		}
 	});
@@ -174,6 +185,7 @@
 
 <div class="grid gap-2" data-testid="settings-import">
 	<h3 class="text-sm font-semibold">{m['settings.import.heading']()}</h3>
+	<JobStatus kind="import" />
 	{#if supported === null || supported === false}
 		<p class="text-sm text-muted-foreground" data-testid="settings-import-inert">
 			{m['settings.import.inert']()}
@@ -266,8 +278,9 @@
 		{/if}
 		{#if lastRefusal}
 			<p class="text-sm text-destructive" data-testid="settings-import-refused">
-				{m['settings.import.refused']({ reason: lastRefusal })}
+				{programRefusal(lastRefusal) ?? m['settings.import.refused']({ reason: lastRefusal })}
 			</p>
 		{/if}
+		<FolderImport />
 	{/if}
 </div>

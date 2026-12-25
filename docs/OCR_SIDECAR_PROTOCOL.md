@@ -19,6 +19,15 @@ bound) applies cleanly to exactly one document. The JSONL *framing*
 mirrors brain-afm's: one writer for stdout, sorted-key JSON, typed replies,
 named error codes — never prose a caller parses.
 
+The kernel writes the request and reads the reply at the same time, and the
+deadline covers both. It accepts at most 16 MiB of stdout
+(`DOCUMENT_HELPER_REPLY_MAX_BYTES`). A sidecar that prints more, does not read
+its input, or never answers is killed and reaped, and the route answers
+`ocr_sidecar_failed`. So does an `ok:true` reply from a sidecar that stopped
+reading before the whole document was delivered; a named refusal keeps its
+name. The `extract-document` child runs under the same rules with its own 30 s
+deadline, and its failure is `invalid_document`.
+
 ## The request
 
 ```json
@@ -91,6 +100,7 @@ non-zero:
 |---|---|
 | `bad_request` | The request line is not valid JSON, `op` is not `"ocr"`, `dpi` is out of band, a page index is out of range, or the stdin carried no request line at all. |
 | `raster_failed` | The bytes after the request line are not a PDF CoreGraphics can open (document-level), or a requested page could not be rendered (document-level refusal — the kernel sees the named code). |
+| `document_too_large` | The document after the request line is over 64 MiB. It is refused before it is opened. |
 | `ocr_page_failed` | Per-page only (inside `ok:true`): Vision refused that page's recognition. Never fabricated into an empty. |
 | `ocr_assets_unavailable` | Per-page only (inside `ok:true`): the machine itself failed the sidecar's capability probe — one recognition request on a synthetic CoreText-rendered text stimulus, run once per process before any page work (`SHELL_VISION_PROBE_FAIL=1` forces it — the test surface). The probe either throws (fresh CI volumes without the on-demand recognition model are the measured case) or reads nothing on obvious text; either way the machine cannot honestly OCR, every requested page carries this verdict, and the probe's evidence rides verbatim in the message. An environment verdict, not a recognition failure — the pins may honestly skip on this code and only on this code. |
 
@@ -100,7 +110,7 @@ non-zero:
 |---|---|
 | `0` | A complete reply was written and every requested page carries a verdict (all-success or per-page `ocr_page_failed`). |
 | `2` | `bad_request` (the reply was written; no page could be asked). |
-| `3` | `raster_failed` (the reply was written; no page could be asked). |
+| `3` | `raster_failed` or `document_too_large` (the reply was written; no page could be asked). |
 | other | The sidecar died before writing a reply (crash, abort) — the kernel maps this to its own named refusal, `ocr_sidecar_failed`. |
 
 ## The laws this protocol exists to keep

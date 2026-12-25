@@ -35,6 +35,8 @@
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 	import { verifyAuditChain } from '#lib/api/audit.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
+	import { wireFaultMessage } from '#lib/api/wire-fault.js';
+	import { jobs } from '#lib/shell/jobs.svelte.js';
 	import {
 		classifyWireFault,
 		clearWireFault,
@@ -53,8 +55,11 @@
 		type SessionSummary
 	} from '#lib/shell/sessions.svelte.js';
 	import { relativeTime } from '#lib/shell/relative-time.js';
-	import { sideChat } from '#lib/shell/side-chat.svelte.js';
+	import { sideChat, terminalShown } from '#lib/shell/side-chat.svelte.js';
 	import SideChat from '#lib/components/chat/SideChat.svelte';
+	import { terminal } from '#lib/shell/terminal.svelte.js';
+	import TerminalPanel from '#lib/components/chat/terminal-panel.svelte';
+	import { onMount } from 'svelte';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 	import {
 		currentCredentialEpoch,
@@ -63,6 +68,7 @@
 		startNewConversation
 	} from '#lib/shell/frame.svelte.js';
 	import { navEntries, resolveStatusContext } from '#lib/extensions/registry.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
 
 	let paletteOpen = $state(false);
 	// The settings is a PAGE (/settings — the ChatGPT-desktop shape); the
@@ -70,9 +76,17 @@
 	// event, and the palette all NAVIGATE.
 
 	let { children } = $props();
+	const held = pageHeld();
 	const side = $derived(sideChat());
+	const term = $derived(terminalShown() && terminal.entries.length > 0);
+
+	onMount(() => {
+		const listening = terminal.start();
+		return () => void listening.then((stop) => stop());
+	});
 
 	function onKeydown(event: KeyboardEvent): void {
+		if (held()) return;
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
 			event.preventDefault();
 			paletteOpen = !paletteOpen;
@@ -359,7 +373,7 @@
 		void (async () => {
 			const { listen } = await import('@tauri-apps/api/event');
 			const unSettings = await listen('settings://open', () => {
-				goto(resolve('/settings'));
+				if (!held()) goto(resolve('/settings'));
 			});
 			const unSurfaces = await listen<{ surface: string; visible: boolean }>(
 				'surfaces://toggle',
@@ -380,6 +394,12 @@
 			unlisten?.();
 		};
 	});
+
+	function onFocus(): void {
+		if (held()) return;
+		void refreshQueue();
+		void refreshSessions();
+	}
 
 	function runItem(run: () => void): void {
 		paletteOpen = false;
@@ -413,10 +433,20 @@
 		}
 		// Unknown means absent: the count is chrome, not a fault surface.
 		queueCount = null;
-		if (read.kind === 'offline') classifyWireFault(read.fault);
-		// A refusal means the kernel SPOKE — never a fault (the taxonomy's
-		// law), and never a count either: the queue stays unread, not "empty".
+		if (read.kind === 'offline' || (read.kind === 'refused' && read.status === null)) {
+			classifyWireFault(read.fault);
+		}
+		// A refusal with a status means the kernel SPOKE — never a fault (the
+		// taxonomy's law), and never a count either: the queue stays unread,
+		// not "empty".
 	}
+
+	let streamEnded = jobs.ended;
+	$effect(() => {
+		if (jobs.ended === streamEnded) return;
+		streamEnded = jobs.ended;
+		if (!held()) void refreshQueue();
+	});
 
 	// ── the store's facts: version, rows, integrity ───────────────────────
 	//
@@ -482,15 +512,15 @@
 		return m['shell.facts.integrity.unverified']();
 	});
 
-	/** UI1 S5 — the dot's tooltip is the old footer's one honest line,
-	 *  assembled: the healthy WORD at rest (the fault sentence stays in the
-	 *  page banner — the dot's `data-wire` carries the state silently),
-	 *  then rows (never over a refusal), then the integrity verdict, then
+	/** UI1 S5 — the dot's tooltip is the old footer's one honest line: the
+	 *  fault sentence alone while the wire is at fault, for what was read
+	 *  before is no longer known. At rest it is the healthy WORD, then rows
+	 *  (never over a refusal), then the integrity verdict, then
 	 *  the registry's status context when a member has one. Nothing is
 	 *  guessed; a refused read stays OUT. */
 	function factsTitle(): string {
-		const parts: string[] = [];
-		if (wireFault === null) parts.push(m['shell.status.healthy']());
+		if (wireFault !== null) return wireFaultMessage(wireFault);
+		const parts: string[] = [m['shell.status.healthy']()];
 		if (rowsLabel !== null) parts.push(rowsLabel);
 		parts.push(integrityLabel);
 		if (statusContext !== null) parts.push(statusContext);
@@ -512,7 +542,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={onKeydown} onfocus={() => { void refreshQueue(); void refreshSessions(); }} />
+<svelte:window onkeydown={onKeydown} onfocus={onFocus} />
 
 <div
 	data-slot="app-shell"
@@ -526,7 +556,7 @@
 	// threads hidden drops its track AND the divider (the S-4 sliver law).
 	style="grid-template-columns: {collapsed
 		? '60px minmax(0, 1fr)'
-		: `60px ${layout.width}px 5px minmax(0, 1fr)`}{side ? ' 360px' : ''}"
+		: `60px ${layout.width}px 5px minmax(0, 1fr)`}{side || term ? ' 360px' : ''}"
 >
 	<!-- THE ICON RAIL (the Codex shape, the operator's call 2026-10-30):
 	     permanent, fixed-width, ZERO chrome text — every control is an icon
@@ -625,9 +655,9 @@
 			<!-- The integrity dot: visually THE FACT (the rail carries no
 			     text); the rows/integrity sentence stays in the accessible
 			     tree for the screen reader. UI1 S5 — THE FOOTER DIED and its
-			     facts re-homed HERE: the WIRE state rides `data-wire` (the
-			     fault SENTENCE lives in the chat page's banner alone — a
-			     page-level interrupt, never chrome text), the healthy word
+			     facts re-homed HERE: the WIRE state rides `data-wire`, its
+			     fault takes the green away and gives the tooltip its
+			     sentence, the healthy word
 			     joins the tooltip at rest (the sentence stays consumed), and
 			     the registry's status-context chain joins when non-null
 			     (the old bar's middle slot, the surface's own sentence).
@@ -641,10 +671,10 @@
 				title={factsTitle()}
 			>
 				<span
-					class="size-2 rounded-full {chain === 'verified'
-						? 'bg-ok'
-						: chain === 'broken'
-							? 'bg-destructive'
+					class="size-2 rounded-full {wireFault !== null || chain === 'broken'
+						? 'bg-destructive'
+						: chain === 'verified'
+							? 'bg-ok'
 							: 'bg-muted-foreground/50'}"
 					aria-hidden="true"
 				></span>
@@ -719,7 +749,7 @@
 						     document section with a heading — the semantic element
 						     is also what keeps the div nesting within the slop law -->
 						<section data-testid="session-group" data-group={group.id}>
-							<div class="px-2.5 pb-1 pt-3 text-[11px] font-medium text-muted-foreground">
+							<div class="px-2.5 pb-1 pt-3 text-(length:--sidebar-head-size) font-medium text-muted-foreground">
 								{m[`chat.sessions.group.${group.id}`]()}
 							</div>
 							<ul class="grid grid-cols-1 gap-0.5">
@@ -751,7 +781,7 @@
 												data-active={active ? 'true' : 'false'}
 												aria-current={active ? 'true' : undefined}
 												title={relativeTime(row.last_turn_at, currentLocaleCode())}
-												class="group flex h-(--row-h) w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-hover hover:text-foreground {active
+												class="group flex h-(--row-h) w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-foreground transition-colors hover:bg-sidebar-hover {active
 												? 'bg-sidebar-active text-foreground'
 												: ''}"
 												onclick={() => activateSession(row.session_key)}
@@ -896,6 +926,8 @@
 		{#key side.key}
 			<SideChat session={side.key} context={side.context} />
 		{/key}
+	{:else if term}
+		<TerminalPanel />
 	{/if}
 </div>
 

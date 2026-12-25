@@ -216,19 +216,53 @@ paths:
               schema: { type: string }
   /reindex:
     post:
-      summary: Re-embed every chunk (vec0 rebuild)
+      summary: >
+        Re-embed every chunk (vec0 rebuild). The answer comes when it is done;
+        its progress is the `reindex` job on /jobs/events.
       operationId: reindex
       responses:
         "200":
-          description: Reindex result
+          description: >
+            Reindex result. `error` in place of `status` names a refusal, a
+            failure, or `reindex_cancelled` when its job was cancelled.
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   status: { type: string }
+                  error: { type: string }
                   reembedded: { type: integer }
                   skipped: { type: integer }
+        "409": { description: "Another reindex is running (reindex_already_running)" }
+  /proof:
+    get:
+      summary: Proof that this kernel holds the key its starter gave it
+      description: >-
+        Public, and no secret leaves it. The program that starts a kernel may
+        name a 0600 key file in BRAIN_PROOF_KEY_FILE. The answer is the
+        HMAC-SHA256, under that key, of `brain-kernel-proof-v1`, the port the
+        kernel listens on and the caller's nonce, one per line. The caller
+        checks it before it sends a bearer to that port.
+      operationId: getProof
+      parameters:
+        - name: nonce
+          in: query
+          required: true
+          description: 64 lowercase hex characters, fresh for every question
+          schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+      responses:
+        "200":
+          description: The proof
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proof]
+                properties:
+                  proof: { type: string, pattern: "^[0-9a-f]{64}$" }
+        "400": { description: "The nonce is not 64 lowercase hex characters (proof_nonce_invalid)" }
+        "404": { description: "This kernel was given no key (proof_unavailable)" }
   /version:
     get:
       summary: Server version
@@ -2028,7 +2062,7 @@ paths:
         `carried_from_turn` with their source turn — never presented as
         fresh grounding. THE ROUTE: before any model runs the kernel
         classifies the message. Recall is the default, and the only path
-        while no project is registered (BRAIN_CODING_PROJECTS). A message
+        while no project is registered (GET /coding/projects is empty). A message
         that asks for a change to a registered project answers ONE event,
         `route`, and the stream ends: `{path:"coding", project, objective,
         message}` (the client starts POST /chat/coding/runs with them),
@@ -2104,7 +2138,9 @@ paths:
         `tool_effect` (`{call_id, ok, preview, truncated}`) and `diff`
         (`{paths, diff_digest}`), then exactly one terminal `run_ended`
         (`{stop_reason, tool_effects, input_tokens, output_tokens}`) or
-        `error` (`{code, message?}`). The run works in a DETACHED WORKTREE
+        `error` (`{code, message?}`; `coding_run_failed`,
+        `coding_run_cancelled` or `coding_change_set_refused`). The run works
+        in a DETACHED WORKTREE
         of the registered project's HEAD, never in the checkout the user
         sees: nothing reaches the user's files through this route. The
         model's envelope is read + write inside that worktree, no exec, no
@@ -2126,7 +2162,11 @@ paths:
         change set is screened at filing like any untrusted text: under
         `INJECTION_POLICY=reject` a set the screen refuses is never stored
         (`error` `coding_change_set_refused`); a quarantined set is stored
-        and badged on the review surface. The run
+        and badged on the review surface. A run that starts is a `coding`
+        job (GET /jobs): `done` counts its tool effects, and POST
+        /jobs/{id}/cancel ends it and files nothing. A filed change set
+        leaves the job `waiting_approval`; the approval that applies it
+        completes the job, and a rejection or an expiry cancels it. The run
         persists as a turn of its session (tier `coding`), so a follow-up
         instruction stays on the coding path.
       operationId: codingRun
@@ -2144,7 +2184,7 @@ paths:
                   description: The conversation this run belongs to (the chat's session key), one whitespace-free token of at most 64 bytes; anything else is refused 400 coding_session_invalid. Absent or blank = "default".
                 project:
                   type: string
-                  description: A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name.
+                  description: A registered project's name (GET /coding/projects). An unregistered name is refused by name.
                 objective:
                   type: string
                   description: What to do, in the user's words (1..=4000 bytes).
@@ -2763,6 +2803,8 @@ paths:
         consolidate machinery, salience via a length/entity heuristic) but
         creates NO `knowledge` row — the candidate becomes memory only when a
         human approves it (`POST /proposals/{id}/approve`). No auto-promote.
+        A named caller who sends the same text again while its first proposal
+        still waits is answered with that proposal; no second one is made.
       requestBody:
         required: true
         content:
@@ -3980,7 +4022,12 @@ paths:
         through the structured-ingest path. Consent: a declared `scope.owner`
         must match the authenticated principal. L3: signed records verify
         against the operator key. Returns `{id, result: created|merged|rejected}`.
+        Under the review posture the record becomes a proposal and the answer
+        is 202; the same text sent again by the same caller while that proposal
+        still waits is answered with the same `proposal_id`.
       responses:
+        "202":
+          description: "proposal_pending — the record waits for review; carries proposal_id"
         "200":
           description: "{id, result}"
           content:
@@ -3998,7 +4045,10 @@ paths:
       description: >
         Returns `{record}` with integrity re-verified on read (§5.3); rows
         whose stored integrity fails verification are treated as absent. Other
-        owners' rows are §2.7-redacted for authenticated principals.
+        owners' rows are §2.7-redacted for authenticated principals. `card`
+        stands beside the record with its row id and up to five topics from
+        the on-device tagger; it is absent when the text is redacted, unless
+        the caller's role declares `record_topics`.
       parameters:
         - in: path
           name: id
@@ -4011,10 +4061,99 @@ paths:
             application/json:
               schema:
                 type: object
-                example: {"record": {"ump": "1.0", "id": "urn:ump:brain-server:42", "body": {"text": "…"}, "scope": {"owner": "alice"}, "time": {"created_at": "2026-08-15T12:00:00Z"}, "integrity": {"content_hash": "sha256:…"}}}
+                example: {"record": {"ump": "1.0", "id": "urn:ump:brain-server:42", "body": {"text": "…"}, "scope": {"owner": "alice"}, "time": {"created_at": "2026-08-15T12:00:00Z"}, "integrity": {"content_hash": "sha256:…"}}, "card": {"id": 42, "topics": ["beans", "spring"]}}
                 description: 'the record is re-verified on read; a row whose stored integrity fails verification is treated as absent; other owners'' rows are §2.7-redacted'
         "404":
           description: not_found
+  /ump/manifest:
+    get:
+      summary: The records a folder of files should hold
+      operationId: listManifest
+      description: >
+        Ids and stamps only, never text, in id order. Current records only: a
+        forgotten, replaced or expired record is not listed, so a file whose
+        id is missing here belongs to a record that is gone. Each caller sees
+        what `/export` would give it.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: cursor
+          in: query
+          description: The `next_cursor` of the page before this one.
+          schema: { type: integer, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ids, withheld, next_cursor]
+                additionalProperties: false
+                properties:
+                  ids:
+                    type: array
+                    maxItems: 1000
+                    items:
+                      type: object
+                      required: [id, updated]
+                      additionalProperties: false
+                      properties:
+                        id: { type: integer }
+                        updated:
+                          type: string
+                          description: >
+                            An opaque stamp. It changes whenever the text or
+                            the name of the record's file would.
+                  withheld:
+                    type: integer
+                    minimum: 0
+                    description: >
+                      How many current records of this page are not listed: the
+                      caller may not read them, or they are marked not
+                      exportable. Add the pages up for the whole.
+                  next_cursor:
+                    type: integer
+                    nullable: true
+                    description: Null on the last page.
+        "400": { description: manifest_limit_invalid }
+        "401": { description: The bearer was refused. }
+  /ump/file/{id}:
+    get:
+      summary: One current record as a Markdown file
+      operationId: readRecordFile
+      description: >
+        A copy to read, not a backup: the title as the heading, the text, and
+        the record's id as the last line. It has no front matter and names no
+        owner. `GET /export?format=ump-md` is the form that restores.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, content]
+                additionalProperties: false
+                properties:
+                  id: { type: integer }
+                  name:
+                    type: string
+                    description: >
+                      A file name in plain ASCII, the same for one record until
+                      its title changes, and different for every record.
+                  content: { type: string }
+        "401": { description: The bearer was refused. }
+        "403": { description: record_withheld }
+        "404": { description: record_not_found }
   /ump/recall:
     post:
       summary: Ranked recall with per-result signals (v1.17.3 M2, UMP §3.2)
@@ -4026,7 +4165,8 @@ paths:
         salience, scope_match, provenance_depth). `filter.kind` maps UMP kinds
         to brain memory_kinds; `filter.valid_at` maps to the bi-temporal
         `at` filter. `ranking_hints` is accepted but ignored (no rank
-        steering). Clamped to `max_recall`.
+        steering). Clamped to `max_recall`. Each result carries the `card` of
+        `/ump/memory/{id}` under the same rule.
       responses:
         "200":
           description: "{results: [...]}"
@@ -4034,7 +4174,7 @@ paths:
             application/json:
               schema:
                 type: object
-                example: {"results": [{"record": {"ump": "1.0", "id": "urn:ump:brain-server:42", "body": {"text": "…"}, "scope": {"owner": "alice"}}, "signals": {"similarity": 0.9, "recency": 1.0, "salience": 0.4, "scope_match": 1.0, "provenance_depth": 0.3}, "score": 0.87}]}
+                example: {"results": [{"record": {"ump": "1.0", "id": "urn:ump:brain-server:42", "body": {"text": "…"}, "scope": {"owner": "alice"}}, "signals": {"similarity": 0.9, "recency": 1.0, "salience": 0.4, "scope_match": 1.0, "provenance_depth": 0.3}, "score": 0.87, "card": {"id": 42, "topics": ["beans", "spring"]}}]}
                 description: 'record + the five standard signals + the fused score; clamped to max_recall'
   /ump/revise:
     post:
@@ -4141,7 +4281,12 @@ paths:
       operationId: umpSubscribe
       description: >
         Server-sent events over a bounded broadcast channel: a `pending`
-        handshake event, then `{kind, id}` events on remember/revise/forget.
+        handshake event, then one `{kind, id}` event per write, whatever route
+        made it: `remember` when a record becomes live (saved, imported,
+        approved, released from quarantine), `revise` when one changes,
+        `forget` when one leaves. A batch sends one event, under the id of one
+        of its records, or `0` when the act names them only as a group, such
+        as a whole domain.
         Never record bodies — the stream is a change signal, not a data
         channel. Lagged subscribers drop missed events.
       responses:
@@ -4268,29 +4413,27 @@ paths:
         v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest
         kind) + `origin` (human|model|imported), and the envelope adds
         `export_format_version: 2` + a `provenance_summary` (total / by_origin /
-        by_source) for the Art 50 model-vs-human transparency bridge. v1.20.17
-        "Scrub" M2: with a `redact_owner` query param that doesn't match a row's
-        `owner`, that row's `content` is redacted (`[redacted]`) — a cross-owner
-        export never leaks another subject's chunk body. v1.20.19 "Vault": there
-        is no `pii_map` vault to resolve — PII control is deterministic output
-        redaction, so raw PII is never exported. The §2.7 redaction is now a
-        ROW decision, not a field decision: a row the caller does not own —
+        by_source) for the Art 50 model-vs-human transparency bridge. v1.20.19
+        "Vault": there is no `pii_map` vault to resolve — PII control is
+        deterministic output redaction, so raw PII is never exported. The §2.7
+        redaction goes by the caller, never by a parameter, and is a ROW
+        decision, not a field decision: a row the caller does not own —
         in `knowledge` OR in `proposals`, which are unapproved memory bodies —
         is replaced wholesale by `{"redacted": true}` (title, source, owner and
         the rest included), and the graph is narrowed to the edges and entities
         the surviving rows reference. A `withheld` object counts what was taken
-        out per collection, so the envelope never under-reports itself. The
-        operator export (loopback/opaque) is unchanged: nothing withheld, every
+        out per collection, so the envelope never under-reports itself. A
+        record marked not exportable (`consent.exportable: false`) is withheld
+        the same way from every caller, the operator and the record's owner
+        included, in every format; the edges over it and the entities only
+        those edges name are left out with it. Apart from such records the
+        operator export (loopback/opaque) withholds nothing and ships every
         row verbatim.
       parameters:
         - in: query
           name: format
           description: "`ump` re-renders the payload as UMP records (one per chunk, name-based graph); `ump-md` renders the UMP markdown file binding"
           schema: { type: string, enum: [ump, ump-md] }
-        - in: query
-          name: redact_owner
-          description: "v1.20.17: owner label to keep; rows owned by another owner export with `content` redacted to `[redacted]`."
-          schema: { type: string }
       responses:
         "200":
           description: Portable JSON export
@@ -7924,8 +8067,10 @@ paths:
         only promoted (non-quarantined) knowledge with provenance + residency
         stamps copied read-only, signed with the UMP operator key over the exact
         manifest bytes. No key refuses (409 `operator_key_missing`); an
-        over-cap selection refuses (`400 parcel_too_large`). The export crossing
-        is ledgered + audited in the same transaction.
+        over-cap selection refuses (`400 parcel_too_large`). A record marked
+        not exportable (`consent.exportable: false`) stays home for every
+        caller and is in neither the manifest nor `row_count`. The export
+        crossing is ledgered + audited in the same transaction.
       operationId: postParcelsExport
       requestBody:
         required: true
@@ -11112,6 +11257,368 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ApiError" }
         "401": { description: The bearer was refused. }
+  /jobs:
+    get:
+      summary: >
+        What StewardMem is doing and did lately, newest first. Owner-scoped: a
+        JWT principal reads its own jobs; loopback/opaque and Admin read all.
+      operationId: listJobs
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 200 }
+          description: "How many jobs; a larger number answers 200."
+      responses:
+        "200":
+          description: The jobs, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                additionalProperties: false
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+        "401": { description: The bearer was refused. }
+    post:
+      summary: >
+        Start a job. The kernel runs a `reindex` itself (Admin, one at a
+        time); `import`, `index` and `mirror` are run by the caller, which
+        reports them with PATCH (Write).
+      operationId: startJob
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              additionalProperties: false
+              properties:
+                kind: { type: string, enum: [import, reindex, index, mirror] }
+                source: { type: string, enum: [api, shell], default: api }
+      responses:
+        "202":
+          description: The job exists and its stream has begun.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id: { type: string }
+        "400":
+          description: An unknown kind or source, by name (job_kind_invalid, job_source_invalid)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "403": { description: A reindex asked for without Admin. }
+        "409":
+          description: reindex_already_running
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /jobs/events:
+    get:
+      summary: The job stream (SSE)
+      operationId: jobEvents
+      security: [{ bearerAuth: [] }]
+      description: >
+        Server-sent events: a `pending` handshake, then one `job` event for
+        every unfinished job of the caller (at most 200), then one `job` event
+        for each change. The data of a `job` event is a `Job`. A subscriber
+        that falls behind misses events and reads `GET /jobs` again. A revoked
+        bearer ends the stream with a `revoked` event.
+      responses:
+        "200":
+          description: "text/event-stream"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401": { description: The bearer was refused. }
+  /jobs/{id}:
+    get:
+      summary: One job. An unknown id and another owner's id get the same answer.
+      operationId: getJob
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401": { description: The bearer was refused. }
+        "404": { description: job_unknown (unknown id AND another owner's id) }
+    patch:
+      summary: >
+        Report a job the caller runs: its phase and count, and at the end
+        `completed` or `failed`. Progress is sampled: a report is stored when
+        the phase changes, or when 64 units and two seconds have passed. Caps
+        are counted in BYTES (phase 64, message 240); an error text is cut at
+        480.
+      operationId: reportJob
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                phase: { type: string, maxLength: 64, default: "" }
+                done: { type: integer, format: int64, minimum: 0, default: 0 }
+                total:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  default: 0
+                  description: "0 while the size is not known."
+                message: { type: string, maxLength: 240, default: "" }
+                state: { type: string, enum: [running, completed, failed] }
+                error: { type: string, default: "" }
+      responses:
+        "200":
+          description: The job as stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: >
+            job_progress_non_monotonic, job_phase_too_long or
+            job_message_too_long
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "404": { description: job_unknown (unknown id AND another owner's id) }
+        "409":
+          description: job_state_invalid (the job has ended, or the kernel runs it)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /jobs/{id}/cancel:
+    post:
+      summary: >
+        Cancel a job that is queued or running. The work stops at its next
+        report. A coding run that waits for approval is decided in the review
+        queue, not here.
+      operationId: cancelJob
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The cancelled job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401": { description: The bearer was refused. }
+        "404": { description: job_unknown (unknown id AND another owner's id) }
+        "409":
+          description: job_not_cancellable (the job has ended, or waits for approval)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /grants:
+    get:
+      summary: >
+        The folders StewardMem was handed, each with what the last read of it
+        met. Owner-scoped: a JWT principal reads its own; loopback/opaque and
+        Admin read all. A revoked grant is not listed.
+      operationId: listGrants
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [workspace, export, coding] }
+      responses:
+        "200":
+          description: The live grants, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grants]
+                additionalProperties: false
+                properties:
+                  grants:
+                    type: array
+                    maxItems: 200
+                    items:
+                      $ref: "#/components/schemas/Grant"
+        "400": { description: grant_kind_invalid }
+        "401": { description: The bearer was refused. }
+    post:
+      summary: >
+        Record a folder a person picked. Write for `workspace` and `export`;
+        Admin for `coding`, because a coding run may change that folder. The
+        kernel records the path and opens nothing.
+      operationId: createGrant
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root, kind, via]
+              additionalProperties: false
+              properties:
+                root:
+                  type: string
+                  maxLength: 4096
+                  description: >
+                    The folder's full, resolved path: no `.`, no `..`, no
+                    doubled or trailing slash, and never `/` itself. The cap is
+                    in BYTES.
+                kind: { type: string, enum: [workspace, export, coding] }
+                via: { type: string, enum: [panel, legacy_workspace] }
+      responses:
+        "201":
+          description: The grant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "400":
+          description: >
+            Refused by name: grant_root_not_absolute, grant_root_not_canonical,
+            grant_root_too_wide, grant_root_too_long, grant_kind_invalid,
+            grant_via_invalid, grant_invalid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "403": { description: A `coding` grant asked for without Admin. }
+        "409":
+          description: >
+            grant_already_held (one live grant per folder and kind), or
+            grant_limit_reached (200 live grants)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+  /grants/{id}:
+    delete:
+      summary: >
+        Revoke a grant. Nothing is read or changed under it again. Write for
+        `workspace` and `export`; Admin for `coding`.
+      operationId: revokeGrant
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The grant, with `revoked_at` set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "401": { description: The bearer was refused. }
+        "403": { description: A `coding` grant without Admin. }
+        "404": { description: grant_unknown (unknown, revoked, or another owner's) }
+  /grants/{id}/report:
+    post:
+      summary: >
+        Report what a real read of the folder met, and the files a run could
+        not read. Each refused file is one audit row. The same gate as the
+        revocation.
+      operationId: reportGrant
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [light]
+              additionalProperties: false
+              properties:
+                light:
+                  type: string
+                  enum: [reading, asking, blocked]
+                  description: "`reading` carries no errno."
+                errno: { type: integer, format: int64, nullable: true }
+                refused:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: [path, errno]
+                    additionalProperties: false
+                    properties:
+                      path: { type: string, maxLength: 4096, description: "A full path inside the folder." }
+                      errno: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: The grant, with its new light.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "400":
+          description: grant_light_invalid or grant_report_invalid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: The bearer was refused. }
+        "403": { description: A `coding` grant without Admin. }
+        "404": { description: grant_unknown (unknown, revoked, or another owner's) }
+  /coding/projects:
+    get:
+      summary: >
+        The projects a coding run may change: the operator's
+        `BRAIN_CODING_PROJECTS`, then the live `coding` grants. A granted
+        folder takes its own name, or a longer one when that name is taken.
+      operationId: listCodingProjects
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                additionalProperties: false
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CodingProject"
+        "401": { description: The bearer was refused. }
 components:
   securitySchemes:
     bearerAuth:
@@ -11295,6 +11802,68 @@ components:
         knowledge_id: { type: integer, format: int64 }
         title: { type: string, nullable: true }
         resolved: { type: boolean }
+    Job:
+      type: object
+      description: >
+        One job of the ledger. `phase`, `message` and `error` are emitted
+        through the read seam.
+      additionalProperties: false
+      required: [id, kind, state, phase, done, total, message, source, error, created_at, updated_at, finished_at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [import, reindex, coding, index, mirror] }
+        state:
+          type: string
+          enum: [queued, running, waiting_approval, completed, failed, cancelled]
+        phase: { type: string }
+        done: { type: integer, format: int64, minimum: 0 }
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: "0 while the size is not known."
+        message: { type: string }
+        source: { type: string, enum: [api, shell, surface] }
+        error: { type: string }
+        created_at: { type: integer, format: int64, description: Unix seconds. }
+        updated_at: { type: integer, format: int64, description: Unix seconds. }
+        finished_at: { type: integer, format: int64, nullable: true, description: Unix seconds; null until the job ends. }
+    Grant:
+      type: object
+      description: >
+        One folder a person handed StewardMem, for one use. `root` is emitted
+        through the read seam.
+      additionalProperties: false
+      required: [id, root, kind, via, light, light_errno, light_at, created_at, last_used_at, revoked_at]
+      properties:
+        id: { type: string }
+        root: { type: string }
+        kind: { type: string, enum: [workspace, export, coding] }
+        via: { type: string, enum: [panel, legacy_workspace, env] }
+        light:
+          type: string
+          enum: [reading, asking, blocked]
+          nullable: true
+          description: What the last real read met; null before the first one.
+        light_errno: { type: integer, format: int64, nullable: true }
+        light_at: { type: integer, format: int64, nullable: true, description: Unix seconds. }
+        created_at: { type: integer, format: int64, description: Unix seconds. }
+        last_used_at: { type: integer, format: int64, nullable: true, description: Unix seconds. }
+        revoked_at: { type: integer, format: int64, nullable: true, description: Unix seconds; null while the grant is live. }
+    CodingProject:
+      type: object
+      description: >
+        A project a coding run may name. `root` and `grant` are null for a
+        caller who neither granted the folder nor reads every owner's rows.
+      additionalProperties: false
+      required: [name, root, grant]
+      properties:
+        name: { type: string }
+        root: { type: string, nullable: true }
+        grant:
+          type: string
+          nullable: true
+          description: The id of the grant; null for an operator's project.
     WorkEntry:
       type: object
       description: >

@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { captureNextRawText, client } from '#lib/api/client.js';
 	import {
@@ -19,6 +20,7 @@
 	import { sanitizeTemplateText, stripInvisible } from '#lib/sanitize.js';
 	import { Alert } from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
+	import BackButton from '#lib/components/BackButton.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Card } from '#lib/components/ui/card/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -449,16 +451,16 @@
 </script>
 
 <div class="grid gap-5" data-testid="decision-detail">
-	<div class="flex items-start justify-between gap-3">
-		<div>
-			<h1 bind:this={headingElement} tabindex="-1">
-				{m["decisions.detail.title"]({ id: page.params['id'] ?? '' })}
-			</h1>
-			<p class="text-muted-foreground">{m["decisions.detail.subtitle"]()}</p>
-		</div>
-		<Button variant="ghost" size="sm" href={resolve('/decisions')} data-testid="decision-back">
-			{m["decisions.detail.back"]()}
-		</Button>
+	<div class="sm:pt-2">
+		<BackButton
+			label={m["decisions.detail.back"]()}
+			data-testid="decision-back"
+			onclick={() => goto(resolve('/decisions'))}
+		/>
+		<h1 bind:this={headingElement} tabindex="-1">
+			{m["decisions.detail.title"]({ id: page.params['id'] ?? '' })}
+		</h1>
+		<p class="text-muted-foreground">{m["decisions.detail.subtitle"]()}</p>
 	</div>
 
 	{#if viewState === 'loading'}

@@ -21,6 +21,7 @@
  */
 
 import { client } from './client';
+import { reasonOf } from '../reason';
 
 /** What the caller asks for. The core owns every bound on these two fields. */
 export interface VerifyRequest {
@@ -163,7 +164,7 @@ export async function verifyClaim(
 		return {
 			state: 'unreachable',
 			status: 0,
-			detail: `the verify transport failed: ${error instanceof Error ? error.message : String(error)}`
+			detail: `the verify transport failed: ${reasonOf(error)}`
 		};
 	}
 

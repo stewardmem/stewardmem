@@ -32,6 +32,7 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/ready",
     "/version",
     "/openapi.yaml",
+    "/proof",
     // OIDC discovery + JWKS are public by design (clients need them to
     // verify tokens; can't require a token to learn how to verify tokens).
     // `/auth/refresh` verifies its own refresh token. `/auth/logout` is NOT
@@ -159,6 +160,7 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/openapi.yaml",
     "/stats",
     "/version",
+    "/proof",
     "/add",
     "/ingest/memory",
     "/search",
@@ -290,6 +292,8 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     "/ump/capabilities",
     "/ump/remember",
     "/ump/memory/{id}",
+    "/ump/manifest",
+    "/ump/file/{id}",
     "/ump/recall",
     "/ump/revise",
     "/ump/forget",
@@ -489,6 +493,14 @@ pub const OPENAPI_ROUTES: &[&str] = &[
     // two distinct paths.
     "/work/day-sheet",
     "/work/day-sheet/share",
+    "/jobs",
+    "/jobs/events",
+    "/jobs/{id}",
+    "/jobs/{id}/cancel",
+    "/grants",
+    "/grants/{id}",
+    "/grants/{id}/report",
+    "/coding/projects",
 ];
 
 /// Every non-public route and the `Action::X` its handler must carry.
@@ -636,6 +648,8 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // feedback, Read for recall/get/subscribe, Admin for audit.
     ("/ump/remember", "Write"),
     ("/ump/memory/{id}", "Read"),
+    ("/ump/manifest", "Read"),
+    ("/ump/file/{id}", "Read"),
     ("/ump/recall", "Read"),
     ("/ump/revise", "Write"),
     ("/ump/forget", "Write"),
@@ -797,6 +811,7 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // (the handler then demands a DPO role); the mount seam is a Write whose
     // bridge-identity HMAC check precedes the gate.
     ("/.well-known/security.txt", "public"),
+    ("/proof", "public"),
     ("/stats", "Read"),
     ("/workflow/scoreboard", "Admin"),
     ("/workflow/calibration/sign", "Admin"),
@@ -963,4 +978,15 @@ pub const AUTHZ_GATES: &[(&str, &str)] = &[
     // and it audits).
     ("/work/day-sheet", "Read"),
     ("/work/day-sheet/share", "Write"),
+    ("/jobs", "Read"),
+    ("/jobs", "Write"),
+    ("/jobs/events", "Read"),
+    ("/jobs/{id}", "Read"),
+    ("/jobs/{id}", "Write"),
+    ("/jobs/{id}/cancel", "Write"),
+    ("/grants", "Read"),
+    ("/grants", "Write"),
+    ("/grants/{id}", "Write"),
+    ("/grants/{id}/report", "Write"),
+    ("/coding/projects", "Read"),
 ];

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { m } from '$paraglide/messages.js';
 import { shellRoot } from './fixtures';
 import { CENSUS_ROUTES, ROUTE_FLOOR } from './route-census';
 import { QUEUE_CACHE_KEY } from '../src/lib/queue/model.js';
@@ -202,6 +203,29 @@ test('P1 a quarantined row is visibly marked', async () => {
 	await waitForTestId('review-list-row');
 	expect(screen.getByTestId('review-row-quarantine')).toBeTruthy();
 	expect(screen.queryByTestId('review-row-clean')).toBeNull();
+});
+
+test('P1 a note saved through Siri or Shortcuts is not called the work of the model', async () => {
+	const digits = '00ff00ff00ff00ff';
+	const owners = [
+		['stewardmem-surface', 'agent', 'surface'],
+		[`stewardmem-surface-${digits}`, 'agent', 'surface'],
+		[`stewardmem-surface-text-${digits}`, 'agent', 'agent'],
+		[`stewardmem-surface-${digits}0`, 'agent', 'agent'],
+		['stewardmem-surface-00ff', 'agent', 'agent'],
+		['stewardmem-surfaces', 'agent', 'agent'],
+		['my-stewardmem-surface', 'agent', 'agent'],
+		[null, 'agent', 'agent'],
+		['stewardmem-surface', 'watch', 'watch']
+	] as const;
+	responder = async () =>
+		jsonResponse(owners.map(([owner, derived_from], id) => proposalRow({ id, owner, derived_from })));
+	await renderRoute();
+	await waitFor(() => expect(screen.getAllByTestId('review-list-row')).toHaveLength(owners.length));
+	expect(screen.getAllByTestId('review-row-derived-from').map((said) => said.textContent?.trim())).toEqual(
+		owners.map(([, , said]) => m[`review.provenance.${said}`]())
+	);
+	expect(m['review.provenance.surface']()).toBe('Saved through Siri or Shortcuts: awaiting your decision.');
 });
 
 // ── P2 · the offline render shows METADATA and NO content ───────────────────
@@ -568,6 +592,19 @@ test('P7 the approve outcome is RENDERED — the receipt, not a silent success',
 
 	// And the digest the call carried is the one the row displayed.
 	expect(posts[0]).toBe('a'.repeat(64));
+});
+
+test('P7 an approval refused for want of the search model says so in words', async () => {
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) =>
+		method === 'POST'
+			? jsonResponse({ error: { code: 'model_not_ready', message: 'raw' } }, 503)
+			: jsonResponse([proposalRow()]);
+	await renderRoute();
+	await waitForTestId('review-row-approve');
+	(screen.getByTestId('review-row-approve') as HTMLButtonElement).click();
+	const said = () => screen.getByTestId('review-approve-outcome').textContent;
+	await waitFor(() => expect(said()).toContain('the search model is not ready'), { timeout: 3000 });
+	expect(said()).not.toMatch(/503|raw/);
 });
 
 test('P7 a drift answer (409) is NAMED as reload-and-re-decide, never a success', async () => {

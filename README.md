@@ -8,7 +8,7 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 
 <p align="center">
   <a href="#"><img alt="Version 1.29.56" src="https://img.shields.io/badge/version-1.29.56-blue.svg"></a>
-  <a href="#proof-not-promises"><img alt="4567 tests passed" src="https://img.shields.io/badge/tests-4567%20passed-brightgreen.svg"></a>
+  <a href="#proof-not-promises"><img alt="4809 tests passed" src="https://img.shields.io/badge/tests-4809%20passed-brightgreen.svg"></a>
   <a href="openapi.yaml"><img alt="OpenAPI 1.29.56" src="https://img.shields.io/badge/OpenAPI-1.29.56-6b4bff.svg"></a>
   <a href="sbom/brain-server-1.29.56.cdx.json"><img alt="CycloneDX 1.5 SBOM" src="https://img.shields.io/badge/SBOM-CycloneDX%201.5-013243.svg"></a>
 </p>
@@ -25,18 +25,39 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 
 ## Quick start
 
-**On a Mac (easiest):** download the app or the tools installer from [the releases page](https://github.com/stewardmem/stewardmem/releases/latest), then run StewardMem.
+**On a Mac (easiest):** download [StewardMem.dmg](https://github.com/stewardmem/stewardmem/releases/latest/download/StewardMem.dmg), then run StewardMem. The [TestFlight beta](https://testflight.apple.com/join/m3JyRhbH) is the other route.
 
-**From source (macOS or Linux):**
+**From source (macOS or Linux):** first install the tools the build needs.
+
+- **Build tools.** On a Mac, `xcode-select --install`. On Linux, git and a C compiler (for example `sudo apt install git build-essential`).
+- **Rust 1.98 or newer**, through rustup. Open a new terminal afterwards so `cargo` is found:
+
+  ```sh
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+- **Node 24, 25 or 26** from [nodejs.org](https://nodejs.org/), then pnpm 12:
+
+  ```sh
+  npm install -g pnpm@12
+  ```
+
+Build and start it:
 
 ```sh
 git clone https://github.com/stewardmem/stewardmem.git
 cd stewardmem
 cargo build --release --features bench --bin brain-server --bin brain --bin mcp
+cd shell
+pnpm install
+pnpm build
+cd ..
 ./target/release/brain-server
 ```
 
-The server listens on `127.0.0.1:8765`, reachable only from your machine. The login token lands in `~/.config/brain-server/auth-token`. On a Mac, `scripts/install-service.sh` does the whole install for you.
+Then open `http://127.0.0.1:8765/app/` in your browser. Start the server from the `stewardmem` folder: it serves the web app from `shell/build`, relative to the folder it starts in. To start it from anywhere else, set `BRAIN_CLIENT_DIST` to the full path of `shell/build`. If the page says "client bundle not installed", the web app is not built or the server cannot find it.
+
+The server listens on `127.0.0.1:8765`, reachable only from your machine. With no token set, it asks for no login. To require one, put a token in a file only you can read and point `AUTH_TOKEN_FILE` at it; [Deployment](docs/deployment.md) shows how. To reach it from another device, see [Remote access over Tailscale](docs/deployment.md#remote-access-over-tailscale). To run it as a service on a Mac, run `scripts/install-service.sh` after the steps above; [Deployment](docs/deployment.md#service-install-macos) says what it installs.
 
 **Connect your tools:** the `mcp` binary is an MCP server, so Claude Desktop, Cursor, Windsurf and other MCP clients can use the memory directly. Anything else can talk to the REST API.
 

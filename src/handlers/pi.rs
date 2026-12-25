@@ -92,7 +92,9 @@ pub async fn pi_stream(principal: OptPrincipal, body: Bytes) -> Response {
         Err(why) => return pi_refused(why),
     };
     let frames = pi_proxy::spawn(stream, request, principal.0, permit);
-    let body = Body::from_stream(ReceiverStream::new(frames).map(Ok::<_, Infallible>));
+    let body = Body::from_stream(crate::server::shutdown::until_shutdown(
+        ReceiverStream::new(frames).map(Ok::<_, Infallible>),
+    ));
     let mut response = Response::new(body);
     let headers = response.headers_mut();
     headers.insert(

@@ -10,11 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::search_model::hub_in;
+use crate::search_model_pins::{FILES, on_disk};
 use crate::service::{
-    InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE, SERVICE_LABEL, ServiceError,
-    ServicePaths, decide_install, enumerate_residue, install_with_paths, plist_xml,
-    remove_service_data, run_launchctl, save_posture, service_command_spec,
-    service_command_spec_with_rerank, uninstall_with_paths,
+    APP_BUNDLE_ID, APP_NAME, EnvReload, InstallDecision, InstallDto, LaunchctlResult, POSTURE_FILE,
+    PlistRepair, Posture, SERVICE_LABEL, ServiceError, ServicePaths, Started, decide_install,
+    enumerate_residue, install_with_paths, kickstart_service, lifecycle_turn, listed_pid,
+    listed_status, plist_xml, port_listener, reload_service_env, remove_service_data,
+    repair_service_plist, run_launchctl, save_posture, service_command_spec,
+    service_command_spec_with_rerank, sole_pid, stops_the_agent, uninstall_with_paths, unreloaded,
 };
 use crate::sidecar::{
     self, AUTH_FILE, ContractError, KernelState, LOG_FILE, Probe, ProbeOutcome, WaitOutcome,
@@ -36,12 +40,17 @@ fn temp_root(name: &str) -> PathBuf {
 /// The paths a pin drives: every location under a fresh temp root, so the
 /// machine's real LaunchAgents, data roots and keychain are unreachable.
 fn pin_paths(root: &Path) -> ServicePaths {
+    let home = root.join("home");
+    if root.is_dir() {
+        on_disk(&hub_in(&home), &FILES);
+    }
     ServicePaths {
         service_root: root.join("service"),
-        launch_agents_dir: root.join("LaunchAgents"),
+        launch_agents_dir: home.join("Library/LaunchAgents"),
         config_dir: root.join("config"),
         sidecar: root.join("StewardMem.app/Contents/MacOS/brain-server"),
         resource_dir: root.join("resources"),
+        vouch: crate::signature::kernel,
     }
 }
 
@@ -77,6 +86,7 @@ struct Recorder {
     calls: Vec<Vec<String>>,
     ok: bool,
     print_ok: bool,
+    agent: Option<u32>,
 }
 
 impl Recorder {
@@ -85,6 +95,14 @@ impl Recorder {
             calls: Vec::new(),
             ok: true,
             print_ok: false,
+            agent: None,
+        }
+    }
+
+    fn serving() -> Self {
+        Self {
+            agent: Some(AGENT_PID),
+            ..Self::always_ok()
         }
     }
 
@@ -95,14 +113,22 @@ impl Recorder {
         } else {
             self.ok
         };
+        let stdout = match (args.first().map(String::as_str), self.agent) {
+            (Some("list"), Some(pid)) if ok => {
+                format!("PID\tStatus\tLabel\n{pid}\t0\t{SERVICE_LABEL}\n")
+            }
+            _ => String::new(),
+        };
         Ok(LaunchctlResult {
             ok,
+            stdout,
             stderr: String::new(),
         })
     }
 }
 
 const UID: u32 = 501;
+const AGENT_PID: u32 = 4_242;
 const TOKEN: &str = "pin-token-not-a-secret";
 
 // ── the plist shape ────────────────────────────────────────────────────────
@@ -118,7 +144,7 @@ fn plist_env_is_the_spawn_allowlist_verbatim() {
     let spec = service_command_spec(&paths.sidecar, &paths.service_root);
     let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
 
-    // The EIGHT documented keys, each with the value command_spec derives.
+    // The TEN documented keys, each with the value command_spec derives.
     let expected: Vec<(&str, String)> = vec![
         ("AUTH_TOKEN_FILE", paths.auth_file().display().to_string()),
         ("BIND_HOST", sidecar::BIND.to_string()),
@@ -131,8 +157,13 @@ fn plist_env_is_the_spawn_allowlist_verbatim() {
         ("BRAIN_REQUIRE_AUTH", "1".to_string()),
         ("RUST_LOG", "warn".to_string()),
         ("CORS_ORIGINS", sidecar::SPAWNED_CORS_ORIGINS.to_string()),
+        ("BRAIN_CAPACITY_TARGET", "desktop".to_string()),
+        (
+            "BRAIN_PROOF_KEY_FILE",
+            paths.service_root.join("proof-key").display().to_string(),
+        ),
     ];
-    assert_eq!(spec.env.len(), 8, "the allowlist is eight keys");
+    assert_eq!(spec.env.len(), 10, "the allowlist is ten keys");
     for (name, value) in expected {
         let pair = format!("<key>{name}</key>\n        <string>{value}</string>");
         assert!(
@@ -171,6 +202,33 @@ fn plist_shape_laws_hold() {
     assert!(xml.trim_end().ends_with("</plist>"));
     // No secret rides the file: the token travels by REFERENCE only.
     assert!(!xml.contains(TOKEN), "no token material in the plist");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_plist_names_its_app_and_no_other() {
+    let root = temp_root("plist-app");
+    let paths = pin_paths(&root);
+    let spec = service_command_spec(&paths.sidecar, &paths.service_root);
+    let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
+    assert_eq!(
+        xml.matches("<key>AssociatedBundleIdentifiers</key>")
+            .count(),
+        1
+    );
+    let named = xml
+        .split("<key>AssociatedBundleIdentifiers</key>")
+        .nth(1)
+        .and_then(|rest| rest.split("</array>").next())
+        .unwrap_or_default();
+    assert_eq!(
+        named,
+        "\n    <array>\n        <string>com.stewardmem.shell</string>\n    "
+    );
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+    assert_eq!(conf["identifier"], APP_BUNDLE_ID);
+    assert_eq!(APP_BUNDLE_ID, APP_IDENTIFIER);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -253,6 +311,54 @@ fn install_refuses_every_held_port_that_is_not_our_child() {
         decide_install(&matching, true),
         InstallDecision::StopOurChild
     );
+    assert_eq!(
+        decide_install(&ProbeOutcome::NotRunning, true),
+        InstallDecision::StopOurChild,
+        "a live child that has not bound its port yet would bind first"
+    );
+}
+
+/// The app's own child, alive but not yet listening, is stopped before the
+/// service is started: otherwise it binds first and the install reports the
+/// child's answer as the service's.
+#[test]
+fn an_install_stops_our_live_child_even_before_it_listens() {
+    let root = temp_root("install-loading-child");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    let child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .expect("sleep");
+    let state = KernelState::default();
+    *state.child.lock().expect("child") = Some(child);
+    let mut probe = || ProbeOutcome::NotRunning;
+    let mut wait = |_expected: &str| WaitOutcome::Ready {
+        version: "1.0.0".to_string(),
+    };
+    let mut token = || Ok(TOKEN.to_string());
+    let mut recorder = Recorder::serving();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut probe,
+        &mut || Some(AGENT_PID),
+        &mut wait,
+        &mut token,
+        &mut |args: &[String]| recorder.run(args),
+        UID,
+    );
+    let held = state.child.lock().expect("child").take();
+    let alive = held.is_some();
+    if let Some(mut child) = held {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(dto.stopped_app_kernel, "dto: {dto:?}");
+    assert!(!alive, "the child is stopped before the service starts");
+    assert_eq!(dto.outcome, "installed", "dto: {dto:?}");
 }
 
 // ── the install order ──────────────────────────────────────────────────────
@@ -276,6 +382,7 @@ fn install_refuses_before_storage_without_consent() {
         &state,
         false,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -306,12 +413,13 @@ fn install_creates_the_mode_laws_and_bootstraps_our_label_only() {
         version: "1.2.3".to_string(),
     };
     let mut token = || Ok(TOKEN.to_string());
-    let mut recorder = Recorder::always_ok();
+    let mut recorder = Recorder::serving();
     let dto = install_with_paths(
         &paths,
         &state,
         true,
         &mut probe,
+        &mut || Some(AGENT_PID),
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -342,9 +450,15 @@ fn install_creates_the_mode_laws_and_bootstraps_our_label_only() {
         "the plist follows LaunchAgents convention"
     );
 
-    // TWO launchctl calls: the print probe (idempotency), then bootstrap
-    // with the gui domain and OUR plist.
-    assert_eq!(recorder.calls.len(), 2, "print + bootstrap: {recorder:?}");
+    // THREE launchctl calls: the print probe (idempotency), bootstrap with
+    // the gui domain and OUR plist, then the list that names the agent
+    // answering on the port.
+    assert_eq!(
+        recorder.calls.len(),
+        3,
+        "print + bootstrap + list: {recorder:?}"
+    );
+    assert_eq!(recorder.calls[2], vec!["list".to_string()]);
     assert_eq!(recorder.calls[0][0], "print");
     assert_eq!(
         recorder.calls[1],
@@ -381,6 +495,7 @@ fn version_mismatch_names_both_versions_and_boots_the_agent_out() {
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
@@ -417,14 +532,105 @@ fn a_silent_service_is_refused_and_booted_out() {
         &state,
         true,
         &mut probe,
+        &mut || None,
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
         UID,
     );
     assert_eq!(dto.kind.as_deref(), Some("serviceDidNotAnswer"));
-    assert_eq!(recorder.calls.len(), 3, "print, bootstrap, then bootout");
-    assert_eq!(recorder.calls[2][0], "bootout");
+    let verbs: Vec<&str> = recorder.calls.iter().map(|call| call[0].as_str()).collect();
+    assert_eq!(
+        verbs,
+        ["print", "bootstrap", "list", "bootout"],
+        "launchd lists no running agent, so the silent install is booted out"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// An agent launchd lists without a pid has exited: the install that started
+/// it is refused and boots it out, the same as a version mismatch.
+#[test]
+fn an_install_whose_agent_exited_is_refused_and_booted_out() {
+    let root = temp_root("exited-service");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    let state = KernelState::default();
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || ProbeOutcome::NotRunning,
+        &mut || None,
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        },
+        &mut || Ok(TOKEN.to_string()),
+        &mut |args: &[String]| {
+            calls.push(args.to_vec());
+            let verb = args[0].as_str();
+            Ok(LaunchctlResult {
+                ok: verb != "print",
+                stdout: if verb == "list" {
+                    format!("PID\tStatus\tLabel\n-\t78\t{SERVICE_LABEL}\n")
+                } else {
+                    String::new()
+                },
+                stderr: String::new(),
+            })
+        },
+        UID,
+    );
+    assert_eq!(dto.outcome, "refused", "{dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("serviceDidNotAnswer"));
+    let verbs: Vec<&str> = calls.iter().map(|call| call[0].as_str()).collect();
+    assert_eq!(verbs, ["print", "bootstrap", "list", "bootout"]);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// An install whose agent is still loading when the bound runs out is
+/// starting: never a failure, and the agent is never booted out.
+#[test]
+fn an_install_whose_agent_is_still_loading_is_starting_and_stays_loaded() {
+    use std::sync::Mutex;
+    let root = temp_root("install-still-loading");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    let launchd = Mutex::new(FakeLaunchd::unloaded());
+    let state = KernelState::default();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || ProbeOutcome::NotRunning,
+        &mut || None,
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        },
+        &mut || Ok(TOKEN.to_string()),
+        &mut |args: &[String]| Ok(launchd.lock().expect("launchd").answer("install", args)),
+        UID,
+    );
+    assert_eq!(dto.outcome, "starting", "{dto:?}");
+    assert_eq!((dto.kind, dto.error), (None, None));
+    assert_eq!(dto.expected.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        dto.plist_path.as_deref(),
+        Some(paths.plist_path().display().to_string().as_str())
+    );
+    let launchd = launchd.into_inner().expect("launchd");
+    let verbs: Vec<&str> = launchd
+        .calls
+        .iter()
+        .map(|(_, call)| call[0].as_str())
+        .collect();
+    assert_eq!(verbs, ["print", "bootstrap", "list"]);
+    assert!(launchd.loaded, "a loading agent must stay loaded");
     fs::remove_dir_all(&root).ok();
 }
 
@@ -486,6 +692,7 @@ fn uninstalling_a_ghost_is_a_named_no_op() {
         calls: Vec::new(),
         ok: false,
         print_ok: false,
+        agent: None,
     };
     let dto = uninstall_with_paths(&paths, &mut |args: &[String]| recorder.run(args), UID);
     assert_eq!(dto.outcome, "notInstalled");
@@ -543,6 +750,95 @@ fn residue_enumeration_is_the_fixed_set() {
 
 // ── the posture marker ─────────────────────────────────────────────────────
 
+#[test]
+fn the_posture_report_says_what_is_installed_beside_what_was_chosen() {
+    let root = temp_root("posture-report");
+    let paths = pin_paths(&root);
+    let told = || serde_json::to_value(crate::service::report_posture(&paths)).expect("json");
+    assert_eq!(
+        told(),
+        serde_json::json!({"posture": "app", "url": null, "chosen": false, "installed": false})
+    );
+
+    fs::create_dir_all(&paths.launch_agents_dir).expect("agents dir");
+    fs::write(paths.plist_path(), "<plist/>").expect("our plist");
+    save_posture(&paths.config_dir, &crate::service::Posture::AppManaged).expect("save app");
+    assert_eq!(
+        told(),
+        serde_json::json!({"posture": "app", "url": null, "chosen": true, "installed": true})
+    );
+
+    fs::remove_file(paths.plist_path()).expect("the plist goes");
+    save_posture(
+        &paths.config_dir,
+        &crate::service::Posture::BackgroundService,
+    )
+    .expect("save service");
+    assert_eq!(told()["posture"], "service");
+    assert_eq!(told()["installed"], false);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn every_refusal_has_a_code_the_page_turns_into_a_sentence() {
+    let page = include_str!("../../src/lib/shell/service-refusal.ts");
+    let named = |code: &str| page.contains(&format!("\n\t{code}: m['"));
+    let text = || "in English".to_string();
+    for error in [
+        ServiceError::ConsentRefused,
+        ServiceError::VersionMismatch {
+            expected: text(),
+            observed: text(),
+        },
+        ServiceError::ServiceDidNotAnswer {
+            waited_ms: 0,
+            last: text(),
+        },
+        ServiceError::Launchctl {
+            verb: text(),
+            stderr: text(),
+        },
+        ServiceError::Filesystem {
+            path: text(),
+            reason: text(),
+        },
+        ServiceError::Provenance {
+            path: text(),
+            reason: text(),
+        },
+        ServiceError::TokenUnavailable,
+        ServiceError::AgentStillRunning,
+        ServiceError::ForeignProgram { path: text() },
+    ] {
+        assert!(named(error.kind()), "{}", error.kind());
+    }
+    for (outcome, code) in [
+        (
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            }),
+            "kernel",
+        ),
+        (
+            ProbeOutcome::Inconsistent {
+                header: "1.0.0".to_string(),
+                body: "9.9.9".to_string(),
+            },
+            "kernel",
+        ),
+        (ProbeOutcome::Foreign, "foreign"),
+        (ProbeOutcome::Unanswered, "unanswered"),
+    ] {
+        let InstallDecision::Refuse(error) = decide_install(&outcome, false) else {
+            panic!("a held port must refuse: {outcome:?}");
+        };
+        let told = serde_json::to_value(crate::service::InstallDto::refused(error)).expect("json");
+        assert_eq!(told["holderKind"], code, "{outcome:?}");
+        assert!(named(code), "{code}");
+    }
+}
+
 /// The posture marker: defaults to AppManaged when absent, round-trips,
 /// rides 0600 outside the data root, and the external posture carries a URL
 /// and has NOWHERE to put a token (the enum has no token field — structural).
@@ -591,15 +887,18 @@ fn posture_marker_laws_hold() {
     fs::remove_dir_all(&root).ok();
 }
 
-/// Re-installing over an ALREADY-bootstrapped agent is named as such: the
-/// plist is still repaired (rewritten), but no second bootstrap is attempted
-/// and no refusal is invented.
+/// Re-installing over an ALREADY-bootstrapped agent whose plist is already
+/// the one this app writes is named as such: the file is left alone, no
+/// second bootstrap is attempted and no refusal is invented.
 #[test]
 fn reinstall_over_a_live_agent_is_already_installed() {
+    use std::os::unix::fs::MetadataExt;
     let root = temp_root("already-installed");
     let paths = pin_paths(&root);
     grant_consent(&paths.config_dir);
     seal_provenance(&paths.resource_dir, "1.0.0");
+    install_current_plist(&paths);
+    let inode = fs::metadata(paths.plist_path()).expect("plist").ino();
     let state = KernelState::default();
     let mut probe = || ProbeOutcome::NotRunning;
     let mut wait = |_expected: &str| WaitOutcome::Ready {
@@ -610,23 +909,31 @@ fn reinstall_over_a_live_agent_is_already_installed() {
         calls: Vec::new(),
         ok: true,
         print_ok: true,
+        agent: Some(AGENT_PID),
     };
     let dto = install_with_paths(
         &paths,
         &state,
         true,
         &mut probe,
+        &mut || Some(AGENT_PID),
         &mut wait,
         &mut token,
         &mut |args: &[String]| recorder.run(args),
         UID,
     );
     assert_eq!(dto.outcome, "alreadyInstalled", "dto: {dto:?}");
-    // The plist was still repaired (the repair semantics), and the ONLY
-    // launchctl call was the print probe — never a second bootstrap.
-    assert!(paths.plist_path().exists());
-    assert_eq!(recorder.calls.len(), 1);
+    // The identical plist was not rewritten, and the launchctl calls were
+    // the print probe and the list that names the agent: never a second
+    // bootstrap.
+    assert_eq!(
+        fs::metadata(paths.plist_path()).expect("plist").ino(),
+        inode,
+        "an identical plist is left alone"
+    );
+    assert_eq!(recorder.calls.len(), 2);
     assert_eq!(recorder.calls[0][0], "print");
+    assert_eq!(recorder.calls[1], vec!["list".to_string()]);
     fs::remove_dir_all(&root).ok();
 }
 
@@ -793,6 +1100,7 @@ fn witness_paths(home: &Path, sidecar: &Path, resource_dir: &Path) -> ServicePat
         config_dir: app_dir,
         sidecar: sidecar.to_path_buf(),
         resource_dir: resource_dir.to_path_buf(),
+        vouch: crate::signature::kernel,
     }
 }
 
@@ -987,6 +1295,7 @@ fn leg_one(home: &Path, sidecar_bin: &Path, uid: u32) {
         &state,
         true, // the operator's say-so: the witness runs by their hand
         &mut probe_once,
+        &mut port_listener,
         &mut wait,
         &mut sidecar::resolve_token,
         &mut run_launchctl,
@@ -1055,6 +1364,7 @@ fn leg_two(home: &Path, repo_root: &Path, sidecar_bin: &Path, resource_dir: &Pat
         &state,
         true, // the operator's say-so: the witness runs by their hand
         &mut probe_once,
+        &mut port_listener,
         &mut wait,
         &mut sidecar::resolve_token,
         &mut run_launchctl,
@@ -1224,8 +1534,8 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
     let spec = service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &config_dir);
     assert_eq!(
         spec.env.len(),
-        10,
-        "ON: the eight + exactly the two rerank keys"
+        12,
+        "ON: the ten + exactly the two rerank keys"
     );
     let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
     for (name, value) in &spec.env {
@@ -1236,11 +1546,11 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
         );
     }
 
-    // OFF: no marker → the historical eight, byte-identical plist shape.
+    // OFF: no marker → the ten allowlist keys, byte-identical plist shape.
     let off_dir = root.join("config-off");
     fs::create_dir_all(&off_dir).unwrap();
     let spec_off = service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &off_dir);
-    assert_eq!(spec_off.env.len(), 8, "OFF: the historical eight keys");
+    assert_eq!(spec_off.env.len(), 10, "OFF: the ten allowlist keys");
     let historical = service_command_spec(&paths.sidecar, &paths.service_root);
     assert_eq!(
         spec_off.env, historical.env,
@@ -1258,4 +1568,1939 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+fn install_current_plist(paths: &ServicePaths) -> Vec<u8> {
+    fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
+    fs::write(paths.plist_path(), current_plist(paths)).expect("plist");
+    crate::proof::prepare_key(&paths.service_root).expect("the proof key");
+    fs::read(paths.plist_path()).expect("plist bytes")
+}
+
+/// Any byte that differs from the plist this app would write is drift: a
+/// changed rerank choice, or a plist written before the capacity key. The
+/// plist is rewritten and the agent reloaded, so launchd runs what the file
+/// says.
+#[test]
+fn a_plist_that_differs_in_any_byte_is_rewritten_and_the_agent_reloaded() {
+    for case in ["rerank", "capacity"] {
+        let root = temp_root(&format!("plist-drift-{case}"));
+        let paths = pin_paths(&root);
+        save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+        if case == "rerank" {
+            rerank_on(&paths, true);
+            install_plist(&paths, &paths.sidecar);
+        } else {
+            let spec = service_command_spec(&paths.sidecar, &paths.service_root);
+            let before: Vec<(String, String)> = spec
+                .env
+                .into_iter()
+                .filter(|(name, _)| name != "BRAIN_CAPACITY_TARGET")
+                .collect();
+            fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
+            fs::write(
+                paths.plist_path(),
+                plist_xml(SERVICE_LABEL, &paths.sidecar, &before, &paths.log_path()),
+            )
+            .expect("plist");
+        }
+        let mut recorder = Recorder::always_ok();
+        let repaired = repair_service_plist(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+        );
+        let sidecar = paths.sidecar.display().to_string();
+        assert_eq!(
+            repaired,
+            Ok(PlistRepair::Reloaded {
+                from: sidecar.clone(),
+                to: sidecar,
+            }),
+            "{case}"
+        );
+        assert_eq!(
+            fs::read_to_string(paths.plist_path()).expect("plist"),
+            current_plist(&paths),
+            "{case}"
+        );
+        assert_eq!(recorder.calls, reload_calls(&paths), "{case}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+fn install_plist(paths: &ServicePaths, program: &Path) -> Vec<u8> {
+    let spec = service_command_spec(program, &paths.service_root);
+    let xml = plist_xml(SERVICE_LABEL, program, &spec.env, &paths.log_path());
+    fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
+    fs::write(paths.plist_path(), xml).expect("plist");
+    fs::read(paths.plist_path()).expect("plist bytes")
+}
+
+#[test]
+fn a_moved_app_repairs_the_plist_to_its_own_sidecar() {
+    let root = temp_root("moved-app");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let old = root.join("a&b/Applications/StewardMem.app/Contents/MacOS/brain-server");
+    install_plist(&paths, &old);
+    let mut recorder = Recorder::always_ok();
+    let mut uid_calls = 0;
+    let repaired = repair_service_plist(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || {
+            uid_calls += 1;
+            Ok(UID)
+        },
+    );
+    assert_eq!(
+        repaired,
+        Ok(PlistRepair::Reloaded {
+            from: old.display().to_string(),
+            to: paths.sidecar.display().to_string(),
+        })
+    );
+    let spec =
+        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    let expected = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
+    assert_eq!(
+        fs::read_to_string(paths.plist_path()).expect("plist"),
+        expected
+    );
+    let agent = format!("gui/{UID}/{SERVICE_LABEL}");
+    assert_eq!(
+        recorder.calls,
+        vec![
+            vec!["bootout".to_string(), agent.clone()],
+            vec!["print".to_string(), agent],
+            vec![
+                "bootstrap".to_string(),
+                format!("gui/{UID}"),
+                paths.plist_path().display().to_string(),
+            ],
+        ]
+    );
+    assert_eq!(uid_calls, 1);
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+    assert_eq!(conf["productName"], APP_NAME);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_plist_naming_this_sidecar_is_left_byte_identical() {
+    let root = temp_root("current-app");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    fs::write(
+        paths.config_dir.join("rerank-v1.json"),
+        "{\"enabled\": true}",
+    )
+    .expect("rerank marker");
+    let before = install_current_plist(&paths);
+    let mut recorder = Recorder::always_ok();
+    let repaired = repair_service_plist(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+    );
+    assert_eq!(repaired, Ok(PlistRepair::Current));
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_agent_without_a_key_to_prove_itself_is_given_one_and_reloaded_once() {
+    use crate::proof::{KEY_FILE, ProofKey};
+    let root = temp_root("agent-key");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let current = install_current_plist(&paths);
+    let key = paths.service_root.join(KEY_FILE);
+    let repair = || {
+        let mut recorder = Recorder::always_ok();
+        let repaired = repair_service_plist(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+        );
+        (repaired.expect("repaired"), recorder.calls.len())
+    };
+    let named = String::from_utf8(current.clone()).expect("text");
+    let older = named.replace(
+        &format!(
+            "        <key>BRAIN_PROOF_KEY_FILE</key>\n        <string>{}</string>\n",
+            key.display()
+        ),
+        "",
+    );
+    assert_ne!(older, named);
+    for (installed, held) in [
+        (older.as_bytes(), false),
+        (&current, false),
+        (&current, true),
+    ] {
+        fs::write(paths.plist_path(), installed).expect("plist");
+        fs::remove_file(&key).expect("the key was there");
+        if held {
+            fs::write(&key, "readable by others").expect("key");
+            fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).expect("mode");
+        }
+        let (repaired, calls) = repair();
+        assert!(
+            matches!(repaired, PlistRepair::Reloaded { .. }),
+            "{repaired:?}"
+        );
+        assert!(calls > 0);
+        assert!(ProofKey::read(&paths.service_root).is_some());
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), current);
+        assert_eq!(repair(), (PlistRepair::Current, 0));
+    }
+    let text = fs::read_to_string(&key).expect("key");
+    assert!(
+        !named.contains(text.trim()),
+        "the plist names the key by path"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_plist_naming_a_program_outside_a_stewardmem_bundle_is_refused_and_left_alone() {
+    let root = temp_root("foreign-program");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    for program in [
+        PathBuf::from("/usr/local/bin/brain-server"),
+        root.join("bin/brain-server"),
+        root.join("Other.app/Contents/MacOS/brain-server"),
+        root.join("Applications/StewardMem.app/Contents/MacOS/kernel"),
+        root.join("Applications/StewardMem.app/Contents/MacOS/../../../bin/brain-server"),
+        PathBuf::from("StewardMem.app/Contents/MacOS/brain-server"),
+    ] {
+        let before = install_plist(&paths, &program);
+        let mut recorder = Recorder::always_ok();
+        let repaired = repair_service_plist(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+        );
+        assert_eq!(
+            repaired,
+            Err(ServiceError::ForeignProgram {
+                path: program.display().to_string(),
+            }),
+            "program: {}",
+            program.display()
+        );
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+        assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    }
+    let refusal = ServiceError::ForeignProgram {
+        path: "/usr/local/bin/brain-server".to_string(),
+    };
+    assert_eq!(refusal.kind(), "foreignProgram");
+    assert!(refusal.to_string().contains("/usr/local/bin/brain-server"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_app_run_outside_a_bundle_never_repoints_the_service() {
+    let root = temp_root("unbundled-app");
+    let mut paths = pin_paths(&root);
+    paths.sidecar = root.join("target/debug/brain-server");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let installed = root.join("Applications/StewardMem.app/Contents/MacOS/brain-server");
+    let before = install_plist(&paths, &installed);
+    let mut recorder = Recorder::always_ok();
+    let repaired = repair_service_plist(
+        &paths,
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+    );
+    assert_eq!(
+        repaired,
+        Err(ServiceError::ForeignProgram {
+            path: paths.sidecar.display().to_string(),
+        })
+    );
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn no_repair_runs_in_the_app_posture() {
+    let root = temp_root("app-posture");
+    let paths = pin_paths(&root);
+    let old = root.join("Applications/StewardMem.app/Contents/MacOS/brain-server");
+    let before = install_plist(&paths, &old);
+    for posture in [
+        None,
+        Some(Posture::AppManaged),
+        Some(Posture::External {
+            url: "http://127.0.0.1:9000".to_string(),
+        }),
+    ] {
+        if let Some(posture) = &posture {
+            save_posture(&paths.config_dir, posture).expect("posture");
+        }
+        let mut recorder = Recorder::always_ok();
+        let mut uid_calls = 0;
+        let repaired = repair_service_plist(
+            &paths,
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                uid_calls += 1;
+                Ok(UID)
+            },
+        );
+        assert_eq!(repaired, Ok(PlistRepair::NotService), "{posture:?}");
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+        assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+        assert_eq!(uid_calls, 0);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_install_refuses_the_port_the_service_kernel_holds_and_leaves_the_plist_alone() {
+    let root = temp_root("rerank-port-held");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    let before = install_plist(&paths, &paths.sidecar);
+    fs::write(
+        paths.config_dir.join("rerank-v1.json"),
+        "{\"enabled\": true}",
+    )
+    .expect("rerank marker");
+    let state = KernelState::default();
+    let mut probe = || {
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        })
+    };
+    let mut wait = |_expected: &str| WaitOutcome::Ready {
+        version: "1.0.0".to_string(),
+    };
+    let mut token = || Ok(TOKEN.to_string());
+    let mut recorder = Recorder::always_ok();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut probe,
+        &mut || None,
+        &mut wait,
+        &mut token,
+        &mut |args: &[String]| recorder.run(args),
+        UID,
+    );
+    assert_eq!(dto.outcome, "refused", "dto: {dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("portHeld"));
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(!String::from_utf8_lossy(&before).contains("BRAIN_RERANK"));
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    fs::remove_dir_all(&root).ok();
+}
+
+fn rerank_on(paths: &ServicePaths, enabled: bool) {
+    fs::write(
+        paths.config_dir.join("rerank-v1.json"),
+        format!("{{\"enabled\": {enabled}}}"),
+    )
+    .expect("rerank marker");
+}
+
+fn reload_calls(paths: &ServicePaths) -> Vec<Vec<String>> {
+    let agent = format!("gui/{UID}/{SERVICE_LABEL}");
+    vec![
+        vec!["bootout".to_string(), agent.clone()],
+        vec!["print".to_string(), agent],
+        vec![
+            "bootstrap".to_string(),
+            format!("gui/{UID}"),
+            paths.plist_path().display().to_string(),
+        ],
+    ]
+}
+
+fn service_with_plist(name: &str) -> (PathBuf, ServicePaths) {
+    let root = temp_root(name);
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    install_plist(&paths, &paths.sidecar);
+    (root, paths)
+}
+
+#[test]
+fn a_rerank_restart_rewrites_the_plist_and_reloads_the_agent() {
+    let (root, paths) = service_with_plist("rerank-reload");
+    for enabled in [true, false] {
+        rerank_on(&paths, enabled);
+        let mut recorder = Recorder::serving();
+        let mut uid_calls = 0;
+        let mut expected_versions = Vec::new();
+        let reload = reload_service_env(
+            &paths,
+            &mut || Some(AGENT_PID),
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                uid_calls += 1;
+                Ok(UID)
+            },
+            &mut |expected: &str| {
+                expected_versions.push(expected.to_string());
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+        );
+        assert_eq!(
+            reload,
+            EnvReload::Answered {
+                version: "1.0.0".to_string()
+            }
+        );
+        let spec = service_command_spec_with_rerank(
+            &paths.sidecar,
+            &paths.service_root,
+            &paths.config_dir,
+        );
+        let plist = fs::read_to_string(paths.plist_path()).expect("plist");
+        assert_eq!(
+            plist,
+            plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path())
+        );
+        assert_eq!(plist.contains("BRAIN_RERANK_ENABLED"), enabled);
+        let mut expected_calls = reload_calls(&paths);
+        expected_calls.push(vec!["list".to_string()]);
+        assert_eq!(recorder.calls, expected_calls);
+        assert_eq!(uid_calls, 1);
+        assert_eq!(expected_versions, ["1.0.0"]);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_without_an_installed_plist_writes_nothing() {
+    let root = temp_root("rerank-not-installed");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    rerank_on(&paths, true);
+    let mut recorder = Recorder::always_ok();
+    let mut uid_calls = 0;
+    let mut waits = 0;
+    let reload = reload_service_env(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| recorder.run(args),
+        &mut || {
+            uid_calls += 1;
+            Ok(UID)
+        },
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    assert_eq!(reload, EnvReload::NotInstalled);
+    assert!(!paths.plist_path().exists());
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    assert_eq!((uid_calls, waits), (0, 0));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_refused_before_the_write_leaves_the_plist_and_the_agent_alone() {
+    let (root, paths) = service_with_plist("rerank-unchanged");
+    rerank_on(&paths, true);
+    let before = fs::read(paths.plist_path()).expect("plist");
+    let manifest = paths.resource_dir.join(sidecar::PROVENANCE_REL);
+    let unsealed = root.join("unsealed");
+    let foreign = PathBuf::from("/usr/local/bin/brain-server");
+    let cases: Vec<(&str, ServiceError)> = vec![
+        (
+            "provenance",
+            ServiceError::Provenance {
+                path: manifest.display().to_string(),
+                reason: String::new(),
+            },
+        ),
+        (
+            "uid",
+            ServiceError::Launchctl {
+                verb: "id -u".to_string(),
+                stderr: "pin".to_string(),
+            },
+        ),
+        (
+            "foreign",
+            ServiceError::ForeignProgram {
+                path: foreign.display().to_string(),
+            },
+        ),
+    ];
+    for (case, expected) in cases {
+        let mut case_paths = paths.clone();
+        if case == "provenance" {
+            case_paths.resource_dir = unsealed.clone();
+        }
+        if case == "foreign" {
+            install_plist(&paths, &foreign);
+        }
+        let installed = fs::read(paths.plist_path()).expect("plist");
+        let mut recorder = Recorder::always_ok();
+        let mut waits = 0;
+        let reload = reload_service_env(
+            &case_paths,
+            &mut || Some(AGENT_PID),
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                if case == "uid" {
+                    Err(ServiceError::Launchctl {
+                        verb: "id -u".to_string(),
+                        stderr: "pin".to_string(),
+                    })
+                } else {
+                    Ok(UID)
+                }
+            },
+            &mut |_expected: &str| {
+                waits += 1;
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+        );
+        let EnvReload::Unchanged(error) = reload else {
+            panic!("{case}: {reload:?}");
+        };
+        assert_eq!(error.kind(), expected.kind(), "{case}: {error}");
+        if case != "provenance" {
+            assert_eq!(error, expected, "{case}");
+        }
+        assert_eq!(fs::read(paths.plist_path()).expect("plist"), installed);
+        assert!(recorder.calls.is_empty(), "{case}: {:?}", recorder.calls);
+        assert_eq!(waits, 0, "{case}");
+    }
+    assert!(!String::from_utf8_lossy(&before).contains("BRAIN_RERANK"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_names_an_agent_that_was_not_reloaded() {
+    let (root, paths) = service_with_plist("rerank-not-reloaded");
+    rerank_on(&paths, true);
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let reload = reload_service_env(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| {
+            calls.push(args.to_vec());
+            Err("could not exec /bin/launchctl".to_string())
+        },
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Ready {
+            version: "1.0.0".to_string(),
+        },
+    );
+    assert_eq!(
+        reload,
+        EnvReload::NotReloaded(ServiceError::Launchctl {
+            verb: "bootout".to_string(),
+            stderr: "could not exec /bin/launchctl".to_string(),
+        })
+    );
+    assert!(
+        fs::read_to_string(paths.plist_path())
+            .expect("plist")
+            .contains("BRAIN_RERANK_ENABLED")
+    );
+    assert_eq!(calls, reload_calls(&paths)[..1]);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_names_an_agent_that_did_not_start_again() {
+    let (root, paths) = service_with_plist("rerank-stopped");
+    rerank_on(&paths, true);
+    let mut recorder = Recorder {
+        calls: Vec::new(),
+        ok: false,
+        print_ok: false,
+        agent: None,
+    };
+    let mut waits = 0;
+    let reload = reload_service_env(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    let EnvReload::Stopped(ServiceError::Launchctl { verb, .. }) = &reload else {
+        panic!("{reload:?}");
+    };
+    assert_eq!(verb, "bootstrap");
+    assert_eq!(recorder.calls, reload_calls(&paths));
+    assert_eq!(waits, 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_names_a_service_that_did_not_answer_and_leaves_it_loaded() {
+    let (root, paths) = service_with_plist("rerank-unanswered");
+    rerank_on(&paths, true);
+    let mut listed = reload_calls(&paths);
+    listed.push(vec!["list".to_string()]);
+    let outcomes = [
+        (
+            WaitOutcome::Timeout {
+                waited_ms: 60_000,
+                last: "no response".to_string(),
+            },
+            ServiceError::ServiceDidNotAnswer {
+                waited_ms: 60_000,
+                last: "no response".to_string(),
+            },
+            listed,
+        ),
+        (
+            WaitOutcome::Refused(ContractError::VersionMismatch {
+                expected: "1.0.0".to_string(),
+                observed: "9.9.9".to_string(),
+            }),
+            ServiceError::VersionMismatch {
+                expected: "1.0.0".to_string(),
+                observed: "9.9.9".to_string(),
+            },
+            reload_calls(&paths),
+        ),
+    ];
+    for (outcome, expected, calls) in outcomes {
+        let mut recorder = Recorder::always_ok();
+        let mut outcome = Some(outcome);
+        let reload = reload_service_env(
+            &paths,
+            &mut || Some(AGENT_PID),
+            &mut |args: &[String]| recorder.run(args),
+            &mut || Ok(UID),
+            &mut |_expected: &str| outcome.take().expect("one wait"),
+        );
+        assert_eq!(reload, EnvReload::Unanswered(expected));
+        assert_eq!(recorder.calls, calls);
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_whose_agent_is_still_loading_is_starting() {
+    let (root, paths) = service_with_plist("rerank-still-loading");
+    rerank_on(&paths, true);
+    let mut launchd = FakeLaunchd::loaded();
+    let reload = reload_service_env(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| Ok(launchd.answer("reload", args)),
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        },
+    );
+    assert_eq!(reload, EnvReload::Starting { waited_ms: 60_000 });
+    let mut expected = reload_calls(&paths);
+    expected.push(vec!["list".to_string()]);
+    let calls: Vec<Vec<String>> = launchd.calls.iter().map(|(_, call)| call.clone()).collect();
+    assert_eq!(calls, expected);
+    assert!(launchd.loaded, "a loading agent must stay loaded");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_launchctl_act_that_stops_the_agent_withdraws_the_kits_credential() {
+    let ran = |ok| LaunchctlResult {
+        ok,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    let act = |verb: &str| vec![verb.to_string(), format!("gui/501/{SERVICE_LABEL}")];
+    for (args, stops) in [
+        (act("bootout"), true),
+        (kickstart_call(), true),
+        (act("bootstrap"), false),
+        (act("list"), false),
+        (Vec::new(), false),
+    ] {
+        assert_eq!(stops_the_agent(&args, &ran(true)), stops, "{args:?}");
+        assert!(!stops_the_agent(&args, &ran(false)), "{args:?} was refused");
+    }
+    let source = include_str!("service.rs");
+    let edge = source
+        .split_once("pub fn run_launchctl(")
+        .expect("the edge")
+        .1;
+    let edge = edge.split_once("\n}\n").expect("its end").0;
+    let forgets = "if stops_the_agent(args, &ran) {\n        crate::surface::kernel_stopped(brain_shell_native::surface_forget);";
+    assert!(edge.contains(forgets), "{edge}");
+}
+
+fn kickstart_call() -> Vec<String> {
+    vec![
+        "kickstart".to_string(),
+        "-k".to_string(),
+        format!("gui/{UID}/{SERVICE_LABEL}"),
+    ]
+}
+
+#[test]
+fn a_kickstart_restarts_our_agent_and_waits_for_the_sealed_version() {
+    let (root, paths) = service_with_plist("kickstart-ok");
+    let before = fs::read(paths.plist_path()).expect("plist");
+    let mut recorder = Recorder::serving();
+    let mut expected_versions = Vec::new();
+    let restarted = kickstart_service(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+        &mut |expected: &str| {
+            expected_versions.push(expected.to_string());
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    assert_eq!(
+        restarted,
+        Ok(Started::Answered {
+            version: "1.0.0".to_string()
+        })
+    );
+    assert_eq!(
+        recorder.calls,
+        vec![kickstart_call(), vec!["list".to_string()]]
+    );
+    assert_eq!(expected_versions, ["1.0.0"]);
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_failed_kickstart_is_an_error_that_names_launchctls_stderr() {
+    let (root, paths) = service_with_plist("kickstart-refused");
+    let stderr =
+        "Could not find service \"com.stewardmem.shell.service\" in domain for user gui: 501";
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut waits = 0;
+    let restarted = kickstart_service(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| {
+            calls.push(args.to_vec());
+            Ok(LaunchctlResult {
+                ok: false,
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+            })
+        },
+        &mut || Ok(UID),
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    let refused = ServiceError::Launchctl {
+        verb: "kickstart".to_string(),
+        stderr: stderr.to_string(),
+    };
+    assert_eq!(restarted, Err(refused.clone()));
+    assert_eq!(
+        refused.to_string(),
+        format!("launchctl kickstart failed: {stderr}")
+    );
+    assert_eq!(calls, vec![kickstart_call()]);
+    assert_eq!(waits, 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstart_that_cannot_exec_launchctl_is_an_error() {
+    let (root, paths) = service_with_plist("kickstart-no-exec");
+    let mut waits = 0;
+    let restarted = kickstart_service(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |_args: &[String]| Err("could not exec /bin/launchctl".to_string()),
+        &mut || Ok(UID),
+        &mut |_expected: &str| {
+            waits += 1;
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        },
+    );
+    assert_eq!(
+        restarted,
+        Err(ServiceError::Launchctl {
+            verb: "kickstart".to_string(),
+            stderr: "could not exec /bin/launchctl".to_string(),
+        })
+    );
+    assert_eq!(waits, 0);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstart_without_a_uid_or_a_seal_runs_no_launchctl() {
+    let (root, paths) = service_with_plist("kickstart-unready");
+    let mut unsealed = paths.clone();
+    unsealed.resource_dir = root.join("unsealed");
+    for (case, case_paths, uid_fails) in [("uid", &paths, true), ("seal", &unsealed, false)] {
+        let mut recorder = Recorder::always_ok();
+        let mut waits = 0;
+        let restarted = kickstart_service(
+            case_paths,
+            &mut || Some(AGENT_PID),
+            &mut |args: &[String]| recorder.run(args),
+            &mut || {
+                if uid_fails {
+                    Err(ServiceError::Launchctl {
+                        verb: "id -u".to_string(),
+                        stderr: "pin".to_string(),
+                    })
+                } else {
+                    Ok(UID)
+                }
+            },
+            &mut |_expected: &str| {
+                waits += 1;
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+        );
+        let error = restarted.expect_err(case);
+        let kind = if uid_fails {
+            "launchctl"
+        } else {
+            "provenanceMissing"
+        };
+        assert_eq!(error.kind(), kind, "{case}: {error}");
+        assert!(recorder.calls.is_empty(), "{case}: {:?}", recorder.calls);
+        assert_eq!(waits, 0, "{case}");
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstarted_service_that_does_not_answer_is_named() {
+    let (root, paths) = service_with_plist("kickstart-unanswered");
+    let mut recorder = Recorder::always_ok();
+    let restarted = kickstart_service(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| recorder.run(args),
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 10_000,
+            last: "no response".to_string(),
+        },
+    );
+    assert_eq!(
+        restarted,
+        Err(ServiceError::ServiceDidNotAnswer {
+            waited_ms: 10_000,
+            last: "no response".to_string(),
+        })
+    );
+    assert_eq!(
+        recorder.calls,
+        vec![kickstart_call(), vec!["list".to_string()]]
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_kickstarted_service_still_loading_is_starting() {
+    let (root, paths) = service_with_plist("kickstart-still-loading");
+    let mut launchd = FakeLaunchd::loaded();
+    let restarted = kickstart_service(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| Ok(launchd.answer("kickstart", args)),
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        },
+    );
+    assert_eq!(restarted, Ok(Started::Starting { waited_ms: 60_000 }));
+    let calls: Vec<Vec<String>> = launchd.calls.iter().map(|(_, call)| call.clone()).collect();
+    assert_eq!(calls, vec![kickstart_call(), vec!["list".to_string()]]);
+    fs::remove_dir_all(&root).ok();
+}
+
+struct FakeLaunchd {
+    loaded: bool,
+    pid: u32,
+    calls: Vec<(&'static str, Vec<String>)>,
+}
+
+impl FakeLaunchd {
+    fn loaded() -> Self {
+        Self {
+            loaded: true,
+            pid: 4_242,
+            calls: Vec::new(),
+        }
+    }
+
+    fn unloaded() -> Self {
+        Self {
+            loaded: false,
+            ..Self::loaded()
+        }
+    }
+
+    fn answer(&mut self, who: &'static str, args: &[String]) -> LaunchctlResult {
+        self.calls.push((who, args.to_vec()));
+        let mut stdout = String::new();
+        let refusal = match args.first().map(String::as_str) {
+            Some("bootout") if self.loaded => {
+                self.loaded = false;
+                None
+            }
+            Some("bootstrap") if !self.loaded => {
+                self.loaded = true;
+                self.pid += 1;
+                None
+            }
+            Some("kickstart") if self.loaded => {
+                self.pid += 1;
+                None
+            }
+            Some("print") if self.loaded => None,
+            Some("list") => {
+                stdout = "PID\tStatus\tLabel\n".to_string();
+                if self.loaded {
+                    stdout.push_str(&format!("{}\t0\t{SERVICE_LABEL}\n", self.pid));
+                }
+                None
+            }
+            Some(verb) => Some(format!("{verb} refused by the fake launchd")),
+            None => Some("no verb".to_string()),
+        };
+        LaunchctlResult {
+            ok: refusal.is_none(),
+            stdout,
+            stderr: refusal.unwrap_or_default(),
+        }
+    }
+
+    fn probe(&self) -> ProbeOutcome {
+        if self.loaded {
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            })
+        } else {
+            ProbeOutcome::NotRunning
+        }
+    }
+
+    fn listener(&self) -> Option<u32> {
+        self.loaded.then_some(self.pid)
+    }
+
+    fn wait(&self) -> WaitOutcome {
+        if self.loaded {
+            WaitOutcome::Ready {
+                version: "1.0.0".to_string(),
+            }
+        } else {
+            WaitOutcome::Timeout {
+                waited_ms: 10_000,
+                last: "no response".to_string(),
+            }
+        }
+    }
+}
+
+fn agent_target() -> String {
+    format!("gui/{UID}/{SERVICE_LABEL}")
+}
+
+fn current_plist(paths: &ServicePaths) -> String {
+    let spec =
+        service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &paths.config_dir);
+    plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path())
+}
+
+#[test]
+fn an_install_that_lands_during_a_reload_waits_its_turn_and_names_our_running_service() {
+    use std::sync::{Arc, Barrier, Mutex, mpsc};
+    let (root, paths) = service_with_plist("race-reload-install");
+    rerank_on(&paths, true);
+    let launchd = Arc::new(Mutex::new(FakeLaunchd::loaded()));
+    let window = Arc::new(Barrier::new(2));
+    let (told, heard) = mpsc::channel::<()>();
+
+    let reload = {
+        let (launchd, window, paths) = (Arc::clone(&launchd), Arc::clone(&window), paths.clone());
+        std::thread::spawn(move || {
+            let mut in_window = Some(heard);
+            reload_service_env(
+                &paths,
+                &mut || launchd.lock().expect("launchd").listener(),
+                &mut |args: &[String]| {
+                    let answer = launchd.lock().expect("launchd").answer("reload", args);
+                    if args[0] == "bootout"
+                        && let Some(heard) = in_window.take()
+                    {
+                        window.wait();
+                        heard.recv_timeout(Duration::from_millis(500)).ok();
+                    }
+                    Ok(answer)
+                },
+                &mut || Ok(UID),
+                &mut |_expected: &str| launchd.lock().expect("launchd").wait(),
+            )
+        })
+    };
+    let install = {
+        let (launchd, paths) = (Arc::clone(&launchd), paths.clone());
+        std::thread::spawn(move || {
+            window.wait();
+            let state = KernelState::default();
+            let mut told = Some(told);
+            install_with_paths(
+                &paths,
+                &state,
+                true,
+                &mut || launchd.lock().expect("launchd").probe(),
+                &mut || launchd.lock().expect("launchd").listener(),
+                &mut |_expected: &str| launchd.lock().expect("launchd").wait(),
+                &mut || Ok(TOKEN.to_string()),
+                &mut |args: &[String]| {
+                    let answer = launchd.lock().expect("launchd").answer("install", args);
+                    if let Some(told) = told.take() {
+                        told.send(()).ok();
+                    }
+                    Ok(answer)
+                },
+                UID,
+            )
+        })
+    };
+    let reload = reload.join().expect("reload thread");
+    let install = install.join().expect("install thread");
+
+    assert_eq!(
+        reload,
+        EnvReload::Answered {
+            version: "1.0.0".to_string()
+        }
+    );
+    assert_eq!(install.outcome, "alreadyInstalled", "install: {install:?}");
+    assert_eq!(install.kind, None);
+    let calls = launchd.lock().expect("launchd").calls.clone();
+    assert_eq!(
+        calls,
+        vec![
+            ("reload", vec!["bootout".to_string(), agent_target()]),
+            ("reload", vec!["print".to_string(), agent_target()]),
+            (
+                "reload",
+                vec![
+                    "bootstrap".to_string(),
+                    format!("gui/{UID}"),
+                    paths.plist_path().display().to_string(),
+                ]
+            ),
+            ("reload", vec!["list".to_string()]),
+            ("install", vec!["list".to_string()]),
+            ("install", vec!["print".to_string(), agent_target()]),
+            ("install", vec!["list".to_string()]),
+        ]
+    );
+    let plist = fs::read_to_string(paths.plist_path()).expect("plist");
+    assert_eq!(plist, current_plist(&paths));
+    assert!(plist.contains("BRAIN_RERANK_ENABLED"));
+    fs::remove_dir_all(&root).ok();
+}
+
+fn turn_runner(
+    name: &'static str,
+    sender: std::sync::mpsc::Sender<&'static str>,
+) -> impl FnMut(&[String]) -> Result<LaunchctlResult, String> {
+    move |args: &[String]| {
+        sender.send(name).ok();
+        Ok(LaunchctlResult {
+            ok: args.first().map(String::as_str) != Some("print"),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+#[test]
+fn every_lifecycle_call_waits_for_the_one_in_progress() {
+    use std::collections::BTreeSet;
+    use std::sync::mpsc;
+    let ready = || WaitOutcome::Ready {
+        version: "1.0.0".to_string(),
+    };
+    let (sender, heard) = mpsc::channel::<&'static str>();
+    let mut roots = Vec::new();
+    let mut workers = Vec::new();
+    let turn = lifecycle_turn();
+
+    let (root, paths) = service_with_plist("turn-reload");
+    roots.push(root);
+    let mut run = turn_runner("reload", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        drop(reload_service_env(
+            &paths,
+            &mut || Some(AGENT_PID),
+            &mut run,
+            &mut || Ok(UID),
+            &mut |_expected: &str| ready(),
+        ));
+    }));
+
+    let root = temp_root("turn-install");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    roots.push(root);
+    let mut run = turn_runner("install", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        let state = KernelState::default();
+        drop(install_with_paths(
+            &paths,
+            &state,
+            true,
+            &mut || ProbeOutcome::NotRunning,
+            &mut || None,
+            &mut |_expected: &str| ready(),
+            &mut || Ok(TOKEN.to_string()),
+            &mut run,
+            UID,
+        ));
+    }));
+
+    let (root, paths) = service_with_plist("turn-uninstall");
+    roots.push(root);
+    let mut run = turn_runner("uninstall", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        drop(uninstall_with_paths(&paths, &mut run, UID));
+    }));
+
+    let (root, paths) = service_with_plist("turn-kickstart");
+    roots.push(root);
+    let mut run = turn_runner("kickstart", sender.clone());
+    workers.push(std::thread::spawn(move || {
+        drop(kickstart_service(
+            &paths,
+            &mut || Some(AGENT_PID),
+            &mut run,
+            &mut || Ok(UID),
+            &mut |_expected: &str| ready(),
+        ));
+    }));
+
+    let root = temp_root("turn-repair");
+    let paths = pin_paths(&root);
+    save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+    install_plist(
+        &paths,
+        &root.join("Old/StewardMem.app/Contents/MacOS/brain-server"),
+    );
+    roots.push(root);
+    let mut run = turn_runner("repair", sender);
+    workers.push(std::thread::spawn(move || {
+        drop(repair_service_plist(&paths, &mut run, &mut || Ok(UID)));
+    }));
+
+    std::thread::sleep(Duration::from_millis(300));
+    let early: Vec<&str> = heard.try_iter().collect();
+    drop(turn);
+    for worker in workers {
+        worker.join().expect("lifecycle worker");
+    }
+    assert!(
+        early.is_empty(),
+        "launchctl ran while another lifecycle call held its turn: {early:?}"
+    );
+    let ran: BTreeSet<&str> = heard.try_iter().collect();
+    assert_eq!(
+        ran,
+        BTreeSet::from(["install", "kickstart", "reload", "repair", "uninstall"])
+    );
+    for root in roots {
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn an_install_over_the_service_our_agent_runs_is_already_installed() {
+    use std::sync::Mutex;
+    let (root, paths) = service_with_plist("install-over-our-service");
+    rerank_on(&paths, true);
+    install_current_plist(&paths);
+    let launchd = Mutex::new(FakeLaunchd::loaded());
+    let state = KernelState::default();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || launchd.lock().expect("launchd").probe(),
+        &mut || launchd.lock().expect("launchd").listener(),
+        &mut |_expected: &str| launchd.lock().expect("launchd").wait(),
+        &mut || Ok(TOKEN.to_string()),
+        &mut |args: &[String]| Ok(launchd.lock().expect("launchd").answer("install", args)),
+        UID,
+    );
+    assert_eq!(dto.outcome, "alreadyInstalled", "dto: {dto:?}");
+    assert_eq!((dto.kind, dto.holder), (None, None));
+    assert!(!dto.stopped_app_kernel);
+    assert_eq!(
+        launchd.lock().expect("launchd").calls,
+        vec![
+            ("install", vec!["list".to_string()]),
+            ("install", vec!["print".to_string(), agent_target()]),
+            ("install", vec!["list".to_string()]),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(paths.plist_path()).expect("plist"),
+        current_plist(&paths)
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_install_refuses_a_listener_our_agent_does_not_own() {
+    let listed = |rows: &str| format!("PID\tStatus\tLabel\n{rows}");
+    let cases: Vec<(&str, Option<u32>, bool, String)> = vec![
+        (
+            "listener unknown",
+            None,
+            true,
+            listed(&format!("7\t0\t{SERVICE_LABEL}\n")),
+        ),
+        (
+            "agent not running",
+            Some(7),
+            true,
+            listed(&format!("-\t0\t{SERVICE_LABEL}\n")),
+        ),
+        (
+            "another pid",
+            Some(7),
+            true,
+            listed(&format!("8\t0\t{SERVICE_LABEL}\n")),
+        ),
+        (
+            "another label",
+            Some(7),
+            true,
+            listed("7\t0\tcom.brain.server\n"),
+        ),
+        (
+            "a longer label",
+            Some(7),
+            true,
+            listed(&format!("7\t0\t{SERVICE_LABEL}.extra\n")),
+        ),
+        ("list refused", Some(7), false, String::new()),
+    ];
+    for (case, listener, list_ok, stdout) in cases {
+        let (root, paths) = service_with_plist("install-not-ours");
+        let before = fs::read(paths.plist_path()).expect("plist");
+        let state = KernelState::default();
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut waits = 0;
+        let dto = install_with_paths(
+            &paths,
+            &state,
+            true,
+            &mut || {
+                ProbeOutcome::Probe(Probe {
+                    api_version: "1.0.0".to_string(),
+                    body_version: "1.0.0".to_string(),
+                })
+            },
+            &mut || listener,
+            &mut |_expected: &str| {
+                waits += 1;
+                WaitOutcome::Ready {
+                    version: "1.0.0".to_string(),
+                }
+            },
+            &mut || Ok(TOKEN.to_string()),
+            &mut |args: &[String]| {
+                calls.push(args.to_vec());
+                Ok(LaunchctlResult {
+                    ok: list_ok,
+                    stdout: stdout.clone(),
+                    stderr: String::new(),
+                })
+            },
+            UID,
+        );
+        assert_eq!(dto.outcome, "refused", "{case}: {dto:?}");
+        assert_eq!(dto.kind.as_deref(), Some("portHeld"), "{case}");
+        assert!(
+            dto.holder
+                .as_deref()
+                .is_some_and(|holder| holder.contains("not started by this app")),
+            "{case}: {dto:?}"
+        );
+        assert_eq!(
+            fs::read(paths.plist_path()).expect("plist"),
+            before,
+            "{case}"
+        );
+        assert!(!paths.service_root.join(AUTH_FILE).exists(), "{case}");
+        let expected: Vec<Vec<String>> = if listener.is_some() {
+            vec![vec!["list".to_string()]]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(calls, expected, "{case}");
+        assert_eq!(waits, 0, "{case}");
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn an_install_that_finds_our_agent_loaded_waits_for_it_to_answer() {
+    let outcomes = [
+        (
+            WaitOutcome::Timeout {
+                waited_ms: 30_000,
+                last: "no response".to_string(),
+            },
+            "serviceDidNotAnswer",
+        ),
+        (
+            WaitOutcome::Refused(ContractError::VersionMismatch {
+                expected: "1.0.0".to_string(),
+                observed: "0.9.0".to_string(),
+            }),
+            "versionMismatch",
+        ),
+    ];
+    for (outcome, kind) in outcomes {
+        let root = temp_root("install-loaded-silent");
+        let paths = pin_paths(&root);
+        grant_consent(&paths.config_dir);
+        seal_provenance(&paths.resource_dir, "1.0.0");
+        fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
+        fs::write(paths.plist_path(), current_plist(&paths)).expect("plist");
+        crate::proof::prepare_key(&paths.service_root).expect("the proof key");
+        let state = KernelState::default();
+        let mut recorder = Recorder {
+            calls: Vec::new(),
+            ok: true,
+            print_ok: true,
+            agent: None,
+        };
+        let mut outcome = Some(outcome);
+        let mut expected_versions = Vec::new();
+        let dto = install_with_paths(
+            &paths,
+            &state,
+            true,
+            &mut || ProbeOutcome::NotRunning,
+            &mut || None,
+            &mut |expected: &str| {
+                expected_versions.push(expected.to_string());
+                outcome.take().expect("one wait")
+            },
+            &mut || Ok(TOKEN.to_string()),
+            &mut |args: &[String]| recorder.run(args),
+            UID,
+        );
+        assert_eq!(dto.outcome, "refused", "{kind}: {dto:?}");
+        assert_eq!(dto.kind.as_deref(), Some(kind));
+        assert_eq!(expected_versions, ["1.0.0"], "{kind}");
+        let mut expected_calls = vec![vec!["print".to_string(), agent_target()]];
+        if kind == "serviceDidNotAnswer" {
+            expected_calls.push(vec!["list".to_string()]);
+        }
+        assert_eq!(
+            recorder.calls, expected_calls,
+            "{kind}: an agent this call did not start is never booted out"
+        );
+        if kind == "versionMismatch" {
+            assert_eq!(dto.expected.as_deref(), Some("1.0.0"));
+            assert_eq!(dto.observed.as_deref(), Some("0.9.0"));
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn an_install_that_finds_our_agent_still_loading_is_starting() {
+    let root = temp_root("install-loaded-loading");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    fs::create_dir_all(&paths.launch_agents_dir).expect("launch agents dir");
+    fs::write(paths.plist_path(), current_plist(&paths)).expect("plist");
+    crate::proof::prepare_key(&paths.service_root).expect("the proof key");
+    let state = KernelState::default();
+    let mut launchd = FakeLaunchd::loaded();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || ProbeOutcome::NotRunning,
+        &mut || None,
+        &mut |_expected: &str| WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        },
+        &mut || Ok(TOKEN.to_string()),
+        &mut |args: &[String]| Ok(launchd.answer("install", args)),
+        UID,
+    );
+    assert_eq!(dto.outcome, "starting", "{dto:?}");
+    assert_eq!((dto.kind, dto.error), (None, None));
+    let calls: Vec<Vec<String>> = launchd.calls.iter().map(|(_, call)| call.clone()).collect();
+    assert_eq!(
+        calls,
+        vec![
+            vec!["print".to_string(), agent_target()],
+            vec!["list".to_string()]
+        ]
+    );
+    assert!(launchd.loaded);
+    fs::remove_dir_all(&root).ok();
+}
+
+fn install_over_a_changed_plist(name: &str, wait: WaitOutcome) -> (InstallDto, Vec<String>) {
+    let (root, paths) = service_with_plist(name);
+    rerank_on(&paths, true);
+    let launchd = std::sync::Mutex::new(FakeLaunchd::loaded());
+    let probe = launchd.lock().expect("launchd").probe();
+    let mut wait = Some(wait);
+    let state = KernelState::default();
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || probe.clone(),
+        &mut || launchd.lock().expect("launchd").listener(),
+        &mut |_expected: &str| wait.take().expect("one wait"),
+        &mut || Ok(TOKEN.to_string()),
+        &mut |args: &[String]| Ok(launchd.lock().expect("launchd").answer("install", args)),
+        UID,
+    );
+    assert_eq!(
+        fs::read_to_string(paths.plist_path()).expect("plist"),
+        current_plist(&paths),
+        "{name}"
+    );
+    fs::remove_dir_all(&root).ok();
+    let verbs = launchd
+        .into_inner()
+        .expect("launchd")
+        .calls
+        .iter()
+        .map(|(_, call)| call[0].clone())
+        .collect();
+    (dto, verbs)
+}
+
+/// An install over our running service whose plist differs from the one
+/// this app writes rewrites it and reloads the agent, so the new settings
+/// run instead of waiting for a reboot.
+#[test]
+fn an_install_over_our_running_service_with_a_changed_plist_reloads_it() {
+    let (dto, verbs) = install_over_a_changed_plist(
+        "install-drift",
+        WaitOutcome::Ready {
+            version: "1.0.0".to_string(),
+        },
+    );
+    assert_eq!(dto.outcome, "alreadyInstalled", "{dto:?}");
+    assert_eq!(
+        verbs,
+        ["list", "print", "bootout", "print", "bootstrap", "list"]
+    );
+}
+
+/// The reload is this call's own start, so a reloaded agent that serves
+/// another version is booted out, as a fresh install's would be.
+#[test]
+fn an_install_whose_reloaded_agent_serves_another_version_boots_it_out() {
+    let (dto, verbs) = install_over_a_changed_plist(
+        "install-drift-mismatch",
+        WaitOutcome::Refused(ContractError::VersionMismatch {
+            expected: "1.0.0".to_string(),
+            observed: "0.9.0".to_string(),
+        }),
+    );
+    assert_eq!(dto.kind.as_deref(), Some("versionMismatch"), "{dto:?}");
+    assert_eq!(
+        verbs,
+        ["list", "print", "bootout", "print", "bootstrap", "bootout"]
+    );
+}
+
+/// Every install answer names the service's own data folder, so a refusal
+/// shown in the service posture points at `.../service`, never at the app
+/// kernel's folder.
+#[test]
+fn every_install_answer_names_the_service_data_folder() {
+    let waits = [
+        Some(WaitOutcome::Ready {
+            version: "1.0.0".to_string(),
+        }),
+        Some(WaitOutcome::Timeout {
+            waited_ms: 60_000,
+            last: "no response".to_string(),
+        }),
+        None,
+    ];
+    for wait in waits {
+        let root = temp_root("install-data-root");
+        let paths = pin_paths(&root);
+        let consent = wait.is_some();
+        grant_consent(&paths.config_dir);
+        seal_provenance(&paths.resource_dir, "1.0.0");
+        let state = KernelState::default();
+        let mut launchd = FakeLaunchd::unloaded();
+        let mut wait = wait;
+        let dto = install_with_paths(
+            &paths,
+            &state,
+            consent,
+            &mut || ProbeOutcome::NotRunning,
+            &mut || None,
+            &mut |_expected: &str| wait.take().expect("one wait"),
+            &mut || Ok(TOKEN.to_string()),
+            &mut |args: &[String]| Ok(launchd.answer("install", args)),
+            UID,
+        );
+        assert_eq!(
+            dto.data_root.as_deref(),
+            Some(paths.service_root.display().to_string().as_str()),
+            "{dto:?}"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn the_pid_readers_take_exactly_one_answer_and_stay_bounded() {
+    assert_eq!(sole_pid("4242\n"), Some(4242));
+    assert_eq!(sole_pid("4242\n4242\n"), Some(4242));
+    assert_eq!(sole_pid(""), None);
+    assert_eq!(sole_pid("4242\n4243\n"), None);
+    assert_eq!(sole_pid("4242\nnot a pid\n"), None);
+    assert_eq!(sole_pid("-1\n"), None);
+    assert_eq!(sole_pid(&"4242\n".repeat(20_000)), None);
+
+    let row = |pid: &str, label: &str| {
+        format!("PID\tStatus\tLabel\n1\t0\tcom.apple.other\n{pid}\t-15\t{label}\n")
+    };
+    assert_eq!(
+        listed_pid(&row("4242", SERVICE_LABEL), SERVICE_LABEL),
+        Some(4242)
+    );
+    assert_eq!(listed_pid(&row("-", SERVICE_LABEL), SERVICE_LABEL), None);
+    assert_eq!(
+        listed_pid(&row("4242", "com.brain.server"), SERVICE_LABEL),
+        None
+    );
+    assert_eq!(
+        listed_pid(
+            &row("4242", &format!("{SERVICE_LABEL} extra")),
+            SERVICE_LABEL
+        ),
+        None
+    );
+    assert_eq!(
+        listed_pid(&row("4242", &format!("x{SERVICE_LABEL}")), SERVICE_LABEL),
+        None
+    );
+    assert_eq!(listed_pid("", SERVICE_LABEL), None);
+    let long = format!(
+        "{}4242\t0\t{SERVICE_LABEL}\n",
+        "1\t0\tcom.apple.other\n".repeat(20_000)
+    );
+    assert_eq!(listed_pid(&long, SERVICE_LABEL), None);
+}
+
+/// The kernel drains until its last connection closes, and the app's own
+/// event stream is one, so a bootout can take longer than a few seconds.
+/// The reload waits it out and starts the agent again instead of leaving
+/// no service behind.
+#[test]
+fn a_rerank_restart_waits_out_a_slow_bootout_and_starts_the_agent_again() {
+    let (root, paths) = service_with_plist("slow-bootout");
+    rerank_on(&paths, true);
+    let mut loaded = true;
+    let mut draining = 30;
+    let mut verbs = Vec::new();
+    let reload = reload_service_env(
+        &paths,
+        &mut || Some(AGENT_PID),
+        &mut |args: &[String]| {
+            let verb = args.first().cloned().unwrap_or_default();
+            verbs.push(verb.clone());
+            let ok = match verb.as_str() {
+                "print" if loaded && draining > 0 => {
+                    draining -= 1;
+                    true
+                }
+                "print" => false,
+                "bootstrap" => {
+                    loaded = true;
+                    true
+                }
+                _ => true,
+            };
+            let stdout = if verb == "list" {
+                format!("PID\tStatus\tLabel\n{AGENT_PID}\t0\t{SERVICE_LABEL}\n")
+            } else {
+                String::new()
+            };
+            Ok(LaunchctlResult {
+                ok,
+                stdout,
+                stderr: String::new(),
+            })
+        },
+        &mut || Ok(UID),
+        &mut |_expected: &str| WaitOutcome::Ready {
+            version: "1.0.0".to_string(),
+        },
+    );
+    assert_eq!(
+        reload,
+        EnvReload::Answered {
+            version: "1.0.0".to_string()
+        }
+    );
+    assert_eq!(verbs.iter().filter(|verb| *verb == "bootstrap").count(), 1);
+    fs::remove_dir_all(&root).ok();
+}
+
+/// A bootout launchd accepted still completes after the wait gives up, and
+/// nothing starts the agent again: that is a stopped service, never a saved
+/// choice with the old service still running. A bootout that never ran
+/// leaves the old service as it was.
+#[test]
+fn a_reload_whose_bootout_outlasts_the_wait_is_stopped_not_saved() {
+    assert_eq!(
+        unreloaded(ServiceError::AgentStillRunning),
+        EnvReload::Stopped(ServiceError::AgentStillRunning)
+    );
+    let refused = ServiceError::Launchctl {
+        verb: "bootout".to_string(),
+        stderr: "could not exec /bin/launchctl".to_string(),
+    };
+    assert_eq!(unreloaded(refused.clone()), EnvReload::NotReloaded(refused));
+}
+
+const OTHER_KERNEL_PID: u32 = 999;
+
+fn ready() -> WaitOutcome {
+    WaitOutcome::Ready {
+        version: "1.0.0".to_string(),
+    }
+}
+
+fn names_another_process(error: &ServiceError) {
+    let ServiceError::PortHeld { holder } = error else {
+        panic!("another process answering is a held port: {error:?}");
+    };
+    assert!(holder.contains("999"), "the holder is named: {holder}");
+}
+
+/// Another kernel of the sealed version on the port (an operator's own
+/// service, say) is not our agent answering. The folder restart says so
+/// instead of reporting a restart that did not happen.
+#[test]
+fn a_kickstart_answered_by_another_process_is_not_a_restart() {
+    let (root, paths) = service_with_plist("kickstart-other-kernel");
+    let mut launchd = FakeLaunchd::loaded();
+    let restarted = kickstart_service(
+        &paths,
+        &mut || Some(OTHER_KERNEL_PID),
+        &mut |args: &[String]| Ok(launchd.answer("kickstart", args)),
+        &mut || Ok(UID),
+        &mut |_expected: &str| ready(),
+    );
+    names_another_process(&restarted.expect_err("not our agent"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_rerank_restart_answered_by_another_process_is_not_applied() {
+    let (root, paths) = service_with_plist("reload-other-kernel");
+    rerank_on(&paths, true);
+    let mut launchd = FakeLaunchd::loaded();
+    let reload = reload_service_env(
+        &paths,
+        &mut || Some(OTHER_KERNEL_PID),
+        &mut |args: &[String]| Ok(launchd.answer("reload", args)),
+        &mut || Ok(UID),
+        &mut |_expected: &str| ready(),
+    );
+    let EnvReload::Unanswered(error) = reload else {
+        panic!("not our agent: {reload:?}");
+    };
+    names_another_process(&error);
+    assert!(launchd.loaded, "our agent is left loaded");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_install_answered_by_another_process_is_refused_and_leaves_our_agent() {
+    let root = temp_root("install-other-kernel");
+    let paths = pin_paths(&root);
+    grant_consent(&paths.config_dir);
+    seal_provenance(&paths.resource_dir, "1.0.0");
+    let state = KernelState::default();
+    let mut launchd = FakeLaunchd::unloaded();
+    let mut token = || Ok(TOKEN.to_string());
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || ProbeOutcome::NotRunning,
+        &mut || Some(OTHER_KERNEL_PID),
+        &mut |_expected: &str| ready(),
+        &mut token,
+        &mut |args: &[String]| Ok(launchd.answer("install", args)),
+        UID,
+    );
+    assert_eq!(dto.outcome, "refused", "dto: {dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("portHeld"), "dto: {dto:?}");
+    assert!(
+        dto.holder
+            .as_deref()
+            .is_some_and(|holder| holder.contains("999")),
+        "dto: {dto:?}"
+    );
+    let verbs: Vec<&str> = launchd
+        .calls
+        .iter()
+        .filter_map(|(_, call)| call.first().map(String::as_str))
+        .collect();
+    assert!(!verbs.contains(&"bootout"), "calls: {verbs:?}");
+    fs::remove_dir_all(&root).ok();
+}
+
+fn timed_out() -> WaitOutcome {
+    WaitOutcome::Timeout {
+        waited_ms: 60_000,
+        last: "no response".to_string(),
+    }
+}
+
+fn listing(row: String) -> impl FnMut(&[String]) -> Result<LaunchctlResult, String> {
+    move |args: &[String]| {
+        let stdout = if args.first().map(String::as_str) == Some("list") {
+            format!("PID\tStatus\tLabel\n{row}\n")
+        } else {
+            String::new()
+        };
+        Ok(LaunchctlResult {
+            ok: args.first().map(String::as_str) != Some("print"),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+/// An agent in a crash loop, caught at a moment when launchd has started it
+/// again, has a pid beside the last run's failed exit (an error exit, or an
+/// abort). That is not a kernel that is still loading. A pid beside 0 (it
+/// never exited) or beside our own stop or kickstart (-15, -9) is.
+#[test]
+fn an_agent_in_a_crash_loop_is_not_starting() {
+    let (root, paths) = service_with_plist("crash-loop");
+    for status in ["1", "-6", "78"] {
+        let row = format!("{AGENT_PID}\t{status}\t{SERVICE_LABEL}");
+        let restarted = kickstart_service(
+            &paths,
+            &mut || None,
+            &mut listing(row.clone()),
+            &mut || Ok(UID),
+            &mut |_expected: &str| timed_out(),
+        );
+        assert!(
+            !matches!(restarted, Ok(Started::Starting { .. })),
+            "status {status}: {restarted:?}"
+        );
+        let reload = reload_service_env(
+            &paths,
+            &mut || None,
+            &mut listing(row),
+            &mut || Ok(UID),
+            &mut |_expected: &str| timed_out(),
+        );
+        assert!(
+            matches!(reload, EnvReload::Unanswered(_)),
+            "status {status}: {reload:?}"
+        );
+    }
+    for status in ["0", "-9", "-15"] {
+        let row = format!("{AGENT_PID}\t{status}\t{SERVICE_LABEL}");
+        let restarted = kickstart_service(
+            &paths,
+            &mut || None,
+            &mut listing(row),
+            &mut || Ok(UID),
+            &mut |_expected: &str| timed_out(),
+        );
+        assert_eq!(
+            restarted,
+            Ok(Started::Starting { waited_ms: 60_000 }),
+            "status {status}"
+        );
+    }
+    fs::remove_dir_all(&root).ok();
+}
+
+/// `launchctl list` on macOS 27.3, as a VM printed it: the app's own row
+/// (`application.com.stewardmem.shell.<n>.<n>`) shares the prefix with the
+/// service's label. Only the exact third column names our agent.
+#[test]
+fn the_apps_own_launchctl_row_never_names_the_service() {
+    let app_row = "455\t0\tapplication.com.stewardmem.shell.113602.113620";
+    let ours = "543\t0\tcom.stewardmem.shell.service";
+    let both = format!("PID\tStatus\tLabel\n{app_row}\n{ours}\n");
+    assert_eq!(listed_pid(&both, SERVICE_LABEL), Some(543));
+    assert_eq!(listed_status(&both, SERVICE_LABEL), Some(0));
+    let app_only = format!("PID\tStatus\tLabel\n{app_row}\n");
+    assert_eq!(listed_pid(&app_only, SERVICE_LABEL), None);
+    assert_eq!(listed_status(&app_only, SERVICE_LABEL), None);
+    let app_after = format!(
+        "PID\tStatus\tLabel\n{ours}\n967\t0\tapplication.com.stewardmem.shell.113602.113620\n"
+    );
+    assert_eq!(listed_pid(&app_after, SERVICE_LABEL), Some(543));
+}
+
+#[test]
+fn no_swapped_kernel_is_given_to_the_background_service() {
+    let (root, sealed) = service_with_plist("swapped-kernel");
+    let paths = ServicePaths {
+        vouch: crate::signature_pins::swapped,
+        ..sealed
+    };
+    let before = fs::read(paths.plist_path()).expect("plist");
+    let mismatch = "sidecar_signature_mismatch";
+    let mut recorder = Recorder::serving();
+    let mut run = |args: &[String]| recorder.run(args);
+    let mut uid = || panic!("a refused kernel needs no uid");
+    let mut wait = |_: &str| panic!("a refused kernel is not waited for");
+    let state = crate::sidecar_pins::held_child("sleep 30").0;
+    let dto = install_with_paths(
+        &paths,
+        &state,
+        true,
+        &mut || ProbeOutcome::NotRunning,
+        &mut || None,
+        &mut wait,
+        &mut || panic!("a refused kernel gets no token"),
+        &mut run,
+        UID,
+    );
+    assert_eq!(dto.outcome, "refused");
+    assert_eq!(dto.kind.as_deref(), Some(mismatch));
+    let told = dto.error.expect("a reason");
+    assert!(told.contains("brain-server"), "{told}");
+    assert!(
+        sidecar::child_alive(&state),
+        "the app's own kernel keeps running"
+    );
+    let kind = |error: ServiceError| error.kind();
+    assert_eq!(
+        repair_service_plist(&paths, &mut run, &mut uid).map_err(kind),
+        Err(mismatch)
+    );
+    assert_eq!(
+        kickstart_service(&paths, &mut || None, &mut run, &mut uid, &mut wait).map_err(kind),
+        Err(mismatch)
+    );
+    let reloaded = reload_service_env(&paths, &mut || None, &mut run, &mut uid, &mut wait);
+    let EnvReload::Unchanged(error) = reloaded else {
+        panic!("a refused kernel is not reloaded: {reloaded:?}");
+    };
+    assert_eq!(error.kind(), mismatch);
+    sidecar::shutdown(&state);
+    assert!(recorder.calls.is_empty(), "calls: {:?}", recorder.calls);
+    assert_eq!(fs::read(paths.plist_path()).expect("plist"), before);
+    assert!(!paths.service_root.exists());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_search_models_answer_reloads_a_service_once_and_only_when_it_must() {
+    for whole in [true, false] {
+        let root = temp_root("search-model-plist");
+        let paths = pin_paths(&root);
+        if !whole {
+            fs::remove_dir_all(hub_in(&root.join("home"))).expect("no model");
+        }
+        save_posture(&paths.config_dir, &Posture::BackgroundService).expect("posture");
+        crate::proof::prepare_key(&paths.service_root).expect("key");
+        let earlier = install_plist(&paths, &paths.sidecar);
+        let launch = || {
+            let mut recorder = Recorder::always_ok();
+            let repaired = repair_service_plist(
+                &paths,
+                &mut |args: &[String]| recorder.run(args),
+                &mut || Ok(UID),
+            );
+            let held = fs::read_to_string(paths.plist_path())
+                .expect("plist")
+                .contains("<key>BRAIN_MODEL_DOWNLOAD</key>\n        <string>off</string>");
+            let reloads = recorder
+                .calls
+                .iter()
+                .filter(|call| call.first().is_some_and(|verb| verb == "bootstrap"))
+                .count();
+            (matches!(repaired, Ok(PlistRepair::Current)), reloads, held)
+        };
+        if whole {
+            assert_eq!(launch(), (true, 0, false), "it works, so it is left alone");
+            assert_eq!(fs::read(paths.plist_path()).expect("plist"), earlier);
+        } else {
+            assert_eq!(launch(), (false, 1, true), "the key goes in once");
+            assert_eq!(launch(), (true, 0, true));
+        }
+        let marker = paths.config_dir.join(crate::search_model::MARKER);
+        crate::choice::store(&marker, true).expect("yes");
+        assert_eq!(launch(), (whole, usize::from(!whole), false), "{whole}");
+        assert_eq!(launch(), (true, 0, false), "{whole}");
+        fs::remove_dir_all(&root).ok();
+    }
 }

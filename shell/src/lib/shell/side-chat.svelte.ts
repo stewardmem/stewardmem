@@ -11,11 +11,11 @@ interface SideChat {
 	readonly context: string;
 }
 
-let open = $state<SideChat | null>(null);
+let open = $state<SideChat | 'terminal' | null>(null);
 
 /** The open side chat, or `null` while it is closed. */
 export function sideChat(): SideChat | null {
-	return open;
+	return open === 'terminal' ? null : open;
 }
 
 export function openSideChat(key: string, context: string): void {
@@ -23,5 +23,14 @@ export function openSideChat(key: string, context: string): void {
 }
 
 export function closeSideChat(): void {
-	open = null;
+	if (open !== 'terminal') open = null;
+}
+
+export function terminalShown(): boolean {
+	return open === 'terminal';
+}
+
+export function showTerminal(shown: boolean): void {
+	if (shown) open = 'terminal';
+	else if (open === 'terminal') open = null;
 }

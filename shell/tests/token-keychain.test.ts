@@ -19,6 +19,9 @@ vi.mock('$app/state', () => ({
 // (III-3 §4.7) — never the token.
 const keychain = vi.hoisted(() => ({
 	stored: null as string | null,
+	channel: 'direct',
+	withheld: false,
+	setByPerson: false,
 	rotation: null as {
 		kernelSynced: boolean;
 		dataRootMissing: boolean;
@@ -50,11 +53,22 @@ vi.mock('#lib/api/audit.js', () => ({
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: { token?: string }) => {
-		if (command === 'kernel_token') return keychain.stored;
+		if (command === 'kernel_proven') return true;
+		if (command === 'kernel_token') {
+			if (keychain.withheld) throw 'kernel_unproven';
+			return keychain.stored;
+		}
 		if (command === 'store_kernel_token') {
 			keychain.stored = args?.token ?? null;
+			keychain.setByPerson = true;
 			return keychain.rotation;
 		}
+		if (command === 'rotate_kernel_token') {
+			keychain.stored = 'made-by-the-core';
+			return keychain.rotation;
+		}
+		if (command === 'build_channel') return keychain.channel;
+		if (command === 'token_set_by_person') return keychain.stored !== null && keychain.setByPerson;
 		if (command === 'clear_kernel_token') {
 			keychain.stored = null;
 			return null;
@@ -82,6 +96,7 @@ vi.mock('@tauri-apps/api/app', () => ({
 import { invoke } from '@tauri-apps/api/core';
 import { authHeaders, hasBearer, setBearer } from '../src/lib/api/token';
 import { bootstrapToken } from '../src/lib/api/bootstrap';
+import en from '../src/lib/i18n/en.json';
 import { shellRoot } from './fixtures';
 import SettingsPageHost from './SettingsPageHost.svelte';
 import SettingsInFrameHost from './SettingsInFrameHost.svelte';
@@ -120,6 +135,9 @@ function consoleSink(): { calls: string[]; restore: () => void } {
 beforeEach(() => {
 	setTauri();
 	keychain.stored = null;
+	keychain.channel = 'direct';
+	keychain.withheld = false;
+	keychain.setByPerson = false;
 	keychain.rotation = null;
 	setBearer(null);
 	vi.clearAllMocks();
@@ -163,6 +181,17 @@ test('the_bootstrap_reads_the_keychain_command_and_never_stores_it', async () =>
 		consoleSpy.restore();
 		storage.mockRestore();
 	}
+});
+
+test('a_token_withheld_from_a_kernel_that_is_not_ours_still_reads_as_configured', async () => {
+	keychain.stored = SENTINEL;
+	keychain.withheld = true;
+	const user = userEvent.setup();
+	render(SettingsInFrameHost);
+	await user.click(screen.getByRole('button', { name: 'Advanced' }));
+	expect(await screen.findByText('A kernel token is configured.')).toBeTruthy();
+	expect(hasBearer(), 'the page itself holds none').toBe(false);
+	expect(document.body.textContent).not.toContain(SENTINEL);
 });
 
 /**
@@ -212,6 +241,33 @@ test('the_settings_saves_to_the_keychain_and_clears_it', async () => {
 	});
 });
 
+test('clear_is_offered_only_for_a_token_a_person_set', async () => {
+	keychain.stored = 'made-by-the-app';
+	const user = userEvent.setup();
+	render(SettingsPageHost);
+	await user.click(screen.getByRole('button', { name: 'Advanced' }));
+	await screen.findByText(en['settings.token.status.configured']);
+	await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('token_set_by_person', undefined));
+	expect(screen.queryByRole('button', { name: en['settings.token.clear'] })).toBeNull();
+
+	await user.click(screen.getByRole('button', { name: en['settings.token.save'] }));
+	expect(await screen.findByText(en['settings.token.empty'])).toBeTruthy();
+	await user.type(screen.getByLabelText(en['settings.token.label']), SENTINEL);
+	await user.click(screen.getByRole('button', { name: en['settings.token.save'] }));
+	await user.click(await screen.findByRole('button', { name: en['settings.token.clear'] }));
+	await screen.findByText(en['settings.token.status.anonymous']);
+	expect(screen.queryByRole('button', { name: en['settings.token.clear'] })).toBeNull();
+});
+
+test('a_mac_with_no_token_is_not_told_the_kernel_takes_anyone', () => {
+	for (const locale of ['en', 'nl', 'de', 'fr', 'es']) {
+		const catalog = JSON.parse(readFileSync(join(shellRoot, `src/lib/i18n/${locale}.json`), 'utf8'));
+		expect(catalog['settings.token.status.anonymous'], locale).toContain('StewardMem');
+		expect(catalog['settings.token.status.anonymous'], locale).not.toMatch(/auth?en/i);
+		expect(catalog['settings.token.empty'], locale).not.toMatch(/clear|wis|lösch|effac|borr/i);
+	}
+});
+
 /**
  * III-3 §4.7 — the Settings save must say what happened to the RUNNING
  * kernel. The keychain always holds the token, but a running kernel reads
@@ -253,6 +309,28 @@ test('a_rotation_that_failed_is_not_reported_as_saved', async () => {
 		await screen.findByText(/the running kernel was not updated/)
 	).toBeTruthy();
 	expect(screen.queryByText('Token saved to the login keychain.')).toBeNull();
+});
+
+test('the_store_edition_makes_its_own_token_and_takes_none', async () => {
+	keychain.channel = 'mas';
+	keychain.rotation = { kernelSynced: true, dataRootMissing: false, error: null };
+	const user = userEvent.setup();
+	render(SettingsPageHost);
+	await user.click(screen.getByRole('button', { name: 'Advanced' }));
+	const renew = await screen.findByRole('button', { name: en['settings.token.rotate'] });
+	screen.getByText(en['settings.token.rotate.hint']);
+	expect(screen.queryByLabelText(en['settings.token.label'])).toBeNull();
+	expect(screen.queryByRole('button', { name: en['settings.token.save'] })).toBeNull();
+	expect(screen.queryByRole('button', { name: en['settings.token.clear'] })).toBeNull();
+
+	await user.click(renew);
+	expect(await screen.findByText(en['settings.token.rotated'])).toBeTruthy();
+	const calls = vi.mocked(invoke).mock.calls;
+	expect(calls.filter(([command]) => command === 'rotate_kernel_token')).toEqual([
+		['rotate_kernel_token', undefined]
+	]);
+	expect(calls.some(([command]) => command === 'store_kernel_token')).toBe(false);
+	expect(authHeaders()['Authorization']).toBe('Bearer made-by-the-core');
 });
 
 /**

@@ -104,14 +104,16 @@ pub(crate) fn store_procedure(
     // a transition and its evidence commit or roll back together. One row
     // per write (the step count in the detail); identifiers only, never
     // caller content.
-    crate::audit::record(
+    crate::audit::record_tenant_checked(
         tx,
         crate::audit::AuditKind::Procedure,
         owner.as_deref().unwrap_or("operator"),
         &root_id.to_string(),
         crate::audit::AuditStatus::Ok,
         &format!("steps:{}", steps.len()),
-    );
+        crate::audit::DEFAULT_TENANT,
+    )
+    .map_err(|e| ProcedureError::Storage(format!("procedure not audited: {e}")))?;
     // flag the root if the screen quarantined. Excluded from
     // recall via `WHERE flagged = 0`, KG edges skipped below.
     let root_flagged = crate::screen::flag_if_quarantined(tx, root_id, root_quarantine)

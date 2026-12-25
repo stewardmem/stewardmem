@@ -15,6 +15,8 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/ump/capabilities", get(handlers::ump_ops::capabilities))
         .route("/ump/remember", post(handlers::ump_ops::remember))
         .route("/ump/memory/{id}", get(handlers::ump_ops::get_memory))
+        .route("/ump/manifest", get(handlers::ump_file::list_manifest))
+        .route("/ump/file/{id}", get(handlers::ump_file::read_file))
         .route("/ump/recall", post(handlers::ump_ops::recall))
         .route("/ump/revise", post(handlers::ump_ops::revise))
         .route("/ump/forget", post(handlers::ump_ops::forget))

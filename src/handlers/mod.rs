@@ -42,9 +42,11 @@ pub mod forget;
 pub mod frontend;
 pub mod gate;
 pub mod govern;
+pub mod grants;
 pub mod hand_down;
 pub mod holds;
 pub mod ingest;
+pub mod jobs;
 pub mod kappa;
 pub mod kcs;
 pub mod legal;
@@ -65,6 +67,7 @@ pub mod sources;
 pub mod suggest;
 pub mod transfers;
 pub mod ump;
+pub mod ump_file;
 pub mod ump_ops;
 pub mod valet;
 pub mod verify;
@@ -404,6 +407,15 @@ impl HandlerError {
             inner: ApiError::new("model_not_ready", message.into()),
         }
     }
+    pub(crate) fn no_embedding(model: &dyn crate::embed::Embedder) -> Self {
+        model
+            .model_error()
+            .filter(|reason| reason.contains(crate::embed::DOWNLOAD_NOT_ALLOWED))
+            .map_or_else(
+                || Self::internal("embedding generation failed"),
+                Self::model_not_ready,
+            )
+    }
     /// HTTP 507 — new ingests are refused because the server
     /// is over its capacity envelope. Read routes (`/search`, `/recall`, `/get`)
     /// never return this; an over-capacity brain still answers.
@@ -692,10 +704,11 @@ const AGENT_PRESET_ROLE: &str = "agent";
 /// `BRAIN_WRITE_POSTURE` — the agent class (the human-promotion invariant,
 /// via [`agent_class`]) and, since C3, the `advisor` (plan 28 §3.3's finance
 /// refusal made structural: no write path of the vertical bypasses the
-/// review queue). A role here is NOT the machine class: `agent_class` stays
+/// review queue), and the `surface` (what Shortcuts or Siri saves is proposed,
+/// never filed). A role here is NOT the machine class: `agent_class` stays
 /// agent-only, so the taint-label and consolidate refusals keep their
 /// machine semantics.
-const REVIEW_POSTURE_ROLES: &[&str] = &[AGENT_PRESET_ROLE, "advisor"];
+const REVIEW_POSTURE_ROLES: &[&str] = &[AGENT_PRESET_ROLE, "advisor", "surface"];
 
 /// The write posture that applies to THIS principal.
 ///

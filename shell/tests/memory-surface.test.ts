@@ -234,6 +234,18 @@ test('M4 an empty draft is refused locally and a kernel refusal is named', async
 	expect(screen.queryByTestId('memory-add-filed')).toBeNull();
 });
 
+test('M4 a save refused for want of the search model says so in words', async () => {
+	serveMemory(() => jsonResponse({ error: { code: 'model_not_ready', message: 'raw' } }, 503));
+	const user = await renderMemory();
+	await user.click(screen.getByTestId('memory-add'));
+	const dialog = await screen.findByRole('dialog');
+	await user.type(within(dialog).getByTestId('memory-add-content'), 'something');
+	await user.click(within(dialog).getByTestId('memory-add-submit'));
+	const said = await within(dialog).findByRole('alert');
+	expect(said.textContent).toContain('the search model is not ready');
+	expect(said.textContent).not.toMatch(/503|model_not_ready|raw/);
+});
+
 test('M5 the status context states what is on screen and clears on the way out', async () => {
 	serveMemory();
 	const user = await renderMemory();

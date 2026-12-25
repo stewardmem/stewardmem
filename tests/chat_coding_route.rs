@@ -261,6 +261,7 @@ async fn app_state() -> std::sync::Arc<brain_server::AppState> {
         oidc_config: brain_server::handlers::well_known::OidcConfig::unconfigured(),
         ump_events: tokio::sync::broadcast::channel(brain_server::config::UMP_EVENT_BUFFER).0,
         alert_events: tokio::sync::broadcast::channel(brain_server::config::ALERT_EVENT_BUFFER).0,
+        job_events: tokio::sync::broadcast::channel(brain_server::config::JOB_EVENT_BUFFER).0,
         alert_seq: std::sync::atomic::AtomicU64::new(0),
         chain_watch: brain_server::alert::ChainWatchState::default(),
         concurrency: &brain_server::concurrency::CONCURRENCY,
@@ -307,6 +308,44 @@ async fn post_run(
     (status, events, json)
 }
 
+fn point_at(projects: &str, engine: std::net::SocketAddr) {
+    unsafe {
+        std::env::set_var("BRAIN_CODING_PROJECTS", projects);
+        std::env::set_var("BRAIN_CODER_WIRE", "openai-completions");
+        std::env::set_var(
+            "BRAIN_CODER_BASE_URL",
+            format!("http://127.0.0.1:{}", engine.port()),
+        );
+        std::env::set_var("BRAIN_CODER_MODEL", "stub-engine");
+        std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1");
+    }
+}
+
+fn run_request(session: &str) -> Request<Body> {
+    let body =
+        serde_json::json!({"session": session, "project": "proj", "objective": "write note.txt"});
+    Request::builder()
+        .method("POST")
+        .uri("/chat/coding/runs")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::from(body.to_string()))
+        .expect("request")
+}
+
+fn change_sets(state: &brain_server::AppState) -> i64 {
+    state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM proposals WHERE kind = 'coding_change_set'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count")
+}
+
 fn code_of(json: &serde_json::Value) -> String {
     json["error"]["code"]
         .as_str()
@@ -326,8 +365,12 @@ async fn an_unregistered_project_is_refused_by_name() {
     {
         let (_lock, _env) = CodingEnv::set(r#"[]"#, None);
         let state = app_state().await;
-        let (status, _events, json) =
-            post_run(state, r#"{"project":"garden","objective":"add a test"}"#).await;
+        let (status, _events, json) = post_run(
+            state.clone(),
+            r#"{"project":"garden","objective":"add a test"}"#,
+        )
+        .await;
+        assert_eq!(coding_job(&state).await, serde_json::Value::Null);
         assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
         assert_eq!(code_of(&json), "coding_no_projects", "{json}");
     }
@@ -453,27 +496,12 @@ async fn a_disconnect_cancels_the_run_and_removes_the_copy_after_it_ends() {
     let stub = stub_engine_with(&[("CODING_STUB_DELAY", "1.5")]).expect("the stub engine starts");
     let (_dir, root) = project();
     let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
-    unsafe {
-        std::env::set_var("BRAIN_CODING_PROJECTS", &projects);
-        std::env::set_var("BRAIN_CODER_WIRE", "openai-completions");
-        std::env::set_var(
-            "BRAIN_CODER_BASE_URL",
-            format!("http://127.0.0.1:{}", stub.addr.port()),
-        );
-        std::env::set_var("BRAIN_CODER_MODEL", "stub-engine");
-        std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1");
-    }
+    point_at(&projects, stub.addr);
     let state = app_state().await;
-    let req = Request::builder()
-        .method("POST")
-        .uri("/chat/coding/runs")
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {OP_TOKEN}"))
-        .body(Body::from(
-            r#"{"session":"gone","project":"proj","objective":"write note.txt"}"#,
-        ))
-        .expect("request");
-    let resp = app(state.clone()).oneshot(req).await.expect("oneshot");
+    let resp = app(state.clone())
+        .oneshot(run_request("gone"))
+        .await
+        .expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
     drop(resp);
     unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
@@ -501,17 +529,79 @@ async fn a_disconnect_cancels_the_run_and_removes_the_copy_after_it_ends() {
         "the body's start and closing rows exist when the slot frees: {executor_rows}"
     );
     assert_eq!(run_worktree(&root), None, "the copy is removed");
-    let filed: i64 = state
-        .pool
-        .get()
-        .expect("conn")
-        .query_row(
-            "SELECT COUNT(*) FROM proposals WHERE kind = 'coding_change_set'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count");
+    let filed = change_sets(&state);
     assert_eq!(filed, 0, "a cancelled run files nothing");
+    assert_eq!(coding_job(&state).await["state"], "cancelled");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_disconnect_ends_a_run_whose_engine_is_silent() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let stub = stub_engine_with(&[("CODING_STUB_DELAY", "60")]).expect("the stub engine starts");
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "quiet", "root": root }]).to_string();
+    point_at(&projects, stub.addr);
+    let state = app_state().await;
+    let mut run = run_request("quiet");
+    *run.body_mut() = Body::from(
+        serde_json::json!({ "session": "quiet", "project": "quiet", "objective": "write a note" })
+            .to_string(),
+    );
+    let resp = app(state.clone()).oneshot(run).await.expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    drop(resp);
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    let gone = std::time::Instant::now();
+    while brain_server::service::chat_coding::acquire_run_slot("quiet").is_err() {
+        assert!(
+            gone.elapsed() < std::time::Duration::from_secs(10),
+            "the run went on without its reader"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(run_worktree(&root), None, "the copy is removed");
+    assert_eq!(change_sets(&state), 0, "a cancelled run files nothing");
+    assert_eq!(coding_job(&state).await["state"], "cancelled");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn cancelling_its_job_stops_a_live_run_and_files_nothing() {
+    use tokio_stream::StreamExt;
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let stub = stub_engine_with(&[("CODING_STUB_DELAY", "1.5")]).expect("the stub engine starts");
+    let (_dir, root) = project();
+    let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
+    point_at(&projects, stub.addr);
+    let state = app_state().await;
+    let resp = app(state.clone())
+        .oneshot(run_request("cancelled"))
+        .await
+        .expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::OK);
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    let mut stream = resp.into_body().into_data_stream();
+    let first = stream.next().await.expect("an event").expect("bytes");
+    assert!(String::from_utf8_lossy(&first).contains("run_started"));
+    let job = coding_job(&state).await;
+    assert_eq!(
+        (&job["state"], &job["phase"]),
+        (&serde_json::json!("running"), &serde_json::json!("working")),
+        "{job}"
+    );
+    let cancel = format!("/jobs/{}/cancel", job["id"].as_str().expect("id"));
+    let (status, cancelled) = post_json(state.clone(), &cancel, None).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    let mut last = String::new();
+    while let Some(bytes) = stream.next().await {
+        last = String::from_utf8_lossy(&bytes.expect("bytes")).into_owned();
+    }
+    assert!(last.contains("coding_run_cancelled"), "{last}");
+    assert_eq!(run_worktree(&root), None, "the copy is removed");
+    assert_eq!(change_sets(&state), 0, "a cancelled run files nothing");
+    assert_eq!(coding_job(&state).await["state"], "cancelled");
 }
 
 /// loops-harden item 7: the model's diff is screened at filing, as every
@@ -542,18 +632,12 @@ async fn a_change_set_the_screen_refuses_is_never_filed() {
         .map(|(_, v)| v.clone())
         .expect("a named error");
     assert_eq!(error["code"], "coding_change_set_refused", "{error}");
-    let filed: i64 = state
-        .pool
-        .get()
-        .expect("conn")
-        .query_row(
-            "SELECT COUNT(*) FROM proposals WHERE kind = 'coding_change_set'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count");
+    let filed = change_sets(&state);
     assert_eq!(filed, 0);
     assert_eq!(run_worktree(&root), None, "the copy is removed");
+    let job = coding_job(&state).await;
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["error"], error["message"], "{job}");
 }
 
 /// loops-harden item 15: `tool_call` carries the call's arguments, through
@@ -981,16 +1065,7 @@ async fn run_once_with(
     let stub = stub_engine_with(stub_vars).expect("the stub engine starts");
     let (dir, root) = project();
     let projects = serde_json::json!([{ "name": "proj", "root": root }]).to_string();
-    unsafe {
-        std::env::set_var("BRAIN_CODING_PROJECTS", &projects);
-        std::env::set_var("BRAIN_CODER_WIRE", "openai-completions");
-        std::env::set_var(
-            "BRAIN_CODER_BASE_URL",
-            format!("http://127.0.0.1:{}", stub.addr.port()),
-        );
-        std::env::set_var("BRAIN_CODER_MODEL", "stub-engine");
-        std::env::set_var("BRAIN_PROVIDER_LOCAL_PROFILE", "1");
-    }
+    point_at(&projects, stub.addr);
     let state = app_state().await;
     let body =
         serde_json::json!({"session": session, "project": "proj", "objective": "write note.txt"});
@@ -998,6 +1073,20 @@ async fn run_once_with(
     unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
     assert_eq!(status, StatusCode::OK, "{events:?}");
     (dir, root, state, events, stub)
+}
+
+async fn coding_job(state: &std::sync::Arc<brain_server::AppState>) -> serde_json::Value {
+    let req = Request::builder()
+        .uri("/jobs?limit=1")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(Body::empty())
+        .expect("request");
+    let resp = app(state.clone()).oneshot(req).await.expect("oneshot");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    let listed: serde_json::Value = serde_json::from_slice(&bytes).expect("the job list");
+    listed["jobs"][0].clone()
 }
 
 async fn post_json(
@@ -1057,7 +1146,7 @@ fn run_worktree(root: &str) -> Option<String> {
 #[allow(clippy::await_holding_lock)]
 async fn a_run_with_changes_files_a_proposal_and_writes_nothing() {
     let (_lock, _env) = CodingEnv::set("[]", None);
-    let (_dir, root, _state, events, _stub) = run_once("c3-file").await;
+    let (_dir, root, state, events, _stub) = run_once("c3-file").await;
     let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names.last(), Some(&"run_ended"), "{names:?}");
     let ready = events
@@ -1090,6 +1179,11 @@ async fn a_run_with_changes_files_a_proposal_and_writes_nothing() {
         "no approval, no write"
     );
     remove_run_worktrees(&root);
+    let job = coding_job(&state).await;
+    assert_eq!(job["kind"], "coding", "{job}");
+    assert_eq!(job["state"], "waiting_approval", "{job}");
+    assert_eq!(job["phase"], "review", "{job}");
+    assert_eq!(job["done"], ended["tool_effects"], "{job}");
 }
 
 /// THE APPROVAL APPLIES THE CHANGE SET: the file lands in the checkout
@@ -1129,6 +1223,59 @@ async fn approving_the_change_set_applies_it_and_audits_each_file() {
         "one row per applied file and one for the approval"
     );
     assert_eq!(run_worktree(&root), None, "the run's copy is removed");
+    assert_eq!(coding_job(&state).await["state"], "completed");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_granted_folder_is_a_project_until_its_grant_is_revoked() {
+    let (_lock, _env) = CodingEnv::set("[]", None);
+    let stub = stub_engine().expect("the stub engine starts");
+    let (_dir, root) = project();
+    point_at("[]", stub.addr);
+    let state = app_state().await;
+    let ask = serde_json::json!({ "root": root, "kind": "coding", "via": "panel" });
+    let (status, grant) = post_json(state.clone(), "/grants", Some(ask)).await;
+    assert_eq!(status, StatusCode::CREATED, "{grant}");
+    let name = root.rsplit('/').next().expect("a name");
+    let run = serde_json::json!({ "project": name, "objective": "write note.txt" }).to_string();
+    let (status, events, refused) = post_run(state.clone(), &run).await;
+    assert_eq!(status, StatusCode::OK, "{refused}");
+    let ready = &events
+        .iter()
+        .find(|(n, _)| n == "proposal_ready")
+        .expect("proposal_ready")
+        .1;
+    let conn = state.pool.get().expect("conn");
+    let scope = brain_server::service::chat_sessions::OwnerScope::unrestricted();
+    let id = grant["id"].as_str().expect("id");
+    let used = brain_server::service::grants::find_grant(&conn, &scope, id).expect("grant");
+    assert!(used.last_used_at.is_some(), "the run stamps the grant");
+    let by = brain_server::service::jobs::Caller {
+        scope: &scope,
+        actor: "pins",
+    };
+    brain_server::service::grants::revoke_root(&conn, &by, id, 1).expect("revoke");
+    let approve = format!(
+        "/proposals/{}/approve?digest={}",
+        ready["proposal_id"],
+        ready["digest"].as_str().expect("digest")
+    );
+    let (status, refused) = post_json(state.clone(), &approve, None).await;
+    assert_ne!(status, StatusCode::OK, "{refused}");
+    assert_eq!(
+        code_of(&refused),
+        "coding_project_unregistered",
+        "{refused}"
+    );
+    assert!(
+        !PathBuf::from(&root).join("note.txt").exists(),
+        "nothing reaches a folder whose grant is gone"
+    );
+    let (status, _, refused) = post_run(state, &run).await;
+    unsafe { std::env::remove_var("BRAIN_PROVIDER_LOCAL_PROFILE") };
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(code_of(&refused), "coding_no_projects", "{refused}");
 }
 
 /// DRIFT REFUSES: a change set whose worktree changed after it was shown
@@ -1215,7 +1362,7 @@ async fn a_conflict_in_the_checkout_refuses_the_apply() {
         .1;
     std::fs::write(PathBuf::from(&root).join("note.txt"), "the user's own note").expect("write");
     let (status, json) = post_json(
-        state,
+        state.clone(),
         &format!(
             "/proposals/{}/approve?digest={}",
             ready["proposal_id"],
@@ -1232,6 +1379,7 @@ async fn a_conflict_in_the_checkout_refuses_the_apply() {
         "the user's file is untouched"
     );
     remove_run_worktrees(&root);
+    assert_eq!(coding_job(&state).await["state"], "waiting_approval");
 }
 
 /// A REJECTION ENDS THE RUN WITH NOTHING WRITTEN, and the copy is removed.
@@ -1246,7 +1394,7 @@ async fn rejecting_the_change_set_writes_nothing_and_removes_the_copy() {
         .expect("proposal_ready")
         .1;
     let (status, json) = post_json(
-        state,
+        state.clone(),
         &format!("/proposals/{}/reject", ready["proposal_id"]),
         None,
     )
@@ -1257,6 +1405,7 @@ async fn rejecting_the_change_set_writes_nothing_and_removes_the_copy() {
         "nothing written"
     );
     assert_eq!(run_worktree(&root), None, "the run's copy is removed");
+    assert_eq!(coding_job(&state).await["state"], "cancelled");
 }
 
 /// THE APPROVED SET IS THE DIGESTED SET (loops-harden item 4): a change
@@ -1394,7 +1543,7 @@ async fn an_expired_change_set_removes_the_copy() {
     drop(conn);
     let digest = brain_server::handlers::gate::review_digest(&content);
     let (status, json) = post_json(
-        state,
+        state.clone(),
         &format!("/proposals/{id}/approve?digest={digest}"),
         None,
     )
@@ -1408,6 +1557,9 @@ async fn an_expired_change_set_removes_the_copy() {
     let left = run_worktree(&root);
     remove_run_worktrees(&root);
     assert_eq!(left, None, "the expired run's copy is removed");
+    let job = coding_job(&state).await;
+    assert_eq!(job["state"], "cancelled", "{job}");
+    assert_eq!(job["error"], "proposal_expired", "{job}");
 }
 
 /// Expiry removes the copy only when it expired the row: a change set a

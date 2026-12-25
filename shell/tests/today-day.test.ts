@@ -8,7 +8,8 @@ import { afterAll, expect, test, vi } from 'vitest';
  * effect_orphan class). This file owns its own module graph and renders
  * nothing.
  *
- * THE LAW: the kernel has no timezone; the filer's LOCAL day is the shell's.
+ * THE LAW: the kernel stores the day it is given; the filer's LOCAL day is
+ * the shell's.
  * At a fixed clock near midnight, two zones across the Date line disagree —
  * and the string the page sends is exactly the string the kernel stores and
  * folds.

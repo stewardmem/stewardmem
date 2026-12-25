@@ -136,7 +136,7 @@ beforeEach(() => {
 	store.setTheme(null);
 	store.setFont(null);
 	store.setCodeFont(null);
-	store.setSize(13);
+	store.setSize(store.DEFAULT_SIZE);
 	if (store.appearance.mode !== 'auto') store.setMode('auto');
 	INVOKED.length = 0;
 	window.localStorage.clear();
@@ -187,13 +187,31 @@ describe('Settings → Appearance', () => {
 		expect(style().getPropertyValue('--ui-size')).toBe('15px');
 		await pick('appearance-font', '');
 		await pick('appearance-code-font', '');
-		await pick('appearance-size', '13');
+		await pick('appearance-size', '14');
 		expect(style().cssText).toBe('');
+	});
+
+	test('the_default_is_claudes_14_and_an_old_stored_13_reads_as_it', async () => {
+		expect(store.DEFAULT_SIZE).toBe(14);
+		// Every save now names its version, so a 13 saved today is a choice.
+		store.setSize(13);
+		expect(JSON.parse(window.localStorage.getItem('stewardmem.appearance')!)).toMatchObject({ v: 2, size: 13 });
+		const fresh = async (stored: object) => {
+			window.localStorage.setItem('stewardmem.appearance', JSON.stringify(stored));
+			vi.resetModules();
+			return (await import('../src/lib/appearance/appearance.svelte')).appearance;
+		};
+		// Before version 2 any save wrote 13 with it: that reads as the default.
+		const before = await fresh({ mode: 'dark', size: 13 });
+		expect(before.size).toBe(14);
+		expect(before.mode).toBe('dark');
+		expect((await fresh({ v: 2, size: 13 })).size).toBe(13);
+		expect((await fresh({ size: 15 })).size).toBe(15);
 	});
 
 	test('the_view_menu_steps_the_size_within_its_range', () => {
 		store.stepSize('bigger');
-		expect(store.appearance.size).toBe(14);
+		expect(store.appearance.size).toBe(15);
 		for (let i = 0; i < 10; i++) store.stepSize('bigger');
 		expect(store.appearance.size).toBe(18);
 		store.stepSize('normal');
@@ -252,7 +270,7 @@ describe('Settings → Appearance', () => {
 		vi.resetModules();
 		const fresh = await import('../src/lib/appearance/appearance.svelte');
 		const loaded = fresh.appearance;
-		expect([loaded.mode, loaded.size, loaded.theme, loaded.themes.length]).toEqual(['auto', 13, null, 0]);
+		expect([loaded.mode, loaded.size, loaded.theme, loaded.themes.length]).toEqual(['auto', 14, null, 0]);
 		window.localStorage.setItem('stewardmem.appearance', '{"mode":"dark","size":15,"font":"Menlo"}');
 		vi.resetModules();
 		const kept = (await import('../src/lib/appearance/appearance.svelte')).appearance;

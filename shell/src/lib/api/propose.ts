@@ -16,7 +16,8 @@
  */
 
 import { client } from '#lib/api/client.js';
-import { faultOf } from '#lib/api/wire-fault.js';
+import { NOT_READY } from '#lib/shell/search-model.svelte.js';
+import { faultOf, namedError } from '#lib/api/wire-fault.js';
 import type { WireFault } from '#lib/api/client.js';
 
 /** The two kinds a person files by hand; the kernel's other kinds are machine-born. */
@@ -27,6 +28,7 @@ export const PROPOSAL_CONTENT_MAX = 10000;
 export type ProposeOutcome =
 	| { readonly kind: 'filed'; readonly id: number }
 	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
+	| { readonly kind: 'notReady' }
 	| { readonly kind: 'offline'; readonly fault: WireFault }
 	| { readonly kind: 'malformed' };
 
@@ -35,6 +37,7 @@ export async function proposeMemory(content: string, kind: ProposalKind): Promis
 		const result = await client.POST('/ingest/proposal', {
 			body: { content, kind }
 		});
+		if (namedError(result.error).code === NOT_READY) return { kind: 'notReady' };
 		if (result.response.status !== 200) {
 			return { kind: 'refused', status: result.response.status, fault: 'unknown' };
 		}

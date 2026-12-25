@@ -13,6 +13,7 @@ const invoked: { command: string; args: Record<string, unknown> | undefined }[] 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
 		invoked.push({ command, args });
+		if (command === 'kernel_proven') return true;
 		if (command === 'copy_text' || command === 'dictation') return true;
 		if (command === 'speak') return (speaking = true);
 		if (command === 'is_speaking') return speaking;

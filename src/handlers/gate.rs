@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use crate::handlers::auth::{OptCapability, OptPrincipal};
 use crate::handlers::{HandlerError, MAX_SOURCE_PROMPT};
+use crate::service::jobs::{Ending, JobState};
 use crate::service::review::{MAX_PROPOSALS, ProposalView};
 
 /// cap on `/export` row count. The export buffers every row into
@@ -79,6 +80,8 @@ pub struct ProposalResponse {
     pub novelty: f32,
     pub conflict_with: Option<i64>,
     pub salience: f32,
+    #[serde(skip)]
+    pub already_waiting: bool,
 }
 
 /// `POST /ingest/proposal` — queue a scored candidate. No `knowledge` row is
@@ -298,6 +301,10 @@ pub(crate) async fn create_proposal_as(
         );
         span.record("principal", super::recall::principal_label(&principal));
         span.record("domain", crate::otel::sanitize_span_attribute(&domain));
+    }
+
+    if resp.already_waiting {
+        return Ok(resp);
     }
 
     // alert the console a candidate is awaiting review
@@ -650,7 +657,7 @@ pub(crate) fn create_proposal_core(
     // consolidate machinery, salience via the length/entity heuristic.
     let embedding = model.encode_one(&content_for_task);
     if embedding.is_empty() {
-        return Err(HandlerError::internal("embedding generation failed"));
+        return Err(HandlerError::no_embedding(model));
     }
     let novelty = crate::gate::novelty(conn, &embedding).unwrap_or(1.0); // first memory / no index → max novelty
     let conflict_with = crate::service::review::find_conflict(conn, &content_for_task);
@@ -683,44 +690,55 @@ pub(crate) fn create_proposal_core(
     } else {
         req.source.as_deref()
     };
-    let id = crate::service::review::insert_proposal(
-        conn,
-        &crate::service::review::NewProposal {
-            kind: &req.kind,
-            content: &content_for_task,
-            source: effective_source,
-            authority: req.authority,
-            observed_at: req.observed_at,
-            novelty,
-            conflict_with,
-            salience,
-            created_at: now,
-            source_prompt: req
-                .source_prompt
-                .as_deref()
-                .map(crate::gate::screen_source_prompt)
-                .as_deref(),
-            owner,
-            lint_json: lint_json.as_deref(),
-            // the SAME label the write was authorized against — the
-            // queue scopes by this value (Triage).
-            domain: &row_domain,
-            title: row_title.as_deref(),
-            // the PATH-ASSIGNED marker: the calling context's stamp, never
-            // the request body (the wire carries no such field).
-            derived_from: stamp.origin.as_str(),
-            producer_ref: stamp.producer_ref.as_deref(),
-        },
-    )
+    let source_prompt = req
+        .source_prompt
+        .as_deref()
+        .map(crate::gate::screen_source_prompt);
+    let candidate = crate::service::review::NewProposal {
+        kind: &req.kind,
+        content: &content_for_task,
+        source: effective_source,
+        authority: req.authority,
+        observed_at: req.observed_at,
+        novelty,
+        conflict_with,
+        salience,
+        created_at: now,
+        source_prompt: source_prompt.as_deref(),
+        owner,
+        lint_json: lint_json.as_deref(),
+        // the SAME label the write was authorized against — the
+        // queue scopes by this value (Triage).
+        domain: &row_domain,
+        title: row_title.as_deref(),
+        // the PATH-ASSIGNED marker: the calling context's stamp, never
+        // the request body (the wire carries no such field).
+        derived_from: stamp.origin.as_str(),
+        producer_ref: stamp.producer_ref.as_deref(),
+    };
+    let queued = if owner.is_some() && !is_appeal && !is_customer_request {
+        crate::service::review::insert_proposal_once(conn, &candidate)
+    } else {
+        crate::service::review::insert_proposal(conn, &candidate).map(|id| {
+            crate::service::review::QueuedProposal {
+                id,
+                novelty,
+                conflict_with,
+                salience,
+                waiting: false,
+            }
+        })
+    }
     .map_err(|e| HandlerError::internal(e.to_string()))?;
 
     Ok((
         ProposalResponse {
-            id,
+            id: queued.id,
             status: "pending",
-            novelty,
-            conflict_with,
-            salience,
+            novelty: queued.novelty,
+            conflict_with: queued.conflict_with,
+            salience: queued.salience,
+            already_waiting: queued.waiting,
         },
         screen_res,
     ))
@@ -989,6 +1007,28 @@ fn crew_skills_err(e: crate::workflow::crew::CrewError) -> HandlerError {
     }
 }
 
+fn refuse_expired(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> Result<(), HandlerError> {
+    let now = jiff::Timestamp::now().as_second();
+    let Some(created_at) = crate::service::review::pending_created_at(conn, id) else {
+        return Ok(());
+    };
+    let fresh = crate::service::review::expire_if_stale(conn, id, created_at, now)
+        .map_err(|e| HandlerError::internal(e.to_string()))?;
+    if fresh {
+        return Ok(());
+    }
+    let expired = Ending::new(JobState::Cancelled, "proposal_expired");
+    super::jobs::settle_coding(state, conn, id, "api", &expired);
+    Err(HandlerError::bad_request(
+        "proposal_expired",
+        "proposal aged out of the review window (TTL), refused",
+    ))
+}
+
 pub async fn approve_proposal(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
@@ -1011,6 +1051,7 @@ pub async fn approve_proposal(
     super::authorize_role(&principal.0, &pool, "approve")?;
     let model = Arc::clone(&state.model);
     let alert_state = Arc::clone(&state);
+    let topics_pool = pool.clone();
 
     // capture the actor label before `principal` is
     // moved into the blocking closure below (the closure promotes via
@@ -1036,21 +1077,7 @@ pub async fn approve_proposal(
         // race that was previously caught only by the content_hash UNIQUE index
         // (which surfaced as a generic 500 to the loser).
         // refuse to act on an expired proposal (audits + rejects it).
-        let created_at = crate::service::review::pending_created_at(&conn, id);
-        if let Some(created_at) = created_at
-            && !crate::service::review::expire_if_stale(
-                &conn,
-                id,
-                created_at,
-                jiff::Timestamp::now().as_second(),
-            )
-            .map_err(|e| HandlerError::internal(e.to_string()))?
-        {
-                return Err(HandlerError::bad_request(
-                    "proposal_expired",
-                    "proposal aged out of the review window (TTL), refused",
-                ));
-            }
+        refuse_expired(&alert_state, &conn, id)?;
 
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1128,11 +1155,13 @@ pub async fn approve_proposal(
         // never from the row.
         if kind == crate::service::coding_change_set::PROP_KIND_CODING_CHANGE_SET {
             let actor = principal_to_owner(&principal.0).unwrap_or_else(|| "api".to_owned());
+            let projects = crate::service::grants::registered_projects(&tx)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
             let applied = crate::service::coding_change_set::apply_change_set(
                 tx,
                 id,
                 &content,
-                &crate::config::coding_projects(),
+                &projects,
                 &actor,
                 jiff::Timestamp::now().as_second(),
             )
@@ -1154,6 +1183,8 @@ pub async fn approve_proposal(
                     HandlerError::bad_request(e.code(), e.message())
                 }
             })?;
+            let applied_job = Ending::new(JobState::Completed, "");
+            super::jobs::settle_coding(&alert_state, &conn, id, &actor, &applied_job);
             return Ok(serde_json::json!({
                 "id": id,
                 "status": "approved",
@@ -1954,6 +1985,7 @@ pub async fn approve_proposal(
             // row and bind it. Tracked explicitly so a link-only approval cannot
             // claim an edge it did not create.
             let promoted: Option<i64>;
+            let mut live = false;
             let chunk_id = if crate::workflow::kcs::KIND_LINK_ONLY == kind {
                 promoted = None;
                 article.ok_or_else(|| {
@@ -1971,7 +2003,7 @@ pub async fn approve_proposal(
                     .map(|l| l[2..].trim().to_string());
                 let embedding = model.encode_one(&content);
                 if embedding.is_empty() {
-                    return Err(HandlerError::internal("embedding generation failed"));
+                    return Err(HandlerError::no_embedding(model.as_ref()));
                 }
                 let content_hash =
                     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(content.as_bytes()));
@@ -2004,6 +2036,7 @@ pub async fn approve_proposal(
                 )
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
                 promoted = Some(new_id);
+                live = flagged == 0;
                 new_id
             };
             crate::service::gate::case_article_link(&tx, &case_ref, chunk_id, action, now_ts)
@@ -2041,6 +2074,9 @@ pub async fn approve_proposal(
             }
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+            if live {
+                super::ump_ops::publish(&alert_state, "remember", chunk_id);
+            }
             return Ok(serde_json::json!({
                 "id": chunk_id,
                 "status": "approved",
@@ -2078,7 +2114,7 @@ pub async fn approve_proposal(
         // Embed + store the chunk through the same knowledge + vec0 path.
         let embedding = model.encode_one(&content);
         if embedding.is_empty() {
-            return Err(HandlerError::internal("embedding generation failed"));
+            return Err(HandlerError::no_embedding(model.as_ref()));
         }
         let content_hash = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(content.as_bytes()));
         let source_kind = source.clone().unwrap_or_else(|| "manual".to_string());
@@ -2197,6 +2233,11 @@ pub async fn approve_proposal(
 
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if q.supersedes.is_some() {
+            super::ump_ops::publish(&alert_state, "revise", chunk_id);
+        } else if flagged == 0 {
+            super::ump_ops::publish(&alert_state, "remember", chunk_id);
+        }
 
         // Art.14 oversight evidence, linked through a fresh Art.12 decision
         // record. Best-effort (the approval itself is already committed);
@@ -2267,7 +2308,11 @@ pub async fn approve_proposal(
         span.record("principal", principal_lbl);
     }
 
-    Ok(Json(res?))
+    let approved = res?;
+    if let Some(record) = approved["chunk_id"].as_i64() {
+        crate::agentloop::tagger::after_write(&topics_pool, record);
+    }
+    Ok(Json(approved))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2535,21 +2580,7 @@ pub async fn reject_proposal(
     let updated = tokio::task::spawn_blocking(move || -> Result<usize, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         // refuse to act on an expired proposal (audits + rejects it).
-        let stale_created_at = crate::service::review::pending_created_at(&conn, id);
-        if let Some(created_at) = stale_created_at
-            && !crate::service::review::expire_if_stale(
-                &conn,
-                id,
-                created_at,
-                jiff::Timestamp::now().as_second(),
-            )
-            .map_err(|e| HandlerError::internal(e.to_string()))?
-        {
-            return Err(HandlerError::bad_request(
-                "proposal_expired",
-                "proposal aged out of the review window (TTL), refused",
-            ));
-        }
+        refuse_expired(&alert_state, &conn, id)?;
         // Crew presence rides the reviewer's own write transaction: the
         // rejection and its presence bump commit atomically or not at all.
         let now_ts = jiff::Timestamp::now().as_second();
@@ -2593,11 +2624,9 @@ pub async fn reject_proposal(
             );
             // A rejected coding change set ends its run with nothing
             // written; the run's copy of the project is removed.
-            crate::service::coding_change_set::discard_rejected(
-                &conn,
-                id,
-                &crate::config::coding_projects(),
-            );
+            crate::service::coding_change_set::discard_rejected(&conn, id);
+            let rejected = Ending::new(JobState::Cancelled, "");
+            super::jobs::settle_coding(&alert_state, &conn, id, &actor_label, &rejected);
             // the conversation-event producer — `proposal/decided`
             // (terminal) after the rejection committed; the digest rides the
             // stored row so the node converges without its open event.
@@ -2728,21 +2757,7 @@ pub async fn edit_proposal(
             // Same stale/expiry discipline as approve/reject:
             // the TTL check + expiration audit land on the raw autocommit conn
             // BEFORE the tx, then the tx re-checks `status='pending'`.
-            let created_at = crate::service::review::pending_created_at(&conn, id);
-            if let Some(ct) = created_at
-                && !crate::service::review::expire_if_stale(
-                    &conn,
-                    id,
-                    ct,
-                    jiff::Timestamp::now().as_second(),
-                )
-                .map_err(|e| HandlerError::internal(e.to_string()))?
-            {
-                return Err(HandlerError::bad_request(
-                    "proposal_expired",
-                    "proposal aged out of the review window (TTL), refused",
-                ));
-            }
+            refuse_expired(&state, &conn, id)?;
 
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -2793,7 +2808,7 @@ pub async fn edit_proposal(
             // Re-score the edited content deterministically (the ingest path).
             let embedding = model.encode_one(&content);
             if embedding.is_empty() {
-                return Err(HandlerError::internal("embedding generation failed"));
+                return Err(HandlerError::no_embedding(model.as_ref()));
             }
             let new_novelty = crate::gate::novelty(&tx, &embedding).unwrap_or(1.0);
             let new_conflict = crate::service::review::find_conflict(&tx, &content);
@@ -3144,9 +3159,12 @@ pub async fn purge(
     let now = jiff::Timestamp::now().as_second();
     let ids = req.ids;
     let owner = req.owner;
+    let events = Arc::clone(&state);
     let counts = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
+        let named = ids.first().copied().unwrap_or(super::ump_ops::MANY);
         crate::service::lifecycle::purge::purge_targets(&mut conn, ids, owner.as_deref(), now)
+            .inspect(|_| super::ump_ops::publish(&events, "forget", named))
             .map_err(|e| match e {
                 crate::service::lifecycle::purge::LifecyclePurgeError::NoMatch => {
                     HandlerError::not_found("no matching chunks to purge")
@@ -3272,59 +3290,66 @@ pub async fn export(
         let mut proposals = bundle.proposals;
         let mut edges = bundle.relationships;
         let mut entities = bundle.entities;
-        let mut withheld_entities = 0u64;
-        let mut withheld_edges = 0u64;
-        if let Some(redact_owner) = redact_closure.as_deref() {
-            // Measured BEFORE the stubs replace the rows: the graph is narrowed
-            // by the ids the caller may actually see.
-            let visible: std::collections::HashSet<i64> = knowledge
+        let redact_owner = redact_closure.as_deref();
+        let hidden = |k: &serde_json::Value| {
+            !crate::service::ump_file::exportable(k["ump_meta"].as_str())
+                || redact_owner.is_some_and(|owner| should_redact(k["owner"].as_str(), Some(owner)))
+        };
+        // Measured BEFORE the stubs replace the rows: the graph is narrowed
+        // by the ids the caller may actually see.
+        let ids = |held: bool| -> std::collections::HashSet<i64> {
+            knowledge
                 .iter()
-                .filter(|k| !should_redact(k["owner"].as_str(), Some(redact_owner)))
+                .filter(|k| hidden(k) == held)
                 .filter_map(|k| k["id"].as_i64())
-                .collect();
-            for k in &mut knowledge {
-                if should_redact(k["owner"].as_str(), Some(redact_owner)) {
-                    *k = serde_json::json!({ "redacted": true });
-                    withheld_knowledge += 1;
-                }
+                .collect()
+        };
+        let (visible, held_back) = (ids(false), ids(true));
+        for k in &mut knowledge {
+            if hidden(k) {
+                *k = serde_json::json!({ "redacted": true });
+                withheld_knowledge += 1;
             }
+        }
+        if let Some(redact_owner) = redact_owner {
             for p in &mut proposals {
                 if should_redact(p["owner"].as_str(), Some(redact_owner)) {
                     *p = serde_json::json!({ "redacted": true });
                     withheld_proposals += 1;
                 }
             }
-            // A relationship names its `knowledge_id`, so an edge over a memory
-            // the caller cannot read leaks that memory's graph; the entity
-            // names on it are extracted from the foreign content. Narrow the
-            // edges to the visible set, then keep only the entities the
-            // surviving edges still reference. Counts are taken BEFORE the
-            // `take`, never after — the vector is empty once moved.
-            let all_edges = std::mem::take(&mut edges);
-            let all_edges_total = all_edges.len();
-            // An edge with no chunk behind it belongs to no memory the caller
-            // can be shown owning, so it stays; one whose chunk the caller
-            // cannot read goes with that memory.
-            let kept_edges: Vec<serde_json::Value> = all_edges
-                .into_iter()
-                .filter(|e| e["knowledge_id"].as_i64().is_none_or(|kid| visible.contains(&kid)))
-                .collect();
-            withheld_edges = (all_edges_total - kept_edges.len()) as u64;
-            let referenced: std::collections::HashSet<i64> = kept_edges
-                .iter()
-                .filter_map(|e| e["from_entity_id"].as_i64())
-                .chain(kept_edges.iter().filter_map(|e| e["to_entity_id"].as_i64()))
-                .collect();
-            edges = kept_edges;
-            let all_entities = std::mem::take(&mut entities);
-            let all_entities_total = all_entities.len();
-            let kept_entities: Vec<serde_json::Value> = all_entities
-                .into_iter()
-                .filter(|e| e["id"].as_i64().is_some_and(|id| referenced.contains(&id)))
-                .collect();
-            withheld_entities = (all_entities_total - kept_entities.len()) as u64;
-            entities = kept_entities;
         }
+        // A relationship names its `knowledge_id`, so an edge over a memory
+        // the caller cannot read leaks that memory's graph; the entity
+        // names on it are extracted from the foreign content. Narrow the
+        // edges to the visible set, then keep only the entities the
+        // surviving edges still reference.
+        // An edge with no chunk behind it belongs to no memory the caller
+        // can be shown owning, so it stays; one whose chunk the caller
+        // cannot read goes with that memory.
+        let open = redact_owner.is_none();
+        let shown = |kid: i64| visible.contains(&kid) || (open && !held_back.contains(&kid));
+        let (kept_edges, dropped_edges): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
+            std::mem::take(&mut edges)
+                .into_iter()
+                .partition(|e| e["knowledge_id"].as_i64().is_none_or(shown));
+        let ends = |edges: &[serde_json::Value]| -> std::collections::HashSet<i64> {
+            edges
+                .iter()
+                .flat_map(|e| [e["from_entity_id"].as_i64(), e["to_entity_id"].as_i64()])
+                .flatten()
+                .collect()
+        };
+        let (referenced, orphaned) = (ends(&kept_edges), ends(&dropped_edges));
+        let withheld_edges = dropped_edges.len() as u64;
+        let all_entities_total = entities.len();
+        entities.retain(|e| {
+            e["id"]
+                .as_i64()
+                .is_some_and(|id| referenced.contains(&id) || (open && !orphaned.contains(&id)))
+        });
+        let withheld_entities = (all_entities_total - entities.len()) as u64;
+        edges = kept_edges;
         // provenance summary counts per origin/source
         // kind (the Art 50 model-vs-human bridge) + additive format version.
         let mut by_origin: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
@@ -3355,9 +3380,9 @@ pub async fn export(
                 "by_origin": by_origin,
                 "by_source": by_source,
             },
-            // What the §2.7 redaction took out, counted per collection. Absent
-            // keys read as zero, so an operator export (nothing withheld) and a
-            // caller's export are the same shape.
+            // What the §2.7 redaction and the `exportable: false` consent took
+            // out, counted per collection. Absent keys read as zero, so an
+            // operator export and a caller's export are the same shape.
             "withheld": {
                 "knowledge": withheld_knowledge,
                 "proposals": withheld_proposals,
@@ -3417,7 +3442,7 @@ pub async fn export(
 /// no owner is personal + shared → redacted; `redact_owner == None` (loopback/
 /// opaque) sees everything. Used by the JSON `/export` body and the UMP
 /// renderer — one rule, two consumers.
-fn should_redact(row_owner: Option<&str>, redact_owner: Option<&str>) -> bool {
+pub(super) fn should_redact(row_owner: Option<&str>, redact_owner: Option<&str>) -> bool {
     redact_owner.is_some() && row_owner.map(|o| Some(o) != redact_owner).unwrap_or(true)
 }
 
@@ -3538,6 +3563,25 @@ fn render_ump_md(body: &serde_json::Value, redact_owner: Option<&str>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_export_contract_names_only_what_the_route_reads() {
+        let after = |text: &'static str, start: &str| text.split_once(start).expect("start").1;
+        let spec = after(include_str!("../../openapi.yaml"), "\n  /export:\n");
+        let spec = spec.split_once("\n  /").expect("the next path").0;
+        let documented: Vec<&str> = spec
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("name: "))
+            .collect();
+        let read = after(include_str!("gate.rs"), "pub struct ExportQuery {");
+        let read = read.split_once("\n}").expect("the end").0;
+        let read: Vec<&str> = read
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("pub ")?.split(':').next())
+            .collect();
+        assert_eq!(documented, read);
+        assert!(!spec.contains("redact_owner"));
+    }
 
     /// the edit-audit detail is SHA-256 of before+after
     /// content (hashes only — never raw text), and it is deterministic so a
@@ -3893,6 +3937,7 @@ mod valet_lint_tests {
             oidc_config: crate::handlers::well_known::OidcConfig::unconfigured(),
             ump_events: tokio::sync::broadcast::channel(16).0,
             alert_events: tokio::sync::broadcast::channel(16).0,
+            job_events: tokio::sync::broadcast::channel(16).0,
             alert_seq: std::sync::atomic::AtomicU64::new(0),
             chain_watch: crate::alert::ChainWatchState::default(),
             concurrency: &crate::concurrency::CONCURRENCY,

@@ -57,6 +57,7 @@ vi.mock('$app/paths', () => ({ resolve: (p: string) => p }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://127.0.0.1/'), params: {} } }));
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		throw new Error(`unexpected command ${command}`);
 	})
@@ -367,10 +368,11 @@ test('the_composer_and_every_text_control_compute_at_least_16px_whatever_surroun
 
 /**
  * The 16px law is a browser's: an iPhone zooms the page when a smaller field
- * takes focus. The Mac app has no such zoom and wears AppKit's 13pt instead,
- * so the smaller size must hold in the app and nowhere else.
+ * takes focus. The Mac app has no such zoom and wears Claude's desktop 14px
+ * instead (2026-12-18; AppKit's 13 before), so the smaller size must hold in
+ * the app and nowhere else.
  */
-test('the_mac_app_wears_appkits_13px_and_a_browser_on_a_mac_does_not', () => {
+test('the_mac_app_wears_claudes_14px_and_a_browser_on_a_mac_does_not', () => {
 	attachAppCss();
 	const field = document.createElement('textarea');
 	document.body.append(field);
@@ -379,7 +381,7 @@ test('the_mac_app_wears_appkits_13px_and_a_browser_on_a_mac_does_not', () => {
 		root.dataset.platform = 'macos';
 		expect(fontPx(field), 'an iPhone or a Mac browser also answers "macos"').toBe(16);
 		root.dataset.tauri = 'true';
-		expect(fontPx(field), 'the app').toBe(13);
+		expect(fontPx(field), 'the app').toBe(14);
 		root.dataset.platform = 'windows';
 		expect(fontPx(field), 'the app on Windows').toBe(16);
 	} finally {
@@ -551,10 +553,14 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.origin.invalid': 'law',
 	'settings.origin.hint': 'hint',
 	'settings.locale.label': 'label',
+	'settings.menubar.label': { kind: 'label', max: 4 },
+	'settings.menubar.hint': 'hint',
 	'settings.token.heading': 'label',
 	'settings.token.label': 'label',
 	'settings.token.hint': 'hint',
 	'settings.token.save': 'label',
+	'settings.token.rotate': 'label',
+	'settings.token.rotate.hint': 'hint',
 	'settings.token.clear': 'label',
 	'settings.token.status.configured': 'verdict',
 	'settings.token.status.anonymous': 'verdict',
@@ -605,6 +611,64 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.import.refused': 'law',
 	'settings.import.inert': 'verdict',
 	'settings.import.progress': 'verdict',
+	'settings.import.folders.heading': 'label',
+	'settings.import.folders.hint': 'hint',
+	'settings.import.folders.none': 'verdict',
+	'settings.import.folders.add': 'label',
+	'settings.import.folders.run': 'label',
+	'settings.import.folders.summary': 'verdict',
+	'settings.import.folders.ask': 'law',
+	'settings.import.folders.retry': 'label',
+	'settings.import.folders.light.reading': 'verdict',
+	'settings.import.folders.light.asking': 'verdict',
+	'settings.import.folders.light.blocked': 'verdict',
+	'settings.grants.unread': 'law',
+	'settings.grants.remove': 'label',
+	'settings.grants.removeNamed': 'hint',
+	'settings.grants.refused': 'verdict',
+	'settings.privacy.heading': 'hint',
+	'settings.privacy.hint': 'law',
+	'settings.privacy.storeOnly': 'law',
+	'settings.privacy.notEnforced': 'law',
+	'settings.privacy.liveActivities': 'law',
+	'settings.privacy.steps.chosen': 'law',
+	'settings.privacy.steps.limit': 'law',
+	'settings.privacy.open': 'hint',
+	'settings.privacy.policy': 'hint',
+	'settings.privacy.receipt.heading': 'verdict',
+	'settings.privacy.receipt.reads': 'label',
+	'settings.privacy.receipt.writes': 'label',
+	'settings.privacy.receipt.connects': 'label',
+	'settings.privacy.receipt.system': 'label',
+	'settings.mirror.heading': 'verdict',
+	'settings.mirror.disclosure': 'law',
+	'settings.mirror.copy': 'law',
+	'settings.mirror.none': 'hint',
+	'settings.mirror.line': 'verdict',
+	'settings.mirror.waiting': 'verdict',
+	'settings.mirror.unwritten': 'verdict',
+	'settings.mirror.choose': 'label',
+	'settings.mirror.stop': { kind: 'label', max: 3 },
+	'settings.mirror.stopped': 'verdict',
+	'settings.mirror.left': 'verdict',
+	'settings.mirror.imported': 'law',
+	'settings.mirror.store': 'law',
+	'settings.surfaces.heading': 'verdict',
+	'settings.surfaces.intents': 'verdict',
+	'settings.surfaces.intents.hint': 'law',
+	'settings.surfaces.find': 'hint',
+	'settings.surfaces.find.hint': 'law',
+	'settings.surfaces.text': 'verdict',
+	'settings.surfaces.text.hint': 'law',
+	'settings.surfaces.full': 'hint',
+	'settings.surfaces.full.hint': 'law',
+	'settings.surfaces.line': 'verdict',
+	'settings.surfaces.limited': 'verdict',
+	'settings.surfaces.owed': 'law',
+	'settings.projects.heading': 'hint',
+	'settings.projects.hint': 'law',
+	'settings.projects.add': 'label',
+	'settings.projects.none': 'verdict',
 	// The retrieval model's download surface (the S-4 onboarding round):
 	// heading + the three postures + the hint; the model NAME interpolates,
 	// so the loading/ready sentences are HINT-class (a name makes them
@@ -637,6 +701,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.model.loading': 'hint',
 	'settings.model.ready': 'hint',
 	'settings.model.failed': 'verdict',
+	'settings.model.withheld': 'verdict',
 	'settings.model.fallback_name': 'label',
 	'settings.model.hint': 'hint',
 	// CG-12: the rerank tier's fact surface — the state words are verdicts
@@ -653,6 +718,11 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.rerank.disclose': 'hint',
 	'settings.rerank.applied': 'verdict',
 	'settings.rerank.failed_act': 'verdict',
+	'settings.rerank.applied_starting': 'verdict',
+	'settings.rerank.saved': 'verdict',
+	'settings.rerank.saved_app': 'verdict',
+	'settings.rerank.stopped': 'verdict',
+	'settings.rerank.not_restarted': 'law',
 	// The wizard's Settings surface (the W-2 round): every transition's
 	// outcome sentence is a verdict, the actions are labels, and the
 	// uninstall's removal list + offered data path ride params.
@@ -660,16 +730,22 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.runmode.current.service': { kind: 'hint', max: 6 },
 	'settings.runmode.current.external': { kind: 'label', max: 4 },
 	'settings.runmode.current.app': { kind: 'hint', max: 6 },
+	'settings.runmode.current.missing': { kind: 'hint', max: 6 },
+	'settings.runmode.stillInstalled': 'verdict',
 	'settings.runmode.choose': 'label',
 	'settings.runmode.apply': 'label',
 	'settings.runmode.uninstall': { kind: 'label', max: 5 },
 	'settings.runmode.notInstalled': { kind: 'verdict', max: 3 },
 	'settings.runmode.uninstalled': { kind: 'label', max: 2 },
+	'settings.runmode.appStarting': 'verdict',
+	'settings.runmode.appStarted': 'verdict',
+	'settings.runmode.appNotStarted': 'verdict',
 	'settings.runmode.removed': 'label',
 	'settings.runmode.removeFailed': 'verdict',
 	'settings.runmode.offeredData': 'verdict',
 	'settings.runmode.removeData': 'label',
 	'settings.runmode.serviceError': { kind: 'label', max: 2 },
+	'settings.runmode.perApp': 'law',
 	// The knowledge ingest doors (2026-12-12): the picker and form bits are
 	// labels and hints; every OUTCOME line is a LAW — the landed facts carry
 	// the kernel's own numbers, the proposed line carries the human gate in

@@ -12,7 +12,12 @@ import { readTheme, tokens, type Palette, type Rgb, type Theme } from './theme.j
 
 export type Mode = 'auto' | 'light' | 'dark';
 export const SIZES = [11, 12, 13, 14, 15, 16, 17, 18] as const;
-export const DEFAULT_SIZE = 13;
+/** Claude's desktop text size (2026-12-18); it was AppKit's 13 before. */
+export const DEFAULT_SIZE = 14;
+/** The size every save wrote before version 2, chosen or not. */
+const OLD_DEFAULT_SIZE = 13;
+/** The stored shape's version: 2 since the default moved to 14. */
+const VERSION = 2;
 const KEY = 'stewardmem.appearance';
 /** An .itermcolors file is a few kilobytes; anything near this is not one. */
 const MAX_FILE = 512 * 1024;
@@ -55,12 +60,15 @@ function load(): Stored {
 		const s = raw as Record<string, unknown>;
 		const themes = Array.isArray(s.themes) ? s.themes.filter(isTheme) : [];
 		const theme = name(s.theme);
+		const size = SIZES.includes(s.size as (typeof SIZES)[number]) ? (s.size as number) : DEFAULT_SIZE;
 		return {
 			mode: s.mode === 'light' || s.mode === 'dark' ? s.mode : 'auto',
 			theme: theme !== null && themes.some((t) => t.name === theme) ? theme : null,
 			font: name(s.font),
 			codeFont: name(s.codeFont),
-			size: SIZES.includes(s.size as (typeof SIZES)[number]) ? (s.size as number) : DEFAULT_SIZE,
+			// Before version 2 any save (a mode, a font) also wrote the old
+			// default size, so a stored 13 then is no choice: it reads as today's.
+			size: s.v !== VERSION && size === OLD_DEFAULT_SIZE ? DEFAULT_SIZE : size,
 			themes
 		};
 	} catch {
@@ -72,7 +80,7 @@ const state = $state<Stored>(typeof window === 'undefined' ? { ...DEFAULTS } : l
 
 function save(): void {
 	try {
-		window.localStorage.setItem(KEY, JSON.stringify(state));
+		window.localStorage.setItem(KEY, JSON.stringify({ ...state, v: VERSION }));
 	} catch {
 		// Storage is full or off: the choice holds until the app closes.
 	}

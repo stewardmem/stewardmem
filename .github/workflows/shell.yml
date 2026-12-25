@@ -185,6 +185,12 @@ jobs:
       - name: Tauri core pins (cargo test)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --offline
 
+      - name: Native bridge, away from the Mac
+        run: |
+          cargo fmt --manifest-path native/Cargo.toml -- --check
+          cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path native/Cargo.toml --locked --offline
+
       # The ONE audit config lives at the REPO ROOT (`.cargo/audit.toml`), and
       # cargo-audit does NOT walk up from a subdirectory to find it — it reads
       # the config discoverable from the CWD. This step used to run from
@@ -243,6 +249,8 @@ jobs:
     concurrency:
       group: macos-app-bundle-${{ github.sha }}
       cancel-in-progress: true
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -327,6 +335,12 @@ jobs:
       - name: Stage both kernel arches, lipo, write provenance
         run: node shell/scripts/sidecar.mjs stage
 
+      - name: Stage the native kit
+        run: node shell/scripts/native.mjs stage
+
+      - name: Native bridge pins against the real kit
+        run: cargo test --manifest-path shell/native/Cargo.toml --locked
+
       # ARM64-ONLY (the operator's decision, 2026-10-29, III-5): the app
       # mirrors the shipped shape. APPLE_SIGNING_IDENTITY overrides the
       # overlay's Developer ID pin back to ad-hoc — the public Actions hold
@@ -337,6 +351,17 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: pnpm tauri build --bundles app --target aarch64-apple-darwin
+
+      - name: Build the job status extension for this app
+        run: |
+          node shell/scripts/extension.mjs jobs \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
+
+      - name: Place and seal the app's extensions
+        run: |
+          node shell/scripts/extension.mjs place \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
+            --sign -
 
       # THE METALLIB BUNDLE LAW (round 21): the placement BEFORE the verify
       # walk, exactly as release.yml's bundle job carries it — this lane runs
@@ -350,8 +375,9 @@ jobs:
             "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
             --sign -
 
-      # Talk's listener: the microphone key under the hardened runtime; the
-      # verify walk demands it on shell-talk and refuses it anywhere else.
+      # Talk's listener: the microphone key under the hardened runtime, on
+      # shell-talk and on the app (TCC checks the app that launched it); the
+      # verify walk demands it on both and refuses it anywhere else.
       - name: Seal shell-talk with its own entitlements
         run: |
           scripts/seal-talk-in-app.sh \

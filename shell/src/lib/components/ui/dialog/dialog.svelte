@@ -11,6 +11,7 @@
 	import { mergeProps, normalizeProps, portal, useMachine } from '@zag-js/svelte';
 	import { XIcon } from '#lib/icons.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
 	import { cn } from '#lib/utils.js';
 	import type { Snippet } from 'svelte';
 
@@ -33,10 +34,11 @@
 	} = $props();
 
 	const uid = $props.id();
+	const held = pageHeld();
 	const service = useMachine(dialog.machine, {
 		id: uid,
 		get open() {
-			return open;
+			return open && !held();
 		},
 		onOpenChange(details) {
 			open = details.open;
@@ -46,7 +48,7 @@
 	// mergeProps (not a raw spread) keeps the machine's button props and the
 	// design-system props in one object without the union TS cannot reduce.
 	const closeProps = $derived(
-		mergeProps([api.getCloseTriggerProps(), { variant: 'ghost', size: 'icon-sm', class: 'absolute top-4 right-4' }])
+		mergeProps(api.getCloseTriggerProps(), { variant: 'ghost', size: 'icon-sm', class: 'absolute top-4 right-4' })
 	);
 </script>
 
@@ -74,7 +76,7 @@
 			     walks up from the target; a click on the ✕ started a window
 			     drag instead of closing) — the operator's S-4 finding. -->
 			{#if showCloseButton}
-				<Button {...closeProps} data-slot="dialog-close">
+				<Button {...closeProps} data-slot="dialog-close" data-no-autofocus>
 					<XIcon />
 					<span class="sr-only">{closeLabel}</span>
 				</Button>
@@ -85,7 +87,7 @@
 			     mousedown target — hence it rides BOTH the strip and the
 			     title; the strip holds NO interactive children. -->
 			<div
-				class="-mx-6 -mt-6 mb-4 flex items-center justify-between px-6 pb-2 pt-6"
+				class="-mx-6 -my-6 flex items-center justify-between pt-6 pr-[calc(var(--control-icon-sm)+1.25rem)] pl-6"
 				data-tauri-drag-region
 			>
 				<h2

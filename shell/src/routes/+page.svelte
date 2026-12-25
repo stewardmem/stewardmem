@@ -42,6 +42,7 @@
 	import { approveChangeSet, rejectChangeSet } from '#lib/api/coding.js';
 	import AnswerActions from '#lib/components/chat/AnswerActions.svelte';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
+	import JobStatus from '#lib/components/JobStatus.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import { followKernel, type WireFault } from '#lib/api/client.js';
 	import {
@@ -75,7 +76,8 @@
 		MicrophoneIcon,
 		PinnedIcon,
 		SquareIcon,
-		TalkIcon
+		TalkIcon,
+		TerminalIcon
 	} from '#lib/icons.js';
 	import { native } from '#lib/shell/native.js';
 	import { startTalk, stopTalk, talk, talkAvailable } from '#lib/shell/talk.svelte.js';
@@ -85,16 +87,22 @@
 	import { isPinned, togglePin } from '#lib/shell/pins.svelte.js';
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
+	import { pageHeld } from '#lib/shell/page-held.js';
+	import { keepUnsent, unsentText } from '#lib/shell/unsent.js';
+	import { reasonOf } from '#lib/reason.js';
 	import {
 		currentActiveKey,
 		noteFinal
 	} from '#lib/shell/sessions.svelte.js';
 	import { branch, copyChat, fetchTurns, storedAnswerSeq } from '#lib/shell/sessions.svelte.js';
-	import { openSideChat } from '#lib/shell/side-chat.svelte.js';
+	import { openSideChat, showTerminal, terminalShown } from '#lib/shell/side-chat.svelte.js';
+	import { terminal } from '#lib/shell/terminal.svelte.js';
 	import { replayTurns } from '#lib/chat/replay.js';
 	import { getLocale } from '$paraglide/runtime.js';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { captureFrom } from '#lib/shell/deep-link.svelte.js';
 
 		interface Turn {
 			id: number;
@@ -214,7 +222,7 @@
 				verify: {
 					state: 'unreachable',
 					status: 0,
-					detail: error instanceof Error ? error.message : String(error)
+					detail: reasonOf(error)
 				}
 			});
 		}
@@ -235,13 +243,15 @@
 				forget: {
 					state: 'unavailable',
 					status: 0,
-					detail: error instanceof Error ? error.message : String(error)
+					detail: reasonOf(error)
 				}
 			});
 		}
 	}
 
-	let composer = $state('');
+	const held = pageHeld();
+	let composer = $state(unsentText());
+	$effect(() => keepUnsent(held() ? composer : ''));
 	/** The composer's phase (plan 25 §4): `asking` is pre-grounding, `streaming`
 	 * from the grounding event to the terminal. `idle` is the only phase the
 	 * Send button answers. Stop replaces Send in `streaming`. */
@@ -271,6 +281,13 @@
 	let composerEl = $state<HTMLTextAreaElement | null>(null);
 	$effect(() => {
 		composerEl?.focus();
+	});
+
+	$effect(() => {
+		if (!page.url.searchParams.has('capture')) return;
+		const captured = captureFrom(page.url.searchParams);
+		if (captured !== null) composer = captured;
+		void goto(resolve('/'), { replaceState: true });
 	});
 
 	// "New chat" in the sidebar bumps the conversation epoch; this surface
@@ -539,7 +556,7 @@
 					kind: 'unreachable',
 					query,
 					status: 0,
-					detail: error instanceof Error ? error.message : String(error)
+					detail: reasonOf(error)
 				},
 				provenance: null,
 				notice: null
@@ -553,7 +570,7 @@
 	/** Send the composer, a passage to answer from memory, or a spoken question. */
 	async function send(memory?: string, spoken?: string): Promise<void> {
 		const query = memory ?? spoken ?? composer.trim();
-		if (query.length === 0 || streamPhase !== 'idle') return;
+		if (query.length === 0 || streamPhase !== 'idle' || held()) return;
 		if (memory === undefined && spoken === undefined) composer = '';
 		const id = nextId++;
 		// The PENDING arm is rendered rather than showing nothing, so a turn is
@@ -727,6 +744,9 @@
 	$effect(() => {
 		void talkAvailable(currentLocaleCode()).then((yes) => (canTalk = yes));
 	});
+	$effect(() => {
+		if (held()) stopTalk();
+	});
 	onDestroy(stopTalk);
 
 	/** Ask a spoken question; the answer's words to read aloud, or `null`. */
@@ -759,7 +779,7 @@
 	// blocked response, a rejected bearer and a dead port identically — so
 	// classification asks the core ONCE, at the fault moment (`diagnoseWire`'s
 	// vocabulary, kept local because client.ts's copy is not exported; the
-	// list is the six `WireFault` literals and drift is impossible without
+	// list is the named `WireFault` literals and drift is impossible without
 	// the type changing too). One bounded probe per fault event: no polling,
 	// no interval, no watchdog (plan 22 R2).
 	const NAMED_FAULTS: readonly WireFault[] = [
@@ -767,6 +787,7 @@
 		'origin_not_allowed',
 		'no_credential',
 		'unauthorized',
+		'unproven',
 		'unexpected'
 	];
 
@@ -835,8 +856,8 @@
 			if (status.state === 'notRunning') {
 				followKernel(await invoke<{ base?: string | null }>('kernel_start', { consent: true }));
 			}
-			const probe = await invoke<{ state: string }>('kernel_status');
-			if (probe.state === 'ready') clearWireFault();
+			const probe = await invoke<{ state: string; proven?: boolean | null }>('kernel_status');
+			if (probe.state === 'ready' && probe.proven !== false) clearWireFault();
 		} catch {
 			// The banner stays: a restart that could not even ask the core has
 			// not changed the fact the banner names.
@@ -1208,7 +1229,7 @@
 											{:else if action.verify.state === 'no_such_chunk'}
 												{m['chat.correct.no_such_chunk']()}
 											{:else if action.verify.state === 'unreachable'}
-												{m['chat.correct.unreachable']()}
+												{m['chat.correct.unreachable']({ detail: action.verify.detail })}
 											{:else}
 												{m['chat.correct.violation']()}
 											{/if}
@@ -1229,7 +1250,7 @@
 											{:else if action.forget.state === 'no_such_row'}
 												{m['chat.forget.no_such_row']()}
 											{:else if action.forget.state === 'unavailable'}
-												{m['chat.forget.unavailable']()}
+												{m['chat.forget.unavailable']({ detail: action.forget.detail })}
 											{:else}
 												{m['chat.forget.violation']()}
 											{/if}
@@ -1656,6 +1677,22 @@
 				<LockIcon aria-hidden="true" class="size-3" />
 				<span>{m['chat.badge.ondevice']()}</span>
 			</span>
+			{#if terminal.entries.length > 0}
+				<Button
+					type="button"
+					variant={terminalShown() ? 'secondary' : 'ghost'}
+					size="icon-sm"
+					class="shrink-0 rounded-full"
+					aria-label={m['term.title']()}
+					title={m['term.title']()}
+					aria-expanded={terminalShown()}
+					aria-controls="terminal-pane"
+					data-testid="terminal-toggle"
+					onclick={() => showTerminal(!terminalShown())}
+				>
+					<TerminalIcon aria-hidden="true" />
+				</Button>
+			{/if}
 			{#if canDictate}
 				<!-- The system's own Dictation, typed into the composer: macOS
 				     listens and draws its microphone, the app never records. -->
@@ -1726,6 +1763,7 @@
 			     through aria-describedby — the key stays live in all five
 			     catalogs, the row dies. -->
 		<span id="composer-hint" class="sr-only">{m['chat.composer.hint']()}</span>
+		<JobStatus />
 		<!-- What Talk hears, for a screen reader; the placeholder shows it. -->
 		<span class="sr-only" aria-live="polite">{talkHint ?? ''}</span>
 		{#if talk.failure !== null}

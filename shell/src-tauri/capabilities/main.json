@@ -5,6 +5,22 @@
 	"windows": ["main"],
 	"permissions": [
 		"core:default",
-		"core:window:allow-start-dragging"
+		"core:window:allow-start-dragging",
+		"core:tray:deny-new",
+		"core:tray:deny-get-by-id",
+		"core:tray:deny-remove-by-id",
+		"core:tray:deny-set-icon",
+		"core:tray:deny-set-menu",
+		"core:tray:deny-set-tooltip",
+		"core:tray:deny-set-title",
+		"core:tray:deny-set-visible",
+		"core:tray:deny-set-temp-dir-path",
+		"core:tray:deny-set-icon-templated",
+		"core:tray:deny-set-native-icon",
+		"core:tray:deny-set-show-menu-on-left-click",
+		"core:tray:deny-set-show-menu-on-right-click",
+		"core:tray:deny-show-menu",
+		"core:tray:deny-set-icon-as-template",
+		"core:tray:deny-set-icon-with-as-template"
 	]
 }

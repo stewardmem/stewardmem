@@ -87,8 +87,28 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Re-embed every chunk (vec0 rebuild) */
+        /** Re-embed every chunk (vec0 rebuild). The answer comes when it is done; its progress is the `reindex` job on /jobs/events. */
         post: operations["reindex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proof": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Proof that this kernel holds the key its starter gave it
+         * @description Public, and no secret leaves it. The program that starts a kernel may name a 0600 key file in BRAIN_PROOF_KEY_FILE. The answer is the HMAC-SHA256, under that key, of `brain-kernel-proof-v1`, the port the kernel listens on and the caller's nonce, one per line. The caller checks it before it sends a bearer to that port.
+         */
+        get: operations["getProof"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -905,7 +925,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. THE ROUTE: before any model runs the kernel classifies the message. Recall is the default, and the only path while no project is registered (BRAIN_CODING_PROJECTS). A message that asks for a change to a registered project answers ONE event, `route`, and the stream ends: `{path:"coding", project, objective, message}` (the client starts POST /chat/coding/runs with them), `{path:"ask", candidates, objective, message}` when two registered projects are named, or `{path:"unregistered", named, message}` for a path that is not registered (never searched for). `message` is the kernel's one plain sentence; no project root rides the wire. This route never starts a run. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
+        /** One memory-grounded chat turn (the chat spine, v1.29.32). Recall grounds the turn through the same deterministic core as /recall (submodularly packed, every hit wrapped in the untrusted fence) and the AFM bridge streams the answer. SSE event sequence: `grounding` (citations), `delta`* (incremental text; `replace` marks a wholesale revision), exactly one terminal `final` (additively carrying the typed answer: `abstain` and `claims:[{text, cites}]` — what the model asserted, verbatim; when the tier sent no claims and did not abstain, `claims` are the kernel's, one per sentence, cited where the memory carries the sentence, and `claimsDerived` is true), then exactly one `support` (`{cited, uncited, unknown_refs, decision}` — the kernel's cite-or-abstain verdict, pure index arithmetic over the hits the kernel sent: supported · partial · unsupported · abstained · degraded), or `error`. When grounding found nothing (zero hits, whatever the decision), the kernel answers deterministically WITHOUT calling the model: `final` carries `abstain:true` and the plain notice, `support` names `abstained`, and no `delta` is ever streamed. Follow-up grounding: each turn's recall also carries the session's previous user turn (the topic); when the expanded recall still abstains and the prior turn grounded on real hits, those hits are carried forward labeled `carried_from_turn` with their source turn — never presented as fresh grounding. THE ROUTE: before any model runs the kernel classifies the message. Recall is the default, and the only path while no project is registered (GET /coding/projects is empty). A message that asks for a change to a registered project answers ONE event, `route`, and the stream ends: `{path:"coding", project, objective, message}` (the client starts POST /chat/coding/runs with them), `{path:"ask", candidates, objective, message}` when two registered projects are named, or `{path:"unregistered", named, message}` for a path that is not registered (never searched for). `message` is the kernel's one plain sentence; no project root rides the wire. This route never starts a run. Errors are named codes — chat_bridge_unavailable (503, before the stream), locale_not_supported (400), and the bridge's own conversation_does_not_fit / generation_failed on the stream. */
         post: operations["chatTurn"];
         delete?: never;
         options?: never;
@@ -922,7 +942,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** One governed coding run, streamed (the coding path in one conversation). Its own event vocabulary on the chat spine's SSE framing; it never blends with the memory turn's `final`/`support`. Sequence: `run_started` (`{session, project}`), then zero or more `delta` (`{text}`), `tool_call` (`{call_id, name, arguments, arguments_truncated}`; `arguments` is the call's argument text as the model wrote it, cut to 2,000 characters and passed through the read-side sanitizer, `arguments_truncated` true when cut), `tool_effect` (`{call_id, ok, preview, truncated}`) and `diff` (`{paths, diff_digest}`), then exactly one terminal `run_ended` (`{stop_reason, tool_effects, input_tokens, output_tokens}`) or `error` (`{code, message?}`). The run works in a DETACHED WORKTREE of the registered project's HEAD, never in the checkout the user sees: nothing reaches the user's files through this route. The model's envelope is read + write inside that worktree, no exec, no network, 30 turns, one hour; every tool effect audits inside its own transaction. A disconnect cancels the run. The gate is WRITE. THE APPROVAL BEFORE THE FIRST WRITE: when the run ends with changes, the kernel files them as a pending `coding_change_set` proposal and sends `proposal_ready` (`{proposal_id, digest, project, files:[{path, status}], diff, diff_truncated, diff_digest}`; `digest` is what POST /proposals/{id}/approve binds to, `diff` a preview bounded to the proposal ceiling) before `run_ended`, which then carries `proposal_id` (null when the run changed nothing). Only that approval writes to the user's files; a rejection removes the run's copy. A run that fails, is cancelled, or changes nothing files nothing and its copy is removed. A run that ended early (turn, token or wall limit) still files what it changed, titled as an unfinished change, and the stored content carries `stopped` with the stop reason. The change set is screened at filing like any untrusted text: under `INJECTION_POLICY=reject` a set the screen refuses is never stored (`error` `coding_change_set_refused`); a quarantined set is stored and badged on the review surface. The run persists as a turn of its session (tier `coding`), so a follow-up instruction stays on the coding path. */
+        /** One governed coding run, streamed (the coding path in one conversation). Its own event vocabulary on the chat spine's SSE framing; it never blends with the memory turn's `final`/`support`. Sequence: `run_started` (`{session, project}`), then zero or more `delta` (`{text}`), `tool_call` (`{call_id, name, arguments, arguments_truncated}`; `arguments` is the call's argument text as the model wrote it, cut to 2,000 characters and passed through the read-side sanitizer, `arguments_truncated` true when cut), `tool_effect` (`{call_id, ok, preview, truncated}`) and `diff` (`{paths, diff_digest}`), then exactly one terminal `run_ended` (`{stop_reason, tool_effects, input_tokens, output_tokens}`) or `error` (`{code, message?}`; `coding_run_failed`, `coding_run_cancelled` or `coding_change_set_refused`). The run works in a DETACHED WORKTREE of the registered project's HEAD, never in the checkout the user sees: nothing reaches the user's files through this route. The model's envelope is read + write inside that worktree, no exec, no network, 30 turns, one hour; every tool effect audits inside its own transaction. A disconnect cancels the run. The gate is WRITE. THE APPROVAL BEFORE THE FIRST WRITE: when the run ends with changes, the kernel files them as a pending `coding_change_set` proposal and sends `proposal_ready` (`{proposal_id, digest, project, files:[{path, status}], diff, diff_truncated, diff_digest}`; `digest` is what POST /proposals/{id}/approve binds to, `diff` a preview bounded to the proposal ceiling) before `run_ended`, which then carries `proposal_id` (null when the run changed nothing). Only that approval writes to the user's files; a rejection removes the run's copy. A run that fails, is cancelled, or changes nothing files nothing and its copy is removed. A run that ended early (turn, token or wall limit) still files what it changed, titled as an unfinished change, and the stored content carries `stopped` with the stop reason. The change set is screened at filing like any untrusted text: under `INJECTION_POLICY=reject` a set the screen refuses is never stored (`error` `coding_change_set_refused`); a quarantined set is stored and badged on the review surface. A run that starts is a `coding` job (GET /jobs): `done` counts its tool effects, and POST /jobs/{id}/cancel ends it and files nothing. A filed change set leaves the job `waiting_approval`; the approval that applies it completes the job, and a rejection or an expiry cancels it. The run persists as a turn of its session (tier `coding`), so a follow-up instruction stays on the coding path. */
         post: operations["codingRun"];
         delete?: never;
         options?: never;
@@ -1187,7 +1207,7 @@ export interface paths {
         put?: never;
         /**
          * Write-back gate — propose a candidate memory (v1.14.0 M1)
-         * @description Human-in-the-loop write-back. A proposal stores a *candidate* memory scored deterministically (novelty via vec0 KNN, conflict via the consolidate machinery, salience via a length/entity heuristic) but creates NO `knowledge` row — the candidate becomes memory only when a human approves it (`POST /proposals/{id}/approve`). No auto-promote.
+         * @description Human-in-the-loop write-back. A proposal stores a *candidate* memory scored deterministically (novelty via vec0 KNN, conflict via the consolidate machinery, salience via a length/entity heuristic) but creates NO `knowledge` row — the candidate becomes memory only when a human approves it (`POST /proposals/{id}/approve`). No auto-promote. A named caller who sends the same text again while its first proposal still waits is answered with that proposal; no second one is made.
          */
         post: operations["ingestProposal"];
         delete?: never;
@@ -1877,7 +1897,7 @@ export interface paths {
         put?: never;
         /**
          * Store a memory record (v1.17.3 M2, UMP §3.3)
-         * @description Accepts a partial UMP record (`{record: …}` or a bare record). Lowered through the structured-ingest path. Consent: a declared `scope.owner` must match the authenticated principal. L3: signed records verify against the operator key. Returns `{id, result: created|merged|rejected}`.
+         * @description Accepts a partial UMP record (`{record: …}` or a bare record). Lowered through the structured-ingest path. Consent: a declared `scope.owner` must match the authenticated principal. L3: signed records verify against the operator key. Returns `{id, result: created|merged|rejected}`. Under the review posture the record becomes a proposal and the answer is 202; the same text sent again by the same caller while that proposal still waits is answered with the same `proposal_id`.
          */
         post: operations["umpRemember"];
         delete?: never;
@@ -1895,9 +1915,49 @@ export interface paths {
         };
         /**
          * Read one record by id (v1.17.3 M2)
-         * @description Returns `{record}` with integrity re-verified on read (§5.3); rows whose stored integrity fails verification are treated as absent. Other owners' rows are §2.7-redacted for authenticated principals.
+         * @description Returns `{record}` with integrity re-verified on read (§5.3); rows whose stored integrity fails verification are treated as absent. Other owners' rows are §2.7-redacted for authenticated principals. `card` stands beside the record with its row id and up to five topics from the on-device tagger; it is absent when the text is redacted, unless the caller's role declares `record_topics`.
          */
         get: operations["umpGetMemory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ump/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The records a folder of files should hold
+         * @description Ids and stamps only, never text, in id order. Current records only: a forgotten, replaced or expired record is not listed, so a file whose id is missing here belongs to a record that is gone. Each caller sees what `/export` would give it.
+         */
+        get: operations["listManifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ump/file/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One current record as a Markdown file
+         * @description A copy to read, not a backup: the title as the heading, the text, and the record's id as the last line. It has no front matter and names no owner. `GET /export?format=ump-md` is the form that restores.
+         */
+        get: operations["readRecordFile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1917,7 +1977,7 @@ export interface paths {
         put?: never;
         /**
          * Ranked recall with per-result signals (v1.17.3 M2, UMP §3.2)
-         * @description Runs the shared deterministic recall core (`run_recall` — the same pipeline as `/recall`) and renders §3.2 `{results:[{record, signals, score}]}` with the five standard signals (similarity, recency, salience, scope_match, provenance_depth). `filter.kind` maps UMP kinds to brain memory_kinds; `filter.valid_at` maps to the bi-temporal `at` filter. `ranking_hints` is accepted but ignored (no rank steering). Clamped to `max_recall`.
+         * @description Runs the shared deterministic recall core (`run_recall` — the same pipeline as `/recall`) and renders §3.2 `{results:[{record, signals, score}]}` with the five standard signals (similarity, recency, salience, scope_match, provenance_depth). `filter.kind` maps UMP kinds to brain memory_kinds; `filter.valid_at` maps to the bi-temporal `at` filter. `ranking_hints` is accepted but ignored (no rank steering). Clamped to `max_recall`. Each result carries the `card` of `/ump/memory/{id}` under the same rule.
          */
         post: operations["umpRecall"];
         delete?: never;
@@ -1995,7 +2055,7 @@ export interface paths {
         };
         /**
          * SSE change signal (v1.17.3 M2, UMP §3.8)
-         * @description Server-sent events over a bounded broadcast channel: a `pending` handshake event, then `{kind, id}` events on remember/revise/forget. Never record bodies — the stream is a change signal, not a data channel. Lagged subscribers drop missed events.
+         * @description Server-sent events over a bounded broadcast channel: a `pending` handshake event, then one `{kind, id}` event per write, whatever route made it: `remember` when a record becomes live (saved, imported, approved, released from quarantine), `revise` when one changes, `forget` when one leaves. A batch sends one event, under the id of one of its records, or `0` when the act names them only as a group, such as a whole domain. Never record bodies — the stream is a change signal, not a data channel. Lagged subscribers drop missed events.
          */
         get: operations["umpSubscribe"];
         put?: never;
@@ -2095,7 +2155,7 @@ export interface paths {
         };
         /**
          * Portable JSON export for data portability (v1.14.0 M2)
-         * @description Live `knowledge` rows + graph + proposals ledger. v1.17.1 "Govern" M4: `?format=ump` re-renders the payload as UMP wire records (Universal Memory Protocol 1.0, github.com/edihasaj/universal-memory-protocol). v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest kind) + `origin` (human|model|imported), and the envelope adds `export_format_version: 2` + a `provenance_summary` (total / by_origin / by_source) for the Art 50 model-vs-human transparency bridge. v1.20.17 "Scrub" M2: with a `redact_owner` query param that doesn't match a row's `owner`, that row's `content` is redacted (`[redacted]`) — a cross-owner export never leaks another subject's chunk body. v1.20.19 "Vault": there is no `pii_map` vault to resolve — PII control is deterministic output redaction, so raw PII is never exported. The §2.7 redaction is now a ROW decision, not a field decision: a row the caller does not own — in `knowledge` OR in `proposals`, which are unapproved memory bodies — is replaced wholesale by `{"redacted": true}` (title, source, owner and the rest included), and the graph is narrowed to the edges and entities the surviving rows reference. A `withheld` object counts what was taken out per collection, so the envelope never under-reports itself. The operator export (loopback/opaque) is unchanged: nothing withheld, every row verbatim.
+         * @description Live `knowledge` rows + graph + proposals ledger. v1.17.1 "Govern" M4: `?format=ump` re-renders the payload as UMP wire records (Universal Memory Protocol 1.0, github.com/edihasaj/universal-memory-protocol). v1.18.2 "Transparency" M1: each `knowledge` row carries `source` (ingest kind) + `origin` (human|model|imported), and the envelope adds `export_format_version: 2` + a `provenance_summary` (total / by_origin / by_source) for the Art 50 model-vs-human transparency bridge. v1.20.19 "Vault": there is no `pii_map` vault to resolve — PII control is deterministic output redaction, so raw PII is never exported. The §2.7 redaction goes by the caller, never by a parameter, and is a ROW decision, not a field decision: a row the caller does not own — in `knowledge` OR in `proposals`, which are unapproved memory bodies — is replaced wholesale by `{"redacted": true}` (title, source, owner and the rest included), and the graph is narrowed to the edges and entities the surviving rows reference. A `withheld` object counts what was taken out per collection, so the envelope never under-reports itself. A record marked not exportable (`consent.exportable: false`) is withheld the same way from every caller, the operator and the record's owner included, in every format; the edges over it and the entities only those edges name are left out with it. Apart from such records the operator export (loopback/opaque) withholds nothing and ships every row verbatim.
          */
         get: operations["exportData"];
         put?: never;
@@ -3638,7 +3698,7 @@ export interface paths {
         put?: never;
         /**
          * Build + sign a knowledge parcel for a domain's approved rows (Admin on domain)
-         * @description v1.28.30 "Parcels" — sites share knowledge, governed. The bundle carries only promoted (non-quarantined) knowledge with provenance + residency stamps copied read-only, signed with the UMP operator key over the exact manifest bytes. No key refuses (409 `operator_key_missing`); an over-cap selection refuses (`400 parcel_too_large`). The export crossing is ledgered + audited in the same transaction.
+         * @description v1.28.30 "Parcels" — sites share knowledge, governed. The bundle carries only promoted (non-quarantined) knowledge with provenance + residency stamps copied read-only, signed with the UMP operator key over the exact manifest bytes. No key refuses (409 `operator_key_missing`); an over-cap selection refuses (`400 parcel_too_large`). A record marked not exportable (`consent.exportable: false`) stays home for every caller and is in neither the manifest nor `row_count`. The export crossing is ledgered + audited in the same transaction.
          */
         post: operations["postParcelsExport"];
         delete?: never;
@@ -4932,6 +4992,148 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What StewardMem is doing and did lately, newest first. Owner-scoped: a JWT principal reads its own jobs; loopback/opaque and Admin read all. */
+        get: operations["listJobs"];
+        put?: never;
+        /** Start a job. The kernel runs a `reindex` itself (Admin, one at a time); `import`, `index` and `mirror` are run by the caller, which reports them with PATCH (Write). */
+        post: operations["startJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The job stream (SSE)
+         * @description Server-sent events: a `pending` handshake, then one `job` event for every unfinished job of the caller (at most 200), then one `job` event for each change. The data of a `job` event is a `Job`. A subscriber that falls behind misses events and reads `GET /jobs` again. A revoked bearer ends the stream with a `revoked` event.
+         */
+        get: operations["jobEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One job. An unknown id and another owner's id get the same answer. */
+        get: operations["getJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Report a job the caller runs: its phase and count, and at the end `completed` or `failed`. Progress is sampled: a report is stored when the phase changes, or when 64 units and two seconds have passed. Caps are counted in BYTES (phase 64, message 240); an error text is cut at 480. */
+        patch: operations["reportJob"];
+        trace?: never;
+    };
+    "/jobs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel a job that is queued or running. The work stops at its next report. A coding run that waits for approval is decided in the review queue, not here. */
+        post: operations["cancelJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The folders StewardMem was handed, each with what the last read of it met. Owner-scoped: a JWT principal reads its own; loopback/opaque and Admin read all. A revoked grant is not listed. */
+        get: operations["listGrants"];
+        put?: never;
+        /** Record a folder a person picked. Write for `workspace` and `export`; Admin for `coding`, because a coding run may change that folder. The kernel records the path and opens nothing. */
+        post: operations["createGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a grant. Nothing is read or changed under it again. Write for `workspace` and `export`; Admin for `coding`. */
+        delete: operations["revokeGrant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants/{id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Report what a real read of the folder met, and the files a run could not read. Each refused file is one audit row. The same gate as the revocation. */
+        post: operations["reportGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/coding/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The projects a coding run may change: the operator's `BRAIN_CODING_PROJECTS`, then the live `coding` grants. A granted folder takes its own name, or a longer one when that name is taken. */
+        get: operations["listCodingProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5010,6 +5212,84 @@ export interface components {
             knowledge_id?: number;
             title: string | null;
             resolved: boolean;
+        };
+        /** @description One job of the ledger. `phase`, `message` and `error` are emitted through the read seam. */
+        Job: {
+            id: string;
+            /** @enum {string} */
+            kind: "import" | "reindex" | "coding" | "index" | "mirror";
+            /** @enum {string} */
+            state: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
+            phase: string;
+            /** Format: int64 */
+            done: number;
+            /**
+             * Format: int64
+             * @description 0 while the size is not known.
+             */
+            total: number;
+            message: string;
+            /** @enum {string} */
+            source: "api" | "shell" | "surface";
+            error: string;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            updated_at: number;
+            /**
+             * Format: int64
+             * @description Unix seconds; null until the job ends.
+             */
+            finished_at: number | null;
+        };
+        /** @description One folder a person handed StewardMem, for one use. `root` is emitted through the read seam. */
+        Grant: {
+            id: string;
+            root: string;
+            /** @enum {string} */
+            kind: "workspace" | "export" | "coding";
+            /** @enum {string} */
+            via: "panel" | "legacy_workspace" | "env";
+            /**
+             * @description What the last real read met; null before the first one.
+             * @enum {string|null}
+             */
+            light: "reading" | "asking" | "blocked" | null;
+            /** Format: int64 */
+            light_errno: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            light_at: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            last_used_at: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds; null while the grant is live.
+             */
+            revoked_at: number | null;
+        };
+        /** @description A project a coding run may name. `root` and `grant` are null for a caller who neither granted the folder nor reads every owner's rows. */
+        CodingProject: {
+            name: string;
+            root: string | null;
+            /** @description The id of the grant; null for an operator's project. */
+            grant: string | null;
         };
         /** @description One work entry (the day sheet, plan 01): the person's record of what they handled, keyed to their local day. `text`, `client` and `ref` are stored caller text, emitted through the read seam. */
         WorkEntry: {
@@ -6518,7 +6798,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Reindex result */
+            /** @description Reindex result. `error` in place of `status` names a refusal, a failure, or `reindex_cancelled` when its job was cancelled. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6526,10 +6806,57 @@ export interface operations {
                 content: {
                     "application/json": {
                         status?: string;
+                        error?: string;
                         reembedded?: number;
                         skipped?: number;
                     };
                 };
+            };
+            /** @description Another reindex is running (reindex_already_running) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getProof: {
+        parameters: {
+            query: {
+                /** @description 64 lowercase hex characters, fresh for every question */
+                nonce: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The proof */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        proof: string;
+                    };
+                };
+            };
+            /** @description The nonce is not 64 lowercase hex characters (proof_nonce_invalid) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This kernel was given no key (proof_unavailable) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -8384,7 +8711,7 @@ export interface operations {
                 "application/json": {
                     /** @description The conversation this run belongs to (the chat's session key), one whitespace-free token of at most 64 bytes; anything else is refused 400 coding_session_invalid. Absent or blank = "default". */
                     session?: string;
-                    /** @description A registered project's name (BRAIN_CODING_PROJECTS). An unregistered name is refused by name. */
+                    /** @description A registered project's name (GET /coding/projects). An unregistered name is refused by name. */
                     project: string;
                     /** @description What to do, in the user's words (1..=4000 bytes). */
                     objective: string;
@@ -10489,6 +10816,13 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description proposal_pending — the record waits for review; carries proposal_id */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description invalid_record / signature_invalid / forbidden_scope */
             400: {
                 headers: {
@@ -10519,6 +10853,102 @@ export interface operations {
                 };
             };
             /** @description not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listManifest: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before this one. */
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ids: {
+                            id: number;
+                            /** @description An opaque stamp. It changes whenever the text or the name of the record's file would. */
+                            updated: string;
+                        }[];
+                        /** @description How many current records of this page are not listed: the caller may not read them, or they are marked not exportable. Add the pages up for the whole. */
+                        withheld: number;
+                        /** @description Null on the last page. */
+                        next_cursor: number | null;
+                    };
+                };
+            };
+            /** @description manifest_limit_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readRecordFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        /** @description A file name in plain ASCII, the same for one record until its title changes, and different for every record. */
+                        name: string;
+                        content: string;
+                    };
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description record_withheld */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description record_not_found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10779,8 +11209,6 @@ export interface operations {
             query?: {
                 /** @description `ump` re-renders the payload as UMP records (one per chunk, name-based graph); `ump-md` renders the UMP markdown file binding */
                 format?: "ump" | "ump-md";
-                /** @description v1.20.17: owner label to keep; rows owned by another owner export with `content` redacted to `[redacted]`. */
-                redact_owner?: string;
             };
             header?: never;
             path?: never;
@@ -18981,6 +19409,533 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listJobs: {
+        parameters: {
+            query?: {
+                /** @description How many jobs; a larger number answers 200. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The jobs, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        jobs: components["schemas"]["Job"][];
+                    };
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    startJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    kind: "import" | "reindex" | "index" | "mirror";
+                    /**
+                     * @default api
+                     * @enum {string}
+                     */
+                    source?: "api" | "shell";
+                };
+            };
+        };
+        responses: {
+            /** @description The job exists and its stream has begun. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: string;
+                    };
+                };
+            };
+            /** @description An unknown kind or source, by name (job_kind_invalid, job_source_invalid) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A reindex asked for without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description reindex_already_running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    jobEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description text/event-stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description job_unknown (unknown id AND another owner's id) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @default  */
+                    phase?: string;
+                    /**
+                     * Format: int64
+                     * @default 0
+                     */
+                    done?: number;
+                    /**
+                     * Format: int64
+                     * @description 0 while the size is not known.
+                     * @default 0
+                     */
+                    total?: number;
+                    /** @default  */
+                    message?: string;
+                    /** @enum {string} */
+                    state?: "running" | "completed" | "failed";
+                    /** @default  */
+                    error?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The job as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description job_progress_non_monotonic, job_phase_too_long or job_message_too_long */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description job_unknown (unknown id AND another owner's id) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description job_state_invalid (the job has ended, or the kernel runs it) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancelJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cancelled job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description job_unknown (unknown id AND another owner's id) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description job_not_cancellable (the job has ended, or waits for approval) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    listGrants: {
+        parameters: {
+            query?: {
+                kind?: "workspace" | "export" | "coding";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The live grants, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        grants: components["schemas"]["Grant"][];
+                    };
+                };
+            };
+            /** @description grant_kind_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The folder's full, resolved path: no `.`, no `..`, no doubled or trailing slash, and never `/` itself. The cap is in BYTES. */
+                    root: string;
+                    /** @enum {string} */
+                    kind: "workspace" | "export" | "coding";
+                    /** @enum {string} */
+                    via: "panel" | "legacy_workspace";
+                };
+            };
+        };
+        responses: {
+            /** @description The grant. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description Refused by name: grant_root_not_absolute, grant_root_not_canonical, grant_root_too_wide, grant_root_too_long, grant_kind_invalid, grant_via_invalid, grant_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `coding` grant asked for without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description grant_already_held (one live grant per folder and kind), or grant_limit_reached (200 live grants) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    revokeGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The grant, with `revoked_at` set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `coding` grant without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description grant_unknown (unknown */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reportGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description `reading` carries no errno.
+                     * @enum {string}
+                     */
+                    light: "reading" | "asking" | "blocked";
+                    /** Format: int64 */
+                    errno?: number | null;
+                    refused?: {
+                        /** @description A full path inside the folder. */
+                        path: string;
+                        /** Format: int64 */
+                        errno: number;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description The grant, with its new light. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description grant_light_invalid or grant_report_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The bearer was refused. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A `coding` grant without Admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description grant_unknown (unknown */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listCodingProjects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The projects. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        projects: components["schemas"]["CodingProject"][];
+                    };
                 };
             };
             /** @description The bearer was refused. */

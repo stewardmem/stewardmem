@@ -55,6 +55,9 @@ use crate::AppState;
 use crate::agentloop::executor::Executor as _;
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
+use crate::handlers::jobs::KernelJob;
+use crate::service::grants::{GrantError, GrantKind, touch_root};
+use crate::service::jobs::{JobKind, JobSource, JobState};
 use brain_engine_sdk::host::WorkflowHost as _;
 
 /// The turn budget and the wall cap the coding body runs under in the
@@ -73,6 +76,15 @@ pub const TOOL_CALL_ARGUMENTS_CAP: usize = 2_000;
 fn may_file_change_set(run_end: Option<&str>) -> bool {
     run_end.is_some()
 }
+
+async fn stop_run<T>(
+    cancel: &tokio_util::sync::CancellationToken,
+    mut rx: tokio::sync::mpsc::Receiver<T>,
+) {
+    cancel.cancel();
+    while rx.recv().await.is_some() {}
+}
+
 pub const CODING_MAX_WALL_SECS: u64 = 3600;
 
 /// The envelope: read + write in the worktree, no network. Exec only when
@@ -106,10 +118,6 @@ pub(crate) async fn route_outcome(
     message: &str,
 ) -> Option<Response> {
     use crate::service::chat_route::ChatRoute;
-    let projects = crate::config::coding_projects();
-    if projects.is_empty() {
-        return None;
-    }
     let pool = state.pool.clone();
     let scope = {
         let gate = crate::handlers::gate::record_read_gate(principal, &pool);
@@ -119,13 +127,19 @@ pub(crate) async fn route_outcome(
         )
     };
     let prior_session = session.to_owned();
-    let prior = tokio::task::spawn_blocking(move || {
+    let (projects, prior) = tokio::task::spawn_blocking(move || {
         let conn = pool.get().ok()?;
-        crate::service::chat_coding::prior_coding_project(&conn, &scope, &prior_session)
+        let projects = crate::service::grants::registered_projects(&conn).ok()?;
+        if projects.is_empty() {
+            return None;
+        }
+        let prior =
+            crate::service::chat_coding::prior_coding_project(&conn, &scope, &prior_session);
+        Some((projects, prior))
     })
     .await
     .ok()
-    .flatten();
+    .flatten()?;
     let route = crate::service::chat_route::classify(message, prior.as_deref(), &projects);
     let text = crate::service::chat_coding::route_message(&route)?;
     let text = crate::gate::sanitize_read(&text, false, principal);
@@ -156,7 +170,7 @@ pub(crate) async fn route_outcome(
         .unwrap_or_default();
     let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(tokio_stream::iter(vec![Ok(event)]));
-    Some(Sse::new(stream).into_response())
+    Some(Sse::new(crate::server::shutdown::until_shutdown(stream)).into_response())
 }
 
 /// A refused run's worktree, removed off the async workers (git is a
@@ -226,7 +240,15 @@ pub async fn coding_run(
     };
 
     // The project, among the registered ones.
-    let projects = crate::config::coding_projects();
+    let listing = state.clone();
+    let listed = super::jobs::blocking(move || {
+        let conn = listing.pool.get().map_err(HandlerError::db_down)?;
+        Ok(crate::service::grants::registered_projects(&conn).map_err(GrantError::from)?)
+    });
+    let projects = match listed.await {
+        Ok(projects) => projects,
+        Err(e) => return e.into_response(),
+    };
     let project = match crate::service::chat_coding::resolve_project(&req.project, &projects) {
         Ok(p) => p.clone(),
         Err(e) => {
@@ -291,6 +313,7 @@ pub async fn coding_run(
     };
     // DNS resolution and the key-file read block: off the async workers.
     let handle = tokio::runtime::Handle::current();
+    let cancel = tokio_util::sync::CancellationToken::new();
     let built =
         tokio::task::spawn_blocking(move || crate::coder_cli::live_wire_provider(&wire, handle))
             .await
@@ -303,7 +326,7 @@ pub async fn coding_run(
                     "the coding engine runs on the local profile"
                 );
             }
-            Arc::new(p)
+            Arc::new(p.until(cancel.clone()))
         }
         Err(message) => {
             discard_worktree(&project.root, &worktree).await;
@@ -352,7 +375,6 @@ pub async fn coding_run(
             .into_response();
     }
 
-    let cancel = tokio_util::sync::CancellationToken::new();
     let run_cancel = cancel.clone();
     let mut rx = match executor.run(task, cancel) {
         Ok(rx) => rx,
@@ -361,6 +383,43 @@ pub async fn coding_run(
             return HandlerError::bad_request("coding_run_refused", e.to_string()).into_response();
         }
     };
+    let job_changes = state.job_events.subscribe();
+    let job = match KernelJob::open(
+        &state,
+        JobKind::Coding,
+        JobSource::Api,
+        crate::handlers::owner_stamp(&principal),
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(e) => {
+            stop_run(&run_cancel, rx).await;
+            discard_worktree(&project.root, &worktree).await;
+            return e.into_response();
+        }
+    };
+    job.cancels(run_cancel.clone(), job_changes);
+    let (stamping, stamped_root) = (state.clone(), project.root.clone());
+    let actor = crate::handlers::owner_stamp(&principal);
+    let stamped = super::jobs::blocking(move || {
+        let conn = stamping.pool.get().map_err(HandlerError::db_down)?;
+        let now = super::jobs::now().as_second();
+        Ok(touch_root(
+            &conn,
+            &stamped_root,
+            GrantKind::Coding,
+            &actor,
+            now,
+        )?)
+    });
+    if let Err(e) = stamped.await {
+        stop_run(&run_cancel, rx).await;
+        discard_worktree(&project.root, &worktree).await;
+        job.close(JobState::Failed, "the folder grant was not stamped", 0)
+            .await;
+        return e.into_response();
+    }
 
     let (tx, tx_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let stream_project = project.name.clone();
@@ -376,14 +435,33 @@ pub async fn coding_run(
         let _slot = slot;
         let send = |event: Event| async { tx.send(Ok(event)).await.is_ok() };
         let clean = |s: &str| crate::gate::sanitize_read(s, false, &reader);
+        let mut tool_effects = 0u64;
         let discard = || discard_worktree(&run_root, &run_worktree);
+        let fail = async |code: &str, message: &str, effects: u64| {
+            let code = if run_cancel.is_cancelled() {
+                "coding_run_cancelled"
+            } else {
+                code
+            };
+            discard().await;
+            job.close(JobState::Failed, message, effects as i64).await;
+            let _ = send(
+                Event::default()
+                    .event("error")
+                    .json_data(json!({ "code": code, "message": clean(message) }))
+                    .unwrap_or_default(),
+            )
+            .await;
+        };
         // A disconnect cancels the run and WAITS for the body to end (the
         // executor closes its channel last), so the copy is never removed
         // under a body that may still write, and the slot frees only then.
-        let abandon = |mut rx: tokio::sync::mpsc::Receiver<_>| {
-            run_cancel.cancel();
-            async move { while rx.recv().await.is_some() {} }
+        let abandon = async |rx, effects: u64| {
+            stop_run(&run_cancel, rx).await;
+            discard().await;
+            job.close(JobState::Cancelled, "", effects as i64).await;
         };
+        job.note("working", 0).await;
         if !send(
             Event::default()
                 .event("run_started")
@@ -394,29 +472,28 @@ pub async fn coding_run(
         )
         .await
         {
-            abandon(rx).await;
-            discard().await;
+            abandon(rx, tool_effects).await;
             return;
         }
-        let mut tool_effects = 0u64;
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
         let mut run_end: Option<String> = None;
-        while let Some(item) = rx.recv().await {
+        loop {
+            let next = tokio::select! {
+                biased;
+                item = rx.recv() => Some(item),
+                () = tx.closed() => None,
+            };
+            let Some(item) = next else {
+                abandon(rx, tool_effects).await;
+                return;
+            };
+            let Some(item) = item else { break };
             let event = match item {
                 Ok(e) => e,
                 Err(e) => {
                     // A failed run files nothing: its copy is removed.
-                    discard().await;
-                    let _ = send(
-                        Event::default()
-                            .event("error")
-                            .json_data(
-                                json!({"code": "coding_run_failed", "message": clean(&e.to_string())}),
-                            )
-                            .unwrap_or_default(),
-                    )
-                    .await;
+                    fail("coding_run_failed", &e.to_string(), tool_effects).await;
                     return;
                 }
             };
@@ -459,6 +536,7 @@ pub async fn coding_run(
                     truncated,
                 } => {
                     tool_effects += 1;
+                    job.note("working", tool_effects as i64).await;
                     Event::default()
                         .event("tool_effect")
                         .json_data(json!({ "call_id": clean(&call_id), "ok": ok, "preview": clean(&preview), "truncated": truncated }))
@@ -487,24 +565,19 @@ pub async fn coding_run(
             if !send(sse).await {
                 // A disconnect cancels the run, and a cancelled run files
                 // nothing: its copy is removed once the body has ended.
-                abandon(rx).await;
-                discard().await;
+                abandon(rx, tool_effects).await;
                 return;
             }
         }
 
+        if run_cancel.is_cancelled() {
+            let why = "the run was cancelled; nothing was filed";
+            fail("coding_run_cancelled", why, tool_effects).await;
+            return;
+        }
         if !may_file_change_set(run_end.as_deref()) {
-            discard().await;
-            let _ = send(
-                Event::default()
-                    .event("error")
-                    .json_data(json!({
-                        "code": "coding_run_failed",
-                        "message": "the run ended without its end record; nothing was filed",
-                    }))
-                    .unwrap_or_default(),
-            )
-            .await;
+            let why = "the run ended without its end record; nothing was filed";
+            fail("coding_run_failed", why, tool_effects).await;
             return;
         }
         let stop_reason = run_end.unwrap_or_default();
@@ -523,6 +596,7 @@ pub async fn coding_run(
         // A run that stopped before completing files its change set marked
         // unfinished (hardening B5): the copy may hold a half-made change.
         let filing_stopped = (stop_reason != "Completed").then(|| stop_reason.clone());
+        let filing_job = job.clone();
         let filed = tokio::task::spawn_blocking(move || -> Result<Option<(i64, String, crate::service::coding_change_set::ChangeSetBody)>, String> {
             use crate::service::coding_change_set as cs;
             let set = cs::change_set(&filing_root, &filing_worktree)?;
@@ -535,10 +609,15 @@ pub async fn coding_run(
                 &set,
                 crate::handlers::MAX_PROPOSAL_CONTENT,
                 filing_stopped.as_deref(),
+                Some(&filing_job.id),
             )?;
             let parsed: cs::ChangeSetBody =
                 serde_json::from_str(&body).map_err(|e| e.to_string())?;
             let mut conn = filing_pool.get().map_err(|e| e.to_string())?;
+            filing_job
+                .report(&conn, "review", tool_effects as i64, 0)
+                .and_then(|()| filing_job.await_approval(&conn))
+                .map_err(|e| e.to_string())?;
             let (id, digest) = cs::file_change_set(
                 &mut conn,
                 &filing_owner,
@@ -557,19 +636,15 @@ pub async fn coding_run(
             Ok(Some(filed)) => Some(filed),
             Ok(None) => {
                 discard().await;
+                let (ended, why) = match stop_reason.as_str() {
+                    "Completed" => (JobState::Completed, ""),
+                    stopped => (JobState::Failed, stopped),
+                };
+                job.close(ended, why, tool_effects as i64).await;
                 None
             }
             Err(e) => {
-                discard().await;
-                let _ = send(
-                    Event::default()
-                        .event("error")
-                        .json_data(
-                            json!({"code": "coding_change_set_refused", "message": clean(&e)}),
-                        )
-                        .unwrap_or_default(),
-                )
-                .await;
+                fail("coding_change_set_refused", &e, tool_effects).await;
                 return;
             }
         };
@@ -652,7 +727,7 @@ pub async fn coding_run(
 
     let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(ReceiverStream::new(tx_rx));
-    Sse::new(stream)
+    Sse::new(crate::server::shutdown::until_shutdown(stream))
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response()
 }

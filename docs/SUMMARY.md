@@ -59,6 +59,7 @@
 - [One brain for the whole team](team-workflow.md)
 - [Human in the loop](human-in-the-loop.md)
 - [The shell (the desktop + web GUI)](shell.md)
+- [App Store review notes](APP_STORE_REVIEW.md)
 - [Agent write posture (who may write memory)](agent-write-posture.md)
 - [The capture taint (origin labels)](taint-labels.md)
 - [The memory lifecycle](memory-lifecycle.md)
@@ -141,6 +142,8 @@
 - [Loom proof (parallelism)](LOOM_PROOF_20260906.md)
 - [Meridian proof (content hygiene)](MERIDIAN_PROOF_20260907.md)
 - [The chat's truth guarantee (evidence, 2026-12-05)](CHAT_TRUTH_EVIDENCE_2026-12-05.md)
+- [Enhanced Security on macOS 27 (measurements)](MACOS_27_ENHANCED_SECURITY_EVIDENCE.md)
+- [Apple's macOS 27 notes (what was read, and when)](MACOS_27_RELEASE_EVIDENCE.md)
 
 # The coding bench (dated records)
 
@@ -207,6 +210,7 @@
 - [The Agent-Memory Research Sweep, November 2026](./research/23-agent-memory-research-nov-2026-sweep.md)
 - [The Local-Inference Science Round, November 2026](./research/24-local-inference-science-nov-2026.md)
 - [DISCERN and the two seams](./research/25-discern-two-seams.md)
+- [Source revocation: who else said it](./research/27-source-revocation.md)
 - [The REKRA plan preregistration](./REKRA_PLAN_PREREGISTRATION_2026-11-14.md)
 
 # Blog
@@ -246,6 +250,7 @@
 - [EO 131 and the registry that refuses to guess](./blog/30-eo-131-and-the-registry-that-refuses-to-guess.md)
 - [A label nobody earned](./blog/31-a-label-nobody-earned.md)
 - [Four loops, and the run that could reach git](./blog/32-four-loops-and-the-run-that-could-reach-git.md)
+- [Deleting the first copy deleted everyone's](./blog/33-deleting-the-first-copy.md)
 
 # Product site
 

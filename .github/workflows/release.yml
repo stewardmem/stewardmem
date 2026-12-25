@@ -349,6 +349,8 @@ jobs:
     concurrency:
       group: macos-app-bundle-${{ github.sha }}
       cancel-in-progress: true
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -404,6 +406,9 @@ jobs:
       - name: Stage both kernel arches, lipo, write provenance
         run: node shell/scripts/sidecar.mjs stage
 
+      - name: Stage the native kit
+        run: node shell/scripts/native.mjs stage
+
       # NO `--config tauri.release.conf.json` here: that file turns the
       # updater artifacts on, and the CLI refuses to build them without the
       # private key. This job builds the APP; the signing lane builds the
@@ -427,6 +432,17 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
         run: pnpm tauri build --bundles app --target aarch64-apple-darwin
 
+      - name: Build the job status extension for this app
+        run: |
+          node shell/scripts/extension.mjs jobs \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app"
+
+      - name: Place and seal the app's extensions
+        run: |
+          node shell/scripts/extension.mjs place \
+            "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
+            --sign -
+
       # THE METALLIB BUNDLE LAW (round 21): the staged bundle rides beside
       # brain-afm in Contents/MacOS, ad-hoc signed (the public lane's own
       # posture), the parent re-sealed — then the verify walk below proves
@@ -442,8 +458,9 @@ jobs:
             "shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/StewardMem.app" \
             --sign -
 
-      # Talk's listener: the microphone key under the hardened runtime; the
-      # verify walk demands it on shell-talk and refuses it anywhere else.
+      # Talk's listener: the microphone key under the hardened runtime, on
+      # shell-talk and on the app (TCC checks the app that launched it); the
+      # verify walk demands it on both and refuses it anywhere else.
       - name: Seal shell-talk with its own entitlements
         run: |
           scripts/seal-talk-in-app.sh \

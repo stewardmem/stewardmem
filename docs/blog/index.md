@@ -40,5 +40,6 @@ proof map. For the product itself, start at [stewardmem.com](https://stewardmem.
 
 - [A label nobody earned](./31-a-label-nobody-earned.md), *four ways a memory answer carried a verdict nothing had checked, each measured and closed — and the cap that was not the limiter*
 - [Four loops, and the run that could reach git](./32-four-loops-and-the-run-that-could-reach-git.md), *v1.29.52: the four agent loops, how a coding run from the chat works, the git escape the loop audit found, and the release that failed its Linux build first (2026-12-08)*
+- [Deleting the first copy deleted everyone's](./33-deleting-the-first-copy.md), *two documents shared a page, deleting one deleted it for both: the paper that made us look, the fix, and what is still open (2026-12-19)*
 
 Positions and one-liners live in the [media kit](../media-kit.md).

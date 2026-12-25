@@ -948,7 +948,7 @@ describe('the envelope law', () => {
 		const { gzipSync } = await import('node:zlib');
 		const { readdirSync, statSync, rmSync } = await import('node:fs');
 		// THE CLEAR IS THE WHOLE GENERATED TREE (R0a, 2026-10-27): `.svelte-kit`
-		// and the adapter's `build/` are shared state, and the measured defect
+		// and the adapter's folder are shared state, and the measured defect
 		// class is a SECOND build on the same checkout (an operator's
 		// `pnpm build`, a second suite run) clearing `.svelte-kit/output`
 		// mid-build — the loser surfaces `ENOENT: scandir
@@ -961,8 +961,11 @@ describe('the envelope law', () => {
 		// generated intermediate state, never tracked.
 		const clearGenerated = (): void => {
 			rmSync(join(shellRoot, '.svelte-kit'), { recursive: true, force: true });
-			rmSync(join(shellRoot, 'build'), { recursive: true, force: true });
+			rmSync(join(shellRoot, 'build-test'), { recursive: true, force: true });
 		};
+		const servedAt = () =>
+			statSync(join(shellRoot, 'build', 'index.html'), { throwIfNoEntry: false })?.mtimeMs;
+		const before = servedAt();
 		// THE BUILD MUST SEE THE LANE'S OWN ENVIRONMENT: inherited `VITEST` /
 		// `NODE_ENV=test` flip vite's resolve conditions and produce a SMALLER,
 		// DIFFERENT bundle (39 files / 226 KB vs 45 files / 203 KB — measured),
@@ -974,6 +977,7 @@ describe('the envelope law', () => {
 			if (key === 'VITEST' || key === 'NODE_ENV' || key === 'VITEST_POOL_ID') continue;
 			cleanEnv[key] = value;
 		}
+		cleanEnv['SHELL_BUILD_DIR'] = 'build-test';
 		// And run it at LOW scheduler priority: a six-second build inside a
 		// vitest worker starves the other workers' quick shell-outs (one
 		// pre-existing 5 s-bounded pin timed out beside it once — the R135
@@ -997,7 +1001,8 @@ describe('the envelope law', () => {
 			clearGenerated();
 			build();
 		}
-		const dist = join(shellRoot, 'build', '_app');
+		expect(servedAt(), 'the folder a kernel serves is left alone').toBe(before);
+		const dist = join(shellRoot, 'build-test', '_app');
 		const jsFiles: string[] = [];
 		const walk = (dir: string): void => {
 			for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1238,7 +1243,123 @@ describe('the envelope law', () => {
 		// panel, store and button), Talk (the listen-ask-read loop, its button
 		// and failure line), and 12 keys × five locales → 1_858_511 (+4,135).
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_858_511;
+		//
+		// AND AGAIN (M27-2, the resident shell): the Settings back arrow
+		// (1_859_046 at 4656f7c8, +535), then the link router, the menu-bar
+		// setting and its first-close notice, the one-memory page, and 9 keys
+		// × five locales → 1_862_943 (+3,897). Named act, midpoint moves.
+		//
+		// AND AGAIN (M27-3, the job ledger's page): the job client, the job
+		// store, the status line under the composer and in the import
+		// section, and 13 keys × five locales → 1_863_937 (+994). Named act,
+		// midpoint moves.
+		//
+		// AND AGAIN (M27-3, the terminal panel): the panel under the composer
+		// (the program picker, its one text field, the output lines), its
+		// store, and 14 keys × five locales → 1_866_013 (+2,076), measured on
+		// two builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (M27-4, folders by consent): the folder list in the import
+		// section (add a folder, import the folders, the per-folder light, the
+		// count sentence and Retry those), and 11 keys × five locales →
+		// 1_867_747 (+1,734), measured on two builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (M27-4, what StewardMem can read): the terminal's move to
+		// the window's right edge had left main at 1_868_186 (+439, inside the
+		// band); then Settings › General's folder list with Remove and the
+		// permission receipt, Settings › Advanced's projects list, the typed
+		// grant read, and 16 keys × five locales → 1_870_808 (+2,622 over main,
+		// +3,061 over the old midpoint), measured on two builds. Named act,
+		// midpoint moves.
+		//
+		// AND AGAIN (M27-4, the steps by macOS version): the three-branch
+		// sentence, the Open Privacy & Security button and its refusal line,
+		// and 3 keys × five locales → 1_871_730 (+922), measured on two
+		// builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-22, M27-5, a copy of the records as files):
+		// Settings › General's copy section (the folder, the line of files,
+		// last sync and not shown, Choose folder and Stop keeping a copy, the
+		// two sentences before the picker, the store's absence line) and 13
+		// keys × five locales → 1_874_557 (+2,827), measured on two builds.
+		// Named act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, M27-6, Siri & Spotlight): Settings ›
+		// General's four switches with a sentence each, the line that says
+		// how much is in Spotlight, the refusal line, and 11 keys × five
+		// locales → 1_876_960 (+2,403), measured on two builds. Named act,
+		// midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, a slow start is starting, not failed, merged
+		// over main): the rerank switch's six answer sentences and its re-read
+		// after an act, the start check's wait for a kernel or service still
+		// starting, the run mode's preselection, re-read machine report and
+		// its wait to take the folders until the service answers, and 9 keys
+		// × five locales → 1_878_659 (+1,699), measured on two builds. Named
+		// act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, the bearer only to our own kernel): the
+		// start check's start shared with the run mode, which now starts the
+		// app's own kernel after Stop and says so, the rerank sentence that
+		// turns to applied, and 3 keys × five locales → 1_879_442 (+783),
+		// measured on two builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, a kernel proves it is ours before the page
+		// sends the bearer): the proof asked before each request, the start
+		// check's question about a kernel this app did not start, and 2 keys
+		// × five locales → 1_880_626 (+1,184), measured on two builds. Named
+		// act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, the page lets go of the bearer when its
+		// kernel ends): the core's notice, the credential dropped and armed
+		// again, the stopped screen, and 2 keys × five locales → 1_881_505
+		// (+879, of which 425 came with the diagram that loads nothing from
+		// outside), measured on two builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-23, text not yet sent outlives its kernel): the
+		// page kept mounted, hidden and inert behind the stopped screen, the
+		// focus given to that screen and back, the shortcuts, dialogs, Talk
+		// and reading aloud that wait or stop meanwhile, and the 258 of the
+		// token the store edition makes itself → 1_882_210 (+705), measured
+		// on two builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-24, a program with another signature is named):
+		// the notice that lists each refused program, the question asked when
+		// the kernel answers and after a refused start in the terminal or
+		// Talk, the same sentence in the start check, the run mode and the
+		// import, and 3 keys × five locales → 1_883_221 (+1,011), measured on
+		// two builds. Named act, midpoint moves.
+		//
+		// AND AGAIN (2026-12-24, the reason the app's own kernel did not
+		// start): Settings gives it in the start check's words with the last
+		// error beside it, a reason that had no words has them, the folder
+		// lists read again after a run-mode switch, the direct download's
+		// line on folders picked for reading, and 2 keys × five locales →
+		// 1_884_028 (+807), measured on two builds. Named act, midpoint moves.
+		// 2026-12-24, one credential for each store (M27-6, 6.12): the line under
+		// the Siri and Spotlight switches that says an old key is not withdrawn
+		// yet, 1 key × five locales → 1_884_961 (+933), measured on two
+		// builds. Named act, midpoint moves.
+		// 2026-12-24, the search model is downloaded only after a yes (M27-4,
+		// 4.19): the question, its button in Settings, the reason of a refused
+		// save in words, and 7 keys × five locales → 1_887_805 (+2,844),
+		// measured on two builds. Named act, midpoint moves.
+		// 2026-12-24, the findings in the app: unsent text kept over a full
+		// reload, the service that is installed, a sentence for each refusal of
+		// it, the dot that says why it is not green, a job's phase in words, what
+		// Siri sends to Apple, one form of address in each language, and 20 keys
+		// × five locales → 1_890_628 (+2,823), measured on two builds. Named
+		// act, midpoint moves.
+		// 2026-12-25, the menu at the top of the screen in the page's language:
+		// 22 keys × five locales → 1_891_929 (+1,301, of which 174 came with
+		// what landed before it), measured on two builds. Named act, midpoint
+		// moves.
+		// 2026-12-25, faults seen in the built app: one start in every language,
+		// the dialog's cross with its own look and close action, one arrow for
+		// every way back, the words for a note saved through Siri or Shortcuts,
+		// 1 key × five locales → 1_892_737 (+808), measured on two builds.
+		// Named act, midpoint moves.
+		const R0_BASELINE = 1_892_737;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

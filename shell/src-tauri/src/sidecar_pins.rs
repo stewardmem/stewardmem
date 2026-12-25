@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::proof_pins::external;
 use super::sidecar::{
     self, BIND, ContractError, Decision, KernelState, PORT, PROVENANCE_REL, Preflight, Probe,
     ProbeOutcome, WaitOutcome,
@@ -353,6 +354,31 @@ fn a_world_readable_auth_file_refuses() {
     assert_eq!(mode(&fresh), 0o600);
 }
 
+/// A running kernel may be reading the auth file when an install runs again
+/// (login: the agent loads while the app's start check installs). A file
+/// that already holds the token is left as it is: not opened for writing,
+/// never truncated.
+#[test]
+fn an_auth_file_that_already_holds_the_token_is_not_written() {
+    let scratch = Scratch::new("auth-same");
+    let data_root = scratch.path().join("kernel");
+    let path = sidecar::prepare_auth_file(&data_root, "same-token").expect("first write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("read-only");
+
+    let again = sidecar::prepare_auth_file(&data_root, "same-token")
+        .expect("the same bytes are not written again");
+    assert_eq!(again, path);
+    assert_eq!(fs::read_to_string(&path).expect("read"), "same-token\n");
+
+    assert!(
+        sidecar::prepare_auth_file(&data_root, "other-token").is_err(),
+        "different bytes are written, and a read-only file refuses them"
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("writable");
+    sidecar::prepare_auth_file(&data_root, "other-token").expect("rewrite");
+    assert_eq!(fs::read_to_string(&path).expect("read"), "other-token\n");
+}
+
 // ── P8 ─────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -380,7 +406,11 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
     );
 
     let env: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
-    assert_eq!(env.len(), 8, "the env allowlist is exactly eight keys");
+    assert_eq!(env.len(), 10, "the env allowlist is exactly ten keys");
+    assert_eq!(
+        env.get("BRAIN_PROOF_KEY_FILE").map(String::as_str),
+        data_root.join("proof-key").to_str()
+    );
     assert_eq!(env.get("BIND_HOST").map(String::as_str), Some(BIND));
     assert_eq!(env.get("BIND_PORT").map(String::as_str), Some("8765"));
     // The eighth key is this app's webview origin: without it the kernel's
@@ -391,6 +421,11 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
         env.get("CORS_ORIGINS").map(String::as_str),
         Some(sidecar::APP_ORIGIN),
         "the spawned kernel must allow this app's own origin"
+    );
+    assert_eq!(
+        env.get("BRAIN_CAPACITY_TARGET").map(String::as_str),
+        Some("desktop"),
+        "the app's kernel runs the desktop capacity envelope, not the Jetson default"
     );
     assert_eq!(
         env.get("BRAIN_DATA_ROOT").map(String::as_str),
@@ -583,12 +618,19 @@ fn the_shell_has_no_shell_plugin() {
     // it the overlay titlebar's drag regions are silently denied (measured on
     // the clean VM: neither the window nor the dialog could move). The law is
     // the EXACT two-permission set: a third permission — or a swap — is a new
-    // named act, never a drift.
-    let mut granted: Vec<&str> = permissions
+    // named act, never a drift. M27-2 added deny entries only, every one of
+    // them the tray's (`resident_pins` holds that set).
+    let (denied, mut granted): (Vec<&str>, Vec<&str>) = permissions
         .iter()
         .map(|value| value.as_str().expect("a permission is a string"))
-        .collect();
+        .partition(|name| name.contains(":deny-"));
     granted.sort_unstable();
+    assert!(
+        denied
+            .iter()
+            .all(|name| name.starts_with("core:tray:deny-")),
+        "{denied:?}"
+    );
     assert_eq!(
         granted,
         vec!["core:default", "core:window:allow-start-dragging"],
@@ -746,10 +788,10 @@ fn a_silent_listener_is_refused_before_any_start() {
     let present = scratch.path().join("brain-server");
     fs::write(&present, b"stub").expect("write stub binary");
     match sidecar::preflight("1.29.23", outcome, &present) {
-        Preflight::Refuse(ContractError::ForeignListener { port: seen }) => {
+        Preflight::Refuse(ContractError::Unanswered { port: seen }) => {
             assert_eq!(seen, PORT);
         }
-        other => panic!("a held port must refuse, got {other:?}"),
+        other => panic!("a held port that is silent must refuse as unanswered, got {other:?}"),
     }
 }
 
@@ -863,6 +905,7 @@ fn a_refused_start_creates_no_data_root_and_spawns_nothing() {
         data_root: scratch.path().join("kernel"),
         config_dir: scratch.path().join("config"),
         sidecar: scratch.path().join("brain-server"),
+        vouch: crate::signature::kernel,
     };
     let state = KernelState::default();
 
@@ -1355,7 +1398,12 @@ fn a_kernel_that_does_not_allow_this_apps_origin_is_named() {
     // The kernel answers, and the answer carries no allow-origin: the
     // webview would be blocked, so the fault is named, not guessed.
     let (port, server, _seen) = stub_capture(&[HEALTH_REFUSED]);
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(500), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(500),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     server.join().expect("stub thread");
     assert_eq!(
         outcome,
@@ -1371,7 +1419,12 @@ fn a_kernel_that_does_not_allow_this_apps_origin_is_named() {
         HEALTH_ALLOWED,
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
     ]);
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(500), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(500),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     server.join().expect("stub thread");
     assert_eq!(outcome, sidecar::WireOutcome::Reachable);
 }
@@ -1388,7 +1441,7 @@ fn the_wire_probe_names_a_rejected_bearer() {
         port,
         Duration::from_millis(500),
         ORIGIN,
-        Some("the-wrong-bearer"),
+        Some(&external("the-wrong-bearer")),
     );
     server.join().expect("stub thread");
     assert_eq!(outcome, sidecar::WireOutcome::Unauthorized);
@@ -1410,7 +1463,12 @@ fn the_wire_probe_says_unreachable_when_nothing_answers() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         listener.local_addr().expect("addr").port()
     };
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(200), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(200),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     assert_eq!(outcome, sidecar::WireOutcome::Unreachable);
     assert_eq!(outcome.kind(), "unreachable");
 }
@@ -1425,7 +1483,12 @@ fn the_wire_probe_asks_the_origin_from_the_auth_exempt_route() {
         HEALTH_ALLOWED,
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
     ]);
-    let outcome = sidecar::probe_wire(port, Duration::from_millis(500), ORIGIN, Some("a-bearer"));
+    let outcome = sidecar::probe_wire(
+        port,
+        Duration::from_millis(500),
+        ORIGIN,
+        Some(&external("a-bearer")),
+    );
     server.join().expect("stub thread");
     assert_eq!(outcome, sidecar::WireOutcome::Reachable);
 
@@ -1496,10 +1559,10 @@ fn the_bundle_dependency_closure_stays_agpl_free() {
 }
 
 /// §3 — the MAS OVERLAY: the distinct bundle id, the sandbox entitlements,
-/// and the privacy manifest placement. The overlay cannot REMOVE the base's
-/// `plugins.updater` (config merging is additive per key) — the excision is
-/// the `mas` cargo feature, so the overlay's law is: it adds NOTHING
-/// updater-shaped, and everything store-shaped.
+/// and the privacy manifest placement. The updater's code leaves with the
+/// `mas` cargo feature and its address with the overlay's `"plugins": null`,
+/// so the overlay's law is: it adds NOTHING updater-shaped, and everything
+/// store-shaped.
 #[test]
 fn the_mas_overlay_is_the_sandboxed_store_edition() {
     let overlay = include_str!("../tauri.appstore.conf.json");
@@ -1526,8 +1589,10 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
         "com.apple.security.app-sandbox",
         "com.apple.security.network.server",
         "com.apple.security.network.client",
-        // 2026-12-17: a file the person picks in an Open panel, read only.
-        "com.apple.security.files.user-selected.read-only",
+        // 2026-12-22: a file or folder the person picks, read and written
+        // (exports), and one bookmark per folder grant past a relaunch.
+        "com.apple.security.files.user-selected.read-write",
+        "com.apple.security.files.bookmarks.app-scope",
         // 2026-12-17: Talk's listener records from the microphone.
         "com.apple.security.device.audio-input",
         "JHB4UNPL3G.com.stewardmem.shell.mas",
@@ -1542,9 +1607,10 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
         "updater",
         "com.apple.security.cs.allow",
         "com.apple.vm",
-        // Picked files are read, never written, and not kept past a quit.
-        "com.apple.security.files.user-selected.read-write",
-        "com.apple.security.files.bookmarks",
+        // Only the one picked-item key: read-only would be a second.
+        "com.apple.security.files.user-selected.read-only",
+        // Only app-scoped bookmarks; never a document-scoped one.
+        "com.apple.security.files.bookmarks.document-scope",
         // Talk needs the microphone only.
         "com.apple.security.device.camera",
     ] {
@@ -1555,10 +1621,79 @@ fn the_mas_overlay_is_the_sandboxed_store_edition() {
     }
 }
 
+#[test]
+fn the_meta_policy_and_the_config_policy_agree() {
+    let script = include_str!("../../scripts/inject-csp.mjs");
+    let between = |from: &str, to: &str| {
+        let (_, rest) = script.split_once(from).expect(from);
+        rest.split_once(to).expect(to).0
+    };
+    let default_ports = between("process.env.SHELL_KERNEL_PORTS || '", "'");
+    let origin = between("kernelPorts.map((port) => `", "${port}`");
+    let own_scripts = between("const scriptSrc = [\"", "\"");
+    let directives = between("const directives = [", "].join('; ')");
+
+    let base: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("config JSON");
+    let store: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.appstore.conf.json")).expect("overlay JSON");
+    let command = |config: &serde_json::Value| {
+        config["build"]["beforeBuildCommand"]
+            .as_str()
+            .expect("a build command")
+            .to_string()
+    };
+    let policy = |config: &serde_json::Value| {
+        config["app"]["security"]["csp"]
+            .as_object()
+            .expect("a policy")
+            .clone()
+    };
+    let mut store_policy = policy(&base);
+    store_policy.extend(policy(&store));
+
+    for (channel, command, config) in [
+        ("direct", command(&base), policy(&base)),
+        ("store", command(&store), store_policy),
+    ] {
+        let origins: Vec<String> = command
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("SHELL_KERNEL_PORTS="))
+            .unwrap_or(default_ports)
+            .split(',')
+            .map(|port| format!("{origin}{port}"))
+            .collect();
+        let meta: std::collections::BTreeMap<String, String> = directives
+            .lines()
+            .map(|line| line.trim().trim_end_matches(',').trim_matches(['"', '`']))
+            .filter(|directive| !directive.is_empty())
+            .map(|directive| {
+                let (name, sources) = directive.split_once(' ').expect("a name and its sources");
+                let sources = sources
+                    .replace("${kernelOrigins}", &origins.join(" "))
+                    .replace("${scriptSrc}", own_scripts);
+                (name.to_string(), sources)
+            })
+            .collect();
+        let config: std::collections::BTreeMap<String, String> = config
+            .into_iter()
+            .map(|(name, sources)| {
+                let sources = sources.as_str().expect("sources");
+                (name, sources.replace(" ipc: http://ipc.localhost", ""))
+            })
+            .collect();
+        assert_eq!(meta, config, "{channel}");
+        assert!(
+            meta["connect-src"].ends_with(&origins.join(" ")),
+            "{channel}"
+        );
+    }
+}
+
 /// §2 row 9 — the PRIVACY MANIFEST: tracking false, nothing collected, and
-/// the required-reason rows for the APIs the linked binaries measurably
-/// touch (file timestamps for the mtime watcher + the provenance seal; disk
-/// space for the capacity envelope + the health report). Apple's
+/// the required-reason rows for the APIs the app bundle's own processes
+/// call (C617.1: the size, mode and date of files in the app container).
+/// brain-afm's codes live in its helper app's own manifest. Apple's
 /// ITMS-91053 refuses an upload whose manifest misses a category the binary
 /// uses — this pin is the pre-upload witness.
 #[test]
@@ -1572,26 +1707,33 @@ fn the_privacy_manifest_declares_the_required_reason_apis() {
         manifest.contains("NSPrivacyCollectedDataTypes</key>\n\t<array/>"),
         "'Data Not Collected' is the posture — the collected-types array stays empty"
     );
-    let categories = [
-        "NSPrivacyAccessedAPICategoryFileTimestamp",
-        "NSPrivacyAccessedAPICategoryDiskSpace",
-    ];
+    let categories = ["NSPrivacyAccessedAPICategoryFileTimestamp"];
     for category in categories {
         assert!(
             manifest.contains(category),
             "the manifest must declare {category} (the kernel's measured usage)"
         );
     }
-    for reason in ["DDA9.1", "3B52.1", "E174.1", "85F4.1"] {
-        assert!(
-            manifest.contains(reason),
-            "the manifest must carry required-reason code {reason}"
-        );
-    }
+    let mut reasons: Vec<&str> = manifest
+        .split("<key>NSPrivacyAccessedAPITypeReasons</key>")
+        .skip(1)
+        .flat_map(|row| {
+            let list = row.split("</array>").next().unwrap_or_default();
+            list.split("<string>")
+                .skip(1)
+                .filter_map(|item| item.split("</string>").next())
+        })
+        .collect();
+    reasons.sort_unstable();
+    assert_eq!(
+        reasons,
+        ["C617.1"],
+        "every declared reason must match Apple's text and a use of a process the app bundle holds: C617.1 for the metadata of files in the app container; brain-afm's E174.1 belongs to its helper's manifest"
+    );
     for undeclared in ["SystemBootTime", "ActiveKeyboard", "UserDefaults"] {
         assert!(
             !manifest.contains(undeclared),
-            "{undeclared} is measured ABSENT from the linked binaries — declaring it would be a lie"
+            "no shipped code path calls the {undeclared} APIs — declaring it would be a lie"
         );
     }
 }
@@ -1655,12 +1797,12 @@ fn rerank_pin_scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// P-1: OFF = the historical eight keys, in the historical ORDER — the
+/// P-1: OFF = the ten allowlist keys, in the pinned ORDER — the
 /// plist iterates the env in order, so "byte-identical" is an ordered law.
 /// RED against an always-carry mutant (damage-proofed in the evidence: the
 /// wrapper pushing the two keys unconditionally REDS here).
 #[test]
-fn rerank_off_spec_is_the_historical_eight_keys_in_order() {
+fn rerank_off_spec_is_the_ten_allowlist_keys_in_order() {
     let scratch = rerank_pin_scratch("off-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1679,16 +1821,18 @@ fn rerank_off_spec_is_the_historical_eight_keys_in_order() {
             "BRAIN_REQUIRE_AUTH",
             "RUST_LOG",
             "CORS_ORIGINS",
+            "BRAIN_CAPACITY_TARGET",
+            "BRAIN_PROOF_KEY_FILE",
         ],
-        "OFF is the historical eight keys, byte-identical and in order"
+        "OFF is the ten allowlist keys, byte-identical and in order"
     );
 }
 
-/// P-2: ON = the eight + EXACTLY the two rerank keys, appended in the pinned
+/// P-2: ON = the ten + EXACTLY the two rerank keys, appended in the pinned
 /// order; the model dir value is ABSOLUTE (the kernel's writable-CWD refusal
 /// makes a relative dir a silent no-op — the env must never carry one).
 #[test]
-fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
+fn rerank_on_spec_is_ten_plus_exactly_two_keys_in_order() {
     let scratch = rerank_pin_scratch("on-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1710,10 +1854,12 @@ fn rerank_on_spec_is_eight_plus_exactly_two_keys_in_order() {
             "BRAIN_REQUIRE_AUTH",
             "RUST_LOG",
             "CORS_ORIGINS",
+            "BRAIN_CAPACITY_TARGET",
+            "BRAIN_PROOF_KEY_FILE",
             "BRAIN_RERANK_ENABLED",
             "BRAIN_RERANK_MODEL_DIR",
         ],
-        "ON is the eight + exactly the two rerank keys, in the pinned order"
+        "ON is the ten + exactly the two rerank keys, in the pinned order"
     );
     let values: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
     assert_eq!(values["BRAIN_RERANK_ENABLED"], "1");
@@ -1742,7 +1888,7 @@ fn only_a_kernel_that_accepts_this_apps_bearer_is_ours() {
     assert!(sidecar::kernel_accepts_bearer(
         port,
         Duration::from_millis(500),
-        Some("our-bearer")
+        Some(&external("our-bearer"))
     ));
     server.join().expect("stub thread");
     let request = seen.lock().expect("seen").join("\n");
@@ -1761,7 +1907,7 @@ fn only_a_kernel_that_accepts_this_apps_bearer_is_ours() {
     assert!(!sidecar::kernel_accepts_bearer(
         port,
         Duration::from_millis(500),
-        Some("our-bearer")
+        Some(&external("our-bearer"))
     ));
     server.join().expect("stub thread");
 
@@ -1821,7 +1967,10 @@ fn the_port_survey_skips_strangers_and_finds_a_leftover() {
 
     let (program, program_thread, seen) = stub_capture(&["HTTP/1.1 404 Not Found\r\n\r\n"]);
     let (other_kernel, other_thread, _) = stub_capture(&[HEALTH, DENIED]);
-    let found = sidecar::survey_own_ports(&[program, other_kernel, free], Some("our-bearer"));
+    let found = sidecar::survey_own_ports(
+        &[program, other_kernel, free],
+        Some(&external("our-bearer")),
+    );
     assert_eq!(found.leftover, None);
     assert_eq!(found.free, vec![free]);
     program_thread.join().expect("stub");
@@ -1832,7 +1981,7 @@ fn the_port_survey_skips_strangers_and_finds_a_leftover() {
     );
 
     let (leftover, thread, _) = stub_capture(&[HEALTH, OK]);
-    let found = sidecar::survey_own_ports(&[leftover, free], Some("our-bearer"));
+    let found = sidecar::survey_own_ports(&[leftover, free], Some(&external("our-bearer")));
     assert_eq!(found.leftover, Some(leftover));
     thread.join().expect("stub");
 }
@@ -1906,6 +2055,229 @@ fn a_quit_asks_the_kernel_to_leave_before_it_kills() {
     assert_eq!(stubborn.signal(), Some(9));
 }
 
+fn loading_paths(scratch: &Scratch) -> sidecar::AppPaths {
+    sidecar::AppPaths {
+        resource_dir: scratch.path().join("resources"),
+        data_root: scratch.path().join("kernel"),
+        config_dir: scratch.path().join("config"),
+        sidecar: scratch.path().join("brain-server"),
+        vouch: crate::signature::kernel,
+    }
+}
+
+pub(crate) fn held_child(script: &str) -> (KernelState, u32) {
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", script])
+        .spawn()
+        .expect("sh");
+    let pid = child.id();
+    let state = KernelState::default();
+    *state.child.lock().expect("child") = Some(child);
+    (state, pid)
+}
+
+fn sealed(version: &str) -> sidecar::Provenance {
+    sidecar::Provenance {
+        kernel_version: version.to_string(),
+        x_api_version: version.to_string(),
+    }
+}
+
+/// A kernel that dies while it loads ends the wait at once, and the refusal
+/// names how it exited instead of a timeout that never was.
+#[test]
+fn a_kernel_that_exits_while_loading_ends_the_wait_and_names_its_exit() {
+    let scratch = Scratch::new("child-exits");
+    let paths = loading_paths(&scratch);
+    let (state, _) = held_child("exit 3");
+    let started = Instant::now();
+
+    let dto = sidecar::wait_for_child_with(&paths, &state, &sealed("1.29.56"), 5_000, &mut || {
+        ProbeOutcome::NotRunning
+    });
+
+    assert!(
+        started.elapsed() < Duration::from_millis(2_500),
+        "the wait outlived its child: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(dto.state, "refused", "{dto:?}");
+    assert_eq!(dto.kind.as_deref(), Some("kernelExited"), "{dto:?}");
+    assert!(
+        dto.last_error
+            .as_deref()
+            .is_some_and(|last| last.contains("exit status: 3")),
+        "the refusal must name the exit: {dto:?}"
+    );
+    assert!(
+        dto.waited_ms.is_some_and(|waited| waited < 5_000),
+        "{dto:?}"
+    );
+}
+
+/// A kernel still loading when the bound runs out is starting, not failed:
+/// it keeps running and the next start waits for it again.
+#[test]
+fn a_kernel_still_loading_at_the_bound_is_starting_and_keeps_running() {
+    let scratch = Scratch::new("child-loading");
+    let paths = loading_paths(&scratch);
+    let (state, pid) = held_child("exec /bin/sleep 30");
+
+    let dto = sidecar::wait_for_child_with(&paths, &state, &sealed("1.29.56"), 300, &mut || {
+        ProbeOutcome::Unanswered
+    });
+
+    let running = state
+        .child
+        .lock()
+        .expect("child")
+        .as_mut()
+        .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+    sidecar::shutdown(&state);
+    assert_eq!(dto.state, "starting", "{dto:?}");
+    assert_eq!(dto.kind, None, "{dto:?}");
+    assert_eq!(dto.pid, Some(pid), "{dto:?}");
+    assert_eq!(dto.expected.as_deref(), Some("1.29.56"), "{dto:?}");
+    assert!(dto.waited_ms.is_some_and(|waited| waited >= 300), "{dto:?}");
+    assert!(running, "a kernel still loading must not be stopped");
+}
+
+fn told_while(
+    state: &KernelState,
+    pid: u32,
+    watchers: usize,
+    act: impl FnOnce(&dyn Fn() -> usize),
+) -> Vec<String> {
+    let told = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..watchers {
+            scope.spawn(|| {
+                sidecar::watch_child(state, pid, |exit| {
+                    told.lock().expect("told").push(exit.to_string())
+                });
+            });
+        }
+        act(&|| {
+            std::thread::sleep(Duration::from_millis(3 * sidecar::POLL_MS));
+            told.lock().expect("told").len()
+        });
+        sidecar::shutdown(state);
+    });
+    told.into_inner().expect("told")
+}
+
+#[test]
+fn a_dead_child_is_reported_once() {
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let told = told_while(&state, pid, 3, |told_so_far| {
+        assert_eq!(told_so_far(), 0, "a kernel that lives is not a lost one");
+        let killed = std::process::Command::new("/bin/kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        assert!(killed.expect("kill").success());
+        while sidecar::child_alive(&state) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(told_so_far(), 1);
+    });
+    assert_eq!(told, ["signal: 9 (SIGKILL)"]);
+
+    let (state, pid) = held_child("exit 3");
+    let told = told_while(&state, pid, 1, |told_so_far| assert_eq!(told_so_far(), 1));
+    assert_eq!(told, ["exit status: 3"]);
+}
+
+#[test]
+fn a_child_stopped_or_replaced_on_purpose_is_not_a_lost_one() {
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let told = told_while(&state, pid, 1, |told_so_far| {
+        assert_eq!(told_so_far(), 0);
+        sidecar::shutdown(&state);
+        assert_eq!(told_so_far(), 0, "a stop is not a loss");
+    });
+    assert!(told.is_empty(), "{told:?}");
+
+    let (state, pid) = held_child("exec /bin/sleep 30");
+    let (next, _) = held_child("exit 3");
+    while sidecar::child_alive(&next) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let told = told_while(&state, pid, 1, |told_so_far| {
+        assert_eq!(told_so_far(), 0);
+        let next = next.child.lock().expect("next").take().expect("held");
+        let old = KernelState::default();
+        *old.child.lock().expect("old") = state.child.lock().expect("child").replace(next);
+        sidecar::shutdown(&old);
+        assert_eq!(
+            told_so_far(),
+            0,
+            "the next kernel's end is its own watcher's"
+        );
+    });
+    assert!(told.is_empty(), "{told:?}");
+}
+
+#[test]
+fn every_kernel_the_app_starts_is_watched_and_its_loss_told_to_the_page() {
+    let body = |source: &'static str, name: &str| {
+        source
+            .split_once(name)
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map_or_else(|| panic!("{name}"), |(body, _)| body)
+    };
+    let start = body(
+        include_str!("sidecar.rs"),
+        "pub fn start(app: &AppHandle, state: &KernelState, consent: bool)",
+    );
+    let watched =
+        "if let Some(pid) = started.pid {\n        crate::resident::watch_kernel(app, pid);";
+    assert!(start.contains(watched), "{start}");
+    let watch = body(
+        include_str!("resident.rs"),
+        "pub fn watch_kernel(app: &AppHandle, pid: u32) {",
+    );
+    for told in [
+        "sidecar::watch_child(",
+        "refresh_quit(&app);",
+        "app.emit(LOST, exit)",
+    ] {
+        assert!(watch.contains(told), "{told}: {watch}");
+    }
+    let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(sources).expect("src").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        assert!(
+            name.ends_with("_pins.rs")
+                || name == "sidecar.rs"
+                || !text.contains("start_with_paths("),
+            "{name} starts a kernel unwatched"
+        );
+    }
+}
+
+/// The store edition keeps a kernel that is still loading, too: its port
+/// loop returns the starting answer before anything is shut down.
+#[test]
+fn the_store_start_keeps_a_kernel_that_is_still_loading() {
+    let source = include_str!("sidecar.rs");
+    let body = source
+        .split_once("pub(crate) fn start_own_with(")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n}\n").map(|(body, _)| body))
+        .expect("start_own_with");
+    let starting = body
+        .find("\"starting\"")
+        .expect("the store start names starting");
+    let first_stop = body
+        .find("shutdown(state)")
+        .expect("the store start stops a child");
+    assert!(
+        starting < first_stop,
+        "a starting kernel must be returned before any shutdown"
+    );
+}
+
 /// The real kernel, driven through the store edition's start. Run with
 /// WITNESS_KERNEL=<a built brain-server>. It uses temp data and test ports.
 #[test]
@@ -1918,6 +2290,7 @@ fn own_port_machine_witness() {
         data_root: scratch.path().join("kernel"),
         config_dir: scratch.path().join("config"),
         sidecar: kernel,
+        vouch: crate::signature::kernel,
     };
     let version = std::env::var("WITNESS_VERSION").expect("WITNESS_VERSION");
     let provenance = sidecar::Provenance {
@@ -1961,4 +2334,114 @@ fn own_port_machine_witness() {
         "tracing is in the log"
     );
     assert!(log.contains("Checkpointing WAL"), "the store was closed");
+}
+
+/// A child that died is not started because someone else answered on the
+/// port: the exit is checked before any answer is taken.
+#[test]
+fn a_dead_child_is_not_started_by_another_kernels_answer() {
+    let outcome = sidecar::wait_bounded_while(
+        || {
+            ProbeOutcome::Probe(Probe {
+                api_version: "1.0.0".to_string(),
+                body_version: "1.0.0".to_string(),
+            })
+        },
+        || Some("exit status: 1".to_string()),
+        "1.0.0",
+        1_000,
+        10,
+    );
+    let WaitOutcome::Exited { exit, .. } = outcome else {
+        panic!("the dead child is named: {outcome:?}");
+    };
+    assert_eq!(exit, "exit status: 1");
+}
+
+fn answering(reply: &'static [u8], hold: Duration) -> (u16, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(reply);
+            std::thread::sleep(hold);
+        }
+    });
+    (port, server)
+}
+
+/// A kernel busy enough to send its head but not its body within the probe's
+/// window gave a cut-off body, and the cut-off body read as "not a Brain
+/// kernel". An answer that never finished is silence.
+#[test]
+fn a_cut_off_health_answer_is_unanswered_not_foreign() {
+    let (port, server) = answering(
+        b"HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\ncontent-length: 40\r\n\r\n{\"status\":\"ok\"",
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        sidecar::probe(port, Duration::from_millis(200)),
+        ProbeOutcome::Unanswered
+    );
+    server.join().ok();
+}
+
+/// A complete answer from a server that keeps the connection open is still
+/// judged on what it said.
+#[test]
+fn a_complete_answer_on_a_kept_connection_is_still_judged() {
+    let (port, server) = answering(
+        b"HTTP/1.1 200 OK\r\nx-api-version: 1.0.0\r\ncontent-length: 33\r\n\r\n{\"status\":\"ok\",\"version\":\"1.0.0\"}",
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        sidecar::probe(port, Duration::from_millis(200)),
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        })
+    );
+    server.join().ok();
+}
+
+/// The start check asks again while the port is held but silent, and stops
+/// at the first real answer.
+#[test]
+fn the_start_check_asks_a_silent_port_three_times() {
+    let mut answers = vec![
+        ProbeOutcome::Unanswered,
+        ProbeOutcome::Unanswered,
+        ProbeOutcome::Probe(Probe {
+            api_version: "1.0.0".to_string(),
+            body_version: "1.0.0".to_string(),
+        }),
+    ]
+    .into_iter();
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        answers.next().expect("an answer")
+    });
+    assert!(matches!(outcome, ProbeOutcome::Probe(_)));
+    assert_eq!(asked, 3);
+
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        ProbeOutcome::Unanswered
+    });
+    assert_eq!((outcome, asked), (ProbeOutcome::Unanswered, 3));
+
+    let mut asked = 0;
+    let outcome = sidecar::probe_until_answered(|| {
+        asked += 1;
+        ProbeOutcome::NotRunning
+    });
+    assert_eq!((outcome, asked), (ProbeOutcome::NotRunning, 1));
+    assert_eq!(
+        ContractError::Unanswered { port: PORT }.kind(),
+        "unanswered"
+    );
 }

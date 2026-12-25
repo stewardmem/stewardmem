@@ -79,10 +79,9 @@ os.chmod(cfg_path, 0o600)
 
 port = 18765
 env = dict(os.environ,
-           BRAIN_DB_PATH=db_dst,
-           BRAIN_CONNECTOR_CONFIG_DIR=conn_dir,
-           BIND_PORT=str(port))
-proc = subprocess.Popen(["/Users/mark/Sites/brain-server/target/debug/brain-server"],
+           BRAIN_CONNECTOR_CONFIG_DIR=conn_dir)
+repo = "/Users/mark/Sites/brain-server"
+proc = subprocess.Popen([f"{repo}/scripts/in-scratch.sh", work, str(port), f"{repo}/target/debug/brain-server"],
                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 base = f"http://127.0.0.1:{port}"
 for _ in range(60):

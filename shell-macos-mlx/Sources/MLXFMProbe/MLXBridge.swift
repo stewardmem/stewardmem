@@ -1,5 +1,4 @@
 import Foundation
-import HuggingFace
 import MLXGuidedGeneration
 import MLXHuggingFace
 import MLXLLM
@@ -44,7 +43,7 @@ public enum MLXBridge {
     /// live arm reads the adapter.
     public static func loadContainer(tier: MLXChatTier) async throws -> ModelContainer {
         try await LLMModelFactory.shared.loadContainer(
-            from: #hubDownloader(),
+            from: ModelsOnThisMac(),
             using: #huggingFaceTokenizerLoader(),
             configuration: tier.configuration)
     }
@@ -237,7 +236,7 @@ public enum MLXBridge {
     /// the drafter is a small LLM, not a different kind of thing.
     public static func draftContainer() async throws -> ModelContainer {
         try await LLMModelFactory.shared.loadContainer(
-            from: #hubDownloader(),
+            from: ModelsOnThisMac(),
             using: #huggingFaceTokenizerLoader(),
             configuration: ModelConfiguration(id: "mlx-community/Qwen3-0.6B-4bit"))
     }

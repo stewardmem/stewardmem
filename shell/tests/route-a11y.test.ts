@@ -79,6 +79,7 @@ import { APP_CSS, forcedDarkCss, schemeBlocks } from './theme-css';
 // accidental IPC call is a finding, not a silent `undefined`.
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return null;
 		throw new Error(`unexpected command ${command}`);
 	})
@@ -216,6 +217,16 @@ const RECIPES: Partial<Record<CensusRoute, RouteRecipe>> = {
 		},
 		load: () => import('../src/routes/recall/[trace_id]/trace/+page.svelte'),
 		proof: { kind: 'testid', value: 'trace-view' }
+	},
+	'/record/[id]': {
+		prepare: () => {
+			pageState.params = { id: '42' };
+			serveJsonByPath({
+				'/ump/file/42': { id: 42, name: 'lease-renewal-42.md', content: '# Lease renewal\n\nThe lease renews in March.\n\n42\n' }
+			});
+		},
+		load: () => import('../src/routes/record/[id]/+page.svelte'),
+		proof: { kind: 'testid', value: 'record-view' }
 	},
 	'/decisions': {
 		prepare: () => {

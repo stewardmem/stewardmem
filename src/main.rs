@@ -81,7 +81,7 @@ async fn main_inner() -> Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(brain_server::server::shutdown::announced(shutdown_signal()))
     .await?;
 
     // checkpoint WAL on shutdown so a kill -9 or power loss

@@ -4,13 +4,11 @@
 //! `purge_chunk_ids`, `record_feedback`, the audit chain) — this file adds no
 //! new storage logic, only the UMP 1.0 wire contract (§3/§4.2).
 
-use std::convert::Infallible;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::response::sse::{Event, KeepAlive, KeepAliveStream, Sse};
+use axum::response::sse::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -47,6 +45,72 @@ pub fn capabilities_payload() -> Value {
         "writable": true,
         "audit": true,
     })
+}
+
+fn tag_after_write(state: &AppState, written: &super::IngestResponse) {
+    if written.status != "created" {
+        return;
+    }
+    match super::resolve_domain_pool(&state.registry, written.domain.as_deref()) {
+        Ok(pool) => crate::agentloop::tagger::after_write(&pool, written.id),
+        Err(e) => tracing::warn!("record {} has no topics: {}", written.id, e.inner.message),
+    }
+}
+
+struct TextGate {
+    caller: Option<String>,
+    named: Vec<String>,
+    topics: bool,
+}
+
+impl TextGate {
+    fn of(
+        principal: &Option<crate::auth::Principal>,
+        pool: &crate::Pool,
+    ) -> Result<Self, HandlerError> {
+        let mut gate = TextGate {
+            caller: principal_to_owner(principal),
+            named: Vec::new(),
+            topics: false,
+        };
+        if let Some(caller) = principal {
+            let conn = pool.get().map_err(HandlerError::db_down)?;
+            let roles = crate::role::resolve(&conn, &caller.roles)
+                .map_err(|e| HandlerError::internal(format!("role store: {e}")))?;
+            let declares = |action| roles.iter().any(|role| role.can(action));
+            if declares(crate::role::OWNER_TEXT) {
+                gate.named.clone_from(&caller.manages);
+            }
+            gate.topics = declares(crate::role::RECORD_TOPICS);
+        }
+        Ok(gate)
+    }
+
+    fn card(
+        &self,
+        conn: &rusqlite::Connection,
+        id: i64,
+        redacted: bool,
+    ) -> Result<Option<Value>, HandlerError> {
+        if redacted && !self.topics {
+            return Ok(None);
+        }
+        let topics: Vec<String> = crate::service::topics::of(conn, id)
+            .map_err(|e| HandlerError::internal(e.to_string()))?
+            .iter()
+            .map(|topic| crate::gate::sanitize_stored(topic, false, &None))
+            .collect();
+        Ok(Some(json!({ "id": id, "topics": topics })))
+    }
+
+    fn redacts(&self, row: &Value, meta: &UmpMeta) -> bool {
+        let Some(caller) = self.caller.as_deref() else {
+            return false;
+        };
+        let stamped = row["owner"].as_str();
+        stamped.or(meta.owner.as_deref()) != Some(caller)
+            && !stamped.is_some_and(|owner| self.named.iter().any(|named| named == owner))
+    }
 }
 
 pub async fn capabilities() -> Json<Value> {
@@ -154,7 +218,10 @@ pub async fn remember(
             json!({ "proposal_id": p.id, "status": "pending", "result": "proposed" }),
         ));
     }
-    let resp = ingest_one(&state, &principal.0, req, None).await?;
+    let news = News::new(&state, "remember");
+    let resp = ingest_one(&state, &principal.0, req, None, &news).await?;
+    news.about(resp.id);
+    drop(news);
     // §3.3 `created | merged | rejected` — brain's dedup reports "duplicate".
     let result = match resp.status {
         "created" => "created",
@@ -162,7 +229,7 @@ pub async fn remember(
         _ => "rejected",
     };
     let id = stored_ump_id(&state.pool, resp.id).await?;
-    publish(&state, "remember", resp.id);
+    tag_after_write(&state, &resp);
     Ok(Json(json!({ "id": id, "result": result })))
 }
 
@@ -319,7 +386,7 @@ pub async fn get_memory(
         .to_string();
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);
     let gate_principal = principal.0.clone();
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     let signer = ump::operator_signing_key();
     let pk: Option<[u8; 32]> = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let id_arg = id.clone();
@@ -359,16 +426,7 @@ pub async fn get_memory(
         };
         let meta = UmpMeta::parse(row["ump_meta"].as_str());
         // §2.7: a principal sees other owners' rows redacted (mirrors export).
-        // Owned copy: `sanitize_ump_row_for_read(row)` moves `row` below.
-        let row_owner: Option<String> = row["owner"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| meta.owner.clone());
-        let redact = owner.is_some()
-            && row_owner
-                .as_deref()
-                .map(|o| Some(o) != owner.as_deref())
-                .unwrap_or(true);
+        let redact = text_gate.redacts(&row, &meta);
         let superseded = superseded_by_for(&conn, rid)?;
         // interactive read → sanitize a clone of
         // the row before emit, so bidi/ZW/markdown-ref never reach the LLM
@@ -388,12 +446,16 @@ pub async fn get_memory(
         if !ump::verify_record(&rec, pk.as_ref()) {
             return Ok(None);
         }
-        Ok(Some(rec))
+        let mut answer = json!({ "record": rec });
+        if let Some(card) = text_gate.card(&conn, rid, redact)? {
+            answer["card"] = card;
+        }
+        Ok(Some(answer))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
     record
-        .map(|rec| Json(json!({ "record": rec })))
+        .map(Json)
         .ok_or_else(|| HandlerError::not_found(format!("no chunk with id {id}")))
 }
 
@@ -510,7 +572,7 @@ pub async fn recall(
     let scope_owner = req
         .scope
         .and_then(|s| s["owner"].as_str().map(|o| o.to_string()));
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     let signer = ump::operator_signing_key();
     let pk: Option<[u8; 32]> = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let pool = state.pool.clone();
@@ -535,11 +597,7 @@ pub async fn recall(
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| meta.owner.clone());
-            let redact = owner.is_some()
-                && row_owner
-                    .as_deref()
-                    .map(|o| Some(o) != owner.as_deref())
-                    .unwrap_or(true);
+            let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, r.id)?;
             let record = ump::emit_record(
                 &sanitize_ump_row_for_read(row),
@@ -570,12 +628,16 @@ pub async fn recall(
             });
             // Boundary label: every recall record is untrusted retrieved
             // memory — the consumer can see the taint, not infer it.
-            out.push(json!({
+            let mut found = json!({
                 "record": record,
                 "untrusted": true,
                 "signals": signals,
                 "score": score
-            }));
+            });
+            if let Some(card) = text_gate.card(&conn, r.id, redact)? {
+                found["card"] = card;
+            }
+            out.push(found);
         }
         Ok(out)
     })
@@ -649,7 +711,7 @@ pub async fn revise(
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
     super::cap_gate(&cap.0, "write")?;
     let id_arg = req.id.clone();
-    let owner = principal_to_owner(&principal.0);
+    let text_gate = TextGate::of(&principal.0, &state.pool)?;
     // Resolved before the pool is touched inside the closure (the gate may
     // read the role store; a conn must not be held across a second pool.get).
     let record_gate = super::gate::record_read_gate(&principal.0, &state.pool);
@@ -674,11 +736,7 @@ pub async fn revise(
                 old_id,
             )?;
             let meta = UmpMeta::parse(row["ump_meta"].as_str());
-            let row_owner = row["owner"].as_str().or(meta.owner.as_deref());
-            let redact = owner.is_some()
-                && row_owner
-                    .map(|o| Some(o) != owner.as_deref())
-                    .unwrap_or(true);
+            let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, old_id)?;
             let base = ump::emit_record(
                 &row,
@@ -740,8 +798,11 @@ pub async fn revise(
             }),
         ));
     }
-    let resp = ingest_one(&state, &principal.0, new_req, None).await?;
+    let news = News::new(&state, "revise");
+    let resp = ingest_one(&state, &principal.0, new_req, None, &news).await?;
+    tag_after_write(&state, &resp);
     let new_id = resp.id;
+    news.about(new_id);
     if new_id != old_id {
         // Expire the old chunk so current recall returns the new revision.
         // `ponytail:` `ingest_one` commits its own transaction first, so the
@@ -749,6 +810,7 @@ pub async fn revise(
         // leaves the new chunk created but unlinked (still retrievable).
         let pool = state.pool.clone();
         tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
+            let _news = news;
             let mut conn = pool.get().map_err(HandlerError::db_down)?;
             let tx = conn
                 .transaction()
@@ -767,7 +829,6 @@ pub async fn revise(
     }
     let supersedes = stored_ump_id(&state.pool, old_id).await?;
     let id = stored_ump_id(&state.pool, new_id).await?;
-    publish(&state, "revise", new_id);
     Ok(Json(json!({ "id": id, "supersedes": vec![supersedes] })))
 }
 
@@ -812,7 +873,8 @@ pub async fn forget(
     // `tools_allowed` is a role grant, not a description: this is the v1.24
     // promise, enforced beside the gates this entry point already runs.
     super::authorize_tool(&principal.0, &pool, "ump.forget")?;
-    let id = tokio::task::spawn_blocking(move || -> Result<i64, HandlerError> {
+    let events = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let id = resolve_row_id(&conn, &id_arg)?;
         let tx = conn
@@ -846,11 +908,11 @@ pub async fn forget(
         }
         tx.commit()
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        Ok(id)
+        publish(&events, "forget", id);
+        Ok(())
     })
     .await
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    publish(&state, "forget", id);
     let result = if hard { "erased" } else { "tombstoned" };
     Ok(Json(json!({ "result": result })))
 }
@@ -955,68 +1017,77 @@ pub async fn feedback(
 }
 
 /// §3.8 `subscribe` — SSE change signal over a tokio broadcast channel.
-/// `pending` handshake first, then `{kind, id}` events on remember/revise/
-/// forget — never record bodies (the stream is a change signal, not a data
-/// channel). Lagged subscribers drop missed events; a closed channel ends
+/// `pending` handshake first, then one `{kind, id}` event per write, whatever
+/// route made it — never record bodies (the stream is a change signal, not a
+/// data channel). Lagged subscribers drop missed events; a closed channel ends
 /// the stream (client reconnects).
 pub async fn subscribe(
     State(state): State<Arc<AppState>>,
     OptPrincipal(principal): OptPrincipal,
     cap: OptCapability,
-) -> Sse<KeepAliveStream<Pin<Box<dyn tokio_stream::Stream<Item = Result<Event, Infallible>> + Send>>>>
-{
+) -> crate::sse_reauth::GuardedSse {
     let rx = state.ump_events.subscribe();
     let gate = super::authorize(&principal, crate::auth::Action::Read, "", "global")
         .and_then(|()| super::cap_gate(&cap.0, "read"));
-    let stream: Pin<Box<dyn tokio_stream::Stream<Item = Result<Event, Infallible>> + Send>> =
-        if let Err(e) = gate {
-            // No body can be sent on the stream; surface the denial as a
-            // single `error` event and close.
-            Box::pin(tokio_stream::once(Ok::<Event, Infallible>(
-                Event::default().event("error").data(format!("{e:?}")),
-            )))
-        } else {
-            // The same guarded pump as the
-            // alert feed — the change-signal drain re-checks the principal
-            // every heartbeat and dies with the termination frame.
-            let reauth_secs = match crate::config::sse_reauth_secs() {
-                Ok(n) => n,
-                Err(e) => {
-                    tracing::warn!(
-                        "BRAIN_SSE_REAUTH_SECS invalid ({e}); SSE re-auth falls back to default"
-                    );
-                    crate::config::DEFAULT_SSE_REAUTH_SECS
-                }
-            };
-            let (tx, rx_out) = tokio::sync::mpsc::channel(crate::sse_reauth::PUMP_CHANNEL_CAPACITY);
-            let pool = state.pool.clone();
-            let sub = principal.as_ref().map(|p| p.sub.clone());
-            tokio::spawn(async move {
-                crate::sse_reauth::pump_guarded(
-                    tx,
-                    rx,
-                    pool,
-                    sub,
-                    reauth_secs,
-                    vec![Event::default().event("pending").data("{\"ump\":\"1.0\"}")],
-                    |v| {
-                        Some(
-                            Event::default()
-                                .event("change")
-                                .json_data(v)
-                                .unwrap_or_default(),
-                        )
-                    },
-                )
-                .await;
-            });
-            Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx_out))
-        };
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    if let Err(e) = gate {
+        // No body can be sent on the stream; surface the denial as a
+        // single `error` event and close.
+        return crate::sse_reauth::kept_alive(tokio_stream::once(Ok(Event::default()
+            .event("error")
+            .data(format!("{e:?}")))));
+    }
+    // The same guarded pump as the
+    // alert feed — the change-signal drain re-checks the principal
+    // every heartbeat and dies with the termination frame.
+    crate::sse_reauth::guarded_sse(
+        state.pool.clone(),
+        principal.map(|p| p.sub),
+        rx,
+        vec![Event::default().event("pending").data("{\"ump\":\"1.0\"}")],
+        |v| {
+            Some(
+                Event::default()
+                    .event("change")
+                    .json_data(v)
+                    .unwrap_or_default(),
+            )
+        },
+    )
 }
+
+pub(crate) const MANY: i64 = 0;
 
 pub(crate) fn publish(state: &Arc<AppState>, kind: &'static str, id: i64) {
     let _ = state.ump_events.send(json!({ "kind": kind, "id": id }));
+}
+
+pub(crate) struct News {
+    state: Arc<AppState>,
+    kind: &'static str,
+    record: std::sync::atomic::AtomicI64,
+}
+
+impl News {
+    pub(crate) fn new(state: &Arc<AppState>, kind: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::clone(state),
+            kind,
+            record: std::sync::atomic::AtomicI64::new(0),
+        })
+    }
+
+    pub(crate) fn about(&self, id: i64) {
+        self.record.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for News {
+    fn drop(&mut self) {
+        let id = *self.record.get_mut();
+        if id != 0 {
+            publish(&self.state, self.kind, id);
+        }
+    }
 }
 
 /// §9 `POST /ump/audit` — the reference audit facility: recent hash-chained

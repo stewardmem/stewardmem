@@ -16,6 +16,7 @@ const invokeLog: string[] = [];
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		invokeLog.push(command);
+		if (command === 'kernel_proven') return true;
 		if (command === 'kernel_token') return 'any-token';
 		if (command === 'kernel_heal_credential') {
 			const next = healAnswers.shift();

@@ -139,9 +139,18 @@ pub enum VerifyRefusal {
     /// the same order (`handlers/verify.rs:69-75`).
     ClaimEmpty,
     /// Over `MAX_CLAIM_CHARS` characters of the trimmed claim.
-    ClaimTooLong { chars: usize, max: usize },
+    ClaimTooLong {
+        chars: usize,
+        max: usize,
+    },
     /// Non-positive, and therefore unresolvable (the rowid argument above).
-    ChunkIdNotPositive { chunk_id: i64 },
+    ChunkIdNotPositive {
+        chunk_id: i64,
+    },
+    ExchangeTooLarge {
+        bytes: usize,
+        max: usize,
+    },
 }
 
 impl core::fmt::Display for VerifyRefusal {
@@ -160,6 +169,9 @@ impl core::fmt::Display for VerifyRefusal {
                 f,
                 "chunk_id {chunk_id} cannot resolve: knowledge ids are rowids minted from 1"
             ),
+            VerifyRefusal::ExchangeTooLarge { bytes, max } => {
+                write!(f, "the answer is {bytes} bytes, ceiling {max}")
+            }
         }
     }
 }
@@ -364,6 +376,7 @@ pub fn shape_verify_command(
         chunk_id: requested.chunk_id,
         claim: requested.claim.clone(),
     })?;
+    let exchange = exchange.bounded(|bytes, max| VerifyRefusal::ExchangeTooLarge { bytes, max })?;
     Ok(shape_verify(exchange, &requested))
 }
 

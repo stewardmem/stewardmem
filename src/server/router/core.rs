@@ -22,6 +22,7 @@ use crate::audit;
 use crate::config::{self, MODEL_ID, SERVER_VERSION};
 use crate::handlers;
 use crate::http_limit::process_rss_mib;
+use crate::kernel_proof;
 use crate::server::bootstrap::AppState;
 use crate::server::router::memory::measure_capacity;
 use sysinfo::System;
@@ -48,6 +49,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/openapi.yaml", get(openapi))
         .route("/stats", get(stats))
         .route("/version", get(version))
+        .route("/proof", get(proof))
         .route("/audit", get(list_audit))
         .route("/audit/verify", get(verify_audit_chain))
         .route("/metrics", get(metrics))
@@ -72,6 +74,27 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
 /// (surface-reduction — same class as the `/health/db` carve-out).
 pub async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok", "version": SERVER_VERSION }))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ProofQuery {
+    #[serde(default)]
+    nonce: String,
+}
+
+pub(crate) async fn proof(
+    Query(asked): Query<ProofQuery>,
+) -> Result<Json<serde_json::Value>, handlers::HandlerError> {
+    match kernel_proof::answer(&asked.nonce) {
+        Ok(proof) => Ok(Json(serde_json::json!({ "proof": proof }))),
+        Err(kernel_proof::Unproven::NoKey) => {
+            Err(handlers::HandlerError::not_found("proof_unavailable"))
+        }
+        Err(kernel_proof::Unproven::BadNonce) => Err(handlers::HandlerError::bad_request(
+            "proof_nonce_invalid",
+            "a nonce is 64 lowercase hex characters",
+        )),
+    }
 }
 
 /// Build the detailed (Read-gated, `/health/db`) health body. Extracted as a

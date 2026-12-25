@@ -9,6 +9,8 @@ pub mod auth;
 pub mod chat;
 pub(crate) mod compliance;
 pub mod core;
+pub(crate) mod grants;
+pub(crate) mod jobs;
 pub mod memory;
 pub(crate) mod pi;
 pub(crate) mod ump;
@@ -172,7 +174,12 @@ pub async fn rate_limit_middleware(
     })
     .unwrap_or_else(|| "unknown".to_string());
 
-    if !rate_limiter.is_allowed(&ip) {
+    let bucket = if req.uri().path() == "/proof" {
+        format!("{ip} /proof")
+    } else {
+        ip
+    };
+    if !rate_limiter.is_allowed(&bucket) {
         return (
             axum::http::StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({ "error": "rate_limited", "code": "rate_limited" })),
@@ -215,7 +222,9 @@ pub fn app(state: Arc<AppState>) -> Router {
         .merge(compliance::router())
         .merge(auth::router())
         .merge(pi::router())
-        .merge(work::router());
+        .merge(work::router())
+        .merge(jobs::router())
+        .merge(grants::router());
     // the shared 1 MiB body limit FIRST, then the 1 GiB import dial merged
     // AFTER it (tower-http eager-application pitfall: an outer limit can
     // never be raised by an inner one — see memory::import_router).

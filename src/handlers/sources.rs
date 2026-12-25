@@ -95,6 +95,7 @@ pub async fn reconcile(
     let live: std::collections::HashSet<String> = req.live_uris.iter().cloned().collect();
     let kind_for_db = kind.clone();
     let audit_state = Arc::clone(&state);
+    let events = Arc::clone(&state);
 
     let report = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = state.pool.get().map_err(HandlerError::db_down)?;
@@ -120,6 +121,9 @@ pub async fn reconcile(
             .map_err(|e| HandlerError::internal(format!("reconcile failed: {e}")))?;
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if let Some(&id) = sweep_ids.first() {
+            super::ump_ops::publish(&events, "forget", id);
+        }
         Ok::<_, HandlerError>(report)
     })
     .await
@@ -154,6 +158,7 @@ pub async fn delete_source(
     // write gate. `None` (no JWT) = superuser.
     super::authorize(&principal.0, crate::auth::Action::Write, "", "global")?;
     let pool = state.pool.clone();
+    let events = Arc::clone(&state);
 
     let deleted = tokio::task::spawn_blocking(move || -> Result<bool, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
@@ -170,6 +175,9 @@ pub async fn delete_source(
             .map_err(|e| HandlerError::internal(format!("delete_source failed: {e}")))?;
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+        if let Some(&id) = chunk_ids.first() {
+            super::ump_ops::publish(&events, "forget", id);
+        }
         Ok(existed)
     })
     .await

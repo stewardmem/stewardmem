@@ -468,19 +468,19 @@ fn r61p_schema_stamp_moved_with_the_table() {
         "the new stamp must be declared"
     );
     assert!(
-        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_40"),
+        layout.contains("LATEST_KNOWN_SCHEMA: &str = SCHEMA_VERSION_V1_32_44"),
         "LATEST_KNOWN_SCHEMA must track the newest const or a newer-schema database is blessed \
          instead of refused"
     );
     let m = read("src/migration.rs");
     assert!(
-        m.contains("'schema_version', '1.32.40'"),
-        "run_migration must stamp 1.32.40 — the stamp and the ceiling move together"
+        m.contains("'schema_version', '1.32.44'"),
+        "run_migration must stamp 1.32.44 — the stamp and the ceiling move together"
     );
     // The refuse-newer probe sits ABOVE the ceiling by construction.
     assert!(
-        layout.contains(r#"assert!(is_newer_than_known(Some("1.32.41")));"#)
-            && layout.contains(r#"assert!(!is_newer_than_known(Some("1.32.40")));"#),
+        layout.contains(r#"assert!(is_newer_than_known(Some("1.32.45")));"#)
+            && layout.contains(r#"assert!(!is_newer_than_known(Some("1.32.44")));"#),
         "the refuse-newer probe must sit above the new ceiling; pinned AT it, it would silently \
          test Equal instead of Greater"
     );

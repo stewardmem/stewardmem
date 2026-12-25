@@ -96,6 +96,7 @@ pub enum RecallRefusal {
     LimitOutOfRange { requested: u32, min: u32, max: u32 },
     DomainTooLong { bytes: usize, max: usize },
     DomainNotALabel,
+    ExchangeTooLarge { bytes: usize, max: usize },
 }
 
 impl core::fmt::Display for RecallRefusal {
@@ -117,6 +118,9 @@ impl core::fmt::Display for RecallRefusal {
             }
             RecallRefusal::DomainNotALabel => {
                 write!(f, "domain must be a single non-empty whitespace-free token")
+            }
+            RecallRefusal::ExchangeTooLarge { bytes, max } => {
+                write!(f, "the answer is {bytes} bytes, ceiling {max}")
             }
         }
     }
@@ -195,6 +199,17 @@ pub fn authorize(request: RecallQuery) -> Result<AuthorizedRecall, RecallRefusal
 pub struct WireExchange {
     pub status: u16,
     pub body: String,
+}
+
+pub const MAX_EXCHANGE_BYTES: usize = 4 * 1024 * 1024;
+
+impl WireExchange {
+    pub(crate) fn bounded<R>(self, too_large: impl FnOnce(usize, usize) -> R) -> Result<Self, R> {
+        match self.body.len() {
+            bytes if bytes > MAX_EXCHANGE_BYTES => Err(too_large(bytes, MAX_EXCHANGE_BYTES)),
+            _ => Ok(self),
+        }
+    }
 }
 
 /// The kernel's `decision`, verbatim from the published enum
@@ -422,6 +437,7 @@ pub fn shape_recall_command(
         domain: requested.domain.clone(),
         limit: Some(requested.limit),
     })?;
+    let exchange = exchange.bounded(|bytes, max| RecallRefusal::ExchangeTooLarge { bytes, max })?;
     Ok(shape_recall(exchange, &requested))
 }
 

@@ -217,6 +217,8 @@ pub enum AuditKind {
     /// anchor ids, and the chain stores hashes, so no instrument text and
     /// no corpus path ride a row.
     PolicyAnchor,
+    Job,
+    Grant,
 }
 
 impl AuditKind {
@@ -255,6 +257,8 @@ impl AuditKind {
             AuditKind::DocCorrection => "doc-correction",
             AuditKind::Cascade => "cascade",
             AuditKind::PolicyAnchor => "policy-anchor",
+            AuditKind::Job => "job",
+            AuditKind::Grant => "grant",
         }
     }
 }

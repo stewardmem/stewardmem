@@ -980,7 +980,7 @@ pub async fn chat_turn(
         });
         let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
             Box::pin(ReceiverStream::new(rx_out));
-        return Sse::new(stream)
+        return Sse::new(crate::server::shutdown::until_shutdown(stream))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
     }
@@ -1393,7 +1393,7 @@ pub async fn chat_turn(
         });
         let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
             Box::pin(ReceiverStream::new(rx_out));
-        return Sse::new(stream)
+        return Sse::new(crate::server::shutdown::until_shutdown(stream))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
     }
@@ -1522,7 +1522,7 @@ pub async fn chat_turn(
         });
         let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
             Box::pin(ReceiverStream::new(rx_out));
-        return Sse::new(stream)
+        return Sse::new(crate::server::shutdown::until_shutdown(stream))
             .keep_alive(axum::response::sse::KeepAlive::default())
             .into_response();
     }
@@ -1554,8 +1554,8 @@ pub async fn chat_turn(
     };
 
     // The forwarder: grounding first, then the bridge's stream verbatim.
-    // When the SSE consumer drops (client disconnect), the send fails and
-    // the TURN is cancelled — the session survives in the bridge.
+    // When the SSE consumer drops (client disconnect), the TURN is cancelled
+    // at once, also while the bridge is silent — the session survives in it.
     //
     // PERSISTENCE AT THE FINAL (the session store): the
     // user's message and the assistant's final answer persist as ONE pair
@@ -1594,7 +1594,16 @@ pub async fn chat_turn(
             bridge.cancel(&bridge_id);
             return;
         }
-        while let Some(event) = rx.recv().await {
+        loop {
+            let event = tokio::select! {
+                biased;
+                event = rx.recv() => event,
+                () = tx.closed() => {
+                    bridge.cancel(&bridge_id);
+                    return;
+                }
+            };
+            let Some(event) = event else { break };
             // Delta is the only non-terminal kind; decide before the match
             // destructure moves the payload.
             let terminal = !matches!(event, BridgeEvent::Delta { .. });
@@ -1816,7 +1825,7 @@ pub async fn chat_turn(
 
     let stream: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(ReceiverStream::new(rx_out));
-    Sse::new(stream)
+    Sse::new(crate::server::shutdown::until_shutdown(stream))
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response()
 }
