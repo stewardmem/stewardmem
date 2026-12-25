@@ -102,7 +102,8 @@ const PARENT_GONE_DRAIN_CAP: std::time::Duration = std::time::Duration::from_sec
 /// Resolves when this process is no longer a child of `parent`. The app never
 /// trusts a kernel an earlier launch left behind, and the sandboxed edition
 /// cannot signal one either (measured 2026-12-16: EPERM), so the kernel an
-/// app starts leaves by itself when that app crashes or is force-quit. `None` (every other deployment) never resolves.
+/// app starts leaves by itself when that app crashes or is force-quit. `None`
+/// (every other deployment) never resolves.
 async fn parent_gone(parent: Option<u32>) {
     #[cfg(unix)]
     if let Some(parent) = parent {
@@ -139,9 +140,7 @@ async fn shutdown_signal() {
         _ = terminate => println!("\n🔔 Received SIGTERM"),
         _ = parent_gone(brain_server::config::parent_pid()) => {
             println!("\n🔔 The app that started this kernel is gone");
-            // Nobody is left to enforce an outer cap on the drain. A thread,
-            // because the runtime drops its timers before it waits for work
-            // that is still running.
+            // Nobody is left to enforce an outer cap on the drain.
             std::thread::spawn(|| {
                 std::thread::sleep(PARENT_GONE_DRAIN_CAP);
                 std::process::exit(0);

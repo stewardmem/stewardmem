@@ -23,9 +23,6 @@
 //! - **The mode law, before the read.** A group/world-readable token file is
 //!   skipped and named — never read, never tightened silently (the kernel's
 //!   own `read_owner_only_token` shape).
-//! - **Never back to an older token.** Once a person saved a token, a file
-//!   last written before that moment is skipped, even while the kernel still
-//!   accepts what it holds: the kernel takes a new token up at its next look.
 //! - **Wire-safe tokens only.** The kernel's middleware splits the file on
 //!   whitespace and compares one bearer; a fragment carrying a control
 //!   character can never arrive in an Authorization header. The candidate is
@@ -59,7 +56,9 @@ pub enum HealSkip {
     NotRegularFile,
     /// The file is group/world-readable: the mode law refuses the READ, not
     /// the heal. Named so the operator can fix the mode.
-    InsecureMode { mode: u32 },
+    InsecureMode {
+        mode: u32,
+    },
     /// The file could not be read (permissions, I/O).
     Unreadable,
     /// The file holds no token at all.
@@ -70,8 +69,6 @@ pub enum HealSkip {
     /// The candidate is byte-identical to the bearer the kernel just
     /// rejected; adopting it again cannot heal anything.
     AlreadyRejected,
-    /// The file was last written before the person saved the current token,
-    /// so its token is the one that was replaced.
     OlderThanSaved,
     /// The candidate was PROVEN against the kernel — but the keychain write
     /// failed. The machine is unchanged; the fact is named.
@@ -186,7 +183,8 @@ fn older_than(path: &Path, saved_at: SystemTime) -> bool {
 ///
 /// Order is the law: diagnose FIRST (a working wire is never touched), then
 /// per candidate — read under the mode law, skip the fragment the kernel
-/// just rejected and any file older than the token a person saved, PROVE against the live kernel, and only then write.
+/// just rejected and any file older than the token a person saved, PROVE
+/// against the live kernel, and only then write.
 pub fn heal(
     current_bearer: Option<&str>,
     saved_at: Option<SystemTime>,
