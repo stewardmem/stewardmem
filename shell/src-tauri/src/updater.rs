@@ -223,8 +223,10 @@ fn endpoint_override() -> Option<String> {
 ///
 /// A DTO, never a thrown error: the same shape as III-3's `StatusDto`. The
 /// states are `current` (nothing newer), `available` (an update the gate
-/// allowed), `refused` (the gate refused it) and `unreachable` (the endpoint
-/// could not be reached or could not be parsed) — and `unreachable` is its
+/// allowed), `refused` (the gate refused it, or the published information
+/// has no build for this Mac or cannot be read), `unpublished` (the address
+/// answered but carries no update information) and `unreachable` (the
+/// address could not be reached, with the cause) — and `unreachable` is its
 /// OWN state, because an endpoint that cannot be reached is never "you are up
 /// to date".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -260,6 +262,29 @@ impl UpdateDto {
         self.state = "unreachable".to_string();
         self.last_error = Some(error.to_string());
         self
+    }
+
+    /// The address answered, but carries no update information. Its own
+    /// state: it is not a network fault, and it is not "you are up to date".
+    fn unpublished(mut self) -> Self {
+        self.state = "unpublished".to_string();
+        self.last_error = None;
+        self
+    }
+
+    /// The DTO for a check the plugin could not complete, by what the
+    /// failure IS (see [`classify_check_error`]).
+    fn check_failed(self, error: &UpdaterError) -> Self {
+        match classify_check_error(error) {
+            CheckFailure::NotPublished => self.unpublished(),
+            CheckFailure::NoBuildForThisMac(detail) => {
+                self.refused("no_build_for_this_mac", None, None, Some(detail))
+            }
+            CheckFailure::Unreadable(detail) => {
+                self.refused("manifest_unreadable", None, None, Some(detail))
+            }
+            CheckFailure::Unreachable(reason) => self.unreachable(&reason),
+        }
     }
 
     fn refused(
@@ -343,14 +368,14 @@ pub async fn check(app: &tauri::AppHandle) -> Result<UpdateDto, String> {
 
     let updater = match updater_for(app) {
         Ok(updater) => updater,
-        Err(error) => return Ok(dto.unreachable(&error)),
+        Err(error) => return Ok(dto.refused("updater_not_configured", None, None, Some(error))),
     };
 
     let update = match updater.check().await {
         Ok(Some(update)) => update,
         // Nothing newer: the endpoint answered, and the answer is "no".
         Ok(None) => return Ok(dto),
-        Err(error) => return Ok(dto.unreachable(&error.to_string())),
+        Err(error) => return Ok(dto.check_failed(&error)),
     };
 
     let offered_version = update.version.clone();
@@ -381,13 +406,13 @@ pub async fn install(app: &tauri::AppHandle) -> Result<UpdateDto, String> {
 
     let updater = match updater_for(app) {
         Ok(updater) => updater,
-        Err(error) => return Ok(dto.unreachable(&error)),
+        Err(error) => return Ok(dto.refused("updater_not_configured", None, None, Some(error))),
     };
 
     let update = match updater.check().await {
         Ok(Some(update)) => update,
         Ok(None) => return Ok(dto),
-        Err(error) => return Ok(dto.unreachable(&error.to_string())),
+        Err(error) => return Ok(dto.check_failed(&error)),
     };
 
     // The gate runs FIRST: a release the shell cannot vouch for is never
@@ -438,6 +463,84 @@ pub async fn install(app: &tauri::AppHandle) -> Result<UpdateDto, String> {
 /// bare error string.
 pub fn verify_artifact(update: &Update, bytes: &[u8]) -> Result<(), String> {
     update.verify(bytes).map_err(|error| error.to_string())
+}
+
+/// What a check the plugin could not complete IS.
+///
+/// Measured 2026-12-25: every failure used to render as "the update endpoint
+/// could not be reached", with the cause dropped on the way to the page, so
+/// a published manifest with no build for this Mac, an address that answered
+/// 404, and a dead network all read the same and none could be acted on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckFailure {
+    /// The address answered, but not with update information (the plugin
+    /// folds every non-2xx answer into `ReleaseNotFound`): nothing is
+    /// published there.
+    NotPublished,
+    /// Update information is published, but has no build for this Mac.
+    NoBuildForThisMac(String),
+    /// Something answered, but it is not update information this app can read.
+    Unreadable(String),
+    /// The address could not be reached; the reason names the cause (DNS,
+    /// TLS, a refused connection, the time limit).
+    Unreachable(String),
+}
+
+/// Sort a failed check by what it is. See [`CheckFailure`].
+pub fn classify_check_error(error: &UpdaterError) -> CheckFailure {
+    match error {
+        UpdaterError::ReleaseNotFound => CheckFailure::NotPublished,
+        UpdaterError::TargetsNotFound(targets) => CheckFailure::NoBuildForThisMac(format!(
+            "the published update has no build for this Mac (looked for {})",
+            targets.join(", ")
+        )),
+        UpdaterError::TargetNotFound(target) => CheckFailure::NoBuildForThisMac(format!(
+            "the published update has no build for this Mac (looked for {target})"
+        )),
+        UpdaterError::Serialization(inner) => CheckFailure::Unreadable(format!(
+            "the published update information could not be read: {inner}"
+        )),
+        UpdaterError::Semver(inner) => CheckFailure::Unreadable(format!(
+            "the published update information names a version this app cannot read: {inner}"
+        )),
+        UpdaterError::Reqwest(inner) => {
+            if inner.is_timeout() {
+                return CheckFailure::Unreachable(format!(
+                    "no answer within {} seconds",
+                    CHECK_TIMEOUT.as_secs()
+                ));
+            }
+            if let Some(status) = inner.status() {
+                return CheckFailure::Unreachable(format!(
+                    "the address answered HTTP {}",
+                    status.as_u16()
+                ));
+            }
+            CheckFailure::Unreachable(innermost_cause(inner))
+        }
+        other => CheckFailure::Unreachable(strip_url(&other.to_string())),
+    }
+}
+
+/// The innermost cause of an error: the one that names DNS, TLS or the
+/// refused connection. The outer layers only say "error sending request".
+fn innermost_cause(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut cause = error;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    strip_url(&cause.to_string())
+}
+
+/// Drop the request URL from an error message. The URL is already known (it
+/// is the app's own configuration), and after GitHub's redirect it is a
+/// long signed download link that says nothing useful to a person.
+fn strip_url(message: &str) -> String {
+    message
+        .split_once(" for url (")
+        .map_or(message, |(head, _)| head)
+        .trim()
+        .to_string()
 }
 
 /// The refusal a plugin error IS, when it is one.

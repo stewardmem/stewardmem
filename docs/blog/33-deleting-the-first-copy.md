@@ -84,7 +84,7 @@ the same answer, and the preview of an erasure uses the same decision as the
 erasure itself. The erasure certificate now lists what was *kept*, too. If a person asks
 you to delete their data and some of it stays, they should be told.
 
-## One fix, four more problems
+## One fix, five more problems
 
 The change was small. Testing it properly was not.
 
@@ -100,6 +100,10 @@ The change was small. Testing it properly was not.
   found one search vector whose text was long gone. Ids are used again after a
   delete. As soon as a new text reached that id, every save after it would have
   failed. Each start now clears such leftovers.
+- **The chats nobody asked about.** Checking this post against the code showed
+  that an erasure request found saved chats only by searching their text. A chat
+  the person owned that never named them stayed. It now goes, and so do the
+  person's work notes, which had the same gap.
 
 We also gave bad advice and took it back. Our first notes said to send all files
 again after upgrading, so the new lists would fill up. Then we measured it on that
@@ -110,11 +114,10 @@ from the changelog.
 
 - **Saved chats.** If an answer in your chat history quotes a source and you then
   delete the source, the old answer still quotes it. A formal erasure request
-  (DSAR) removes chats that contain the exact identifier you enter, such as an
-  email address. It misses chats that use only another name for the person, and
-  the person's own chats if the identifier never appears in them. Purging by owner
-  does not touch chats at all. This is our nearest relative of the paper's summary
-  leak.
+  (DSAR) removes the person's own chats, and any other chat that contains the
+  exact identifier you enter, such as an email address. It misses somebody else's
+  chat that uses only another name for the person. Purging by owner does not
+  touch chats at all. This is our nearest relative of the paper's summary leak.
 - **The past.** Repeats skipped before the upgrade were never written down, and
   the store cannot rebuild that list by itself. Sending an ordinary text again
   records its sender. Sending a PDF again does not while all its text is still
