@@ -68,6 +68,7 @@ export function wrap({ executable, into, name, id, point, minimum, version, buil
 		CFBundleExecutable: name,
 		CFBundleIdentifier: id,
 		CFBundleName: name,
+		CFBundleDisplayName: name,
 		CFBundlePackageType: 'XPC!',
 		CFBundleShortVersionString: version,
 		CFBundleSupportedPlatforms: ['MacOSX'],

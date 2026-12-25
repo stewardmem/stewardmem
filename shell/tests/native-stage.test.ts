@@ -290,6 +290,7 @@ describe('an extension', () => {
 		expect(plist).toMatchObject({
 			CFBundlePackageType: 'XPC!',
 			CFBundleExecutable: 'Probe',
+			CFBundleDisplayName: 'Probe',
 			CFBundleIdentifier: facts.id,
 			LSMinimumSystemVersion: '27.3',
 			NSExtension: { NSExtensionPointIdentifier: facts.point }
@@ -359,6 +360,7 @@ describe('the status of a running job', () => {
 			expect(made.endsWith('/StewardMemJobs.appex')).toBe(true);
 			expect(read(join(made, 'Contents/Info.plist')), channel).toMatchObject({
 				CFBundleIdentifier: id,
+				CFBundleDisplayName: 'StewardMemJobs',
 				CFBundlePackageType: 'XPC!',
 				CFBundleVersion: '7',
 				LSMinimumSystemVersion: '27.3',
