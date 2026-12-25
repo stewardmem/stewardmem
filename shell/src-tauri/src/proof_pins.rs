@@ -817,16 +817,68 @@ fn stand_in_kernel() {
     let Some((port, key_file)) = told("BIND_PORT").zip(told("BRAIN_PROOF_KEY_FILE")) else {
         return;
     };
-    let parent = rustix::process::getppid();
+    let app = told("BRAIN_PARENT_PID");
+    let left = || {
+        let parent = rustix::process::getppid().map(|pid| pid.as_raw_nonzero().to_string());
+        app.is_some() && parent != app
+    };
     let key = fs::read_to_string(key_file).expect("the key").leak();
     let _kernel = Listener::kernel(port.parse().expect("a port"), key.trim_end());
     let began = Instant::now();
-    while rustix::process::getppid() == parent && began.elapsed() < Duration::from_secs(60) {
+    while !left() && began.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(20));
     }
+    let stopping = told("STAND_IN_STOPS_FOR_MS").and_then(|ms| ms.parse().ok());
+    std::thread::sleep(Duration::from_millis(stopping.unwrap_or(0)));
 }
 
 static ONE_START: Mutex<()> = Mutex::new(());
+
+fn paths_in(dir: &Path) -> sidecar::AppPaths {
+    sidecar::AppPaths {
+        resource_dir: dir.join("resources"),
+        data_root: dir.join("kernel"),
+        config_dir: dir.join("config"),
+        sidecar: dir.join("brain-server"),
+        vouch: crate::signature::kernel,
+    }
+}
+
+fn sealed() -> sidecar::Provenance {
+    sidecar::Provenance {
+        kernel_version: "1.0.0".to_string(),
+        x_api_version: "1.0.0".to_string(),
+    }
+}
+
+type AppStart = fn(&sidecar::AppPaths, &sidecar::KernelState, &[u16]) -> sidecar::StatusDto;
+
+fn as_the_store_app(
+    paths: &sidecar::AppPaths,
+    state: &sidecar::KernelState,
+    ports: &[u16],
+) -> sidecar::StatusDto {
+    sidecar::start_own_with(paths, state, &sealed(), true, 20_000, ports, &mut || {
+        Ok(TOKEN.to_string())
+    })
+}
+
+#[cfg(not(feature = "mas"))]
+fn as_the_direct_app(
+    paths: &sidecar::AppPaths,
+    state: &sidecar::KernelState,
+    ports: &[u16],
+) -> sidecar::StatusDto {
+    sidecar::start_on(paths, state, &sealed(), true, 20_000, ports[0], &mut || {
+        Ok(TOKEN.to_string())
+    })
+}
+
+const EDITIONS: &[(&str, AppStart)] = &[
+    ("store", as_the_store_app),
+    #[cfg(not(feature = "mas"))]
+    ("direct", as_the_direct_app),
+];
 
 struct StoreStart {
     paths: sidecar::AppPaths,
@@ -836,14 +888,7 @@ struct StoreStart {
 impl StoreStart {
     fn new(name: &str, first: &str) -> Self {
         let alone = ONE_START.lock().unwrap_or_else(|held| held.into_inner());
-        let dir = scratch(name);
-        let paths = sidecar::AppPaths {
-            resource_dir: dir.join("resources"),
-            data_root: dir.join("kernel"),
-            config_dir: dir.join("config"),
-            sidecar: dir.join("brain-server"),
-            vouch: crate::signature::kernel,
-        };
+        let paths = paths_in(&scratch(name));
         let tests = std::env::current_exe().expect("this test program");
         fs::write(
             &paths.sidecar,
@@ -862,19 +907,7 @@ impl StoreStart {
 
     fn on(&self, ports: &[u16]) -> (sidecar::StatusDto, u16) {
         let state = sidecar::KernelState::default();
-        let sealed = sidecar::Provenance {
-            kernel_version: "1.0.0".to_string(),
-            x_api_version: "1.0.0".to_string(),
-        };
-        let dto = sidecar::start_own_with(
-            &self.paths,
-            &state,
-            &sealed,
-            true,
-            20_000,
-            ports,
-            &mut || Ok(TOKEN.to_string()),
-        );
+        let dto = as_the_store_app(&self.paths, &state, ports);
         let port = sidecar::active_port();
         sidecar::shutdown(&state);
         (dto, port)
@@ -999,4 +1032,110 @@ fn a_port_lost_after_the_survey_costs_one_try_and_shows_no_bearer() {
         "its answer was taken for the child's, so it was asked for the proof"
     );
     fs::remove_file(&marker).ok();
+}
+
+#[test]
+#[ignore = "the app the pin below kills"]
+fn an_app_with_a_kernel() {
+    let told = |name: &str| std::env::var(name).ok();
+    let Some((dir, port)) = told("APP_DIR").zip(told("APP_PORT")) else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let edition = told("APP_EDITION").expect("an edition");
+    let (_, start) = EDITIONS
+        .iter()
+        .find(|(name, _)| *name == edition)
+        .expect("a known edition");
+    let state = sidecar::KernelState::default();
+    let ports = [port.parse().expect("a port")];
+    let dto = start(&paths_in(&dir), &state, &ports);
+    let line = format!("{} {}", dto.state, dto.pid.unwrap_or(0));
+    fs::write(dir.join("told.new"), line).expect("told");
+    fs::rename(dir.join("told.new"), dir.join("told")).expect("told");
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+fn runs(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|told| told.success())
+}
+
+#[test]
+fn an_app_reopened_right_after_it_was_killed_starts_its_own_kernel() {
+    for (edition, start) in EDITIONS {
+        let app = StoreStart::new("reopened", "export STAND_IN_STOPS_FOR_MS=1500");
+        let dir = app
+            .paths
+            .sidecar
+            .parent()
+            .expect("its folder")
+            .to_path_buf();
+        let port = free_port();
+        let mut first = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args(["--ignored", "--exact", "proof_pins::an_app_with_a_kernel"])
+            .env("APP_DIR", &dir)
+            .env("APP_PORT", port.to_string())
+            .env("APP_EDITION", edition)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the first launch");
+        let began = Instant::now();
+        let told = loop {
+            if let Ok(told) = fs::read_to_string(dir.join("told")) {
+                break told;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "{edition}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let left: u32 = told
+            .strip_prefix("started ")
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("{edition}: {told}"));
+        first.kill().expect("SIGKILL");
+        first.wait().expect("reaped");
+        assert!(runs(left), "{edition}: the old kernel is still stopping");
+
+        let state = sidecar::KernelState::default();
+        let dto = start(&app.paths, &state, &[port]);
+        let (own, gone) = (sidecar::child_pid(&state), !runs(left));
+        sidecar::shutdown(&state);
+        assert_eq!(dto.state, "started", "{edition}: {dto:?}");
+        assert_eq!(dto.pid, own, "{edition}: the app holds the kernel it reads");
+        assert!(own.is_some_and(|own| own != left) && gone, "{edition}");
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+#[test]
+fn only_a_kernel_of_this_app_is_waited_for_and_only_once() {
+    let dir = scratch("outstays");
+    proof::prepare_key(&dir).expect("the key of the last launch");
+    let key = fs::read_to_string(dir.join(KEY_FILE))
+        .expect("the key")
+        .leak();
+    let wait = Duration::from_millis(600);
+    let state = sidecar::KernelState::default();
+    let looked = |port: u16| {
+        let began = Instant::now();
+        let outcome = sidecar::past_leftover(&dir, &state, port, wait);
+        assert!(
+            matches!(outcome, sidecar::ProbeOutcome::Probe(_)),
+            "{outcome:?}"
+        );
+        began.elapsed() >= wait
+    };
+    let stranger = Listener::kernel(0, OTHER_KEY);
+    assert!(!looked(stranger.port), "another program is not waited for");
+    let stays = Listener::kernel(0, key.trim_end());
+    assert!(looked(stays.port), "it may still be stopping");
+    assert!(
+        !looked(stays.port),
+        "one that stays is not waited for again"
+    );
+    fs::remove_dir_all(dir).ok();
 }

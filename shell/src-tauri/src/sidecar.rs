@@ -24,7 +24,9 @@
 //!    still booting says nothing at all.
 //! 3. **Attach, never double-start.** A matching kernel is adopted. A
 //!    mismatch, a foreign listener or an inconsistent answer is refused
-//!    without spawning. Only `NotRunning` reaches the start path.
+//!    without spawning. Only `NotRunning` reaches the start path. A kernel
+//!    this app started and left behind (it proves the app's own key, and is
+//!    no child of this process) is waited for first: it ends by itself.
 //! 4. **Consent before storage.** `consent=false` returns `ConsentRefused`
 //!    BEFORE `create_dir_all(data_root)`. The marker lives outside the data
 //!    root: `<app_config_dir>/consent-v1.json` (0600); the data root is
@@ -37,8 +39,9 @@
 //!    refuses; the sidecar never runs unauthenticated. No error, log line or
 //!    DTO ever carries the token.
 //! 6. **Spawn is an allowlist.** `current_exe().parent()/brain-server`, no
-//!    arguments, `env_clear()` + the NINE documented variables. No `sh -c`,
-//!    no user-controlled input, no inherited `BIND_PUBLIC`. The eighth is
+//!    arguments, `env_clear()` + the NINE documented variables and
+//!    `BRAIN_PARENT_PID`, by which the kernel ends when this app is gone.
+//!    No `sh -c`, no user-controlled input, no inherited `BIND_PUBLIC`. The eighth is
 //!    `CORS_ORIGINS`, carrying THIS app's webview origin: without it the
 //!    kernel's CORS layer answers the webview's request without
 //!    `access-control-allow-origin`, the browser engine blocks the response,
@@ -68,6 +71,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
+#[cfg(not(feature = "mas"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -106,7 +111,6 @@ pub fn active_port() -> u16 {
 const STOP_GRACE_MS: u64 = 3_000;
 /// How long a start waits for an earlier launch's kernel to leave by itself:
 /// its 500 ms parent check plus its 5 s drain cap, with room.
-#[cfg(any(test, feature = "mas"))]
 const LEFTOVER_WAIT_MS: u64 = 8_000;
 /// The kernel log is moved aside at start once it is past this size.
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
@@ -413,6 +417,8 @@ pub struct SidecarCommand {
 pub struct KernelState {
     pub child: Mutex<Option<Child>>,
     watched: AtomicU32,
+    #[cfg(not(feature = "mas"))]
+    outstayed: AtomicBool,
 }
 
 /// What `shutdown` did. A kill error is returned, never swallowed; the wait
@@ -2109,7 +2115,12 @@ pub fn status(app: &AppHandle) -> StatusDto {
         ProbeOutcome::NotRunning
     };
     #[cfg(not(feature = "mas"))]
-    let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
+    let outcome = past_leftover(
+        &paths.data_root,
+        app.state::<KernelState>().inner(),
+        active_port(),
+        Duration::from_millis(LEFTOVER_WAIT_MS),
+    );
     match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
         Preflight::Attach { version } => {
             StatusDto::ready(&version, &paths, consent).told_by(own_kernel_answers)
@@ -2165,33 +2176,77 @@ pub fn start_with_paths(
     return start_own(paths, state, &provenance, consent, wait_ms, &OWN_PORTS);
 
     #[cfg(not(feature = "mas"))]
-    {
-        let outcome = probe_until_answered(|| probe(PORT, Duration::from_millis(PROBE_TIMEOUT_MS)));
-        match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
-            Preflight::Attach { version } => {
-                StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir))
+    start_on(
+        paths,
+        state,
+        &provenance,
+        consent,
+        wait_ms,
+        PORT,
+        &mut resolve_token,
+    )
+}
+
+#[cfg(not(feature = "mas"))]
+pub(crate) fn start_on(
+    paths: &AppPaths,
+    state: &KernelState,
+    provenance: &Provenance,
+    consent: bool,
+    wait_ms: u64,
+    port: u16,
+    resolve: &mut dyn FnMut() -> Result<String, ContractError>,
+) -> StatusDto {
+    ACTIVE_PORT.store(port, Ordering::SeqCst);
+    let outcome = past_leftover(
+        &paths.data_root,
+        state,
+        port,
+        Duration::from_millis(LEFTOVER_WAIT_MS),
+    );
+    match preflight(&provenance.x_api_version, outcome, &paths.sidecar) {
+        Preflight::Attach { version } => {
+            StatusDto::already_running(&version, paths, consent_granted(&paths.config_dir))
+        }
+        Preflight::Refuse(error) => {
+            StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir))
+        }
+        Preflight::Start => {
+            let mut dto = None;
+            if !child_alive(state) {
+                dto = prepare_start(paths, consent, resolve)
+                    .and_then(|auth_file| spawn_kernel(paths, state, &auth_file, None))
+                    .err();
             }
-            Preflight::Refuse(error) => {
-                StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir))
-            }
-            Preflight::Start => {
-                let mut dto = None;
-                if !child_alive(state) {
-                    dto = prepare_start(paths, consent, &mut resolve_token)
-                        .and_then(|auth_file| spawn_kernel(paths, state, &auth_file, None))
-                        .err();
-                }
-                // A held child that is still alive means a previous start is
-                // still booting: wait for it, never spawn a second process.
-                dto.map_or_else(
-                    || wait_for_child(paths, state, &provenance, wait_ms),
-                    |error| {
-                        StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir))
-                    },
-                )
-            }
+            // A held child that is still alive means a previous start is
+            // still booting: wait for it, never spawn a second process.
+            dto.map_or_else(
+                || wait_for_child(paths, state, provenance, wait_ms),
+                |error| StatusDto::refused(error, Some(paths), consent_granted(&paths.config_dir)),
+            )
         }
     }
+}
+
+#[cfg(not(feature = "mas"))]
+pub(crate) fn past_leftover(
+    data_root: &Path,
+    state: &KernelState,
+    port: u16,
+    wait: Duration,
+) -> ProbeOutcome {
+    let own = proof::Trust::of_roots(&[data_root]);
+    let deadline = Instant::now() + wait;
+    while !child_alive(state)
+        && !state.outstayed.load(Ordering::SeqCst)
+        && own.proves(port, proof::PAGE_WAIT)
+    {
+        if Instant::now() >= deadline {
+            state.outstayed.store(true, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(POLL_MS));
+    }
+    probe_until_answered(|| probe(port, Duration::from_millis(PROBE_TIMEOUT_MS)))
 }
 
 /// Signature → consent → token → auth file. Nothing is spawned here.
@@ -2208,7 +2263,8 @@ pub(crate) fn prepare_start(
 }
 
 /// Spawn the bundled kernel and hold the child. `own_port` is the store
-/// edition's port; `None` keeps the direct edition's historical environment.
+/// edition's port; `None` keeps the direct edition's port and model cache.
+/// Both editions name themselves as the parent the kernel must not outlive.
 fn spawn_kernel(
     paths: &AppPaths,
     state: &KernelState,
@@ -2227,9 +2283,11 @@ fn spawn_kernel(
         command_spec_with_rerank(&paths.sidecar, &paths.data_root, auth_file, rerank.as_ref());
     let hub = crate::search_model::hub_of_the_apps_kernel(&paths.data_root);
     spec = crate::search_model::hold_back(spec, &paths.config_dir, hub.as_deref());
-    if let Some(port) = own_port {
-        spec = on_own_port(spec, port, std::process::id());
-    }
+    spec = match own_port {
+        Some(port) => on_own_port(spec, port),
+        None => bound_to(spec, active_port()),
+    };
+    spec = tied_to(spec, std::process::id());
     // Both streams: the kernel's tracing goes to STDOUT, and the one line
     // that says whether Private Cloud Compute works is a tracing line.
     let log = open_log(&paths.data_root)?;
@@ -2254,27 +2312,35 @@ fn spawn_kernel(
 /// data root.
 pub(crate) const STORE_MODEL_CACHE_REL: &str = "models/huggingface";
 
-/// The store edition's three changes to the spawn environment: its own port,
-/// the parent the kernel must not outlive, and a model cache it may write.
-/// Without `HF_HOME` the cleared environment sends the model hub to the
+/// The store edition's two changes to the spawn environment: its own port and
+/// a model cache it may write. Without `HF_HOME` the cleared environment sends the model hub to the
 /// account's real `~/.cache/huggingface`, which the App Sandbox refuses.
-pub fn on_own_port(mut spec: SidecarCommand, port: u16, parent: u32) -> SidecarCommand {
-    for (name, value) in &mut spec.env {
-        if name == "BIND_PORT" {
-            *value = port.to_string();
-        }
-    }
+pub fn on_own_port(spec: SidecarCommand, port: u16) -> SidecarCommand {
+    let mut spec = bound_to(spec, port);
     let model_cache = spec
         .env
         .iter()
         .find(|(name, _)| name == "BRAIN_DATA_ROOT")
         .map(|(_, root)| Path::new(root).join(STORE_MODEL_CACHE_REL));
-    spec.env
-        .push(("BRAIN_PARENT_PID".to_string(), parent.to_string()));
     if let Some(cache) = model_cache {
         spec.env
             .push(("HF_HOME".to_string(), cache.display().to_string()));
     }
+    spec
+}
+
+fn bound_to(mut spec: SidecarCommand, port: u16) -> SidecarCommand {
+    for (name, value) in &mut spec.env {
+        if name == "BIND_PORT" {
+            *value = port.to_string();
+        }
+    }
+    spec
+}
+
+pub fn tied_to(mut spec: SidecarCommand, parent: u32) -> SidecarCommand {
+    spec.env
+        .push(("BRAIN_PARENT_PID".to_string(), parent.to_string()));
     spec
 }
 

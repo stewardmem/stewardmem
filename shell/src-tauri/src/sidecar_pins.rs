@@ -1177,13 +1177,14 @@ fn a_new_token_goes_to_the_file_of_the_kernel_that_runs() {
         let kernels = Kernels::new("rotate-mode", None);
         let reader = kernels.reader(mode, None, runs);
         let mut asked = None;
+        assert!(reader.port.is_some(), "{mode}");
         let dto = reader.take("new-token", |port, tries| {
             asked = Some((port, tries, kernels.holds()));
             Uptake::Accepted
         });
         assert_eq!(
             asked,
-            Some((Some(sidecar::active_port()), TOKEN_TRIES, holds)),
+            Some((reader.port, TOKEN_TRIES, holds)),
             "{mode} with {runs:?}: the kernel is asked after its file is written"
         );
         assert!(dto.kernel_synced && dto.error.is_none(), "{mode}: {dto:?}");
@@ -2135,7 +2136,7 @@ fn the_store_kernel_caches_models_in_its_own_data_root() {
         !base.env.iter().any(|(name, _)| name == "HF_HOME"),
         "the direct build keeps the account's shared cache"
     );
-    let store = sidecar::on_own_port(base, 18765, 4242);
+    let store = sidecar::on_own_port(base, 18765);
     let homes: Vec<&str> = store
         .env
         .iter()
@@ -2148,12 +2149,12 @@ fn the_store_kernel_caches_models_in_its_own_data_root() {
     );
 }
 
-/// The store edition changes three things in the spawn environment and leaves
-/// the rest of the allowlist alone.
+/// The store edition changes the port and the model cache, every kernel the
+/// app starts is told its parent, and the rest of the allowlist stays.
 #[test]
 fn the_store_spawn_moves_the_port_and_names_the_parent() {
     let base = sidecar::command_spec(Path::new("/k"), Path::new("/d"), Path::new("/d/a"));
-    let own = sidecar::on_own_port(base.clone(), 18765, 4242);
+    let own = sidecar::tied_to(sidecar::on_own_port(base.clone(), 18765), 4242);
     let mut expected = base;
     for (name, value) in &mut expected.env {
         if name == "BIND_PORT" {
@@ -2162,10 +2163,10 @@ fn the_store_spawn_moves_the_port_and_names_the_parent() {
     }
     expected
         .env
-        .push(("BRAIN_PARENT_PID".to_string(), "4242".to_string()));
+        .push(("HF_HOME".to_string(), "/d/models/huggingface".to_string()));
     expected
         .env
-        .push(("HF_HOME".to_string(), "/d/models/huggingface".to_string()));
+        .push(("BRAIN_PARENT_PID".to_string(), "4242".to_string()));
     assert_eq!(own, expected);
 }
 

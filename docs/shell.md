@@ -234,6 +234,16 @@ SIGTERM the kernel ends every open stream (the job, alert and subscribe
 streams, chat and coding answers) so it drains and checkpoints its store
 inside that window.
 
+A kernel the app starts itself ends when that app is gone, also after a crash
+or a forced quit: the app names itself in `BRAIN_PARENT_PID`, and the kernel
+looks twice a second whether it is still that process's child. It then closes
+its store as on SIGTERM, within five seconds. When the app is opened again
+meanwhile, it waits up to 8 s for a kernel that proves this app's own key and
+is not its child, and then starts its own. A kernel that stays longer, such as
+one a version before this rule left behind, is used as it is, but the streams
+for progress, the folder copy and the system surfaces stay closed. The
+background service is never told a parent.
+
 The start check reads `/health` with a 300 ms window and asks a silent port
 three times. An answer the window cut off counts as silence. A port that
 stays silent is refused as `unanswered`, never as another program; the gate
