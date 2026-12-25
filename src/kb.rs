@@ -910,10 +910,10 @@ pub fn write_artifact_at(
     now: i64,
 ) -> std::io::Result<usize> {
     let site = write_site(out_dir, files, &[], now)?;
-    match site.refusal() {
-        Some(why) => Err(std::io::Error::other(why)),
-        None => Ok(site.written),
+    if let Some(why) = site.refusal() {
+        return Err(std::io::Error::other(why));
     }
+    Ok(site.written)
 }
 
 const WITHDRAWN: &str = "withdrawn";

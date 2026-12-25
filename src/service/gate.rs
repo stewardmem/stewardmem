@@ -115,10 +115,10 @@ pub(crate) fn refuse_held_article(
         .optional()
         .map_err(|e| KcsStateError::Failed(format!("article read failed: {e}")))?
         .flatten();
-    match hold {
-        Some(hold) => Err(KcsStateError::Held(id, hold)),
-        None => Ok(()),
+    if let Some(hold) = hold {
+        return Err(KcsStateError::Held(id, hold));
     }
+    Ok(())
 }
 
 /// The KCS article state CAS, inside the caller's tx: publish (state
