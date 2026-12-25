@@ -46,7 +46,7 @@ StewardMem ships on a strict linear release chain. This page is the roadmap summ
   operator GUI is the **SvelteKit + Tauri shell** (`shell/`), whose own
   version line is deliberately frozen at `1.0.0` — the updater compares
   KERNEL versions, not the shell line.
-- **Latest plugin version:** 0.6.14 (`@markfietje/brain-server-openclaw`) —
+- **Latest plugin version:** 0.6.15 (`@markfietje/brain-server-openclaw`) —
   independently versioned; rides the current server line.
 - **Active line:** v1.29.x, the governed delivery line — chat-first IA,
   governed persistence, the engine executor, the replay-gate-promoted release

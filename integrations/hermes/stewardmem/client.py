@@ -64,6 +64,10 @@ class KernelClient:
         parsed = urllib.parse.urlsplit(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"base_url must be an http(s) URL, got {base_url!r}")
+        # The bearer goes out with every request. Over plain HTTP anyone on
+        # the way can read it, so that is for this machine only.
+        if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("base_url must use https:// for a kernel that is not on this machine")
         self._origin = f"{parsed.scheme}://{parsed.netloc}"
         self._token = token
         self._timeout = timeout_s

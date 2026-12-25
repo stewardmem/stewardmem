@@ -91,6 +91,26 @@ pub fn read_provider_secret(
     Ok(value.to_string())
 }
 
+/// Read a webhook signing secret: owner-only, bounded, and not blank, because
+/// everybody can sign with the empty key. The bytes come back exactly as
+/// stored, a trailing newline included: the sender signs with the same file.
+pub fn read_signing_secret(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    check_secret_permissions(path)?;
+    let file = std::fs::File::open(path).map_err(|e| format!("cannot open: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PROVIDER_SECRET_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read: {e}"))?;
+    if bytes.len() > MAX_PROVIDER_SECRET_BYTES {
+        return Err("larger than a secret can be".into());
+    }
+    if bytes.trim_ascii().is_empty() {
+        return Err("blank".into());
+    }
+    Ok(bytes)
+}
+
 /// Read an owner-only bearer-token file, refusing the shapes the provider
 /// reader refuses.
 ///

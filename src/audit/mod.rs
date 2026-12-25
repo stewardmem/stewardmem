@@ -756,56 +756,67 @@ pub fn read_genesis_pin(conn: &Connection) -> Option<HeadPin> {
 }
 
 fn read_pin(conn: &Connection, key: &str) -> Option<HeadPin> {
-    let raw: Option<String> = conn
-        .query_row(
-            &format!("SELECT value FROM schema_meta WHERE key = '{key}'"),
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    let raw = raw?;
-    match serde_json::from_str(&raw) {
-        Ok(pin) => Some(pin),
-        Err(e) => {
-            tracing::warn!("audit pin '{key}' unparseable ({e}) — treating as absent");
-            None
-        }
-    }
+    try_read_pin(conn, key).unwrap_or_else(|e| {
+        tracing::warn!("audit pin '{key}' unreadable ({e}): treating as absent");
+        None
+    })
+}
+
+/// `Ok(None)` only where the pin was never written: no row, or no
+/// `schema_meta` table. A pin that is there and cannot be read (damaged, or
+/// the read itself failed) is an error, and [`verify_chain`] refuses the
+/// chain on it: "unreadable" taken for "never stamped" would skip the very
+/// check the pin exists for.
+fn try_read_pin(conn: &Connection, key: &str) -> Result<Option<HeadPin>, String> {
+    let raw: String =
+        match conn.query_row("SELECT value FROM schema_meta WHERE key = ?1", [key], |r| {
+            r.get(0)
+        }) {
+            Ok(raw) => raw,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(rusqlite::Error::SqliteFailure(_, Some(why)))
+                if why.starts_with("no such table: schema_meta") =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 /// Persist a pin under `key`. Creates `schema_meta` when absent (unit-test
-/// DBs and pre-v0.9 fixtures) so the pin never silently skips. Best-effort
-/// at the call sites that cannot fail their primary action (the audit row
-/// itself); callers inside a tx get atomicity for free.
-fn write_pin(conn: &Connection, key: &str, pin: &HeadPin) -> bool {
-    let Ok(json) = serde_json::to_string(pin) else {
-        return false;
-    };
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT);")
-        .is_ok()
-        && conn
-            .execute(
-                &format!(
-                    "INSERT INTO schema_meta(key, value) VALUES ('{key}', ?1)
-                     ON CONFLICT(key) DO UPDATE SET value = ?1"
-                ),
-                params![json],
-            )
-            .is_ok()
+/// DBs and pre-v0.9 fixtures) so the pin never silently skips. The pin is
+/// part of the write it describes: every caller inside a transaction rolls
+/// back on an error here.
+fn write_pin(conn: &Connection, key: &str, pin: &HeadPin) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(pin)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT);",
+    )?;
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = ?2",
+        params![key, json],
+    )
+    .map(|_| ())
 }
 
 /// Persist the head pin (see [`write_pin`]).
-fn write_head_pin(conn: &Connection, pin: &HeadPin) -> bool {
+fn write_head_pin(conn: &Connection, pin: &HeadPin) -> rusqlite::Result<()> {
     write_pin(conn, HEAD_PIN_META_KEY, pin)
 }
 
 /// Persist the genesis pin (see [`write_pin`]).
-fn write_genesis_pin(conn: &Connection, pin: &HeadPin) -> bool {
+fn write_genesis_pin(conn: &Connection, pin: &HeadPin) -> rusqlite::Result<()> {
     write_pin(conn, GENESIS_PIN_META_KEY, pin)
 }
 
-fn delete_pin(conn: &Connection, key: &str) {
-    let _ = conn.execute(&format!("DELETE FROM schema_meta WHERE key = '{key}'"), []);
+fn delete_pin(conn: &Connection, key: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM schema_meta WHERE key = ?1", [key])
+        .map(|_| ())
 }
 
 /// Persist the chain epoch. Creates `schema_meta` when absent (unit-test DBs
@@ -832,36 +843,38 @@ fn write_epoch_stamp(conn: &Connection, epoch: &str) -> bool {
 /// migration to stamp the initial pin on upgrade (an existing chain is
 /// pre-re-anchor by definition). `None` when the chain is empty or unreadable.
 pub fn initial_head_pin(conn: &Connection) -> Option<HeadPin> {
-    tip_row(conn).map(|tip| HeadPin::for_row(&Scheme::Legacy, &tip))
+    let tip = tip_row(conn).ok().flatten()?;
+    Some(HeadPin::for_row(&Scheme::Legacy, &tip))
 }
 
 /// The legacy-scheme pin for a DB's CURRENT first row — the genesis
 /// counterpart of [`initial_head_pin`], used by the same migration stamp.
 /// `None` when the chain is empty or unreadable.
 pub fn initial_genesis_pin(conn: &Connection) -> Option<HeadPin> {
-    first_row(conn).map(|first| HeadPin::for_row(&Scheme::Legacy, &first))
+    let first = first_row(conn).ok().flatten()?;
+    Some(HeadPin::for_row(&Scheme::Legacy, &first))
 }
 
 /// The current tip as a full row (the fields a link commits).
-fn tip_row(conn: &Connection) -> Option<ChainRowFull> {
+fn tip_row(conn: &Connection) -> rusqlite::Result<Option<ChainRowFull>> {
     conn.query_row(
         "SELECT id, ts, kind, actor, target_hash, status, detail_hash, prev_hash \
           FROM audit_events ORDER BY id DESC LIMIT 1",
         [],
         map_full_row,
     )
-    .ok()
+    .optional()
 }
 
 /// The chain's FIRST row as a full row — the genesis pin's subject.
-fn first_row(conn: &Connection) -> Option<ChainRowFull> {
+fn first_row(conn: &Connection) -> rusqlite::Result<Option<ChainRowFull>> {
     conn.query_row(
         "SELECT id, ts, kind, actor, target_hash, status, detail_hash, prev_hash \
           FROM audit_events ORDER BY id ASC LIMIT 1",
         [],
         map_full_row,
     )
-    .ok()
+    .optional()
 }
 
 fn map_full_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChainRowFull> {
@@ -883,21 +896,20 @@ fn map_full_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChainRowFull> {
 /// the chain shape in-tx (retention prune, re-anchor): the prune deletes
 /// the oldest rows, so the genesis must move with it or the very next
 /// verify would (correctly) report a head mismatch.
-fn refresh_head_pin(conn: &Connection, scheme: &Scheme) -> Option<HeadPin> {
-    match tip_row(conn) {
-        Some(tip) => {
+/// An error means a pin does not describe the chain: the caller rolls back.
+fn refresh_head_pin(conn: &Connection, scheme: &Scheme) -> rusqlite::Result<Option<HeadPin>> {
+    match (tip_row(conn)?, first_row(conn)?) {
+        (Some(tip), Some(first)) => {
             let pin = HeadPin::for_row(scheme, &tip);
-            write_head_pin(conn, &pin);
-            if let Some(first) = first_row(conn) {
-                write_genesis_pin(conn, &HeadPin::for_row(scheme, &first));
-            }
-            Some(pin)
+            write_head_pin(conn, &pin)?;
+            write_genesis_pin(conn, &HeadPin::for_row(scheme, &first))?;
+            Ok(Some(pin))
         }
-        None => {
+        _ => {
             // Empty chain carries no pins (the first write re-pins).
-            delete_pin(conn, HEAD_PIN_META_KEY);
-            delete_pin(conn, GENESIS_PIN_META_KEY);
-            None
+            delete_pin(conn, HEAD_PIN_META_KEY)?;
+            delete_pin(conn, GENESIS_PIN_META_KEY)?;
+            Ok(None)
         }
     }
 }
@@ -1133,9 +1145,7 @@ pub fn record_tenant_checked(
             prev_hash,
         };
         let pin = HeadPin::for_row(&scheme, &row);
-        if !write_head_pin(conn, &pin) {
-            return Err(AuditWriteError::Pin);
-        }
+        write_head_pin(conn, &pin).map_err(|_| AuditWriteError::Pin)?;
         // First row ever appended: the same tx also stamps the genesis pin
         // so head-deletion is detectable from the chain's first moment. A
         // genesis written here is trustworthy by construction (the chain
@@ -1143,9 +1153,7 @@ pub fn record_tenant_checked(
         // warns when it does.
         if is_first_row {
             let genesis = HeadPin::for_row(&scheme, &row);
-            if !write_genesis_pin(conn, &genesis) {
-                return Err(AuditWriteError::Pin);
-            }
+            write_genesis_pin(conn, &genesis).map_err(|_| AuditWriteError::Pin)?;
         }
         conn.execute_batch(if top {
             "COMMIT"
@@ -1419,7 +1427,12 @@ pub fn prune_audit_retention(conn: &Connection, retention_days: u32) -> Option<i
     }
     // Refresh the head pin INSIDE the prune tx — the re-anchor moved the
     // tip, and a pin that lags its commit would false-alarm the next verify.
-    refresh_head_pin(conn, &scheme);
+    // Without it the deletion does not commit.
+    if let Err(e) = refresh_head_pin(conn, &scheme) {
+        let _ = conn.execute("ROLLBACK", []);
+        tracing::warn!("audit retention prune: the pin could not be moved: {e}");
+        return None;
+    }
     // sweep orphaned trace artifacts. `recall_traces` is keyed by the
     // audit row id with no FK; retention-pruned audit rows would otherwise
     // leave their replay traces behind forever. Delete any trace whose audit
@@ -1466,7 +1479,8 @@ pub fn prune_audit_retention(conn: &Connection, retention_days: u32) -> Option<i
 /// cannot compute).
 pub fn chain_head(conn: &Connection) -> Option<String> {
     let scheme = current_scheme(conn)?;
-    tip_row(conn).map(|tip| row_link(&scheme, &tip))
+    let tip = tip_row(conn).ok().flatten()?;
+    Some(row_link(&scheme, &tip))
 }
 
 /// Verify the audit hash chain end-to-end. Returns `false` if any chained row's
@@ -1614,9 +1628,21 @@ fn verify_chain_in_snapshot(conn: &Connection, require_pin_macs: bool) -> bool {
     // link. Skipped for legacy- and sha7-epoch chains (the write path commits
     // no key for them; their posture keeps the documented weaker pins) and for
     // the one-shot upgrade walk that re-stamps old mac-less pins.
+    let (head, genesis) = match (
+        try_read_pin(conn, HEAD_PIN_META_KEY),
+        try_read_pin(conn, GENESIS_PIN_META_KEY),
+    ) {
+        (Ok(head), Ok(genesis)) => (head, genesis),
+        (head, genesis) => {
+            for (name, pin) in [("head", head), ("genesis", genesis)] {
+                if let Err(e) = pin {
+                    tracing::error!("audit chain {name} pin cannot be read: {e}");
+                }
+            }
+            return false;
+        }
+    };
     if let (Some(key), true) = (&keyed_mac, require_pin_macs) {
-        let head = read_head_pin(conn);
-        let genesis = read_genesis_pin(conn);
         // A non-empty keyed chain always carries both pins (every append,
         // prune, and re-anchor writes them in the same tx) — a missing pin
         // on a live chain is not "never stamped", it is removed.
@@ -1629,7 +1655,7 @@ fn verify_chain_in_snapshot(conn: &Connection, require_pin_macs: bool) -> bool {
             );
             return false;
         }
-        for (name, pin) in [("head", head), ("genesis", genesis)] {
+        for (name, pin) in [("head", &head), ("genesis", &genesis)] {
             if let Some(pin) = pin
                 && !pin.mac_is_valid(key)
             {
@@ -1647,7 +1673,7 @@ fn verify_chain_in_snapshot(conn: &Connection, require_pin_macs: bool) -> bool {
     // head pin. Without this, deleting prefix rows was free: survivor links
     // chain from their immediate predecessors only, and the tip (hence the
     // head pin) never moves.
-    if let Some(pin) = read_genesis_pin(conn) {
+    if let Some(pin) = genesis {
         match first_row {
             Some((first_id, first_link)) if first_id == pin.id && first_link == pin.hash => {}
             Some((first_id, _)) => {
@@ -1669,7 +1695,7 @@ fn verify_chain_in_snapshot(conn: &Connection, require_pin_macs: bool) -> bool {
         }
     }
     // Head-pin check — only when a pin exists (fresh/unpinned DBs skip).
-    if let Some(pin) = read_head_pin(conn) {
+    if let Some(pin) = head {
         match prev_link {
             Some((tip_id, tip_link)) if tip_id == pin.id && tip_link == pin.hash => {}
             Some((tip_id, _)) => {
@@ -1725,7 +1751,7 @@ pub fn reanchor_to_hmac(conn: &Connection) -> anyhow::Result<usize> {
                  (restore the pre-anchor snapshot and retry)"
             );
         }
-        refresh_head_pin(conn, &Scheme::Hmac(key));
+        refresh_head_pin(conn, &Scheme::Hmac(key)).context("the chain pin could not be written")?;
         return Ok(0);
     }
     if !verify_chain(conn) {
@@ -1780,7 +1806,10 @@ pub fn reanchor_to_hmac(conn: &Connection) -> anyhow::Result<usize> {
         let _ = conn.execute("ROLLBACK", []);
         anyhow::bail!("re-anchor epoch stamp failed: {e}");
     }
-    refresh_head_pin(conn, &Scheme::Hmac(key));
+    if let Err(e) = refresh_head_pin(conn, &Scheme::Hmac(key)) {
+        let _ = conn.execute("ROLLBACK", []);
+        anyhow::bail!("re-anchor pin rewrite failed: {e}");
+    }
     if conn.execute("COMMIT", []).is_err() {
         let _ = conn.execute("ROLLBACK", []);
         anyhow::bail!("re-anchor COMMIT failed");
@@ -1846,10 +1875,17 @@ pub fn bootstrap_epoch(conn: &Connection) -> bool {
 /// - Legacy-epoch chains get the structural genesis stamp (detection
 ///   without a key) but no MACs — there is no key to MAC with.
 pub fn upgrade_pins(conn: &Connection) -> bool {
+    let stamped = |name: &str, written: rusqlite::Result<()>| match written {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!("audit {name} pin upgrade failed: {e}");
+            false
+        }
+    };
     let Some(scheme) = current_scheme(conn) else {
         return false;
     };
-    let (Some(first), Some(_tip)) = (first_row(conn), tip_row(conn)) else {
+    let Ok(Some(first)) = first_row(conn) else {
         return false; // empty chain: the first append pins both
     };
     // Fast path (every boot after the first): nothing to stamp — genesis
@@ -1884,7 +1920,10 @@ pub fn upgrade_pins(conn: &Connection) -> bool {
              (compare off-host `brain anchor` fingerprints if suspected)",
             first.id
         );
-        changed |= write_genesis_pin(conn, &HeadPin::for_row(&scheme, &first));
+        changed |= stamped(
+            "genesis",
+            write_genesis_pin(conn, &HeadPin::for_row(&scheme, &first)),
+        );
     }
     // Add MACs to pins that predate MACs (absent field) — never overwrite a
     // present one.
@@ -1892,7 +1931,7 @@ pub fn upgrade_pins(conn: &Connection) -> bool {
         (
             "head",
             read_head_pin(conn),
-            write_head_pin as fn(&Connection, &HeadPin) -> bool,
+            write_head_pin as fn(&Connection, &HeadPin) -> rusqlite::Result<()>,
         ),
         ("genesis", read_genesis_pin(conn), write_genesis_pin),
     ] {
@@ -1902,12 +1941,12 @@ pub fn upgrade_pins(conn: &Connection) -> bool {
             let Scheme::Hmac(key) = &scheme else {
                 continue; // legacy: nothing to MAC with
             };
-            let stamped = HeadPin {
+            let keyed = HeadPin {
                 mac: Some(pin_mac(key.as_ref(), &pin.epoch, pin.id, &pin.hash)),
                 ..pin
             };
             tracing::warn!("audit {name} pin upgraded with a MAC (id {})", pin.id);
-            changed |= rewrite(conn, &stamped);
+            changed |= stamped(name, rewrite(conn, &keyed));
         }
     }
     changed
@@ -2823,7 +2862,7 @@ mod tests {
         // so the head pin still points at the audit row — re-pin before
         // verify (the contract every production writer gets for free; manual
         // chained writes must re-pin or read as truncation/extension).
-        refresh_head_pin(&db, &Scheme::Legacy);
+        refresh_head_pin(&db, &Scheme::Legacy).unwrap();
         let count: i64 = db
             .query_row("SELECT COUNT(*) FROM audit_events", [], |r| r.get(0))
             .unwrap();
@@ -3543,6 +3582,174 @@ mod tests {
         set_chain_key_for_test(None);
     }
 
+    fn no_pin_writes(db: &Connection) {
+        db.execute_batch(
+            "CREATE TRIGGER no_pin BEFORE UPDATE ON schema_meta
+             WHEN NEW.key LIKE 'audit_chain_%' AND NEW.key <> 'audit_chain_epoch'
+             BEGIN SELECT RAISE(ABORT, 'the pin cannot be written'); END;",
+        )
+        .expect("trigger");
+    }
+
+    fn row_count(db: &Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM audit_events", [], |r| r.get(0))
+            .expect("count")
+    }
+
+    /// The pin is part of the write it describes. Where the pin cannot be
+    /// written, the write does not happen: neither an append, nor the
+    /// retention prune, nor the re-anchor may commit without it.
+    #[test]
+    fn a_pin_write_failure_aborts_the_audited_write() {
+        let _gate = key_gate();
+        set_chain_key_for_test(None);
+        let db = db_with_meta();
+        db.execute_batch("CREATE TABLE recall_traces(audit_id INTEGER);")
+            .expect("the table the prune sweeps");
+        for i in 1..=3 {
+            record(
+                &db,
+                AuditKind::Ingest,
+                "api",
+                &format!("c{i}"),
+                AuditStatus::Ok,
+                "d",
+            )
+            .expect("row");
+        }
+        db.execute(
+            "UPDATE audit_events SET ts = '2001-01-01 00:00:00' WHERE id = 1",
+            [],
+        )
+        .expect("age the first row");
+        // The aged row's link moved with its timestamp only where the format
+        // commits it; re-pin so the chain verifies before the act under test.
+        let scheme = current_scheme(&db).expect("scheme");
+        let rows: Vec<ChainRowFull> = db
+            .prepare(
+                "SELECT id, ts, kind, actor, target_hash, status, detail_hash, prev_hash
+                 FROM audit_events ORDER BY id",
+            )
+            .expect("prepare")
+            .query_map([], map_full_row)
+            .expect("rows")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows");
+        let mut link: Option<String> = None;
+        for mut row in rows {
+            row.prev_hash = link.clone();
+            db.execute(
+                "UPDATE audit_events SET prev_hash = ?1 WHERE id = ?2",
+                params![row.prev_hash, row.id],
+            )
+            .expect("relink");
+            link = Some(row_link(&scheme, &row));
+        }
+        refresh_head_pin(&db, &scheme).expect("re-pin");
+        assert!(verify_chain(&db), "the fixture verifies");
+
+        no_pin_writes(&db);
+        assert!(
+            record(&db, AuditKind::Ingest, "api", "c4", AuditStatus::Ok, "d").is_none(),
+            "an append without its pin"
+        );
+        assert_eq!(row_count(&db), 3);
+        assert_eq!(
+            prune_audit_retention(&db, 30),
+            None,
+            "a prune without its pin"
+        );
+        assert_eq!(row_count(&db), 3, "the evidence is still there");
+        assert!(verify_chain(&db), "and it still verifies");
+
+        set_chain_key_for_test(Some([7u8; 32]));
+        assert!(
+            reanchor_to_hmac(&db).is_err(),
+            "a re-anchor without its pin"
+        );
+        assert!(
+            read_epoch(&db) != ChainEpoch::Hmac256,
+            "the old format stands"
+        );
+        set_chain_key_for_test(None);
+        assert!(verify_chain(&db));
+    }
+
+    /// A row that cannot be read is not an empty chain: the pins stay, and
+    /// the act that asked for new ones fails.
+    #[test]
+    fn an_unreadable_row_never_deletes_the_pins() {
+        let _gate = key_gate();
+        set_chain_key_for_test(None);
+        let db = db_with_meta();
+        record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+        let scheme = current_scheme(&db).expect("scheme");
+        db.execute("UPDATE audit_events SET actor = x'ff00'", [])
+            .expect("damage");
+        assert!(refresh_head_pin(&db, &scheme).is_err());
+        assert!(read_head_pin(&db).is_some(), "the head pin is gone");
+        assert!(read_genesis_pin(&db).is_some(), "the genesis pin is gone");
+    }
+
+    /// A chain that is keyed already only gets its pins written again, and
+    /// that write is the whole act.
+    #[test]
+    fn a_keyed_chain_reports_a_pin_it_could_not_write() {
+        let _gate = key_gate();
+        set_chain_key_for_test(Some([7u8; 32]));
+        let db = db_with_meta();
+        assert!(write_epoch_stamp(&db, EPOCH_HMAC));
+        record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+        assert_eq!(reanchor_to_hmac(&db).expect("keyed already"), 0);
+        no_pin_writes(&db);
+        assert!(reanchor_to_hmac(&db).is_err());
+        set_chain_key_for_test(None);
+    }
+
+    /// A prune that empties the chain takes its pins with it, or does not
+    /// happen: a pin left behind reads as a deleted chain.
+    #[test]
+    fn a_prune_that_cannot_drop_the_pins_keeps_the_rows() {
+        let _gate = key_gate();
+        set_chain_key_for_test(None);
+        let db = db_with_meta();
+        db.execute_batch(
+            "CREATE TABLE recall_traces(audit_id INTEGER);
+             CREATE TRIGGER keep_pin BEFORE DELETE ON schema_meta
+             BEGIN SELECT RAISE(ABORT, 'the pin cannot be deleted'); END;",
+        )
+        .expect("fixture");
+        record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+        db.execute("UPDATE audit_events SET ts = '2001-01-01 00:00:00'", [])
+            .expect("age");
+        let scheme = current_scheme(&db).expect("scheme");
+        refresh_head_pin(&db, &scheme).expect("re-pin");
+        assert!(verify_chain(&db), "the fixture verifies");
+        assert_eq!(prune_audit_retention(&db, 30), None);
+        assert_eq!(row_count(&db), 1, "the evidence is still there");
+        assert!(verify_chain(&db));
+    }
+
+    /// A pin that cannot be read is not a pin that was never written.
+    #[test]
+    fn an_unreadable_pin_never_verifies() {
+        let _gate = key_gate();
+        set_chain_key_for_test(None);
+        for key in [HEAD_PIN_META_KEY, GENESIS_PIN_META_KEY] {
+            for damage in ["x'ff00'", "'not a pin'"] {
+                let db = db_with_meta();
+                record(&db, AuditKind::Ingest, "api", "c1", AuditStatus::Ok, "d").expect("row");
+                assert!(verify_chain(&db));
+                db.execute(
+                    &format!("UPDATE schema_meta SET value = {damage} WHERE key = ?1"),
+                    [key],
+                )
+                .expect("damage");
+                assert!(!verify_chain(&db), "{key} = {damage} verified");
+            }
+        }
+    }
+
     /// The genesis pin: written by the FIRST append in the same tx, carrying a
     /// MAC under the keyed epoch; anchored at the chain's first row so
     /// deleting prefix rows is detectable (the head pin alone cannot see it —
@@ -3813,7 +4020,7 @@ mod tests {
         );
         let genesis = read_genesis_pin(&db).expect("genesis re-stamped by the prune");
         assert_eq!(
-            first_row(&db).map(|r| r.id),
+            first_row(&db).unwrap().map(|r| r.id),
             Some(genesis.id),
             "the genesis follows the new oldest survivor"
         );

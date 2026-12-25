@@ -89,6 +89,16 @@ posture — the tool's internals are its own.
 | `DOCLING_SERVICE_URL` / `DOCLING_SERVICE_API_KEY` | **Refused** (exit 5) — the remote-services posture. |
 | `DOCLING_RS_VLM_ENDPOINT` | **Refused** (exit 5, shim B) — docling.rs's remote-LLM surface. |
 
+**What the tool is handed.** Not the server's environment: that holds the
+server's own credentials. The tool gets `PATH`, `HOME`, `TMPDIR`, the user and
+locale names, and of the settings above and beside it only
+`BRAIN_DOCLING_ARTIFACTS`, `BRAIN_VLM_PYTHON`, `GLM_OCR_MODEL`,
+`DOCLING_ARTIFACTS_PATH`, `HF_HOME`, `HF_HUB_CACHE`, `HF_HUB_OFFLINE`,
+`TRANSFORMERS_OFFLINE`, `ORT_DYLIB_PATH` and `XDG_CACHE_HOME`. A refused
+remote-service setting reaches the tool with the value `set`, so the tool can
+refuse it by name and never sees the address or the key. A tool that needs
+anything else reads it from its own file.
+
 ## The two candidate implementations
 
 **Candidate A — `scripts/docling-kernel.py`** (Python Docling, the venv

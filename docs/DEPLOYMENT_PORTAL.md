@@ -57,6 +57,17 @@ Sessions live IN THE PORTAL PROCESS: an in-memory map of opaque ids to expiry (3
 minted on a passed passcode, dropped at logout, dropped at restart. The kernel carries no
 customer session store and no customer login endpoint. The browser's only cookie is
 `portal_session` (HttpOnly, SameSite=Lax) — an opaque id into the portal's own map.
+Logout also clears that cookie. Without a source of randomness no session is minted.
+
+**Behind TLS, have the proxy set `X-Forwarded-Proto: https`.** The portal speaks plain HTTP
+and learns only from that header that the browser's side is encrypted; it then marks the
+cookie `Secure`.
+
+**Sign-in is limited** to 10 tries a minute per address and 60 a minute in all, then answers
+429 with `Retry-After`. The address is the one that connects. Behind a proxy that is the
+proxy, so all visitors share the 10: limit per visitor at the proxy as well.
+
+Every page is sent with `no-store`, a content security policy and headers that forbid framing.
 
 ## The offline law
 

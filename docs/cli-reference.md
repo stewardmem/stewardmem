@@ -97,7 +97,7 @@ on the HTTP API or the client console.
 |---|---|
 | `brain key generate` [`--kid ID`] [`--dir PATH`] | Generate an RSA-2048 (RS256) JWT signing keypair (JWT mode). Algorithm is fixed at RSA-2048/RS256. |
 | `brain key list` [`--dir PATH`] | Show loaded keys |
-| `brain key prune` [`--dir PATH`] [`--keep N`] | Drop expired keys from JWKS |
+| `brain key prune` [`--dir PATH`] [`--keep N`] | Delete every private signing key but the newest, and drop a public key from JWKS 24 hours after its private half went. `--keep N` keeps the newest N public keys that never signed here |
 | `brain key rotate` [`--db PATH`] | Rotate the UMP operator signing key (`operator.ed25519`): current → `.prev` (verify-only, ONE key deep), new seed 0600, generation bump + hash-chained audit row. Operator verb — no scheduling, no background anything. |
 
 ## Token management

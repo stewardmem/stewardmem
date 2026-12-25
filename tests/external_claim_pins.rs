@@ -1168,8 +1168,18 @@ fn r45_0_correction_leaves_the_audit_chain_module_byte_untouched() {
 // and refused path (the Job precedent exactly); NO verdict, key, epoch,
 // chain-link, scheme, check, or audit-row WRITE shape moved. The rows are
 // pinned in src/service/grants.rs's tests.
+// RE-PINNED 2026-12-25 (the pin is part of the write): an append, a prune or a
+// re-anchor whose head or genesis pin cannot be written or deleted does not
+// commit, and a pin or row that is there and cannot be read is an error, not
+// "never written". NO key, epoch, link, scheme or audit-row shape moved;
+// verification refuses one thing more and accepts nothing it refused. Five
+// tests in the module, each seen failing without its part of the change:
+// a_pin_write_failure_aborts_the_audited_write,
+// an_unreadable_pin_never_verifies, an_unreadable_row_never_deletes_the_pins,
+// a_keyed_chain_reports_a_pin_it_could_not_write and
+// a_prune_that_cannot_drop_the_pins_keeps_the_rows.
 const CHAIN_MODULE_SHA256: &str =
-    "b0d746f2d617b69a5b2e678902500d1c428505463d060a6d7f0bae572b25722a";
+    "fad24c29e677d1c26abac7666dbb9fc538a8d76474bdb1d846eb0a6b8c69fd1d";
 // (Movement history, each its own round with its own red-first battery, the
 // R45-0 pin's own law: IMPROVE16 added `AuditKind::DocCorrection` — the
 // per-call accounting kind, no verdict/key/epoch/link/scheme/check/row-write
@@ -1335,10 +1345,10 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
         ("provenance.rs", 826, 269),
         ("workflow/parcels.rs", 248, 530),
         ("workflow/parcels.rs", 746, 530),
-        ("ump_integrity.rs", 552, 450),
-        ("ump_integrity.rs", 555, 450),
-        ("ump_integrity.rs", 564, 450),
-        ("ump_integrity.rs", 575, 450),
+        ("ump_integrity.rs", 553, 450),
+        ("ump_integrity.rs", 556, 450),
+        ("ump_integrity.rs", 565, 450),
+        ("ump_integrity.rs", 576, 450),
     ];
 
     let mut measured_production: Vec<String> = Vec::new();

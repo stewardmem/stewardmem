@@ -25,7 +25,7 @@
 use askama::Template;
 use axum::{
     Router,
-    extract::{Form, State},
+    extract::{ConnectInfo, Extension, Form, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -33,14 +33,15 @@ use axum::{
 use std::sync::Arc;
 
 use brain_server::portal::{
-    CaseRow, EventRow, FiledPage, JourneyPage, LoginPage, MetadataCache, OfflinePage, PortalConfig,
-    RefusedPage, SessionStore, now_secs, parse_journey, to_metadata,
+    CaseRow, EventRow, FiledPage, JourneyPage, LoginLimiter, LoginPage, MetadataCache, OfflinePage,
+    PortalConfig, RefusedPage, SessionStore, now_secs, parse_journey, to_metadata,
 };
 
 struct PortalState {
     cfg: PortalConfig,
     http: reqwest::Client,
     sessions: SessionStore,
+    sign_ins: LoginLimiter,
     cache: MetadataCache,
 }
 
@@ -61,20 +62,65 @@ async fn main() {
         cfg,
         http: reqwest::Client::new(),
         sessions: SessionStore::default(),
+        sign_ins: LoginLimiter::default(),
         cache: MetadataCache::default(),
     });
-    let app = Router::new()
+    let app = pages(state);
+    let listener = tokio::net::TcpListener::bind(&read_bind())
+        .await
+        .expect("portal bind");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .expect("portal serve");
+}
+
+fn pages(state: Arc<PortalState>) -> Router {
+    Router::new()
         .route("/health", get(health))
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", post(logout))
         .route("/", get(journey))
         .route("/appeal", post(file_appeal))
         .route("/requests", post(file_request))
-        .with_state(state);
-    let listener = tokio::net::TcpListener::bind(&read_bind())
-        .await
-        .expect("portal bind");
-    axum::serve(listener, app).await.expect("portal serve");
+        .with_state(state)
+        .layer(axum::middleware::map_response(security_headers))
+}
+
+/// The pages are forms and text: no script, no picture, no frame, nothing
+/// from elsewhere, and no copy of a journey left in a cache.
+async fn security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, axum::http::HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// The session cookie. `Secure` when the visitor came over TLS: the portal
+/// speaks plain HTTP itself, so the proxy in front of it says so
+/// (`X-Forwarded-Proto: https`). A visitor who sends that header without TLS
+/// only loses their own cookie.
+fn session_cookie(value: &str, headers: &axum::http::HeaderMap) -> axum::http::HeaderValue {
+    let over_tls = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"));
+    let secure = if over_tls { "; Secure" } else { "" };
+    format!("portal_session={value}; HttpOnly; SameSite=Lax; Path=/{secure}")
+        .parse()
+        .expect("cookie")
 }
 
 fn read_bind() -> String {
@@ -104,36 +150,46 @@ struct LoginForm {
 /// THE PORTAL'S OWN AUTH: the per-client passcode → an in-process session.
 /// The kernel sees none of this (no login endpoint, no session store, no
 /// password ever leaves this process).
-async fn login_submit(State(st): State<Arc<PortalState>>, Form(form): Form<LoginForm>) -> Response {
+async fn login_submit(
+    State(st): State<Arc<PortalState>>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let address = peer.map(|Extension(ConnectInfo(peer))| peer.ip());
+    if !st.sign_ins.admit(address, now_secs()) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            html(RefusedPage {
+                detail: "Too many sign-in attempts. Wait a minute and try again.".to_string(),
+            }),
+        )
+            .into_response();
+    }
     match st.sessions.login(&form.passcode, &st.cfg.passcode) {
         Some(session) => {
             let mut response = Redirect::to("/").into_response();
             // HttpOnly: the browser's script never reads the session id;
             // SameSite=Lax: the id rides only this portal's own navigation.
-            response.headers_mut().insert(
-                header::SET_COOKIE,
-                format!("portal_session={session}; HttpOnly; SameSite=Lax; Path=/")
-                    .parse()
-                    .expect("cookie"),
-            );
+            response
+                .headers_mut()
+                .insert(header::SET_COOKIE, session_cookie(&session, &headers));
             response
         }
-        None => Html(LoginPage { failed: true }.render().expect("template")).into_response(),
+        None => html(LoginPage { failed: true }),
     }
 }
 
-async fn logout(State(st): State<Arc<PortalState>>, headers: axum::http::HeaderMap) -> Redirect {
+async fn logout(State(st): State<Arc<PortalState>>, headers: axum::http::HeaderMap) -> Response {
     if let Some(session) = session_of(&headers) {
         st.sessions.logout(&session);
     }
     let mut response = Redirect::to("/login").into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        "portal_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
-            .parse()
-            .expect("cookie"),
-    );
-    Redirect::to("/login")
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, session_cookie("; Max-Age=0", &headers));
+    response
 }
 
 fn session_of(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -353,3 +409,153 @@ async fn file_request(
 // a rename cannot silently orphan the template inputs.
 #[allow(dead_code)]
 fn _template_input_types(_: CaseRow, _: EventRow) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn portal() -> Router {
+        pages(Arc::new(PortalState {
+            cfg: PortalConfig {
+                bind: "127.0.0.1:0".to_string(),
+                kernel_url: "http://127.0.0.1:1".to_string(),
+                kernel_token: "kernel-credential".to_string(),
+                client: "acme".to_string(),
+                passcode: "right-code".to_string(),
+            },
+            http: reqwest::Client::new(),
+            sessions: SessionStore::default(),
+            sign_ins: LoginLimiter::default(),
+            cache: MetadataCache::default(),
+        }))
+    }
+
+    fn sign_in(passcode: &str, over_tls: bool) -> Request<Body> {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/login")
+            .header("content-type", "application/x-www-form-urlencoded");
+        if over_tls {
+            request = request.header("x-forwarded-proto", "https");
+        }
+        request
+            .body(Body::from(format!("passcode={passcode}")))
+            .expect("request")
+    }
+
+    fn cookie(response: &Response) -> String {
+        response
+            .headers()
+            .get(header::SET_COOKIE)
+            .map(|v| v.to_str().expect("cookie").to_string())
+            .unwrap_or_default()
+    }
+
+    /// Signing out ends the session here AND takes the cookie out of the
+    /// browser.
+    #[tokio::test]
+    async fn signing_out_clears_the_cookie() {
+        let portal = portal();
+        let signed_in = portal
+            .clone()
+            .oneshot(sign_in("right-code", false))
+            .await
+            .expect("login");
+        let set = cookie(&signed_in);
+        let session = set.split(';').next().expect("pair").to_string();
+        assert!(session.starts_with("portal_session=p"), "{set}");
+        let out = portal
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/logout")
+                    .header("cookie", session)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("logout");
+        assert!(out.status().is_redirection());
+        let cleared = cookie(&out);
+        assert!(
+            cleared.starts_with("portal_session=;") && cleared.contains("Max-Age=0"),
+            "the browser keeps its cookie: {cleared:?}"
+        );
+    }
+
+    /// A page this portal serves over TLS never sends its cookie in clear.
+    #[tokio::test]
+    async fn the_cookie_is_secure_when_the_visitor_came_over_tls() {
+        let portal = portal();
+        for (over_tls, secure) in [(true, true), (false, false)] {
+            let response = portal
+                .clone()
+                .oneshot(sign_in("right-code", over_tls))
+                .await
+                .expect("login");
+            assert_eq!(
+                cookie(&response).contains("; Secure"),
+                secure,
+                "over_tls={over_tls}: {}",
+                cookie(&response)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_answer_carries_the_security_headers() {
+        for uri in ["/login", "/", "/health", "/nowhere"] {
+            let response = portal()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("answer");
+            let header = |name: &str| {
+                response
+                    .headers()
+                    .get(name)
+                    .map(|v| v.to_str().expect("text").to_string())
+                    .unwrap_or_default()
+            };
+            let policy = header("content-security-policy");
+            assert!(policy.contains("default-src 'none'"), "{uri}: {policy}");
+            assert!(policy.contains("frame-ancestors 'none'"), "{uri}: {policy}");
+            assert_eq!(header("x-content-type-options"), "nosniff", "{uri}");
+            assert_eq!(header("x-frame-options"), "DENY", "{uri}");
+            assert_eq!(header("referrer-policy"), "no-referrer", "{uri}");
+            assert_eq!(header("cache-control"), "no-store", "{uri}");
+        }
+    }
+
+    /// The passcode cannot be tried without end, and a guess that lands
+    /// after the limit is refused like the others.
+    #[tokio::test]
+    async fn the_passcode_cannot_be_guessed_at_speed() {
+        let portal = portal();
+        let mut refused = 0;
+        for _ in 0..40 {
+            let response = portal
+                .clone()
+                .oneshot(sign_in("wrong", false))
+                .await
+                .expect("answer");
+            if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                refused += 1;
+            }
+        }
+        assert!(refused >= 20, "only {refused} of 40 guesses were refused");
+        let late = portal
+            .oneshot(sign_in("right-code", false))
+            .await
+            .expect("answer");
+        assert_eq!(late.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(cookie(&late), "");
+    }
+}

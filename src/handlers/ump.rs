@@ -320,7 +320,73 @@ pub fn emit_record(
     }
     if redact {
         rec["body"]["text"] = json!("[redacted]");
+        // The title of a withheld record tells it as well as the text does.
+        rec["body"]["structured"]["title"] = Value::Null;
     }
+    seal_record(&mut rec, signer);
+    rec
+}
+
+/// Put the title back on a record whose text is withheld, for a caller that
+/// finds records by title, and seal the record again. Personal data in it is
+/// masked whether or not the row is flagged for it.
+pub(crate) fn show_title(
+    mut rec: Value,
+    title: Option<&str>,
+    reader: &Option<crate::auth::Principal>,
+    signer: Option<(&str, &SigningKey)>,
+) -> Value {
+    rec["body"]["structured"]["title"] =
+        json!(title.map(|title| crate::gate::sanitize_stored(title, true, reader)));
+    seal_record(&mut rec, signer);
+    rec
+}
+
+/// Mask the personal data in an emitted record for `reader`, and seal the
+/// record again. A reader who may see it gets the record unchanged.
+///
+/// This runs on the EMITTED record because its `id` is a hash of the text: an
+/// id computed over a masked text names nothing, and the peer that sends it
+/// back is told the record does not exist. `scope.owner` stays: it is the
+/// label the reader matches their own identity against.
+pub(crate) fn mask_personal_data(
+    mut rec: Value,
+    reader: &Option<crate::auth::Principal>,
+    signer: Option<(&str, &SigningKey)>,
+) -> Value {
+    if crate::gate::has_pii_read(reader) {
+        return rec;
+    }
+    for field in [
+        "/body/text",
+        "/body/structured/title",
+        "/body/structured/source",
+        "/body/structured/assertion_kind",
+        "/body/structured/entities",
+        "/body/structured/relations",
+        "/relations",
+        "/provenance",
+        "/consent",
+    ] {
+        if let Some(value) = rec.pointer_mut(field) {
+            mask_strings(value, reader);
+        }
+    }
+    seal_record(&mut rec, signer);
+    rec
+}
+
+fn mask_strings(value: &mut Value, reader: &Option<crate::auth::Principal>) {
+    match value {
+        Value::String(text) => *text = crate::gate::sanitize_stored(text, true, reader),
+        Value::Array(items) => items.iter_mut().for_each(|v| mask_strings(v, reader)),
+        Value::Object(fields) => fields.values_mut().for_each(|v| mask_strings(v, reader)),
+        _ => {}
+    }
+}
+
+/// Write the record's `integrity` block over everything else in it.
+fn seal_record(rec: &mut Value, signer: Option<(&str, &SigningKey)>) {
     // §2.8/§6.1: the content hash covers the canonical record minus the
     // `integrity` block ONLY — `id` stays inside the hash (the reference
     // `contentHash` omits just `integrity`). JS-flavor canonicalization is
@@ -344,7 +410,6 @@ pub fn emit_record(
         }
         rec["integrity"] = integrity;
     }
-    rec
 }
 
 /// §5.3 mandatory read-path check: recompute the blake3 over the canonical

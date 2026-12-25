@@ -20,7 +20,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+
+use crate::audit::{AuditKind, AuditStatus, AuditWriteError, DEFAULT_TENANT};
 
 /// Purge cadence for `revoked_tokens` rows past their `exp`. Runs every 5 min
 /// from a background task in main.rs. Keeps the table bounded by active
@@ -89,13 +91,77 @@ pub fn revoke(
     Ok(())
 }
 
-/// Delete every revoked row past its `exp`. Safe to run any time — rows past
-/// `exp` are tokens that would be rejected anyway; dropping them is purely
-/// housekeeping. Returns the number of rows purged.
+/// Delete every revoked row past its `exp`, and every refresh family whose
+/// newest token is past the longest life a token can have. Safe to run any
+/// time: both name only tokens that would be rejected anyway. Returns the
+/// number of rows purged.
 pub fn purge_expired(conn: &Connection) -> Result<usize, rusqlite::Error> {
     let now = now_unix() as i64;
-    let n = conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?1", [now])?;
-    Ok(n)
+    let tokens = conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?1", [now])?;
+    // Each rotation adds a row, so a live family always has a fresh one. The
+    // hour covers clock leeway.
+    let oldest_live = now - super::jwt::MAX_TOKEN_LIFETIME_SECS as i64 - 3600;
+    let families = conn.execute(
+        "DELETE FROM refresh_chains WHERE first_seen < ?1",
+        [oldest_live],
+    )?;
+    Ok(tokens + families)
+}
+
+/// End one token because somebody asked: its denylist row, the refresh family
+/// it ever headed, and the audit row that names who asked. All of it lands or
+/// none of it does.
+///
+/// The family goes too because the caller names a jti from a log, and by then
+/// the holder may have rotated past it: the successor is the live token.
+pub fn revoke_on_request(
+    conn: &Connection,
+    jti: &str,
+    iss: &str,
+    sub: Option<&str>,
+    expires_at: u64,
+    actor: &str,
+    reason: &str,
+) -> Result<(), RefreshError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    revoke(&tx, jti, iss, sub, expires_at, Some(actor), reason)?;
+    let family: Option<String> = tx
+        .query_row(
+            "SELECT chain_id FROM refresh_chains
+             WHERE current_jti = ?1 AND iss = ?2 ORDER BY id DESC LIMIT 1",
+            rusqlite::params![jti, iss],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let detail = match &family {
+        Some(chain) => {
+            revoke_chain(&tx, chain, iss, Some(actor), reason)?;
+            "token_revoked_with_family"
+        }
+        None => "token_revoked",
+    };
+    record_auth(&tx, actor, jti, AuditStatus::Ok, detail)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn record_auth(
+    tx: &Connection,
+    actor: &str,
+    target: &str,
+    status: AuditStatus,
+    detail: &str,
+) -> Result<(), AuditWriteError> {
+    crate::audit::record_tenant_checked(
+        tx,
+        AuditKind::Auth,
+        actor,
+        target,
+        status,
+        detail,
+        DEFAULT_TENANT,
+    )
+    .map(|_| ())
 }
 
 /// Revoke every token in a refresh chain (the OWASP refresh-reuse pattern).
@@ -157,7 +223,7 @@ pub fn record_refresh_use(
                 ))
             },
         )
-        .ok();
+        .optional()?;
     match row {
         None => {
             // No prior chain record — first use. Insert.
@@ -225,9 +291,10 @@ pub fn rotate_chain(
 /// serialize: the first rotates the chain, the second reads the NEW
 /// `current_jti` and is detected as reuse (chain burned, exactly once).
 ///
-/// On `ReuseDetected`/`ChainBurned` the chain burn is committed (that is the
-/// point of detection) before the error is returned. On any other error the
-/// transaction rolls back — no partial state.
+/// `ReuseDetected` is returned only after the burn and its audit row have
+/// committed. A burn that could not be written is `BurnFailed`: the family is
+/// still alive, so the caller must not say otherwise, and the retry burns it.
+/// Every other error leaves no partial state; the guard rolls back on drop.
 pub fn record_and_rotate(
     conn: &Connection,
     chain_id: &str,
@@ -236,32 +303,38 @@ pub fn record_and_rotate(
     presented_jti: &str,
     old_expires_at: u64,
 ) -> Result<(), RefreshError> {
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    match record_refresh_use(conn, chain_id, iss, presented_jti) {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    match record_refresh_use(&tx, chain_id, iss, presented_jti) {
         Ok(()) => {
-            let r = rotate_chain(conn, chain_id, iss, new_jti, presented_jti, old_expires_at);
-            match r {
-                Ok(()) => {
-                    conn.execute_batch("COMMIT")?;
-                    Ok(())
-                }
-                Err(e) => {
-                    let _ = conn.execute_batch("ROLLBACK");
-                    Err(e.into())
-                }
+            // Rotation denylists the token it retires, so this is somebody's
+            // revoke. It is asked only here: a retired token has to reach the
+            // reuse arm, not stop at the denylist.
+            if RevocationCache.is_revoked(&tx, presented_jti, iss)? {
+                return Err(RefreshError::Revoked);
             }
+            rotate_chain(&tx, chain_id, iss, new_jti, presented_jti, old_expires_at)?;
+            tx.commit()?;
+            Ok(())
         }
-        Err(e @ (RefreshError::ReuseDetected | RefreshError::ChainBurned)) => {
-            // Burn the family (idempotent), commit the burn, then report reuse.
-            let _ = revoke_chain(conn, chain_id, iss, None, "reuse_detected");
-            let _ = conn.execute_batch("COMMIT");
-            Err(e)
+        Err(RefreshError::ReuseDetected) => {
+            burn(tx, chain_id, iss).map_err(|e| RefreshError::BurnFailed(e.to_string()))?;
+            Err(RefreshError::ReuseDetected)
         }
-        Err(e @ RefreshError::Rusqlite(_)) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
+}
+
+fn burn(tx: Transaction<'_>, chain_id: &str, iss: &str) -> Result<(), RefreshError> {
+    revoke_chain(&tx, chain_id, iss, None, "reuse_detected")?;
+    record_auth(
+        &tx,
+        "refresh",
+        chain_id,
+        AuditStatus::Denied,
+        "refresh_reuse_detected",
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -271,7 +344,32 @@ pub enum RefreshError {
     ReuseDetected,
     /// The chain was already burned by a prior reuse detection.
     ChainBurned,
+    /// Reuse was seen and the burn did not commit: the family is still live.
+    BurnFailed(String),
+    /// The presented token is on the denylist.
+    Revoked,
+    /// The row this act owes could not be written, so the act did not happen.
+    Unaudited(AuditWriteError),
     Rusqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for RefreshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReuseDetected => f.write_str("a retired refresh token was presented"),
+            Self::ChainBurned => f.write_str("the refresh family is already burned"),
+            Self::BurnFailed(why) => write!(f, "the refresh family was not burned: {why}"),
+            Self::Revoked => f.write_str("the refresh token is revoked"),
+            Self::Unaudited(e) => write!(f, "{e}"),
+            Self::Rusqlite(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<AuditWriteError> for RefreshError {
+    fn from(e: AuditWriteError) -> Self {
+        RefreshError::Unaudited(e)
+    }
 }
 
 impl From<rusqlite::Error> for RefreshError {
@@ -293,32 +391,14 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
-    const SCHEMA: &str = "CREATE TABLE revoked_tokens (
-                jti TEXT NOT NULL,
-                iss TEXT NOT NULL,
-                sub TEXT,
-                expires_at INTEGER NOT NULL,
-                revoked_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-                revoked_by TEXT,
-                reason TEXT,
-                PRIMARY KEY (jti, iss)
-             );
-             CREATE INDEX idx_revoked_expires ON revoked_tokens(expires_at);
-             CREATE TABLE refresh_chains (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chain_id TEXT NOT NULL,
-                iss TEXT NOT NULL,
-                current_jti TEXT NOT NULL,
-                state TEXT NOT NULL DEFAULT 'active',
-                first_seen INTEGER NOT NULL,
-                burned_at INTEGER
-             );
-             CREATE INDEX idx_refresh_chain ON refresh_chains(chain_id, iss);";
+    fn migrated(mut conn: Connection) -> Connection {
+        crate::migration::run_migration(&mut conn, 0).unwrap();
+        conn
+    }
 
     fn mem_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA).unwrap();
-        conn
+        crate::register_sqlite_vec::register_sqlite_vec();
+        migrated(Connection::open_in_memory().unwrap())
     }
 
     #[test]
@@ -330,10 +410,8 @@ mod tests {
         // sees the rotated chain and is caught as reuse; the family is burned.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("race.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(SCHEMA).unwrap();
-        }
+        crate::register_sqlite_vec::register_sqlite_vec();
+        drop(migrated(Connection::open(&path).unwrap()));
         let barrier = Arc::new(Barrier::new(2));
         let mut handles = Vec::new();
         for _ in 0..2 {
@@ -470,5 +548,79 @@ mod tests {
         // Chain is now burned.
         let err = record_refresh_use(&conn, "chain-2", "iss", "rt-c").unwrap_err();
         assert_eq!(err, RefreshError::ChainBurned);
+    }
+
+    /// The two ways a burn is lost: the statement fails, or its COMMIT does.
+    const LOST_BURNS: [&str; 2] = [
+        "CREATE TRIGGER no_burn BEFORE UPDATE ON refresh_chains
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE anchor(id INTEGER PRIMARY KEY);
+         CREATE TABLE debt(id INTEGER REFERENCES anchor(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER no_commit AFTER UPDATE ON refresh_chains
+         BEGIN INSERT INTO debt VALUES (1); END;",
+    ];
+
+    #[test]
+    fn a_burn_that_cannot_be_written_is_not_reported_as_reuse() {
+        for fault in LOST_BURNS {
+            let conn = mem_db();
+            record_and_rotate(&conn, "c", "iss", "rt-2", "rt-1", 9999).unwrap();
+            conn.execute_batch(fault).unwrap();
+            let err = record_and_rotate(&conn, "c", "iss", "rt-3", "rt-1", 9999).unwrap_err();
+            assert!(
+                !matches!(err, RefreshError::ReuseDetected | RefreshError::ChainBurned),
+                "the family is still alive and the caller was told {err:?}"
+            );
+            assert!(conn.is_autocommit(), "the lost burn left its write open");
+        }
+    }
+
+    /// A row that cannot be read is not a family that was never seen: the
+    /// first-use arm would adopt whatever stale token was presented.
+    #[test]
+    fn an_unreadable_family_is_an_error_not_a_first_use() {
+        let conn = mem_db();
+        record_and_rotate(&conn, "c", "iss", "rt-2", "rt-1", 9999).unwrap();
+        conn.execute("UPDATE refresh_chains SET current_jti = x'ff'", [])
+            .unwrap();
+        let out = record_and_rotate(&conn, "c", "iss", "rt-3", "rt-1", 9999);
+        assert!(matches!(out, Err(RefreshError::Rusqlite(_))), "{out:?}");
+    }
+
+    #[test]
+    fn a_denylisted_refresh_token_is_refused_at_first_use_and_after_rotation() {
+        let conn = mem_db();
+        record_and_rotate(&conn, "c", "iss", "rt-2", "rt-1", 9999).unwrap();
+        for (chain, jti) in [("c", "rt-2"), ("d", "never-used")] {
+            revoke(&conn, jti, "iss", None, 9999, Some("root"), "stolen").unwrap();
+            let out = record_and_rotate(&conn, chain, "iss", "next", jti, 9999);
+            assert!(out.is_err(), "the revoked {jti} rotated");
+        }
+    }
+
+    /// One row lands per rotation. A family whose newest row is older than
+    /// any token can live has nothing left to detect.
+    #[test]
+    fn the_purge_drops_families_no_token_can_present() {
+        let conn = mem_db();
+        let now = now_unix() as i64;
+        for (chain, age) in [("dead", 3 * 24 * 3600), ("live", 60)] {
+            conn.execute(
+                "INSERT INTO refresh_chains (chain_id, iss, current_jti, first_seen)
+                 VALUES (?1, 'iss', 'rt', ?2)",
+                rusqlite::params![chain, now - age],
+            )
+            .unwrap();
+        }
+        purge_expired(&conn).unwrap();
+        let left: String = conn
+            .query_row(
+                "SELECT group_concat(chain_id) FROM refresh_chains",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, "live");
     }
 }

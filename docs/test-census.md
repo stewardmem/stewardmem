@@ -37,12 +37,12 @@ that applies them, not in prose that can drift from it.
 
 | Class | Tests | Share |
 |---|---:|---:|
-| `behavioral_pin` | 4146 | 84.8% |
-| `structural` | 556 | 11.4% |
+| `behavioral_pin` | 4219 | 85.0% |
+| `structural` | 562 | 11.3% |
 | `control` | 102 | 2.1% |
 | `residual_documentation` | 73 | 1.5% |
 | `unclassified` | 10 | 0.2% |
-| **total** | **4887** | |
+| **total** | **4966** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both
@@ -65,9 +65,9 @@ eleven such cases). The census counts what the compiler does.
 | `src/search/tests.rs` | 55 |
 | `src/workflow/delivery.rs` | 54 |
 | `src/bin/mcp.rs` | 53 |
+| `src/bin/brain.rs` | 47 |
+| `src/gate.rs` | 47 |
 | `src/config.rs` | 46 |
-| `src/bin/brain.rs` | 44 |
-| `src/screen.rs` | 44 |
 
 ## `unclassified` — the honesty check on the rule set
 
@@ -79,7 +79,7 @@ have no call in it.
 
 | Test |
 |---|
-| `src/auth/revocation.rs:398` `revocation_cache_is_stateless_unit_struct` |
+| `src/auth/revocation.rs:476` `revocation_cache_is_stateless_unit_struct` |
 | `src/authz/policy.rs:300` `r47_oracle_is_total_over_its_closed_vocabulary` |
 | `src/handlers/case_run.rs:493` `the_gdl_route_budget_exceeds_the_wall_cap` |
 | `src/handlers/relay.rs:486` `decline_reason_validation_bounds_hold` |

@@ -10,6 +10,7 @@
 //! the HTTP + transaction wiring. The human decides what becomes memory —
 //! novelty/conflict/salience rank candidates, they never promote.
 
+use crate::pii_mask::{has_email, has_phone, luhn_ok};
 use rusqlite::{Connection, params};
 
 /// Minimum content length below which a candidate is treated as filler
@@ -49,10 +50,14 @@ pub fn pii_flag(title: &str, content: &str) -> bool {
     // or C0 byte inside `alice\u{200b}@example.com` made the detector miss a
     // value that the seam then welded into a live address: the
     // strip that the reader performs must be the form the detector judges.
-    let norm = |s: &str| {
-        crate::strip_invisible::strip_control_chars(&crate::strip_invisible::strip_invisible(s))
-    };
-    !scan_pii(&norm(content)).is_empty() || !scan_pii(&norm(title)).is_empty()
+    // The seam deletes tags and refs too, so a number split by one is whole
+    // for the reader.
+    [content, title].iter().any(|s| {
+        let visible = crate::strip_invisible::strip_control_chars(
+            &crate::strip_invisible::strip_invisible(s),
+        );
+        !scan_pii(&visible).is_empty() || !scan_pii(&sanitize_read_cow(s, false, &None)).is_empty()
+    })
 }
 
 pub fn scan_pii(text: &str) -> Vec<PiiKind> {
@@ -67,63 +72,6 @@ pub fn scan_pii(text: &str) -> Vec<PiiKind> {
         kinds.push(PiiKind::Card);
     }
     kinds
-}
-
-fn has_email(text: &str) -> bool {
-    // Scan each '@'; check the immediate local-part (the contiguous
-    // non-whitespace token before it) and a dotted domain after it.
-    //
-    // CHAR-based, not byte-based: a local part may be `josé` or `用户`, and a
-    // byte walk back over ASCII-only chars split the UTF-8 sequence (audit
-    // 3b). `mask_email` already used a char predicate; the detector now uses
-    // the SAME one, so the two cannot disagree about what an address is.
-    for (i, _) in text.match_indices('@') {
-        let head = &text[..i];
-        let local = head
-            .rsplit(|c: char| !is_local_char(c))
-            .next()
-            .unwrap_or("");
-        // `head.len() == local.len()` means the local part starts at the
-        // beginning of the field — the strongest boundary there is.
-        let local_ok = !local.is_empty();
-        let domain = &text[i + 1..];
-        let dot = domain
-            .find('.')
-            .is_some_and(|d| d > 0 && d < domain.len() - 1);
-        let domain_ok = dot
-            && !domain[..domain.find('.').expect("dot verified present by `dot`")]
-                .contains(char::is_whitespace);
-        if local_ok && domain_ok {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_local_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')
-}
-
-fn has_phone(text: &str) -> bool {
-    // Phone mobile pattern: a full contiguous digit run (ignoring the common
-    // separators `  -().+`) of 10-15 digits with a `+` country prefix or a
-    // 3-digit area code. Conservative: requires the WHOLE run to land in
-    // 10..=15, so a 16-digit Luhn card run never matches here (it belongs to
-    // `has_luhn_card`), and short dates/ids never reach 10.
-    let mut digits = 0;
-    for b in text.bytes() {
-        if b.is_ascii_digit() {
-            digits += 1;
-        } else if matches!(b, b' ' | b'-' | b'(' | b')' | b'+' | b'.') {
-            continue; // separator: stays inside the same run
-        } else {
-            if (10..=15).contains(&digits) {
-                return true;
-            }
-            digits = 0;
-        }
-    }
-    (10..=15).contains(&digits)
 }
 
 /// The card-candidate spans in `text`, as `[start, end)` byte ranges over the
@@ -149,7 +97,8 @@ fn has_phone(text: &str) -> bool {
 /// an already-accepted span, so two adjacent PANs are both masked and a card
 /// is never covered twice.
 pub(crate) fn card_candidate_runs(text: &str) -> Vec<(usize, usize)> {
-    let b = text.as_bytes();
+    let folded = crate::pii_mask::Folded::new(text);
+    let b = &folded.bytes;
     let sep = |c: u8| matches!(c, b' ' | b'-' | b'.' | b'\t' | b'\n' | b'\r');
     let mut out = Vec::new();
     let mut i = 0;
@@ -202,54 +151,39 @@ pub(crate) fn card_candidate_runs(text: &str) -> Vec<(usize, usize)> {
         let chain_end = j;
         let total = digits.len();
         if total >= 13 {
-            let mut accepted: Vec<(usize, usize)> = Vec::new();
-            let overlaps = |accepted: &[(usize, usize)], s0: usize, e0: usize| {
-                accepted.iter().any(|&(a, z)| s0 < z && a < e0)
-            };
-            // PASS 1 — GROUP-ALIGNED windows only. A Luhn-valid 19-digit
-            // window can start mid-card and span into the next one; accepting
-            // it first masked the middle of two adjacent cards and left their
-            // edges raw. A window that begins at a group start and ends at a
-            // group end is the printed-card shape, so it wins.
-            for len in (13..=19.min(total)).rev() {
-                for s0 in 0..=(total - len) {
-                    let e0 = s0 + len;
-                    if !group_starts.contains(&s0) || !group_ends.contains(&e0) {
-                        continue;
-                    }
-                    if !luhn_ok(&digits[s0..e0]) || overlaps(&accepted, s0, e0) {
-                        continue;
-                    }
-                    accepted.push((s0, e0));
-                }
+            // GROUP-ALIGNED windows only. A Luhn-valid 19-digit window can
+            // start mid-card and span into the next one; accepting it masked
+            // the middle of two adjacent cards and left their edges raw. A
+            // window that begins at a group start and ends at a group end is
+            // the printed-card shape.
+            let mut windows: Vec<(usize, usize)> = Vec::new();
+            for (k, &s0) in group_starts.iter().enumerate() {
+                windows.extend(
+                    group_ends[k..]
+                        .iter()
+                        .take_while(|&&e0| e0 - s0 <= 19)
+                        .filter(|&&e0| e0 - s0 >= 13)
+                        .map(|&e0| (s0, e0)),
+                );
             }
-            // PASS 2 — a card embedded in a SINGLE longer run (`9994…`) has
-            // no aligned window. Only a 16-digit PREFIX or SUFFIX of that run
-            // is considered: a 16-digit non-card id (`4111…1112`) must stay
-            // untouched, and sliding 13..19 windows inside it manufactures a
-            // Luhn-valid sub-run out of an id. A multi-group chain is handled
-            // entirely by the aligned pass; sliding inside it is what masked
-            // the middle of two adjacent cards.
-            //
-            // `total >= 16` IS LOAD-BEARING. PASS 1 only needs `len <= total`,
-            // which the outer `total >= 13` gives it; here the window is a
-            // FIXED 16, so a single group of 13, 14 or 15 digits — a reference
-            // or account number — underflowed `total - 16`. With
-            // `overflow-checks = true` that is a PANIC, and because
-            // `scan_pii` runs on every ingested row (to compute the flag) and
-            // the `pii` migration backfill runs it over every stored row at
-            // BOOT, one such string anywhere in the corpus made the server
-            // panic at startup — a crash loop under `KeepAlive`. Not a
-            // theoretical reach: a 13–15 digit id is ordinary content.
+            // A card embedded in a SINGLE longer run (`9994…`) has no aligned
+            // window. Only its 16-digit PREFIX or SUFFIX is considered: a
+            // 16-digit non-card id (`4111…1112`) must stay untouched, and
+            // sliding 13..19 windows inside it manufactures a Luhn-valid
+            // sub-run out of an id. `total >= 16` is load-bearing: a 13-15
+            // digit id would underflow the subtraction, and this scanner runs
+            // over every stored row at boot.
             if groups.len() == 1 && total >= 16 {
-                for s0 in 0..=(total - 16) {
-                    let e0 = s0 + 16;
-                    if s0 != 0 && e0 != total {
-                        continue;
-                    }
-                    if !luhn_ok(&digits[s0..e0]) || overlaps(&accepted, s0, e0) {
-                        continue;
-                    }
+                windows.extend([(0, 16), (total - 16, total)]);
+            }
+            windows.retain(|&(s0, e0)| luhn_ok(&digits[s0..e0]));
+            // Longest first, then leftmost, and no digit covered twice.
+            windows.sort_by_key(|&(s0, e0)| (std::cmp::Reverse(e0 - s0), s0));
+            let mut taken = vec![false; total];
+            let mut accepted: Vec<(usize, usize)> = Vec::new();
+            for (s0, e0) in windows {
+                if !taken[s0..e0].contains(&true) {
+                    taken[s0..e0].fill(true);
                     accepted.push((s0, e0));
                 }
             }
@@ -257,7 +191,7 @@ pub(crate) fn card_candidate_runs(text: &str) -> Vec<(usize, usize)> {
             for (s0, e0) in accepted {
                 let start = starts[s0];
                 let end = if e0 < total { starts[e0] } else { chain_end };
-                out.push((start, end));
+                out.push((folded.origin(start), folded.origin(end)));
             }
         }
         i = j;
@@ -268,31 +202,6 @@ pub(crate) fn card_candidate_runs(text: &str) -> Vec<(usize, usize)> {
 
 fn has_luhn_card(text: &str) -> bool {
     !card_candidate_runs(text).is_empty()
-}
-
-/// Luhn checksum (ISO/IEC 7812). Standard double-every-second-digit-from-right
-/// with the doubled>9 → -9 adjustment.
-fn luhn_ok(digits: &[u8]) -> bool {
-    if digits.len() < 2 {
-        return false;
-    }
-    let mut sum = 0u32;
-    let mut double = false;
-    for &d in digits.iter().rev() {
-        if !d.is_ascii_digit() {
-            return false;
-        }
-        let mut v = (d - b'0') as u32;
-        if double {
-            v *= 2;
-            if v > 9 {
-                v -= 9;
-            }
-        }
-        sum += v;
-        double = !double;
-    }
-    sum.is_multiple_of(10)
 }
 
 /// Deterministic salience: 0..1. Longer-than-filler-but-not-verbatim-log, with
@@ -433,8 +342,9 @@ pub fn retention_reason(expires_at: Option<i64>, effective: Option<i64>) -> Opti
 
 /// True when a principal may read resolved PII. `None` (opaque/loopback)
 /// always may (trusts localhost, SECURITY.md posture). In JWT mode, an
-/// `admin:*/*` scope is the `pii:read` capability for v1.14 — the full
-/// `<action>:<team>/<domain>` grammar can't express a `pii:read` action yet.
+/// `admin` scope is the `pii:read`
+/// capability for v1.14 — the full `<action>:<team>/<domain>` grammar can't
+/// express a `pii:read` action yet.
 ///
 /// ponytail: a dedicated `pii:read` scope is a v2.0 ACL refinement; for now
 /// "admin" is the standing "trusted reader" group, which is exactly the
@@ -472,16 +382,7 @@ pub fn redact_content(
     if !pii || has_pii_read(principal) {
         return content.to_string();
     }
-    // Deterministic pass over the flagged content: mask emails, then phones
-    // (10–15 digits), then cards (13–19 digit Luhn-valid runs). Order matters:
-    // mask_email first so phone/card masking doesn't mangle the domain we just
-    // consumed; mask_phone before mask_card because the 10–15 range never
-    // overlaps a real 16–19 card, so the two passes are independent.
-    let mut out = content.to_string();
-    mask_email(&mut out);
-    mask_phone(&mut out);
-    mask_card(&mut out);
-    out
+    crate::pii_mask::redact_unconditional(content)
 }
 
 /// neutralize the EchoLeak markdown exfil class on emitted
@@ -512,7 +413,8 @@ pub use crate::fence::strip_markdown_refs;
 /// auto-fetch, fire handlers without user action, or spoof page chrome by
 /// their mere presence (script/img/iframe/svg/object/embed/link/meta/
 /// form/input/video/audio/source/track/base/math/style/details/body/button/
-/// select/marquee/dialog/animate/picture/noscript — the set extension closes the gap).
+/// select/marquee/dialog/animate/picture/noscript/image/frame/frameset — the set
+/// extension closes the gap).
 /// Case-insensitive; attribute-greedy to the matching `>`; both the opening
 /// form and the closing form (`</script>`) are stripped, leaving any inner
 /// content as inert prose. Deterministic, zero deps — a closed name-set,
@@ -521,15 +423,15 @@ pub use crate::fence::strip_markdown_refs;
 ///
 /// The list above names the members; per-name why-hostile rationale lives
 /// with the set itself (`strip_hostile_elements_once`), and the lane-1
-/// fixture test pins both to `plugin/fixtures/hostile-elements.json` v1.
+/// fixture test pins both to `plugin/fixtures/hostile-elements.json` v2.
 ///
 /// Two tiers, one pass: the closed NAME-set above, plus the attribute tier
-/// inside the same fixpoint (`sweep_surviving_tag` — the `on[a-z]+` handler
+/// inside the same fixpoint (`sweep_attributes` — the `on[a-z]+` handler
 /// family and `javascript:`/`vbscript:`/`data:` schemes on SURVIVING
 /// elements die; the tier is scheme-hostile, not attribute-hostile, so a
 /// benign http(s) href survives whole). The KB surface still ships
 /// `default-src 'none'`; arbitrary third-party renderers are the consumer's
-/// contract. The set is pinned by `plugin/fixtures/hostile-elements.json` v1 —
+/// contract. The set is pinned by `plugin/fixtures/hostile-elements.json` v2 —
 /// changing the set without the fixture fails the lane-1 test, and vice
 /// versa (no silent expansion in either direction).
 ///
@@ -541,13 +443,25 @@ pub use crate::fence::strip_markdown_refs;
 /// remaining `<` bytes entirely (no `<` → no tags). Bare URLs in prose
 /// remain the documented ceiling above.
 pub(crate) fn strip_hostile_elements(s: &str) -> String {
-    crate::fence::strip_to_fixpoint(s, strip_hostile_elements_once, |cur| {
+    crate::fence::strip_to_fixpoint(s, strip_hostile_once, |cur| {
         cur.chars().filter(|c| *c != '<').collect()
     })
 }
 
-/// The closed 26-name set, pinned by
-/// `plugin/fixtures/hostile-elements.json` v1 (lane 1 test
+/// The elements first, the attributes once no hostile name is left: a sweep
+/// that met `<a title="<script>">` would have to guess which of the two owns
+/// the text.
+fn strip_hostile_once(s: &str) -> String {
+    let elements_gone = strip_hostile_elements_once(s);
+    if elements_gone == s {
+        sweep_attributes(s)
+    } else {
+        elements_gone
+    }
+}
+
+/// The closed 29-name set, pinned by
+/// `plugin/fixtures/hostile-elements.json` v2 (lane 1 test
 /// `hostile_elements_fixture_pins_server_set` fails if the two drift in
 /// EITHER direction — the set and the fixture change together, never one
 /// without the other). Why-hostile per name: script (executes JS by mere
@@ -566,11 +480,13 @@ pub(crate) fn strip_hostile_elements(s: &str) -> String {
 /// picture (art-direction wrapper auto-fetching attacker srcsets);
 /// noscript — DECIDED include: the JS/no-JS differential itself is a
 /// phishing cloak, and it wraps link/style payloads (inner content still
-/// survives as inert prose like every other set member).
-pub(crate) const HOSTILE_ELEMENTS: [&str; 26] = [
+/// survives as inert prose like every other set member); image (the parser's
+/// own alias for img, fetch and handlers included); frameset/frame (an iframe
+/// by its older name).
+pub(crate) const HOSTILE_ELEMENTS: [&str; 29] = [
     "script", "img", "iframe", "svg", "object", "embed", "link", "meta", "form", "input", "video",
     "audio", "source", "track", "base", "math", "style", "details", "body", "button", "select",
-    "marquee", "dialog", "animate", "picture", "noscript",
+    "marquee", "dialog", "animate", "picture", "noscript", "image", "frame", "frameset",
 ];
 
 /// Strip MODE per element (remainder addendum). Two modes, no third:
@@ -584,7 +500,7 @@ pub(crate) const HOSTILE_ELEMENTS: [&str; 26] = [
 ///   an unterminated opener drops the tail, the same fail-closed rule as
 ///   a cut mid-tag). A lone closer (`</math>`) strips as one tag and
 ///   swallows nothing — there is no content to own.
-/// * TAG (tags die, inner prose survives as inert text): the other 24
+/// * TAG (tags die, inner prose survives as inert text): the other 27
 ///   base names + every `MATHML_CHILDREN` name below. Audit of the 11
 ///   New-set additions: details/body/button/select/marquee/dialog/
 ///   animate/picture/noscript carry no network-active inner language —
@@ -597,11 +513,9 @@ pub(crate) const HOSTILE_ELEMENTS: [&str; 26] = [
 /// `MATHML_CHILDREN` is defense in depth for the opaque pair: even if a
 /// future edit bypasses the outer opaque-strip, the MathML-namespace
 /// children strip as tags, so a nested/split `<mi>`/`<mo>`/… smuggle
-/// cannot re-arm. Code-side appendix to the fixture-pinned 26-set:
-/// `plugin/fixtures/hostile-elements.json` v1 stays read-only at 26, so
-/// the lane-1 test pins `fixture == HOSTILE_ELEMENTS` exactly AND pins
-/// this appendix as the documented delta (any OTHER drift fails) until
-/// the fixture takes its deliberate v2 bump.
+/// cannot re-arm. Code-side appendix to the fixture-pinned set: the lane-1
+/// test pins `fixture == HOSTILE_ELEMENTS` exactly AND pins this appendix as
+/// the documented delta (any OTHER drift fails).
 /// (`annotation-xml` matches via its `annotation` prefix — the name scan
 /// stops at `-`, and the greedy-to-`>` strip takes the whole tag.)
 pub(crate) const MATHML_CHILDREN: [&str; 30] = [
@@ -723,202 +637,138 @@ fn skip_opaque(bytes: &[u8], from: usize, target: &str) -> usize {
 // actually touches). Fail-closed by DELETION: the attribute dies, the
 // element and its remaining attributes stay, no prose is synthesized.
 
-/// Quote-aware tag-end scan — the first `>` OUTSIDE a single/double-quoted
-/// attribute value (the tokenizer's rule, so `<a title="a>b" href="…">` is
-/// ONE tag, not two). `from` is just past the tag name. Returns the index
-/// just past the closing `>`, or None when the tag never closes (the
-/// caller falls back to prose — today's unterminated behavior).
-fn scan_tag_end(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (rel, b) in bytes[from..].iter().enumerate() {
-        match quote {
-            Some(q) => {
-                if *b == q {
-                    quote = None;
-                }
-            }
-            None if *b == b'"' || *b == b'\'' => quote = Some(*b),
-            None if *b == b'>' => return Some(from + rel + 1),
-            None => {}
-        }
-    }
-    None
+/// One attribute of an opening tag.
+struct Attribute<'a> {
+    span: (usize, usize),
+    name: &'a str,
+    value: Option<&'a str>,
 }
 
-/// True when any `<`(optional `/`)+alpha construct inside `region` names a
-/// hostile element. The attribute sweep only fires on regions free of
-/// hostile names so the element kill (not the sweep) owns them.
-fn region_has_hostile_element(region: &str) -> bool {
-    let bytes = region.as_bytes();
-    for (i, b) in bytes.iter().enumerate() {
-        if *b != b'<' {
-            continue;
-        }
-        let name_start = match bytes.get(i + 1) {
-            Some(b'/') => i + 2,
-            Some(c) if c.is_ascii_alphabetic() => i + 1,
-            _ => continue,
-        };
-        let name_bytes: Vec<u8> = bytes[name_start.min(bytes.len())..]
-            .iter()
-            .copied()
-            .take_while(|b| b.is_ascii_alphanumeric())
-            .collect();
-        if is_hostile_element(&String::from_utf8_lossy(&name_bytes).to_ascii_lowercase()) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Delete-only attribute sweep over ONE surviving tag (`<name …>`
-/// including both brackets — the caller guarantees the shape). Whitespace
-/// between kept tokens is preserved verbatim, so an all-clean tag returns
-/// byte-identical and the sweep is idempotent.
+/// The attributes behind a tag name that ends at `from`, and the index just
+/// past the closing `>`. `None` when the text ends inside the tag.
 ///
-/// A bare `=` (or one glued to only one side) pairs with the preceding
-/// name and the following token as its value, so the hostility probe sees
-/// the joined `name=value` for EVERY spacing form — `href = "…"`,
-/// `href= "…"`, `href ="…"` judge exactly as the tight `href="…"` does
-/// (a tokenizer that splits on whitespace hands the probe bare fragments
-/// otherwise, and no fragment alone names the hostile attribute). The
-/// merge only feeds the DECISION: kept tokens still emit verbatim, and a
-/// hostile merge drops every token of the joined attribute, never just
-/// the middle.
-fn sweep_surviving_tag(tag: &str) -> String {
-    let bytes = tag.as_bytes();
-    let name_len = &bytes[1..]
-        .iter()
-        .position(|b| !b.is_ascii_alphanumeric())
-        .unwrap_or(bytes.len() - 1);
-    let mut out = String::with_capacity(tag.len());
-    out.push('<');
-    out.push_str(&tag[1..1 + name_len]);
-    let rest = &tag[1 + name_len..bytes.len() - 1];
-    // Pass 1: token spans. One attribute token runs to the next
-    // whitespace, but a quoted value runs to its closing quote (spaces
-    // inside ride along).
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    {
-        let mut j = 0usize;
-        while j < rest.len() {
-            if rest.as_bytes()[j].is_ascii_whitespace() {
-                j += 1;
-                continue;
-            }
-            let start = j;
-            let mut quote: Option<u8> = None;
-            while j < rest.len() {
-                let b = rest.as_bytes()[j];
-                match quote {
-                    Some(q) => {
-                        if b == q {
-                            quote = None;
-                        }
-                    }
-                    None if b == b'"' || b == b'\'' => quote = Some(b),
-                    None if b.is_ascii_whitespace() => break,
-                    None => {}
-                }
-                j += 1;
-            }
-            spans.push((start, j));
+/// This is the tokenizer of the HTML standard, because a browser is what it
+/// has to agree with: `/` parts attributes as a space does, a quote opens a
+/// value only straight after the `=`, and the next attribute may start right
+/// behind a closing quote. Wherever a private rule differs, a handler hides.
+fn scan_attributes(text: &str, from: usize) -> Option<(Vec<Attribute<'_>>, usize)> {
+    let b = text.as_bytes();
+    let space = |i: usize| {
+        b.get(i)
+            .map(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+    };
+    let mut found = Vec::new();
+    let mut i = from;
+    loop {
+        while space(i)? || b[i] == b'/' {
+            i += 1;
         }
+        if b[i] == b'>' {
+            return Some((found, i + 1));
+        }
+        let start = i;
+        i += 1; // a leading `=` belongs to the name
+        while !(space(i)? || matches!(b[i], b'/' | b'>' | b'=')) {
+            i += 1;
+        }
+        let name = &text[start..i];
+        let mut j = i;
+        while space(j)? {
+            j += 1;
+        }
+        let mut value = None;
+        if b[j] == b'=' {
+            j += 1;
+            while space(j)? {
+                j += 1;
+            }
+            let quote = Some(b[j]).filter(|c| matches!(c, b'"' | b'\''));
+            let open = j + usize::from(quote.is_some());
+            j = open;
+            let ends = |c: u8| {
+                quote.map_or_else(|| c.is_ascii_whitespace() || c == b'>', |quote| c == quote)
+            };
+            while !ends(*b.get(j)?) {
+                j += 1;
+            }
+            value = Some(&text[open..j]);
+            i = j + usize::from(quote.is_some());
+        }
+        found.push(Attribute {
+            span: (start, i),
+            name,
+            value,
+        });
     }
-    let toks: Vec<&str> = spans.iter().map(|(s, e)| &rest[*s..*e]).collect();
-    // Pass 2: the drop set, so a hostile merge condemns its whole
-    // attribute (a forward-only emit could not take back a kept name).
-    let mut drop = vec![false; toks.len()];
-    for (i, tok) in toks.iter().enumerate() {
-        if drop[i] {
+}
+
+/// Delete the hostile attributes of every opening tag. The tag, its other
+/// attributes and the space between them stay as they were, so clean text
+/// comes back byte-identical.
+fn sweep_attributes(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut tag_close = crate::fence::Next::new(bytes, b'>');
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    // A tag whose every `>` sits inside a quoted value never closes, and
+    // finding that out reads to the end of the text. A few are truncated
+    // markup; past that they are there to be read, and no longer open one.
+    let mut unclosed = 0usize;
+    while let Some(open) = s[i..].find('<').map(|n| i + n) {
+        i = open + 1;
+        if !bytes.get(i).is_some_and(u8::is_ascii_alphabetic) || tag_close.from(i).is_none() {
             continue;
         }
-        let joined: Option<(String, Vec<usize>)> = if *tok == "=" {
-            match (toks.get(i.wrapping_sub(1)), toks.get(i + 1)) {
-                (Some(prev), Some(next)) if !prev.contains('=') => {
-                    Some((format!("{prev}={next}"), vec![i - 1, i, i + 1]))
-                }
-                _ => None,
-            }
-        } else if let Some(after) = tok.strip_prefix('=') {
-            match toks.get(i.wrapping_sub(1)) {
-                Some(prev) if !prev.contains('=') && !after.is_empty() => {
-                    Some((format!("{prev}{tok}"), vec![i - 1, i]))
-                }
-                _ => None,
-            }
-        } else if tok.strip_suffix('=').is_some_and(|name| !name.is_empty()) {
-            toks.get(i + 1)
-                .map(|next| (format!("{tok}{next}"), vec![i, i + 1]))
-        } else {
-            None
+        if unclosed == 32 {
+            out.push_str(&s[copied..open]);
+            copied = i;
+            continue;
+        }
+        let name_end = bytes[i..]
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
+            .map_or(bytes.len(), |n| i + n);
+        let Some((attributes, end)) = scan_attributes(s, name_end) else {
+            unclosed += 1;
+            continue;
         };
-        if let Some((candidate, unit)) = joined {
-            if attr_is_hostile(&candidate) {
-                for k in unit {
-                    drop[k] = true;
-                }
+        for attribute in attributes {
+            if attribute_is_hostile(attribute.name, attribute.value) {
+                out.push_str(&s[copied..attribute.span.0]);
+                copied = attribute.span.1;
             }
-        } else if attr_is_hostile(tok) {
-            drop[i] = true;
         }
+        i = end;
     }
-    // Pass 3: emit kept tokens with the whitespace between them verbatim.
-    let mut j = 0usize;
-    for (k, (s, e)) in spans.iter().enumerate() {
-        out.push_str(&rest[j..*s]);
-        if !drop[k] {
-            out.push_str(&rest[*s..*e]);
-        }
-        j = *e;
-    }
-    out.push_str(&rest[j..]);
-    out.push('>');
+    out.push_str(&s[copied..]);
     out
 }
 
-/// Hostility decision for ONE attribute token (`name`, `name=value`,
-/// `name="value"`). The `on[a-z]+` handler family dies by NAME; the URL
-/// attributes die by SCHEME (one bounded entity-decode pass, then all
-/// whitespace/control bytes removed — the browser URL rule — then a
-/// case-insensitive prefix match). The beacon/`style` pair: `ping` dies by NAME (a
-/// click beacon is a fetch primitive — whatever URL it carries is sent, so
-/// there is no benign form to scheme-check), and `style` dies by VALUE when
-/// it can express a NETWORK FETCH (`url(` / `image-set(` after the HTML
-/// entity decode, CSS comment strip, one CSS-escape decode, and the browser
-/// whitespace-removal rule — so `style="color:red"` survives whole while
-/// `background:url(https://…)` does not). Everything else keeps.
-///
-/// Spaced forms arrive here REJOINED by the sweep's `=` lookahead, so
-/// this function always sees the whole `name=value` and never a bare
-/// `name`, `=`, or value fragment on its own.
-fn attr_is_hostile(token: &str) -> bool {
-    let (name, value) = token
-        .split_once('=')
-        .map_or((token, None), |(n, v)| (n, Some(v)));
-    let lower = name.to_ascii_lowercase();
-    if lower.len() > 2
-        && lower.starts_with("on")
-        && lower[2..].bytes().all(|b| b.is_ascii_lowercase())
-    {
-        return true;
+/// Hostility decision for ONE attribute. The `on[a-z]+` handler family dies
+/// by NAME, and so do the attributes that make a request on their own: a
+/// click beacon (`ping`, `attributionsrc`) or a table's `background` has no
+/// benign form to scheme-check. The URL attributes die by SCHEME (one bounded
+/// entity-decode pass, then all whitespace/control bytes removed — the
+/// browser URL rule — then a case-insensitive prefix match). `style` dies by
+/// VALUE when it can express a NETWORK FETCH (`url(` / `image-set(` after the
+/// HTML entity decode, CSS comment strip, one CSS-escape decode, and the
+/// browser whitespace-removal rule — so `style="color:red"` survives whole
+/// while `background:url(https://…)` does not). Everything else keeps.
+fn attribute_is_hostile(name: &str, value: Option<&str>) -> bool {
+    let name = name.to_ascii_lowercase();
+    let handler = name
+        .strip_prefix("on")
+        .is_some_and(|event| !event.is_empty() && event.bytes().all(|b| b.is_ascii_lowercase()));
+    match name.as_str() {
+        _ if handler => true,
+        "ping" | "attributionsrc" | "background" => true,
+        "href" | "src" | "action" | "formaction" | "xlink:href" | "poster" => {
+            value.is_some_and(scheme_is_dangerous)
+        }
+        "style" => value.is_some_and(css_value_fetches),
+        _ => false,
     }
-    if lower == "ping" {
-        return true;
-    }
-    if matches!(
-        lower.as_str(),
-        "href" | "src" | "action" | "formaction" | "xlink:href" | "poster" | "background"
-    ) && let Some(v) = value
-    {
-        return scheme_is_dangerous(v);
-    }
-    if lower == "style"
-        && let Some(v) = value
-    {
-        return css_value_fetches(v);
-    }
-    false
 }
 
 /// Does a `style=` value express a network fetch? CSS loads bytes through
@@ -937,10 +787,7 @@ fn attr_is_hostile(token: &str) -> bool {
 /// whole — the ATTRIBUTE, not the URL, is the hostile unit (the seam
 /// cannot rewrite CSS safely, so it refuses the fetch-capable form).
 fn css_value_fetches(value: &str) -> bool {
-    let unquoted = value
-        .trim_matches(|c: char| c.is_whitespace() || c.is_control())
-        .trim_matches(|c| c == '"' || c == '\'');
-    let decoded = decode_entities_once(unquoted);
+    let decoded = decode_entities_once(value);
     let no_comments = strip_css_comments(&decoded);
     let unescaped = decode_css_escapes_once(&no_comments);
     let lowered: String = unescaped
@@ -1021,16 +868,12 @@ fn decode_css_escapes_once(s: &str) -> String {
     out
 }
 
-/// The scheme probe: trim whitespace/control bytes and one layer of
-/// surrounding quotes, ONE bounded entity-decode pass, remove every
-/// remaining whitespace/control byte (browsers strip tab/newline/CR
+/// The scheme probe: ONE bounded entity-decode pass, remove every
+/// whitespace/control byte (browsers strip tab/newline/CR
 /// anywhere in a URL, so `jav&#x0A;ascript:` and `java\tscript:` are the
 /// same scheme), then case-insensitive prefix match.
 fn scheme_is_dangerous(value: &str) -> bool {
-    let unquoted = value
-        .trim_matches(|c: char| c.is_whitespace() || c.is_control())
-        .trim_matches(|c| c == '"' || c == '\'');
-    let decoded = decode_entities_once(unquoted);
+    let decoded = decode_entities_once(value);
     let lowered: String = decoded
         .chars()
         .filter(|c| !c.is_whitespace() && !c.is_control())
@@ -1041,13 +884,22 @@ fn scheme_is_dangerous(value: &str) -> bool {
         || lowered.starts_with("data:")
 }
 
-/// ONE bounded entity-decode pass: `&#xHH;`/`&#DD;` (≤6 hex / ≤7 dec
-/// digits) and the `&colon;`/`&tab;`/`&newline;` named forms
-/// (case-insensitive). Decoded output is NOT rescanned (no recursive
-/// decode — the same one-decode rule a browser's attribute parser
-/// applies); undecodable numerics stay literal.
+/// ONE entity-decode pass: numeric references the way a browser reads them
+/// (any number of leading zeros, the `;` optional) and the named forms that
+/// spell a scheme, a CSS function, an escape or a comment (case-insensitive).
+/// Decoded output is NOT rescanned (no recursive decode — the same one-decode
+/// rule a browser's attribute parser applies); undecodable numerics stay
+/// literal.
 fn decode_entities_once(s: &str) -> String {
-    const NAMED: [(&[u8], char); 3] = [(b"colon", ':'), (b"tab", '\t'), (b"newline", '\n')];
+    const NAMED: [(&[u8], char); 7] = [
+        (b"colon", ':'),
+        (b"tab", '\t'),
+        (b"newline", '\n'),
+        (b"lpar", '('),
+        (b"bsol", '\\'),
+        (b"sol", '/'),
+        (b"ast", '*'),
+    ];
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;
@@ -1060,27 +912,25 @@ fn decode_entities_once(s: &str) -> String {
         }
         let rest = &bytes[i + 1..];
         if rest.first() == Some(&b'#') {
-            let (hex, ds) = match rest.get(1) {
-                Some(b'x') | Some(b'X') => (true, 2usize),
-                _ => (false, 1usize),
+            let (radix, ds) = match rest.get(1) {
+                Some(b'x' | b'X') => (16, 2usize),
+                _ => (10, 1usize),
             };
-            let max_digits = if hex { 6 } else { 7 };
-            let mut de = ds;
-            while de < rest.len()
-                && de - ds < max_digits
-                && (rest[de].is_ascii_digit() || (hex && rest[de].is_ascii_hexdigit()))
-            {
-                de += 1;
-            }
-            if de > ds && rest.get(de) == Some(&b';') {
-                let text = &s[i + 1 + ds..i + 1 + de];
-                let value = u32::from_str_radix(text, if hex { 16 } else { 10 }).unwrap_or(0);
+            let digits = rest[ds.min(rest.len())..]
+                .iter()
+                .map_while(|b| (*b as char).to_digit(radix));
+            let len = digits.clone().count();
+            if len > 0 {
+                let value = digits.fold(0u32, |value, digit| {
+                    value.saturating_mul(radix).saturating_add(digit)
+                });
+                let end = i + 1 + ds + len + usize::from(rest.get(ds + len) == Some(&b';'));
                 if let Some(ch) = char::from_u32(value) {
                     out.push(ch);
                 } else {
-                    out.push_str(&s[i..i + de + 2]);
+                    out.push_str(&s[i..end]);
                 }
-                i += de + 2;
+                i = end;
                 continue;
             }
             out.push('&');
@@ -1173,25 +1023,6 @@ fn strip_hostile_elements_once(s: &str) -> String {
                 }
             }
             i = gt;
-        } else if bytes.get(after_open) != Some(&b'/') {
-            // SURVIVING opening tag: the attribute tier sweeps it in the
-            // same pass. A hostile element name anywhere
-            // inside the region falls back to prose so the ELEMENT kill
-            // still owns it on this pass — the sweep never shields a
-            // `<script>`-class name (the weld family keeps its output).
-            let Some(tag_end) = scan_tag_end(bytes, name_start) else {
-                out.push('<');
-                i += 1;
-                continue;
-            };
-            let region = &s[i..tag_end];
-            if region_has_hostile_element(region) {
-                out.push('<');
-                i += 1;
-                continue;
-            }
-            out.push_str(&sweep_surviving_tag(region));
-            i = tag_end;
         } else {
             out.push('<');
             i += 1;
@@ -1247,21 +1078,25 @@ pub fn sanitize_read(s: &str, pii: bool, principal: &Option<crate::auth::Princip
     // the reader. The detector/masker and the reader now judge the same bytes.
     let normalized =
         crate::strip_invisible::strip_control_chars(&crate::strip_invisible::strip_invisible(s));
-    let mut out = redact_content(&normalized, pii, principal);
-    // DELETIONS CAN WELD A MARKDOWN REF: `![x]<script></script>(url)`
-    // becomes a live image after the hostile-element strip. Alternate the
-    // deletion transforms to a fixed point; every pass only removes bytes, so
-    // the loop terminates and the bound is a guard, not a policy.
-    for _ in 0..4 {
-        let next =
-            crate::fence::strip_sentinels(&strip_hostile_elements(&strip_markdown_refs(&out)))
-                .into_owned();
-        if next == out {
-            break;
-        }
-        out = next;
+    // DELETIONS CAN WELD: `![x]<script></script>(url)` becomes a live image
+    // after the hostile-element strip, and `0171<script></script>2345678` a
+    // phone number, so the mask runs on the settled text and again with the strips.
+    let strip = |text: &str| {
+        crate::fence::strip_sentinels(&strip_hostile_elements(&strip_markdown_refs(text)))
+            .into_owned()
+    };
+    // The strips settle before the first mask: a mask that sees `bob[](u)@x.y`
+    // takes the domain and leaves the name.
+    let whole = crate::fence::settle(normalized, strip);
+    let out = crate::fence::settle(whole, |text| redact_content(&strip(text), pii, principal));
+    // A settled text is its own mask. One that had to be disarmed may have
+    // closed up around a number, and the label brings brackets back.
+    let masked = redact_content(&out, pii, principal);
+    if masked == out {
+        out
+    } else {
+        crate::fence::disarm(&masked)
     }
-    out
 }
 
 /// borrow-preserving variant of [`sanitize_read`].
@@ -1367,125 +1202,13 @@ pub fn sanitize_search_result(
 /// card never lands raw in the review queue's provenance. Mirrors the read-path
 /// masking but applied at write time (unconditional, not gated by `has_pii_read`).
 pub fn screen_source_prompt(prompt: &str) -> String {
-    let mut out = prompt.to_string();
-    mask_email(&mut out);
-    mask_phone(&mut out);
-    mask_card(&mut out);
-    out
-}
-
-fn mask_email(out: &mut String) {
-    let mut result = String::with_capacity(out.len());
-    let mut rest = out.as_str();
-    while let Some(idx) = rest.find('@') {
-        // Walk back over the local part (contiguous email chars).
-        let head = &rest[..idx];
-        let local = head
-            .rsplit(|c: char| !is_local_char(c))
-            .next()
-            .unwrap_or("");
-        let local_len = local.len();
-        let prefix = &head[..head.len() - local_len];
-        result.push_str(prefix);
-        result.push_str("[redacted:email]");
-        rest = &rest[idx..];
-        // Skip to the end of the domain (next whitespace or end).
-        if let Some(sp) = rest.find(char::is_whitespace) {
-            rest = &rest[sp..];
-        } else {
-            rest = "";
-        }
-    }
-    result.push_str(rest);
-    *out = result;
-}
-
-fn mask_phone(out: &mut String) {
-    // Mask runs of 10-15 digits (optionally separated by ` -().+`) with the
-    // placeholder, so phone numbers (and card-number runs that share the shape
-    // but aren't Luhn) never leak to non-admin readers.
-    let mut result = String::with_capacity(out.len());
-    let bytes = out.as_bytes();
-    let mut i = 0;
-    let mut in_run = false;
-    let mut run_start = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'(' | b')' | b'+' | b'.') {
-            if !in_run {
-                in_run = true;
-                run_start = i;
-            }
-            i += 1;
-        } else {
-            if in_run {
-                let run = &out[run_start..i];
-                if (10..=15).contains(&count_digits(run)) {
-                    result.push_str("[redacted:phone]");
-                } else {
-                    result.push_str(run);
-                }
-                in_run = false;
-            }
-            // `i` is always on a char boundary here (runs are ASCII and we
-            // consume full chars below), so slice the whole char — a byte-wise
-            // `out[i..i+1]` panics on multi-byte input (e.g. '—').
-            let ch = out[i..]
-                .chars()
-                .next()
-                .expect("i < out.len() on run boundary");
-            result.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    if in_run {
-        let run = &out[run_start..];
-        if (10..=15).contains(&count_digits(run)) {
-            result.push_str("[redacted:phone]");
-        } else {
-            result.push_str(run);
-        }
-    }
-    *out = result;
-}
-
-fn count_digits(s: &str) -> usize {
-    s.bytes().filter(|b| b.is_ascii_digit()).count()
-}
-
-/// mask Luhn-valid 13–19 digit runs (Visa/Mastercard/Amex/Discover).
-/// `scan_pii` already flags these via `has_luhn_card`, but `mask_phone` only
-/// covers 10–15 digits — so 16-digit cards (the most common length) leaked via
-/// `redact_content` and `screen_source_prompt` until this fn was added. We
-/// re-Luhn-check here (not just match digit length) so we don't redact a
-/// non-card 16-digit id by accident.
-fn mask_card(out: &mut String) {
-    // The SAME scanner the detector uses (`card_candidate_runs`) — this used to
-    // walk CONTIGUOUS digit runs only, so it declined to mask the space-grouped
-    // form `4111 1111 1111 1111` that `has_luhn_card` flagged. Detector and
-    // masker agreeing is the property, not each one's private rule.
-    let ranges_to_mask = card_candidate_runs(out);
-    if ranges_to_mask.is_empty() {
-        return;
-    }
-    // Rebuild left-to-right, splicing the placeholder in for each card run.
-    let mut final_out = String::with_capacity(out.len());
-    let mut cursor = 0usize;
-    for (start, end) in &ranges_to_mask {
-        if *start < cursor {
-            continue; // overlapping chain — the first match already covered it
-        }
-        final_out.push_str(&out[cursor..*start]);
-        final_out.push_str("[redacted:card]");
-        cursor = *end;
-    }
-    final_out.push_str(&out[cursor..]);
-    *out = final_out;
+    crate::pii_mask::redact_unconditional(prompt)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pii_mask::{mask_card, mask_email};
 
     #[test]
     fn origin_for_source_maps_kinds() {
@@ -2747,22 +2470,21 @@ mod tests {
     }
 
     /// R-01 lane 1 (v1.28.85 + remainder): the fixture pins the server
-    /// set. Every element in `plugin/fixtures/hostile-elements.json` v1
+    /// set. Every element in `plugin/fixtures/hostile-elements.json` v2
     /// strips through `sanitize_read` (open, close, uppercase); the
     /// fixture version and the set length pin silent expansion in EITHER
-    /// direction. Remainder delta (fixture is read-only at v1/26): the
+    /// direction. Remainder delta (not in the fixture): the
     /// code-side `MATHML_CHILDREN` appendix is pinned HERE as the single
-    /// documented delta — the base 26-set must equal the fixture EXACTLY,
+    /// documented delta — the base set must equal the fixture EXACTLY,
     /// and every appendix name must strip (open, close, uppercase) — so
-    /// any other drift in either direction still fails, until the fixture
-    /// takes its deliberate v2 bump.
+    /// any other drift in either direction still fails.
     #[test]
     fn hostile_elements_fixture_pins_server_set() {
         let raw = include_str!("../plugin/fixtures/hostile-elements.json");
         let fixture: serde_json::Value =
             serde_json::from_str(raw).expect("hostile-elements fixture parses");
         assert_eq!(
-            fixture["version"], 1,
+            fixture["version"], 2,
             "fixture version drift: bump deliberately, with the set"
         );
         let elements = fixture["elements"].as_array().expect("elements array");
@@ -2818,6 +2540,179 @@ mod tests {
                     "handler attribute must die with <{name}>: {out:?}"
                 );
             }
+        }
+    }
+
+    fn reader(scopes: &[&str]) -> Option<crate::auth::Principal> {
+        Some(crate::auth::Principal {
+            sub: "ada".into(),
+            tenant: "team-a".into(),
+            scopes: scopes
+                .iter()
+                .filter_map(|s| crate::auth::Scope::parse(s))
+                .collect(),
+            jti: "j".into(),
+            roles: vec![],
+            manages: vec![],
+            kind: crate::auth::PrincipalKind::Jwt,
+        })
+    }
+
+    /// The detector gates the masker, so an address it cannot see is emitted
+    /// whole. Decomposed text is what a PDF copy and some keyboards produce.
+    #[test]
+    fn an_address_is_flagged_in_every_form_it_is_masked_in() {
+        let ada = reader(&["read:team-a/global"]);
+        for text in [
+            "contact jose\u{301}@corp.com end",
+            "contact franc\u{327}ois@corp.com end",
+            "contact พี่@corp.com end",
+            "contact o'brien@corp.com end",
+        ] {
+            assert!(pii_flag("", text), "not flagged: {text}");
+            assert_eq!(
+                sanitize_read(text, true, &ada),
+                "contact [redacted:email] end"
+            );
+        }
+        for text in [
+            "card: 4111\u{a0}1111\u{a0}1111\u{a0}1111, end",
+            "tel:+49\u{202f}30\u{202f}1234\u{202f}5678, end",
+        ] {
+            assert!(pii_flag("", text), "not flagged: {text}");
+        }
+        for prose in ["“@everyone.here", "see @ab.cd", "it's @x.yz", "a @ b.c"] {
+            assert!(!pii_flag("", prose), "flagged: {prose}");
+        }
+    }
+
+    /// The digest a reviewer signed is taken with PII masking off, so a
+    /// better masker never invalidates an approval.
+    #[test]
+    fn a_masker_change_moves_no_review_digest() {
+        for text in [
+            "contact jose\u{301}@corp.com or +49\u{202f}30\u{202f}1234\u{202f}5678",
+            "contact o'brien@corp.com",
+        ] {
+            assert_eq!(sanitize_read(text, false, &None), text);
+        }
+    }
+
+    /// The attribute tier reads a tag the way a browser does.
+    #[test]
+    fn no_spelling_of_a_tag_hides_an_attribute_from_the_sweep() {
+        for tag in [
+            "<a/onclick=alert(1)>x</a>",
+            "<a title=\"t\"onclick=alert(1)>x</a>",
+            "<a title='t'onclick=alert(1)>x</a>",
+            "<a title=a\"b onclick=alert(1) c\">x</a>",
+            "<a title=a'b onclick=alert(1)>x</a>",
+            "<a/href=\"javascript:alert(1)\">x</a>",
+            "<a title/href='javascript:alert(1)'>x</a>",
+            "<a =\"x\" onclick=alert(1)>x</a>",
+            "<div/style=\"background:url(https://evil.example/alert(1))\">x</div>",
+            "<a/ping=\"https://evil.example/alert(1)\">x</a>",
+            "<td background=\"https://evil.example/alert(1)\">x</td>",
+            "<table background=//evil.example/alert(1)>x</table>",
+            "<image src=https://evil.example/alert(1)>",
+            "<frameset><frame src=https://evil.example/alert(1)></frameset>",
+            // Deleting what stands between them gives the `=` its name back.
+            "<a href onx=1 =javascript:alert(1)>x</a>",
+            // A browser needs no `;` and counts no leading zeros.
+            "<a href=\"&#106&#97&#118&#97&#115&#99&#114&#105&#112&#116&#58alert(1)\">x</a>",
+            "<a href=\"&#0000000106;avascript:alert(1)\">x</a>",
+            "<a href=\"&#x000006A;avascript:alert(1)\">x</a>",
+            "<b style=\"background:url&lpar;https://evil.example/alert(1))\">x</b>",
+            "<b style=\"background:u&bsol;72l(https://evil.example/alert(1))\">x</b>",
+            "<a attributionsrc=\"https://evil.example/alert(1)\">x</a>",
+        ] {
+            let out = sanitize_read(tag, false, &None);
+            assert!(!out.contains("alert(1)"), "{tag} -> {out}");
+        }
+        for benign in [
+            "<a href=\"https://good.example/a/b?c=d\" title=\"it's fine\">x</a>",
+            "<a href=https://good.example/a/b>x</a>",
+            "<br/>",
+            "<span title=\"a>b\" data-x=1>keep</span>",
+            "a < b, c/d > e",
+        ] {
+            assert_eq!(sanitize_read(benign, false, &None), benign);
+        }
+    }
+
+    /// A tag hidden by a ref, hidden by a tag, to any depth: the output is
+    /// what a second read would return, and no ref or tag is left in it.
+    #[test]
+    fn an_alternating_weld_is_dead_at_any_depth() {
+        for depth in [1, 3, 4, 5, 9, 70, 400] {
+            let mut plug = String::new();
+            for _ in 0..depth {
+                plug = format!("<scr[]{plug}(u)ipt>");
+            }
+            let forge = format!("![x]{plug}(https://evil.example/p.png)");
+            let once = sanitize_read(&forge, false, &None);
+            assert!(!once.contains("]("), "depth {depth}: {once}");
+            assert_eq!(sanitize_read(&once, false, &None), once, "depth {depth}");
+        }
+    }
+
+    /// The read seam deletes a tag and a ref, so what they split is whole for
+    /// the reader and has to be whole for the detector and the mask.
+    #[test]
+    fn a_deletion_cannot_weld_a_number_past_the_mask() {
+        let ada = reader(&["read:team-a/global"]);
+        for text in [
+            "tel:0171<script></script>2345678",
+            "tel:0171[](https://e.example)2345678",
+            "mail:bob[](https://e.example)@corp.com",
+        ] {
+            assert!(pii_flag("", text), "not flagged: {text}");
+            let out = sanitize_read(text, true, &ada);
+            assert!(!out.contains("2345678") && !out.contains("bob"), "{out}");
+        }
+    }
+
+    /// The cost of a text grows with its length, not with its square. One row
+    /// may be a megabyte, it is read back on every recall, and the scanners
+    /// run over all of them at boot.
+    #[test]
+    fn a_text_of_openers_costs_what_prose_of_its_size_costs() {
+        let ada = reader(&["read:team-a/global"]);
+        let cost = |unit: &str, size: usize| {
+            let text = unit.repeat(size / unit.len());
+            let begun = std::time::Instant::now();
+            std::hint::black_box(sanitize_read(&text, true, &ada));
+            std::hint::black_box(pii_flag("", &text));
+            begun.elapsed()
+        };
+        for unit in [
+            "[",
+            "![",
+            "[a](",
+            "[a][",
+            "[a]: ",
+            "a]:",
+            "\\]:",
+            "]:/ ",
+            "> ",
+            "<http://",
+            "<a ",
+            "<a x=\"",
+            "<a x=\"<b y='",
+            "<a <img",
+            "<math>",
+            "</",
+            "&#",
+            "1 ",
+            "12345 ",
+            "@",
+            "a@",
+        ] {
+            // Eight times the text: 8 when linear, 64 when not. A busy machine
+            // can spoil a reading and never makes a slow one look fast, so
+            // one good reading is enough.
+            let linear = (0..20).any(|_| cost(unit, 32 << 10) < cost(unit, 4 << 10) * 24);
+            assert!(linear, "{unit:?} is read more than once per character");
         }
     }
 }

@@ -6217,20 +6217,40 @@ fn cmd_key_generate(args: &[String]) -> Result<(), String> {
             "refusing to overwrite existing key '{kid}' in {dir:?}; pick a different --kid"
         ));
     }
+    let signs_now = newest_signing_kid(&dir)?.filter(|other| *other > kid);
+    brain_server::auth::jwks::write_new_private_key(&priv_path, priv_pem.as_bytes())
+        .map_err(|e| format!("create {priv_path:?}: {e}"))?;
     std::fs::write(&pub_path, pub_pem.as_bytes())
         .map_err(|e| format!("write {pub_path:?}: {e}"))?;
-    std::fs::write(&priv_path, priv_pem.as_bytes())
-        .map_err(|e| format!("write {priv_path:?}: {e}"))?;
-    set_mode_0600(&priv_path)?;
 
     println!("generated RSA-2048 keypair:");
     println!("  kid     : {kid}");
     println!("  public  : {pub_path:?}");
     println!("  private : {priv_path:?} (mode 0600)");
     println!(
-        "restart brain-server to load the new key; existing tokens stay valid until the old key is pruned"
+        "restart brain-server to load the new key, then run `brain key prune` to take the old private key away; tokens it signed stay valid until they expire"
     );
+    if let Some(other) = signs_now {
+        println!(
+            "warning: the server signs with the key whose name sorts last, and '{other}' sorts after '{kid}'; this key will not sign, and `brain key prune` would retire it"
+        );
+    }
     Ok(())
+}
+
+/// The kid the server signs with: the greatest one that has a private half.
+fn newest_signing_kid(dir: &Path) -> Result<Option<String>, String> {
+    let mut newest = None;
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("read key dir {dir:?}: {e}"))? {
+        let path = entry
+            .map_err(|e| format!("read key dir {dir:?}: {e}"))?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "key") && path.with_extension("pem").exists() {
+            let kid = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            newest = newest.max(kid);
+        }
+    }
+    Ok(newest)
 }
 
 /// `brain key list` — list every key in the dir (kid, has-private, size).
@@ -6268,66 +6288,38 @@ fn cmd_key_list(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `brain key prune` — remove public PEMs that have no matching private key
-/// AND are older than `--keep` (default 1, meaning keep the most recent N
-/// verify-only keys). Used after rotation to drop keys whose tokens have all
-/// expired. Refuses to touch keys with a private half (those are still active).
+/// `brain key prune` — finish a rotation: remove the private half of every
+/// signing key but the newest, and the public half of a key once every token
+/// it signed has expired. `--keep` (default 1) applies to public keys that
+/// were never signing keys here. The rules are `auth::jwks::prune_keys`.
 fn cmd_key_prune(args: &[String]) -> Result<(), String> {
     let (_positionals, flags) = parse_flags(args)?;
     let dir = key_dir(&flags);
-    let keep: usize = flags
-        .get("keep")
-        .and_then(|o| o.clone())
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+    let raw = flags.get("keep").and_then(|o| o.as_deref()).unwrap_or("1");
+    let keep: usize = raw
+        .parse()
+        .map_err(|_| format!("--keep takes a number, got '{raw}'"))?;
     if !dir.exists() {
         println!("key dir {dir:?} does not exist; nothing to prune");
         return Ok(());
     }
-    // Verify-only keys = PEMs without a matching `.key`. Sort by mtime desc;
-    // keep the N most recent, prune the rest.
-    let mut verify_only: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("read key dir {dir:?}: {e}"))?
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            let ext = p.extension().and_then(|s| s.to_str())?;
-            if ext != "pem" {
-                return None;
-            }
-            let kid = p.file_stem()?.to_string_lossy().to_string();
-            let has_priv = dir.join(format!("{kid}.key")).exists();
-            if has_priv {
-                return None;
-            }
-            let mtime = e.metadata().ok()?.modified().ok()?;
-            Some((p, mtime))
-        })
-        .collect();
-    // Sort newest first. clippy suggests `sort_by_key` with `Reverse` for
-    // descending order — equivalent, slightly clearer intent.
-    verify_only.sort_by_key(|(_, mtime)| std::cmp::Reverse(*mtime));
-    let to_prune = if verify_only.len() > keep {
-        &verify_only[keep..]
-    } else {
-        &[]
-    };
-    if to_prune.is_empty() {
-        println!(
-            "no verify-only keys to prune (keep={keep}, found={})",
-            verify_only.len()
-        );
+    let pruned = brain_server::auth::jwks::prune_keys(&dir, keep, std::time::SystemTime::now())
+        .map_err(|e| format!("prune {dir:?}: {e}"))?;
+    if pruned == Default::default() {
+        println!("nothing to prune in {dir:?}");
         return Ok(());
     }
-    for (p, _) in to_prune {
-        std::fs::remove_file(p).map_err(|e| format!("prune {p:?}: {e}"))?;
-        println!("pruned: {p:?}");
+    for kid in &pruned.retired {
+        println!("retired: {kid} (private key removed; its tokens verify until they expire)");
     }
-    println!(
-        "pruned {} verify-only keys (kept {})",
-        to_prune.len(),
-        verify_only.len() - to_prune.len()
-    );
+    for kid in &pruned.dropped {
+        println!("pruned: {kid}");
+    }
+    if !pruned.retired.is_empty() {
+        println!(
+            "restart brain-server if it has not been restarted since the newest key was generated"
+        );
+    }
     Ok(())
 }
 
@@ -8003,6 +7995,106 @@ fn cmd_plugin_uninstall(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    fn key_args(dir: &std::path::Path, more: &[&str]) -> Vec<String> {
+        let mut args = vec!["--dir".to_string(), dir.display().to_string()];
+        args.extend(more.iter().map(|a| a.to_string()));
+        args
+    }
+
+    fn aged(path: &std::path::Path, secs: u64) {
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(when))
+            .expect("age the file");
+    }
+
+    /// The private half is created, never written into: a name someone
+    /// planted in the key directory cannot receive the key, and no moment
+    /// exists at which it is on disk with a wider mode than 0600.
+    #[test]
+    fn a_generated_key_is_never_written_through_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let elsewhere = dir.path().join("elsewhere");
+        let keys = dir.path().join("keys");
+        std::fs::create_dir(&keys).expect("keys");
+        std::os::unix::fs::symlink(&elsewhere, keys.join("k1.key")).expect("plant");
+        let refused = super::cmd_key_generate(&key_args(&keys, &["--kid", "k1"]));
+        assert!(refused.is_err(), "the planted name was accepted");
+        assert!(!elsewhere.exists(), "the key was written through the link");
+        assert!(
+            !keys.join("k1.pem").exists(),
+            "a refused key leaves no public half behind"
+        );
+
+        super::cmd_key_generate(&key_args(&keys, &["--kid", "k2"])).expect("generate");
+        let mode = std::fs::metadata(keys.join("k2.key"))
+            .expect("key")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Rotation ends: once a newer key signs, `prune` takes the older
+    /// private halves away. The public half stays for as long as a token it
+    /// signed can still be valid, and then goes too.
+    #[test]
+    fn prune_retires_every_signing_key_but_the_newest() {
+        let dir = tempfile::tempdir().expect("dir");
+        let keys = dir.path();
+        for kid in ["brain-1", "brain-2", "brain-3"] {
+            std::fs::write(keys.join(format!("{kid}.pem")), "public").expect("pem");
+            std::fs::write(keys.join(format!("{kid}.key")), "private").expect("key");
+            aged(&keys.join(format!("{kid}.pem")), 40 * 24 * 3600);
+        }
+        super::cmd_key_prune(&key_args(keys, &[])).expect("prune");
+        assert!(keys.join("brain-3.key").exists(), "the newest key signs");
+        for kid in ["brain-1", "brain-2"] {
+            assert!(
+                !keys.join(format!("{kid}.key")).exists(),
+                "{kid} can still sign"
+            );
+            assert!(
+                keys.join(format!("{kid}.pem")).exists(),
+                "{kid}'s tokens may still be live"
+            );
+        }
+
+        super::cmd_key_prune(&key_args(keys, &[])).expect("prune again");
+        assert!(
+            keys.join("brain-1.pem").exists(),
+            "a second prune inside the day keeps the public half"
+        );
+        aged(&keys.join("brain-1.retired"), 25 * 3600);
+        super::cmd_key_prune(&key_args(keys, &[])).expect("prune a day later");
+        assert!(!keys.join("brain-1.pem").exists());
+        assert!(!keys.join("brain-1.retired").exists());
+        assert!(keys.join("brain-2.pem").exists(), "retired an hour ago");
+        assert!(keys.join("brain-3.pem").exists());
+    }
+
+    /// A public key with no private half that this command did not retire
+    /// (an imported one) keeps the `--keep` rule, and is never dropped while
+    /// a token it signed can still be valid.
+    #[test]
+    fn prune_never_drops_an_imported_key_inside_the_token_lifetime() {
+        let dir = tempfile::tempdir().expect("dir");
+        for (kid, age) in [("a", 3600), ("b", 7200), ("c", 30 * 3600)] {
+            let pem = dir.path().join(format!("{kid}.pem"));
+            std::fs::write(&pem, "public").expect("pem");
+            aged(&pem, age);
+        }
+        super::cmd_key_prune(&key_args(dir.path(), &[])).expect("prune");
+        assert!(dir.path().join("a.pem").exists());
+        assert!(dir.path().join("b.pem").exists(), "two hours old");
+        assert!(
+            !dir.path().join("c.pem").exists(),
+            "past the token lifetime"
+        );
+    }
+
     /// A HINT NEVER NAMES A COMMAND THAT DOES NOT EXIST. `SUBCOMMANDS` is
     /// the one table the dispatcher and the help printer share; a printed
     /// hint that says "brain <word>" is help too, and it used to sit outside

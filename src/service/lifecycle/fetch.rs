@@ -81,11 +81,32 @@ pub(crate) fn load_knowledge_row(
     conn: &rusqlite::Connection,
     id: i64,
 ) -> Result<Option<serde_json::Value>, rusqlite::Error> {
+    Ok(load_flagged_row(conn, id)?.map(|(row, _)| row))
+}
+
+/// [`load_knowledge_row`] and whether the row was flagged as holding personal
+/// data. The flag stands beside the row and not in it, because the row's
+/// shape is the one `/export` ships.
+pub(crate) fn load_flagged_row(
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> Result<Option<(serde_json::Value, bool)>, rusqlite::Error> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {KNOWLEDGE_ROW_COLS} FROM knowledge WHERE id = ?1"
+        "SELECT {KNOWLEDGE_ROW_COLS}, pii FROM knowledge WHERE id = ?1"
     ))?;
-    let mut rows = stmt.query_map(rusqlite::params![id], knowledge_row_to_json)?;
+    let mut rows = stmt.query_map(rusqlite::params![id], |r| {
+        Ok((knowledge_row_to_json(r)?, r.get("pii")?))
+    })?;
     rows.next().transpose()
+}
+
+/// The ids of every row flagged as holding personal data.
+pub(crate) fn flagged_ids(
+    conn: &rusqlite::Connection,
+) -> Result<std::collections::HashSet<i64>, rusqlite::Error> {
+    conn.prepare("SELECT id FROM knowledge WHERE pii != 0")?
+        .query_map([], |r| r.get(0))?
+        .collect()
 }
 
 /// Typed service error (the ServiceError convention: one enum per module).

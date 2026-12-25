@@ -3,20 +3,65 @@
 //! and the Beacon public-KB seam (`kb::sanitize_public`) — ONE definition of
 //! email/phone/card masking for every path that must never emit raw PII.
 
+/// Every sign that reads as "at", and every one that reads as the dot of a
+/// domain.
+const AT: [char; 3] = ['@', '\u{ff20}', '\u{fe6b}'];
+const DOT: [char; 4] = ['.', '\u{ff0e}', '\u{3002}', '\u{ff61}'];
+
+/// The address characters that end at the end of `head`. The detector and the
+/// masker both ask here, because a character only one of them knows is a name
+/// left standing in front of the placeholder.
+fn local_part(head: &str) -> &str {
+    head.rsplit(|c| !is_local_char(c))
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('\'')
+}
+
+/// Past ASCII a local part may hold any character (RFC 6531), and a combining
+/// mark belongs to its letter: "is it alphanumeric" cuts Thai, Hindi and a
+/// decomposed accent in half. So this names what is NOT part of an address,
+/// the space and punctuation around it. A mark this misses is masked along
+/// with the address, which costs a comma.
+///
+/// Ceiling: a quoted local part (`"john doe"@corp.com`) and the rest of the
+/// RFC 5322 atext signs.
+fn is_local_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '\'');
+    }
+    let around = matches!(c,
+        '\u{a1}'..='\u{bf}' | '\u{d7}' | '\u{f7}'
+        | '\u{2000}'..='\u{2bff}' | '\u{2e00}'..='\u{2e7f}' | '\u{3000}'..='\u{303f}'
+        | '\u{fe10}'..='\u{fe6f}' | '\u{ff00}'..='\u{ffef}' | '\u{1f000}'..='\u{1faff}');
+    c.is_alphanumeric() || !(around || c.is_whitespace() || c.is_control())
+}
+
+/// An `@` with an address in front of it and a dotted domain behind it.
+pub(crate) fn has_email(text: &str) -> bool {
+    // The next dot and the next space only move forward, so a text of `@`
+    // is read once and not once per sign.
+    let mut dots = text.match_indices(DOT).peekable();
+    let mut spaces = text.match_indices(char::is_whitespace).peekable();
+    text.match_indices(AT).any(|(i, at)| {
+        let domain = i + at.len();
+        while dots.next_if(|(d, _)| *d < domain).is_some() {}
+        while spaces.next_if(|(s, _)| *s < domain).is_some() {}
+        let space = spaces.peek().map_or(text.len(), |(s, _)| *s);
+        let dotted = dots
+            .peek()
+            .is_some_and(|(d, dot)| *d > domain && *d < space && d + dot.len() < text.len());
+        dotted && !local_part(&text[..i]).is_empty()
+    })
+}
+
 /// Mask every email-shaped run with the `[redacted:email]` placeholder.
 pub fn mask_email(out: &mut String) {
     let mut result = String::with_capacity(out.len());
     let mut rest = out.as_str();
-    while let Some(idx) = rest.find('@') {
-        // Walk back over the local part (contiguous email chars).
+    while let Some(idx) = rest.find(AT) {
         let head = &rest[..idx];
-        let local = head
-            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
-            .next()
-            .unwrap_or("");
-        let local_len = local.len();
-        let prefix = &head[..head.len() - local_len];
-        result.push_str(prefix);
+        result.push_str(&head[..head.len() - local_part(head).len()]);
         result.push_str("[redacted:email]");
         rest = &rest[idx..];
         // Skip to the end of the domain (next whitespace or end).
@@ -30,62 +75,132 @@ pub fn mask_email(out: &mut String) {
     *out = result;
 }
 
-/// Mask runs of 10-15 digits (optionally separated by ` -().+`) with the
-/// placeholder, so phone numbers (and card-number runs that share the shape
-/// but aren't Luhn) never leak to non-admin readers.
-pub fn mask_phone(out: &mut String) {
-    let mut result = String::with_capacity(out.len());
-    let bytes = out.as_bytes();
-    let mut i = 0;
-    let mut in_run = false;
-    let mut run_start = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'(' | b')' | b'+' | b'.') {
-            if !in_run {
-                in_run = true;
-                run_start = i;
-            }
-            i += 1;
-        } else {
-            if in_run {
-                let run = &out[run_start..i];
-                if (10..=15).contains(&count_digits(run)) {
-                    result.push_str("[redacted:phone]");
-                } else {
-                    result.push_str(run);
-                }
-                in_run = false;
-            }
-            // `i` is always on a char boundary here (runs are ASCII and we
-            // consume full chars below), so slice the whole char — a byte-wise
-            // `out[i..i+1]` panics on multi-byte input (e.g. '—').
-            let ch = out[i..]
-                .chars()
-                .next()
-                .expect("i < out.len() on run boundary");
-            result.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    if in_run {
-        let run = &out[run_start..];
-        if (10..=15).contains(&count_digits(run)) {
-            result.push_str("[redacted:phone]");
-        } else {
-            result.push_str(run);
-        }
-    }
-    *out = result;
+/// A text as the number scanners read it: one byte per character, so that a
+/// no-break space is a space, a typographic hyphen a hyphen and a full-width
+/// digit its digit. A position in `bytes` goes back through [`Self::origin`].
+pub(crate) struct Folded<'a> {
+    pub(crate) bytes: std::borrow::Cow<'a, [u8]>,
+    starts: Vec<usize>,
 }
 
-fn count_digits(s: &str) -> usize {
-    s.bytes().filter(|b| b.is_ascii_digit()).count()
+impl<'a> Folded<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        if text.is_ascii() {
+            return Self {
+                bytes: text.as_bytes().into(),
+                starts: Vec::new(),
+            };
+        }
+        let mut starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        starts.push(text.len());
+        Self {
+            bytes: text.chars().map(fold).collect::<Vec<u8>>().into(),
+            starts,
+        }
+    }
+
+    pub(crate) fn origin(&self, i: usize) -> usize {
+        self.starts.get(i).copied().unwrap_or(i)
+    }
+}
+
+fn fold(c: char) -> u8 {
+    /// The zeros of the decimal digits people type: Arabic, Persian,
+    /// Devanagari, Bengali, Thai and full-width.
+    const ZEROS: [u32; 6] = [0x660, 0x6f0, 0x966, 0x9e6, 0xe50, 0xff10];
+    match c {
+        _ if c.is_ascii() => c as u8,
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => b'-',
+        '\u{ff0e}' => b'.',
+        '\u{ff08}' => b'(',
+        '\u{ff09}' => b')',
+        '\u{ff0b}' => b'+',
+        '\u{85}' | '\u{2028}' | '\u{2029}' => b'\n',
+        _ if c.is_whitespace() => b' ',
+        _ => ZEROS
+            .iter()
+            .filter_map(|zero| (c as u32).checked_sub(*zero))
+            .find(|digit| *digit < 10)
+            .map_or(b'x', |digit| b'0' + digit as u8),
+    }
+}
+
+/// Digits with nothing but ` -().+` between them.
+struct NumberRun {
+    span: (usize, usize),
+    digits: usize,
+    longest_group: usize,
+}
+
+impl NumberRun {
+    fn is_phone(&self) -> bool {
+        (10..=15).contains(&self.digits)
+    }
+
+    /// Too long for one phone number and in pieces no longer than one: two
+    /// numbers side by side, or one next to a date. Where the first ends is
+    /// not written down, so the run is masked whole.
+    fn holds_phones(&self) -> bool {
+        self.digits > 15 && self.longest_group <= 15
+    }
+}
+
+fn number_runs(text: &str) -> Vec<NumberRun> {
+    let folded = Folded::new(text);
+    let bytes = &folded.bytes;
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || b" -().+".contains(&bytes[i])) {
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+            continue;
+        }
+        let groups = bytes[start..i].split(|b| !b.is_ascii_digit());
+        runs.push(NumberRun {
+            span: (folded.origin(start), folded.origin(i)),
+            digits: groups.clone().map(<[u8]>::len).sum(),
+            longest_group: groups.map(<[u8]>::len).max().unwrap_or(0),
+        });
+    }
+    runs
+}
+
+/// A phone number, alone or next to other numbers. A card is not a phone, so
+/// the long runs are judged with the cards already out.
+pub(crate) fn has_phone(text: &str) -> bool {
+    if number_runs(text).iter().any(NumberRun::is_phone) {
+        return true;
+    }
+    let mut cardless = text.to_string();
+    mask_card(&mut cardless);
+    number_runs(&cardless).iter().any(NumberRun::holds_phones)
+}
+
+fn splice(out: &mut String, spans: impl IntoIterator<Item = (usize, usize)>, label: &str) {
+    let mut masked = String::with_capacity(out.len());
+    let mut from = 0;
+    for (start, end) in spans {
+        masked.push_str(&out[from..start]);
+        masked.push_str(label);
+        from = end;
+    }
+    masked.push_str(&out[from..]);
+    *out = masked;
+}
+
+fn mask_runs(out: &mut String, which: fn(&NumberRun) -> bool) {
+    let runs = number_runs(out);
+    let spans = runs.iter().filter(|run| which(run)).map(|run| run.span);
+    splice(out, spans, "[redacted:phone]");
 }
 
 /// Luhn checksum (ISO/IEC 7812). Standard double-every-second-digit-from-right
 /// with the doubled>9 → -9 adjustment.
-pub fn luhn_ok(digits: &[u8]) -> bool {
+pub(crate) fn luhn_ok(digits: &[u8]) -> bool {
     if digits.len() < 2 {
         return false;
     }
@@ -119,30 +234,22 @@ pub fn luhn_ok(digits: &[u8]) -> bool {
 /// span-attribute seam (`otel::sanitize_span_attribute`) unmasked — the DS
 /// day-1 audit finding (P1).
 pub fn mask_card(out: &mut String) {
-    let ranges_to_mask = crate::gate::card_candidate_runs(out);
-    // Rebuild left-to-right, splicing the placeholder in for each card run.
-    let mut final_out = String::with_capacity(out.len());
-    let mut cursor = 0usize;
-    for (start, end) in &ranges_to_mask {
-        final_out.push_str(&out[cursor..*start]);
-        final_out.push_str("[redacted:card]");
-        cursor = *end;
-    }
-    final_out.push_str(&out[cursor..]);
-    *out = final_out;
+    let cards = crate::gate::card_candidate_runs(out);
+    splice(out, cards, "[redacted:card]");
 }
 
 /// Unconditional masking: all three passes, no principal argument. This is
 /// the public-artifact posture — there is no reader who may see raw PII.
 pub fn redact_unconditional(s: &str) -> String {
-    // Order matters: mask_email first so phone/card masking doesn't mangle
-    // the domain we just consumed; mask_phone before mask_card because the
-    // 10–15 range never overlaps a real 16–19 card, so the two passes are
-    // independent.
+    // Order matters: emails first so the number passes do not mangle a domain
+    // that is already consumed; single phones before cards because 10-15
+    // digits never cover a 16-19 digit card; long runs last, when every card
+    // in them has its own label.
     let mut out = s.to_string();
     mask_email(&mut out);
-    mask_phone(&mut out);
+    mask_runs(&mut out, NumberRun::is_phone);
     mask_card(&mut out);
+    mask_runs(&mut out, NumberRun::holds_phones);
     out
 }
 
@@ -308,5 +415,93 @@ mod tests {
             !has_iban_shape("inside WORDDE89370400440532013000TAIL"),
             "an IBAN inside a longer alnum run is not standing alone"
         );
+    }
+
+    #[test]
+    fn a_non_ascii_local_part_is_masked() {
+        for local in [
+            "josé",
+            "用户",
+            "миша",
+            "jo.sé",
+            "ＪＯＳＥ",
+            "jose\u{301}",
+            "ju\u{308}rgen",
+            "พี่",
+            "ก้อง",
+            "हिन्दी",
+            "o'brien",
+        ] {
+            let out = redact_unconditional(&format!("contact {local}@corp.com end"));
+            assert_eq!(out, "contact [redacted:email] end", "{local} leaked");
+        }
+    }
+
+    /// The text around an address is not part of it.
+    #[test]
+    fn a_mask_stops_at_the_punctuation_before_the_address() {
+        for (text, masked) in [
+            ("“bob@corp.com", "“[redacted:email]"),
+            ("（bob@corp.com", "（[redacted:email]"),
+            ("—bob@corp.com", "—[redacted:email]"),
+            ("、bob@corp.com", "、[redacted:email]"),
+            ("mail:bob@corp.com", "mail:[redacted:email]"),
+        ] {
+            assert_eq!(redact_unconditional(text), masked);
+        }
+    }
+
+    /// Numbers as word processors, phones and web pages print them: no-break
+    /// and thin spaces, typographic hyphens, full-width digits.
+    #[test]
+    fn a_number_in_typographic_form_is_masked() {
+        for sep in ["\u{a0}", "\u{202f}", "\u{2009}", "\u{2011}", "–"] {
+            let card = ["4111"; 1]
+                .into_iter()
+                .chain(["1111"; 3])
+                .collect::<Vec<_>>()
+                .join(sep);
+            assert_eq!(
+                redact_unconditional(&format!("card: {card}, end")),
+                "card: [redacted:card], end",
+                "{sep:?}"
+            );
+            let phone = ["+49", "30", "1234", "5678"].join(sep);
+            assert_eq!(
+                redact_unconditional(&format!("tel:{phone}, end")),
+                "tel:[redacted:phone], end",
+                "{sep:?}"
+            );
+        }
+        assert_eq!(
+            redact_unconditional("card: ４１１１１１１１１１１１１１１１, end"),
+            "card: [redacted:card], end"
+        );
+        assert_eq!(
+            redact_unconditional("tel:０３０１２３４５６７８, end"),
+            "tel:[redacted:phone], end"
+        );
+    }
+
+    /// Two numbers with only a space between them are one run of digits, and
+    /// longer than any phone. It says so without telling a card or an id.
+    #[test]
+    fn a_phone_next_to_another_number_is_masked() {
+        for text in [
+            "tel:+49 30 12345678 0171 2345678",
+            "tel:5551234567 2026-12-24",
+            "tel:+1 555 123 4567 +1 555 987 6543",
+        ] {
+            assert!(has_phone(text), "not flagged: {text}");
+            assert_eq!(redact_unconditional(text), "tel:[redacted:phone]", "{text}");
+        }
+        assert_eq!(
+            redact_unconditional("card:4111 1111 1111 1111"),
+            "card:[redacted:card]"
+        );
+        assert!(!has_phone("card:4111 1111 1111 1111"));
+        for id in ["id:12345678901234567890", "sha:4111111111111112"] {
+            assert_eq!(redact_unconditional(id), id);
+        }
     }
 }

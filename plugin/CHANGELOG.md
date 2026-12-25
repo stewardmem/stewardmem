@@ -4,6 +4,18 @@ All notable changes to the plugin. Semantic-versioned (patch = behavioral
 fix/security, minor = feature, major = breaking). Mirror of the OpenClaw
 extension at `extensions/brain-server`.
 
+## [0.6.15] — 2026-12-25
+
+### Security
+
+- **A marker inside a marker no longer survives.** Removing a fence marker, a
+  link or a tag could join what stood around it into a new one. The filter now
+  repeats until nothing changes, and a text built to outlast it loses the
+  characters those forms need.
+- **Three more elements are removed**: `image`, `frame` and `frameset`. The
+  shared list `fixtures/hostile-elements.json` is now version 2, with 29 names.
+- **A long run of brackets is read once** and no longer again from each one.
+
 ## [0.6.14] — 2026-10-12
 
 ### Removed

@@ -24,6 +24,89 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-25 — a security round over the whole server
+
+**Do these before the new version starts**
+
+- **Webhook secrets.** Every file in `~/.config/brain-server/connectors/` has
+  to be `-rw-------` and must not be empty. A blank secret file is refused now.
+- **`brain key prune` does more.** It deletes the private half of every signing
+  key but the newest. The public half goes 24 hours later, so tokens already
+  handed out keep working.
+
+**Changes you can notice**
+
+- **Some pending approvals need a fresh review.** The review digest is a hash
+  of sanitized text, and the sanitizer removes more now. A pending item whose
+  sanitized text changed answers 409. Open it again and approve it again.
+- **No token configured means this machine only, browsers included.** A web page
+  on another site could reach a server that runs without a token. A request
+  whose `Host` or `Origin` is neither local nor in `CORS_ORIGINS` gets 403
+  `foreign_origin`.
+- **UMP reads mask personal data** as the other reads do, for callers without
+  the right to see it. A withheld record no longer shows its title, except to
+  the app's own Siri, Shortcuts and Spotlight credentials, which find records
+  by it. A revision of a withheld record has to bring its own text (409
+  otherwise). The plain JSON
+  `/export` stays exact.
+- **More numbers are masked.** Two phone numbers side by side, numbers typed
+  with special spaces or hyphens, and addresses with letters beyond ASCII are
+  found now.
+- **An import is checked before it is used.** Only a file with this server's
+  own tables, triggers and views is accepted (`import_untrusted_schema`), and
+  only if SQLite's own check passes (`import_invalid`).
+- **`/compliance/inventory` said the opposite of what it meant.** `complete` was
+  true only while a finding was open. It is true now when all evidence is there
+  and no finding is open.
+- **`/audit/export` refuses instead of leaving a domain out.** A domain it could
+  not read was skipped without a word.
+
+**Fixed**
+
+- **Text shown to a model or a browser.** Links, tags and fence markers that
+  hid inside each other, behind invisible characters or in unusual spellings
+  got through. Reading a long text of brackets took time that grew with the
+  square of its length; it grows with the length now.
+- **Signing keys.** A new private key is created private and never through a
+  planted link. A retired key can no longer sign.
+- **Sign-out and revocation.** Revoking a token by its id also ends the refresh
+  family it belonged to, and lasts 24 hours by default instead of 15 minutes. When
+  a stolen refresh token is noticed and ending its family fails, the answer is
+  503 `chain_burn_failed`; it used to say the family had ended.
+- **Programs the server starts** (document converter, channel harness) no longer
+  inherit its credentials, and their output is read up to a limit.
+- **Commands in a coding run** on macOS cannot read the known places secrets are
+  kept, or the brain store and its backups. On Linux they still can: Landlock
+  cannot take a folder out of one it has granted.
+- **The customer portal** limits sign-in tries, clears its cookie at sign-out,
+  marks it `Secure` behind a proxy that sends `X-Forwarded-Proto: https`, and
+  sends security headers.
+- **The audit chain.** When its anchor cannot be read or written, the act is
+  rolled back and the check fails. Pruning could delete audit rows and leave
+  the old anchor behind.
+- **Webhooks.** A delivery that failed on our side can be sent again. One busy
+  bridge no longer uses up the limit of the others. One bad channel file no
+  longer stops the other kinds.
+- **Two imports of one name at the same moment** no longer both say they won.
+- **A schema inside a store is not trusted** on any pooled connection. The few
+  command-line acts that open the store directly do not have this yet.
+- **The Mac app** turns Siri, Shortcuts and Spotlight off when its settings file
+  is damaged. It used to turn them on.
+- **The compliance routes** take at most 1 MiB, like the others.
+- **Packs** stop unpacking at their size limit instead of checking afterwards.
+
+**A correction**
+
+- 1.28.5 made the release build stop on an arithmetic overflow. A later edit
+  moved that setting to the test build, so releases 1.29.38 to 1.29.56 did not
+  have it. It is back, and a test holds it in place.
+
+**Known limits**
+
+- A capability token names no person, so masking and the owner filter do not
+  apply to it (`SECURITY.md`).
+- Signing out ends the access token, not the refresh token.
+
 ## [Unreleased] — 2026-12-25 — Mac app: a failed update check says why
 
 - **The bug.** Settings, About, "Check for updates" in the direct (Developer

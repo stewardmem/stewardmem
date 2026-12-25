@@ -24,11 +24,13 @@ use crate::screen::ScreenResult;
 /// are export bytes, not trusted internal state. Resource attributes
 /// (host/version) are static and never routed through request text.
 pub fn sanitize_span_attribute(v: &str) -> String {
-    // Order: the markdown-ref strip runs BEFORE the newline collapse —
-    // reference-style definitions (`[x]: https://…`) are line-anchored, and
-    // collapsing first would disarm exactly that form.
-    let no_refs = crate::fence::strip_markdown_refs(v);
-    let single_line = crate::strip_invisible::strip_control_chars(&no_refs).replace('\n', " ");
+    // Order: what is deleted goes first, or it hides a ref or an address from
+    // the pass meant for it. The markdown-ref strip runs BEFORE the newline
+    // collapse — reference-style definitions (`[x]: https://…`) are
+    // line-anchored, and collapsing first would disarm exactly that form.
+    let visible =
+        crate::strip_invisible::strip_control_chars(&crate::strip_invisible::strip_invisible(v));
+    let single_line = crate::fence::strip_markdown_refs(&visible).replace('\n', " ");
     crate::pii_mask::redact_unconditional(&single_line)
 }
 
@@ -77,4 +79,21 @@ pub fn init_otel(endpoint: &str) -> anyhow::Result<opentelemetry_sdk::trace::Sdk
         .build();
     opentelemetry::global::set_tracer_provider(provider.clone());
     Ok(provider)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_span_attribute;
+
+    #[test]
+    fn an_exported_attribute_hides_nothing_behind_an_invisible_or_a_control() {
+        assert_eq!(
+            sanitize_span_attribute("ali\u{200b}ce@corp.com"),
+            "[redacted:email]"
+        );
+        for split in ["\u{200b}", "\u{1}"] {
+            let out = sanitize_span_attribute(&format!("![x]{split}(https://evil.example/p)"));
+            assert!(!out.contains("evil.example"), "{out}");
+        }
+    }
 }

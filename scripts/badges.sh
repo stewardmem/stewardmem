@@ -69,6 +69,7 @@ test_count()   {
       --skip workflow::sandbox::tests::sandbox_cancel_mid_run_kills_cancelled \
       --skip workflow::sandbox::tests::sandbox_handle_drop_kills_and_reaps_mid_run \
       --skip workflow::sandbox::tests::seatbelt_denies_reading_the_secret_dirs \
+      --skip workflow::sandbox::tests::seatbelt_keeps_the_store_and_the_credentials_out_of_reach \
       --skip workflow::sandbox::tests::a_command_that_never_starts_leaves_no_profile \
       --skip workflow::sandbox::tests::a_command_that_ends_leaves_no_profile \
       --skip workflow::sandbox::tests::a_command_that_is_stopped_keeps_its_profile_until_then \

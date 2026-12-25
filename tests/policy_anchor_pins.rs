@@ -1088,3 +1088,21 @@ fn the_fixture_manifests_shape_is_the_registrys_contract() {
         .count();
     assert_eq!(held_rows, 2);
 }
+
+/// A store whose state column holds a word this build does not know (a newer
+/// release wrote it, or the file is damaged) is an answered error. It is
+/// never a panic: a panic ends the server.
+#[test]
+fn a_state_this_build_does_not_know_is_an_error_not_a_crash() {
+    let conn = rusqlite::Connection::open_in_memory().expect("db");
+    conn.execute_batch(
+        "CREATE TABLE policy_anchor(id INTEGER PRIMARY KEY, anchor_id TEXT, issuer TEXT,
+             instrument_no TEXT, series TEXT, title TEXT, sha256_hex TEXT, state TEXT,
+             in_force_from TEXT, in_force_until TEXT);
+         INSERT INTO policy_anchor(anchor_id, issuer, instrument_no, series, title, state, in_force_from)
+         VALUES ('a', 'i', 'n', 's', 't', 'from_the_future', '2026-01-01');",
+    )
+    .expect("fixture");
+    let refused = pa::state_as_of(&conn, "2026-02-01").expect_err("an unknown state");
+    assert!(refused.contains("from_the_future"), "{refused}");
+}

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 ///   - the last row must match today's reality (current line + live count);
 ///   - when the count hits zero, retire the whole ledger and this comment
 ///     with it.
-const DEBT_LEDGER: &[(&str, usize)] = &[("1.28", 15), ("1.29", 14)];
+const DEBT_LEDGER: &[(&str, usize)] = &[("1.28", 15), ("1.29", 9)];
 
 fn parse_minor(version: &str) -> (u32, u32) {
     let mut it = version.split('.');
@@ -289,23 +289,6 @@ const ALLOWED_DUPES: &[(&str, &str)] = &[
     (
         "crew_touch",
         "TODO(unify): mesh/channel/relay best-effort crew touch per wiring law — extract when handlers converge",
-    ),
-    (
-        "mask_email",
-        "TODO(unify): pii_mask.rs canonical vs gate.rs local read-seam copy",
-    ),
-    (
-        "mask_phone",
-        "TODO(unify): pii_mask.rs canonical vs gate.rs local copy",
-    ),
-    (
-        "mask_card",
-        "TODO(unify): pii_mask.rs canonical vs gate.rs local copy",
-    ),
-    ("luhn_ok", "TODO(unify): pii_mask.rs vs gate.rs Luhn check"),
-    (
-        "count_digits",
-        "TODO(unify): pii_mask.rs vs gate.rs digit counter",
     ),
 ];
 

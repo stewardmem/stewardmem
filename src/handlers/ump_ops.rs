@@ -19,7 +19,7 @@ use crate::handlers::ingest::{ingest_one, lower_ump};
 use crate::handlers::recall::{RecallRequest, RecallSourceQuery};
 use crate::handlers::ump::{self, UmpMeta};
 use crate::handlers::{HandlerError, audit_scope};
-use crate::service::lifecycle::fetch::load_knowledge_row;
+use crate::service::lifecycle::fetch::{load_flagged_row, load_knowledge_row};
 
 /// §3.1 `max_recall`: the UMP-side cap on a recall request. Callers are
 /// clamped, never rejected — the brain's own `MAX_LIMIT` stays authoritative.
@@ -61,6 +61,7 @@ struct TextGate {
     caller: Option<String>,
     named: Vec<String>,
     topics: bool,
+    titles: bool,
 }
 
 impl TextGate {
@@ -72,6 +73,9 @@ impl TextGate {
             caller: principal_to_owner(principal),
             named: Vec::new(),
             topics: false,
+            titles: principal
+                .as_ref()
+                .is_some_and(crate::auth::principals::is_surface),
         };
         if let Some(caller) = principal {
             let conn = pool.get().map_err(HandlerError::db_down)?;
@@ -285,11 +289,12 @@ async fn stored_ump_id(pool: &crate::Pool, id: i64) -> Result<String, HandlerErr
     .map_err(|e| HandlerError::internal(format!("task join error: {e}")))?
 }
 
-/// sanitize a knowledge row's stored-text fields
-/// for the *interactive* UMP read surface — the same read boundary the HTTP
-/// recall/search surface applies. The export path (`render_ump` in gate.rs)
-/// deliberately stays byte-faithful (DSAR portability), so this helper is only
-/// used by `/ump/memory/{id}` + `/ump/recall`. A later pass extends the field set
+/// sanitize a knowledge row's stored-text fields for every read that emits
+/// a record: `/ump/memory/{id}`, `/ump/recall`, `/ump/file/{id}` and
+/// `/export?format=ump` (`render_ump` in gate.rs). Only the plain JSON
+/// `/export` is byte-faithful (DSAR portability). No principal comes in here,
+/// so nothing is masked here: `ump::mask_personal_data` does that to the
+/// emitted record. A later pass extends the field set
 /// to `assertion_kind` (free text at ingest — the one text column the earlier
 /// sanitization pass missed). It mutates a CLONE of the row, then `emit_record` hashes the
 /// sanitized text — so the emitted record's `integrity.content_hash` stays
@@ -419,8 +424,8 @@ pub async fn get_memory(
             }
             None => return Ok(None),
         }
-        let Some(row) =
-            load_knowledge_row(&conn, rid).map_err(|e| HandlerError::internal(e.to_string()))?
+        let Some((row, pii)) =
+            load_flagged_row(&conn, rid).map_err(|e| HandlerError::internal(e.to_string()))?
         else {
             return Ok(None);
         };
@@ -433,16 +438,24 @@ pub async fn get_memory(
         // boundary. `emit_record` hashes the sanitized text (self-consistent).
         // the meta overlay rides the same seam (raw owner already
         // decided `redact` above).
-        let rec = ump::emit_record(
-            &sanitize_ump_row_for_read(row),
+        let signer = signer.as_ref().map(|(did, sk)| (did.as_str(), sk));
+        let row = sanitize_ump_row_for_read(row);
+        let mut rec = ump::emit_record(
+            &row,
             "global",
             &json!([]),
             &serde_json::Value::Array(relations_for_chunk(&conn, rid)?),
             &sanitize_ump_meta_for_read(&meta),
             redact,
             &superseded,
-            signer.as_ref().map(|(did, sk)| (did.as_str(), sk)),
+            signer,
         );
+        if redact && text_gate.titles {
+            rec = ump::show_title(rec, row["title"].as_str(), &gate_principal, signer);
+        }
+        if pii {
+            rec = ump::mask_personal_data(rec, &gate_principal, signer);
+        }
         if !ump::verify_record(&rec, pk.as_ref()) {
             return Ok(None);
         }
@@ -580,13 +593,15 @@ pub async fn recall(
     // promise, enforced beside the gates this entry point already runs.
     super::authorize_tool(&principal.0, &pool, "ump.recall")?;
     let now_unix = jiff::Timestamp::now().as_second();
+    let reader = principal.0.clone();
     let results = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, HandlerError> {
         let conn = pool.get().map_err(HandlerError::db_down)?;
+        let signer = signer.as_ref().map(|(did, sk)| (did.as_str(), sk));
         let mut out = Vec::with_capacity(outcome.tagged.len());
         for (r, domain) in &outcome.tagged {
             // §5.3: unverifiable rows are dropped, never served.
-            let Some(row) = load_knowledge_row(&conn, r.id)
-                .map_err(|e| HandlerError::internal(e.to_string()))?
+            let Some((row, pii)) =
+                load_flagged_row(&conn, r.id).map_err(|e| HandlerError::internal(e.to_string()))?
             else {
                 continue;
             };
@@ -599,16 +614,23 @@ pub async fn recall(
                 .or_else(|| meta.owner.clone());
             let redact = text_gate.redacts(&row, &meta);
             let superseded = superseded_by_for(&conn, r.id)?;
-            let record = ump::emit_record(
-                &sanitize_ump_row_for_read(row),
+            let row = sanitize_ump_row_for_read(row);
+            let mut record = ump::emit_record(
+                &row,
                 domain,
                 &json!([]),
                 &serde_json::Value::Array(relations_for_chunk(&conn, r.id)?),
                 &sanitize_ump_meta_for_read(&meta),
                 redact,
                 &superseded,
-                signer.as_ref().map(|(did, sk)| (did.as_str(), sk)),
+                signer,
             );
+            if redact && text_gate.titles {
+                record = ump::show_title(record, row["title"].as_str(), &reader, signer);
+            }
+            if pii {
+                record = ump::mask_personal_data(record, &reader, signer);
+            }
             if !ump::verify_record(&record, pk.as_ref()) {
                 continue;
             }
@@ -737,7 +759,16 @@ pub async fn revise(
             )?;
             let meta = UmpMeta::parse(row["ump_meta"].as_str());
             let redact = text_gate.redacts(&row, &meta);
+            // The base of a withheld record holds a placeholder where the text
+            // was. A patch that brings no text of its own would store it.
+            if redact && req.patch["body"]["text"].as_str().is_none() {
+                return Err(HandlerError::conflict(
+                    "the record's text is withheld from this caller: a revision has to bring its own",
+                ));
+            }
             let superseded = superseded_by_for(&conn, old_id)?;
+            // The stored row, not the masked view of it: what is merged here
+            // is written back.
             let base = ump::emit_record(
                 &row,
                 "global",

@@ -130,7 +130,7 @@ skip-tree = []
 # Defaults, pinned: crates.io is the only registry, git sources warn and
 # each one is reviewed against its pin. A new registry or git source is a
 # named act.
-unknown-registry = "warn"
-unknown-git = "warn"
+unknown-registry = "deny"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []

@@ -69,14 +69,16 @@ pub(crate) fn kb_feedback_slug_count(conn: &Connection, slug: &str) -> rusqlite:
     )
 }
 
-/// The Signal trailing-hour delivery count (over `webhook_seen`, the
+/// One lane's trailing-hour delivery count (over `webhook_seen`, the
 /// replay-claim table — the audit chain stores only hashes and cannot
-/// count details).
-pub(crate) fn signal_flood_count(conn: &Connection) -> rusqlite::Result<i64> {
+/// count details). The lane leads the claim key, so a busy bridge spends its
+/// own budget and nobody else's.
+pub(crate) fn lane_flood_count(conn: &Connection, lane: &str) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COUNT(*) FROM webhook_seen
-          WHERE seen_at >= datetime('now', '-1 hour')",
-        [],
+          WHERE seen_at >= datetime('now', '-1 hour')
+            AND delivery_hash >= ?1 AND delivery_hash < ?2",
+        [format!("{lane}:"), format!("{lane};")],
         |r| r.get(0),
     )
 }

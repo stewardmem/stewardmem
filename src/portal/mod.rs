@@ -87,9 +87,18 @@ pub const PORTAL_SESSION_TTL_SECS: i64 = 30 * 60;
 /// The in-process session store: the ONLY session store anywhere in this
 /// posture (the kernel's session law is untouched; the browser's cookie is
 /// an opaque id into THIS map and nothing else).
-#[derive(Default)]
 pub struct SessionStore {
     inner: Mutex<HashMap<String, i64>>,
+    entropy: std::path::PathBuf,
+}
+
+impl Default for SessionStore {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::default(),
+            entropy: "/dev/urandom".into(),
+        }
+    }
 }
 
 impl SessionStore {
@@ -100,7 +109,9 @@ impl SessionStore {
         if !constant_time_eq(passcode.as_bytes(), cfg_passcode.as_bytes()) {
             return None;
         }
-        let id = format!("p{:x}", std::process::id()) + &new_session_nonce();
+        // Without randomness there is no session: an id anyone could work
+        // out is worse than a refused sign-in.
+        let id = format!("p{:x}", std::process::id()) + &session_nonce(&self.entropy)?;
         let now = now_secs();
         self.inner
             .lock()
@@ -164,19 +175,61 @@ pub fn now_secs() -> i64 {
 /// The session nonce: a random hex string from the OS (no crates, no
 /// counters — a session id that a neighbor process could guess is a session
 /// a neighbor process could ride).
-fn new_session_nonce() -> String {
+fn session_nonce(entropy: &std::path::Path) -> Option<String> {
+    use std::io::Read;
     let mut bytes = [0u8; 16];
-    let ok = (|| {
-        let f = std::fs::File::open("/dev/urandom").ok()?;
-        use std::io::Read;
-        (&f).read_exact(&mut bytes).ok()
-    })()
-    .is_some();
-    if !ok {
-        // fail closed: a portal whose entropy failed mints NO session
-        return String::new();
+    std::fs::File::open(entropy)
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+// ── the sign-in limit ──────────────────────────────────────────────────────
+
+/// Sign-in attempts one address may make in a minute.
+pub const LOGIN_TRIES_PER_ADDRESS: u32 = 10;
+/// Sign-in attempts everyone together may make in a minute. Behind a proxy
+/// every visitor has the proxy's address, and the first limit is the one
+/// that counts; this one is for a guesser with many addresses.
+pub const LOGIN_TRIES_TOTAL: u32 = 60;
+const LOGIN_WINDOW_SECS: i64 = 60;
+
+/// Counts sign-in attempts, right or wrong, before the passcode is looked
+/// at, so guesses sent at the same moment are each counted.
+#[derive(Default)]
+pub struct LoginLimiter {
+    window: Mutex<LoginWindow>,
+}
+
+#[derive(Default)]
+struct LoginWindow {
+    began: i64,
+    total: u32,
+    by_address: HashMap<Option<std::net::IpAddr>, u32>,
+}
+
+impl LoginLimiter {
+    /// Count one attempt; says whether it may go on.
+    pub fn admit(&self, address: Option<std::net::IpAddr>, now: i64) -> bool {
+        let Ok(mut window) = self.window.lock() else {
+            return false;
+        };
+        // A clock that went backwards starts a new window too.
+        if !(0..LOGIN_WINDOW_SECS).contains(&(now - window.began)) {
+            *window = LoginWindow {
+                began: now,
+                ..LoginWindow::default()
+            };
+        }
+        // Past the total nothing more is stored, so the map stays small.
+        if window.total >= LOGIN_TRIES_TOTAL {
+            return false;
+        }
+        window.total += 1;
+        let tries = window.by_address.entry(address).or_default();
+        *tries += 1;
+        *tries <= LOGIN_TRIES_PER_ADDRESS
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ── the offline cache: METADATA ONLY ───────────────────────────────────────
@@ -382,6 +435,37 @@ fn parse_event(event: &serde_json::Value) -> Option<EventRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_randomness_means_no_session() {
+        let store = SessionStore {
+            entropy: "/nonexistent/entropy".into(),
+            ..SessionStore::default()
+        };
+        assert_eq!(store.login("code", "code"), None);
+        assert!(store.is_empty());
+        // A source that ends before the nonce is full is no source either.
+        let short = std::path::Path::new("/dev/null");
+        assert_eq!(session_nonce(short), None);
+        assert!(SessionStore::default().login("code", "code").is_some());
+    }
+
+    #[test]
+    fn the_sign_in_limit_holds_per_address_and_in_total() {
+        let limiter = LoginLimiter::default();
+        let address = |n: u8| Some(std::net::IpAddr::from([10, 0, 0, n]));
+        let admitted = |who, now| (0..100).filter(|_| limiter.admit(who, now)).count();
+        assert_eq!(
+            admitted(address(1), 1_000),
+            LOGIN_TRIES_PER_ADDRESS as usize
+        );
+        assert_eq!(admitted(address(2), 1_059), 0, "the total is used up");
+        assert_eq!(
+            admitted(address(2), 1_060),
+            LOGIN_TRIES_PER_ADDRESS as usize
+        );
+        assert!(limiter.admit(address(3), 500), "the clock went back");
+    }
 
     #[test]
     fn the_passcode_check_rejects_a_wrong_code_and_accepts_the_right_one() {

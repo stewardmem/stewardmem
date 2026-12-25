@@ -192,14 +192,6 @@ struct DoclingEnv {
 
 const STUB_KEYS: &[&str] = &[
     "BRAIN_DOCLING_PATH",
-    "DC_STUB_RECORD",
-    "DC_STUB_EXIT",
-    "DC_STUB_TOOL",
-    "DC_STUB_VERSION",
-    "DC_STUB_PAGES",
-    "DC_STUB_MARKERS",
-    "DC_STUB_NO_DOC",
-    "DC_STUB_NO_META",
     "DOCLING_SERVICE_URL",
     "DOCLING_SERVICE_API_KEY",
     "DOCLING_RS_VLM_ENDPOINT",
@@ -254,9 +246,22 @@ fn absent_env() -> DoclingEnv {
 
 // ── the stub tool ────────────────────────────────────────────────────────────
 
+/// Set one of the stub's knobs for the pin that holds the env guard.
+fn knob(name: &str, value: &str) {
+    use std::io::Write as _;
+    let stub = std::env::var("BRAIN_DOCLING_PATH").expect("the stub is configured");
+    let mut knobs = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(format!("{stub}.knobs"))
+        .expect("knobs");
+    writeln!(knobs, "{name}='{value}'").expect("knob");
+}
+
 /// Write a one-shot stub converter: honors the protocol's exit vocabulary,
-/// writes the two output files, and takes its behavior from DC_STUB_* env
-/// knobs so each pin shapes its own scenario deterministically.
+/// writes the two output files, and takes its behavior from the DC_STUB_*
+/// knobs in the file beside it ([`knob`]) so each pin shapes its own scenario
+/// deterministically. The kernel hands a tool no environment to read them from.
 fn write_stub(dir: &std::path::Path) -> PathBuf {
     let path = dir.join("docling-stub");
     let script = r#"#!/bin/sh
@@ -264,6 +269,7 @@ fn write_stub(dir: &std::path::Path) -> PathBuf {
 # minimally, deterministically, on any OS.
 in=$1
 out=$2
+[ -f "$0.knobs" ] && . "$0.knobs"
 # the DC-1 refusal shape: a remote/generative posture in the environment
 # is refused named, exit 5, BEFORE any work.
 refused=""
@@ -463,7 +469,7 @@ async fn dc2_the_tools_odd_bytes_survive_verbatim() {
 async fn dc5_marker_page_mismatch_refuses_by_name() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_PAGES", "3") }; // 1 marker → 2 blocks
+    knob("DC_STUB_PAGES", "3"); // 1 marker → 2 blocks
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -488,7 +494,7 @@ async fn dc5_marker_page_mismatch_refuses_by_name() {
 async fn dc5_missing_doc_md_refuses_named() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_NO_DOC", "1") };
+    knob("DC_STUB_NO_DOC", "1");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -510,7 +516,7 @@ async fn dc5_missing_doc_md_refuses_named() {
 async fn dc5_missing_meta_json_refuses_named() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_NO_META", "1") };
+    knob("DC_STUB_NO_META", "1");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -536,8 +542,8 @@ async fn dc5_missing_meta_json_refuses_named() {
 async fn dc6_the_tool_version_is_recorded_per_run() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_TOOL", "docling-stub") };
-    unsafe { std::env::set_var("DC_STUB_VERSION", "9.9.9-pin") };
+    knob("DC_STUB_TOOL", "docling-stub");
+    knob("DC_STUB_VERSION", "9.9.9-pin");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -582,7 +588,7 @@ async fn dc6_the_tool_version_is_recorded_per_run() {
 async fn dc6_a_moved_version_refuses_the_rederive() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_VERSION", "1.0.0-pinned") };
+    knob("DC_STUB_VERSION", "1.0.0-pinned");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -596,7 +602,7 @@ async fn dc6_a_moved_version_refuses_the_rederive() {
     assert_eq!(status, StatusCode::OK, "create under v1: {resp}");
     let doc_sha = resp["sha256"].as_str().expect("sha").to_string();
     // the tool MOVES under the stored document:
-    unsafe { std::env::set_var("DC_STUB_VERSION", "2.0.0-moved") };
+    knob("DC_STUB_VERSION", "2.0.0-moved");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -625,7 +631,7 @@ async fn dc6_a_moved_version_refuses_the_rederive() {
 async fn exit4_self_timed_tool_maps_to_converter_timeout() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_EXIT", "4") };
+    knob("DC_STUB_EXIT", "4");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({
@@ -646,7 +652,7 @@ async fn exit4_self_timed_tool_maps_to_converter_timeout() {
 async fn exit3_failure_carries_the_stderr_tail_named() {
     let s = server();
     let (_env, _stub) = stub_env();
-    unsafe { std::env::set_var("DC_STUB_EXIT", "3") };
+    knob("DC_STUB_EXIT", "3");
     let (status, resp) = post_document(
         &s.state,
         serde_json::json!({

@@ -5,7 +5,7 @@
 //! file is the protocol adapter — parse → gate → `spawn_blocking` → core
 //! call → typed-error mapping → response — plus the two pieces that are NOT
 //! storage and therefore stay: the FILESYSTEM orchestration (the multi-db
-//! census's per-file open loop, the import's temp-write/atomic-rename) and
+//! census's per-file open loop, the import's temp-write/link) and
 //! the registry/pool-authority calls (`register`, `pool_for`), which never
 //! cross the service boundary. Every mutation is Admin-gated + hash-chained
 //! into the audit.
@@ -428,6 +428,56 @@ pub async fn export_domain(
         .into_response())
 }
 
+/// The largest database an import accepts.
+const IMPORT_MAX_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Write the body to `path` as it arrives, so an import costs disk and not
+/// memory; returns its size.
+async fn receive_import(
+    body: axum::body::Body,
+    path: &std::path::Path,
+) -> Result<usize, HandlerError> {
+    use tokio::io::AsyncWriteExt as _;
+    use tokio_stream::StreamExt as _;
+    const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
+    let failed = |e: std::io::Error| HandlerError::internal(format!("write import: {e}"));
+    let mut file = tokio::fs::File::options()
+        .write(true)
+        .open(path)
+        .await
+        .map_err(failed)?;
+    let mut chunks = body.into_data_stream();
+    let mut head = Vec::new();
+    let mut size = 0usize;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| HandlerError::payload_too_large("import body too large"))?;
+        size += chunk.len();
+        if size > IMPORT_MAX_BYTES {
+            return Err(HandlerError::payload_too_large("import body too large"));
+        }
+        let missing = SQLITE_MAGIC.len() - head.len();
+        head.extend_from_slice(&chunk[..chunk.len().min(missing)]);
+        if !SQLITE_MAGIC.starts_with(&head) {
+            break;
+        }
+        file.write_all(&chunk).await.map_err(failed)?;
+    }
+    if size == 0 {
+        return Err(HandlerError::bad_request(
+            "body_empty",
+            "import body is empty",
+        ));
+    }
+    if head != SQLITE_MAGIC {
+        return Err(HandlerError::bad_request(
+            "import_invalid",
+            "body is not a valid SQLite database (bad magic header)",
+        ));
+    }
+    file.sync_all().await.map_err(failed)?;
+    Ok(size)
+}
+
 /// `POST /domains/{name}/import` — restore a `.db` snapshot into a NEW domain.
 ///
 /// The body is the raw bytes of a previously-exported `brain-<domain>.db`.
@@ -435,12 +485,13 @@ pub async fn export_domain(
 /// after validation; never echo raw content in error messages"):
 /// - Target domain must NOT already exist on disk (no overwrite of live data).
 /// - Domain name validated before the file is written (path-traversal proof).
-/// - Bytes are written to a temp path and atomically renamed, then opened.
+/// - Bytes are written to a temp path, checked, given the domain's name only if
+///   that is still free, then opened.
 ///
 /// Returns 201 with `{ "name": ..., "imported": true, "bytes": N }`.
 ///
 /// Ceiling (honest): the import path embeds NO storage logic — its
-/// duties are the magic-header check, the filesystem write/rename, and the
+/// duties are the magic-header check, the filesystem write/link, and the
 /// registry `register` (pool authority), all of which stay at the handler by
 /// the layer law. The surface is converged: zero embedded statements remain
 /// in this file to move.
@@ -451,7 +502,6 @@ pub async fn import_domain(
     body: axum::body::Body,
 ) -> Result<impl IntoResponse, HandlerError> {
     use super::normalize_domain;
-    use axum::body::to_bytes;
     let name = normalize_domain(&name)?;
     // admin gate (overwrites domain data). `None` (no JWT) = superuser.
     super::authorize(&principal.0, crate::auth::Action::Admin, "", &name)?;
@@ -462,25 +512,6 @@ pub async fn import_domain(
             "cannot import into the 'global' domain; pick a new name",
         ));
     }
-    let bytes = to_bytes(body, 1024 * 1024 * 1024) // 1 GiB hard cap; ponytail: domains are bounded by capacity envelope
-        .await
-        .map_err(|_| HandlerError::payload_too_large("import body too large"))?;
-    if bytes.is_empty() {
-        return Err(HandlerError::bad_request(
-            "body_empty",
-            "import body is empty",
-        ));
-    }
-    // SQLite magic-header check: rejects obvious garbage before we touch disk.
-    // The 16-byte header is "SQLite format 3\0".
-    const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
-    if bytes.len() < SQLITE_MAGIC.len() || &bytes[..SQLITE_MAGIC.len()] != SQLITE_MAGIC {
-        return Err(HandlerError::bad_request(
-            "import_invalid",
-            "body is not a valid SQLite database (bad magic header)",
-        ));
-    }
-
     // Resolve the target path via StorageLayout so the security check (path
     // traversal) lives in exactly one place. Refuse if the file already exists.
     // The root is the REGISTRY's directory (the served store's parent), not
@@ -491,31 +522,55 @@ pub async fn import_domain(
     let final_path = layout.domain_db(&name).map_err(|_| {
         HandlerError::bad_request("domain_invalid", format!("invalid domain: {name}"))
     })?;
-    if final_path.exists() {
-        return Err(HandlerError::bad_request_with(
+    let taken = || {
+        HandlerError::bad_request_with(
             "domain_exists",
             "target domain already has a DB; delete it first",
             serde_json::json!({ "path": final_path.display().to_string() }),
-        ));
+        )
+    };
+    if final_path.exists() {
+        return Err(taken());
     }
 
-    // Atomic write: temp file in the SAME dir (same filesystem → atomic rename
-    // on POSIX), with a unique suffix to survive concurrent imports of the
-    // same name. Cleanup of a crashed prior attempt happens implicitly when
-    // the new temp file overwrites it.
-    let temp_path = final_path.with_extension(format!("{}.importing", std::process::id()));
+    // Atomic write: temp file in the SAME dir (same filesystem → atomic link
+    // on POSIX), under a name of its own, 0600 from its first byte, and gone
+    // on every way out of here.
+    let temp_path = final_path.with_extension(crate::backup::unique_name("db-", ".importing"));
     if let Some(p) = final_path.parent() {
         std::fs::create_dir_all(p)
             .map_err(|e| HandlerError::internal(format!("create dir: {e}")))?;
     }
-    std::fs::write(&temp_path, &bytes)
+    let temp = crate::backup::PrivateFile::create(temp_path)
         .map_err(|e| HandlerError::internal(format!("write import: {e}")))?;
-    std::fs::rename(&temp_path, &final_path).map_err(|e| {
-        // Best-effort cleanup of the temp file on rename failure.
-        let _ = std::fs::remove_file(&temp_path);
-        HandlerError::internal(format!("rename import: {e}"))
+    let n = receive_import(body, temp.path()).await?;
+    // Looked at before it takes the domain's name: from then on, the
+    // kernel's own connections open it.
+    let vetted = temp.path().to_path_buf();
+    tokio::task::spawn_blocking(move || crate::service::domains_admin::vet_import(&vetted))
+        .await
+        .map_err(|e| HandlerError::internal(format!("task join error: {e}")))?
+        .map_err(|refusal| {
+            use crate::service::domains_admin::ImportRefusal;
+            match refusal {
+                ImportRefusal::Invalid(why) => HandlerError::bad_request(
+                    "import_invalid",
+                    format!("body is not a valid SQLite database: {why}"),
+                ),
+                ImportRefusal::UntrustedSchema(what) => HandlerError::bad_request(
+                    "import_untrusted_schema",
+                    format!("the database holds a {what} that this kernel's schema does not"),
+                ),
+            }
+        })?;
+    // A link and not a rename: a rename would replace a domain that took this
+    // name while the body was read. The temp name goes when `temp` drops.
+    std::fs::hard_link(temp.path(), &final_path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => taken(),
+        _ => HandlerError::internal(format!("place import: {e}")),
     })?;
-    // The imported DB joins the 0600 family at creation — the rename landed
+    drop(temp);
+    // The imported DB joins the 0600 family at creation — the link landed
     // bytes that never passed the registry's own mode enforcement.
     crate::server::bootstrap::enforce_private_mode(&final_path);
 
@@ -534,9 +589,8 @@ pub async fn import_domain(
     }
 
     super::ump_ops::publish(&state, "remember", super::ump_ops::MANY);
-    let n = bytes.len();
     // The import's evidence row lands IN the imported store: an entire
-    // corpus was just replaced by a file rename, and until now that act
+    // corpus was just placed by a file link, and until now that act
     // wrote zero chain rows (the register's domain-lifecycle audit row —
     // import half). Best-effort failure of the row is impossible-by-shape
     // (record returns Option); a store that refuses the row still imports,

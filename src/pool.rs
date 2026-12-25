@@ -10,6 +10,16 @@ use std::path::Path;
 use r2d2::ManageConnection;
 use rusqlite::{Connection, OpenFlags};
 
+/// The database file is data, never a program: functions a schema calls must
+/// be harmless ones, and no statement may write SQLite's own tables. Holds
+/// for the connection's lifetime.
+pub(crate) fn distrust_schema(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::config::DbConfig;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    Ok(())
+}
+
 /// Owns the configured manager, including its shared-memory keepalive.
 #[derive(Debug)]
 pub struct SqliteConnectionManager(r2d2_sqlite::SqliteConnectionManager);
@@ -72,7 +82,9 @@ impl ManageConnection for SqliteConnectionManager {
     type Error = rusqlite::Error;
 
     fn connect(&self) -> rusqlite::Result<ManagedConnection> {
-        self.0.connect().map(|connection| ManagedConnection {
+        let connection = self.0.connect()?;
+        distrust_schema(&connection)?;
+        Ok(ManagedConnection {
             connection,
             quarantined: false,
         })

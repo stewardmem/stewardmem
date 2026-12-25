@@ -90,6 +90,13 @@ impl AnchorLifecycle {
         }
     }
 
+    /// The stored word, or a named error: a newer release may have written a
+    /// state this build does not know.
+    fn stored(s: &str) -> Result<Self, String> {
+        Self::parse(s)
+            .ok_or_else(|| format!("policy anchor state '{s}' is not known to this build"))
+    }
+
     fn is_live(self) -> bool {
         matches!(
             self,
@@ -391,21 +398,21 @@ pub fn verify_manifest(json: &str, corpus_root: Option<&Path>) -> Result<SeedPla
                 // missing file refuses the whole act before anything lands.
                 if planned.state == AnchorLifecycle::VerifiedTextHeld {
                     let root = corpus_root.ok_or(SeedRefusal::CorpusRootMissing)?;
-                    let path = root.join(
-                        planned
-                            .corpus_path
-                            .as_deref()
-                            .expect("held anchor carries a corpus path"),
-                    );
+                    let (Some(corpus_path), Some(expected)) = (
+                        planned.corpus_path.as_deref(),
+                        planned.sha256_hex.as_deref(),
+                    ) else {
+                        return Err(SeedRefusal::CorpusMissing {
+                            anchor_id: planned.anchor_id.clone(),
+                            path: "no path or digest is recorded for this held text".to_string(),
+                        });
+                    };
+                    let path = root.join(corpus_path);
                     let bytes = std::fs::read(&path).map_err(|_| SeedRefusal::CorpusMissing {
                         anchor_id: planned.anchor_id.clone(),
                         path: path.display().to_string(),
                     })?;
                     let actual = sha256_hex(&bytes);
-                    let expected = planned
-                        .sha256_hex
-                        .as_deref()
-                        .expect("held anchor carries a digest");
                     if !actual.eq_ignore_ascii_case(expected) {
                         return Err(SeedRefusal::HashDrift {
                             anchor_id: planned.anchor_id.clone(),
@@ -930,20 +937,20 @@ pub fn state_as_of(conn: &Connection, as_of: &str) -> Result<Vec<AnchorState>, S
         .map_err(|e| format!("state_as_of query: {e}"))?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| format!("state_as_of rows: {e}"))?;
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(
-            |(anchor_id, title, state, sha256_hex, in_force_from, in_force_until)| AnchorState {
-                state: AnchorLifecycle::parse(&state)
-                    .expect("the schema CHECK holds the vocabulary"),
-                anchor_id,
-                title,
-                sha256_hex,
-                in_force_from,
-                in_force_until,
+            |(anchor_id, title, state, sha256_hex, in_force_from, in_force_until)| {
+                Ok(AnchorState {
+                    state: AnchorLifecycle::stored(&state)?,
+                    anchor_id,
+                    title,
+                    sha256_hex,
+                    in_force_from,
+                    in_force_until,
+                })
             },
         )
-        .collect())
+        .collect()
 }
 
 // ── pack gate ────────────────────────────────────────────────────────────
@@ -1312,8 +1319,7 @@ pub fn list_live(conn: &Connection) -> Result<Vec<AnchorRow>, String> {
         .map_err(|e| format!("list query: {e}"))?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| format!("list rows: {e}"))?;
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(
             |(
                 id,
@@ -1327,7 +1333,7 @@ pub fn list_live(conn: &Connection) -> Result<Vec<AnchorRow>, String> {
                 from,
                 until,
             )| {
-                AnchorRow {
+                Ok(AnchorRow {
                     id,
                     anchor_id,
                     issuer,
@@ -1335,12 +1341,11 @@ pub fn list_live(conn: &Connection) -> Result<Vec<AnchorRow>, String> {
                     series,
                     title,
                     sha256_hex,
-                    state: AnchorLifecycle::parse(&state)
-                        .expect("the schema CHECK holds the vocabulary"),
+                    state: AnchorLifecycle::stored(&state)?,
                     in_force_from: from,
                     in_force_until: until,
-                }
+                })
             },
         )
-        .collect())
+        .collect()
 }

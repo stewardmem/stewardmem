@@ -35,8 +35,8 @@ use std::sync::Arc;
 use crate::workflow::channels::{self, ChannelBridgeConfig, InboundEnvelope, LandError};
 
 /// Flood bound for synchronous bridge paths (503 = back off; the bridge
-/// retries later). Counted over the shared `webhook_seen` trailing hour like
-/// the signal path's cap. Pinned by test below.
+/// retries later). Counted per bridge over the `webhook_seen` trailing hour,
+/// the delivery in hand included. Pinned by test below.
 pub(crate) const CHANNEL_MAX_PER_HOUR: i64 = 1_000;
 
 fn deny_channel(state: &Arc<AppState>, actor: &str, detail: &str) {
@@ -73,10 +73,16 @@ fn verify_bridge(
     // loopback-fast, and a fresh read means an operator can add/remove a
     // bridge without restarting the kernel (config-off by default = rollback).
     let dir = connector_config_dir();
-    let candidates: Vec<ChannelBridgeConfig> = channels::discover_bridge_configs(&dir)
-        .into_iter()
-        .filter(|c| c.kind == kind)
-        .collect();
+    // The wire answer is the one a bad signature gets: whether a config is
+    // broken is for the operator, not for whoever is posting.
+    let candidates = match channels::discover_bridge_configs(&dir, Some(kind)) {
+        Ok(candidates) => candidates,
+        Err(e) => {
+            tracing::error!("{e}");
+            deny_channel(state, route_tag, "a channel config refuses to load");
+            return None;
+        }
+    };
     for cfg in candidates {
         if channels::verify_bridge_signature(&cfg.webhook_secret, &id, &ts, body, &sig) {
             return Some(cfg);
@@ -167,25 +173,26 @@ pub async fn receive_channel(
 
     // 4. Replay claim keyed on (bridge, external_id): a replayed platform
     //    webhook can never double-post a note.
-    let claim_id = format!("{}/{}:{}", cfg.kind, cfg.tenant, envelope.external_id);
-    let queue = WebhookQueue::new(Arc::new(state.pool.clone()));
-    let claim = claim_id.clone();
-    let claim_body = body.clone();
-    let first_sight = tokio::task::spawn_blocking(move || {
-        // Standard Webhooks bind `{id}.{timestamp}.{body}` into the MAC, so
-        // this id is unforgeable and keying the claim on it is lossless.
-        queue.seen_claim(&claim, &claim_body, crate::webhook::ClaimKey::DeliveryId)
-    })
-    .await
-    .unwrap_or_else(|e| Err(HandlerError::internal(format!("{e}"))));
-    match first_sight {
-        Ok(true) => {}
-        Ok(false) => {
-            return (StatusCode::OK, axum::Json(json!({ "status": "duplicate" }))).into_response();
-        }
-        Err(e) => return e.into_response(),
-    }
+    let lane = format!("channel/{}", cfg.bridge_id());
+    let id = envelope.external_id.clone();
+    WebhookQueue::new(Arc::new(state.pool.clone()))
+        .land_once(
+            lane.clone(),
+            id,
+            body,
+            land_channel(state, cfg, envelope, actor, lane),
+        )
+        .await
+}
 
+/// The half of [`receive_channel`] a first sight reaches.
+async fn land_channel(
+    state: Arc<AppState>,
+    cfg: ChannelBridgeConfig,
+    envelope: InboundEnvelope,
+    actor: String,
+    lane: String,
+) -> Response {
     // 5. Land INSIDE one BEGIN IMMEDIATE tx: screen → thread/auto-open → note
     //    → audit rows commit atomically.
     let landing = tokio::task::spawn_blocking({
@@ -194,18 +201,22 @@ pub async fn receive_channel(
         let envelope = envelope.clone();
         let actor = actor.clone();
         move || -> Result<channels::LandOutcome, String> {
-            let mut conn = state.pool.get().map_err(|e| format!("{e}"))?;
-            // Flood bound over the shared seen-window (bounds law).
-            let recent = crate::workflow::channels::recent_inbound_count(&conn)
-                .map_err(|e| format!("{e}"))?;
-            if recent >= CHANNEL_MAX_PER_HOUR {
+            // A store that could not be used says nothing about the message:
+            // it is the sender's to retry, not ours to refuse.
+            let store = |e: &dyn std::fmt::Display| format!("store:{e}");
+            let mut conn = state.pool.get().map_err(|e| store(&e))?;
+            // This bridge's own trailing-hour budget (bounds law).
+            let recent = crate::service::webhook_ingest::lane_flood_count(&conn, &lane)
+                .map_err(|e| store(&e))?;
+            if recent > CHANNEL_MAX_PER_HOUR {
                 return Err("flood".into());
             }
             let now = jiff::Timestamp::now().as_second();
             let mut tx =
-                crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(|e| format!("{e}"))?;
+                crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(|e| store(&e))?;
             let outcome = channels::land_inbound_message(tx.tx(), &cfg, &envelope, now).map_err(
                 |e| match e {
+                    LandError::Sql(e) => store(&e),
                     LandError::UnknownCase(id) => format!("unknown_case:{id}"),
                     LandError::UnknownThread => "unknown_thread".to_string(),
                     other => format!("land_refused:{other:?}"),
@@ -230,7 +241,7 @@ pub async fn receive_channel(
                 crate::audit::AuditStatus::Ok,
                 detail,
             );
-            tx.commit().map_err(|e| format!("{e}"))?;
+            tx.commit().map_err(|e| store(&e))?;
             Ok(outcome)
         }
     })
@@ -281,6 +292,13 @@ pub async fn receive_channel(
             axum::Json(json!({ "error": "channel_rate_limited" })),
         )
             .into_response(),
+        Ok(Err(msg)) if msg.starts_with("store:") => {
+            tracing::error!(
+                "channel landing failed, {}",
+                crate::server::router::memory::LogValue::new(&msg)
+            );
+            HandlerError::internal("the message was not stored; retry").into_response()
+        }
         Ok(Err(msg)) => {
             deny_channel(&state, &actor, &msg);
             HandlerError::bad_request("landing_refused", msg).into_response()
@@ -1040,6 +1058,43 @@ async fn run_harness_crank(
     .await
 }
 
+/// What `steward-harness` reads (its `main.rs` and `remote_host.rs`): the
+/// kernel it talks to, the token it presents, and its step limits.
+const HARNESS_ENV: [&str; 5] = [
+    "BRAIN_URL",
+    "BRAIN_TOKEN_FILE",
+    "BRAIN_TOKEN",
+    "BRAIN_MAX_STEPS",
+    "BRAIN_CHECKPOINT_EVERY",
+];
+
+/// The most a step report or an error text may hold.
+const HARNESS_OUTPUT_MAX_BYTES: usize = 1024 * 1024;
+
+/// Read a pipe to its end and keep up to the cap; `None` past it. The rest is
+/// read and dropped, so the child never waits on a full pipe.
+async fn read_capped(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut kept = Vec::new();
+    let Some(mut pipe) = pipe else {
+        return Ok(Some(kept));
+    };
+    let mut whole = true;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = pipe.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(whole.then_some(kept));
+        }
+        whole = whole && kept.len() + n <= HARNESS_OUTPUT_MAX_BYTES;
+        if whole {
+            kept.extend_from_slice(&chunk[..n]);
+        }
+    }
+}
+
 /// The bounded crank — the timeout is a parameter so tests can scale the
 /// 60 s window down without shipping a 60-second test (X-M5: the child dies
 /// with its budget — `kill_on_drop` reaps it when the timeout drops the
@@ -1052,6 +1107,8 @@ async fn run_harness_crank_bounded(
     use tokio::io::AsyncWriteExt;
     let outcome = tokio::time::timeout(budget, async move {
         let mut child = tokio::process::Command::new(&harness)
+            .env_clear()
+            .envs(crate::child_env::handed(&HARNESS_ENV))
             .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1068,25 +1125,26 @@ async fn run_harness_crank_bounded(
                 .await
                 .map_err(|e| format!("close stdin: {e}"))?;
         }
-        child
-            .wait_with_output()
-            .await
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        tokio::try_join!(child.wait(), read_capped(stdout), read_capped(stderr))
             .map_err(|e| format!("wait harness: {e}"))
     })
     .await;
-    let out = match outcome {
-        Ok(Ok(out)) => out,
+    let (status, stdout, stderr) = match outcome {
+        Ok(Ok(done)) => done,
         Ok(Err(e)) => return Err(e),
         // The timeout dropped the spawn future — `kill_on_drop(true)` sent
         // SIGKILL and reaped the child: nothing outlives its budget.
         Err(_) => return Err("crank exceeded its timeout window".to_string()),
     };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    if !status.success() {
+        let stderr = stderr.unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&stderr);
         let snippet: String = stderr.chars().take(200).collect();
-        return Err(format!("harness exited with {}: {snippet}", out.status));
+        return Err(format!("harness exited with {status}: {snippet}"));
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = stdout.ok_or("harness stdout was too large")?;
+    let stdout = String::from_utf8_lossy(&stdout);
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|_| "harness stdout was not json".to_string())?;
     // Refs only: stopped_at + steps_executed ride; step detail stays in the
@@ -1177,7 +1235,15 @@ pub(crate) fn verify_bridge_mount(
         return None;
     }
     let dir = connector_config_dir();
-    for cfg in channels::discover_bridge_configs(&dir) {
+    let candidates = match channels::discover_bridge_configs(&dir, None) {
+        Ok(candidates) => candidates,
+        Err(e) => {
+            tracing::error!("{e}");
+            deny_channel(state, "channel-mount", "a channel config refuses to load");
+            return None;
+        }
+    };
+    for cfg in candidates {
         if channels::verify_bridge_signature(&cfg.webhook_secret, &id, &ts, body, &sig) {
             let actor = format!("channel-mount:{}/{}", cfg.kind, cfg.tenant);
             // Freshness: the signed timestamp must sit inside the replay
@@ -1192,9 +1258,9 @@ pub(crate) fn verify_bridge_mount(
             // envelope rides the key because the signed headers are not the
             // only thing a replayer would hold; the body is.
             let queue = WebhookQueue::new(Arc::new(state.pool.clone()));
-            let claim = format!("bridge-mount/{}/{}:{}", cfg.kind, cfg.tenant, id);
+            let lane = format!("bridge-mount/{}", cfg.bridge_id());
             if !queue
-                .seen_claim(&claim, body, crate::webhook::ClaimKey::DeliveryId)
+                .seen_claim(&lane, &id, body, crate::webhook::ClaimKey::DeliveryId)
                 .unwrap_or(false)
             {
                 deny_channel(state, &actor, "replayed mount delivery");
@@ -1300,31 +1366,48 @@ mod tests {
     /// Env-mutating tests serialize on this lock (the hostcalls posture:
     /// env reads are process-global). Poison-tolerant so a panicking sibling
     /// cannot cascade.
-    static CRANK_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn crank_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        CRANK_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+        crate::test_support::lock_env()
     }
 
     /// Set + restore one env var (SAFETY: single-threaded under the lock).
-    struct EnvGuard(&'static str);
+    /// What was there comes back: `PATH` is one of the names, and a test run
+    /// after a guard that only removed it had none.
+    struct EnvGuard(&'static str, Option<std::ffi::OsString>);
     impl EnvGuard {
         fn set(name: &'static str, value: &str) -> EnvGuard {
-            // SAFETY: single-threaded under CRANK_ENV_LOCK.
+            let guard = EnvGuard(name, std::env::var_os(name));
+            // SAFETY: the crate-wide env lock is held.
             unsafe { std::env::set_var(name, value) };
-            EnvGuard(name)
+            guard
         }
         fn remove(name: &'static str) -> EnvGuard {
-            // SAFETY: single-threaded under CRANK_ENV_LOCK.
+            let guard = EnvGuard(name, std::env::var_os(name));
+            // SAFETY: the crate-wide env lock is held.
             unsafe { std::env::remove_var(name) };
-            EnvGuard(name)
+            guard
         }
     }
     impl Drop for EnvGuard {
         fn drop(&mut self) {
-            // SAFETY: single-threaded under CRANK_ENV_LOCK.
-            unsafe { std::env::remove_var(self.0) };
+            // SAFETY: the crate-wide env lock is held.
+            unsafe {
+                if let Some(value) = self.1.take() {
+                    std::env::set_var(self.0, value);
+                } else {
+                    std::env::remove_var(self.0);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn an_env_guard_puts_back_what_was_there() {
+        let _g = crank_env_lock();
+        let before = std::env::var_os("PATH");
+        assert!(before.is_some());
+        drop(EnvGuard::set("PATH", "/nowhere"));
+        assert_eq!(std::env::var_os("PATH"), before);
     }
 
     /// macOS Sonoma+ gives freshly-written executables a
@@ -1434,6 +1517,60 @@ mod tests {
         assert!(
             report.get("secret_detail").is_none(),
             "refs-only projection holds: {report}"
+        );
+    }
+
+    /// The harness is handed the settings it reads, never the server's own
+    /// environment, and what it prints cannot grow without bound.
+    #[tokio::test]
+    async fn the_harness_is_handed_its_own_settings_and_a_bounded_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        let harness = dir.path().join("steward-harness");
+        write_executable(
+            &harness,
+            &format!(
+                "#!/bin/sh\nread -r line\nenv > \"{}\"\necho '{{\"stopped_at\":\"s1\",\"steps_executed\":1}}'\n",
+                seen.display()
+            ),
+        );
+        let planted = "BRAIN_AUDIT_CHAIN_KEY_PLANTED";
+        {
+            let _env = crate::test_support::lock_env();
+            // SAFETY: the crate-wide env lock is held.
+            unsafe { std::env::set_var(planted, "PLANTED-SECRET-VALUE") };
+        }
+        let report = run_harness_crank_bounded(
+            harness.clone(),
+            serde_json::json!({"cmd": "crank"}),
+            std::time::Duration::from_secs(20),
+        )
+        .await;
+        {
+            let _env = crate::test_support::lock_env();
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(planted) };
+        }
+        report.expect("the stub answers");
+        let seen = std::fs::read_to_string(&seen).expect("the stub's environment");
+        assert!(!seen.contains("PLANTED-SECRET-VALUE"), "{seen}");
+        assert!(seen.contains("PATH="), "{seen}");
+
+        write_executable(
+            &harness,
+            "#!/bin/sh\nread -r line\nprintf '{\"stopped_at\":\"'\nhead -c 8388608 /dev/zero | tr '\\0' 'a'\nprintf '\"}'\n",
+        );
+        let refused = run_harness_crank_bounded(
+            harness,
+            serde_json::json!({"cmd": "crank"}),
+            std::time::Duration::from_secs(20),
+        )
+        .await
+        .expect_err("eight megabytes is not a step report");
+        assert!(
+            refused.contains("too large"),
+            "{}",
+            &refused[..refused.len().min(200)]
         );
     }
 
