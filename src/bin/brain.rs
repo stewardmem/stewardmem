@@ -9517,7 +9517,10 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
 
     let (articles, redirects) = brain_server::kb::collect_articles(&conn)
         .map_err(|e| format!("collect published articles: {e}"))?;
-    if articles.is_empty() && !with_case_status {
+    let built_before = Path::new(&out)
+        .join(brain_server::kb::MANIFEST_NAME)
+        .exists();
+    if articles.is_empty() && !with_case_status && !built_before {
         println!("no published articles in domain '{domain}' — nothing to build");
         return Ok(());
     }

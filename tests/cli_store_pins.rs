@@ -431,6 +431,13 @@ impl Stores {
             .expect(sql);
     }
 
+    fn publish(&self, slug: &str) {
+        self.sql(&format!(
+            "INSERT INTO knowledge(content, title, source, content_hash, domain, kcs_state, public_slug)
+             VALUES ('body of {slug}', '{slug}', 'pin', '{slug}', 'support', 'published', '{slug}')"
+        ));
+    }
+
     fn site(&self) -> PathBuf {
         self.scratch.path().join("site")
     }
@@ -493,6 +500,82 @@ fn kb_build_publishes_only_a_complaints_policy_that_is_current() {
         );
         assert_eq!(pages(&stores.site()), before, "{held}");
     }
+}
+
+#[test]
+fn kb_build_takes_away_the_pages_it_no_longer_makes() {
+    let stores = Stores::new();
+    for slug in ["first", "second"] {
+        stores.publish(slug);
+    }
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let site = stores.site();
+    std::fs::write(site.join("articles/by-hand.html"), "the operator's own").expect("write");
+
+    stores.sql("UPDATE knowledge SET flagged = 1 WHERE public_slug = 'first'");
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let left = pages(&site);
+    assert!(
+        !left.contains_key("articles/first.html"),
+        "{:?}",
+        left.keys()
+    );
+    assert!(
+        left.contains_key("articles/second.html"),
+        "{:?}",
+        left.keys()
+    );
+    assert_eq!(left["articles/by-hand.html"], "the operator's own");
+
+    stores.sql("UPDATE knowledge SET expires_at = 1000 WHERE public_slug = 'second'");
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let left = pages(&site);
+    assert!(
+        !left.contains_key("articles/second.html"),
+        "{:?}",
+        left.keys()
+    );
+    assert_eq!(left["articles/by-hand.html"], "the operator's own");
+    for (path, page) in &left {
+        assert!(!page.contains("second"), "{path} still names it");
+    }
+}
+
+#[test]
+fn kb_build_deletes_nothing_that_it_did_not_write() {
+    let stores = Stores::new();
+    for slug in ["first", "second"] {
+        stores.publish(slug);
+    }
+    assert!(stores.build(&[]).status.success());
+    let site = stores.site();
+    let page = site.join("articles/first.html");
+    let written = std::fs::read_to_string(&page).expect("read");
+    std::fs::write(&page, "changed by hand").expect("write");
+    stores.sql("UPDATE knowledge SET flagged = 1 WHERE public_slug = 'first'");
+    let before = pages(&site);
+
+    let out = stores.build(&[]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("articles/first.html"), "{}", said(&out));
+    assert_eq!(pages(&site), before, "nothing is written or deleted");
+
+    let outside = stores.scratch.path().join("outside.html");
+    std::fs::write(&outside, &written).expect("write");
+    std::fs::remove_file(&page).expect("the operator removes it");
+    let manifest = site.join(brain_server::kb::MANIFEST_NAME);
+    let named = std::fs::read_to_string(&manifest).expect("read");
+    std::fs::write(
+        &manifest,
+        named.replace("articles/first.html", "../outside.html"),
+    )
+    .expect("write");
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(std::fs::read_to_string(&outside).expect("read"), written);
 }
 
 struct OperatorKey(PathBuf);

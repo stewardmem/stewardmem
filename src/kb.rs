@@ -856,6 +856,7 @@ pub fn write_artifact_at(
     files: &BTreeMap<String, String>,
     now: i64,
 ) -> std::io::Result<usize> {
+    remove_old_pages(out_dir, files)?;
     std::fs::create_dir_all(out_dir)?;
     let articles_dir = out_dir.join("articles");
     std::fs::create_dir_all(&articles_dir)?;
@@ -873,6 +874,42 @@ pub fn write_artifact_at(
         sealed_manifest_json(files, now),
     )?;
     Ok(n + 1)
+}
+
+fn remove_old_pages(out_dir: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let manifest = match std::fs::read(out_dir.join(MANIFEST_NAME)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest)
+        .map_err(|e| Error::other(format!("{MANIFEST_NAME} of the last build: {e}")))?;
+    let mut old = Vec::new();
+    for (path, digest) in manifest["files"].as_object().into_iter().flatten() {
+        let inside = Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if files.contains_key(path) || !inside {
+            continue;
+        }
+        let page = out_dir.join(path);
+        match std::fs::read(&page) {
+            Ok(bytes) if digest.as_str() == Some(sha256_hex(&bytes).as_str()) => old.push(page),
+            Ok(_) => {
+                return Err(Error::other(format!(
+                    "{path} is no longer part of the site, but it was changed after the last \
+                     build: remove it yourself, then build again"
+                )));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    for page in old {
+        std::fs::remove_file(page)?;
+    }
+    Ok(())
 }
 
 /// Wall-clock seconds — the KB build's only clock read (the provenance
