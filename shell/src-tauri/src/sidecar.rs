@@ -1713,15 +1713,15 @@ pub fn rotate_running_auth(
     token: &str,
     settle: impl FnOnce(Option<u16>, usize) -> Uptake,
 ) -> RotationDto {
-    match token_reader(app) {
-        Ok(reader) => reader.take(token, settle),
-        Err(error) => RotationDto {
+    token_reader(app).map_or_else(
+        |error| RotationDto {
             kernel_synced: false,
             data_root_missing: false,
             error: Some(error.kind().to_string()),
             files_written: Vec::new(),
         },
-    }
+        |reader| reader.take(token, settle),
+    )
 }
 
 /// 32 bytes from the OS random device, lowercase hex (64 chars).
@@ -2283,9 +2283,10 @@ fn spawn_kernel(
         command_spec_with_rerank(&paths.sidecar, &paths.data_root, auth_file, rerank.as_ref());
     let hub = crate::search_model::hub_of_the_apps_kernel(&paths.data_root);
     spec = crate::search_model::hold_back(spec, &paths.config_dir, hub.as_deref());
-    spec = match own_port {
-        Some(port) => on_own_port(spec, port),
-        None => bound_to(spec, active_port()),
+    spec = if let Some(port) = own_port {
+        on_own_port(spec, port)
+    } else {
+        bound_to(spec, active_port())
     };
     spec = tied_to(spec, std::process::id());
     // Both streams: the kernel's tracing goes to STDOUT, and the one line
