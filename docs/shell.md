@@ -133,6 +133,9 @@ was already decided is read from the list that follows the refusal, never from a
 replaced or has expired, and a second approval by the same person each have
 their own sentence; any other refusal names its status and code.
 
+Where two people have to approve, the first approval saves nothing yet. The page
+says that it counts and that someone else has to approve too, and the row stays.
+
 ## Settings: three categories
 
 Settings is a full page at `/settings`, with three categories:

@@ -105,6 +105,7 @@
 		if (view.kind === 'live' && view.rows.some((row) => row.id === id)) return null;
 		if (outcome.kind === 'approved') return outcome.current ? null : approveOutcomeMessage(outcome);
 		const read = view.kind === 'live' || view.kind === 'empty';
+		if (outcome.kind === 'awaitsSecond') return read ? null : approveOutcomeMessage(outcome);
 		const refused = outcome.kind === 'refused' ? outcome.status : null;
 		if (read && (outcome.kind === 'drift' || refused === 404 || refused === 409)) {
 			return m['review.approve.decided']();
@@ -137,6 +138,8 @@
 		switch (outcome.kind) {
 			case 'approved':
 				return outcome.current ? m['review.approve.done']() : m['review.approve.inactive']();
+			case 'awaitsSecond':
+				return m['review.approve.second']();
 			case 'drift':
 				return m['review.approve.drift']();
 			case 'notReady':
@@ -356,7 +359,9 @@
 						<Button
 							size="sm"
 							disabled={approveState?.phase === 'busy' ||
-								(approveState?.id === row.id && approveState.outcome.kind === 'approved')}
+								(approveState?.id === row.id &&
+									(approveState.outcome.kind === 'approved' ||
+										approveState.outcome.kind === 'awaitsSecond'))}
 							onclick={(event: MouseEvent) => {
 								if (event.detail < 2) void approve(row);
 							}}

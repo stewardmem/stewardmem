@@ -39,6 +39,7 @@ import type { WireFault } from '#lib/api/client.js';
 
 export type ApproveOutcome =
 	| { readonly kind: 'approved'; readonly chunkId: number | null; readonly current: boolean }
+	| { readonly kind: 'awaitsSecond' }
 	| { readonly kind: 'drift' }
 	| {
 			readonly kind: 'refused';
@@ -67,6 +68,7 @@ export async function approveProposal(id: number, digest: string): Promise<Appro
 		if (code === NOT_READY) return { kind: 'notReady' };
 		if (status !== 200) return { kind: 'refused', status, code, fault: 'unknown' };
 		const data = result.data as Record<string, unknown> | undefined;
+		if (data?.['status'] === 'pending_second') return { kind: 'awaitsSecond' };
 		const chunkId = data?.['chunk_id'];
 		if (chunkId !== undefined && chunkId !== null && typeof chunkId !== 'number') {
 			return { kind: 'malformed' };

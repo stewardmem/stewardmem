@@ -632,7 +632,7 @@
   "review.approve.held": "No aprobado: el control de contenido retiene este texto.",
   "review.approve.replaced": "No aprobado: una versión más reciente ha sustituido este artículo.",
   "review.approve.expired": "No aprobado: este artículo ha caducado.",
-  "review.approve.second": "Tu aprobación ya cuenta. La segunda debe darla otra persona.",
+  "review.approve.second": "Tu aprobación cuenta. Otra persona también tiene que aprobarlo.",
   "review.approve.offline": "No se pudo contactar al kernel: no se aprobó nada.",
   "review.approve.malformed": "La respuesta del kernel no se pudo verificar: no se aprobó nada.",
   "settings.model.heading": "Modelo de recuperación",
