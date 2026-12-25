@@ -121,7 +121,10 @@ The list follows a decision made elsewhere (another window, the CLI,
 Shortcuts). It is read again when the window gets the focus, after a sync of the
 folder copy (`mirror://synced`), when the job stream ends, and after every
 approval here; never while an approval is under way. The rows change in place, so
-the row being read stays where it is. The page does not hear the kernel's change
+the row being read stays where it is. A text that changed elsewhere is not
+swapped under the reader: the row keeps the text and the digest it showed, the
+kernel refuses that approval, and only then the new text appears, to be read and
+decided with a new click. The page does not hear the kernel's change
 stream itself: with no folder copy kept, the focus is what brings the news. A
 proposal that was already decided says so and leaves the list.
 

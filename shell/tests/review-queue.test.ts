@@ -864,6 +864,40 @@ test('P8 a changed row is shown anew, and nobody is said to have decided it with
 	expect(outcome(), 'the list was not read, so nothing is known').toBeUndefined();
 });
 
+test('P8 a text that changed elsewhere is never approved unread', async () => {
+	let waiting = [proposalRow(), proposalRow({ id: 43 })];
+	const sent: string[] = [];
+	responder = async (url: string, _init: RequestInit | undefined, method: string) => {
+		if (method !== 'POST') return jsonResponse(waiting);
+		const digest = new URL(url).searchParams.get('digest') ?? '';
+		sent.push(digest);
+		return digest === 'a'.repeat(64)
+			? new Response(null, { status: 409 })
+			: jsonResponse({ proposal_id: 42, chunk_id: 7, status: 'approved' });
+	};
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+	const texts = () => screen.getAllByTestId('review-row-content').map((said) => said.textContent);
+	const read = texts()[0];
+
+	waiting = [proposalRow({ content: 'words nobody has read', content_digest: 'b'.repeat(64) })];
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles(), 'the list itself did follow').toEqual(titled(42)));
+	expect(texts(), 'the text under the reader stays').toEqual([read]);
+
+	approveButton(0).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+	await waitFor(() => expect(texts()).toEqual(['words nobody has read']));
+	expect(sent, 'the call carried what was read').toEqual(['a'.repeat(64)]);
+	expect(outcome()).toBe(m['review.approve.drift']());
+
+	approveButton(0).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(sent, 'the second half of a double click decides nothing').toHaveLength(1);
+
+	approveButton(0).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+	await waitFor(() => expect(sent).toEqual(['a'.repeat(64), 'b'.repeat(64)]));
+});
+
 test('P8 the row being read stays where it is when rows above it come and go', async () => {
 	let waiting = [44, 43, 42].map((id) => proposalRow({ id }));
 	responder = async () => jsonResponse(waiting);

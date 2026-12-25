@@ -147,14 +147,15 @@
 		approveState = { id: row.id, phase: 'done', outcome };
 		// Re-read so the render is the kernel's fact, not an optimistic local
 		// one. The receipt stays until the re-read replaces the list.
-		void follow();
+		void follow(outcome.kind === 'drift' ? row.id : null);
 	}
 
-	async function follow(): Promise<void> {
+	async function follow(renewed: number | null = null): Promise<void> {
 		const current = ++generation;
 		const read = await fetchPendingQueue();
 		if (current !== generation || (read.kind === 'offline' && view.kind === 'live')) return;
-		await inPlace(() => show(read));
+		const shown = view.kind === 'live' ? view.rows.filter((row) => row.id !== renewed) : [];
+		await inPlace(() => show(read, shown));
 	}
 
 	async function inPlace(change: () => void): Promise<void> {
@@ -177,7 +178,10 @@
 		if (current === generation) show(read);
 	}
 
-	function show(read: Awaited<ReturnType<typeof fetchPendingQueue>>): void {
+	function show(
+		read: Awaited<ReturnType<typeof fetchPendingQueue>>,
+		shown: readonly QueueDisplayRow[] = []
+	): void {
 		if (read.kind === 'ok') {
 			if (read.rows.length === 0) {
 				// The kernel SAID the queue is empty. That is a fact, and it is
@@ -194,7 +198,11 @@
 			);
 			view = {
 				kind: 'live',
-				rows: read.rows.map((row) => toDisplayRow(row, row.content, row.contentDigest))
+				rows: read.rows.map((row) => {
+					const before = shown.find(({ id }) => id === row.id);
+					const changed = before?.contentDigest != null && before.contentDigest !== row.contentDigest;
+					return changed ? before : toDisplayRow(row, row.content, row.contentDigest);
+				})
 			};
 			return;
 		}
@@ -330,7 +338,9 @@
 							size="sm"
 							disabled={approveState?.phase === 'busy' ||
 								(approveState?.id === row.id && approveState.outcome.kind === 'approved')}
-							onclick={() => void approve(row)}
+							onclick={(event: MouseEvent) => {
+								if (event.detail < 2) void approve(row);
+							}}
 							data-testid="review-row-approve"
 						>
 							{m['review.row.approve']()}
