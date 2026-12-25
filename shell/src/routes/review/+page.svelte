@@ -25,11 +25,12 @@
 	//             empty queue)
 	// The write verbs other than approve stay behind the kernel's
 	// `reject`/`edit` roles — this surface has no path for them.
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import type { WireFault } from '#lib/api/client.js';
 	import { approveProposal, type ApproveOutcome } from '#lib/api/approve.js';
+	import { onKernelNews } from '#lib/shell/kernel-news.svelte.js';
 	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
 	import {
@@ -81,13 +82,16 @@
 
 	let view = $state<View>({ kind: 'loading' });
 	let approveState = $state<ApproveState | null>(null);
+	let list = $state<HTMLElement | null>(null);
 	let generation = 0;
 
-	const inactive = $derived.by(() => {
-		if (approveState?.phase !== 'done' || approveState.outcome.kind !== 'approved') return null;
+	const afterwards = $derived.by(() => {
+		if (approveState?.phase !== 'done') return null;
 		const { id, outcome } = approveState;
-		const listed = view.kind === 'live' && view.rows.some((row) => row.id === id);
-		return outcome.current || listed ? null : approveOutcomeMessage(outcome);
+		if (view.kind === 'live' && view.rows.some((row) => row.id === id)) return null;
+		const read = view.kind === 'live' || view.kind === 'empty';
+		if (outcome.kind === 'decided' || (outcome.kind === 'drift' && read)) return m['review.approve.decided']();
+		return outcome.kind === 'approved' && !outcome.current ? approveOutcomeMessage(outcome) : null;
 	});
 
 	function waiting(count: number): string {
@@ -117,6 +121,8 @@
 				return outcome.current ? m['review.approve.done']() : m['review.approve.inactive']();
 			case 'drift':
 				return m['review.approve.drift']();
+			case 'decided':
+				return m['review.approve.decided']();
 			case 'notReady':
 				return notReady();
 			case 'refused':
@@ -135,22 +141,43 @@
 	// passes exactly that value, and the kernel binds the decision to it.
 	async function approve(row: QueueDisplayRow): Promise<void> {
 		if (row.contentDigest === null || approveState?.phase === 'busy') return;
+		generation += 1;
 		approveState = { id: row.id, phase: 'busy' };
 		const outcome = await approveProposal(row.id, row.contentDigest);
 		approveState = { id: row.id, phase: 'done', outcome };
-		if (outcome.kind === 'approved') {
-			// The row left the queue: re-read so the render is the kernel's
-			// fact, not an optimistic local one. The receipt stays until the
-			// re-read replaces the list.
-			void load();
-		}
+		// Re-read so the render is the kernel's fact, not an optimistic local
+		// one. The receipt stays until the re-read replaces the list.
+		void follow();
+	}
+
+	async function follow(): Promise<void> {
+		const current = ++generation;
+		const read = await fetchPendingQueue();
+		if (current !== generation || (read.kind === 'offline' && view.kind === 'live')) return;
+		await inPlace(() => show(read));
+	}
+
+	async function inPlace(change: () => void): Promise<void> {
+		const column = list?.closest('[data-slot="scroll-column"]') ?? null;
+		const edge = column?.getBoundingClientRect().top ?? 0;
+		const seen = [...(list?.children ?? [])]
+			.map((row) => ({ row, box: row.getBoundingClientRect() }))
+			.filter(({ box }) => box.bottom > edge);
+		change();
+		await tick();
+		const kept = seen.find(({ row }) => row.isConnected);
+		if (column === null || column.scrollTop === 0 || kept === undefined) return;
+		column.scrollTop += kept.row.getBoundingClientRect().top - kept.box.top;
 	}
 
 	async function load(): Promise<void> {
 		const current = ++generation;
 		view = { kind: 'loading' };
 		const read = await fetchPendingQueue();
-		if (current !== generation) return;
+		if (current === generation) show(read);
+	}
+
+	function show(read: Awaited<ReturnType<typeof fetchPendingQueue>>): void {
 		if (read.kind === 'ok') {
 			if (read.rows.length === 0) {
 				// The kernel SAID the queue is empty. That is a fact, and it is
@@ -190,6 +217,10 @@
 		view = { kind: 'malformed' };
 	}
 
+	onKernelNews(() => {
+		if (approveState?.phase !== 'busy') void follow();
+	});
+
 	onMount(() => {
 		void load();
 		return () => {
@@ -199,7 +230,7 @@
 </script>
 
 {#snippet queueRows(rows: readonly QueueDisplayRow[], live: boolean)}
-	<ul class="grid gap-3" data-testid="review-list">
+	<ul class="grid gap-3 [overflow-anchor:none]" bind:this={list} data-testid="review-list">
 		{#each rows as row (row.id)}
 			<li class="grid gap-2 rounded-lg border p-4" data-testid="review-list-row">
 				<div class="flex flex-wrap items-center gap-2">
@@ -297,7 +328,8 @@
 					<div class="flex items-center gap-3">
 						<Button
 							size="sm"
-							disabled={approveState?.phase === 'busy'}
+							disabled={approveState?.phase === 'busy' ||
+								(approveState?.id === row.id && approveState.outcome.kind === 'approved')}
 							onclick={() => void approve(row)}
 							data-testid="review-row-approve"
 						>
@@ -327,8 +359,14 @@
 		{m['review.disclaimer']()}
 	</p>
 
-	{#if inactive !== null}
-		<p role="status" class="text-sm" data-testid="review-approve-outcome">{inactive}</p>
+	{#if afterwards !== null}
+		<p
+			role="status"
+			class="sticky top-0 z-10 bg-background py-2 text-sm"
+			data-testid="review-approve-outcome"
+		>
+			{afterwards}
+		</p>
 	{/if}
 
 	{#if view.kind === 'loading'}

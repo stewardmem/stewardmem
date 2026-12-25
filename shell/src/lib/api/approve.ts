@@ -24,8 +24,9 @@
  *
  * - `drift` — the kernel said the bytes moved (409). The displayed digest
  *   no longer matches; reload and decide again.
- * - a refusal (401, 403, or any other non-success status) — the kernel
- *   said no. Named, never swallowed.
+ * - a refusal (401, 403, or any other non-success status except 404, which
+ *   is `decided`: the proposal no longer waits) — the kernel said no.
+ *   Named, never swallowed.
  * - `offline` — the kernel could not be reached; nothing was approved.
  * - anything else — an answer this module cannot prove. `malformed`, and
  *   nothing was approved.
@@ -39,6 +40,7 @@ import type { WireFault } from '#lib/api/client.js';
 export type ApproveOutcome =
 	| { readonly kind: 'approved'; readonly chunkId: number | null; readonly current: boolean }
 	| { readonly kind: 'drift' }
+	| { readonly kind: 'decided' }
 	| { readonly kind: 'refused'; readonly status: number | null; readonly fault: WireFault }
 	| { readonly kind: 'notReady' }
 	| { readonly kind: 'offline'; readonly fault: WireFault }
@@ -56,6 +58,7 @@ export async function approveProposal(id: number, digest: string): Promise<Appro
 			params: { path: { id }, query: { digest } }
 		});
 		if (result.response.status === 409) return { kind: 'drift' };
+		if (result.response.status === 404) return { kind: 'decided' };
 		if (namedError(result.error).code === NOT_READY) return { kind: 'notReady' };
 		if (result.response.status !== 200) {
 			return { kind: 'refused', status: result.response.status, fault: 'unknown' };

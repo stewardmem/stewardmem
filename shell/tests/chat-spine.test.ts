@@ -1369,7 +1369,11 @@ describe('the envelope law', () => {
 		// valid, the word beside a score and the fold-out of Advanced, 27 keys
 		// × five locales → 1_895_875 (+2,395, of which 318 came with what
 		// landed before it), measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_895_875;
+		// 2026-12-25, the review list follows what is decided elsewhere: it is
+		// read again in place, the reader's row stays put, and an approval that
+		// came second says so, 1 key × five locales → 1_896_836 (+961),
+		// measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_896_836;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

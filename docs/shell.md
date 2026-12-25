@@ -117,6 +117,14 @@ displayed digest, no approve. Rejection and editing stay kernel-side verbs
 [Human in the loop](./human-in-the-loop.md) for the API-side flow and the
 why.
 
+The list follows a decision made elsewhere (another window, the CLI,
+Shortcuts). It is read again when the window gets the focus, after a sync of the
+folder copy (`mirror://synced`), when the job stream ends, and after every
+approval here; never while an approval is under way. The rows change in place, so
+the row being read stays where it is. The page does not hear the kernel's change
+stream itself: with no folder copy kept, the focus is what brings the news. A
+proposal that was already decided says so and leaves the list.
+
 ## Settings: three categories
 
 Settings is a full page at `/settings`, with three categories:

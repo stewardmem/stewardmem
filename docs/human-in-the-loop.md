@@ -251,8 +251,9 @@ real:
   reference where one exists. A batch filing shows that it shares one producer reference
   with its siblings, so you read them together.
 - **The digest, and nothing else.** The approve call binds to the digest shown on the
-  card; if the row changed since it was rendered, the approval refuses with "this row
-  changed since it was shown: reload the queue and decide again."
+  card; if the row changed since it was rendered, the approval refuses with "This row
+  changed since it was shown. Read it again and decide.", and the row shows the new
+  text. A proposal that was already decided elsewhere says so and leaves the list.
 
 Approve is the **only** write the surface offers: there is no reject and no edit button
 here (the approve-action round removed them; the kernel's `reject`/`edit` roles still
