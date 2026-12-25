@@ -143,7 +143,7 @@ impl Desk {
         let (articles, redirects) = kb::collect_articles(&conn).expect("collect");
         let options = kb::BuildOptions {
             locales: vec!["de".into()],
-            translations: kb::collect_translations(&conn).expect("translations"),
+            translations: kb::collect_translations(&conn).expect("translations").0,
             ..Default::default()
         };
         kb::build_files_ext(&articles, &redirects, None, &options)
@@ -256,7 +256,7 @@ async fn a_published_article_that_is_held_later_leaves_the_public_pages() {
             assert!(!page.contains(SLUG), "{want}: {path}");
         }
         let conn = desk.srv.state.pool.get().expect("conn");
-        assert_eq!(kb::collect_translations(&conn).expect("translations"), []);
+        assert_eq!(kb::collect_translations(&conn).expect("translations").0, []);
         drop(conn);
 
         let (status, said) = desk.ask(article, "retract").await;
@@ -289,14 +289,49 @@ async fn a_redirect_does_not_lead_to_an_article_that_is_held() {
 }
 
 #[tokio::test]
+async fn a_translation_the_screen_holds_is_not_filed() {
+    let _policy = POLICY.lock().await;
+    let desk = Desk::open();
+    let article = desk.published(SLUG);
+    for (title, text) in [(INJECTED, "Aus und an."), ("Drucker", INJECTED)] {
+        let (status, said) = desk.translate(article, title, text).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert_eq!(code(&said), "kcs_translation_quarantined", "{said}");
+        assert_eq!(
+            desk.word("SELECT CAST(COUNT(*) AS TEXT) FROM proposals"),
+            "0"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_translation_the_screen_holds_is_not_approved_until_it_is_edited() {
     let _policy = POLICY.lock().await;
     for (title, text) in [(INJECTED, "Aus und an."), ("Drucker", INJECTED)] {
         let desk = Desk::open();
         let article = desk.published(SLUG);
-        let (status, said) = desk.translate(article, title, text).await;
+        let (status, said) = desk.translate(article, "Drucker", "Aus und an.").await;
         assert_eq!(status, StatusCode::OK, "{said}");
         let proposal = said["proposal_id"].as_i64().expect("the proposal");
+        let edit = async |title: &str, text: &str| {
+            let content = json!({ "knowledge_id": article, "locale": "de", "title": title, "body_md": text, "translator": "alice" });
+            let (status, said) = desk
+                .post(
+                    &format!("/proposals/{proposal}/edit"),
+                    json!({ "content": content.to_string() }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            said["screen_verdict"].clone()
+        };
+        assert_eq!(edit(title, text).await, "quarantine");
+        let (_, queue) = call(&desk.srv, &desk.token, "GET", "/proposals", json!(null)).await;
+        assert!(
+            queue
+                .to_string()
+                .contains(r#""screen_verdict":"quarantine""#),
+            "{queue}"
+        );
 
         let before = desk.word(STANDING);
         let answer = desk.decide(proposal).await;
@@ -310,12 +345,7 @@ async fn a_translation_the_screen_holds_is_not_approved_until_it_is_edited() {
         );
         desk.refused(&before, "kcs_translation_quarantined", answer);
 
-        let better = json!({ "knowledge_id": article, "locale": "de", "title": "Drucker", "body_md": "Aus und an.", "translator": "alice" });
-        let edit = json!({ "content": better.to_string() });
-        let (status, said) = desk
-            .post(&format!("/proposals/{proposal}/edit"), edit)
-            .await;
-        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(edit("Drucker", "Aus und an.").await, "clean");
         let (status, said) = desk.decide(proposal).await;
         assert_eq!(status, StatusCode::OK, "{said}");
         assert!(desk.public()["de/printer-offline.html"].contains("Aus und an."));
@@ -348,10 +378,16 @@ async fn a_policy_that_rejects_files_no_such_translation() {
     unsafe { std::env::set_var("INJECTION_POLICY", "reject") };
     let (status, said) = desk.translate(article, "Drucker", INJECTED).await;
     let clean = desk.translate(article, "Drucker", "Aus und an.").await;
+    let held = json!({ "title": INJECTED, "body_md": "Aus und an." }).to_string();
+    let edited = desk
+        .post("/proposals/1/edit", json!({ "content": held }))
+        .await;
     unsafe { std::env::remove_var("INJECTION_POLICY") };
     assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
     assert_eq!(code(&said), "input_rejected", "{said}");
     assert_eq!(clean.0, StatusCode::OK, "{}", clean.1);
+    assert_eq!(edited.0, StatusCode::BAD_REQUEST, "{}", edited.1);
+    assert_eq!(code(&edited.1), "input_rejected", "{}", edited.1);
     assert_eq!(
         desk.word("SELECT CAST(COUNT(*) AS TEXT) FROM proposals"),
         "1"

@@ -436,7 +436,9 @@ pub struct KbTranslation {
 
 /// Collect APPROVED translations for published articles, sanitized through
 /// the same strict seam as the source articles. Deterministic order.
-pub fn collect_translations(conn: &Connection) -> rusqlite::Result<Vec<KbTranslation>> {
+pub fn collect_translations(
+    conn: &Connection,
+) -> rusqlite::Result<(Vec<KbTranslation>, Vec<ArticleLocale>)> {
     let mut stmt = conn.prepare(
         "SELECT t.knowledge_id, t.locale, t.title, t.body_md
          FROM kcs_translations t JOIN knowledge k ON k.id = t.knowledge_id
@@ -455,19 +457,24 @@ pub fn collect_translations(conn: &Connection) -> rusqlite::Result<Vec<KbTransla
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .filter(|(_, _, title, body)| {
-            crate::screen::screen(body, title) == crate::screen::ScreenResult::Clean
-        })
-        .map(|(id, locale, title, body)| KbTranslation {
+    let mut kept = Vec::new();
+    let mut left_out = Vec::new();
+    for (id, locale, title, body) in rows {
+        if crate::screen::screen(&body, &title) != crate::screen::ScreenResult::Clean {
+            left_out.push((id, locale));
+            continue;
+        }
+        kept.push(KbTranslation {
             knowledge_id: id,
             locale,
             title: sanitize_public(&title),
             body_md: sanitize_public(&body),
-        })
-        .collect())
+        });
+    }
+    Ok((kept, left_out))
 }
+
+pub type ArticleLocale = (i64, String);
 
 fn hreflang_head(
     slug: &str,

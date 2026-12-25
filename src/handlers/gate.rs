@@ -2748,7 +2748,6 @@ pub async fn edit_proposal(
             "input contains suspicious patterns",
         ));
     }
-    let screen_label = crate::screen::screen_verdict_label(screen_res).to_string();
 
     #[cfg(feature = "otel")]
     let principal_lbl = super::recall::principal_label(&principal.0);
@@ -2810,6 +2809,14 @@ pub async fn edit_proposal(
                 "",
                 &row_domain,
             )?;
+
+            let verdict = crate::service::review::proposal_verdict(&kind, &content, "");
+            if verdict == crate::screen::ScreenResult::Reject {
+                return Err(HandlerError::bad_request(
+                    "input_rejected",
+                    "input contains suspicious patterns",
+                ));
+            }
 
             // Re-score the edited content deterministically (the ingest path).
             let embedding = model.encode_one(&content);
@@ -2897,7 +2904,7 @@ pub async fn edit_proposal(
                 conflict_with: new_conflict,
                 salience: new_salience,
                 created_at,
-                screen_verdict: screen_label,
+                screen_verdict: crate::screen::screen_verdict_label(verdict).to_string(),
                 edited_at: Some(now),
                 expires_at,
                 warn_secs,

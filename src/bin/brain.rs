@@ -9531,8 +9531,13 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         ..Default::default()
     };
     if !locales.is_empty() {
-        let translations = brain_server::kb::collect_translations(&conn)
+        let (translations, left_out) = brain_server::kb::collect_translations(&conn)
             .map_err(|e| format!("collect translations: {e}"))?;
+        for (article, locale) in left_out {
+            println!(
+                "translation left out: article {article}, locale {locale}, the screen holds its text"
+            );
+        }
         println!(
             "translations: {} approved across {} locales",
             translations.len(),

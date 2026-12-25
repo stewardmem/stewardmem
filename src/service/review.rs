@@ -162,6 +162,20 @@ pub struct ProposalView {
     pub shared_pending_count: u32,
 }
 
+pub(crate) fn proposal_verdict(
+    kind: &str,
+    content: &str,
+    title: &str,
+) -> crate::screen::ScreenResult {
+    if kind == crate::workflow::kcs::KIND_TRANSLATE
+        && let Ok(filed) = serde_json::from_str::<serde_json::Value>(content)
+    {
+        let text = |field: &str| filed[field].as_str().unwrap_or_default().to_string();
+        return crate::screen::screen(&text("body_md"), &text("title"));
+    }
+    crate::screen::screen(content, title)
+}
+
 /// the review deadline + SLA bands, shared by every
 /// `ProposalView` construction site so the countdown is one definition.
 pub fn proposal_deadline(created_at: i64) -> (i64, i64, i64) {
@@ -267,7 +281,8 @@ pub(crate) fn pending_page(
                 Ok(ProposalView {
                     id: r.get(0)?,
                     kind: r.get(1)?,
-                    screen_verdict: crate::screen::screen_verdict_label(crate::screen::screen(
+                    screen_verdict: crate::screen::screen_verdict_label(proposal_verdict(
+                        &row_kind,
                         &row_content,
                         row_title.as_deref().unwrap_or(""),
                     ))

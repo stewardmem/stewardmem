@@ -50,11 +50,21 @@ pub(crate) async fn post_kcs_translate(
     super::authorize(&principal, crate::auth::Action::Write, "", "global")?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
-    if crate::screen::screen(&body.body_md, &body.title) == crate::screen::ScreenResult::Reject {
-        return Err(HandlerError::bad_request(
-            "input_rejected",
-            "input contains suspicious patterns",
-        ));
+    match crate::screen::screen(&body.body_md, &body.title) {
+        crate::screen::ScreenResult::Clean => {}
+        crate::screen::ScreenResult::Quarantine => {
+            return Err(HandlerError::bad_request(
+                "kcs_translation_quarantined",
+                "the screen holds the title or the text of this translation: change it, then \
+                 file it again",
+            ));
+        }
+        crate::screen::ScreenResult::Reject => {
+            return Err(HandlerError::bad_request(
+                "input_rejected",
+                "input contains suspicious patterns",
+            ));
+        }
     }
     let translator = super::recall::principal_label(&principal);
     let proposal_id = tokio::task::spawn_blocking(move || -> Result<i64, rusqlite::Error> {

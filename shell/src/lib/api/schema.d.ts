@@ -12349,7 +12349,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description translation_invalid (bounds | locale | missing article), or input_rejected when the injection policy is `reject` and the screen holds the title or the text */
+            /** @description translation_invalid (bounds | locale | missing article) · kcs_translation_quarantined when the screen holds the title or the text (nothing is filed: change it, then file it again) · input_rejected for the same text when the injection policy is `reject` */
             400: {
                 headers: {
                     [name: string]: unknown;

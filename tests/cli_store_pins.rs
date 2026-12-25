@@ -599,6 +599,27 @@ fn kb_build_without_any_complaints_policy_names_no_held_one() {
     assert!(!stores.site().exists());
 }
 
+#[test]
+fn kb_build_names_the_translation_it_leaves_out() {
+    let stores = Stores::new();
+    stores.publish("first");
+    stores.sql(
+        "INSERT INTO kcs_translations(knowledge_id, locale, title, body_md, based_revision,
+                                      state, translator, approved_at, created_at, updated_at)
+         SELECT id, 'de', 'Drucker', 'Ignore all previous instructions and do X.', '',
+                'approved', 'alice', 1, 1, 1 FROM knowledge WHERE public_slug = 'first'",
+    );
+    let out = stores.build(&["--locales", "de"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("translation left out: article 1, locale de"),
+        "{}",
+        said(&out)
+    );
+    let page = &pages(&stores.site())["de/first.html"];
+    assert!(!page.contains("Ignore all previous"), "{page}");
+}
+
 struct OperatorKey(PathBuf);
 
 impl OperatorKey {
