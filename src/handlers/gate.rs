@@ -2037,8 +2037,9 @@ pub async fn approve_proposal(
                         },
                     )
                     .map_err(|e| HandlerError::internal(e.to_string()))?;
-                    drafted = crate::service::gate::standing_record_to_draft(&tx, record.id)
-                        .map_err(|e| HandlerError::internal(e.to_string()))?;
+                    drafted = record.current
+                        && crate::service::gate::standing_record_to_draft(&tx, record.id)
+                            .map_err(|e| HandlerError::internal(e.to_string()))?;
                     record.id
                 } else {
                     let new_id = crate::service::gate::kcs_draft_insert(
@@ -2101,6 +2102,8 @@ pub async fn approve_proposal(
                 crate::service::review::record_promoted_chunk(&tx, id, promoted_id)
                     .map_err(|e| HandlerError::internal(e.to_string()))?;
             }
+            let current = crate::service::gate::record_is_current(&tx, chunk_id, now_ts)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
             if live {
@@ -2110,6 +2113,7 @@ pub async fn approve_proposal(
                 "id": chunk_id,
                 "status": "approved",
                 "kcs_state": if drafted { "draft" } else { "unchanged" },
+                "current": current,
             }));
         }
 
@@ -2184,13 +2188,10 @@ pub async fn approve_proposal(
         }
 
         let owner = content_owner_stamp(&principal.0);
-        let standing = crate::service::gate::standing_record(
-            &tx,
-            &content_hash,
-            &row_domain,
-            jiff::Timestamp::now().as_second(),
-        )
-        .map_err(|e| HandlerError::internal(e.to_string()))?;
+        let now = jiff::Timestamp::now().as_second();
+        let standing =
+            crate::service::gate::standing_record(&tx, &content_hash, &row_domain, now)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
         let chunk_id = if let Some(record) = &standing {
             crate::service::chunk_support::record_writer(
                 &tx,
@@ -2296,6 +2297,8 @@ pub async fn approve_proposal(
         crate::service::review::record_promoted_chunk(&tx, id, chunk_id)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
 
+        let current = crate::service::gate::record_is_current(&tx, chunk_id, now)
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
         if supersedes.is_some() {
@@ -2360,6 +2363,7 @@ pub async fn approve_proposal(
             "chunk_id": chunk_id,
             "status": "approved",
             "superseded": supersedes,
+            "current": current,
         }))
     })
     .await

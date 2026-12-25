@@ -265,13 +265,17 @@ pub(crate) fn standing_record(
     else {
         return Ok(None);
     };
-    let current = conn.query_row(
+    let current = record_is_current(conn, id, now)?;
+    Ok(Some(StandingRecord { id, current }))
+}
+
+pub(crate) fn record_is_current(conn: &Connection, id: i64, now: i64) -> Result<bool, GateError> {
+    Ok(conn.query_row(
         "SELECT valid_to IS NULL AND flagged = 0 AND (expires_at IS NULL OR expires_at >= ?2)
            FROM knowledge WHERE id = ?1",
         rusqlite::params![id, now],
         |r| r.get(0),
-    )?;
-    Ok(Some(StandingRecord { id, current }))
+    )?)
 }
 
 pub(crate) fn standing_record_to_draft(conn: &Connection, id: i64) -> Result<bool, GateError> {

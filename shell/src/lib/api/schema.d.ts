@@ -9524,7 +9524,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": {
+                        /** @description Memory and article kinds only. False when the record the answer names is superseded, expired or quarantined, so search does not show it. */
+                        current?: boolean;
+                    };
                 };
             };
             /** @description Proposal content changed since it was displayed (content_digest mismatch) — reload and re-approve. Also when `supersedes` is given and the text already is a record that is superseded, expired or quarantined: nothing is written and the proposal stays pending. */

@@ -2979,7 +2979,11 @@ paths:
             application/json:
               schema:
                 type: object
-                example: {"proposal_id": 42, "chunk_id": 317, "status": "approved", "superseded": null}
+                properties:
+                  current:
+                    type: boolean
+                    description: Memory and article kinds only. False when the record the answer names is superseded, expired or quarantined, so search does not show it.
+                example: {"proposal_id": 42, "chunk_id": 317, "status": "approved", "superseded": null, "current": true}
                 description: 'superseded = the chunk id expired via resolve_supersession in the same tx, or null when none was requested or the text already is that chunk'
         "409":
           description: >
