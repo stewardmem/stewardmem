@@ -29,6 +29,7 @@ were when the round landed — not because the work is still unreleased.
 - **The bug.** A DSAR erasure found saved chats only by searching their text for
   the person's identifier. A chat the person owned that never mentioned it
   stayed in the store. Work entries, targets and check-ins had the same gap.
+  An entry or target that named the person only as its client was missed too.
 - **The fix.** What the person owns is now deleted too: chats with all their
   turns, work entries, and targets with their check-ins. The owner must match
   exactly, so an erasure for one person does not touch what was saved without a

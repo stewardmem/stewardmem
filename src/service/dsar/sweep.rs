@@ -93,12 +93,14 @@ pub(crate) struct SweepReport {
     /// certificate carries.
     pub chat_rows: usize,
     /// Work entries erased with the subject (DS-01 §7): rows the subject
-    /// owns, or whose `text` or `ref` matched the subject pattern. ALSO
+    /// owns, or whose `text`, `ref`, `client` or `link_json` matched the
+    /// subject pattern. ALSO
     /// counted under `dependent_rows` (the same discipline), and part of the
     /// certificate's `work_rows`.
     pub work_entries_deleted: usize,
     /// Targets and check-ins erased with the subject (DS-02 §7): targets
-    /// the subject owns or whose label matched, with ALL their check-ins, plus
+    /// the subject owns or whose label or client matched, with ALL their
+    /// check-ins, plus
     /// check-ins whose note matched (which take their target). ALSO counted
     /// under `dependent_rows`, and part of the certificate's `work_rows`.
     pub work_targets_deleted: usize,
@@ -127,13 +129,15 @@ const WORK_ENTRIES: Owned = Owned {
     table: "work_entries",
     child: None,
     doomed: "SELECT id FROM work_entries
-             WHERE owner = ?1 OR text LIKE ?2 ESCAPE '\\' OR ref LIKE ?2 ESCAPE '\\'",
+             WHERE owner = ?1 OR text LIKE ?2 ESCAPE '\\' OR ref LIKE ?2 ESCAPE '\\'
+                OR client LIKE ?2 ESCAPE '\\' OR link_json LIKE ?2 ESCAPE '\\'",
 };
 /// A check-in carries its target's owner, so the target's match covers it.
 const WORK_TARGETS: Owned = Owned {
     table: "work_targets",
     child: Some(("work_target_checkins", "target_id")),
-    doomed: "SELECT id FROM work_targets WHERE owner = ?1 OR label LIKE ?2 ESCAPE '\\'
+    doomed: "SELECT id FROM work_targets
+             WHERE owner = ?1 OR label LIKE ?2 ESCAPE '\\' OR entry_client LIKE ?2 ESCAPE '\\'
              UNION SELECT target_id FROM work_target_checkins WHERE note LIKE ?2 ESCAPE '\\'",
 };
 
@@ -346,11 +350,13 @@ pub(crate) fn sweep_subject(
     report.chat_rows = CHATS.delete(tx, subject)?;
     report.dependent_rows += report.chat_rows;
     // ── Work entries (DS-01 §7): an entry is a person's own record. It goes
-    // when the subject owns it, or when its `text` or `ref` names them. Erasure
+    // when the subject owns it, or when its `text`, `ref`, `client` or link
+    // names them (a client can be a person). Erasure
     // is DELETE (the decisions record, 2026-12-13: Art. 17 erasure is
     // deletion; the hash-only audit chain is the record that it happened).
     // ── Targets + check-ins (DS-02 §7): a target goes when the subject owns
-    // it, or when its label or a check-in note names them, WITH its check-ins.
+    // it, or when its label, client or a check-in note names them, WITH its
+    // check-ins.
     // Neither hangs off a workflow run, so the hold gate does not apply. Both
     // named counters fold into `dependent_rows` (the .76 discipline).
     report.work_entries_deleted = WORK_ENTRIES.delete(tx, subject)?;
@@ -778,6 +784,58 @@ mod tests {
             (preview.workflow_rows, preview.work_rows),
             (live.workflow_rows, live.work_rows)
         );
+    }
+
+    /// A client can be a person: an entry or target that names the subject only
+    /// as its client, or an entry whose link names them, goes too.
+    #[test]
+    fn work_rows_naming_the_subject_as_client_or_link_go() {
+        let (pool, _tmp) = db();
+        let mut conn = pool.get().unwrap();
+        let subject = "Jane Example";
+        for (seq, client, link) in [
+            (1, "Jane Example", None),
+            (
+                2,
+                "acme",
+                Some(r#"{"type":"ticket","ref":"for Jane Example"}"#),
+            ),
+            (3, "acme", None),
+        ] {
+            conn.execute(
+                "INSERT INTO work_entries(owner, day, kind, text, client, link_json, created_at, updated_at, seq)
+                 VALUES ('bob', '2026-12-19', 'call', 'called back', ?1, ?2, 1, 1, ?3)",
+                rusqlite::params![client, link, seq],
+            )
+            .unwrap();
+        }
+        for client in ["Jane Example", "acme"] {
+            conn.execute(
+                "INSERT INTO work_targets(owner, kind, label, due_day, entry_client, created_at, updated_at)
+                 VALUES ('bob', 'count', 'five calls', '2026-12-20', ?1, 1, 1)",
+                [client],
+            )
+            .unwrap();
+        }
+        let run = |conn: &mut rusqlite::Connection, dry_run| {
+            crate::service::dsar::run_pool(
+                conn, "global", subject, "purge", dry_run, 1_000, true, None, false, "dpo",
+            )
+            .unwrap()
+        };
+        let preview = run(&mut conn, true);
+        let live = run(&mut conn, false);
+        assert_eq!(live.work_rows, 3, "2 entries, 1 target");
+        assert_eq!(preview.work_rows, live.work_rows);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM work_entries"), 1);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM work_targets WHERE entry_client = 'acme'"
+            ),
+            1
+        );
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM work_targets"), 1);
     }
 
     /// `loopback` is the owner every unsigned chat carries. Erasing somebody

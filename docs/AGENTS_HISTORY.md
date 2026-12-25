@@ -16911,6 +16911,9 @@ Found by reading the code, then confirmed by failing tests through `run_pool`.
   purge and the dry run run the same code with a different verb.
 - A check-in is always written with its target's owner, so the target's match
   covers it.
+- The text match also reads `work_entries.client`, `work_entries.link_json` and
+  `work_targets.entry_client`, found by a review after the first commit: a
+  client can be a person.
 - The dry run must not sweep (`openapi.yaml`), so it counts: `count_owned_rows`,
   added to `workflow_rows`. The certificate carries `chat_rows` and `work_rows`.
   The ids are deleted in groups, under SQLite's variable limit.
