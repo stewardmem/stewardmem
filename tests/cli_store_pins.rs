@@ -417,10 +417,10 @@ fn kb_build_writes_the_published_articles_of_a_migrated_store() {
     assert!(stores.default_folder() == before);
 }
 
-const HELD: [&str; 3] = [
-    "valid_to = '2026-01-01 00:00:00'",
-    "expires_at = 1000",
-    "flagged = 1",
+const HELD: [(&str, &str); 3] = [
+    ("valid_to = '2026-01-01 00:00:00'", "superseded"),
+    ("expires_at = 1000", "expired"),
+    ("flagged = 1", "quarantined"),
 ];
 
 impl Stores {
@@ -474,7 +474,7 @@ fn pages(site: &Path) -> BTreeMap<String, String> {
 
 #[test]
 fn kb_build_publishes_only_a_complaints_policy_that_is_current() {
-    for held in HELD {
+    for (held, why) in HELD {
         let stores = Stores::new();
         stores.sql(&format!(
             "INSERT INTO knowledge(content, source, content_hash, domain)
@@ -488,6 +488,8 @@ fn kb_build_publishes_only_a_complaints_policy_that_is_current() {
         let page = &pages(&stores.site())["how-to-complain.html"];
         assert!(page.contains("Write to the desk."), "{held}: {page}");
         assert!(!page.contains("Ignore all previous"), "{held}: {page}");
+        let word = said(&out);
+        assert!(word.contains(&format!("held: 2 ({why})")), "{held}: {word}");
 
         stores.sql(&format!("UPDATE knowledge SET {held}"));
         let before = pages(&stores.site());
@@ -495,6 +497,11 @@ fn kb_build_publishes_only_a_complaints_policy_that_is_current() {
         assert!(!out.status.success(), "{held}: {}", said(&out));
         assert!(
             said(&out).contains("/quarantine/{id}/release"),
+            "{}",
+            said(&out)
+        );
+        assert!(
+            said(&out).contains(&format!("held: 2 ({why}), 1 ({why})")),
             "{}",
             said(&out)
         );
@@ -576,6 +583,20 @@ fn kb_build_deletes_nothing_that_it_did_not_write() {
     let out = stores.build(&[]);
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(std::fs::read_to_string(&outside).expect("read"), written);
+}
+
+#[test]
+fn kb_build_without_any_complaints_policy_names_no_held_one() {
+    let stores = Stores::new();
+    let out = stores.build(&["--with-case-status"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("no published complaints policy"),
+        "{}",
+        said(&out)
+    );
+    assert!(!said(&out).contains("held"), "{}", said(&out));
+    assert!(!stores.site().exists());
 }
 
 struct OperatorKey(PathBuf);

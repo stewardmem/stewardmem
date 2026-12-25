@@ -370,6 +370,8 @@ The public KB is a **generated static artifact**, never a live data path:
 index, sitemap, robots, 404, redirect pages for superseded slugs, and a
 SHA-256 `kb_manifest.json`). A quarantined or expired article gets no page, and
 no redirect leads to one; a translation the screen holds is left out as well.
+`--with-case-status` publishes the newest complaints policy that is current and
+prints which newer ones are held and why.
 Building again into the same folder removes the pages of the last build that
 are no longer part of the site. Only files the last manifest names are removed,
 and only when they still have the digest it gives: when such a page was changed

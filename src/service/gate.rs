@@ -55,6 +55,26 @@ pub(crate) enum ArticleHold {
 }
 
 impl ArticleHold {
+    pub(crate) fn of(superseded: bool, expired: bool, quarantined: bool) -> Option<Self> {
+        if superseded {
+            Some(ArticleHold::Superseded)
+        } else if expired {
+            Some(ArticleHold::Expired)
+        } else if quarantined {
+            Some(ArticleHold::Quarantined)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            ArticleHold::Superseded => "superseded",
+            ArticleHold::Expired => "expired",
+            ArticleHold::Quarantined => "quarantined",
+        }
+    }
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             ArticleHold::Superseded => "kcs_article_superseded",
@@ -90,17 +110,7 @@ pub(crate) fn refuse_held_article(
             "SELECT valid_to IS NOT NULL, COALESCE(expires_at < ?2, 0), flagged != 0
                FROM knowledge WHERE id = ?1",
             rusqlite::params![id, now],
-            |r| {
-                Ok(if r.get(0)? {
-                    Some(ArticleHold::Superseded)
-                } else if r.get(1)? {
-                    Some(ArticleHold::Expired)
-                } else if r.get(2)? {
-                    Some(ArticleHold::Quarantined)
-                } else {
-                    None
-                })
-            },
+            |r| Ok(ArticleHold::of(r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(|e| KcsStateError::Failed(format!("article read failed: {e}")))?

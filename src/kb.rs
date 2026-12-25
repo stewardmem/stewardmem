@@ -13,6 +13,7 @@
 //! strip. Superseded articles emit redirect pages to their survivor, reusing
 //! the existing `supersedes` evidence chain.
 
+use crate::service::gate::ArticleHold;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -133,6 +134,38 @@ fn sections(body: &str) -> Vec<(String, String)> {
     }
     out.retain(|(_, text)| !text.trim().is_empty());
     out
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PolicyPick {
+    pub current: Option<(i64, String)>,
+    pub passed_over: Vec<(i64, &'static str)>,
+}
+
+pub fn pick_complaint_policy(conn: &Connection) -> rusqlite::Result<PolicyPick> {
+    let mut stmt = conn.prepare(
+        "SELECT id, content, valid_to IS NOT NULL, COALESCE(expires_at < unixepoch(), 0),
+                flagged != 0
+           FROM knowledge WHERE source = ?1 ORDER BY id DESC",
+    )?;
+    let mut rows = stmt.query([COMPLAINT_POLICY_SOURCE])?;
+    let mut passed_over = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        match ArticleHold::of(row.get(2)?, row.get(3)?, row.get(4)?) {
+            Some(hold) => passed_over.push((id, hold.word())),
+            None => {
+                return Ok(PolicyPick {
+                    current: Some((id, row.get(1)?)),
+                    passed_over,
+                });
+            }
+        }
+    }
+    Ok(PolicyPick {
+        current: None,
+        passed_over,
+    })
 }
 
 /// Render the published complaints policy into the public how-to-complain
@@ -1454,6 +1487,40 @@ mod tests {
         assert!(dir.join("articles/art.html").exists());
         assert_eq!(n, files.len() + 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_newest_current_complaints_policy_is_picked() {
+        let conn = db();
+        assert_eq!(
+            pick_complaint_policy(&conn).expect("pick"),
+            PolicyPick {
+                current: None,
+                passed_over: vec![]
+            }
+        );
+        for (id, change) in [
+            (1, "flagged = 0"),
+            (2, "expires_at = unixepoch() + 9999"),
+            (3, "valid_to = '2026-01-01 00:00:00'"),
+            (4, "expires_at = 1000"),
+            (5, "flagged = 1"),
+        ] {
+            conn.execute_batch(&format!(
+                "INSERT INTO knowledge(id, content, source, content_hash)
+                 VALUES ({id}, 'policy {id}', 'complaint_policy', 'policy-{id}');
+                 UPDATE knowledge SET {change} WHERE id = {id}"
+            ))
+            .expect("a policy");
+        }
+        let newer = vec![(5, "quarantined"), (4, "expired"), (3, "superseded")];
+        assert_eq!(
+            pick_complaint_policy(&conn).expect("pick"),
+            PolicyPick {
+                current: Some((2, "policy 2".into())),
+                passed_over: newer
+            }
+        );
     }
 
     // ── The public case-status artifact.
