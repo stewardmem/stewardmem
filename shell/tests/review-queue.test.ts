@@ -654,6 +654,35 @@ test('P7 an approval onto a record that is not active says so, and says it after
 	await waitFor(() => expect(said()).toBe('Approved into memory.'), { timeout: 3000 });
 });
 
+test('P7 the first of two approvals is not called approved into memory', async () => {
+	const second = 'Your approval counts. Someone else has to approve this too.';
+	let listed = (): Response => jsonResponse([proposalRow(), proposalRow({ id: 43 })]);
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) =>
+		method === 'POST' ? jsonResponse({ id: 42, status: 'pending_second' }) : listed();
+
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+	approveButton(0).click();
+	await waitFor(() => expect(outcome()).toBe(second), { timeout: 3000 });
+	expect(rowTitles(), 'the proposal still waits').toEqual(titled(42, 43));
+	expect(approveButton(0).disabled).toBe(true);
+	expect(approveButton(1).disabled).toBe(false);
+
+	listed = () => jsonResponse([proposalRow({ id: 43 })]);
+	window.dispatchEvent(new Event('focus'));
+	await waitFor(() => expect(rowTitles()).toEqual(titled(43)));
+	expect(outcome(), 'nobody has to approve a row that left').toBeUndefined();
+
+	cleanup();
+	listed = () => jsonResponse([proposalRow(), proposalRow({ id: 43 })]);
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+	listed = () => jsonResponse({ error: 'forbidden' }, 403);
+	approveButton(0).click();
+	await waitForTestId('review-refused');
+	expect(outcome(), 'the list was not read, the approval still counts').toBe(second);
+});
+
 test('P7 an approval refused for want of the search model says so in words', async () => {
 	responder = async (_url: string, _init: RequestInit | undefined, method: string) =>
 		method === 'POST'
@@ -911,7 +940,7 @@ test('P8 a refusal with a plain reason gives that reason', async () => {
 		kcs_translation_quarantined: 'Not approved: the content check holds this text back.',
 		kcs_article_superseded: 'Not approved: a newer version has replaced this article.',
 		kcs_article_expired: 'Not approved: this article has expired.',
-		quorum_same_principal: 'Your approval already counts. The second one has to come from someone else.'
+		quorum_same_principal: 'Your approval counts. Someone else has to approve this too.'
 	};
 	for (const [code, reason] of Object.entries(reasons)) {
 		await refusedApproval(409, code);

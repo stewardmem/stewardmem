@@ -632,7 +632,7 @@
   "review.approve.held": "Niet goedgekeurd: de inhoudscontrole houdt deze tekst tegen.",
   "review.approve.replaced": "Niet goedgekeurd: een nieuwere versie heeft dit artikel vervangen.",
   "review.approve.expired": "Niet goedgekeurd: dit artikel is verlopen.",
-  "review.approve.second": "Je goedkeuring telt al mee. De tweede moet van iemand anders komen.",
+  "review.approve.second": "Je goedkeuring telt mee. Iemand anders moet dit ook nog goedkeuren.",
   "review.approve.offline": "De kernel was niet bereikbaar: er is niets goedgekeurd.",
   "review.approve.malformed": "Het antwoord van de kernel kon niet worden geverifieerd: er is niets goedgekeurd.",
   "settings.model.heading": "Zoekmodel",
