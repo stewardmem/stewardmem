@@ -83,6 +83,10 @@
 	let approveState = $state<ApproveState | null>(null);
 	let generation = 0;
 
+	function waiting(count: number): string {
+		return count === 1 ? m['review.count_one']() : m['review.count']({ count });
+	}
+
 	function ageLabel(cachedAt: number): string {
 		const minutes = queueAgeMinutes(cachedAt, Math.floor(Date.now() / 1000));
 		if (minutes < 1) return m['review.age.now']();
@@ -362,13 +366,11 @@
 			{/if}
 		</Alert>
 		{#if view.rows.length > 0}
-			<p role="status" data-testid="review-offline-count">
-				{m['review.count']({ count: view.rows.length })}
-			</p>
+			<p role="status" data-testid="review-offline-count">{waiting(view.rows.length)}</p>
 			{@render queueRows(view.rows, false)}
 		{/if}
 	{:else}
-		<p role="status" data-testid="review-count">{m['review.count']({ count: view.rows.length })}</p>
+		<p role="status" data-testid="review-count">{waiting(view.rows.length)}</p>
 		{@render queueRows(view.rows, true)}
 	{/if}
 </div>

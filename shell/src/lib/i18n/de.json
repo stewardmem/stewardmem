@@ -372,6 +372,7 @@
   "review.loading": "Prüfwarteschlange wird gelesen…",
   "review.empty": "Der Kernel meldet keine Vorschläge, die auf Prüfung warten.",
   "review.count": "{count} Vorschläge warten auf Prüfung.",
+  "review.count_one": "1 Vorschlag wartet auf Prüfung.",
   "review.retry": "Erneut versuchen",
   "review.malformed": "Der Kernel hat eine Prüfwarteschlange zurückgegeben, die diese App nicht prüfen konnte.",
   "review.refused.title": "Die Prüfwarteschlange wurde abgelehnt.",

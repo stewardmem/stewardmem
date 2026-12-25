@@ -372,6 +372,7 @@
   "review.loading": "Leyendo la cola de revisión…",
   "review.empty": "El kernel informa de que no hay propuestas pendientes de revisión.",
   "review.count": "{count} propuestas están pendientes de revisión.",
+  "review.count_one": "1 propuesta está pendiente de revisión.",
   "review.retry": "Reintentar",
   "review.malformed": "El kernel devolvió una cola de revisión que esta aplicación no pudo verificar.",
   "review.refused.title": "La cola de revisión fue rechazada.",

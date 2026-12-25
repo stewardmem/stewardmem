@@ -372,6 +372,7 @@
   "review.loading": "Lecture de la file d’attente de relecture…",
   "review.empty": "Le noyau ne signale aucune proposition en attente de relecture.",
   "review.count": "{count} propositions sont en attente de relecture.",
+  "review.count_one": "1 proposition est en attente de relecture.",
   "review.retry": "Réessayer",
   "review.malformed": "Le noyau a renvoyé une file d’attente de relecture que cette application n’a pas pu vérifier.",
   "review.refused.title": "La file d’attente de relecture a été refusée.",

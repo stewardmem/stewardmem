@@ -197,6 +197,25 @@ test('P1 the queue renders the pending rows with the digest visible', async () =
 	expect(query.get('limit')).toBe('50');
 });
 
+test('P1 one waiting proposal is counted in the singular, online and offline', async () => {
+	responder = async () => jsonResponse([proposalRow()]);
+	await renderRoute();
+	await waitForTestId('review-count');
+	expect(screen.getByTestId('review-count').textContent).toBe('1 proposal is waiting for review.');
+	cleanup();
+	responder = async () => {
+		throw new TypeError('fetch failed');
+	};
+	await renderRoute();
+	await waitForTestId('review-offline-count');
+	expect(screen.getByTestId('review-offline-count').textContent).toBe('1 proposal is waiting for review.');
+	cleanup();
+	responder = async () => jsonResponse([proposalRow(), proposalRow({ id: 43 })]);
+	await renderRoute();
+	await waitForTestId('review-count');
+	expect(screen.getByTestId('review-count').textContent).toBe('2 proposals are waiting for review.');
+});
+
 test('P1 a quarantined row is visibly marked', async () => {
 	responder = async () => jsonResponse([proposalRow({ screen_verdict: 'quarantine' })]);
 	await renderRoute();

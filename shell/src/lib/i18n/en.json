@@ -372,6 +372,7 @@
   "review.loading": "Reading the review queue…",
   "review.empty": "The kernel reports no proposals waiting for review.",
   "review.count": "{count} proposals are waiting for review.",
+  "review.count_one": "1 proposal is waiting for review.",
   "review.retry": "Try again",
   "review.malformed": "The kernel returned a review queue this app could not verify.",
   "review.refused.title": "The review queue was refused.",

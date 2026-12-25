@@ -372,6 +372,7 @@
   "review.loading": "De revisierij wordt gelezen…",
   "review.empty": "De kernel meldt geen voorstellen die op beoordeling wachten.",
   "review.count": "{count} voorstellen wachten op beoordeling.",
+  "review.count_one": "1 voorstel wacht op beoordeling.",
   "review.retry": "Opnieuw proberen",
   "review.malformed": "De kernel gaf een revisierij terug die deze app niet kon verifiëren.",
   "review.refused.title": "De revisierij is geweigerd.",
