@@ -1134,7 +1134,9 @@ fn the_copy_goes_on_with_a_kernel_on_another_port_and_with_another_token() {
     let ((before, first), (after, second)) = (refuses(), refuses());
     let streams: &'static Streams = Box::leak(Box::new(Streams::new()));
     let ticket = Ticket::now(streams);
+    let (told, tells) = std::sync::mpsc::channel();
     let runs = |port, bearer: &str| {
+        let told = told.clone();
         let kernel = Kernel {
             port,
             bearer: external(bearer),
@@ -1145,6 +1147,7 @@ fn the_copy_goes_on_with_a_kernel_on_another_port_and_with_another_token() {
             Dirs::under(&base.join("data")),
             Gate::new(ticket, |_| true),
             false,
+            move || told.send(()).expect("told"),
         );
     };
     let asked = |seen: &Mutex<Vec<String>>, bearer: &str| {
@@ -1165,25 +1168,81 @@ fn the_copy_goes_on_with_a_kernel_on_another_port_and_with_another_token() {
     assert!(asked(&second, "one"), "another port");
     runs(after, "two");
     assert!(asked(&second, "two"), "another token");
+    assert!(tells.try_recv().is_err(), "a refused sync is not told");
     streams.stop();
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn the_page_is_told_of_a_sync_that_had_nothing_to_write() {
+    static COPY: Seat = Seat::empty();
+    let base = scratch("told");
+    let root = folder(&base, "Copy");
+    let dirs = Dirs::under(&base.join("data"));
+    save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
+    fs::create_dir_all(&dirs.ledger).expect("ledger");
+    fs::write(dirs.ledger.join(format!("{OLD}.grant")), &root).expect("the note");
+    let grant = serde_json::json!({ "id": OLD, "root": root, "kind": "export", "via": "panel" });
+    let ok = || "200 OK".to_string();
+    let (port, seen) = stub(vec![
+        (
+            "/grants?kind=export",
+            ok(),
+            serde_json::json!({ "grants": [grant] }).to_string(),
+        ),
+        (
+            "/ump/manifest?cursor=0&limit=1000",
+            ok(),
+            r#"{"ids":[],"withheld":0,"next_cursor":null}"#.to_string(),
+        ),
+    ]);
+    let streams: &'static Streams = Box::leak(Box::new(Streams::new()));
+    let (told, tells) = std::sync::mpsc::channel();
+    let index = dirs.index.clone();
+    copy_on(
+        &COPY,
+        Kernel {
+            port,
+            bearer: external("one"),
+        },
+        dirs,
+        Gate::new(Ticket::now(streams), |_| true),
+        false,
+        move || {
+            let synced = load(&index).ok().flatten().and_then(|index| index.last);
+            told.send(synced.is_some()).ok();
+        },
+    );
+    let heard = tells.recv_timeout(Duration::from_secs(20));
+    streams.stop();
+    assert_eq!(heard, Ok(true), "told once the time is on disk");
+    let heads = seen.lock().expect("heads").clone();
+    assert!(
+        heads.iter().all(|head| !head.starts_with("POST ")),
+        "no job is reported for it: {heads:?}"
+    );
     fs::remove_dir_all(&base).ok();
 }
 
 #[test]
 fn a_new_token_reaches_what_follows_the_kernel() {
     let lib = include_str!("lib.rs");
-    for name in [
-        "async fn rotate_kernel(",
-        "async fn kernel_heal_credential(",
+    for (name, changed, followed) in [
+        (
+            "async fn rotate_kernel(",
+            "keep()?",
+            "jobs::settle_token(ticket, port, tries, Some(&bearer), || rejoin_jobs(&app))",
+        ),
+        (
+            "async fn kernel_heal_credential(",
+            "heal_running(",
+            "jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));",
+        ),
     ] {
         let body = lib.split_once(name).expect(name).1;
         let body = body.split_once("\n}\n").expect("its end").0;
-        let changed = body
-            .find("rotate_running_auth(")
-            .or(body.find("heal_running("));
-        let followed =
-            body.find("jobs::follow_new_token(build_channel(), move || rejoin_jobs(&app));");
-        assert!(changed.is_some() && changed < followed, "{name}");
+        let changed = body.find(changed);
+        assert!(changed.is_some() && changed < body.find(followed), "{name}");
     }
 }
 

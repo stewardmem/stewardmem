@@ -36,7 +36,7 @@
 //!   that fails leaves the machine exactly as it stood.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -56,7 +56,9 @@ pub enum HealSkip {
     NotRegularFile,
     /// The file is group/world-readable: the mode law refuses the READ, not
     /// the heal. Named so the operator can fix the mode.
-    InsecureMode { mode: u32 },
+    InsecureMode {
+        mode: u32,
+    },
     /// The file could not be read (permissions, I/O).
     Unreadable,
     /// The file holds no token at all.
@@ -67,6 +69,7 @@ pub enum HealSkip {
     /// The candidate is byte-identical to the bearer the kernel just
     /// rejected; adopting it again cannot heal anything.
     AlreadyRejected,
+    OlderThanSaved,
     /// The candidate was PROVEN against the kernel — but the keychain write
     /// failed. The machine is unchanged; the fact is named.
     KeychainRefused,
@@ -83,6 +86,7 @@ impl HealSkip {
             Self::Empty => "empty",
             Self::NotWireSafe => "not_wire_safe",
             Self::AlreadyRejected => "already_rejected",
+            Self::OlderThanSaved => "older_than_saved",
             Self::KeychainRefused => "keychain_refused",
         }
     }
@@ -168,14 +172,22 @@ pub fn read_candidate(path: &Path) -> Result<String, HealSkip> {
     first_wire_safe_token(&text).ok_or(HealSkip::NotWireSafe)
 }
 
+fn older_than(path: &Path, saved_at: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|file| file.modified())
+        .is_ok_and(|written| written < saved_at)
+}
+
 /// The self-heal, pure and injected: the probe and the keychain write arrive
 /// as functions so every pin drives this without a real kernel or keychain.
 ///
 /// Order is the law: diagnose FIRST (a working wire is never touched), then
 /// per candidate — read under the mode law, skip the fragment the kernel
-/// just rejected, PROVE against the live kernel, and only then write.
+/// just rejected and any file older than the token a person saved, PROVE
+/// against the live kernel, and only then write.
 pub fn heal(
     current_bearer: Option<&str>,
+    saved_at: Option<SystemTime>,
     candidates: &[PathBuf],
     probe: &ProveFn<'_>,
     keychain_write: &mut dyn FnMut(&str) -> Result<(), ()>,
@@ -208,6 +220,10 @@ pub fn heal(
         };
         if Some(token.as_str()) == current_bearer {
             tried.push((path.clone(), HealSkip::AlreadyRejected));
+            continue;
+        }
+        if saved_at.is_some_and(|saved| older_than(path, saved)) {
+            tried.push((path.clone(), HealSkip::OlderThanSaved));
             continue;
         }
         match probe(&token) {
@@ -321,6 +337,7 @@ pub fn heal_running(
     service_root: &Path,
     home: &Path,
     current_bearer: Option<&str>,
+    saved_at: Option<SystemTime>,
 ) -> HealDto {
     let candidates = candidate_paths(data_root, service_root, home);
     let probe = |bearer: &str| -> WireOutcome {
@@ -335,6 +352,12 @@ pub fn heal_running(
     };
     let mut keychain_write =
         |token: &str| -> Result<(), ()> { crate::token::write_platform(token).map_err(|_| ()) };
-    let report = heal(current_bearer, &candidates, &probe, &mut keychain_write);
+    let report = heal(
+        current_bearer,
+        saved_at,
+        &candidates,
+        &probe,
+        &mut keychain_write,
+    );
     HealDto::from_report(&report)
 }

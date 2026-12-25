@@ -139,6 +139,13 @@ clear one: **New token** has the app make one, keep it in the keychain and hand
 it to its kernel in place of the last, and a token sent by the page is refused
 with `token_from_page_refused`.
 
+A new token goes to the login keychain and to the `auth-token` of the kernel
+that runs: the one under `kernel/` when the app starts it, the one under
+`service/` for the background service. For a kernel you run yourself it goes to
+the `AUTH_TOKEN_FILE` its LaunchAgent declares, when that agent listens on the
+port you named. "The running kernel uses it now" is said only once that kernel
+has accepted the token.
+
 ## Languages and accessibility
 
 Five locales ship with a parity gate (a missing key in one catalog fails
@@ -226,6 +233,16 @@ the agent again. launchd sends SIGKILL 5 s after SIGTERM for this plist. On
 SIGTERM the kernel ends every open stream (the job, alert and subscribe
 streams, chat and coding answers) so it drains and checkpoints its store
 inside that window.
+
+A kernel the app starts itself ends when that app is gone, also after a crash
+or a forced quit: the app names itself in `BRAIN_PARENT_PID`, and the kernel
+looks twice a second whether it is still that process's child. It then closes
+its store as on SIGTERM, within five seconds. When the app is opened again
+meanwhile, it waits up to 8 s for a kernel that proves this app's own key and
+is not its child, and then starts its own. A kernel that stays longer, such as
+one a version before this rule left behind, is used as it is, but the streams
+for progress, the folder copy and the system surfaces stay closed. The
+background service is never told a parent.
 
 The start check reads `/health` with a 300 ms window and asks a silent port
 three times. An answer the window cut off counts as silence. A port that
@@ -410,8 +427,9 @@ that stream (a dropped event is healed by the manifest), and once an hour.
 The stream reconnects after one second, doubling to thirty; a `revoked`
 frame ends it. After a restart on another port the copy goes on with the kernel
 that runs now and syncs at once, and after a new token as soon as the kernel
-accepts it (**What StewardMem is doing**). Once the copy is stopped, the loop ends
-at its next wake.
+accepts it (**What StewardMem is doing**). After every sync, also one with
+nothing to write, the page is told (`mirror://synced`) and its "last synced"
+line follows. Once the copy is stopped, the loop ends at its next wake.
 
 Both bundles declare Markdown (`net.daringfireball.markdown`, `.md`) with
 the role Viewer and the rank Alternate: StewardMem is offered under Open
@@ -760,7 +778,11 @@ frame; then a second line names why (`job_stream_unauthorized`, for
 example). A refusal holds until the streams start anew. After a token is saved,
 rotated or healed the core asks the kernel once a second, at most twelve times,
 whether it accepts that token, because the kernel looks at its token file every
-five seconds. Then it ends every stream and opens them again. Before every reconnect, and before each timed sync of the records
+five seconds. Then it ends every stream and opens them again. The page hears
+that a token was saved only after that answer; then it drops the bearer it held
+and reads everything again. A repair waits while a token is being saved, and
+never takes a token from a file older than the one a person saved
+(`older_than_saved`). Before every reconnect, and before each timed sync of the records
 mirror and the Spotlight index, the core checks who holds the port: in the
 service posture the listener's pid must be the agent's pid in `launchctl
 list`, in the app posture the app's own child; an external kernel is the

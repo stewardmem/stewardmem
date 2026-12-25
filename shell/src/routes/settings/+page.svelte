@@ -11,6 +11,7 @@
 	import { m } from '$paraglide/messages.js';
 	import { settingsSections } from '#lib/extensions/registry.js';
 	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
+	import { currentCredentialEpoch } from '#lib/shell/frame.svelte.js';
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -32,11 +33,17 @@
 	let kernelVersion = $state<string | null>(null);
 	let appVersion = $state<string | null>(null);
 
+	async function readVersion(): Promise<void> {
+		const read = await fetchKernelFacts();
+		if (read.kind === 'ok') kernelVersion = read.facts.version;
+	}
+
+	$effect(() => {
+		void currentCredentialEpoch();
+		void readVersion();
+	});
+
 	onMount(() => {
-		void (async () => {
-			const read = await fetchKernelFacts();
-			if (read.kind === 'ok') kernelVersion = read.facts.version;
-		})();
 		if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
 			void (async () => {
 				const { getVersion } = await import('@tauri-apps/api/app');

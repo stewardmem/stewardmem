@@ -528,33 +528,64 @@ pub(crate) fn release(state: &JobStream, ticket: &Ticket, refused: bool) {
 pub(crate) const TOKEN_TRIES: usize = 12;
 const TOKEN_PAUSE: Duration = Duration::from_secs(1);
 
-pub(crate) fn taken_up(
-    ticket: &Ticket,
-    mut accepts: impl FnMut() -> bool,
-    mut pause: impl FnMut(Duration),
-) -> bool {
-    for _ in 0..TOKEN_TRIES {
-        if ticket.stopped() || accepts() {
-            break;
-        }
-        pause(TOKEN_PAUSE);
-    }
-    !ticket.stopped()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uptake {
+    Accepted,
+    Refused,
+    Absent,
+    Stopped,
 }
 
+pub(crate) fn taken_up(
+    ticket: &Ticket,
+    tries: usize,
+    mut accepts: impl FnMut() -> bool,
+    mut pause: impl FnMut(Duration),
+) -> Uptake {
+    for tried in 0..tries {
+        if tried > 0 {
+            pause(TOKEN_PAUSE);
+        }
+        let accepted = !ticket.stopped() && accepts();
+        if ticket.stopped() {
+            return Uptake::Stopped;
+        }
+        if accepted {
+            return Uptake::Accepted;
+        }
+    }
+    Uptake::Refused
+}
+
+pub(crate) fn settle_token(
+    ticket: Ticket,
+    port: Option<u16>,
+    tries: usize,
+    bearer: Option<&Bearer>,
+    rejoin: impl FnOnce(),
+) -> Uptake {
+    let timeout = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
+    let uptake = match port {
+        Some(port) if sidecar::probe(port, timeout) != sidecar::ProbeOutcome::NotRunning => {
+            let accepts = || sidecar::kernel_accepts_bearer(port, timeout, bearer);
+            taken_up(&ticket, tries, accepts, std::thread::sleep)
+        }
+        _ => Uptake::Absent,
+    };
+    if uptake != Uptake::Stopped {
+        ticket.streams.stop();
+        rejoin();
+    }
+    uptake
+}
+
+#[cfg(not(feature = "mas"))]
 pub(crate) fn follow_new_token(channel: &str, rejoin: impl FnOnce() + Send + 'static) {
     let ticket = Ticket::now(&STREAMS);
     let port = dial_port(channel, sidecar::active_port());
     std::thread::spawn(move || {
-        let timeout = Duration::from_millis(sidecar::PROBE_TIMEOUT_MS);
-        let accepts = || {
-            let bearer = sidecar::own_bearer();
-            port.is_some_and(|port| sidecar::kernel_accepts_bearer(port, timeout, bearer.as_ref()))
-        };
-        if taken_up(&ticket, accepts, std::thread::sleep) {
-            stop_streams();
-            rejoin();
-        }
+        let bearer = sidecar::own_bearer();
+        settle_token(ticket, port, TOKEN_TRIES, bearer.as_ref(), rejoin)
     });
 }
 

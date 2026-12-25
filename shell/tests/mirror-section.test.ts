@@ -12,7 +12,15 @@ const core = vi.hoisted(() => ({
 	calls: [] as string[],
 	stopped: { removed: 0, left: 0 },
 	chosen: null as Status | null,
-	refusal: null as string | null
+	refusal: null as string | null,
+	heard: new Map<string, () => void>()
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+	listen: vi.fn(async (event: string, act: () => void) => {
+		core.heard.set(event, act);
+		return () => core.heard.delete(event);
+	})
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -68,6 +76,7 @@ beforeEach(() => {
 	core.stopped = { removed: 0, left: 0 };
 	core.chosen = null;
 	core.refusal = null;
+	core.heard.clear();
 });
 
 describe('keep a copy of my records as files', () => {
@@ -101,6 +110,21 @@ describe('keep a copy of my records as files', () => {
 		core.status = kept(10, { at: AT, withheld: 0, unwritten: 3 });
 		render(MirrorSection);
 		expect(await screen.findByText('settings.mirror.unwritten 3')).toBeTruthy();
+	});
+
+	test('the_line_follows_every_sync_also_one_with_nothing_to_write', async () => {
+		core.status = kept(10, { at: AT, withheld: 0, unwritten: 0 });
+		const page = render(MirrorSection);
+		const line = await screen.findByTestId('settings-mirror-line');
+		const at = (seconds: number) =>
+			new Date(seconds * 1000).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' });
+		expect(line.textContent).toContain(at(AT));
+
+		core.status = kept(10, { at: AT + 600, withheld: 0, unwritten: 0 });
+		core.heard.get('mirror://synced')?.();
+		await vi.waitFor(() => expect(line.textContent).toContain(at(AT + 600)));
+		page.unmount();
+		expect(core.heard.size, 'a closed page hears nothing').toBe(0);
 	});
 
 	test('choosing_a_folder_shows_it_and_a_refusal_is_named', async () => {

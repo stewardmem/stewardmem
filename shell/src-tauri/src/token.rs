@@ -10,6 +10,9 @@
 //! No test constructs the Apple store or touches the login keychain.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(not(feature = "mas"))]
+use std::time::SystemTime;
 
 use keyring_core::{CredentialStore, Error as KeyringError};
 use sha2::{Digest, Sha256};
@@ -138,6 +141,19 @@ pub(crate) fn set_by_person(config: &Path, token: Option<&str>) -> bool {
     noted
         .zip(token)
         .is_some_and(|(noted, token)| noted["set"] == mark_of(token))
+}
+
+#[cfg(not(feature = "mas"))]
+pub(crate) fn saved_at(config: &Path, token: Option<&str>) -> Option<SystemTime> {
+    set_by_person(config, token)
+        .then(|| std::fs::metadata(config.join(SET_FILE)).and_then(|note| note.modified()))
+        .and_then(Result::ok)
+}
+
+static TURN: Mutex<()> = Mutex::new(());
+
+pub(crate) fn turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn normalize(token: String) -> Result<String, TokenError> {

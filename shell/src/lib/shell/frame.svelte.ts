@@ -39,8 +39,8 @@ export function currentConversationEpoch(): number {
 
 /**
  * The credential epoch (M3-f, moved from the frame's inline effect): the
- * settings token section NOTES a credential change here and the frame
- * re-runs its three glance reads on it. A credential change is the one
+ * settings token section and the credential repair NOTE a change here and the
+ * frame re-runs its glance reads on it. A credential change is the one
  * moment the facts can go from refused to answered (or back) — measured
  * 2026-10-24: a token saved over a stale one left the sidebar reading
  * "integrity not verified" until relaunch. A finished run-mode switch is

@@ -47,14 +47,26 @@ fn d1_plist_path(home: &Path) -> PathBuf {
 /// reader applies. `None` when there is no operator install or the plist
 /// declares no token file.
 pub fn operator_auth_token_file(home: &Path) -> Option<PathBuf> {
+    operator_declares(home, "AUTH_TOKEN_FILE").map(PathBuf::from)
+}
+
+pub fn operator_token_file_on(home: &Path, port: u16) -> Option<PathBuf> {
+    let listens = operator_declares(home, "BIND_PORT")
+        .map_or(Some(sidecar::PORT), |told| told.trim().parse().ok());
+    (listens == Some(port))
+        .then(|| operator_auth_token_file(home))
+        .flatten()
+}
+
+fn operator_declares(home: &Path, name: &str) -> Option<String> {
     let value = plist::Value::from_file(d1_plist_path(home)).ok()?;
     value
         .as_dictionary()?
         .get("EnvironmentVariables")?
         .as_dictionary()?
-        .get("AUTH_TOKEN_FILE")?
+        .get(name)?
         .as_string()
-        .map(PathBuf::from)
+        .map(str::to_string)
 }
 
 /// The OpenClaw config the D2 card reads (the measured path).

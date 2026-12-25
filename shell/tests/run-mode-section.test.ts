@@ -8,6 +8,7 @@ const bridge = vi.hoisted(() => ({
 	install: { outcome: 'installed' } as unknown,
 	uninstall: {} as unknown,
 	detect: [] as unknown[],
+	detected: null as Promise<void> | null,
 	reconcileFails: false,
 	status: { state: 'ready' } as unknown,
 	starts: [{ state: 'started', consentGranted: true }] as unknown[],
@@ -65,6 +66,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'detect_cards') {
 			const next = bridge.detect.length > 1 ? bridge.detect.shift() : bridge.detect[0];
 			if (next === undefined) throw new Error('no cards here');
+			await bridge.detected;
 			return next;
 		}
 		throw new Error(`unexpected command ${command}`);
@@ -94,6 +96,7 @@ beforeEach(() => {
 	bridge.install = { outcome: 'installed' };
 	bridge.uninstall = { outcome: 'uninstalled', removed: [], offered: [], residue: [] };
 	bridge.detect = [];
+	bridge.detected = null;
 	bridge.reconcileFails = false;
 	bridge.status = { state: 'ready' };
 	bridge.starts = [{ state: 'started', consentGranted: true }];
@@ -287,6 +290,59 @@ test('a_service_still_starting_is_installed_and_named_as_starting', async () => 
 	const outcome = await screen.findByTestId('settings-runmode-outcome');
 	expect(outcome.textContent).toContain('still starting');
 	expect(screen.getByTestId('settings-runmode-current').textContent).toContain('Background service');
+});
+
+test('the_choices_and_apply_stay_where_they_are', async () => {
+	bridge.detect = [report(true), report(false)];
+	let told = () => {};
+	bridge.detected = new Promise((resolve) => (told = resolve));
+	const user = userEvent.setup();
+	render(RunModeSection);
+	const section = await screen.findByTestId('settings-runmode');
+	await user.click(screen.getByText('Change'));
+	const apply = screen.getByRole('button', { name: 'Apply' });
+	const above = () =>
+		[...section.querySelectorAll('*')]
+			.filter((part) => !part.contains(apply))
+			.filter((part) => part.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING)
+			.map((part) => `${part.tagName} ${part.getAttribute('data-testid') ?? ''} ${part.textContent}`);
+	const opened = above();
+	expect(opened.length).toBeGreaterThan(10);
+
+	told();
+	const box = await screen.findByTestId('detection-card-kernel');
+	expect(above(), 'the box about a running kernel').toEqual(opened);
+	for (const value of ['service', 'external', 'app']) {
+		await user.click(screen.getByTestId(`settings-runmode-${value}`));
+		expect(above(), value).toEqual(opened);
+	}
+	await user.click(screen.getByTestId('settings-runmode-external'));
+	await user.click(apply);
+	expect(await screen.findByRole('alert')).toBeTruthy();
+	expect(above(), 'a refused address').toEqual(opened);
+
+	let again = () => {};
+	bridge.detected = new Promise((resolve) => (again = resolve));
+	await user.click(screen.getByTestId('settings-runmode-service'));
+	await user.click(apply);
+	await screen.findByTestId('settings-runmode-outcome');
+	await vi.waitFor(() => expect(bridge.calls.filter((call) => call === 'detect_cards')).toHaveLength(2));
+	expect(box.isConnected, 'the box stays until the new report is there').toBe(true);
+	again();
+	await vi.waitFor(() => expect(screen.queryByTestId('detection-card-kernel')).toBeNull());
+});
+
+test('the_address_can_be_typed_only_for_your_own_kernel', async () => {
+	const user = await choose('service');
+	const address = screen.getByTestId('settings-runmode-url') as HTMLInputElement;
+	expect(address.disabled).toBe(true);
+	await user.click(screen.getByTestId('settings-runmode-external'));
+	expect(address.disabled).toBe(false);
+	await user.type(address, 'http://127.0.0.1:9000');
+	await user.click(screen.getByRole('button', { name: 'Apply' }));
+	expect((await screen.findByTestId('settings-runmode-outcome')).textContent).toContain(
+		'http://127.0.0.1:9000'
+	);
 });
 
 test('the_detection_is_read_again_after_uninstall', async () => {
