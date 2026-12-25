@@ -140,12 +140,12 @@ when a new delete forgets the graph.
 ## The ceiling
 
 - **Saved chats are copies.** Deleting a source does not touch chat answers
-  already given, and those can quote it. A DSAR erasure removes chats whose label
-  or text contains the exact identifier entered. It does not look at who owns the
-  chat, so it misses a person's own chats when the identifier is not in them, and
-  any chat that uses only another name for them. `/purge` by owner does not touch
-  chats. This is the nearest thing here to the paper's summary leak. We read it in
-  the code and have not measured it.
+  already given, and those can quote it. A DSAR erasure removes the chats the
+  person owns, and any other chat whose label or text contains the exact
+  identifier entered. It misses somebody else's chat that uses only another name
+  for them, and `/purge` by owner does not touch chats. This is the nearest thing
+  here to the paper's summary leak. We read it in the code and have not measured
+  it.
 - **What was never recorded cannot be recovered by the store itself.** Duplicates
   skipped before the upgrade left no trace, as the paper's recovery check would
   predict. Sending an ordinary text again records its sender. Sending a PDF again
