@@ -160,7 +160,7 @@ export async function forgetRecord(request: unknown, deps: ForgetDeps): Promise<
 		return {
 			state: 'unavailable',
 			status: 0,
-			detail: `the forget transport failed: ${reasonOf(error)}`
+			detail: reasonOf(error)
 		};
 	}
 

@@ -227,7 +227,7 @@
 						<th scope="col" class="px-3 py-2 text-start">{m["decisions.list.id"]()}</th>
 						<th scope="col" class="px-3 py-2 text-start">{m["decisions.list.run_id"]()}</th>
 						<th scope="col" class="px-3 py-2 text-start">{m["decisions.list.pipeline"]()}</th>
-						<th scope="col" class="px-3 py-2 text-start">Mode</th>
+						<th scope="col" class="px-3 py-2 text-start">{m["decisions.detail.mode"]()}</th>
 						<th scope="col" class="px-3 py-2 text-start">{m["decisions.list.config_hash"]()}</th>
 						<th scope="col" class="px-3 py-2 text-start">{m["decisions.list.created"]()}</th>
 						<th scope="col" class="px-3 py-2 text-start">{m["decisions.list.stages"]()}</th>

@@ -171,7 +171,7 @@
 		const band = confidenceWord(score);
 		return m['memory.badge.score']({
 			score: score.toFixed(3),
-			word: band.kind === 'word' ? band.word : '—'
+			word: band.kind === 'word' ? m[`memory.band.${band.word}`]() : '—'
 		});
 	}
 

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { overwriteGetLocale } from '$paraglide/runtime.js';
 
 const pageState: { params: Record<string, string> } = { params: {} };
 vi.mock('$app/state', () => ({ page: pageState }));
@@ -294,6 +295,41 @@ describe('Decision Explorer surfaces', () => {
 		expect(report.textContent).toContain('false');
 		expect(report.textContent).toContain('normalize');
 		expect(report.textContent).not.toMatch(/promot|approve|pass\/fail/i);
+	});
+
+	test('decision_page_in_dutch_shows_no_english_word_of_its_own', async () => {
+		overwriteGetLocale(() => 'nl');
+		try {
+			pageState.params = { id: '42' };
+			const run = fixture();
+			responder = async (url, _init, method) =>
+				new Response(
+					JSON.stringify(url.includes('/replay-diff') && method === 'POST' ? replayBody() : run),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			const user = userEvent.setup();
+			await renderRoute('/decisions/42');
+			await waitForTestId('decision-replay');
+			expect(screen.getByTestId('decision-context-table').textContent).toContain('— / onvertrouwd');
+			const kinds = [...screen.getByTestId('replay-question-kind').querySelectorAll('option')];
+			expect(kinds.map((kind) => [kind.value, kind.textContent])).toEqual([
+				['', '—'],
+				['choice', 'Keuze'],
+				['score', 'Score'],
+				['noul', 'Ja of nee']
+			]);
+			await setValue('replay-config', '{"pipeline_id":"synthetic"}');
+			await setValue('replay-rules', '{"model_id":"synthetic"}');
+			await setValue('replay-request-id', 'synthetic-request');
+			await setValue('replay-question-ids', 'needs_human');
+			await setValue('replay-query', 'synthetic operator query');
+			await user.click(screen.getByTestId('replay-submit'));
+			await waitForTestId('decision-replay-report');
+			const said = [...screen.getByTestId('decision-replay-report').querySelectorAll('dd')];
+			expect(said.map((value) => value.textContent)).toEqual(['waar', 'onwaar', 'onwaar']);
+		} finally {
+			overwriteGetLocale(() => 'en');
+		}
 	});
 
 	test('decision_replay_does_not_change_the_trace', async () => {

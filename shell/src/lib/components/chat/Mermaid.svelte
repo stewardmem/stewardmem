@@ -29,6 +29,7 @@
 	 * this component renders the "diagram pending" placeholder then, never
 	 * a premature (half-source) render.
 	 */
+	import { m } from '$paraglide/messages.js';
 	import { reasonOf } from '#lib/reason.js';
 
 	type MermaidApi = typeof import('mermaid').default;
@@ -97,7 +98,7 @@
 		class="rounded-lg border border-border/60 bg-surface-2/50 p-3 text-xs text-muted-foreground"
 		data-testid="mermaid-pending"
 	>
-		diagram pending — the stream is still growing
+		{m['chat.diagram.pending']()}
 	</div>
 {:else if svgHtml !== null}
 	<div
@@ -111,10 +112,10 @@
 		class="grid gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-sm"
 		data-testid="mermaid-error"
 	>
-		<p class="font-semibold text-destructive">diagram failed to render</p>
+		<p class="font-semibold text-destructive">{m['chat.diagram.failed']()}</p>
 		<p class="text-xs text-muted-foreground">{errorText}</p>
 		<details>
-			<summary class="cursor-pointer text-xs text-muted-foreground">diagram source</summary>
+			<summary class="cursor-pointer text-xs text-muted-foreground">{m['chat.diagram.source']()}</summary>
 			<pre class="overflow-x-auto whitespace-pre-wrap text-xs">{source}</pre>
 		</details>
 	</div>

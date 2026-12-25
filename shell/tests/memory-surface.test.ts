@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { overwriteGetLocale } from '$paraglide/runtime.js';
 import { currentStatusContext, recordKernelFacts } from '../src/lib/shell/frame.svelte.js';
 
 /**
@@ -160,6 +161,25 @@ test('M1 the cards carry the kernel\'s own facts as badges, each only when state
 	const backup = cards[2]!;
 	expect(backup.textContent).not.toContain('valid');
 	expect(within(backup).queryByTestId('memory-untrusted')).toBeNull();
+});
+
+test('M1 the band of a score is a word of the language of the page', async () => {
+	serveMemory();
+	const user = await renderMemory();
+	await search(user);
+	cleanup();
+	overwriteGetLocale(() => 'nl');
+	try {
+		await renderMemory();
+		await user.type(screen.getByTestId('recall-input'), 'tea{Enter}');
+		await waitFor(() => expect(screen.getAllByTestId('recall-hit')).toHaveLength(3));
+		const [tea, espresso] = screen.getAllByTestId('recall-hit');
+		expect(tea?.textContent).toContain('score 0.750 · hoog');
+		expect(tea?.textContent).toContain('geldig vanaf 2026-10-25T09:43:00Z');
+		expect(espresso?.textContent).toContain('score 0.080 · laag');
+	} finally {
+		overwriteGetLocale(() => 'en');
+	}
 });
 
 test('M2 the kind filter narrows client-side and never re-asks the kernel', async () => {
