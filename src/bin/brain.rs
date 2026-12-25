@@ -9609,7 +9609,10 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
 
     let (articles, redirects) = brain_server::kb::collect_articles(&conn)
         .map_err(|e| format!("collect published articles: {e}"))?;
-    if articles.is_empty() && !with_case_status {
+    let once_public = brain_server::kb::once_public_pages(&conn, &locales)
+        .map_err(|e| format!("collect the pages that were public: {e}"))?;
+    let built_before = brain_server::kb::holds_a_build(Path::new(&out), &once_public);
+    if articles.is_empty() && !with_case_status && !built_before {
         println!("no published articles in domain '{domain}' — nothing to build");
         return Ok(());
     }
@@ -9620,8 +9623,13 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         ..Default::default()
     };
     if !locales.is_empty() {
-        let translations = brain_server::kb::collect_translations(&conn)
+        let (translations, left_out) = brain_server::kb::collect_translations(&conn)
             .map_err(|e| format!("collect translations: {e}"))?;
+        for (article, locale) in left_out {
+            println!(
+                "translation left out: article {article}, locale {locale}, the screen holds its text"
+            );
+        }
         println!(
             "translations: {} approved across {} locales",
             translations.len(),
@@ -9643,30 +9651,45 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         // links how-to-complain.html, so the published complaints policy
         // MUST exist — a missing policy refuses the build loudly rather
         // than hosting links that lead nowhere.
-        use rusqlite::OptionalExtension;
-        let policy: Option<String> = conn
-            .query_row(
-                "SELECT content FROM knowledge WHERE source = ?1
-                 ORDER BY id DESC LIMIT 1",
-                [brain_server::kb::COMPLAINT_POLICY_SOURCE],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
+        let policy = brain_server::kb::pick_complaint_policy(&conn)
             .map_err(|e| format!("read complaints policy: {e}"))?;
-        let Some(policy_md) = policy else {
-            return Err(
-                "no published complaints policy (knowledge.source = 'complaint_policy'): \
+        let held = policy
+            .passed_over
+            .iter()
+            .map(|(id, why)| format!("{id} ({why})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let Some((id, policy_md)) = policy.current else {
+            let missing = "no published complaints policy (knowledge.source = 'complaint_policy'): \
                  publish one before building status pages — their footer links \
-                 the how-to-complain page"
-                    .into(),
-            );
+                 the how-to-complain page";
+            return Err(if held.is_empty() {
+                missing.into()
+            } else {
+                format!(
+                    "{missing}. There is one, but it is held: {held}. Release a quarantined one \
+                     with POST /quarantine/{{id}}/release"
+                )
+            });
         };
+        if !held.is_empty() {
+            println!("complaints policy: {id} is used, newer ones are held: {held}");
+        }
         opts.complaint_policy_html = Some(brain_server::kb::render_policy_page(&policy_md));
     }
     let files =
         brain_server::kb::build_files_ext(&articles, &redirects, base_url.as_deref(), &opts);
-    let n = brain_server::kb::write_artifact(std::path::Path::new(&out), &files)
-        .map_err(|e| format!("write artifact: {e}"))?;
+    let site = brain_server::kb::write_site(
+        Path::new(&out),
+        &files,
+        &once_public,
+        jiff::Timestamp::now().as_second(),
+    )
+    .map_err(|e| format!("write artifact: {e}"))?;
+    let n = site.written;
+    for page in &site.removed {
+        println!("removed, no longer part of the site: {page}");
+    }
     println!(
         "kb built: {} articles (+{} redirect pages) → {out} ({n} files)",
         articles.len(),
@@ -9681,6 +9704,9 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         "verify what you host: sha256 each file against {out}/{}",
         brain_server::kb::MANIFEST_NAME
     );
+    if let Some(why) = site.refusal() {
+        return Err(why);
+    }
     println!("sign before hosting: scripts/release-sign.sh <artifact.tar.gz>");
     Ok(())
 }

@@ -25,11 +25,12 @@
 	//             empty queue)
 	// The write verbs other than approve stay behind the kernel's
 	// `reject`/`edit` roles — this surface has no path for them.
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import type { WireFault } from '#lib/api/client.js';
 	import { approveProposal, type ApproveOutcome } from '#lib/api/approve.js';
+	import { onKernelNews } from '#lib/shell/kernel-news.svelte.js';
 	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
 	import {
@@ -65,8 +66,13 @@
 	// is an audited act, and the surface shows the receipt (the humanGated
 	// law: a decision the surface carries is a decision the surface shows).
 	type ApproveState =
-		| { readonly id: number; readonly phase: 'busy' }
-		| { readonly id: number; readonly phase: 'done'; readonly outcome: ApproveOutcome };
+		| { readonly id: number; readonly digest: string; readonly phase: 'busy' }
+		| {
+				readonly id: number;
+				readonly digest: string;
+				readonly phase: 'done';
+				readonly outcome: ApproveOutcome;
+		  };
 
 	// The provenance marker's labels (v1.32.34): the approver SEES who wrote
 	// the text at decision time — the marker is kernel-stamped (the wire
@@ -79,15 +85,32 @@
 		legacy: () => m['review.provenance.legacy']()
 	};
 
+	const CONFLICT = 'conflict';
+	const refusedBecause = new Map([
+		['kcs_article_quarantined', m['review.approve.held']],
+		['kcs_translation_quarantined', m['review.approve.held']],
+		['kcs_article_superseded', m['review.approve.replaced']],
+		['kcs_article_expired', m['review.approve.expired']],
+		['quorum_same_principal', m['review.approve.second']]
+	]);
+
 	let view = $state<View>({ kind: 'loading' });
 	let approveState = $state<ApproveState | null>(null);
+	let list = $state<HTMLElement | null>(null);
 	let generation = 0;
 
-	const inactive = $derived.by(() => {
-		if (approveState?.phase !== 'done' || approveState.outcome.kind !== 'approved') return null;
+	const afterwards = $derived.by(() => {
+		if (approveState?.phase !== 'done') return null;
 		const { id, outcome } = approveState;
-		const listed = view.kind === 'live' && view.rows.some((row) => row.id === id);
-		return outcome.current || listed ? null : approveOutcomeMessage(outcome);
+		if (view.kind === 'live' && view.rows.some((row) => row.id === id)) return null;
+		if (outcome.kind === 'approved') return outcome.current ? null : approveOutcomeMessage(outcome);
+		const read = view.kind === 'live' || view.kind === 'empty';
+		if (outcome.kind === 'awaitsSecond') return read ? null : approveOutcomeMessage(outcome);
+		const refused = outcome.kind === 'refused' ? outcome.status : null;
+		if (read && (outcome.kind === 'drift' || refused === 404 || refused === 409)) {
+			return m['review.approve.decided']();
+		}
+		return refused === null ? null : approveOutcomeMessage(outcome);
 	});
 
 	function waiting(count: number): string {
@@ -115,13 +138,16 @@
 		switch (outcome.kind) {
 			case 'approved':
 				return outcome.current ? m['review.approve.done']() : m['review.approve.inactive']();
+			case 'awaitsSecond':
+				return m['review.approve.second']();
 			case 'drift':
 				return m['review.approve.drift']();
 			case 'notReady':
 				return notReady();
 			case 'refused':
 				return outcome.status !== null
-					? m['review.approve.refused']({ status: String(outcome.status) })
+					? (refusedBecause.get(outcome.code)?.() ??
+							m['review.approve.refused']({ status: `${outcome.status} ${outcome.code}`.trim() }))
 					: wireFaultMessage(outcome.fault);
 			case 'offline':
 				return m['review.approve.offline']();
@@ -135,22 +161,49 @@
 	// passes exactly that value, and the kernel binds the decision to it.
 	async function approve(row: QueueDisplayRow): Promise<void> {
 		if (row.contentDigest === null || approveState?.phase === 'busy') return;
-		approveState = { id: row.id, phase: 'busy' };
-		const outcome = await approveProposal(row.id, row.contentDigest);
-		approveState = { id: row.id, phase: 'done', outcome };
-		if (outcome.kind === 'approved') {
-			// The row left the queue: re-read so the render is the kernel's
-			// fact, not an optimistic local one. The receipt stays until the
-			// re-read replaces the list.
-			void load();
-		}
+		generation += 1;
+		const { id, contentDigest: digest } = row;
+		approveState = { id, digest, phase: 'busy' };
+		const outcome = await approveProposal(id, digest);
+		approveState = { id, digest, phase: 'done', outcome };
+		// Re-read so the render is the kernel's fact, not an optimistic local
+		// one. The receipt stays until the re-read replaces the list.
+		const moved = outcome.kind === 'drift' || (outcome.kind === 'refused' && outcome.code === CONFLICT);
+		void follow(moved ? id : null);
+	}
+
+	async function follow(renewed: number | null = null): Promise<void> {
+		const current = ++generation;
+		const read = await fetchPendingQueue();
+		if (current !== generation || (read.kind === 'offline' && view.kind === 'live')) return;
+		const shown = view.kind === 'live' ? view.rows.filter((row) => row.id !== renewed) : [];
+		await inPlace(() => show(read, shown));
+	}
+
+	async function inPlace(change: () => void): Promise<void> {
+		const column = list?.closest('[data-slot="scroll-column"]') ?? null;
+		const edge = column?.getBoundingClientRect().top ?? 0;
+		const seen = [...(list?.children ?? [])]
+			.map((row) => ({ row, box: row.getBoundingClientRect() }))
+			.filter(({ box }) => box.bottom > edge);
+		change();
+		await tick();
+		const kept = seen.find(({ row }) => row.isConnected);
+		if (column === null || column.scrollTop === 0 || kept === undefined) return;
+		column.scrollTop += kept.row.getBoundingClientRect().top - kept.box.top;
 	}
 
 	async function load(): Promise<void> {
 		const current = ++generation;
 		view = { kind: 'loading' };
 		const read = await fetchPendingQueue();
-		if (current !== generation) return;
+		if (current === generation) show(read);
+	}
+
+	function show(
+		read: Awaited<ReturnType<typeof fetchPendingQueue>>,
+		shown: readonly QueueDisplayRow[] = []
+	): void {
 		if (read.kind === 'ok') {
 			if (read.rows.length === 0) {
 				// The kernel SAID the queue is empty. That is a fact, and it is
@@ -167,7 +220,11 @@
 			);
 			view = {
 				kind: 'live',
-				rows: read.rows.map((row) => toDisplayRow(row, row.content, row.contentDigest))
+				rows: read.rows.map((row) => {
+					const before = shown.find(({ id }) => id === row.id);
+					const changed = before?.contentDigest != null && before.contentDigest !== row.contentDigest;
+					return changed ? before : toDisplayRow(row, row.content, row.contentDigest);
+				})
 			};
 			return;
 		}
@@ -190,6 +247,10 @@
 		view = { kind: 'malformed' };
 	}
 
+	onKernelNews(() => {
+		if (approveState?.phase !== 'busy') void follow();
+	});
+
 	onMount(() => {
 		void load();
 		return () => {
@@ -199,7 +260,7 @@
 </script>
 
 {#snippet queueRows(rows: readonly QueueDisplayRow[], live: boolean)}
-	<ul class="grid gap-3" data-testid="review-list">
+	<ul class="grid gap-3 [overflow-anchor:none]" bind:this={list} data-testid="review-list">
 		{#each rows as row (row.id)}
 			<li class="grid gap-2 rounded-lg border p-4" data-testid="review-list-row">
 				<div class="flex flex-wrap items-center gap-2">
@@ -297,8 +358,13 @@
 					<div class="flex items-center gap-3">
 						<Button
 							size="sm"
-							disabled={approveState?.phase === 'busy'}
-							onclick={() => void approve(row)}
+							disabled={approveState?.phase === 'busy' ||
+								(approveState?.id === row.id &&
+									(approveState.outcome.kind === 'approved' ||
+										approveState.outcome.kind === 'awaitsSecond'))}
+							onclick={(event: MouseEvent) => {
+								if (event.detail < 2) void approve(row);
+							}}
 							data-testid="review-row-approve"
 						>
 							{m['review.row.approve']()}
@@ -307,7 +373,11 @@
 							<p class="text-sm text-muted-foreground" data-testid="review-approve-outcome">
 								{approveState.phase === 'busy'
 									? m['review.approve.busy']()
-									: approveOutcomeMessage(approveState.outcome)}
+									: approveOutcomeMessage(
+											approveState.outcome.kind === 'refused' && approveState.digest !== row.contentDigest
+												? { kind: 'drift' }
+												: approveState.outcome
+										)}
 							</p>
 						{/if}
 					</div>
@@ -327,8 +397,14 @@
 		{m['review.disclaimer']()}
 	</p>
 
-	{#if inactive !== null}
-		<p role="status" class="text-sm" data-testid="review-approve-outcome">{inactive}</p>
+	{#if afterwards !== null}
+		<p
+			role="status"
+			class="sticky top-0 z-10 bg-background py-2 text-sm"
+			data-testid="review-approve-outcome"
+		>
+			{afterwards}
+		</p>
 	{/if}
 
 	{#if view.kind === 'loading'}

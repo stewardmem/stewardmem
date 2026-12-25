@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::grants::{self, read_capped};
-use crate::mirror::{self, Entry, Seat, Source as _};
+use crate::mirror::{self, Entry, Seat, Source as _, Wake};
 use crate::sidecar::Kernel;
 use crate::surface::{self, Settings};
 
@@ -426,6 +427,7 @@ pub(crate) struct Wire {
     app: Kernel,
     titles: Result<Kernel, String>,
     text: Result<Kernel, String>,
+    pub(crate) next_expiry: Cell<Option<i64>>,
 }
 
 impl Wire {
@@ -440,6 +442,7 @@ impl Wire {
             app: app.clone(),
             titles: with(surface::titles_bearer(root)),
             text: with(surface::text_bearer(root)),
+            next_expiry: Cell::default(),
         }
     }
 }
@@ -461,9 +464,10 @@ fn read(kernel: &Kernel, id: i64) -> Result<Option<Record>, String> {
 
 impl Source for Wire {
     fn listing(&self) -> Result<Vec<Entry>, String> {
-        mirror::Wire { kernel: &self.app }
-            .listing()
-            .map(|listing| listing.entries)
+        mirror::Wire { kernel: &self.app }.listing().map(|listing| {
+            self.next_expiry.set(listing.next_expiry);
+            listing.entries
+        })
     }
 
     fn record(&self, id: i64, text: bool) -> Result<Option<Record>, String> {
@@ -524,7 +528,7 @@ pub(crate) fn withdraw(data: &Path, settings: Settings) -> Result<(), String> {
     withdraw_from(&Mac, data, wanted_in(settings))
 }
 
-fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
+fn sync_now(app: &Kernel, data: &Path, wake: &mut Wake) -> Result<Option<Duration>, String> {
     let Some(root) = running_store() else {
         return Ok(None);
     };
@@ -539,15 +543,10 @@ fn sync_now(app: &Kernel, data: &Path) -> Result<Option<Duration>, String> {
             && INDEXING.kernel().is_some_and(|kernel| kernel == *app)
             && running_store().is_some_and(|running| running == root)
     };
-    match sync(
-        &Wire::of(app, &root),
-        &Mac,
-        data,
-        wanted,
-        now(),
-        PAUSE,
-        &still,
-    ) {
+    let wire = Wire::of(app, &root);
+    let done = sync(&wire, &Mac, data, wanted, now(), PAUSE, &still);
+    wake.at(wire.next_expiry.get());
+    match done {
         Ok(index) => {
             let waiting = index.records.values().any(|kept| kept.again.is_some());
             Ok(waiting.then_some(AGAIN))
@@ -575,12 +574,13 @@ pub(crate) fn follow(
         return;
     };
     std::thread::spawn(move || {
+        let mut wake = Wake::new(&tx);
         mirror::follow_while(
             || INDEXING.kernel(),
             gate,
             tx,
             &rx,
-            |kernel| match sync_now(kernel, &data) {
+            |kernel| match sync_now(kernel, &data, &mut wake) {
                 Ok(again) => again,
                 Err(code) => {
                     eprintln!("brain-shell: the Spotlight index was not synced: {code}");

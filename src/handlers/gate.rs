@@ -517,7 +517,11 @@ pub(crate) fn create_proposal_core(
     // reviewer sees the flag before approving a capture whose own text was
     // instruction-bearing. The badge is recomputed deterministically at read
     // time (list_proposals), so no schema change is needed.
-    let screen_res = crate::screen::screen(&content, title.as_deref().unwrap_or(""));
+    let screen_res = crate::service::review::proposal_verdict(
+        &req.kind,
+        &content,
+        title.as_deref().unwrap_or(""),
+    );
     if screen_res == crate::screen::ScreenResult::Reject {
         return Err(HandlerError::bad_request(
             "input_rejected",
@@ -1460,7 +1464,7 @@ pub async fn approve_proposal(
                     knowledge_id,
                     &action,
                     slug,
-                    now_ts + crate::workflow::kcs::KCS_FRESHNESS_SECS,
+                    now_ts,
                 )
             } else {
                 crate::service::gate::kcs_state_cas(
@@ -1468,18 +1472,10 @@ pub async fn approve_proposal(
                     knowledge_id,
                     &action,
                     "",
-                    now_ts + crate::workflow::kcs::KCS_FRESHNESS_SECS,
+                    now_ts,
                 )
             };
-            let n_state = kcs_res
-                .map_err(|e| match e {
-                    crate::service::gate::KcsStateError::SlugTaken => HandlerError::conflict_with(
-                        "public_slug_taken",
-                        "another published article already holds that slug",
-                        serde_json::json!([]),
-                    ),
-                    crate::service::gate::KcsStateError::Failed(m) => HandlerError::internal(m),
-                })?;
+            let n_state = kcs_res.map_err(super::kcs::article_state_refusal)?;
             if n_state == 0 {
                 tx.rollback().map_err(|e| HandlerError::internal(e.to_string()))?;
                 return Err(HandlerError::conflict_with(
@@ -1929,7 +1925,21 @@ pub async fn approve_proposal(
                 &content,
                 now_ts,
             )
-            .map_err(|e| HandlerError::bad_request("kcs_translate_invalid", e.to_string()))?;
+            .map_err(|e| match e {
+                crate::workflow::kcs::TranslationRefusal::Quarantined => {
+                    HandlerError::conflict_with(
+                        "kcs_translation_quarantined",
+                        format!(
+                            "the text of this translation is quarantined: change it with \
+                             POST /proposals/{id}/edit, or reject it"
+                        ),
+                        serde_json::json!([]),
+                    )
+                }
+                crate::workflow::kcs::TranslationRefusal::Invalid(why) => {
+                    HandlerError::bad_request("kcs_translate_invalid", why)
+                }
+            })?;
             crate::audit::record_tenant(
                 &tx,
                 crate::audit::AuditKind::Workflow,
@@ -2811,7 +2821,6 @@ pub async fn edit_proposal(
             "input contains suspicious patterns",
         ));
     }
-    let screen_label = crate::screen::screen_verdict_label(screen_res).to_string();
 
     #[cfg(feature = "otel")]
     let principal_lbl = super::recall::principal_label(&principal.0);
@@ -2873,6 +2882,18 @@ pub async fn edit_proposal(
                 "",
                 &row_domain,
             )?;
+
+            let verdict = crate::service::review::proposal_verdict(
+                &kind,
+                &content,
+                title.as_deref().unwrap_or(""),
+            );
+            if verdict == crate::screen::ScreenResult::Reject {
+                return Err(HandlerError::bad_request(
+                    "input_rejected",
+                    "input contains suspicious patterns",
+                ));
+            }
 
             // Re-score the edited content deterministically (the ingest path).
             let embedding = model.encode_one(&content);
@@ -2960,7 +2981,7 @@ pub async fn edit_proposal(
                 conflict_with: new_conflict,
                 salience: new_salience,
                 created_at,
-                screen_verdict: screen_label,
+                screen_verdict: crate::screen::screen_verdict_label(verdict).to_string(),
                 edited_at: Some(now),
                 expires_at,
                 warn_secs,

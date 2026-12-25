@@ -117,6 +117,25 @@ displayed digest, no approve. Rejection and editing stay kernel-side verbs
 [Human in the loop](./human-in-the-loop.md) for the API-side flow and the
 why.
 
+The list follows a decision made elsewhere (another window, the CLI,
+Shortcuts). It is read again when the window gets the focus, after a sync of the
+folder copy (`mirror://synced`), when the job stream ends, and after every
+approval here; never while an approval is under way. The rows change in place, so
+the row being read stays where it is. A text that changed elsewhere is not
+swapped under the reader: the row keeps the text and the digest it showed, the
+kernel refuses that approval, and only then the new text appears, to be read and
+decided with a new click. The page does not hear the kernel's change
+stream itself: with no folder copy kept, the focus is what brings the news.
+
+After a refused approval the page says only what it knows. That a row changed or
+was already decided is read from the list that follows the refusal, never from a
+404 or a 409 alone. A text the content check holds back, an article that was
+replaced or has expired, and a second approval by the same person each have
+their own sentence; any other refusal names its status and code.
+
+Where two people have to approve, the first approval saves nothing yet. The page
+says that it counts and that someone else has to approve too, and the row stays.
+
 ## Settings: three categories
 
 Settings is a full page at `/settings`, with three categories:
@@ -424,8 +443,12 @@ Once the kernel is ready and a copy is kept, the app follows
 `GET /ump/subscribe` and syncs at launch, two seconds after the first
 change in a burst (the burst is one sync), at once on every reconnect of
 that stream (a dropped event is healed by the manifest), and once an hour.
-The stream reconnects after one second, doubling to thirty; a `revoked`
-frame ends it. After a restart on another port the copy goes on with the kernel
+A record that expires is no event on that stream. The app asks for the manifest
+with `expiry=true`, takes the earliest `next_expiry` of the pages, and waits for
+that one moment by the wall clock, so a Mac that slept past it syncs when it
+wakes; macOS may fire the timer up to a minute late to save power. With nothing
+that expires there is no timer. The stream reconnects after one second, doubling
+to thirty; a `revoked` frame ends it. After a restart on another port the copy goes on with the kernel
 that runs now and syncs at once, and after a new token as soon as the kernel
 accepts it (**What StewardMem is doing**). After every sync, also one with
 nothing to write, the page is told (`mirror://synced`) and its "last synced"
@@ -574,9 +597,10 @@ the current records. It lists them the way the folder copy does (`GET
 /ump/manifest`, with the app's own credential), reads each new or changed one
 with the first system credential of that store, and hands the kit its title, topics and date
 (`index.record`). A record that is no longer current is taken out
-(`index.remove`). It runs at launch, two seconds after a change, and every
-hour. A new record without topics is read once more after a minute, because
-the topics arrive after the save. Every record is written again after three
+(`index.remove`). It runs at launch, two seconds after a change, after the next
+record expired (as the folder copy does), and every hour. A new record without
+topics is read once more after a minute, because the topics arrive after the
+save. Every record is written again after three
 weeks, before Spotlight drops it, or when macOS asks for it.
 
 With **Let Spotlight search the text of my records** on, the text credential

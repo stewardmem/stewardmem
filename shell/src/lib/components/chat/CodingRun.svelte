@@ -79,7 +79,13 @@
 							if (phase.kind === 'running') phase = { kind: 'no_change' };
 							break;
 						case 'error':
-							phase = { kind: 'failed', message: event.message ?? event.code };
+							phase = {
+								kind: 'failed',
+								message:
+									event.code === 'contract_violation'
+										? m['chat.stream.contract_violation']()
+										: (event.message ?? event.code)
+							};
 							break;
 						default:
 							break;
@@ -116,7 +122,7 @@
 					message: outcome.message ?? outcome.code ?? String(outcome.status)
 				};
 			} else {
-				phase = { kind: 'not_applied', proposal, message: 'malformed' };
+				phase = { kind: 'not_applied', proposal, message: m['chat.coding.unreadable']() };
 			}
 		} else {
 			const outcome = await reject(proposal.proposalId);

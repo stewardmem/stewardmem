@@ -1600,6 +1600,7 @@ pub struct TickReport {
     /// The proposal ids the gate assigned (in feed order; empty when
     /// nothing filed).
     pub proposal_ids: Vec<i64>,
+    pub screen_verdicts: Vec<crate::screen::ScreenResult>,
     /// The audit row id (the CHECKED write's RETURNING id — the evidence
     /// thread the operator pulls).
     pub audit_id: i64,
@@ -1692,6 +1693,7 @@ pub async fn run_tick(ctx: TickContext<'_>) -> Result<TickReport, WatchError> {
     let mut tx = crate::workflow::tx::WorkflowTx::begin(ctx.conn).map_err(WatchError::from)?;
     let mut accounting = outcome.accounting;
     let mut proposal_ids: Vec<i64> = Vec::with_capacity(outcome.proposals.len());
+    let mut screen_verdicts = Vec::with_capacity(outcome.proposals.len());
 
     for addition in &outcome.seen_additions {
         tx.tx()
@@ -1724,7 +1726,7 @@ pub async fn run_tick(ctx: TickContext<'_>) -> Result<TickReport, WatchError> {
             title: Some(proposal.title.clone()),
             source_prompt: None,
         };
-        if let Ok((resp, _verdict)) = crate::handlers::gate::create_proposal_core(
+        if let Ok((resp, verdict)) = crate::handlers::gate::create_proposal_core(
             tx.tx(),
             ctx.model,
             req,
@@ -1737,6 +1739,7 @@ pub async fn run_tick(ctx: TickContext<'_>) -> Result<TickReport, WatchError> {
             ),
         ) {
             proposal_ids.push(resp.id);
+            screen_verdicts.push(verdict);
         } else {
             accounting.failed += 1;
         }
@@ -1797,6 +1800,7 @@ pub async fn run_tick(ctx: TickContext<'_>) -> Result<TickReport, WatchError> {
         refusal: None,
         accounting,
         proposal_ids,
+        screen_verdicts,
         audit_id,
     })
 }

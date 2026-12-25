@@ -16,9 +16,19 @@ use std::sync::Arc;
 use crate::AppState;
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
+use crate::service::gate::{KcsStateError, refuse_held_article};
 
 /// Freshness review horizon set at approval/publish — the shared constant.
 const KCS_FRESHNESS_SECS: i64 = crate::workflow::kcs::KCS_FRESHNESS_SECS;
+
+pub(crate) fn article_state_refusal(error: KcsStateError) -> HandlerError {
+    let code = match &error {
+        KcsStateError::SlugTaken => "public_slug_taken",
+        KcsStateError::Held(_, hold) => hold.code(),
+        KcsStateError::Failed(why) => return HandlerError::internal(why.clone()),
+    };
+    HandlerError::conflict_with(code, error.to_string(), serde_json::json!([]))
+}
 
 #[derive(serde::Deserialize)]
 pub(crate) struct TranslateRequest {
@@ -40,6 +50,22 @@ pub(crate) async fn post_kcs_translate(
     super::authorize(&principal, crate::auth::Action::Write, "", "global")?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
+    match crate::screen::screen(&body.body_md, &body.title) {
+        crate::screen::ScreenResult::Clean => {}
+        crate::screen::ScreenResult::Quarantine => {
+            return Err(HandlerError::bad_request(
+                "kcs_translation_quarantined",
+                "the screen holds the title or the text of this translation: change it, then \
+                 file it again",
+            ));
+        }
+        crate::screen::ScreenResult::Reject => {
+            return Err(HandlerError::bad_request(
+                "input_rejected",
+                "input contains suspicious patterns",
+            ));
+        }
+    }
     let translator = super::recall::principal_label(&principal);
     let proposal_id = tokio::task::spawn_blocking(move || -> Result<i64, rusqlite::Error> {
         let draft = crate::workflow::kcs::TranslationDraft {
@@ -92,7 +118,7 @@ pub async fn post_kcs_article_approve(
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     let actor = super::recall::principal_label(&principal);
     let outcome: Result<i64, HandlerError> = tokio::task::spawn_blocking(move || {
-        let conn = pool
+        let mut conn = pool
             .get()
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
         let (domain, kcs_state): (String, String) =
@@ -110,14 +136,15 @@ pub async fn post_kcs_article_approve(
             ));
         }
         let now = jiff::Timestamp::now().as_second();
-        let n = crate::workflow::kcs::approve_article(&conn, id, now + KCS_FRESHNESS_SECS)
+        let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
+        let n = crate::workflow::kcs::approve_article(tx.tx(), id, now)
+            .map_err(article_state_refusal)?;
         if n == 0 {
             return Err(HandlerError::conflict("article state changed concurrently"));
         }
-        // Same-tx audit evidence (autocommit single write here).
         crate::audit::record_tenant(
-            &conn,
+            tx.tx(),
             crate::audit::AuditKind::Workflow,
             actor.trim(),
             &format!("article:{id}"),
@@ -125,6 +152,8 @@ pub async fn post_kcs_article_approve(
             "kcs/approve",
             &domain,
         );
+        tx.commit()
+            .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
         Ok(now + KCS_FRESHNESS_SECS)
     })
     .await
@@ -328,12 +357,15 @@ pub async fn post_kcs_article_publish(
                 serde_json::json!([]),
             ));
         }
+        let now = jiff::Timestamp::now().as_second();
+        if action == "publish" {
+            refuse_held_article(&conn, id, now).map_err(article_state_refusal)?;
+        }
         let payload = serde_json::json!({
             "knowledge_id": id,
             "public_slug": body.public_slug,
             "action": action,
         });
-        let now = jiff::Timestamp::now().as_second();
         let pid = crate::workflow::kcs::file_publish_proposal(&conn, &payload.to_string(), now)
             .map_err(HandlerError::internal)?;
         crate::audit::record_tenant(
@@ -371,13 +403,17 @@ pub async fn get_kcs_article_preview(
     // defense-in-depth for principals scoped to non-global domains.
     super::authorize(&principal, crate::auth::Action::Read, "", "global")?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
-    let html: Option<(String, String)> =
-        tokio::task::spawn_blocking(move || -> Option<(String, String)> {
+    let html: Option<Result<(String, String), HandlerError>> =
+        tokio::task::spawn_blocking(move || {
             let conn = pool.get().ok()?;
             let (domain, kcs_state, slug, title, content, created_at, origin, hash) =
                 crate::workflow::kcs::publishable_article_row(&conn, id).ok()??;
             if !super::can_read_domain(&principal, &domain) {
                 return None;
+            }
+            let now = jiff::Timestamp::now().as_second();
+            if let Err(refusal) = refuse_held_article(&conn, id, now) {
+                return Some(Err(article_state_refusal(refusal)));
             }
             let slug = if slug.is_empty() {
                 format!("preview-{id}")
@@ -405,12 +441,15 @@ pub async fn get_kcs_article_preview(
                     .map(crate::kb::sanitize_public)
                     .unwrap_or_default(),
             };
-            Some((kcs_state, crate::kb::render_article_page(&article, None)))
+            Some(Ok((
+                kcs_state,
+                crate::kb::render_article_page(&article, None),
+            )))
         })
         .await
         .map_err(|e| HandlerError::internal(format!("{e}")))?;
     let (kcs_state, page) =
-        html.ok_or_else(|| HandlerError::not_found("no approved/published article with that id"))?;
+        html.ok_or_else(|| HandlerError::not_found("no approved/published article with that id"))??;
     Ok(Json(serde_json::json!({
         "id": id,
         "kcs_state": kcs_state,

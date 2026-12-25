@@ -2423,13 +2423,13 @@ pub(crate) async fn watch_tick(
     // The queue signals (the wrapper's posture): one publish per filed
     // proposal, payloads are ids — never content.
     let now = jiff::Timestamp::now().as_second();
-    for id in &report.proposal_ids {
+    for (id, verdict) in report.proposal_ids.iter().zip(&report.screen_verdicts) {
         crate::alert::publish(
             &state,
             crate::alert::ALERT_KIND_PENDING,
             serde_json::json!({
                 "proposal_id": id,
-                "screen_verdict": "clean",
+                "screen_verdict": screen::screen_verdict_label(*verdict),
                 "created_at": now,
                 "expires_at": now + crate::config::proposal_ttl_secs(),
             }),

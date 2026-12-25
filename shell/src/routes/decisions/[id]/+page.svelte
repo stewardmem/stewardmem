@@ -175,6 +175,10 @@
 		}
 	}
 
+	function trueOrFalse(value: boolean): string {
+		return value ? m["decisions.replay.true"]() : m["decisions.replay.false"]();
+	}
+
 	function modeLabel(mode: DecisionMode): string {
 		return mode === 'deterministic'
 			? m["decisions.mode.deterministic"]()
@@ -507,9 +511,9 @@
 					<dd class="break-all font-mono text-xs">{view.configHash}</dd>
 					<dt class="text-muted-foreground">{m["decisions.detail.input_digest"]()}</dt>
 					<dd class="break-all font-mono text-xs">{view.inputDigest}</dd>
-					<dt class="text-muted-foreground">Run ID</dt>
+					<dt class="text-muted-foreground">{m["decisions.list.run_id"]()}</dt>
 					<dd class="font-mono">{view.runId}</dd>
-					<dt class="text-muted-foreground">Pipeline</dt>
+					<dt class="text-muted-foreground">{m["decisions.list.pipeline"]()}</dt>
 					<dd class="font-mono">{view.pipelineVersion}</dd>
 				</dl>
 				{#if view.outcome.escalation !== null}
@@ -574,7 +578,7 @@
 										<td class="px-2 py-2">{context.tier}</td>
 										<td class="px-2 py-2 font-mono text-xs">{context.vectorRank ?? '—'} / {context.ftsRank ?? '—'} / {context.graphRank ?? '—'}</td>
 										<td class="px-2 py-2 font-mono text-xs">{context.fusedScore ?? '—'}</td>
-										<td class="px-2 py-2 text-xs">{context.flagged ? 'flagged' : '—'} / {context.untrusted ? 'untrusted' : '—'}</td>
+										<td class="px-2 py-2 text-xs">{context.flagged ? m["decisions.detail.flagged"]() : '—'} / {context.untrusted ? m["decisions.detail.untrusted"]() : '—'}</td>
 									</tr>
 								{/each}
 							</tbody>
@@ -617,8 +621,8 @@
 									<pre class="max-h-64 overflow-auto rounded border bg-muted p-3 text-xs" data-testid="decision-stage-output">{sanitizeTemplateText(stage.outputPreview ?? '—')}</pre>
 									<dl class="grid gap-1 sm:grid-cols-[12rem_1fr]" data-testid="decision-stage-timing">
 										<dt class="text-muted-foreground">{m["decisions.detail.config_hash"]()}</dt><dd class="break-all font-mono text-xs">{stage.configHash}</dd>
-										<dt class="text-muted-foreground">Input digest</dt><dd class="break-all font-mono text-xs">{stage.inputsDigest}</dd>
-										<dt class="text-muted-foreground">Output digest</dt><dd class="break-all font-mono text-xs">{stage.outputsDigest}</dd>
+										<dt class="text-muted-foreground">{m["decisions.detail.input_digest"]()}</dt><dd class="break-all font-mono text-xs">{stage.inputsDigest}</dd>
+										<dt class="text-muted-foreground">{m["decisions.detail.output_digest"]()}</dt><dd class="break-all font-mono text-xs">{stage.outputsDigest}</dd>
 										<dt class="text-muted-foreground">{m["decisions.detail.tiers_seen"]()}</dt><dd>{stage.trustTiersSeen.join(', ') || '—'}</dd>
 										<dt class="text-muted-foreground">{m["decisions.detail.started"]()}</dt><dd>{startedAtLabel(stage.startedAt)}</dd>
 										<dt class="text-muted-foreground">{m["decisions.detail.duration"]()}</dt><dd>{stage.durationNs}</dd>
@@ -677,9 +681,9 @@
 							<Label for="replay-question-kind">{m["decisions.replay.question_kind"]()}</Label>
 							<select id="replay-question-kind" bind:value={replayQuestionKind} data-testid="replay-question-kind">
 								<option value="">—</option>
-								<option value="choice">choice</option>
-								<option value="score">score</option>
-								<option value="noul">noul</option>
+								<option value="choice">{m["decisions.replay.kind.choice"]()}</option>
+								<option value="score">{m["decisions.replay.kind.score"]()}</option>
+								<option value="noul">{m["decisions.replay.kind.noul"]()}</option>
 							</select>
 						</div>
 					</div>
@@ -717,9 +721,9 @@
 					<div class="grid gap-3" data-testid="decision-replay-report">
 						<p class="text-sm font-semibold">{m["decisions.replay.success"]()}</p>
 						<dl class="grid gap-1 text-sm sm:grid-cols-[14rem_1fr]">
-							<dt class="text-muted-foreground">{m["decisions.replay.config_agreement"]()}</dt><dd>{String(replayReport.configHashMatch)}</dd>
-							<dt class="text-muted-foreground">{m["decisions.replay.input_agreement"]()}</dt><dd>{String(replayReport.inputDigestMatch)}</dd>
-							<dt class="text-muted-foreground">{m["decisions.replay.all_agreement"]()}</dt><dd>{String(replayReport.allMatch)}</dd>
+							<dt class="text-muted-foreground">{m["decisions.replay.config_agreement"]()}</dt><dd>{trueOrFalse(replayReport.configHashMatch)}</dd>
+							<dt class="text-muted-foreground">{m["decisions.replay.input_agreement"]()}</dt><dd>{trueOrFalse(replayReport.inputDigestMatch)}</dd>
+							<dt class="text-muted-foreground">{m["decisions.replay.all_agreement"]()}</dt><dd>{trueOrFalse(replayReport.allMatch)}</dd>
 						</dl>
 						<div class="overflow-x-auto">
 							<table class="w-full text-sm" data-testid="replay-stage-table">
@@ -734,7 +738,7 @@
 									{#each replayReport.stages as stage, index (`${stage.stage}-${index}`)}
 										<tr class="border-b last:border-b-0">
 											<td class="px-2 py-2 font-mono">{stage.stage}</td>
-											<td class="px-2 py-2">{String(stage.match)}</td>
+											<td class="px-2 py-2">{trueOrFalse(stage.match)}</td>
 											<td class="max-w-[16rem] break-all px-2 py-2 font-mono text-xs">{stage.storedOutputsDigest}</td>
 											<td class="max-w-[16rem] break-all px-2 py-2 font-mono text-xs">{stage.replayedOutputsDigest}</td>
 										</tr>

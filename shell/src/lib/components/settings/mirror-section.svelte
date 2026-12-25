@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '$paraglide/messages.js';
 	import { onMount } from 'svelte';
+	import { COPY_SYNCED, hearing } from '#lib/shell/kernel-news.svelte.js';
 	import { ask, native } from '#lib/shell/native.js';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 
@@ -57,10 +58,7 @@
 		let gone = false;
 		let stopHearing = () => {};
 		void (async () => {
-			if ('__TAURI_INTERNALS__' in window) {
-				const { listen } = await import('@tauri-apps/api/event');
-				stopHearing = await listen('mirror://synced', () => void refresh()).catch(() => () => {});
-			}
+			stopHearing = await hearing(COPY_SYNCED, () => void refresh());
 			if (gone) stopHearing();
 			else await refresh();
 		})();

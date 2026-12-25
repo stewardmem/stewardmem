@@ -534,6 +534,35 @@ fn text_is_read_with_the_text_credential_and_the_rest_with_the_first() {
     );
 }
 
+#[test]
+fn the_index_is_woken_when_the_next_record_expires() {
+    let (port, _) = stub(vec![(
+        "/ump/manifest?cursor=0&limit=1000&expiry=true",
+        "200 OK".into(),
+        r#"{"ids":[{"id":1,"updated":"a"}],"withheld":0,"next_cursor":null,"next_expiry":900}"#
+            .into(),
+    )]);
+    let app = Kernel {
+        port,
+        bearer: external("app-bearer"),
+    };
+    let wire = Wire::of(&app, &scratch("expiry"));
+    assert_eq!(wire.next_expiry.get(), None);
+    assert_eq!(wire.listing().expect("listed").len(), 1);
+    assert_eq!(wire.next_expiry.get(), Some(900));
+
+    let source = include_str!("spotlight.rs");
+    let run = source.split_once("fn sync_now(").expect("the run").1;
+    let run = run.split_once("\n}\n").expect("its end").0;
+    let synced = run.find("sync(").expect("the sync");
+    let woken = run.find("wake.at(wire.next_expiry.get());");
+    let judged = run.find("match done");
+    assert!(
+        Some(synced) < woken && woken < judged,
+        "a run that failed after the listing is woken too"
+    );
+}
+
 fn token(path: &Path, bearer: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, bearer).expect("token");

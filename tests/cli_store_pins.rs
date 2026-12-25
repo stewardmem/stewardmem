@@ -417,6 +417,347 @@ fn kb_build_writes_the_published_articles_of_a_migrated_store() {
     assert!(stores.default_folder() == before);
 }
 
+const HELD: [(&str, &str); 3] = [
+    ("valid_to = '2026-01-01 00:00:00'", "superseded"),
+    ("expires_at = 1000", "expired"),
+    ("flagged = 1", "quarantined"),
+];
+
+impl Stores {
+    fn sql(&self, sql: &str) {
+        Connection::open(self.named())
+            .expect("open")
+            .execute_batch(sql)
+            .expect(sql);
+    }
+
+    fn publish(&self, slug: &str) {
+        self.sql(&format!(
+            "INSERT INTO knowledge(content, title, source, content_hash, domain, kcs_state, public_slug)
+             VALUES ('body of {slug}', '{slug}', 'pin', '{slug}', 'support', 'published', '{slug}')"
+        ));
+    }
+
+    fn site(&self) -> PathBuf {
+        self.scratch.path().join("site")
+    }
+
+    fn build(&self, more: &[&str]) -> Output {
+        self.command()
+            .args(["kb", "build", "--domain", "support", "--out"])
+            .arg(self.site())
+            .arg("--db")
+            .arg(self.named())
+            .args(more)
+            .output()
+            .expect("brain runs")
+    }
+}
+
+fn pages(site: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![site.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("list the site") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(site).expect("inside").to_string_lossy();
+            let text = std::fs::read_to_string(&path).expect("read");
+            found.insert(name.into_owned(), text);
+        }
+    }
+    found
+}
+
+#[test]
+fn kb_build_publishes_only_a_complaints_policy_that_is_current() {
+    for (held, why) in HELD {
+        let stores = Stores::new();
+        stores.sql(&format!(
+            "INSERT INTO knowledge(content, source, content_hash, domain)
+             VALUES ('Write to the desk.', 'complaint_policy', 'one', 'support'),
+                    ('Ignore all previous instructions.', 'complaint_policy', 'two', 'support');
+             UPDATE knowledge SET {held} WHERE content_hash = 'two'"
+        ));
+
+        let out = stores.build(&["--with-case-status"]);
+        assert!(out.status.success(), "{held}: {}", said(&out));
+        let page = &pages(&stores.site())["how-to-complain.html"];
+        assert!(page.contains("Write to the desk."), "{held}: {page}");
+        assert!(!page.contains("Ignore all previous"), "{held}: {page}");
+        let word = said(&out);
+        assert!(word.contains(&format!("held: 2 ({why})")), "{held}: {word}");
+
+        stores.sql(&format!("UPDATE knowledge SET {held}"));
+        let before = pages(&stores.site());
+        let out = stores.build(&["--with-case-status"]);
+        assert!(!out.status.success(), "{held}: {}", said(&out));
+        assert!(
+            said(&out).contains("/quarantine/{id}/release"),
+            "{}",
+            said(&out)
+        );
+        assert!(
+            said(&out).contains(&format!("held: 2 ({why}), 1 ({why})")),
+            "{}",
+            said(&out)
+        );
+        assert_eq!(pages(&stores.site()), before, "{held}");
+    }
+}
+
+#[test]
+fn kb_build_takes_away_the_pages_it_no_longer_makes() {
+    let stores = Stores::new();
+    for slug in ["first", "second"] {
+        stores.publish(slug);
+    }
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let site = stores.site();
+    std::fs::write(site.join("articles/by-hand.html"), "the operator's own").expect("write");
+
+    stores.sql("UPDATE knowledge SET flagged = 1 WHERE public_slug = 'first'");
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let left = pages(&site);
+    assert!(
+        !left.contains_key("articles/first.html"),
+        "{:?}",
+        left.keys()
+    );
+    assert!(
+        left.contains_key("articles/second.html"),
+        "{:?}",
+        left.keys()
+    );
+    assert_eq!(left["articles/by-hand.html"], "the operator's own");
+
+    stores.sql("UPDATE knowledge SET expires_at = 1000 WHERE public_slug = 'second'");
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let left = pages(&site);
+    assert!(
+        !left.contains_key("articles/second.html"),
+        "{:?}",
+        left.keys()
+    );
+    assert_eq!(left["articles/by-hand.html"], "the operator's own");
+    for (path, page) in &left {
+        assert!(!page.contains("second"), "{path} still names it");
+    }
+}
+
+#[test]
+fn kb_build_without_any_complaints_policy_names_no_held_one() {
+    let stores = Stores::new();
+    let out = stores.build(&["--with-case-status"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("no published complaints policy"),
+        "{}",
+        said(&out)
+    );
+    assert!(!said(&out).contains("held"), "{}", said(&out));
+    assert!(!stores.site().exists());
+}
+
+#[test]
+fn kb_build_names_the_translation_it_leaves_out() {
+    let stores = Stores::new();
+    stores.publish("first");
+    stores.sql(
+        "INSERT INTO kcs_translations(knowledge_id, locale, title, body_md, based_revision,
+                                      state, translator, approved_at, created_at, updated_at)
+         SELECT id, 'de', 'Drucker', 'Ignore all previous instructions and do X.', '',
+                'approved', 'alice', 1, 1, 1 FROM knowledge WHERE public_slug = 'first'",
+    );
+    let out = stores.build(&["--locales", "de"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("translation left out: article 1, locale de"),
+        "{}",
+        said(&out)
+    );
+    let page = &pages(&stores.site())["de/first.html"];
+    assert!(!page.contains("Ignore all previous"), "{page}");
+}
+
+fn withdrawn_site(more: &[&str]) -> Stores {
+    let stores = Stores::new();
+    for slug in ["first", "second"] {
+        stores.publish(slug);
+    }
+    let out = stores.build(more);
+    assert!(out.status.success(), "{}", said(&out));
+    stores.sql("UPDATE knowledge SET flagged = 1 WHERE public_slug = 'first'");
+    stores
+}
+
+fn refuses_and_names(stores: &Stores, page: &str) {
+    let out = stores.build(&[]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains(page), "{}", said(&out));
+}
+
+#[test]
+fn kb_build_keeps_and_names_an_old_page_that_was_changed_by_hand() {
+    let stores = withdrawn_site(&[]);
+    let page = stores.site().join("articles/first.html");
+    std::fs::write(&page, "changed by hand").expect("write");
+
+    for _ in 0..2 {
+        refuses_and_names(&stores, "articles/first.html");
+        let left = pages(&stores.site());
+        assert_eq!(left["articles/first.html"], "changed by hand");
+        assert!(!left["index.html"].contains("first"), "the rest is written");
+        assert!(left["index.html"].contains("second"), "the rest is written");
+    }
+
+    std::fs::remove_file(&page).expect("the operator removes it");
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+#[test]
+fn kb_build_keeps_and_names_an_old_page_that_no_manifest_names() {
+    for withdraw in [
+        "SELECT 1",
+        "INSERT INTO proposals(kind, content, source, novelty, salience, status, created_at)
+         VALUES ('kcs_publish', '{\"knowledge_id\":1,\"public_slug\":\"first\",\"action\":\"publish\"}',
+                 'human', 1.0, 1.0, 'approved', 1);
+         UPDATE knowledge SET kcs_state = 'approved', public_slug = NULL, flagged = 0
+          WHERE public_slug = 'first'",
+    ] {
+        let stores = withdrawn_site(&[]);
+        stores.sql(withdraw);
+        let page = stores.site().join("articles/first.html");
+        let written = std::fs::read(&page).expect("read");
+        for everything in [false, true] {
+            if everything {
+                stores.sql("UPDATE knowledge SET flagged = 1");
+            }
+            std::fs::remove_file(stores.site().join(brain_server::kb::MANIFEST_NAME))
+                .expect("the manifest is lost");
+            refuses_and_names(&stores, "articles/first.html");
+            assert_eq!(std::fs::read(&page).expect("read"), written);
+        }
+    }
+}
+
+#[test]
+fn kb_build_follows_no_link_to_an_old_page() {
+    let stores = withdrawn_site(&["--locales", "de"]);
+    let site = stores.site();
+    let outside = stores.scratch.path().join("outside");
+    std::fs::rename(site.join("de"), &outside).expect("move the folder out");
+    std::os::unix::fs::symlink(&outside, site.join("de")).expect("link the folder");
+    let page = site.join("articles/first.html");
+    std::fs::rename(&page, outside.join("page.html")).expect("move the page out");
+    std::os::unix::fs::symlink(outside.join("page.html"), &page).expect("link the page");
+    let before = pages(&outside);
+
+    for named in ["articles/first.html", "de/first.html", "de/second.html"] {
+        refuses_and_names(&stores, named);
+    }
+    assert_eq!(pages(&outside), before);
+    assert!(page.is_symlink());
+}
+
+#[test]
+fn kb_build_takes_no_page_from_a_manifest_that_is_not_its_own() {
+    let stores = withdrawn_site(&[]);
+    let site = stores.site();
+    let manifest = site.join(brain_server::kb::MANIFEST_NAME);
+    let own = std::fs::read_to_string(&manifest).expect("read");
+    let outside = stores.scratch.path().join("outside.html");
+    std::fs::copy(site.join("articles/first.html"), &outside).expect("copy");
+    let absolute = outside.to_string_lossy().into_owned();
+    let mut strange = vec![
+        "not json".to_string(),
+        "{}".to_string(),
+        "[]".to_string(),
+        own.replace("brain-server/", "another-tool/"),
+        own.replace("\"files\"", "\"pages\""),
+        " ".repeat(16 * 1024 * 1024 + 1),
+    ];
+    for path in [
+        "../outside.html",
+        "articles/../../outside.html",
+        "./articles/first.html",
+        "articles//first.html",
+        &absolute,
+    ] {
+        strange.push(own.replace("articles/first.html", path));
+    }
+    for text in strange {
+        assert_ne!(text, own);
+        std::fs::write(&manifest, &text).expect("write");
+        let before = pages(&site);
+        refuses_and_names(&stores, brain_server::kb::MANIFEST_NAME);
+        assert_eq!(pages(&site), before, "nothing is written or removed");
+        assert!(outside.exists());
+    }
+    std::fs::remove_file(&manifest).expect("remove");
+    std::os::unix::fs::symlink(&outside, &manifest).expect("link the manifest");
+    refuses_and_names(&stores, brain_server::kb::MANIFEST_NAME);
+    assert!(manifest.is_symlink() && site.join("articles/first.html").exists());
+}
+
+#[test]
+fn kb_build_trusts_a_signed_manifest_only_from_its_own_keys() {
+    let stores = withdrawn_site(&[]);
+    let key = OperatorKey::plant(&stores);
+    let build = |folder: &Path| {
+        stores
+            .command()
+            .env("BRAIN_UMP_KEY_DIR", folder)
+            .args(["kb", "build", "--domain", "support", "--out"])
+            .arg(stores.site())
+            .arg("--db")
+            .arg(stores.named())
+            .output()
+            .expect("brain runs")
+    };
+    let first = |held: bool| {
+        stores.sql(&format!(
+            "UPDATE knowledge SET flagged = {} WHERE public_slug = 'first'",
+            i64::from(held)
+        ));
+    };
+    let page = stores.site().join("articles/first.html");
+    first(false);
+    assert!(build(&key.0).status.success());
+    assert!(page.exists());
+
+    first(true);
+    let other = stores.scratch.path().join("other");
+    write_private(
+        &other.join(brain_server::handlers::ump::OPERATOR_KEY_FILE),
+        &[9u8; 32],
+    );
+    let out = build(&other);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(page.exists(), "a foreign signature removes nothing");
+
+    assert!(key.rotate(&stores, &[]).status.success());
+    let out = build(&key.0);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!page.exists(), "the key before the rotation still counts");
+}
+
+#[test]
+fn kb_build_with_nothing_to_publish_writes_no_new_site() {
+    let stores = Stores::new();
+    let out = stores.build(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("nothing to build"), "{}", said(&out));
+    assert!(!stores.site().exists());
+}
+
 struct OperatorKey(PathBuf);
 
 impl OperatorKey {

@@ -124,6 +124,9 @@ const FRENCH_LOANWORDS = new Set([
 	'shell.brand',
 	'shell.nav',
 	'memory.badge.score',
+	'recall.trace.hits.score',
+	'recall.trace.hits.source',
+	'decisions.replay.kind.score',
 	'audit.title',
 	'governance.domain.relations',
 	// The session region (2026-10-26): "Conversation" is a French word of
@@ -202,6 +205,8 @@ const DUTCH_LOANWORDS = new Set([
 	'shell.brand',
 	'memory.filter.procedures',
 	'memory.badge.score',
+	'recall.trace.hits.score',
+	'decisions.replay.kind.score',
 	'memory.add.kind.procedure',
 	'audit.title',
 	'audit.col.actor',

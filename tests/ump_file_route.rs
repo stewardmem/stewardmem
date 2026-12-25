@@ -185,6 +185,42 @@ async fn pages_cover_every_record_and_a_limit_outside_its_bounds_is_refused() {
 }
 
 #[tokio::test]
+async fn a_caller_that_asks_is_told_when_the_next_record_it_may_hold_expires() {
+    let srv = build_server();
+    let ada = person_token(&srv, "ada");
+    let now = jiff::Timestamp::now().as_second();
+    let expires = |id: i64, at: i64| {
+        let conn = srv.state.pool.get().expect("conn");
+        conn.execute(
+            "UPDATE knowledge SET expires_at = ?1 WHERE id = ?2",
+            [at, id],
+        )
+        .expect("expiry");
+    };
+    let kept = keep(&srv, "ada", "Plan", "Beans.");
+    let later = keep(&srv, "ada", "Plan", "Peas.");
+    let sooner = keep(&srv, "ada", "Plan", "Roots.");
+    expires(later, now + 900);
+    expires(sooner, now + 600);
+    expires(keep(&srv, "ada", "Plan", "Gone."), now - 60);
+    expires(keep(&srv, "bob", "Plan", "Salary."), now + 300);
+
+    let asked = get(&srv, &ada, "/ump/manifest?expiry=true").await;
+    assert_eq!(ids(&asked), [kept, later, sooner]);
+    assert_eq!(asked["withheld"], 1);
+    assert_eq!(asked["next_expiry"], json!(now + 600), "{asked}");
+
+    let page = get(&srv, &ada, "/ump/manifest?expiry=true&limit=2").await;
+    assert_eq!(page["next_expiry"], json!(now + 900), "of its own page");
+    let page = get(&srv, &ada, "/ump/manifest?expiry=true&limit=1").await;
+    assert_eq!(page.get("next_expiry"), Some(&Value::Null), "{page}");
+
+    let plain = get(&srv, &ada, "/ump/manifest").await;
+    assert_eq!(ids(&plain), [kept, later, sooner]);
+    assert_eq!(plain.get("next_expiry"), None, "only for who asks");
+}
+
+#[tokio::test]
 async fn a_capability_token_needs_the_export_verb() {
     let srv = build_server();
     keep(&srv, "bob", "Plan", "Beans.");

@@ -831,7 +831,7 @@ writable:true, audit:true}`.
 |---|---|---|---|
 | `POST /ump/remember` | Write | `write` (`derive` ok) | §3.3 partial record → structured ingest; `scope.owner` must match principal or be absent |
 | `GET /ump/memory/{id}` | Read | `read` | integrity-verified on read; tampered → dropped |
-| `GET /ump/manifest` | Read | `export` | ids and stamps of the current records, never bodies; a held-back record is counted in `withheld` |
+| `GET /ump/manifest` | Read | `export` | ids and stamps of the current records, never bodies; a held-back record is counted in `withheld`; `expiry=true` adds `next_expiry`, the earliest expiry among the ids of the page |
 | `GET /ump/file/{id}` | Read | `export` | one current record as a Markdown file, with no front matter; `record_withheld` (403) when it is held back |
 | `POST /ump/recall` | Read | `read` | §3.2 `{results:[{record, score, signals{…}}]}`; same retrieval core as `/recall` |
 | `POST /ump/revise` | Write | `write` (`derive` ok) | patch → new chunk + supersession; `{id, supersedes:[OLD]}` |
