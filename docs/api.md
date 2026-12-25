@@ -372,12 +372,23 @@ SHA-256 `kb_manifest.json`). A quarantined or expired article gets no page, and
 no redirect leads to one. A translation the screen holds is left out, and the
 build prints its article and locale. `--with-case-status` publishes the newest
 complaints policy that is current and prints which newer ones are held and why.
+
 Building again into the same folder removes the pages of the last build that
-are no longer part of the site. Only files the last manifest names are removed,
-and only when they still have the digest it gives: when such a page was changed
-by hand the build stops, names it and writes nothing. A page left there by a
-version before this one is not in the manifest, so build once into an empty
-folder. The operator hosts it and verifies the hosted
+are no longer part of the site, also when no article is left:
+
+- Only files the last manifest names are removed, and only when they still have
+  the digest it gives. No link is followed.
+- An old page that was changed since, or an old article page that the manifest
+  does not name, is kept. The build writes the rest, names the page and ends with
+  an error, each time until you remove it. The manifest lists a changed one under
+  `withdrawn`.
+- A manifest that cannot be read, that this brain-server did not write, or that is
+  signed with a key other than the current or the previous one makes the build
+  stop. Nothing is written or removed.
+- Give each domain its own folder: a build for a second domain removes the pages
+  of the first.
+
+The operator hosts the site and verifies the hosted
 bytes against the manifest. Since v1.28.62 the manifest also carries the
 Art 50(2) `provenance` seal — mark/generator/generated_at plus an ed25519
 signature over the canonical digests body (`provenance::verify` refuses any

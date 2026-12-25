@@ -151,6 +151,27 @@ pub fn verify_artifact(value: &Value) -> bool {
     matches!(verify_artifact_detailed(value, None), ProvenanceVerify::Ok)
 }
 
+pub(crate) fn is_from_this_operator(value: &Value) -> bool {
+    let mark = &value[FIELD];
+    let made_here = mark["generator"]
+        .as_str()
+        .is_some_and(|by| by.starts_with("brain-server/"));
+    let sealed = match verify_artifact_detailed(value, None) {
+        ProvenanceVerify::Unsigned => true,
+        ProvenanceVerify::Ok => {
+            let keys = crate::handlers::ump::operator_verify_keys();
+            keys.is_empty()
+                || keys.iter().any(|key| {
+                    let did =
+                        crate::ump_integrity::did_key_from_ed25519(&key.verifying_key().to_bytes());
+                    mark["signed_by"].as_str() == Some(did.as_str())
+                })
+        }
+        _ => false,
+    };
+    made_here && sealed
+}
+
 /// The outcome of a provenance verification — machine-readable, never
 /// silent about WHY: a well-formed, signature-valid
 /// mark minted by a key OTHER than the pinned operator did is

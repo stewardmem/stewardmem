@@ -876,9 +876,20 @@ pub fn manifest_json(files: &BTreeMap<String, String>) -> String {
 /// operator key the mark is present but visibly unsigned (the documented
 /// degradation; `provenance::verify` refuses it).
 pub fn sealed_manifest_json(files: &BTreeMap<String, String>, now: i64) -> String {
+    sealed_manifest(files, &BTreeMap::new(), now)
+}
+
+fn sealed_manifest(
+    files: &BTreeMap<String, String>,
+    withdrawn: &BTreeMap<String, String>,
+    now: i64,
+) -> String {
     let body: serde_json::Value =
         serde_json::from_str(&manifest_json(files)).unwrap_or(serde_json::json!({}));
     let mut sealed = body;
+    if !withdrawn.is_empty() {
+        sealed[WITHDRAWN] = serde_json::json!(withdrawn);
+    }
     crate::provenance::attach_aigen(&mut sealed, now);
     serde_json::to_string_pretty(&sealed).unwrap_or_else(|_| "{}".into())
 }
@@ -896,60 +907,190 @@ pub fn write_artifact_at(
     files: &BTreeMap<String, String>,
     now: i64,
 ) -> std::io::Result<usize> {
-    remove_old_pages(out_dir, files)?;
+    let site = write_site(out_dir, files, &[], now)?;
+    match site.refusal() {
+        Some(why) => Err(std::io::Error::other(why)),
+        None => Ok(site.written),
+    }
+}
+
+const WITHDRAWN: &str = "withdrawn";
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MANIFEST_PAGES: usize = 100_000;
+const MAX_PAGE_PATH: usize = 512;
+const MAX_OLD_PAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct SiteWrite {
+    pub written: usize,
+    pub removed: Vec<String>,
+    pub left: Vec<String>,
+}
+
+impl SiteWrite {
+    pub fn refusal(&self) -> Option<String> {
+        (!self.left.is_empty()).then(|| {
+            format!(
+                "the rest of the site is written, but these files are no longer part of it and \
+                 were not removed: {}. Remove them yourself, then build again",
+                self.left.join(", ")
+            )
+        })
+    }
+}
+
+pub fn write_site(
+    out_dir: &Path,
+    files: &BTreeMap<String, String>,
+    once_public: &[String],
+    now: i64,
+) -> std::io::Result<SiteWrite> {
+    let earlier = pages_of_the_last_build(out_dir).map_err(|why| {
+        std::io::Error::other(format!(
+            "{} {why}, so it does not say which pages are old. Nothing was written or removed: \
+             build into an empty folder, or move that file away and build again",
+            out_dir.join(MANIFEST_NAME).display()
+        ))
+    })?;
+    let mut site = SiteWrite::default();
+    let mut withdrawn = BTreeMap::new();
+    for (path, digest) in &earlier {
+        if files.contains_key(path) {
+            continue;
+        }
+        let Some(meta) = standing_page(out_dir, path)? else {
+            continue;
+        };
+        let page = out_dir.join(path);
+        if meta.is_file()
+            && meta.len() <= MAX_OLD_PAGE_BYTES
+            && sha256_hex(&std::fs::read(&page)?) == *digest
+        {
+            std::fs::remove_file(&page)?;
+            site.removed.push(path.clone());
+        } else {
+            withdrawn.insert(path.clone(), digest.clone());
+            site.left
+                .push(format!("{path} (changed since it was built)"));
+        }
+    }
+    for path in once_public {
+        if !files.contains_key(path)
+            && !earlier.contains_key(path)
+            && standing_page(out_dir, path)?.is_some()
+        {
+            site.left
+                .push(format!("{path} (not named by the last build)"));
+        }
+    }
     std::fs::create_dir_all(out_dir)?;
     let articles_dir = out_dir.join("articles");
     std::fs::create_dir_all(&articles_dir)?;
-    let mut n = 0;
     for (path, content) in files {
         let dest = out_dir.join(path);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(dest, content)?;
-        n += 1;
     }
     std::fs::write(
         out_dir.join(MANIFEST_NAME),
-        sealed_manifest_json(files, now),
+        sealed_manifest(files, &withdrawn, now),
     )?;
-    Ok(n + 1)
+    site.written = files.len() + 1;
+    Ok(site)
 }
 
-fn remove_old_pages(out_dir: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    let manifest = match std::fs::read(out_dir.join(MANIFEST_NAME)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
+pub fn holds_a_build(out_dir: &Path, once_public: &[String]) -> bool {
+    std::fs::symlink_metadata(out_dir.join(MANIFEST_NAME)).is_ok()
+        || once_public
+            .iter()
+            .any(|path| matches!(standing_page(out_dir, path), Ok(Some(_))))
+}
+
+pub fn once_public_pages(conn: &Connection, locales: &[String]) -> rusqlite::Result<Vec<String>> {
+    let texts = |sql: &str| -> rusqlite::Result<Vec<String>> {
+        conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
     };
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest)
-        .map_err(|e| Error::other(format!("{MANIFEST_NAME} of the last build: {e}")))?;
-    let mut old = Vec::new();
-    for (path, digest) in manifest["files"].as_object().into_iter().flatten() {
-        let inside = Path::new(path)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
-        if files.contains_key(path) || !inside {
-            continue;
+    let mut slugs = texts("SELECT public_slug FROM knowledge WHERE public_slug IS NOT NULL")?;
+    for asked in
+        texts("SELECT content FROM proposals WHERE kind = 'kcs_publish' AND status = 'approved'")?
+    {
+        let asked: serde_json::Value = serde_json::from_str(&asked).unwrap_or_default();
+        slugs.extend(asked["public_slug"].as_str().map(String::from));
+    }
+    let mut folders = texts("SELECT DISTINCT locale FROM kcs_translations")?;
+    folders.extend_from_slice(locales);
+    folders.retain(|locale| locale_matches_cli_contract(locale));
+    folders.push("articles".into());
+    let mut pages = std::collections::BTreeSet::new();
+    for slug in slugs.iter().filter(|slug| is_valid_slug(slug)) {
+        for folder in &folders {
+            pages.insert(format!("{folder}/{slug}.html"));
         }
-        let page = out_dir.join(path);
-        match std::fs::read(&page) {
-            Ok(bytes) if digest.as_str() == Some(sha256_hex(&bytes).as_str()) => old.push(page),
-            Ok(_) => {
-                return Err(Error::other(format!(
-                    "{path} is no longer part of the site, but it was changed after the last \
-                     build: remove it yourself, then build again"
-                )));
+    }
+    Ok(pages
+        .into_iter()
+        .filter(|page| is_page_path(page))
+        .collect())
+}
+
+fn is_page_path(path: &str) -> bool {
+    path.len() <= MAX_PAGE_PATH
+        && path.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| (b == b' ' || b.is_ascii_graphic()) && b != b'\\')
+        })
+}
+
+fn standing_page(out_dir: &Path, path: &str) -> std::io::Result<Option<std::fs::Metadata>> {
+    use std::io::ErrorKind;
+    let mut at = out_dir.to_path_buf();
+    let mut found = None;
+    for part in path.split('/') {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => return Ok(Some(meta)),
+            Ok(meta) => found = Some(meta),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(None);
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
-    for page in old {
-        std::fs::remove_file(page)?;
+    Ok(found)
+}
+
+fn pages_of_the_last_build(out_dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = out_dir.join(MANIFEST_NAME);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("cannot be read ({e})")),
+    };
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return Err("is not a plain file of a size that a build writes".into());
     }
-    Ok(())
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot be read ({e})"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("cannot be read ({e})"))?;
+    if !manifest["files"].is_object() || !crate::provenance::is_from_this_operator(&manifest) {
+        return Err("was not written by this brain-server, or was changed since".into());
+    }
+    let mut pages = BTreeMap::new();
+    for field in ["files", WITHDRAWN] {
+        for (page, digest) in manifest[field].as_object().into_iter().flatten() {
+            match digest.as_str() {
+                Some(digest) if is_page_path(page) && pages.len() < MAX_MANIFEST_PAGES => {
+                    pages.insert(page.clone(), digest.to_string());
+                }
+                _ => return Err("names a file that a build does not write".into()),
+            }
+        }
+    }
+    Ok(pages)
 }
 
 /// Wall-clock seconds — the KB build's only clock read (the provenance
@@ -1528,6 +1669,31 @@ mod tests {
                 passed_over: newer
             }
         );
+    }
+
+    #[test]
+    fn a_page_path_stays_inside_the_site() {
+        for path in ["index.html", "articles/a.html", "zh-Hant/a-1.html"] {
+            assert!(is_page_path(path), "{path}");
+        }
+        let long = "a".repeat(MAX_PAGE_PATH + 1);
+        for path in [
+            "",
+            "/",
+            "/etc/passwd",
+            "..",
+            "../a",
+            "a/../b",
+            "./a",
+            "a//b",
+            "a/",
+            "a\\b",
+            "a\u{1b}[2J",
+            "a\0b",
+            &long,
+        ] {
+            assert!(!is_page_path(path), "{path:?}");
+        }
     }
 
     // ── The public case-status artifact.

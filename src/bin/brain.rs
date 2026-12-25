@@ -9517,9 +9517,9 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
 
     let (articles, redirects) = brain_server::kb::collect_articles(&conn)
         .map_err(|e| format!("collect published articles: {e}"))?;
-    let built_before = Path::new(&out)
-        .join(brain_server::kb::MANIFEST_NAME)
-        .exists();
+    let once_public = brain_server::kb::once_public_pages(&conn, &locales)
+        .map_err(|e| format!("collect the pages that were public: {e}"))?;
+    let built_before = brain_server::kb::holds_a_build(Path::new(&out), &once_public);
     if articles.is_empty() && !with_case_status && !built_before {
         println!("no published articles in domain '{domain}' — nothing to build");
         return Ok(());
@@ -9587,8 +9587,17 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
     }
     let files =
         brain_server::kb::build_files_ext(&articles, &redirects, base_url.as_deref(), &opts);
-    let n = brain_server::kb::write_artifact(std::path::Path::new(&out), &files)
-        .map_err(|e| format!("write artifact: {e}"))?;
+    let site = brain_server::kb::write_site(
+        Path::new(&out),
+        &files,
+        &once_public,
+        jiff::Timestamp::now().as_second(),
+    )
+    .map_err(|e| format!("write artifact: {e}"))?;
+    let n = site.written;
+    for page in &site.removed {
+        println!("removed, no longer part of the site: {page}");
+    }
     println!(
         "kb built: {} articles (+{} redirect pages) → {out} ({n} files)",
         articles.len(),
@@ -9603,6 +9612,9 @@ fn cmd_kb(args: &[String]) -> Result<(), String> {
         "verify what you host: sha256 each file against {out}/{}",
         brain_server::kb::MANIFEST_NAME
     );
+    if let Some(why) = site.refusal() {
+        return Err(why);
+    }
     println!("sign before hosting: scripts/release-sign.sh <artifact.tar.gz>");
     Ok(())
 }
