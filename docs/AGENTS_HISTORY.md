@@ -16901,31 +16901,36 @@ Left open: the unchanged-file check (record above), which makes such a re-send
 use up ids quickly; and a reused id also names the tombstone of the text that had
 it before.
 
-## 2026-12-19 — a DSAR erasure left the person's own chats behind
+## 2026-12-19 — a DSAR erasure left the person's own chats and work rows behind
 
-Found by reading the code, then confirmed by a failing test through `run_pool`.
+Found by reading the code, then confirmed by failing tests through `run_pool`.
 
-- `sweep_subject` matched `chat_sessions.label` and `chat_turns.content`, never
-  `chat_sessions.owner`. `subject_chats` now holds the one query (exact owner, or
-  text match), and the purge and the dry run both read it.
-- The dry run must not sweep (`openapi.yaml`), so it counts:
-  `count_subject_chat_rows`, added to `workflow_rows`. The certificate carries
-  `chat_rows`. The ids are deleted in groups, under SQLite's variable limit.
-- `loopback` is the owner of every unsigned chat. Exact match keeps them out of
-  every other person's erasure; a request naming `loopback` takes them all, the
-  same rule `knowledge.owner` already had.
+- `sweep_subject` matched the text of `chat_sessions`, `chat_turns`,
+  `work_entries`, `work_targets` and `work_target_checkins`, never `owner`.
+  `sweep::Owned` now holds one query per table (exact owner, or text match). The
+  purge and the dry run run the same code with a different verb.
+- A check-in is always written with its target's owner, so the target's match
+  covers it.
+- The dry run must not sweep (`openapi.yaml`), so it counts: `count_owned_rows`,
+  added to `workflow_rows`. The certificate carries `chat_rows` and `work_rows`.
+  The ids are deleted in groups, under SQLite's variable limit.
+- `loopback` is the owner of everything saved without a sign-in. Exact match
+  keeps it out of every other person's erasure; a request naming `loopback`
+  takes it all, the same rule `knowledge.owner` already had.
 - `/purge` by owner stays as it is. Its contract is chunks: the answer is
   `{purged, kept}`, an owner without chunks gets 404, and `docs/compliance.md`
   names `/dsar` as the subject-wide path. It reaches no workflow, work-entry or
-  feedback row either, so chats alone would be an odd exception.
+  feedback row either.
 
 Left open:
 
-- The DSAR export bundle holds `knowledge` and `channel_notes`, no chats. A
-  person gets an erasure of their chats but no copy of them.
-- `work_entries`, `work_targets` and `work_target_checkins` have an `owner` too,
-  and the sweep matches only their text: the same gap.
-- The dry run still counts only runs and chats. Run dependents, feedback, work
-  entries and targets are in the live count but not in the preview.
+- The DSAR export bundle holds `knowledge` and `channel_notes`, no chats and no
+  work entries. A person gets them erased but gets no copy of them.
+- `proposals` has an `owner` column that no erasure reads (a comment in
+  `service/dsar.rs` says there is none). A proposal goes when it names the
+  subject or when the text it became is erased, so a pending or rejected one can
+  stay. Decision records are kept on purpose, so this needs a decision.
+- The dry run leaves out run dependents, consent, feedback, crew and channel
+  rows.
 - The sweep ignores `subject_exact`, which `openapi.yaml` says covers workflow
   state.

@@ -92,55 +92,101 @@ pub(crate) struct SweepReport {
     /// the workflow footprint stays honest); this named counter is what the
     /// certificate carries.
     pub chat_rows: usize,
-    /// Work entries erased with the subject (DS-01 §7): rows whose `text`
-    /// or the person's own `ref` matched the subject pattern. ALSO counted
-    /// under `dependent_rows` (the same discipline); this named counter is
-    /// what a certificate census carries when the wire takes one.
+    /// Work entries erased with the subject (DS-01 §7): rows the subject
+    /// owns, or whose `text` or `ref` matched the subject pattern. ALSO
+    /// counted under `dependent_rows` (the same discipline), and part of the
+    /// certificate's `work_rows`.
     pub work_entries_deleted: usize,
     /// Targets and check-ins erased with the subject (DS-02 §7): targets
-    /// whose label matched, with ALL their check-ins, plus check-ins whose
-    /// note matched (which take their target). ALSO counted under
-    /// `dependent_rows`.
+    /// the subject owns or whose label matched, with ALL their check-ins, plus
+    /// check-ins whose note matched (which take their target). ALSO counted
+    /// under `dependent_rows`, and part of the certificate's `work_rows`.
     pub work_targets_deleted: usize,
 }
 
-/// The chat sessions an erasure of `subject` takes: the ones they own, and the
-/// ones whose label or transcript names them. The owner match is exact, so a
-/// shared owner such as `loopback` (every unsigned chat) is reached only by a
-/// request that names it. The purge and the preview both read this one query.
-fn subject_chats(tx: &rusqlite::Transaction<'_>, subject: &str) -> Result<Vec<i64>, DsarError> {
-    if subject.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut stmt = tx.prepare(
-        "SELECT id FROM chat_sessions WHERE owner = ?1 OR label LIKE ?2 ESCAPE '\\'
-         UNION SELECT session_id FROM chat_turns WHERE content LIKE ?2 ESCAPE '\\'",
-    )?;
-    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
-    let ids = stmt
-        .query_map(rusqlite::params![subject, pattern], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    Ok(ids)
+/// A table a person owns rows in, with the table whose rows go with them.
+/// `doomed` selects the rows an erasure takes: `?1` is the subject, matched
+/// exactly against `owner`, and `?2` the pattern matched against the text. An
+/// exact owner means a shared one such as `loopback` (everything saved without
+/// a sign-in) is reached only by a request that names it.
+struct Owned {
+    table: &'static str,
+    child: Option<(&'static str, &'static str)>,
+    doomed: &'static str,
 }
 
-/// The chat rows (sessions and turns) [`sweep_subject`] would delete.
-pub(crate) fn count_subject_chat_rows(
+const CHATS: Owned = Owned {
+    table: "chat_sessions",
+    child: Some(("chat_turns", "session_id")),
+    doomed: "SELECT id FROM chat_sessions WHERE owner = ?1 OR label LIKE ?2 ESCAPE '\\'
+             UNION SELECT session_id FROM chat_turns WHERE content LIKE ?2 ESCAPE '\\'",
+};
+const WORK_ENTRIES: Owned = Owned {
+    table: "work_entries",
+    child: None,
+    doomed: "SELECT id FROM work_entries
+             WHERE owner = ?1 OR text LIKE ?2 ESCAPE '\\' OR ref LIKE ?2 ESCAPE '\\'",
+};
+/// A check-in carries its target's owner, so the target's match covers it.
+const WORK_TARGETS: Owned = Owned {
+    table: "work_targets",
+    child: Some(("work_target_checkins", "target_id")),
+    doomed: "SELECT id FROM work_targets WHERE owner = ?1 OR label LIKE ?2 ESCAPE '\\'
+             UNION SELECT target_id FROM work_target_checkins WHERE note LIKE ?2 ESCAPE '\\'",
+};
+
+impl Owned {
+    /// Run `verb` (`DELETE` or `SELECT COUNT(*)`) over every doomed row,
+    /// children first, and sum the rows it reached. The purge and the preview
+    /// differ only in the verb, so they cannot disagree about the rows.
+    fn each(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        subject: &str,
+        verb: &str,
+        run: impl Fn(&str, &[i64]) -> rusqlite::Result<usize>,
+    ) -> Result<usize, DsarError> {
+        if subject.is_empty() {
+            return Ok(0);
+        }
+        let pattern = crate::workflow::kcs::like_contains_pattern(subject);
+        let ids: Vec<i64> = tx
+            .prepare(self.doomed)?
+            .query_map(rusqlite::params![subject, pattern], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut rows = 0;
+        for ids in ids.chunks(super::PROPOSAL_ID_CHUNK) {
+            let ins = vec!["?"; ids.len()].join(",");
+            for (table, key) in self.child.into_iter().chain([(self.table, "id")]) {
+                rows += run(&format!("{verb} FROM {table} WHERE {key} IN ({ins})"), ids)?;
+            }
+        }
+        Ok(rows)
+    }
+
+    fn delete(&self, tx: &rusqlite::Transaction<'_>, subject: &str) -> Result<usize, DsarError> {
+        self.each(tx, subject, "DELETE", |sql, ids| {
+            tx.execute(sql, rusqlite::params_from_iter(ids))
+        })
+    }
+
+    fn count(&self, tx: &rusqlite::Transaction<'_>, subject: &str) -> Result<usize, DsarError> {
+        self.each(tx, subject, "SELECT COUNT(*)", |sql, ids| {
+            tx.query_row(sql, rusqlite::params_from_iter(ids), |r| r.get::<_, i64>(0))
+                .map(|n| n as usize)
+        })
+    }
+}
+
+/// The `(chat, work)` rows [`sweep_subject`] would delete, for the preview.
+pub(crate) fn count_owned_rows(
     tx: &rusqlite::Transaction<'_>,
     subject: &str,
-) -> Result<usize, DsarError> {
-    let mut rows = 0;
-    for ids in subject_chats(tx, subject)?.chunks(super::PROPOSAL_ID_CHUNK) {
-        let ins = vec!["?"; ids.len()].join(",");
-        rows += tx.query_row(
-            &format!(
-                "SELECT (SELECT COUNT(*) FROM chat_sessions WHERE id IN ({ins}))
-                      + (SELECT COUNT(*) FROM chat_turns WHERE session_id IN ({ins}))"
-            ),
-            rusqlite::params_from_iter(ids.iter().chain(ids)),
-            |r| r.get::<_, i64>(0),
-        )? as usize;
-    }
-    Ok(rows)
+) -> Result<(usize, usize), DsarError> {
+    Ok((
+        CHATS.count(tx, subject)?,
+        WORK_ENTRIES.count(tx, subject)? + WORK_TARGETS.count(tx, subject)?,
+    ))
 }
 
 /// Sweep every workflow table in this pool for rows carrying `subject`,
@@ -295,60 +341,19 @@ pub(crate) fn sweep_subject(
     // Counted under `chat_rows` (the named counter) AND folded into
     // `dependent_rows` so the footprint stays honest (the .76 discipline, as
     // feedback_rows).
-    for ids in subject_chats(tx, subject)?.chunks(super::PROPOSAL_ID_CHUNK) {
-        let ins = vec!["?"; ids.len()].join(",");
-        for sql in [
-            format!("DELETE FROM chat_turns WHERE session_id IN ({ins})"),
-            format!("DELETE FROM chat_sessions WHERE id IN ({ins})"),
-        ] {
-            report.chat_rows += tx.execute(&sql, rusqlite::params_from_iter(ids.iter()))?;
-        }
-    }
+    report.chat_rows = CHATS.delete(tx, subject)?;
     report.dependent_rows += report.chat_rows;
-    // ── Work entries (DS-01 §7): an entry is a person's own record about a
-    // subject — its `text` and its `ref` are the free-text fields, so both
-    // arms match the subject pattern the workflow_runs sweep uses. Erasure
+    // ── Work entries (DS-01 §7): an entry is a person's own record. It goes
+    // when the subject owns it, or when its `text` or `ref` names them. Erasure
     // is DELETE (the decisions record, 2026-12-13: Art. 17 erasure is
     // deletion; the hash-only audit chain is the record that it happened).
-    // Entry rows hang off no workflow run, so the hold gate does not apply.
-    // Counted under `work_entries_deleted` AND folded into `dependent_rows`
-    // (the .76 discipline, as chat_rows).
-    let work_pattern = pattern.clone();
-    let work_deleted = tx.execute(
-        "DELETE FROM work_entries WHERE text LIKE ?1 ESCAPE '\\' OR ref LIKE ?2 ESCAPE '\\'",
-        rusqlite::params![work_pattern, work_pattern],
-    )?;
-    report.work_entries_deleted += work_deleted;
-    report.dependent_rows += work_deleted;
-    // ── Targets + check-ins (DS-02 §7): a target normally names no subject,
-    // but a label or a check-in note CAN. A target whose label matched dies
-    // WITH its check-ins (the entries store's go-with-the-session rule, the
-    // erasure-safe direction); a check-in whose note matched takes its
-    // target too. Both named counters fold into dependent_rows (the .76
-    // discipline). No hold gate: targets hang off no workflow run.
-    let mut stmt = tx.prepare(
-        "SELECT id FROM work_targets WHERE label LIKE ?1 ESCAPE '\\'
-         UNION SELECT DISTINCT target_id FROM work_target_checkins WHERE note LIKE ?1 ESCAPE '\\'",
-    )?;
-    let doomed_targets: Vec<i64> = stmt
-        .query_map(rusqlite::params![pattern], |r| r.get(0))?
-        .flatten()
-        .collect();
-    drop(stmt);
-    if !doomed_targets.is_empty() {
-        let ins = std::iter::repeat_n("?", doomed_targets.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        report.work_targets_deleted += tx.execute(
-            &format!("DELETE FROM work_target_checkins WHERE target_id IN ({ins})"),
-            rusqlite::params_from_iter(doomed_targets.iter()),
-        )?;
-        report.work_targets_deleted += tx.execute(
-            &format!("DELETE FROM work_targets WHERE id IN ({ins})"),
-            rusqlite::params_from_iter(doomed_targets.iter()),
-        )?;
-        report.dependent_rows += report.work_targets_deleted;
-    }
+    // ── Targets + check-ins (DS-02 §7): a target goes when the subject owns
+    // it, or when its label or a check-in note names them, WITH its check-ins.
+    // Neither hangs off a workflow run, so the hold gate does not apply. Both
+    // named counters fold into `dependent_rows` (the .76 discipline).
+    report.work_entries_deleted = WORK_ENTRIES.delete(tx, subject)?;
+    report.work_targets_deleted = WORK_TARGETS.delete(tx, subject)?;
+    report.dependent_rows += report.work_entries_deleted + report.work_targets_deleted;
     // Channel sweep: a note or invite carries the subject's personal data
     // BOTH as authorship/addressee ids AND possibly in content — the exact-
     // principal arms cover rows on ANY run (over-match, erasure-safe
@@ -701,6 +706,71 @@ mod tests {
         assert_eq!(
             (preview.workflow_rows, preview.chat_rows),
             (live.workflow_rows, live.chat_rows)
+        );
+    }
+
+    /// Work entries, targets and check-ins follow the chat rule: what the
+    /// subject owns goes though no text names them, other owners' rows stay,
+    /// and the preview counts exactly what the purge then deletes.
+    #[test]
+    fn the_subjects_own_work_rows_go_even_when_they_never_name_them() {
+        let (pool, _tmp) = db();
+        let mut conn = pool.get().unwrap();
+        let subject = "jane@example.com";
+        let owners = [subject, "JANE@example.com", "bob", "loopback"];
+        for (i, owner) in owners.iter().enumerate() {
+            let id = (i + 1) as i64;
+            conn.execute(
+                "INSERT INTO work_entries(owner, day, kind, text, created_at, updated_at, seq)
+                 VALUES (?1, '2026-12-19', 'task', 'sent the invoice', 1, 1, 1)",
+                [owner],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO work_targets(id, owner, kind, label, due_day, created_at, updated_at)
+                 VALUES (?1, ?2, 'flag', 'finish the report', '2026-12-20', 1, 1)",
+                rusqlite::params![id, owner],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO work_target_checkins(target_id, owner, done, note, created_at)
+                 VALUES (?1, ?2, 1, 'half way', 1)",
+                rusqlite::params![id, owner],
+            )
+            .unwrap();
+        }
+        // Somebody else's rows that name her go too, each counted once.
+        conn.execute(
+            "INSERT INTO work_entries(owner, day, kind, text, created_at, updated_at, seq)
+             VALUES ('bob', '2026-12-19', 'call', 'jane@example.com called', 1, 1, 2)",
+            [],
+        )
+        .unwrap();
+
+        let run = |conn: &mut rusqlite::Connection, dry_run| {
+            crate::service::dsar::run_pool(
+                conn, "global", subject, "purge", dry_run, 1_000, true, None, false, "dpo",
+            )
+            .unwrap()
+        };
+        let preview = run(&mut conn, true);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM work_entries"), 5);
+        let live = run(&mut conn, false);
+        for table in ["work_entries", "work_targets", "work_target_checkins"] {
+            let left: Vec<String> = conn
+                .prepare(&format!("SELECT owner FROM {table} ORDER BY id"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(left, owners[1..], "{table}");
+        }
+        assert_eq!(live.workflow_rows, 4, "2 entries, 1 target, 1 check-in");
+        assert_eq!(live.work_rows, 4, "the number the certificate carries");
+        assert_eq!(
+            (preview.workflow_rows, preview.work_rows),
+            (live.workflow_rows, live.work_rows)
         );
     }
 

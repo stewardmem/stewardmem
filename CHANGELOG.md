@@ -13,22 +13,24 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [Unreleased] — 2026-12-19 — a DSAR erasure takes the person's own chats
+## [Unreleased] — 2026-12-19 — a DSAR erasure takes the person's own chats and work entries
 
 - **The bug.** A DSAR erasure found saved chats only by searching their text for
   the person's identifier. A chat the person owned that never mentioned it
-  stayed in the store.
-- **The fix.** A chat owned by the person is now deleted too, with all its turns.
-  The owner must match exactly, so an erasure for one person does not touch
-  chats saved without a sign-in (owner `loopback`). Only a request for
-  `loopback` itself deletes those, as it already did for stored texts.
-- **The counts.** The dry run now counts the chats a purge would delete, in
-  `workflow_rows`; before, it counted none. The certificate has a new field,
-  `chat_rows`: the chat sessions and turns that were deleted.
-- **Past erasures.** They are not repeated. To remove chats an earlier erasure
+  stayed in the store. Work entries, targets and check-ins had the same gap.
+- **The fix.** What the person owns is now deleted too: chats with all their
+  turns, work entries, and targets with their check-ins. The owner must match
+  exactly, so an erasure for one person does not touch what was saved without a
+  sign-in (owner `loopback`). Only a request for `loopback` itself deletes
+  those, as it already did for stored texts.
+- **The counts.** The dry run now counts these rows in `workflow_rows`; before,
+  it counted none of them. The certificate has two new fields for what was
+  deleted: `chat_rows` (chat sessions and turns) and `work_rows` (work entries,
+  targets and check-ins).
+- **Past erasures.** They are not repeated. To remove what an earlier erasure
   left behind, run it again for the same person.
-- **Not changed.** `POST /purge` by owner deletes stored texts only, never chats.
-  The DSAR export does not include the person's chats.
+- **Not changed.** `POST /purge` by owner deletes stored texts only. The
+  DSAR export does not include the person's chats or work entries.
 
 ## [Unreleased] — 2026-12-19 — a leftover search vector no longer blocks new texts
 
