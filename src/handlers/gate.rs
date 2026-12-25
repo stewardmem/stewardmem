@@ -1460,7 +1460,7 @@ pub async fn approve_proposal(
                     knowledge_id,
                     &action,
                     slug,
-                    now_ts + crate::workflow::kcs::KCS_FRESHNESS_SECS,
+                    now_ts,
                 )
             } else {
                 crate::service::gate::kcs_state_cas(
@@ -1468,18 +1468,10 @@ pub async fn approve_proposal(
                     knowledge_id,
                     &action,
                     "",
-                    now_ts + crate::workflow::kcs::KCS_FRESHNESS_SECS,
+                    now_ts,
                 )
             };
-            let n_state = kcs_res
-                .map_err(|e| match e {
-                    crate::service::gate::KcsStateError::SlugTaken => HandlerError::conflict_with(
-                        "public_slug_taken",
-                        "another published article already holds that slug",
-                        serde_json::json!([]),
-                    ),
-                    crate::service::gate::KcsStateError::Failed(m) => HandlerError::internal(m),
-                })?;
+            let n_state = kcs_res.map_err(super::kcs::article_state_refusal)?;
             if n_state == 0 {
                 tx.rollback().map_err(|e| HandlerError::internal(e.to_string()))?;
                 return Err(HandlerError::conflict_with(

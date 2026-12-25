@@ -966,13 +966,15 @@ pub(crate) fn article_lifecycle_row(
 pub(crate) fn approve_article(
     conn: &Connection,
     id: i64,
-    freshness_review_due: i64,
-) -> rusqlite::Result<usize> {
+    now: i64,
+) -> Result<usize, crate::service::gate::KcsStateError> {
+    crate::service::gate::refuse_held_article(conn, id, now)?;
     conn.execute(
         "UPDATE knowledge SET kcs_state = 'approved', freshness_review_due = ?2
          WHERE id = ?1 AND kcs_state = 'draft'",
-        params![id, freshness_review_due],
+        params![id, now + KCS_FRESHNESS_SECS],
     )
+    .map_err(|e| crate::service::gate::KcsStateError::Failed(format!("state update failed: {e}")))
 }
 
 /// The content-health worklist: every article-carrying row with its open

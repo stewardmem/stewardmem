@@ -22,7 +22,7 @@
 
 use crate::service::review::GateError;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// The article-state CAS outcome. `SlugTaken` preserves the constraint
 /// violation as a typed variant so the handler keeps its frozen
@@ -31,6 +31,7 @@ use rusqlite::Connection;
 /// message text.
 pub(crate) enum KcsStateError {
     SlugTaken,
+    Held(i64, ArticleHold),
     Failed(String),
 }
 
@@ -40,8 +41,73 @@ impl std::fmt::Display for KcsStateError {
             KcsStateError::SlugTaken => {
                 f.write_str("another published article already holds that slug")
             }
+            KcsStateError::Held(id, hold) => f.write_str(&hold.message(*id)),
             KcsStateError::Failed(m) => f.write_str(m),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArticleHold {
+    Superseded,
+    Expired,
+    Quarantined,
+}
+
+impl ArticleHold {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            ArticleHold::Superseded => "kcs_article_superseded",
+            ArticleHold::Expired => "kcs_article_expired",
+            ArticleHold::Quarantined => "kcs_article_quarantined",
+        }
+    }
+
+    pub(crate) fn message(self, id: i64) -> String {
+        match self {
+            ArticleHold::Superseded => format!(
+                "article {id} is superseded, so it cannot be approved, previewed or published"
+            ),
+            ArticleHold::Expired => {
+                format!(
+                    "article {id} has expired, so it cannot be approved, previewed or published"
+                )
+            }
+            ArticleHold::Quarantined => format!(
+                "article {id} is quarantined: release it first with POST /quarantine/{id}/release"
+            ),
+        }
+    }
+}
+
+pub(crate) fn refuse_held_article(
+    conn: &Connection,
+    id: i64,
+    now: i64,
+) -> Result<(), KcsStateError> {
+    let hold = conn
+        .query_row(
+            "SELECT valid_to IS NOT NULL, COALESCE(expires_at < ?2, 0), flagged != 0
+               FROM knowledge WHERE id = ?1",
+            rusqlite::params![id, now],
+            |r| {
+                Ok(if r.get(0)? {
+                    Some(ArticleHold::Superseded)
+                } else if r.get(1)? {
+                    Some(ArticleHold::Expired)
+                } else if r.get(2)? {
+                    Some(ArticleHold::Quarantined)
+                } else {
+                    None
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| KcsStateError::Failed(format!("article read failed: {e}")))?
+        .flatten();
+    match hold {
+        Some(hold) => Err(KcsStateError::Held(id, hold)),
+        None => Ok(()),
     }
 }
 
@@ -54,9 +120,11 @@ pub(crate) fn kcs_state_cas(
     knowledge_id: i64,
     action: &str,
     slug: &str,
-    freshness_due: i64,
+    now: i64,
 ) -> Result<usize, KcsStateError> {
     let res = if action == "publish" {
+        refuse_held_article(conn, knowledge_id, now)?;
+        let freshness_due = now + crate::workflow::kcs::KCS_FRESHNESS_SECS;
         conn.execute(
             "UPDATE knowledge SET kcs_state = 'published', public_slug = ?2,
                     freshness_review_due = COALESCE(freshness_review_due, ?3)
