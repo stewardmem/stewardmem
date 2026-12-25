@@ -144,7 +144,7 @@
   "recall.trace.fields.scope": "Angewandter Zugriffsbereich",
   "recall.trace.fields.domains": "Durchsuchte Domänen",
   "recall.trace.fields.hits": "Treffer",
-  "recall.trace.hits.score": "Score",
+  "recall.trace.hits.score": "Bewertung",
   "recall.trace.hits.source": "Quelle",
   "recall.trace.hits.relevance": "Relevanz",
   "recall.trace.hits.assertion_kind": "Art der Aussage",
