@@ -125,8 +125,13 @@ the row being read stays where it is. A text that changed elsewhere is not
 swapped under the reader: the row keeps the text and the digest it showed, the
 kernel refuses that approval, and only then the new text appears, to be read and
 decided with a new click. The page does not hear the kernel's change
-stream itself: with no folder copy kept, the focus is what brings the news. A
-proposal that was already decided says so and leaves the list.
+stream itself: with no folder copy kept, the focus is what brings the news.
+
+After a refused approval the page says only what it knows. That a row changed or
+was already decided is read from the list that follows the refusal, never from a
+404 or a 409 alone. A text the content check holds back, an article that was
+replaced or has expired, and a second approval by the same person each have
+their own sentence; any other refusal names its status and code.
 
 ## Settings: three categories
 

@@ -864,6 +864,98 @@ test('P8 a changed row is shown anew, and nobody is said to have decided it with
 	expect(outcome(), 'the list was not read, so nothing is known').toBeUndefined();
 });
 
+async function refusedApproval(
+	status: number,
+	code: string,
+	after: (rows: Record<string, unknown>[]) => Response = (rows) => jsonResponse(rows)
+): Promise<{ sent: () => number }> {
+	const rows = [proposalRow(), proposalRow({ id: 43 })];
+	let sent = 0;
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) => {
+		if (method !== 'POST') return sent === 0 ? jsonResponse(rows) : after(rows);
+		sent += 1;
+		return jsonResponse({ error: { code, message: 'raw words of the kernel' } }, status);
+	};
+	await renderRoute();
+	await waitFor(() => expect(rowTitles()).toEqual(titled(42, 43)));
+	const before = reads();
+	approveButton(0).click();
+	await waitFor(() => expect(reads()).toBe(before + 1));
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(document.body.textContent).not.toContain('raw words');
+	return { sent: () => sent };
+}
+
+test('P8 a refusal that leaves the row waiting is not called a decision or a change', async () => {
+	for (const [status, code] of [
+		[404, 'not_found'],
+		[409, 'conflict'],
+		[409, 'kcs_state_invalid'],
+		[409, 'registry_transition_illegal'],
+		[409, 'registry_row_changed'],
+		[409, 'public_slug_taken'],
+		[409, 'coding_change_set_workspace_gone'],
+		[409, 'constructor'],
+		[400, 'kcs_translate_invalid']
+	] as const) {
+		await refusedApproval(status, code);
+		expect(rowTitles(), code).toEqual(titled(42, 43));
+		expect(outcome(), code).toBe(`The kernel refused the approval (HTTP ${status} ${code}).`);
+		cleanup();
+	}
+});
+
+test('P8 a refusal with a plain reason gives that reason', async () => {
+	const reasons = {
+		kcs_article_quarantined: 'Not approved: the content check holds this text back.',
+		kcs_translation_quarantined: 'Not approved: the content check holds this text back.',
+		kcs_article_superseded: 'Not approved: a newer version has replaced this article.',
+		kcs_article_expired: 'Not approved: this article has expired.',
+		quorum_same_principal: 'Your approval already counts. The second one has to come from someone else.'
+	};
+	for (const [code, reason] of Object.entries(reasons)) {
+		await refusedApproval(409, code);
+		expect(rowTitles(), code).toEqual(titled(42, 43));
+		expect(outcome(), code).toBe(reason);
+		cleanup();
+	}
+});
+
+test('P8 only the read that follows says that a row changed or has left', async () => {
+	const changed = 'This row changed since it was shown. Read it again and decide.';
+	const elsewhere = 'This proposal was already decided elsewhere. Nothing changed.';
+	const renewed = { content: 'the new words', content_digest: 'b'.repeat(64) };
+
+	await refusedApproval(409, 'conflict', ([, other]) => jsonResponse([proposalRow(renewed), other]));
+	expect(screen.getAllByTestId('review-row-content')[0]?.textContent).toBe('the new words');
+	expect(outcome()).toBe(changed);
+	cleanup();
+
+	for (const [status, code] of [
+		[404, 'not_found'],
+		[409, 'conflict'],
+		[409, 'proposal_not_pending']
+	] as const) {
+		await refusedApproval(status, code, (rows) => jsonResponse(rows.slice(1)));
+		expect(rowTitles(), code).toEqual(titled(43));
+		expect(outcome(), code).toBe(elsewhere);
+		cleanup();
+
+		await refusedApproval(status, code, () => jsonResponse({ error: 'forbidden' }, 403));
+		await waitForTestId('review-refused');
+		expect(outcome(), 'the list was not read, so only the refusal is known').toBe(
+			`The kernel refused the approval (HTTP ${status} ${code}).`
+		);
+		cleanup();
+	}
+
+	await refusedApproval(400, 'proposal_expired', (rows) => jsonResponse(rows.slice(1)));
+	expect(rowTitles()).toEqual(titled(43));
+	expect(outcome(), 'the row does not leave without a word').toBe(
+		'The kernel refused the approval (HTTP 400 proposal_expired).'
+	);
+});
+
 test('P8 a text that changed elsewhere is never approved unread', async () => {
 	let waiting = [proposalRow(), proposalRow({ id: 43 })];
 	const sent: string[] = [];

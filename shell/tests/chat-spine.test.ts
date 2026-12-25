@@ -1373,7 +1373,11 @@ describe('the envelope law', () => {
 		// read again in place, the reader's row stays put, and an approval that
 		// came second says so, 1 key × five locales → 1_896_836 (+961),
 		// measured on two builds. Named act, midpoint moves.
-		const R0_BASELINE = 1_896_836;
+		// 2026-12-25, a refused approval gives its own reason, and the list read
+		// after it says whether the row changed or left, 4 keys × five locales
+		// → 1_897_615 (+779), measured on two builds. Named act, midpoint
+		// moves.
+		const R0_BASELINE = 1_897_615;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

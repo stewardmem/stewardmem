@@ -66,8 +66,13 @@
 	// is an audited act, and the surface shows the receipt (the humanGated
 	// law: a decision the surface carries is a decision the surface shows).
 	type ApproveState =
-		| { readonly id: number; readonly phase: 'busy' }
-		| { readonly id: number; readonly phase: 'done'; readonly outcome: ApproveOutcome };
+		| { readonly id: number; readonly digest: string; readonly phase: 'busy' }
+		| {
+				readonly id: number;
+				readonly digest: string;
+				readonly phase: 'done';
+				readonly outcome: ApproveOutcome;
+		  };
 
 	// The provenance marker's labels (v1.32.34): the approver SEES who wrote
 	// the text at decision time — the marker is kernel-stamped (the wire
@@ -80,6 +85,15 @@
 		legacy: () => m['review.provenance.legacy']()
 	};
 
+	const CONFLICT = 'conflict';
+	const refusedBecause = new Map([
+		['kcs_article_quarantined', m['review.approve.held']],
+		['kcs_translation_quarantined', m['review.approve.held']],
+		['kcs_article_superseded', m['review.approve.replaced']],
+		['kcs_article_expired', m['review.approve.expired']],
+		['quorum_same_principal', m['review.approve.second']]
+	]);
+
 	let view = $state<View>({ kind: 'loading' });
 	let approveState = $state<ApproveState | null>(null);
 	let list = $state<HTMLElement | null>(null);
@@ -89,9 +103,13 @@
 		if (approveState?.phase !== 'done') return null;
 		const { id, outcome } = approveState;
 		if (view.kind === 'live' && view.rows.some((row) => row.id === id)) return null;
+		if (outcome.kind === 'approved') return outcome.current ? null : approveOutcomeMessage(outcome);
 		const read = view.kind === 'live' || view.kind === 'empty';
-		if (outcome.kind === 'decided' || (outcome.kind === 'drift' && read)) return m['review.approve.decided']();
-		return outcome.kind === 'approved' && !outcome.current ? approveOutcomeMessage(outcome) : null;
+		const refused = outcome.kind === 'refused' ? outcome.status : null;
+		if (read && (outcome.kind === 'drift' || refused === 404 || refused === 409)) {
+			return m['review.approve.decided']();
+		}
+		return refused === null ? null : approveOutcomeMessage(outcome);
 	});
 
 	function waiting(count: number): string {
@@ -121,13 +139,12 @@
 				return outcome.current ? m['review.approve.done']() : m['review.approve.inactive']();
 			case 'drift':
 				return m['review.approve.drift']();
-			case 'decided':
-				return m['review.approve.decided']();
 			case 'notReady':
 				return notReady();
 			case 'refused':
 				return outcome.status !== null
-					? m['review.approve.refused']({ status: String(outcome.status) })
+					? (refusedBecause.get(outcome.code)?.() ??
+							m['review.approve.refused']({ status: `${outcome.status} ${outcome.code}`.trim() }))
 					: wireFaultMessage(outcome.fault);
 			case 'offline':
 				return m['review.approve.offline']();
@@ -142,12 +159,14 @@
 	async function approve(row: QueueDisplayRow): Promise<void> {
 		if (row.contentDigest === null || approveState?.phase === 'busy') return;
 		generation += 1;
-		approveState = { id: row.id, phase: 'busy' };
-		const outcome = await approveProposal(row.id, row.contentDigest);
-		approveState = { id: row.id, phase: 'done', outcome };
+		const { id, contentDigest: digest } = row;
+		approveState = { id, digest, phase: 'busy' };
+		const outcome = await approveProposal(id, digest);
+		approveState = { id, digest, phase: 'done', outcome };
 		// Re-read so the render is the kernel's fact, not an optimistic local
 		// one. The receipt stays until the re-read replaces the list.
-		void follow(outcome.kind === 'drift' ? row.id : null);
+		const moved = outcome.kind === 'drift' || (outcome.kind === 'refused' && outcome.code === CONFLICT);
+		void follow(moved ? id : null);
 	}
 
 	async function follow(renewed: number | null = null): Promise<void> {
@@ -349,7 +368,11 @@
 							<p class="text-sm text-muted-foreground" data-testid="review-approve-outcome">
 								{approveState.phase === 'busy'
 									? m['review.approve.busy']()
-									: approveOutcomeMessage(approveState.outcome)}
+									: approveOutcomeMessage(
+											approveState.outcome.kind === 'refused' && approveState.digest !== row.contentDigest
+												? { kind: 'drift' }
+												: approveState.outcome
+										)}
 							</p>
 						{/if}
 					</div>
