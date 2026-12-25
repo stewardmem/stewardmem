@@ -407,3 +407,92 @@ fn the_gate_owns_the_direction_adopt_newer_refuse_older_equal_is_current() {
         other => panic!("an older offered kernel must be refused, got {other:?}"),
     }
 }
+
+// ── P9 · a failed check says what it is ────────────────────────────────────
+//
+// Measured 2026-12-25: every failed check rendered as "the update endpoint
+// could not be reached" and the cause never reached the page. The published
+// manifest was there and parsed (the real plugin, the shipped config, the
+// real address), so the line named a fault nobody could find. These pins
+// hold the sorting: a 404 is "nothing published", a manifest without this
+// Mac's build is a named refusal, an unreadable answer is a named refusal,
+// and only a real transport failure is "unreachable", carrying its cause.
+
+use super::updater::{classify_check_error, CheckFailure};
+use tauri_plugin_updater::Error as UpdaterError;
+
+/// P9a — an address that answers without update information (the plugin
+/// folds every non-2xx answer into `ReleaseNotFound`) is "nothing
+/// published", never "unreachable".
+#[test]
+fn a_non_success_answer_is_not_published_not_unreachable() {
+    assert_eq!(
+        classify_check_error(&UpdaterError::ReleaseNotFound),
+        CheckFailure::NotPublished
+    );
+}
+
+/// P9b — a manifest with no build for this Mac names the keys it looked for.
+#[test]
+fn a_manifest_without_this_macs_build_names_the_keys_it_looked_for() {
+    let failure = classify_check_error(&UpdaterError::TargetsNotFound(vec![
+        "darwin-x86_64-app".to_string(),
+        "darwin-x86_64".to_string(),
+    ]));
+    let CheckFailure::NoBuildForThisMac(detail) = failure else {
+        panic!("expected NoBuildForThisMac, got {failure:?}");
+    };
+    assert!(detail.contains("darwin-x86_64-app, darwin-x86_64"), "{detail}");
+}
+
+/// P9c — an answer that is not update information is a named refusal.
+#[test]
+fn an_unreadable_answer_is_named_not_unreachable() {
+    let inner = serde_json::from_str::<serde_json::Value>("<html>").unwrap_err();
+    let failure = classify_check_error(&UpdaterError::Serialization(inner));
+    assert!(
+        matches!(failure, CheckFailure::Unreadable(ref detail) if detail.contains("could not be read")),
+        "{failure:?}"
+    );
+}
+
+/// P9d — a REAL transport failure (the real plugin, a port nothing listens
+/// on) is "unreachable", and its reason is the cause, not the request
+/// wrapper and not the URL.
+#[test]
+fn a_refused_connection_is_unreachable_and_names_its_cause() {
+    tauri::async_runtime::block_on(async {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".to_string(),
+            serde_json::json!({
+                "pubkey": shipped_pubkey(),
+                "endpoints": ["https://127.0.0.1:1/latest.json"],
+            }),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .expect("the mock app builds with the updater plugin");
+        let updater = app
+            .handle()
+            .updater_builder()
+            .timeout(updater::CHECK_TIMEOUT)
+            .version_comparator(|_, _| true)
+            .build()
+            .expect("the updater builds");
+        let error = match updater.check().await {
+            Ok(_) => panic!("nothing listens on port 1; the check must fail"),
+            Err(error) => error,
+        };
+        let CheckFailure::Unreachable(reason) = classify_check_error(&error) else {
+            panic!("a refused connection must classify as Unreachable: {error}");
+        };
+        assert!(!reason.is_empty());
+        assert!(!reason.contains("for url"), "the URL must not ride the reason: {reason}");
+        assert!(
+            !reason.contains("error sending request"),
+            "the reason must be the cause, not the request wrapper: {reason}"
+        );
+    });
+}

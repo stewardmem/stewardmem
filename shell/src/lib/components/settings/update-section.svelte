@@ -6,10 +6,19 @@
 	// webview is granted no updater permission and only ever sees a DTO.
 	// `unreachable` is its OWN state: an endpoint that cannot be reached is
 	// never "you are up to date", and a refusal names its reason rather than
-	// reading like an answer.
+	// reading like an answer. `unreachable` carries its cause too (measured
+	// 2026-12-25: the cause was dropped here, so every failed check read the
+	// same and none could be acted on), and `unpublished` is its own state:
+	// the address answered, but nothing is published there.
+	//
+	// The version line is the About pane's (app + the kernel answering now).
+	// This section names the kernel the APP carries only when it differs
+	// from that one: it is the kernel the update gate compares against, and
+	// repeating the same two versions twice told the reader nothing.
 	import { m } from '$paraglide/messages.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { buildChannel } from '#lib/api/channel.js';
+	import { fetchKernelFacts } from '#lib/api/kernel-facts.js';
 
 	const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 	let channel = $state<'unknown' | 'direct' | 'mas' | 'pwa'>('unknown');
@@ -20,11 +29,12 @@
 		| 'current'
 		| 'available'
 		| 'unreachable'
+		| 'unpublished'
 		| 'refused'
 		| 'error';
 	let updateState = $state<UpdateState>('idle');
-	let updateCurrentVersion = $state('');
 	let updateCurrentKernel = $state('');
+	let runningKernel = $state<string | null>(null);
 	let updateOfferedVersion = $state('');
 	let updateOfferedKernel = $state('');
 	let updateReason = $state('');
@@ -46,7 +56,6 @@
 	 * reason, and dropping it would render a refusal as nothing at all.
 	 */
 	function applyOutcome(outcome: UpdateOutcome | null): void {
-		updateCurrentVersion = outcome?.currentVersion ?? updateCurrentVersion;
 		updateCurrentKernel = outcome?.currentKernel ?? updateCurrentKernel;
 		updateOfferedVersion = outcome?.offeredVersion ?? '';
 		updateOfferedKernel = outcome?.offeredKernel ?? '';
@@ -58,6 +67,8 @@
 			updateState = 'current';
 		} else if (state === 'unreachable') {
 			updateState = 'unreachable';
+		} else if (state === 'unpublished') {
+			updateState = 'unpublished';
 		} else if (state === 'refused') {
 			updateState = 'refused';
 		} else {
@@ -96,7 +107,12 @@
 		$effect(() => {
 			void buildChannel().then((answer) => {
 				channel = answer;
-				if (inTauri && answer === 'direct') void checkForUpdate();
+				if (inTauri && answer === 'direct') {
+					void checkForUpdate();
+					void fetchKernelFacts().then((read) => {
+						if (read.kind === 'ok') runningKernel = read.facts.version;
+					});
+				}
 			});
 		});
 	</script>
@@ -104,12 +120,11 @@
 {#if inTauri && channel === 'direct'}
 	<div class="grid gap-2">
 		<h3 class="text-sm font-semibold">{m["settings.update.heading"]()}</h3>
-		<p class="text-xs text-muted-foreground">
-			{m["settings.update.current"]({
-				version: updateCurrentVersion,
-				kernel: updateCurrentKernel
-			})}
-		</p>
+		{#if updateCurrentKernel !== '' && runningKernel !== null && updateCurrentKernel !== runningKernel}
+			<p class="text-xs text-muted-foreground" data-testid="settings-update-bundled">
+				{m["settings.update.bundled"]({ kernel: updateCurrentKernel })}
+			</p>
+		{/if}
 		<div class="flex flex-wrap gap-2">
 			<Button onclick={checkForUpdate} disabled={updateState === 'checking'}>
 				{m["settings.update.check"]()}
@@ -129,7 +144,13 @@
 			</p>
 		{:else if updateState === 'unreachable'}
 			<p class="text-sm text-destructive" role="alert">
-				{m["settings.update.unreachable"]()}
+				{updateReason === ''
+					? m["settings.update.unreachable"]()
+					: m["settings.update.unreachable.reason"]({ reason: updateReason })}
+			</p>
+		{:else if updateState === 'unpublished'}
+			<p class="text-sm text-muted-foreground" role="status">
+				{m["settings.update.unpublished"]()}
 			</p>
 		{:else if updateState === 'refused'}
 			<p class="text-sm text-destructive" role="alert">
