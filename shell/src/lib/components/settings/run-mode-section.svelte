@@ -55,9 +55,9 @@
 	// W-T2 — the same report the gate's ONE screen shows, re-run beside the
 	// same choice here. Loaded when Change unrolls (never on mount — the
 	// section's posture read stays the only mount-time probe).
-	async function loadDetections(): Promise<void> {
+	async function loadDetections(again = false): Promise<void> {
 		detailsOpened = true;
-		if (!inTauri() || detectReport !== null) return;
+		if (!inTauri() || (detectReport !== null && !again)) return;
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
 			detectReport = (await invoke('detect_cards')) as DetectDto;
@@ -70,9 +70,7 @@
 	/** An install or uninstall changes what answers on the port, so the
 	 * report shown beside the choice is read again. */
 	async function refreshDetections(): Promise<void> {
-		if (!detailsOpened) return;
-		detectReport = null;
-		await loadDetections();
+		if (detailsOpened) await loadDetections(true);
 	}
 
 	function inTauri(): boolean {
@@ -280,12 +278,6 @@
 		<p class="text-sm text-muted-foreground" data-testid="settings-runmode-current">
 			{currentSentence(posture)}
 		</p>
-		{#if posture.posture === 'external' && installed(posture)}
-			<p class="text-sm text-muted-foreground" data-testid="settings-runmode-still-installed">
-				{m['settings.runmode.stillInstalled']()}
-			</p>
-		{/if}
-
 		<details
 			class="mt-1"
 			ontoggle={(event) => {
@@ -294,7 +286,6 @@
 		>
 			<summary class="cursor-pointer text-sm">{m['settings.runmode.choose']()}</summary>
 			<div class="mt-2 grid gap-2">
-				<DetectionCards report={detectReport} />
 				<label class="flex items-start gap-3 rounded-md border border-border p-3">
 					<input
 						type="radio"
@@ -337,24 +328,28 @@
 						<span class="block text-sm text-muted-foreground">{m['posture.c.detail']()}</span>
 					</span>
 				</label>
-				{#if choice === 'external'}
-					<div class="grid gap-1">
-						<label for="runmode-url" class="text-sm font-medium">
-							{m['posture.c.urlLabel']()}
-						</label>
-						<input
-							id="runmode-url"
-							data-testid="settings-runmode-url"
-							bind:value={externalUrl}
-							placeholder="http://127.0.0.1:8765"
-							class="rounded-md border border-border bg-background px-3 py-2 text-sm"
-						/>
-						{#if externalInvalid}
-							<p class="text-sm text-destructive" role="alert">
-								{m['posture.c.urlInvalid']()}
-							</p>
-						{/if}
-					</div>
+				<div class="grid gap-1">
+					<label for="runmode-url" class="text-sm font-medium">
+						{m['posture.c.urlLabel']()}
+					</label>
+					<input
+						id="runmode-url"
+						data-testid="settings-runmode-url"
+						bind:value={externalUrl}
+						disabled={choice !== 'external'}
+						placeholder="http://127.0.0.1:8765"
+						class="rounded-md border border-border bg-background px-3 py-2 text-sm disabled:opacity-50"
+					/>
+				</div>
+				<div>
+					<Button size="sm" onclick={() => void apply(choice)} disabled={busy}>
+						{m['settings.runmode.apply']()}
+					</Button>
+				</div>
+				{#if choice === 'external' && externalInvalid}
+					<p class="text-sm text-destructive" role="alert">
+						{m['posture.c.urlInvalid']()}
+					</p>
 				{/if}
 				{#if choice === 'service'}
 					<p class="text-xs text-muted-foreground" data-testid="settings-runmode-per-app">
@@ -362,13 +357,15 @@
 					</p>
 					<p class="text-xs text-muted-foreground">{m['posture.signal']()}</p>
 				{/if}
-				<div>
-					<Button size="sm" onclick={() => void apply(choice)} disabled={busy}>
-						{m['settings.runmode.apply']()}
-					</Button>
-				</div>
+				<DetectionCards report={detectReport} />
 			</div>
 		</details>
+
+		{#if posture.posture === 'external' && installed(posture)}
+			<p class="text-sm text-muted-foreground" data-testid="settings-runmode-still-installed">
+				{m['settings.runmode.stillInstalled']()}
+			</p>
+		{/if}
 
 		{#if posture.posture === 'service' || installed(posture)}
 			<div class="mt-1">
