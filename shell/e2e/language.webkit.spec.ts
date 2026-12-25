@@ -58,6 +58,6 @@ test('a_language_chosen_in_one_window_leaves_the_other_window_alone', async ({ p
 	await other.getByLabel('Taal').selectOption('de');
 	await expect(other.getByRole('heading', { name: 'Allgemein', exact: true })).toBeVisible({ timeout: 15_000 });
 	await page.getByRole('button', { name: 'Geavanceerd', exact: true }).click();
-	await expect(page.getByTestId('settings-model-state')).toContainText('Het lokale kernel wordt gecontroleerd');
+	await expect(page.getByTestId('settings-model-state')).toContainText('De lokale kernel wordt gecontroleerd');
 	expect(await page.evaluate(() => document.cookie)).toBe('');
 });
