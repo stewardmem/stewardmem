@@ -31,8 +31,8 @@
 //!   hard forget, client termination, domain delete) delete it whoever states
 //!   it. Their support rows go by FK cascade.
 //! - Vault files hash with their path, so two files never share a chunk.
-//! - Proposals: approving a duplicate fails loudly on the UNIQUE index, and a
-//!   parcel import only proposes. Neither skips a write in silence.
+//! - A parcel import: it only proposes. Approving a duplicate names the approver
+//!   here like any other writer.
 //!
 //! The caller owns the transaction and the legal-hold check.
 

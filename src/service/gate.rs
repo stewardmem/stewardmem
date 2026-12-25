@@ -250,6 +250,38 @@ pub(crate) fn promote_chunk_insert(conn: &Connection, p: &Promotion<'_>) -> Resu
     Ok(conn.last_insert_rowid())
 }
 
+pub(crate) struct StandingRecord {
+    pub id: i64,
+    pub current: bool,
+}
+
+pub(crate) fn standing_record(
+    conn: &Connection,
+    content_hash: &str,
+    domain: &str,
+    now: i64,
+) -> Result<Option<StandingRecord>, GateError> {
+    let Some(id) = crate::service::chunk_support::existing_chunk(conn, content_hash, domain)?
+    else {
+        return Ok(None);
+    };
+    let current = conn.query_row(
+        "SELECT valid_to IS NULL AND flagged = 0 AND (expires_at IS NULL OR expires_at >= ?2)
+           FROM knowledge WHERE id = ?1",
+        rusqlite::params![id, now],
+        |r| r.get(0),
+    )?;
+    Ok(Some(StandingRecord { id, current }))
+}
+
+pub(crate) fn standing_record_to_draft(conn: &Connection, id: i64) -> Result<bool, GateError> {
+    let moved = conn.execute(
+        "UPDATE knowledge SET kcs_state = 'draft' WHERE id = ?1 AND kcs_state = 'none'",
+        [id],
+    )?;
+    Ok(moved > 0)
+}
+
 /// Evolve: the superseded article's case linkage follows the
 /// survivor — the reuse record must not orphan with the old row.
 pub(crate) fn superseded_link_follow(
