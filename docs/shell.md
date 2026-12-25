@@ -121,8 +121,8 @@ why.
 
 Settings is a full page at `/settings`, with three categories:
 
-- **General**: the session locale (five languages: English, German,
-  Spanish, French, Dutch), how StewardMem runs (the gate's one-time
+- **General**: the language (English, German, Spanish, French, Dutch; the
+  Mac's own until one is chosen, then kept), how StewardMem runs (the gate's one-time
   decision, re-runnable as a section, with its detection cards), whether
   closing the window keeps StewardMem in the menu bar, and the workspace
   import.

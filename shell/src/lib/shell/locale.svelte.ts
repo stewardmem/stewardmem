@@ -1,12 +1,11 @@
 /**
- * The session locale — ONE source for every reader (the M3-a law).
+ * The app's locale — ONE source for every reader (the M3-a law).
  *
  * The settings dialog's Locale section writes it and the frame's relative
  * session times read it; both now go through this module, so the picker and
- * the clock cannot disagree. The choice persists for the session only
- * (sessionStorage, like the sidebar's collapsed state), and a fresh launch
- * falls back to the browser's own preference, narrowed to a locale the
- * catalog set actually carries.
+ * the clock cannot disagree. The choice persists (localStorage, like the
+ * sidebar's width). Without one, every launch follows the browser's own
+ * preference, narrowed to a locale the catalog set actually carries.
  *
  * The INITIAL value is computed at module load, deliberately NOT lazily on
  * first read: a read happens during render (the frame's relative times), and
@@ -27,14 +26,14 @@ export const LOCALES = [
 	{ code: 'nl', name: 'Nederlands' }
 ] as const;
 
-const LOCALE_KEY = 'shell.locale';
+const LOCALE_KEY = 'stewardmem.locale';
 
-/** Session storage wins; otherwise the browser's own preference. Private
+/** The kept choice wins; otherwise the browser's own preference. Private
  * mode: nothing persisted, the fallbacks decide. */
 function initialLocale(): string {
 	let stored: string | null = null;
 	try {
-		stored = sessionStorage.getItem(LOCALE_KEY);
+		stored = localStorage.getItem(LOCALE_KEY);
 	} catch {
 		// private mode: nothing persisted
 	}
@@ -61,13 +60,13 @@ export function currentLocaleCode(): string {
 	return currentLocale;
 }
 
-/** The picker's act: persist the choice for this session only, tell the core,
+/** The picker's act: persist the choice, tell the core,
  * and set the runtime locale, which loads the page again. */
 export async function chooseLocale(code: string): Promise<void> {
 	const locale = assertIsLocale(code);
 	currentLocale = locale;
 	try {
-		sessionStorage.setItem(LOCALE_KEY, locale);
+		localStorage.setItem(LOCALE_KEY, locale);
 	} catch {
 		// private mode: nothing persisted
 	}
