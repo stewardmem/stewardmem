@@ -8,6 +8,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "macos")]
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -328,6 +330,7 @@ pub struct Entry {
 pub struct Listing {
     pub entries: Vec<Entry>,
     pub withheld: u64,
+    pub next_expiry: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -349,6 +352,7 @@ struct Page {
     ids: Vec<Entry>,
     withheld: u64,
     next_cursor: Option<i64>,
+    next_expiry: Option<i64>,
 }
 
 pub struct Wire<'a> {
@@ -383,7 +387,7 @@ impl Source for Wire<'_> {
         let mut listing = Listing::default();
         let mut cursor = 0;
         loop {
-            let line = format!("GET /ump/manifest?cursor={cursor}&limit={PAGE}");
+            let line = format!("GET /ump/manifest?cursor={cursor}&limit={PAGE}&expiry=true");
             let answer = self
                 .kernel
                 .exchange(KERNEL_TIMEOUT, &line, None, PAGE_ANSWER_BYTES)
@@ -403,6 +407,11 @@ impl Source for Wire<'_> {
                 .ok_or_else(invalid)?;
             listing.withheld += page.withheld;
             listing.entries.extend(page.ids);
+            listing.next_expiry = listing
+                .next_expiry
+                .into_iter()
+                .chain(page.next_expiry)
+                .min();
             match page.next_cursor {
                 None => return Ok(listing),
                 Some(next) if next > cursor => cursor = next,
@@ -514,6 +523,7 @@ pub struct Synced {
     pub deleted: usize,
     pub withheld: u64,
     pub refused: Vec<(i64, String)>,
+    pub next_expiry: Option<i64>,
 }
 
 fn fetch_all(
@@ -597,6 +607,7 @@ pub fn sync(
     let total = (plan.write.len() + plan.delete.len()) as u64;
     let mut synced = Synced {
         withheld: listing.withheld,
+        next_expiry: listing.next_expiry,
         ..Synced::default()
     };
     let mut done = 0;
@@ -775,6 +786,52 @@ impl Trigger {
     }
 }
 
+pub(crate) struct Wake {
+    tx: Sender<Nudge>,
+    waits_for: Option<i64>,
+}
+
+impl Wake {
+    pub(crate) fn new(tx: &Sender<Nudge>) -> Self {
+        Wake {
+            tx: tx.clone(),
+            waits_for: None,
+        }
+    }
+
+    pub(crate) fn at(&mut self, next_expiry: Option<i64>) {
+        let Some(last_second) = next_expiry.filter(|_| next_expiry != self.waits_for) else {
+            return;
+        };
+        self.waits_for = next_expiry;
+        let tx = self.tx.clone();
+        let gone_in = last_second.saturating_sub(now()).saturating_add(1);
+        by_the_clock(gone_in.max(0), move || {
+            tx.send(Nudge::Change).ok();
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn by_the_clock(seconds: i64, work: impl FnOnce() + Send + 'static) {
+    let when = DispatchTime::WALLTIME_NOW.time(seconds.saturating_mul(1_000_000_000));
+    let quiet = GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility);
+    if DispatchQueue::global_queue(quiet)
+        .after(when, work)
+        .is_err()
+    {
+        eprintln!("brain-shell: the next expiry is not waited for");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn by_the_clock(seconds: i64, work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(seconds.unsigned_abs()));
+        work();
+    });
+}
+
 pub fn follow_changes(
     kernel: &Kernel,
     ticket: Ticket,
@@ -845,10 +902,14 @@ pub fn follow_folder(
     told: impl Fn(),
 ) {
     let index = dirs.index.clone();
+    let mut wake = Wake::new(&tx);
     let kept = move || kernel().filter(|_| fs::symlink_metadata(&index).is_ok());
     follow_while(kept, gate, tx, rx, |kernel| {
         match sync_now(kernel, dirs) {
-            Ok(_) => told(),
+            Ok(synced) => {
+                wake.at(synced.next_expiry);
+                told();
+            }
             Err(code) => eprintln!("brain-shell: the copy was not synced: {code}"),
         }
         None

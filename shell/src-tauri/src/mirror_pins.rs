@@ -15,7 +15,7 @@ use crate::jobs::{Gate, JobStreamError, Streams, Ticket};
 static PINS: Streams = Streams::new();
 use crate::mirror::{
     DEBOUNCE, Dirs, Entry, Fetched, HOURLY, Index, Kept, Ledger, Listing, MAX_FILE_BYTES, Nudge,
-    Pace, Plan, Seat, Source, Trigger, Wire, adopt, available, copy_on, follow_changes, load,
+    Pace, Plan, Seat, Source, Trigger, Wake, Wire, adopt, available, copy_on, follow_changes, load,
     mirror_on_store, plan_sync, record_at, removable, resolve_inside, save, sync,
 };
 use crate::proof_pins::external;
@@ -506,6 +506,7 @@ impl Source for Store {
                 })
                 .collect(),
             withheld: self.withheld,
+            next_expiry: None,
         })
     }
 
@@ -754,6 +755,17 @@ fn a_record_file_is_its_owners_alone_and_a_widened_one_is_written_again() {
 pub(crate) fn stub(
     routes: Vec<(&'static str, String, String)>,
 ) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+    stub_by(move |line| {
+        routes
+            .iter()
+            .find(|(path, _, _)| line.starts_with(&format!("GET {path} ")))
+            .map(|(_, status, body)| (status.clone(), body.clone()))
+    })
+}
+
+fn stub_by(
+    answers: impl Fn(&str) -> Option<(String, String)> + Send + 'static,
+) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -764,13 +776,8 @@ pub(crate) fn stub(
             let head = request_head(&mut stream);
             let line = head.lines().next().unwrap_or_default().to_string();
             log.lock().expect("log").push(head);
-            let (status, body) = routes
-                .iter()
-                .find(|(path, _, _)| line.starts_with(&format!("GET {path} ")))
-                .map_or(
-                    ("404 Not Found".to_string(), String::new()),
-                    |(_, status, body)| (status.clone(), body.clone()),
-                );
+            let (status, body) =
+                answers(&line).unwrap_or(("404 Not Found".to_string(), String::new()));
             let answer = format!(
                 "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
@@ -802,14 +809,14 @@ fn the_wire_pages_the_manifest_and_refuses_a_file_past_its_cap() {
     };
     let (port, seen) = stub(vec![
         (
-            "/ump/manifest?cursor=0&limit=1000",
+            "/ump/manifest?cursor=0&limit=1000&expiry=true",
             ok.clone(),
-            r#"{"ids":[{"id":1,"updated":"a"},{"id":2,"updated":"b"}],"withheld":1,"next_cursor":2}"#.to_string(),
+            r#"{"ids":[{"id":1,"updated":"a"},{"id":2,"updated":"b"}],"withheld":1,"next_cursor":2,"next_expiry":900}"#.to_string(),
         ),
         (
-            "/ump/manifest?cursor=2&limit=1000",
+            "/ump/manifest?cursor=2&limit=1000&expiry=true",
             ok.clone(),
-            r#"{"ids":[{"id":5,"updated":"c"}],"withheld":0,"next_cursor":null}"#.to_string(),
+            r#"{"ids":[{"id":5,"updated":"c"}],"withheld":0,"next_cursor":null,"next_expiry":600}"#.to_string(),
         ),
         ("/ump/file/1", ok.clone(), file(1, "garden-1.md")),
         (
@@ -842,6 +849,7 @@ fn the_wire_pages_the_manifest_and_refuses_a_file_past_its_cap() {
         [1, 2, 5]
     );
     assert_eq!(listed.withheld, 1);
+    assert_eq!(listed.next_expiry, Some(600), "the earliest of all pages");
     assert_eq!(
         wire.file(1),
         Ok(Fetched {
@@ -882,12 +890,12 @@ fn a_manifest_that_does_not_move_forward_is_refused() {
     ] {
         let (port, _) = stub(vec![
             (
-                "/ump/manifest?cursor=0&limit=1000",
+                "/ump/manifest?cursor=0&limit=1000&expiry=true",
                 ok.clone(),
                 first.to_string(),
             ),
             (
-                "/ump/manifest?cursor=3&limit=1000",
+                "/ump/manifest?cursor=3&limit=1000&expiry=true",
                 ok.clone(),
                 second.to_string(),
             ),
@@ -1173,25 +1181,27 @@ fn the_copy_goes_on_with_a_kernel_on_another_port_and_with_another_token() {
     fs::remove_dir_all(&base).ok();
 }
 
-#[test]
-fn the_page_is_told_of_a_sync_that_had_nothing_to_write() {
-    static COPY: Seat = Seat::empty();
-    let base = scratch("told");
-    let root = folder(&base, "Copy");
+fn granted(base: &Path) -> (Dirs, String, String) {
+    let root = folder(base, "Copy");
     let dirs = Dirs::under(&base.join("data"));
     save(&dirs.index, &Index::fresh(OLD, &root)).expect("index");
     fs::create_dir_all(&dirs.ledger).expect("ledger");
     fs::write(dirs.ledger.join(format!("{OLD}.grant")), &root).expect("the note");
     let grant = serde_json::json!({ "id": OLD, "root": root, "kind": "export", "via": "panel" });
+    let grants = serde_json::json!({ "grants": [grant] }).to_string();
+    (dirs, root, grants)
+}
+
+#[test]
+fn the_page_is_told_of_a_sync_that_had_nothing_to_write() {
+    static COPY: Seat = Seat::empty();
+    let base = scratch("told");
+    let (dirs, _, grants) = granted(&base);
     let ok = || "200 OK".to_string();
     let (port, seen) = stub(vec![
+        ("/grants?kind=export", ok(), grants),
         (
-            "/grants?kind=export",
-            ok(),
-            serde_json::json!({ "grants": [grant] }).to_string(),
-        ),
-        (
-            "/ump/manifest?cursor=0&limit=1000",
+            "/ump/manifest?cursor=0&limit=1000&expiry=true",
             ok(),
             r#"{"ids":[],"withheld":0,"next_cursor":null}"#.to_string(),
         ),
@@ -1222,6 +1232,93 @@ fn the_page_is_told_of_a_sync_that_had_nothing_to_write() {
         "no job is reported for it: {heads:?}"
     );
     fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_note_that_expires_takes_its_file_with_it_and_nothing_is_asked_before_or_after() {
+    static COPY: Seat = Seat::empty();
+    let base = scratch("expires");
+    let (dirs, root, grants) = granted(&base);
+    let clock = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock")
+    };
+    let expires = clock().as_secs() + 3;
+    let (port, seen) = stub_by(move |line| {
+        let path = line.strip_prefix("GET ")?.split(' ').next()?;
+        let listed = clock().as_secs() <= expires;
+        let body = match path {
+            "/grants?kind=export" => grants.clone(),
+            "/ump/manifest?cursor=0&limit=1000&expiry=true" if listed => serde_json::json!({
+                "ids": [{ "id": 1, "updated": "a" }, { "id": 2, "updated": "b" }],
+                "withheld": 0,
+                "next_cursor": null,
+                "next_expiry": expires,
+            })
+            .to_string(),
+            "/ump/manifest?cursor=0&limit=1000&expiry=true" => serde_json::json!({
+                "ids": [{ "id": 2, "updated": "b" }],
+                "withheld": 0,
+                "next_cursor": null,
+                "next_expiry": null,
+            })
+            .to_string(),
+            "/ump/file/1" => r##"{"id":1,"name":"brief-1.md","content":"# Brief\n"}"##.to_string(),
+            "/ump/file/2" => {
+                r##"{"id":2,"name":"garden-2.md","content":"# Garden\n"}"##.to_string()
+            }
+            _ => return None,
+        };
+        Some(("200 OK".to_string(), body))
+    });
+    let streams: &'static Streams = Box::leak(Box::new(Streams::new()));
+    let (told, tells) = std::sync::mpsc::channel();
+    copy_on(
+        &COPY,
+        Kernel {
+            port,
+            bearer: external("one"),
+        },
+        dirs,
+        Gate::new(Ticket::now(streams), |_| true),
+        false,
+        move || {
+            told.send(()).ok();
+        },
+    );
+    tells
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the first sync");
+    assert_eq!(listing(&root), ["brief-1.md", "garden-2.md"]);
+    tells
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the sync after the expiry");
+    assert_eq!(listing(&root), ["garden-2.md"]);
+    let quiet = tells.recv_timeout(Duration::from_secs(4));
+    streams.stop();
+    assert!(quiet.is_err(), "nothing is left that expires");
+    let heads = seen.lock().expect("heads").clone();
+    let asked = heads.iter().filter(|head| head.contains("/ump/manifest"));
+    assert_eq!(asked.count(), 2, "one at the start, one after the expiry");
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_moment_is_waited_for_once() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut wake = Wake::new(&tx);
+    wake.at(None);
+    assert!(rx.recv_timeout(ms(300)).is_err(), "nothing expires");
+    for _ in 0..3 {
+        wake.at(Some(7));
+    }
+    assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(Nudge::Change));
+    assert!(rx.recv_timeout(ms(500)).is_err(), "one wake-up");
+    wake.at(Some(8));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(Nudge::Change));
+    wake.at(Some(i64::MAX));
+    assert!(rx.recv_timeout(ms(300)).is_err(), "no end in sight");
 }
 
 #[test]

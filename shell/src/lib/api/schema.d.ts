@@ -10870,6 +10870,8 @@ export interface operations {
                 /** @description The `next_cursor` of the page before this one. */
                 cursor?: number;
                 limit?: number;
+                /** @description True adds `next_expiry` to the page. Only a caller that asks gets it, so a reader that refuses an unknown field keeps working. */
+                expiry?: boolean;
             };
             header?: never;
             path?: never;
@@ -10893,6 +10895,8 @@ export interface operations {
                         withheld: number;
                         /** @description Null on the last page. */
                         next_cursor: number | null;
+                        /** @description Only with `expiry=true`: the earliest expiry among the ids of this page, in Unix seconds, null when none of them expires. The record is listed through that second and gone after it; an expiry is not on `/ump/subscribe`. Take the earliest of all pages. */
+                        next_expiry?: number | null;
                     };
                 };
             };

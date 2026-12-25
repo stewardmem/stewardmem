@@ -28,6 +28,8 @@ pub struct ManifestQuery {
     #[serde(default)]
     cursor: i64,
     limit: Option<usize>,
+    #[serde(default)]
+    expiry: bool,
 }
 
 struct Reader {
@@ -78,16 +80,19 @@ pub async fn list_manifest(
             .last()
             .filter(|_| page.len() == limit)
             .map(|last| last.id);
-        let ids: Vec<Value> = page
-            .iter()
-            .filter(|record| reader.may_hold(record))
+        let held = || page.iter().filter(|record| reader.may_hold(record));
+        let ids: Vec<Value> = held()
             .map(|record| json!({ "id": record.id, "updated": record.stamp }))
             .collect();
-        Ok(json!({
+        let mut manifest = json!({
             "withheld": page.len() - ids.len(),
             "ids": ids,
             "next_cursor": next_cursor,
-        }))
+        });
+        if query.expiry {
+            manifest["next_expiry"] = json!(held().filter_map(|record| record.expires_at).min());
+        }
+        Ok(manifest)
     })
     .await?;
     Ok(Json(manifest))
