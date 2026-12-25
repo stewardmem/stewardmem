@@ -173,28 +173,35 @@ pub(crate) fn proposal_verdict(
     }
 }
 
-pub(crate) fn packed_text_verdict(
-    kind: &str,
-    content: &str,
-    title: &str,
-) -> crate::screen::ScreenResult {
+fn packed_text_verdict(kind: &str, content: &str, title: &str) -> crate::screen::ScreenResult {
+    use crate::screen::ScreenResult;
     use crate::service::coding_change_set::{ChangeSetBody, PROP_KIND_CODING_CHANGE_SET};
     let fields = |text: &str, heading: &str| {
         let packed: serde_json::Value = serde_json::from_str(content).ok()?;
-        let word = |field: &str| packed[field].as_str().unwrap_or_default().to_string();
-        Some((word(text), word(heading)))
+        let word = |field: &str| packed[field].as_str().map(str::to_string);
+        Some((word(text)?, word(heading)?, true))
     };
     let packed = match kind {
         crate::workflow::kcs::KIND_TRANSLATE => fields("body_md", "title"),
         crate::workflow::channels::PROP_KIND_CHANNEL_TEMPLATE => fields("body", "template"),
-        PROP_KIND_CODING_CHANGE_SET => serde_json::from_str::<ChangeSetBody>(content)
-            .ok()
-            .map(|set| (set.added_text(), title.to_string())),
-        _ => None,
+        crate::workflow::outreach::KIND_CAMPAIGN => fields("template_id", "domain"),
+        PROP_KIND_CODING_CHANGE_SET => {
+            serde_json::from_str::<ChangeSetBody>(content)
+                .ok()
+                .map(|set| {
+                    let (text, whole) = set.added_text();
+                    (text, title.to_string(), whole)
+                })
+        }
+        _ => return ScreenResult::Clean,
     };
-    packed.map_or(crate::screen::ScreenResult::Clean, |(text, heading)| {
-        crate::screen::screen(&text, &heading)
-    })
+    let Some((text, heading, whole)) = packed else {
+        return ScreenResult::Quarantine;
+    };
+    match crate::screen::screen(&text, &heading) {
+        ScreenResult::Clean if !whole => ScreenResult::Quarantine,
+        verdict => verdict,
+    }
 }
 
 /// the review deadline + SLA bands, shared by every

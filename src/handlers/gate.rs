@@ -517,14 +517,11 @@ pub(crate) fn create_proposal_core(
     // reviewer sees the flag before approving a capture whose own text was
     // instruction-bearing. The badge is recomputed deterministically at read
     // time (list_proposals), so no schema change is needed.
-    let screen_res = match crate::screen::screen(&content, title.as_deref().unwrap_or("")) {
-        crate::screen::ScreenResult::Clean => crate::service::review::packed_text_verdict(
-            &req.kind,
-            &content,
-            title.as_deref().unwrap_or(""),
-        ),
-        held => held,
-    };
+    let screen_res = crate::service::review::proposal_verdict(
+        &req.kind,
+        &content,
+        title.as_deref().unwrap_or(""),
+    );
     if screen_res == crate::screen::ScreenResult::Reject {
         return Err(HandlerError::bad_request(
             "input_rejected",
@@ -2817,7 +2814,11 @@ pub async fn edit_proposal(
                 &row_domain,
             )?;
 
-            let verdict = crate::service::review::proposal_verdict(&kind, &content, "");
+            let verdict = crate::service::review::proposal_verdict(
+                &kind,
+                &content,
+                title.as_deref().unwrap_or(""),
+            );
             if verdict == crate::screen::ScreenResult::Reject {
                 return Err(HandlerError::bad_request(
                     "input_rejected",

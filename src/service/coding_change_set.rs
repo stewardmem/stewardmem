@@ -89,22 +89,24 @@ pub struct ChangeSetBody {
 }
 
 impl ChangeSetBody {
-    pub(crate) fn added_text(&self) -> String {
+    pub(crate) fn added_text(&self) -> (String, bool) {
         let mut text: String = self
             .files
             .iter()
             .map(|f| f.path.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let (mut sections, mut binary) = (0, false);
         for line in self.diff.lines() {
-            if let Some(added) = line.strip_prefix('+')
-                && !line.starts_with("+++")
-            {
+            if let Some(added) = line.strip_prefix('+') {
                 text.push('\n');
                 text.push_str(added);
             }
+            sections += usize::from(line.starts_with("diff --git "));
+            binary |= line == "GIT binary patch";
         }
-        text
+        let whole = !self.diff_truncated && !binary && sections >= self.files.len();
+        (text, whole)
     }
 }
 
@@ -332,7 +334,8 @@ pub fn file_change_set(
     // added lines without their `+` marker (inside the JSON body newlines
     // are escaped, and the marker glued to a word hides it from the screen).
     let parsed: ChangeSetBody = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    if crate::screen::screen(&parsed.added_text(), &title) == crate::screen::ScreenResult::Reject {
+    if crate::screen::screen(&parsed.added_text().0, &title) == crate::screen::ScreenResult::Reject
+    {
         return Err(
             "the change set holds text the injection screen refuses; nothing was filed".to_owned(),
         );
