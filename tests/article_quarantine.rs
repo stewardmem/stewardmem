@@ -106,6 +106,17 @@ impl Desk {
         ));
     }
 
+    fn published(&self, slug: &str) -> i64 {
+        let conn = self.srv.state.pool.get().expect("conn");
+        conn.query_row(
+            "INSERT INTO knowledge(content, title, source, content_hash, domain, kcs_state, public_slug)
+             VALUES ('body of ' || ?1, ?1, 'agent', ?1, 'global', 'published', ?1) RETURNING id",
+            [slug],
+            |row| row.get(0),
+        )
+        .expect("a published article")
+    }
+
     fn refused(&self, before: &str, want: &str, answer: (StatusCode, Value)) {
         let (status, said) = answer;
         assert_eq!(status, StatusCode::CONFLICT, "{said}");
@@ -208,4 +219,57 @@ async fn the_refusal_names_the_release_and_after_it_the_same_steps_work() {
     let (status, said) = desk.decide(proposal).await;
     assert_eq!(status, StatusCode::OK, "{said}");
     assert!(desk.public().contains_key(PAGE));
+}
+
+#[tokio::test]
+async fn a_published_article_that_is_held_later_leaves_the_public_pages() {
+    for (hold, want) in HOLDS {
+        let desk = Desk::open();
+        let article = desk.published(SLUG);
+        desk.run(&format!(
+            "INSERT INTO kcs_translations(knowledge_id, locale, title, body_md, based_revision,
+                                          state, translator, approved_at, created_at, updated_at)
+             VALUES ({article}, 'de', 'Drucker', 'Aus und an.', '', 'approved', 'alice', 1, 1, 1)"
+        ));
+        let pages = desk.public();
+        assert!(pages[PAGE].contains("body of"));
+        assert!(pages["de/printer-offline.html"].contains("Aus und an."));
+
+        desk.set(article, hold);
+        let pages = desk.public();
+        assert!(!pages.contains_key(PAGE), "{want}");
+        for (path, page) in &pages {
+            assert!(!page.contains(SLUG), "{want}: {path}");
+        }
+        let conn = desk.srv.state.pool.get().expect("conn");
+        assert_eq!(kb::collect_translations(&conn).expect("translations"), []);
+        drop(conn);
+
+        let (status, said) = desk.ask(article, "retract").await;
+        assert_eq!(status, StatusCode::OK, "{want}: {said}");
+        let proposal = said["proposal_id"].as_i64().expect("the proposal");
+        let (status, said) = desk.decide(proposal).await;
+        assert_eq!(status, StatusCode::OK, "{want}: {said}");
+        assert_eq!(said["kcs_state"], "approved", "{said}");
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_does_not_lead_to_an_article_that_is_held() {
+    for (hold, want) in &HOLDS[1..] {
+        let desk = Desk::open();
+        let (first, second) = (desk.published("first"), desk.published("second"));
+        desk.set(first, HOLDS[0].0);
+        desk.run(&format!(
+            "INSERT INTO evidence_links(from_chunk, to_chunk, kind)
+             VALUES ({second}, {first}, 'supersedes')"
+        ));
+        assert!(desk.public()["articles/first.html"].contains("second.html"));
+
+        desk.set(second, hold);
+        for (path, page) in desk.public() {
+            assert!(!path.contains("first"), "{want}: {path}");
+            assert!(!page.contains("second"), "{want}: {path}");
+        }
+    }
 }

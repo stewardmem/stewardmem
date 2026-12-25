@@ -285,6 +285,7 @@ pub fn collect_articles(conn: &Connection) -> rusqlite::Result<KbCollect> {
                 origin, content_hash
          FROM knowledge
          WHERE kcs_state = 'published' AND valid_to IS NULL AND public_slug IS NOT NULL
+           AND flagged = 0 AND (expires_at IS NULL OR expires_at >= unixepoch())
          ORDER BY public_slug",
     )?;
     let rows: Vec<KbArticle> = stmt
@@ -408,6 +409,7 @@ pub fn collect_translations(conn: &Connection) -> rusqlite::Result<Vec<KbTransla
          FROM kcs_translations t JOIN knowledge k ON k.id = t.knowledge_id
          WHERE t.state = 'approved' AND k.kcs_state = 'published'
            AND k.valid_to IS NULL AND k.public_slug IS NOT NULL
+           AND k.flagged = 0 AND (k.expires_at IS NULL OR k.expires_at >= unixepoch())
          ORDER BY t.knowledge_id, t.locale",
     )?;
     let rows = stmt

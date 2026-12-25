@@ -368,7 +368,8 @@ The public KB is a **generated static artifact**, never a live data path:
 `brain kb build --domain <d> --out <dir>` emits a deterministic static site
 (article pages under strict sanitization, index, client-side-only search
 index, sitemap, robots, 404, redirect pages for superseded slugs, and a
-SHA-256 `kb_manifest.json`). The operator hosts it and verifies the hosted
+SHA-256 `kb_manifest.json`). A quarantined or expired article gets no page, and
+no redirect leads to one. The operator hosts it and verifies the hosted
 bytes against the manifest. Since v1.28.62 the manifest also carries the
 Art 50(2) `provenance` seal — mark/generator/generated_at plus an ed25519
 signature over the canonical digests body (`provenance::verify` refuses any
