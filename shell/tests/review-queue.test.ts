@@ -197,6 +197,25 @@ test('P1 the queue renders the pending rows with the digest visible', async () =
 	expect(query.get('limit')).toBe('50');
 });
 
+test('P1 one waiting proposal is counted in the singular, online and offline', async () => {
+	responder = async () => jsonResponse([proposalRow()]);
+	await renderRoute();
+	await waitForTestId('review-count');
+	expect(screen.getByTestId('review-count').textContent).toBe('1 proposal is waiting for review.');
+	cleanup();
+	responder = async () => {
+		throw new TypeError('fetch failed');
+	};
+	await renderRoute();
+	await waitForTestId('review-offline-count');
+	expect(screen.getByTestId('review-offline-count').textContent).toBe('1 proposal is waiting for review.');
+	cleanup();
+	responder = async () => jsonResponse([proposalRow(), proposalRow({ id: 43 })]);
+	await renderRoute();
+	await waitForTestId('review-count');
+	expect(screen.getByTestId('review-count').textContent).toBe('2 proposals are waiting for review.');
+});
+
 test('P1 a quarantined row is visibly marked', async () => {
 	responder = async () => jsonResponse([proposalRow({ screen_verdict: 'quarantine' })]);
 	await renderRoute();
@@ -585,13 +604,43 @@ test('P7 the approve outcome is RENDERED — the receipt, not a silent success',
 	// through both before the kernel answers.
 	await waitFor(
 		() => {
-			expect(screen.getByTestId('review-approve-outcome').textContent).toContain('Approved');
+			expect(screen.getByTestId('review-approve-outcome').textContent).toContain('Approved into memory.');
 		},
 		{ timeout: 3000 }
 	);
 
 	// And the digest the call carried is the one the row displayed.
 	expect(posts[0]).toBe('a'.repeat(64));
+});
+
+test('P7 an approval onto a record that is not active says so, and says it after the row has left', async () => {
+	let waiting = [proposalRow(), proposalRow({ id: 43 })];
+	let answer: Record<string, unknown> = { proposal_id: 42, chunk_id: 7, status: 'approved', current: false };
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) => {
+		if (method !== 'POST') return jsonResponse(waiting);
+		waiting = waiting.slice(1);
+		return jsonResponse(answer);
+	};
+	const said = () => screen.queryByTestId('review-approve-outcome')?.textContent?.trim();
+	const inactive = 'Approved. The record with this text is not active, so search does not show it.';
+	await renderRoute();
+	((await screen.findAllByTestId('review-row-approve'))[0] as HTMLButtonElement).click();
+	await waitFor(() => expect(screen.getAllByTestId('review-row-approve')).toHaveLength(1), { timeout: 3000 });
+	expect(said()).toBe(inactive);
+
+	(screen.getByTestId('review-row-approve') as HTMLButtonElement).click();
+	await waitForTestId('review-empty');
+	expect(said()).toBe(inactive);
+
+	cleanup();
+	waiting = [proposalRow()];
+	answer = { ...answer, current: true };
+	responder = async (_url: string, _init: RequestInit | undefined, method: string) =>
+		jsonResponse(method === 'POST' ? answer : waiting);
+	await renderRoute();
+	await waitForTestId('review-row-approve');
+	(screen.getByTestId('review-row-approve') as HTMLButtonElement).click();
+	await waitFor(() => expect(said()).toBe('Approved into memory.'), { timeout: 3000 });
 });
 
 test('P7 an approval refused for want of the search model says so in words', async () => {

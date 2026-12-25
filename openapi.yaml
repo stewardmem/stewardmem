@@ -2944,7 +2944,11 @@ paths:
       responses:
         "200":
           description: >-
-            Kind-dependent. Memory kinds promote to a knowledge row;
+            Kind-dependent. Memory kinds promote to a knowledge row. A text
+            that already is a record in the proposal's domain makes no second
+            row: `chunk_id` names that record, which stays as it is (its owner,
+            and whether it is superseded, expired or quarantined), and the
+            approver is named beside its owner.
             `channel/template` (Caravel) CASes approved and DISPATCHES the
             governed send in the SAME tx — `{moved:true, enqueued:true,
             case_run_id, opened_case}` on dispatch, `{moved:false}` as the
@@ -2975,12 +2979,18 @@ paths:
             application/json:
               schema:
                 type: object
-                example: {"proposal_id": 42, "chunk_id": 317, "status": "approved", "superseded": null}
-                description: 'superseded = the chunk id expired via resolve_supersession in the same tx, or null when none was requested'
+                properties:
+                  current:
+                    type: boolean
+                    description: Memory and article kinds only. False when the record the answer names is superseded, expired or quarantined, so search does not show it.
+                example: {"proposal_id": 42, "chunk_id": 317, "status": "approved", "superseded": null, "current": true}
+                description: 'superseded = the chunk id expired via resolve_supersession in the same tx, or null when none was requested or the text already is that chunk'
         "409":
           description: >
             Proposal content changed since it was displayed (content_digest
-            mismatch) — reload and re-approve.
+            mismatch) — reload and re-approve. Also when `supersedes` is given
+            and the text already is a record that is superseded, expired or
+            quarantined: nothing is written and the proposal stays pending.
   /proposals/{id}/reject:
     post:
       summary: Reject a proposal — creates nothing (v1.14.0 M1)

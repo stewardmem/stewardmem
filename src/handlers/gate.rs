@@ -1986,6 +1986,7 @@ pub async fn approve_proposal(
             // claim an edge it did not create.
             let promoted: Option<i64>;
             let mut live = false;
+            let mut drafted = false;
             let chunk_id = if crate::workflow::kcs::KIND_LINK_ONLY == kind {
                 promoted = None;
                 article.ok_or_else(|| {
@@ -2016,28 +2017,56 @@ pub async fn approve_proposal(
                     crate::screen::screen(&content, title.as_deref().unwrap_or("")),
                     crate::screen::ScreenResult::Quarantine | crate::screen::ScreenResult::Reject
                 ) as i64;
-                let new_id = crate::service::gate::kcs_draft_insert(
-                    &tx,
-                    &content,
-                    title.as_deref(),
-                    &source_kind,
-                    &content_hash,
-                    authority,
-                    observed_at,
-                    principal_to_owner(&principal.0).as_deref(),
-                    flagged,
-                )
-                .map_err(|e| HandlerError::internal(e.to_string()))?;
-                crate::service::gate::chunk_vec_insert(
-                    &tx,
-                    new_id,
-                    "agent",
-                    &embedding.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(),
-                )
-                .map_err(|e| HandlerError::internal(e.to_string()))?;
-                promoted = Some(new_id);
-                live = flagged == 0;
-                new_id
+                let owner = principal_to_owner(&principal.0);
+                let standing =
+                    crate::service::gate::standing_record(&tx, &content_hash, "global", now_ts)
+                        .map_err(|e| HandlerError::internal(e.to_string()))?;
+                let article_id = if let Some(record) = standing {
+                    crate::service::chunk_support::record_writer(
+                        &tx,
+                        record.id,
+                        &crate::service::chunk_support::Writer {
+                            owner: owner.as_deref(),
+                            title: title.as_deref(),
+                            source: Some(&source_kind),
+                            origin: Some(crate::gate::origin_for_source(Some("agent"))),
+                            authority: authority.map(f64::from),
+                            observed_at: observed_at.map(|at| at.to_string()).as_deref(),
+                            flagged: flagged != 0,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| HandlerError::internal(e.to_string()))?;
+                    drafted = record.current
+                        && crate::service::gate::standing_record_to_draft(&tx, record.id)
+                            .map_err(|e| HandlerError::internal(e.to_string()))?;
+                    record.id
+                } else {
+                    let new_id = crate::service::gate::kcs_draft_insert(
+                        &tx,
+                        &content,
+                        title.as_deref(),
+                        &source_kind,
+                        &content_hash,
+                        authority,
+                        observed_at,
+                        owner.as_deref(),
+                        flagged,
+                    )
+                    .map_err(|e| HandlerError::internal(e.to_string()))?;
+                    crate::service::gate::chunk_vec_insert(
+                        &tx,
+                        new_id,
+                        "agent",
+                        &embedding.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(),
+                    )
+                    .map_err(|e| HandlerError::internal(e.to_string()))?;
+                    drafted = true;
+                    live = flagged == 0;
+                    new_id
+                };
+                promoted = Some(article_id);
+                article_id
             };
             crate::service::gate::case_article_link(&tx, &case_ref, chunk_id, action, now_ts)
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
@@ -2064,14 +2093,17 @@ pub async fn approve_proposal(
                     "proposal {id} was already decided by a concurrent action"
                 )));
             }
-            // The KCS arm promotes a NEW draft row, so the correspondence is
-            // recorded. `KIND_LINK_ONLY` reuses an existing article and creates
-            // nothing — a NULL edge is the correct state for it, which is why
-            // this is driven by `promoted` rather than by `chunk_id`.
+            // The KCS arm promotes a draft row, new or already standing, so the
+            // correspondence is recorded. `KIND_LINK_ONLY` reuses an existing
+            // article and creates nothing — a NULL edge is the correct state for
+            // it, which is why this is driven by `promoted` rather than by
+            // `chunk_id`.
             if let Some(promoted_id) = promoted {
                 crate::service::review::record_promoted_chunk(&tx, id, promoted_id)
                     .map_err(|e| HandlerError::internal(e.to_string()))?;
             }
+            let current = crate::service::gate::record_is_current(&tx, chunk_id, now_ts)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
             if live {
@@ -2080,7 +2112,8 @@ pub async fn approve_proposal(
             return Ok(serde_json::json!({
                 "id": chunk_id,
                 "status": "approved",
-                "kcs_state": if crate::workflow::kcs::KIND_LINK_ONLY == kind { "unchanged" } else { "draft" },
+                "kcs_state": if drafted { "draft" } else { "unchanged" },
+                "current": current,
             }));
         }
 
@@ -2154,47 +2187,80 @@ pub async fn approve_proposal(
             origin = format!("{origin}\ncoach:{note}");
         }
 
-        let chunk_id = crate::service::gate::promote_chunk_insert(
-            &tx,
-            &crate::service::gate::Promotion {
-                content: &content,
-                source_kind: &source_kind,
-                content_hash: &content_hash,
-                authority,
-                observed_at,
-                kind: &kind,
-                assertion,
-                confidence,
-                owner: content_owner_stamp(&principal.0).as_deref(),
-                origin: &origin,
-                flagged,
-                // the approved proposal's residency: the row the reviewer
-                // authorized (Write on `row_domain`, re-checked in this tx)
-                // is the row the promote must file — not the column default.
-                domain: &row_domain,
-                // HITL approves the CLAIM; it does not un-disclose the PII in
-                // it. Without this the promoted row took `DEFAULT 0`.
-                pii: crate::gate::pii_flag("", &content),
-            },
-        )
-        .map_err(|e| HandlerError::internal(e.to_string()))?;
+        let owner = content_owner_stamp(&principal.0);
+        let now = jiff::Timestamp::now().as_second();
+        let standing =
+            crate::service::gate::standing_record(&tx, &content_hash, &row_domain, now)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
+        let chunk_id = if let Some(record) = &standing {
+            crate::service::chunk_support::record_writer(
+                &tx,
+                record.id,
+                &crate::service::chunk_support::Writer {
+                    owner: owner.as_deref(),
+                    source: Some(&source_kind),
+                    origin: Some(&origin),
+                    authority: authority.map(f64::from),
+                    observed_at: observed_at.map(|at| at.to_string()).as_deref(),
+                    flagged: flagged != 0,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
+            record.id
+        } else {
+            let new_id = crate::service::gate::promote_chunk_insert(
+                &tx,
+                &crate::service::gate::Promotion {
+                    content: &content,
+                    source_kind: &source_kind,
+                    content_hash: &content_hash,
+                    authority,
+                    observed_at,
+                    kind: &kind,
+                    assertion,
+                    confidence,
+                    owner: owner.as_deref(),
+                    origin: &origin,
+                    flagged,
+                    // the approved proposal's residency: the row the reviewer
+                    // authorized (Write on `row_domain`, re-checked in this tx)
+                    // is the row the promote must file — not the column default.
+                    domain: &row_domain,
+                    // HITL approves the CLAIM; it does not un-disclose the PII in
+                    // it. Without this the promoted row took `DEFAULT 0`.
+                    pii: crate::gate::pii_flag("", &content),
+                },
+            )
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
 
-        // strip reasoning traces at the ingest door (same as /add).
-        crate::service::gate::chunk_vec_insert(
-            &tx,
-            chunk_id,
-            &source_kind,
-            &embedding.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(),
-        )
-        .map_err(|e| HandlerError::internal(e.to_string()))?;
+            // strip reasoning traces at the ingest door (same as /add).
+            crate::service::gate::chunk_vec_insert(
+                &tx,
+                new_id,
+                &source_kind,
+                &embedding.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(),
+            )
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
+            new_id
+        };
 
         // Optional supersession in the same tx.
-        if let Some(supersedes) = q.supersedes {
+        let supersedes = q
+            .supersedes
+            .filter(|old| standing.as_ref().is_none_or(|record| record.id != *old));
+        if let Some(supersedes) = supersedes {
             if supersedes == chunk_id {
                 return Err(HandlerError::bad_request(
                     "self_supersede",
                     "cannot supersede the chunk being created",
                 ));
+            }
+            if standing.as_ref().is_some_and(|record| !record.current) {
+                return Err(HandlerError::conflict(format!(
+                    "this text is record {chunk_id}, which is no longer current, so it cannot \
+                     take the place of record {supersedes}"
+                )));
             }
             crate::consolidate::resolve_supersession(&tx, chunk_id, supersedes, &now_utc)
                 .map_err(|e| HandlerError::internal(format!("supersession failed: {e}")))?;
@@ -2224,18 +2290,20 @@ pub async fn approve_proposal(
             )));
         }
 
-        // The generic promote ALWAYS creates the chunk above, so the
+        // The generic promote ALWAYS has a chunk, new or already standing, so the
         // proposal→chunk correspondence is recorded for it — this is the edge
         // the DSAR erasure uses to reach the proposal behind a deleted memory.
         // Same tx as the CAS, so a rolled-back approval records none.
         crate::service::review::record_promoted_chunk(&tx, id, chunk_id)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
 
+        let current = crate::service::gate::record_is_current(&tx, chunk_id, now)
+            .map_err(|e| HandlerError::internal(e.to_string()))?;
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
-        if q.supersedes.is_some() {
+        if supersedes.is_some() {
             super::ump_ops::publish(&alert_state, "revise", chunk_id);
-        } else if flagged == 0 {
+        } else if standing.is_none() && flagged == 0 {
             super::ump_ops::publish(&alert_state, "remember", chunk_id);
         }
 
@@ -2294,7 +2362,8 @@ pub async fn approve_proposal(
             "proposal_id": id,
             "chunk_id": chunk_id,
             "status": "approved",
-            "superseded": q.supersedes,
+            "superseded": supersedes,
+            "current": current,
         }))
     })
     .await

@@ -1359,7 +1359,12 @@ describe('the envelope law', () => {
 		// every way back, the words for a note saved through Siri or Shortcuts,
 		// 1 key × five locales → 1_892_737 (+808), measured on two builds.
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_892_737;
+		// 2026-12-25, four small texts: one waiting proposal in the singular,
+		// the copy of the records named as Settings names it, the search model
+		// called downloading only when the kernel said so, 1 key × five locales
+		// → 1_893_480 (+743, of which 498 came with what landed before it),
+		// measured on two builds. Named act, midpoint moves.
+		const R0_BASELINE = 1_893_480;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

@@ -59,10 +59,11 @@
 //! no FK — the chain is the registry of record, not a parent). The proposal
 //! arm is TWO reaches: the subject-STRING sweep beside it, and a BY-ID sweep
 //! (`purge_promoted_proposals`) over the `proposals.promoted_chunk_id`
-//! correspondence recorded at approve time — the column is on the proposal,
-//! so it is not a child of the `knowledge` delete and is named here only so a
-//! reader looking for the map entry finds this instead of concluding the arm
-//! is missing.
+//! correspondence recorded at approve time (`purge_subject_proposals` for the
+//! chunks that stay, where only the subject's own go) — the column is on the
+//! proposal, so it is not a child of the `knowledge` delete and is named here
+//! only so a reader looking for the map entry finds this instead of concluding
+//! the arm is missing.
 //!
 //! Bounds: the ledger page + tombstone page caps (`MAX_TOMBSTONES`, the
 //! `MAX_MULTI_GET` clamp) are re-asserted HERE so every future caller
@@ -748,6 +749,31 @@ pub fn purge_promoted_proposals(
     Ok(deleted)
 }
 
+fn purge_subject_proposals(
+    tx: &rusqlite::Transaction,
+    subject: &str,
+    chunk_ids: &[i64],
+    stated_first: bool,
+) -> Result<usize, DsarError> {
+    let whose = if stated_first {
+        "NOT EXISTS(
+             SELECT 1 FROM knowledge_support s
+              WHERE s.knowledge_id = proposals.promoted_chunk_id
+                AND s.owner = proposals.owner AND s.owner <> ?2)"
+    } else {
+        "owner = ?2"
+    };
+    let chunks = serde_json::json!(chunk_ids).to_string();
+    let deleted = tx.execute(
+        &format!(
+            "DELETE FROM proposals
+              WHERE promoted_chunk_id IN (SELECT value FROM json_each(?1)) AND {whose}"
+        ),
+        params![chunks, subject],
+    )?;
+    Ok(deleted)
+}
+
 /// The DSAR deletion-certificate JSON shape — shared by the multi-pool
 /// orchestration and the per-client single-pool surface so the audit-visible
 /// contract lives in one place. `purged_ids`/`held`/`tombstone_root` are the
@@ -1062,14 +1088,17 @@ pub fn run_pool(
     // `openapi.yaml`), and a certificate field nothing consumes would be a
     // field no one verifies.
     if matches!(action, "purge" | "both") {
-        // A kept chunk the subject wrote first still has the subject's own
-        // proposal behind it, so that one goes too. Read before the release
-        // below, which moves the next writer onto the row.
+        // A kept chunk still has the subject's own proposal behind it, so that
+        // one goes too, and one filed by whoever keeps stating the chunk stays.
+        // Read before the release below, which moves the next writer onto the
+        // row.
         let owned: HashSet<i64> = owned_ids(&tx, subject)?.into_iter().collect();
-        let mut theirs = purged_ids.clone();
-        theirs.extend(plan.keep_roots.iter().filter(|id| owned.contains(id)));
-        theirs.extend(&plan.keep_derived);
-        let proposals_purged = purge_promoted_proposals(&tx, &theirs)?;
+        let (mut first, further): (Vec<i64>, Vec<i64>) =
+            plan.keep_roots.iter().partition(|id| owned.contains(id));
+        first.extend(&plan.keep_derived);
+        let proposals_purged = purge_promoted_proposals(&tx, &purged_ids)?
+            + purge_subject_proposals(&tx, subject, &first, true)?
+            + purge_subject_proposals(&tx, subject, &further, false)?;
         chunk_support::release(&tx, Party::Owner(subject), &plan.keep_roots, actor)?;
         chunk_support::release(&tx, Party::FirstWriter, &plan.keep_derived, actor)?;
         if proposals_purged > 0 {
