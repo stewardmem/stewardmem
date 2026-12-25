@@ -418,7 +418,7 @@ fn the_gate_owns_the_direction_adopt_newer_refuse_older_equal_is_current() {
 // Mac's build is a named refusal, an unreadable answer is a named refusal,
 // and only a real transport failure is "unreachable", carrying its cause.
 
-use super::updater::{classify_check_error, CheckFailure};
+use super::updater::{CheckFailure, classify_check_error};
 use tauri_plugin_updater::Error as UpdaterError;
 
 /// P9a — an address that answers without update information (the plugin
@@ -442,7 +442,10 @@ fn a_manifest_without_this_macs_build_names_the_keys_it_looked_for() {
     let CheckFailure::NoBuildForThisMac(detail) = failure else {
         panic!("expected NoBuildForThisMac, got {failure:?}");
     };
-    assert!(detail.contains("darwin-x86_64-app, darwin-x86_64"), "{detail}");
+    assert!(
+        detail.contains("darwin-x86_64-app, darwin-x86_64"),
+        "{detail}"
+    );
 }
 
 /// P9c — an answer that is not update information is a named refusal.
@@ -489,7 +492,10 @@ fn a_refused_connection_is_unreachable_and_names_its_cause() {
             panic!("a refused connection must classify as Unreachable: {error}");
         };
         assert!(!reason.is_empty());
-        assert!(!reason.contains("for url"), "the URL must not ride the reason: {reason}");
+        assert!(
+            !reason.contains("for url"),
+            "the URL must not ride the reason: {reason}"
+        );
         assert!(
             !reason.contains("error sending request"),
             "the reason must be the cause, not the request wrapper: {reason}"
