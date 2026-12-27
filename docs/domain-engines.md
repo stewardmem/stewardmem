@@ -98,9 +98,9 @@ new concepts (the crate's own words, `crates/brain-care-core/src/lib.rs:1-4`). S
 closed vocabulary `CARE_KINDS = ["care_inquiry", "account"]` and
 refuses anything else loudly (`not_a_care_worktype: {kind}`). An
 opened dialog owns a `DraftStore` (`drafts()`); ambiguity scoring,
-drafts, and revision-conflict repair are interview-core's machinery
-re-exported verbatim (`pub use brain_interview_core::{ambiguity,
-draft, repair, state}`, `crates/brain-care-core/src/lib.rs:14`).
+drafts, and revision-conflict repair are interview-core's machinery. The
+crate does not re-export it: a caller that wants the interview uses
+`brain-interview-core` itself.
 
 **How to use / verify it.** Open a dialog for a care worktype, drive
 it with the interview-core functions below, close it. Like its sibling
@@ -166,12 +166,17 @@ be talked below its floor. It does not prove the questions are good,
 the scores are fair, or the facts are true — those arrive from outside
 the core.
 
-**How to use / verify it.** The core has no `src/` path-dependency edge
-at HEAD (its unwired persistence adapter was deleted as dead code in the
-loops-harden-release round), so drive it as a library:
+**How the kernel drives it.** `src/service/chat_interview.rs` opens, answers
+and closes one interview per chat session. The envelope is one `workflow_runs`
+row of kind `interview` whose state names the chat session and its owner; the
+owner scope of the chat store decides who may touch it, and erasing the chat
+session or the person erases the row.
+
+**How to use / verify it.** The core's own suite, and the driver's:
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml -p brain-interview-core
+cargo test --features bench --lib service::chat_interview::
 ```
 
 **Honest limits.** Hard output caps in `validate_limits`

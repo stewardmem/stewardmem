@@ -620,6 +620,8 @@ pub fn delete_session(
     let Some(session_id) = TxProbe { conn: &tx }.owned_session_id(&key, scope)? else {
         return Err(ChatSessionError::SessionNotFound);
     };
+    crate::service::chat_interview::erase(&tx, session_id)
+        .map_err(|e| ChatSessionError::Storage(e.to_string()))?;
     let deleted = tx.execute(
         "DELETE FROM chat_turns WHERE session_id = ?1",
         params![session_id],
@@ -670,6 +672,23 @@ impl TxProbe<'_> {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+pub(crate) fn owned_session(
+    conn: &Connection,
+    scope: &OwnerScope,
+    session_key: &str,
+) -> Result<(i64, String), ChatSessionError> {
+    let key = bounded_session_key(session_key)?;
+    let id = TxProbe { conn }
+        .owned_session_id(&key, scope)?
+        .ok_or(ChatSessionError::SessionNotFound)?;
+    let owner = conn.query_row(
+        "SELECT owner FROM chat_sessions WHERE id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    Ok((id, owner))
 }
 
 fn read_session_row(tx: &Connection, session_id: i64) -> Result<SessionRow, ChatSessionError> {

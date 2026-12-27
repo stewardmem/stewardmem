@@ -65,11 +65,14 @@ list, or when a crate the server actually calls is still called a scaffold.
   turn loop, tools and wires). **Called by the kernel**: the coding loop from
   `src/agentloop/executor_impl.rs`, `src/coder_cli.rs` and `src/coder_bench.rs`.
 
+- `brain-interview-core` (the interview state machine). **Called by the kernel**:
+  `src/service/chat_interview.rs` keeps one interview per chat session in a
+  `workflow_runs` row.
+
 **Library cores with no host caller.** They carry a decision core and their own
 tests, but nothing in the server or `tools/` calls them (the root `Cargo.toml`
 has no path edge to them): `brain-aftersales-core` (dispositions/evidence/gates),
-`brain-interview-core` (used only by `brain-care-core`), `brain-care-core`, and
-`brain-fuzz` (corpus replay).
+`brain-care-core`, and `brain-fuzz` (corpus replay).
 
 **Filled, with a disclosed gap** — carries a decision core but has **no** tests of its
 own: `brain-troubleshoot-core` (advisor/evidence/gates/kernel/subagents). It is **called**
