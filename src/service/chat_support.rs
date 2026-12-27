@@ -288,10 +288,14 @@ pub(super) fn shares_a_span(text: &str, hit: &str) -> bool {
     !said.is_empty() && (held.contains(&said) || spans_verified(&said, &held))
 }
 
-fn cited_words(text: &str, cites: &[i64], evidence: &[&str]) -> WordMatch {
+fn cited_hits<'a>(cites: &'a [i64], evidence: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
     cites
         .iter()
-        .filter_map(|&index| evidence.get(usize::try_from(index).ok()?))
+        .filter_map(|&index| evidence.get(usize::try_from(index).ok()?).copied())
+}
+
+fn cited_words(text: &str, cites: &[i64], evidence: &[&str]) -> WordMatch {
+    cited_hits(cites, evidence)
         .map(|hit| match shares_a_span(text, hit) {
             true if keeps_the_sense(text, hit) => WordMatch::Quoted,
             true => match_words(text, hit).max(WordMatch::Turned),
@@ -335,6 +339,7 @@ pub fn support_verdict(
     let mut uncited = 0;
     let mut unknown_refs = 0;
     let mut quoted = 0;
+    let mut spanned = 0;
     let mut paraphrase = 0;
     let mut carried = 0;
     let mut turned = 0;
@@ -357,6 +362,9 @@ pub fn support_verdict(
             cited += 1;
             let found = cited_words(&claim.text, &claim.cites, evidence);
             quoted += u16::from(found == WordMatch::Quoted);
+            spanned += u16::from(
+                cited_hits(&claim.cites, evidence).any(|hit| shares_a_span(&claim.text, hit)),
+            );
             paraphrase += u16::from(found != WordMatch::Quoted);
             carried += u16::from(found >= WordMatch::Carried);
             turned += u16::from(found == WordMatch::Turned);
@@ -387,7 +395,7 @@ pub fn support_verdict(
         }
     };
     Support {
-        stored: decide(quoted, 0),
+        stored: decide(spanned, 0),
         cited,
         uncited,
         unknown_refs,
@@ -1058,7 +1066,7 @@ mod tests {
             assert!(!claim_is_quoted(turned, &[0], &[memory]), "{turned}");
             let alone = support_verdict(false, &[claim(turned, &[0])], &[memory], false);
             assert_eq!(alone.decision, SupportDecision::Partial, "{turned}");
-            assert_eq!(alone.stored, SupportDecision::Partial, "{turned}");
+            assert_eq!(alone.stored, SupportDecision::Supported, "{turned}");
             assert_eq!(
                 (alone.quoted, alone.paraphrase, alone.carried),
                 (0, 1, 0),
@@ -1071,6 +1079,56 @@ mod tests {
             let shown = claims_to_show(false, beside.to_vec(), &[memory, fact]);
             assert_eq!(shown.len(), 3, "{shown:?}");
             assert_eq!((shown[2].text.as_str(), shown[2].cites.len()), (turned, 0));
+        }
+    }
+
+    #[test]
+    fn a_short_fragment_that_loses_its_negation_is_not_a_quote() {
+        for (memory, fragment) in [
+            ("Do not take Q9 with tarvine.", "Take Q9 with tarvine."),
+            ("Never take Q9.", "Take Q9."),
+            ("Ask whether Q9 helps the roots.", "Q9 helps the roots."),
+            ("Nooit Q9 met tarvine nemen.", "Q9 met tarvine nemen."),
+        ] {
+            let (said, held) = (normalize_claim_span(fragment), normalize_claim_span(memory));
+            assert!(
+                held.contains(&said),
+                "it stands word for word in memory: {fragment}"
+            );
+            assert!(!spans_verified(&said, &held), "under six words: {fragment}");
+            assert!(!claim_is_quoted(fragment, &[0], &[memory]), "{fragment}");
+            let support = support_verdict(false, &[claim(fragment, &[0])], &[memory], false);
+            assert_eq!(support.decision, SupportDecision::Partial, "{fragment}");
+            assert_eq!((support.quoted, support.carried), (0, 0), "{fragment}");
+            assert_eq!(support.stored, SupportDecision::Supported, "{fragment}");
+        }
+    }
+
+    #[test]
+    fn an_insertion_that_keeps_the_sense_stays_a_quote() {
+        for (memory, inserted) in [
+            (
+                "The study did prove a health benefit for older adults in this trial.",
+                "The study did prove a very real health benefit for older adults in this trial.",
+            ),
+            (
+                "The study did not prove a health benefit for older adults in this trial.",
+                "The study did not prove a very real health benefit for older adults in this trial.",
+            ),
+        ] {
+            let (said, held) = (normalize_claim_span(inserted), normalize_claim_span(memory));
+            assert!(!held.contains(&said), "it is not word for word: {inserted}");
+            assert!(
+                spans_verified(&said, &held),
+                "six words are shared: {inserted}"
+            );
+            assert!(claim_is_quoted(inserted, &[0], &[memory]), "{inserted}");
+            let own = [claim(inserted, &[0])];
+            let support = support_verdict(false, &own, &[memory], false);
+            assert_eq!(support.decision, SupportDecision::Supported, "{inserted}");
+            assert_eq!((support.quoted, support.carried), (1, 1), "{inserted}");
+            let shown = claims_to_show(false, own.to_vec(), &[memory]);
+            assert_eq!(shown.len(), 1, "nothing is doubted: {inserted}");
         }
     }
 

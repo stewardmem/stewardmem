@@ -2060,7 +2060,8 @@ paths:
         with a hit and turns what it says (`did` for `did not`) is not
         quoted. A claim that turns a sentence of memory keeps
         the verdict from `supported`, and `claims` repeats it with no cites.
-        The stored verdict counts the quoted claims alone), or `error`. When grounding found nothing (zero hits,
+        The stored verdict counts the claims that share those words, turned
+        or not), or `error`. When grounding found nothing (zero hits,
         whatever the decision), the kernel answers deterministically
         WITHOUT calling the model: `final`
         carries `abstain:true` and the plain notice, `support` names
