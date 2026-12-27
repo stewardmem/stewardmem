@@ -1106,38 +1106,57 @@ pub(crate) async fn run_domain(
     principal: &Option<crate::auth::Principal>,
     id: i64,
 ) -> Result<String, HandlerError> {
-    let pool = state.pool.clone();
-    let (domain, owner) = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let conn = pool.get().map_err(|e| e.to_string())?;
-        let read = |e: rusqlite::Error| e.to_string();
-        Ok((
-            crate::workflow::state::run_domain_of(&conn, id).map_err(read)?,
-            chat_interview::owner_of(&conn, id).map_err(read)?,
-        ))
+    let (state, principal) = (state.clone(), principal.clone());
+    tokio::task::spawn_blocking(move || {
+        let domain = {
+            let conn = state.pool.get().map_err(HandlerError::db_down)?;
+            crate::workflow::state::run_domain_of(&conn, id)
+                .map_err(|e| HandlerError::internal(e.to_string()))?
+        };
+        let absent = || HandlerError::not_found("workflow run not found");
+        let domain = domain.ok_or_else(absent)?;
+        if refuses_foreign_interview(&state, &principal, id)? {
+            return Err(absent());
+        }
+        Ok(domain)
     })
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?
-    .map_err(HandlerError::internal)?;
-    let domain = domain.ok_or_else(|| HandlerError::not_found("workflow run not found"))?;
-    if let Some(owner) = owner {
-        let caller = crate::handlers::auth::OptPrincipal(principal.clone());
-        if !super::owner_scope(&caller, &state.pool)?.admits(&owner) {
-            let actor = super::recall::principal_label(principal);
-            if let Ok(conn) = state.pool.get() {
-                crate::audit::record_tenant(
-                    &conn,
-                    crate::audit::AuditKind::Workflow,
-                    &actor,
-                    &format!("run:{id}"),
-                    crate::audit::AuditStatus::Denied,
-                    "interview_foreign_owner_refused",
-                    &domain,
-                );
-            }
-            return Err(HandlerError::not_found("workflow run not found"));
-        }
+}
+
+/// True when the run is another person's interview. The audit log gets the
+/// reason; the caller answers as for a run that does not exist.
+pub(crate) fn refuses_foreign_interview(
+    state: &AppState,
+    principal: &Option<crate::auth::Principal>,
+    id: i64,
+) -> Result<bool, HandlerError> {
+    let owner = {
+        let conn = state.pool.get().map_err(HandlerError::db_down)?;
+        chat_interview::owner_of(&conn, id).map_err(|e| HandlerError::internal(e.to_string()))?
+    };
+    let Some(owner) = owner else {
+        return Ok(false);
+    };
+    let caller = crate::handlers::auth::OptPrincipal(principal.clone());
+    if super::owner_scope(&caller, &state.pool)?.admits(&owner) {
+        return Ok(false);
     }
-    Ok(domain)
+    let recorded = state.pool.get().ok().and_then(|conn| {
+        crate::audit::record_tenant(
+            &conn,
+            crate::audit::AuditKind::Workflow,
+            &super::recall::principal_label(principal),
+            &format!("run:{id}"),
+            crate::audit::AuditStatus::Denied,
+            "interview_foreign_owner_refused",
+            chat_interview::RUN_DOMAIN,
+        )
+    });
+    if recorded.is_none() {
+        tracing::warn!(run = id, "a refused interview read has no audit row");
+    }
+    Ok(true)
 }
 
 /// `GET /workflow/runs/{id}/state` — the ENGINE-exact view
@@ -2457,43 +2476,12 @@ mod tests {
     #[tokio::test]
     async fn an_interview_run_opens_only_to_its_chats_owner_and_never_changes_chat() {
         use crate::handlers::auth::OptPrincipal;
-        use crate::service::chat_interview::{ask_question, open_interview};
-        use crate::service::chat_sessions::{OwnerScope, persist_turn_pair};
+        use crate::service::chat_interview::test_support::{chat_user, waiting_interview};
         use axum::extract::{Path, State};
 
         let f = crate::handlers::case_run::tests::fixture();
-        let everyone = OwnerScope::unrestricted();
-        let run_id = {
-            let mut conn = f.state.pool.get().unwrap();
-            crate::workflow::state::test_support::seed_role_with_capabilities(
-                &conn,
-                "limited",
-                &["read", "write", "workflow", "approve"],
-            )
-            .unwrap();
-            persist_turn_pair(
-                &mut conn, "s-1", "ana", "it broke", "noted", None, None, None, 1,
-            )
-            .unwrap();
-            let run_id = open_interview(&conn, &everyone, "s-1", 1).unwrap().run_id;
-            ask_question(&conn, &everyone, "s-1", "What broke?", 1).unwrap();
-            run_id
-        };
-        let as_owner = |sub: &str| {
-            OptPrincipal(Some(crate::auth::Principal {
-                sub: sub.into(),
-                tenant: "global".into(),
-                scopes: vec![crate::auth::Scope {
-                    action: crate::auth::Action::Write,
-                    team: "*".into(),
-                    domain: "global".into(),
-                }],
-                jti: format!("j-{sub}"),
-                roles: vec!["limited".into()],
-                manages: vec![],
-                kind: crate::auth::PrincipalKind::Jwt,
-            }))
-        };
+        let run_id = waiting_interview(&mut f.state.pool.get().unwrap(), "ana");
+        let as_owner = |sub: &str| chat_user(&f.state.pool.get().unwrap(), sub);
         let reply = |principal: OptPrincipal| {
             post_answer(
                 State(f.state.clone()),
@@ -2631,5 +2619,93 @@ mod tests {
         );
         let again = reply(as_owner("ana")).await.expect_err("already answered");
         assert_eq!(again.status, axum::http::StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn no_shared_view_or_case_route_shows_that_a_chat_holds_an_interview() {
+        use crate::handlers::{accounts, case_run, crew, relay, workload};
+        use crate::service::chat_interview::test_support::{
+            QUESTION, chat_user, waiting_interview,
+        };
+        use axum::extract::{Path, Query, State};
+
+        let f = crate::handlers::case_run::tests::fixture();
+        let run_id = waiting_interview(&mut f.state.pool.get().unwrap(), "ana");
+        let user = |sub: &str| chat_user(&f.state.pool.get().unwrap(), sub);
+        let app = || State(f.state.clone());
+        let all = || Query(std::collections::HashMap::<String, String>::new());
+        let answered = post_answer(
+            app(),
+            user("ana"),
+            Path(run_id),
+            axum::Json(AnswerRequest {
+                answer: "the pump".into(),
+                question_digest: crate::audit::hash(QUESTION),
+            }),
+        )
+        .await
+        .expect("answered");
+        assert_eq!(answered.0["ok"], true);
+
+        let mut shown = Vec::new();
+        let board = relay::get_ops_handovers(app(), user("bo"), all()).await;
+        if board.expect("board").0.to_string().contains("\"run_id\"") {
+            shown.push("the hand-over board");
+        }
+        let roster = crew::get_ops_crew(app(), user("bo"), all()).await;
+        if roster.expect("roster").0.to_string().contains("run:") {
+            shown.push("the crew roster");
+        }
+        let demand = workload::get_ops_coverage(app(), user("bo"), all()).await;
+        if demand.expect("demand").0.to_string().contains("interview") {
+            shown.push("the coverage view");
+        }
+
+        let account = accounts::post_account(
+            app(),
+            user("bo"),
+            axum::Json(accounts::CreateAccountBody {
+                name: "Acme".into(),
+                domain: "global".into(),
+            }),
+        )
+        .await
+        .expect("account")
+        .0["account_id"]
+            .as_i64()
+            .unwrap();
+        let wire = |answer: Result<axum::Json<serde_json::Value>, HandlerError>| match answer {
+            Ok(body) => format!("200 {}", body.0),
+            Err(e) => format!("{} {}", e.status, serde_json::to_string(&e.inner).unwrap()),
+        };
+        let link = async |sub: &str, id: i64| {
+            wire(accounts::post_link(app(), user(sub), Path((account, id))).await)
+        };
+        let absent = link("bo", 9_999).await;
+        if link("bo", run_id).await != absent || link("ana", run_id).await != absent {
+            shown.push("the account link");
+        }
+        let launch = async |id: i64| {
+            let ticket = axum::Json(case_run::GdlLaunchRequest {
+                ticket: "it broke".into(),
+                legacy_fields: Default::default(),
+            });
+            wire(case_run::run_gdl_case(app(), user("bo"), Path(id), None, ticket).await)
+        };
+        if launch(run_id).await != launch(9_999).await {
+            shown.push("the case launch");
+        }
+        assert!(shown.is_empty(), "gave the interview away: {shown:?}");
+        assert_eq!(
+            crate::workflow::state::test_support::denied_workflow_rows(
+                &f.state.pool.get().unwrap(),
+                run_id,
+                "bo",
+                "interview_foreign_owner_refused",
+            )
+            .unwrap(),
+            2,
+            "the link and the launch are on record"
+        );
     }
 }

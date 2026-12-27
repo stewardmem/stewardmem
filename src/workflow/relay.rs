@@ -14,6 +14,7 @@
 //!   silent bounce.
 
 use crate::audit::AuditStatus;
+use crate::service::chat_interview::SESSION_OF;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::audit_write;
@@ -294,10 +295,10 @@ pub fn board(
     let all = shifts::list_shifts(conn, domain).map_err(|e| OfferError::Missing(e.to_string()))?;
     let view = shifts::ring_view(&all, domain, now);
     let in_overlap = view.in_overlap;
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, state_json, status, created_at FROM workflow_runs
-          WHERE domain = ?1 AND status = 'active' ORDER BY id LIMIT 500",
-    )?;
+          WHERE domain = ?1 AND status = 'active' AND ({SESSION_OF}) IS NULL ORDER BY id LIMIT 500"
+    ))?;
     let it = stmt.query_map(params![domain], |r| {
         Ok((
             r.get::<_, i64>(0)?,

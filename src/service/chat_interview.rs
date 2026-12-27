@@ -15,7 +15,7 @@ use crate::workflow::state::{
 };
 
 const KIND: &str = "interview";
-const RUN_DOMAIN: &str = "global";
+pub(crate) const RUN_DOMAIN: &str = "global";
 const THRESHOLD_UNITS: u32 = 500;
 const THRESHOLD_SOURCE: &str = "default";
 const MAX_QUESTION_BYTES: usize = 4000;
@@ -306,6 +306,12 @@ pub(crate) fn owner_of(conn: &Connection, run_id: i64) -> rusqlite::Result<Optio
     .map(Option::flatten)
 }
 
+/// Views and buses that everyone reads leave such a run out; an unreadable
+/// one counts as a chat's.
+pub(crate) fn belongs_to_a_chat(conn: &Connection, run_id: i64) -> bool {
+    owner_of(conn, run_id).map_or(true, |owner| owner.is_some())
+}
+
 pub(crate) fn binding(kind: &str, state_json: &str) -> Option<Value> {
     if kind != KIND {
         return None;
@@ -340,6 +346,49 @@ pub(crate) fn rebinds(
     )?;
     let last_key_moved = binding(&kind, &stored) != binding(&kind, new_state_json);
     Ok(kind == KIND && (first_key_moved || last_key_moved))
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::handlers::auth::OptPrincipal;
+
+    pub(crate) const QUESTION: &str = "What broke?";
+
+    /// `owner`'s chat with an open interview that waits for an answer.
+    pub(crate) fn waiting_interview(conn: &mut Connection, owner: &str) -> i64 {
+        let everyone = OwnerScope::unrestricted();
+        crate::service::chat_sessions::persist_turn_pair(
+            conn, "s-1", owner, "it broke", "noted", None, None, None, 1,
+        )
+        .unwrap();
+        let run_id = open_interview(conn, &everyone, "s-1", 1).unwrap().run_id;
+        ask_question(conn, &everyone, "s-1", QUESTION, 1).unwrap();
+        run_id
+    }
+
+    /// Holds every work role, and sees only their own chats.
+    pub(crate) fn chat_user(conn: &Connection, sub: &str) -> OptPrincipal {
+        crate::workflow::state::test_support::seed_role_with_capabilities(
+            conn,
+            "limited",
+            &["read", "write", "workflow", "approve"],
+        )
+        .unwrap();
+        OptPrincipal(Some(crate::auth::Principal {
+            sub: sub.into(),
+            tenant: "global".into(),
+            scopes: vec![crate::auth::Scope {
+                action: crate::auth::Action::Write,
+                team: "*".into(),
+                domain: "global".into(),
+            }],
+            jti: format!("j-{sub}"),
+            roles: vec!["limited".into()],
+            manages: vec![],
+            kind: crate::auth::PrincipalKind::Jwt,
+        }))
+    }
 }
 
 #[cfg(test)]

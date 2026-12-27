@@ -442,10 +442,22 @@ pub async fn get_decision_run(
     super::authorize_role(&principal, &pool, "workflow")?;
     let who = super::recall::principal_label(&principal);
     let trace_json = tokio::task::spawn_blocking(move || -> Result<String, HandlerError> {
-        let conn = pool.get().map_err(HandlerError::db_down)?;
-        let json = crate::workflow::harness::trace::load_decision_run_trace_json(&conn, id)
-            .map_err(|e| HandlerError::internal(e.to_string()))?;
+        let load = |conn: &rusqlite::Connection| {
+            crate::workflow::harness::trace::load_decision_run_trace_json(conn, id)
+                .map_err(|e| HandlerError::internal(e.to_string()))
+        };
+        let mut json = load(&*pool.get().map_err(HandlerError::db_down)?)?;
+        let run_id = json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+            .and_then(|doc| doc["run_id"].as_i64());
+        if let Some(run_id) = run_id
+            && super::workflow::refuses_foreign_interview(&state, &principal, run_id)?
+        {
+            json = None;
+        }
         if json.is_some() {
+            let conn = pool.get().map_err(HandlerError::db_down)?;
             crate::audit::record_tenant(
                 &conn,
                 crate::audit::AuditKind::Workflow,
@@ -1405,5 +1417,28 @@ mod tests {
                 .as_str()
                 .is_some_and(|value| value.len() == 64)
         );
+    }
+
+    #[tokio::test]
+    async fn a_decision_run_on_a_chats_interview_opens_only_to_its_owner() {
+        use crate::service::chat_interview::test_support::{chat_user, waiting_interview};
+        let f = fixture();
+        seed_promoted_model(&f.state);
+        let interview = waiting_interview(&mut f.state.pool.get().unwrap(), "ana");
+        let config = config_json(&digest_of(&table_value()));
+        let body = run_body(&config, TABLE_JSON, interview, "deterministic");
+        let (status, made) =
+            post_json(&f.state, "/workflow/decision-runs", body, Some(OP_TOKEN)).await;
+        assert_eq!(status, axum::http::StatusCode::CREATED, "{made}");
+        let trace = made["trace_id"].as_i64().expect("the trace id");
+        let read = async |sub: &str, id: i64| {
+            let user = chat_user(&f.state.pool.get().unwrap(), sub);
+            get_decision_run(State(f.state.clone()), user, Path(id))
+                .await
+                .map(|body| body.0["run_id"].as_i64())
+                .map_err(|e| (e.status, serde_json::to_string(&e.inner).unwrap()))
+        };
+        assert_eq!(read("ana", trace).await, Ok(Some(interview)));
+        assert_eq!(read("bo", trace).await, read("bo", 9_999).await);
     }
 }

@@ -13,6 +13,7 @@
 //! the existing gated run rows. Every write lands its own audited row; the
 //! audit detail carries ids and counts, never the name text.
 
+use crate::service::chat_interview::SESSION_OF;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -317,7 +318,9 @@ pub(crate) fn link_request_to_account(
     let exists: bool = tx
         .tx()
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id = ?1)",
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id = ?1 AND ({SESSION_OF}) IS NULL)"
+            ),
             params![run_id],
             |r| r.get(0),
         )

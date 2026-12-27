@@ -9,6 +9,7 @@
 //! never PII** (the client fetches detail from endpoints); `expiry` fires **once per
 //! boundary crossed** via the pure [`tier_transition`] core.
 
+use crate::service::chat_interview::belongs_to_a_chat;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
@@ -290,6 +291,9 @@ async fn workflow_replay_since(
                 if out.len() >= REPLAY_TOTAL_CAP {
                     break;
                 }
+                if belongs_to_a_chat(&conn, run_id) {
+                    continue;
+                }
                 let payload_json = crate::gate::sanitize_stored(&payload_json, false, &None);
                 out.push(json!({
                     "kind": ALERT_KIND_WORKFLOW,
@@ -389,6 +393,7 @@ pub(crate) fn drain_workflow_events(state: &Arc<AppState>) -> usize {
             // publish — an undrained event reads as lag, never as a phantom.
             if crate::workflow::outbox::deliver(&conn, id, jiff::Timestamp::now().as_second())
                 .is_err()
+                || belongs_to_a_chat(&conn, run_id)
             {
                 continue;
             }
@@ -1093,6 +1098,39 @@ mod tests {
             .query_row("SELECT status FROM outbox WHERE id=?1", [id], |r| r.get(0))
             .unwrap();
         assert_eq!(status, "delivered", "delivered exactly once, audit in-tx");
+    }
+
+    /// The bus has no owner, so an interview's events are delivered and never
+    /// shown: not live, not on a reconnect.
+    #[tokio::test]
+    async fn a_chat_interviews_events_stay_off_the_shared_bus() {
+        let (_dir, state, mut rx) = witness_state();
+        let id = {
+            let mut conn = state.pool.get().expect("conn");
+            let run =
+                crate::service::chat_interview::test_support::waiting_interview(&mut conn, "ana");
+            crate::workflow::outbox::enqueue_child(
+                &conn,
+                run,
+                None,
+                "workflow/checkpoint",
+                r#"{"answer":"the pump"}"#,
+                "cp-1",
+                1,
+            )
+            .expect("enqueue")
+            .1
+        };
+        assert_eq!(drain_workflow_events(&state), 0, "nothing is published");
+        assert!(rx.try_recv().is_err());
+        assert!(workflow_replay_since(&state, 0, &None).await.is_empty());
+        let status: String = state
+            .pool
+            .get()
+            .unwrap()
+            .query_row("SELECT status FROM outbox WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "delivered", "it does not wait forever either");
     }
 
     /// Admission law (via the live gate): default-off (no `?kinds=` never

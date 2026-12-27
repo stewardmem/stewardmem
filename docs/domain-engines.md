@@ -177,8 +177,12 @@ answers and closes one interview per chat session. The envelope is one
 `workflow_runs` row of kind `interview` whose state names the chat session and
 its owner. The kernel alone sets that pair: a run opened, written or rewound
 over the workflow routes cannot name or change it. Every run route answers
-"not found" to a caller the chat store's owner scope does not admit, and
-erasing the chat session or the person erases the row.
+"not found" to a caller the chat store's owner scope does not admit, and the
+audit log keeps the reason. The hand-over board, the crew roster, the coverage
+view and the event stream leave such a run out for everyone, and an account
+link, a Signal message or a channel bridge treats it as a run that does not
+exist. Erasing the chat session or the person erases the row, unless a legal
+hold freezes it.
 
 An open question waits in the run's `pending_question`, one at a time.
 `POST /workflow/runs/{id}/answer` takes the answer with the question's digest;
