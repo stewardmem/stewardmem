@@ -205,8 +205,8 @@
         }
       ],
       "window": "most recent 1000 by id",
-      "inclusion": "all runs in the window regardless of kind",
-      "exclusion": "older runs beyond the cap",
+      "inclusion": "all runs in the window regardless of kind, except an interview that belongs to a chat",
+      "exclusion": "older runs beyond the cap; an interview that belongs to a chat (left out before the cap)",
       "citation": "\u2014",
       "tier_availability": "all tiers",
       "status": "emitted"
@@ -403,8 +403,8 @@
         }
       ],
       "window": "rolling (all runs)",
-      "inclusion": "all runs",
-      "exclusion": "CSAT/DSAT survey instruments stay CRM-side (ISO 10004)",
+      "inclusion": "all runs, except an interview that belongs to a chat",
+      "exclusion": "an interview that belongs to a chat; CSAT/DSAT survey instruments stay CRM-side (ISO 10004)",
       "citation": "ISO 10004 satisfaction monitoring as data",
       "tier_availability": "all tiers",
       "status": "emitted"

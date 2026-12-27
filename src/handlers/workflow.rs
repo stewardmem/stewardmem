@@ -2364,6 +2364,49 @@ mod tests {
         assert_eq!(stored_state, STATE);
     }
 
+    #[tokio::test]
+    async fn a_chats_interview_changes_neither_the_scoreboard_nor_the_signed_score() {
+        use crate::handlers::auth::OptPrincipal;
+        use crate::service::chat_interview::test_support::waiting_interview;
+        let mut seen = Vec::new();
+        for with_interview in [false, true] {
+            let f = crate::handlers::case_run::tests::fixture();
+            let _ = post_run(
+                axum::extract::State(f.state.clone()),
+                OptPrincipal(None),
+                axum::Json(OpenRunRequest {
+                    domain: "global".to_string(),
+                    kind: "complaint".to_string(),
+                    state_json: r#"{"repeat_contact":true}"#.to_string(),
+                    jurisdiction: None,
+                }),
+            )
+            .await
+            .expect("a case");
+            if with_interview {
+                waiting_interview(&mut f.state.pool.get().unwrap(), "ana");
+            }
+            let board = get_scoreboard(State(f.state.clone()), OptPrincipal(None))
+                .await
+                .expect("the scoreboard");
+            let body = CalibrationSignBody {
+                reviewer_id: "reviewer".into(),
+                human_agreement_kappa_units: -1,
+                human_agreement_ac1_units: -1,
+                human_agreement_raw_percent: -1,
+            };
+            let _ =
+                post_calibration_sign(State(f.state.clone()), OptPrincipal(None), axum::Json(body))
+                    .await
+                    .expect("signed");
+            let signed =
+                crate::workflow::calibration::last_baseline_units(&f.state.pool.get().unwrap());
+            seen.push((board.0, signed.expect("the signed score")));
+        }
+        assert_eq!(seen[0].0["runs_scored"], 1);
+        assert_eq!(seen[0], seen[1]);
+    }
+
     /// The report route: byte-identical twice at a pin; the run's own stamp
     /// labels the unpinned view; the advisory degrades to absent when the
     /// legal DB is unconfigured (never a refusal). Sync test driving the

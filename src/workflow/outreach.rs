@@ -17,6 +17,7 @@
 //!   commit or roll back together.
 
 use crate::audit::{AuditKind, AuditStatus, record_tenant};
+use crate::service::chat_interview::SESSION_OF;
 use brain_engine_sdk::pure::consent::{self, Channel, ConsentDecision, Purpose};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -664,8 +665,11 @@ pub(crate) struct VocMeasures {
 /// already knows — contact volume and the complaint-per-thousand-contacts
 /// ratio the dictionary formulas pin.
 pub(crate) fn voc_measures(conn: &Connection) -> Result<VocMeasures, OutreachError> {
-    let contacts_total: i64 =
-        conn.query_row("SELECT COUNT(*) FROM workflow_runs", [], |r| r.get(0))?;
+    let contacts_total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM workflow_runs WHERE ({SESSION_OF}) IS NULL"),
+        [],
+        |r| r.get(0),
+    )?;
     let complaints_total: i64 = conn.query_row(
         "SELECT COUNT(*) FROM workflow_runs WHERE kind = 'complaint'",
         [],

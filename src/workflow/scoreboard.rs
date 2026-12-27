@@ -15,12 +15,23 @@
 
 use rusqlite::Connection;
 
+use crate::service::chat_interview::SESSION_OF;
+
+/// The last 1000 cases, newest first. A chat's interview is a run too, but
+/// not a case: it is left out before the limit, so it takes no case's place.
+fn last_cases(columns: &str) -> String {
+    format!(
+        "SELECT {columns} FROM workflow_runs WHERE ({SESSION_OF}) IS NULL
+         ORDER BY id DESC LIMIT 1000"
+    )
+}
+
 /// The scoreboard runs page: (id, status, state_json) for the last 1000
 /// runs, newest first. Row errors propagate (the handler maps to a 500);
 /// see [`score_units_now`] for the fail-closed sibling.
 pub(crate) fn runs_page(conn: &Connection) -> Result<Vec<(i64, String, String)>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, status, state_json FROM workflow_runs ORDER BY id DESC LIMIT 1000")
+        .prepare(&last_cases("id, status, state_json"))
         .map_err(|e| format!("{e}"))?;
     let mut rows = Vec::new();
     for row in stmt
@@ -47,10 +58,9 @@ pub(crate) fn aftersales_cohort(
 ) -> Result<Vec<brain_engine_sdk::aftersales::AftersalesRun>, String> {
     use brain_engine_sdk::aftersales::{AftersalesKind, AftersalesRun};
     let mut stmt = conn
-        .prepare(
-            "SELECT kind, status, state_json, created_at, updated_at FROM workflow_runs
-             ORDER BY id DESC LIMIT 1000",
-        )
+        .prepare(&last_cases(
+            "kind, status, state_json, created_at, updated_at",
+        ))
         .map_err(|e| format!("{e}"))?;
     let mut rows = Vec::new();
     let result = stmt.query_map([], |r| {
@@ -143,9 +153,7 @@ pub(crate) fn derive_artifacts(
 /// it (same queries, same fail-closed audit linkage) — the signed gate and
 /// the weekly report must measure the same number.
 pub(crate) fn score_units_now(conn: &Connection) -> i32 {
-    let mut stmt = match conn
-        .prepare("SELECT id, status, state_json FROM workflow_runs ORDER BY id DESC LIMIT 1000")
-    {
+    let mut stmt = match conn.prepare(&last_cases("id, status, state_json")) {
         Ok(s) => s,
         Err(_) => return 0,
     };
@@ -218,9 +226,7 @@ pub(crate) fn justified_handoff_counts(conn: &Connection) -> (i32, i32) {
 /// legacy rows and drift. A run whose state is unreadable or unparsable
 /// counts as WITHOUT closure — absence is never dressed up as compliance.
 pub(crate) fn closed_without_closure(conn: &Connection) -> i64 {
-    let mut stmt = match conn
-        .prepare("SELECT status, state_json FROM workflow_runs ORDER BY id DESC LIMIT 1000")
-    {
+    let mut stmt = match conn.prepare(&last_cases("status, state_json")) {
         Ok(s) => s,
         Err(_) => return 0,
     };
@@ -743,6 +749,38 @@ mod scoreboard_tests {
             vec![("c-a".to_string(), 1_000)],
             "only c-a is still open"
         );
+    }
+
+    #[test]
+    fn a_chats_interview_takes_no_cases_place_among_the_last_thousand() {
+        use crate::service::chat_interview::test_support::waiting_interview;
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::migration::run_migration(&mut conn, 0).unwrap();
+        for id in 1..=1000 {
+            let (kind, status, state) = match id {
+                1 => ("return", "resolved", r#"{"repeat_contact":true}"#),
+                _ => ("troubleshoot", "active", r#"{"audit_ok":true}"#),
+            };
+            conn.execute(
+                "INSERT INTO workflow_runs(id, domain, kind, state_json, state_revision, status, created_at, updated_at)
+                 VALUES (?1, 'acme', ?2, ?3, 0, ?4, 1, 1)",
+                rusqlite::params![id, kind, state, status],
+            )
+            .unwrap();
+        }
+        let counted = |conn: &rusqlite::Connection| {
+            (
+                runs_page(conn).unwrap(),
+                aftersales_cohort(conn).unwrap().len(),
+                score_units_now(conn),
+                closed_without_closure(conn),
+            )
+        };
+        let before = counted(&conn);
+        assert_eq!((before.0.len(), before.1, before.3), (1000, 1, 1));
+        waiting_interview(&mut conn, "ana");
+        assert!(counted(&conn) == before, "the oldest case is still counted");
     }
 
     fn metrics_doc() -> String {
