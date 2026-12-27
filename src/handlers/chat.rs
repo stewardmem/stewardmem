@@ -566,6 +566,8 @@ pub async fn chat_turn(
         return e.into_response();
     }
 
+    let owner = crate::handlers::owner_stamp(&principal);
+
     // THE ROUTE, decided by the kernel from the message before any model
     // runs (and before the bridge is needed: a coding message is never
     // refused because the chat model is absent). Recall is the default
@@ -635,9 +637,9 @@ pub async fn chat_turn(
         )
     };
     let grounding_session = session.clone();
-    let (prior, seed_entries) = tokio::task::spawn_blocking(move || {
+    let (prior, seed_entries, history) = tokio::task::spawn_blocking(move || {
         let Some(conn) = grounding_pool.get().ok() else {
-            return (None, Vec::new());
+            return (None, Vec::new(), None);
         };
         let prior = prior_turn(&conn, &grounding_scope, &grounding_session);
         let seed = crate::service::chat_sessions::seed_entries(
@@ -645,10 +647,15 @@ pub async fn chat_turn(
             &grounding_scope,
             &grounding_session,
         );
-        (prior, seed)
+        let history = crate::service::chat_sessions::history_digest(
+            &conn,
+            &grounding_scope,
+            &grounding_session,
+        );
+        (prior, seed, history.ok())
     })
     .await
-    .unwrap_or((None, Vec::new()));
+    .unwrap_or((None, Vec::new(), None));
     // SEEDING (transcript continuity): the persisted first + last
     // exchanges ride the turn request. A session the child already holds
     // ignores them (its live transcript is authoritative); a session the
@@ -889,8 +896,7 @@ pub async fn chat_turn(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let abstain_pool = state.pool.clone();
-        let abstain_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
-            .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
+        let abstain_owner = owner.clone();
         let abstain_session = session.clone();
         let abstain_message = message.clone();
         let abstain_grounding = grounding_of_record(&grounding_event, &support);
@@ -1332,8 +1338,7 @@ pub async fn chat_turn(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let cascade_pool = state.pool.clone();
-        let cascade_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
-            .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
+        let cascade_owner = owner.clone();
         let cascade_session = session.clone();
         let cascade_message = message.clone();
         let cascade_grounding = grounding_of_record(&cascade_grounding_event, &support);
@@ -1422,7 +1427,8 @@ pub async fn chat_turn(
     // THE GREEDY ANSWER CACHE. Both serving tiers are
     // greedy-locked (the MLX tier is `temperature: 0` by construction; the
     // AFM tier by CG-09 S5), so the answer is a pure function of (model,
-    // prompt) — the exact key below, prompt version inside the hash. A
+    // history, prompt) — the exact key below, prompt version inside the
+    // hash, and the owner beside it. A
     // repeat turn is answered HERE with zero decode: the grounding event
     // is fresh (same fence — the hash covers it), the final carries the
     // cached answer with 0/0 token counts (honest: this turn generated
@@ -1435,11 +1441,13 @@ pub async fn chat_turn(
     // different call site (pinned).
     let cache_key = crate::service::chat_answer_cache::ChatAnswerCache::key(
         crate::config::chat_model_id().as_deref(),
+        &owner,
         PROMPT_VERSION,
         &prompt,
-        prior.as_ref().map_or("", |p| p.user_message.as_str()),
+        &history.unwrap_or_default(),
     );
-    let fresh = req.fresh;
+    // A chat that could not be read has no key: neither served nor stored.
+    let fresh = req.fresh || history.is_none();
     if !fresh && let Some(cached) = state.chat_answer_cache.get(&cache_key) {
         // The verdict is recomputed over THIS turn's own grounding — never
         // copied from the cached answer's turn: the counts judge the cached
@@ -1472,8 +1480,7 @@ pub async fn chat_turn(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let persist_pool = state.pool.clone();
-        let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
-            .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
+        let persist_owner = owner.clone();
         let persist_message = message.clone();
         let persist_grounding = grounding_of_record(&grounding_event, &support);
         let persist_session = session.clone();
@@ -1586,8 +1593,7 @@ pub async fn chat_turn(
     // record on the wire; the store's absence is a named incident, not a
     // retriable SSE error.
     let persist_pool = state.pool.clone();
-    let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
-        .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
+    let persist_owner = owner.clone();
     let persist_message = message.clone();
     let persist_grounding = grounding_event.clone();
     let cache = state.chat_answer_cache.clone();
@@ -1689,7 +1695,7 @@ pub async fn chat_turn(
                     );
                     let claims_derived = judged_claims.len() > claims.len();
                     // the answer is stored for the NEXT identical
-                    // (model, prior message, prompt), unless nothing in
+                    // (model, owner, history, prompt), unless nothing in
                     // memory backs it or the caller asked for a fresh run.
                     // The model's raw assertions are what's cached: the
                     // verdict is recomputed per turn, never stored.
@@ -2233,9 +2239,10 @@ mod tests {
         let key = |prompt: &str| {
             crate::service::chat_answer_cache::ChatAnswerCache::key(
                 Some("qwen3-8b-4bit"),
+                "ana",
                 PROMPT_VERSION,
                 prompt,
-                "",
+                &[0; 32],
             )
         };
         let cache = crate::service::chat_answer_cache::ChatAnswerCache::new();

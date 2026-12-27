@@ -48,6 +48,7 @@
 //! the timestamps to a known second.
 
 use rusqlite::{Connection, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 
 use crate::audit::AuditStatus;
 
@@ -373,6 +374,30 @@ pub fn seed_entries(
         }
     }
     out
+}
+
+/// One digest over every turn of the chat, in order. A chat with no turns,
+/// an unknown one and a foreign one give the same digest.
+pub fn history_digest(
+    conn: &Connection,
+    scope: &OwnerScope,
+    session_key: &str,
+) -> Result<[u8; 32], ChatSessionError> {
+    let key = bounded_session_key(session_key)?;
+    let mut hasher = Sha256::new();
+    if let Some(session_id) = (TxProbe { conn }).owned_session_id(&key, scope)? {
+        let mut turns = conn
+            .prepare("SELECT role, content FROM chat_turns WHERE session_id = ?1 ORDER BY seq")?;
+        let mut rows = turns.query(params![session_id])?;
+        while let Some(row) = rows.next()? {
+            for column in 0..2 {
+                let text: String = row.get(column)?;
+                hasher.update((text.len() as u64).to_le_bytes());
+                hasher.update(text.as_bytes());
+            }
+        }
+    }
+    Ok(hasher.finalize().into())
 }
 
 /// Map the stored role text back onto the wire vocabulary. The CHECK
@@ -732,6 +757,35 @@ mod tests {
 
     fn narrowed(who: &str) -> OwnerScope {
         OwnerScope::narrowed(vec![who.to_owned()])
+    }
+
+    #[test]
+    fn the_history_digest_covers_every_turn_of_the_owners_chat() {
+        let mut conn = db();
+        let mut digest = |key: &str, turns: &[(&str, &str)]| {
+            for (question, answer) in turns {
+                persist_turn_pair(
+                    &mut conn, key, OWNER, question, answer, None, None, None, T0,
+                )
+                .unwrap();
+            }
+            history_digest(&conn, &narrowed(OWNER), key).unwrap()
+        };
+        let chat = digest("s-1", &[("q1", "a1"), ("q2", "a2"), ("q3", "a3")]);
+        let same = digest("s-2", &[("q1", "a1"), ("q2", "a2"), ("q3", "a3")]);
+        assert_eq!(chat, same);
+        for (key, turns) in [
+            ("s-first", [("q0", "a1"), ("q2", "a2"), ("q3", "a3")]),
+            ("s-middle", [("q1", "a1"), ("q2", "a0"), ("q3", "a3")]),
+            ("s-moved", [("q1a", "1"), ("q2", "a2"), ("q3", "a3")]),
+        ] {
+            assert_ne!(chat, digest(key, &turns), "{key}");
+        }
+        let unknown = digest("s-none", &[]);
+        assert_eq!(
+            history_digest(&conn, &narrowed(OTHER), "s-1").unwrap(),
+            unknown
+        );
     }
 
     /// THE LAZY-CREATION LAW. One turn on a fresh key creates exactly one
