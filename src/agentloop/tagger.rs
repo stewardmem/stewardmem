@@ -1,11 +1,14 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use rusqlite::Connection;
 
+use super::bridge_afm::BridgeError;
 use crate::service::topics::{self, TOPICS_UNAVAILABLE};
 
 const MAX_WAITING: usize = 64;
+const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
 
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -50,12 +53,43 @@ where
     .await
 }
 
+fn named(error: &BridgeError) -> String {
+    let said = error.to_string();
+    match said
+        .strip_prefix(TOPICS_UNAVAILABLE)
+        .unwrap_or(&said)
+        .trim()
+    {
+        "" => TOPICS_UNAVAILABLE.to_string(),
+        why => format!("{TOPICS_UNAVAILABLE}: {why}"),
+    }
+}
+
+async fn patient<F>(
+    text: String,
+    waits: [Duration; 2],
+    ask: impl Fn(String) -> F,
+) -> Result<Vec<String>, String>
+where
+    F: Future<Output = Result<Vec<String>, BridgeError>>,
+{
+    let mut waits = waits.into_iter();
+    loop {
+        let told = ask(text.clone()).await;
+        if told.as_ref().is_err_and(BridgeError::is_transient)
+            && let Some(wait) = waits.next()
+        {
+            tokio::time::sleep(wait).await;
+            continue;
+        }
+        return told.map_err(|error| named(&error));
+    }
+}
+
 async fn ask_the_helper(text: String) -> Result<Vec<String>, String> {
     let bridge = super::bridge_afm::chat_bridge().ok_or_else(|| TOPICS_UNAVAILABLE.to_string())?;
-    bridge
-        .tag(&text)
-        .await
-        .map_err(|error| format!("{TOPICS_UNAVAILABLE}: {error}"))
+    let bridge = &bridge;
+    patient(text, WAITS, |text| async move { bridge.tag(&text).await }).await
 }
 
 pub fn after_write(pool: &crate::Pool, record: i64) {
@@ -165,6 +199,65 @@ mod tests {
         assert_eq!(asked.get(), 1);
         assert!(kept(&pool, id).is_empty());
         assert_eq!(audits(&pool), rows);
+    }
+
+    async fn asked_until(code: &str) -> (usize, Result<(), String>) {
+        let (pool, _dir) = store();
+        let id = record(&pool, "Garden", "Plant the beans in May.", 0);
+        let asked = Cell::new(0);
+        let told = tag(&pool, id, |text| {
+            patient(text, [Duration::ZERO; 2], |_| {
+                asked.set(asked.get() + 1);
+                async {
+                    Err(BridgeError::Refused {
+                        code: code.to_string(),
+                        message: "a.domain 3".to_string(),
+                    })
+                }
+            })
+        })
+        .await;
+        assert!(kept(&pool, id).is_empty());
+        (asked.get(), told)
+    }
+
+    #[tokio::test]
+    async fn a_refused_tag_is_not_tried_again() {
+        for (code, said) in [
+            ("refusal", "topics_unavailable: refusal a.domain 3"),
+            ("topics_unavailable", "topics_unavailable: a.domain 3"),
+        ] {
+            assert_eq!(asked_until(code).await, (1, Err(said.to_string())));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_tag_is_tried_three_times() {
+        for code in ["bridge_busy", "rate_limited", "concurrent_requests"] {
+            let said = format!("topics_unavailable: {code} a.domain 3");
+            assert_eq!(asked_until(code).await, (3, Err(said)));
+        }
+        let (pool, _dir) = store();
+        let id = record(&pool, "Garden", "Plant the beans in May.", 0);
+        let asked = Cell::new(0);
+        let told = tag(&pool, id, |text| {
+            patient(text, [Duration::ZERO; 2], |_| {
+                asked.set(asked.get() + 1);
+                let first = asked.get() == 1;
+                async move {
+                    if first {
+                        return Err(BridgeError::Refused {
+                            code: "rate_limited".to_string(),
+                            message: String::new(),
+                        });
+                    }
+                    Ok(words(&["beans"]))
+                }
+            })
+        })
+        .await;
+        assert_eq!((asked.get(), told), (2, Ok(())));
+        assert_eq!(kept(&pool, id), ["beans"]);
     }
 
     #[tokio::test]

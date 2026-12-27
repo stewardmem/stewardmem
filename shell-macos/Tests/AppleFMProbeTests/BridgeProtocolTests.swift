@@ -158,9 +158,39 @@ struct BrainAfmBridgeTests {
             let topics = try #require(reply["topics"] as? [String])
             #expect((1...5).contains(topics.count), "\(topics)")
         } else {
-            #expect(reply["code"] as? String == "topics_unavailable", "\(reply)")
+            let code = reply["code"] as? String ?? ""
+            #expect(code == "topics_unavailable" || TagFailure(rawValue: code) != nil, "\(reply)")
         }
     }
+
+    #if canImport(FoundationModels)
+    @Test("a tag failure names its case")
+    func a_tag_failure_names_its_case() {
+        guard #available(macOS 26.0, *) else { return }
+        typealias Old = LanguageModelSession.GenerationError
+        let context = Old.Context(debugDescription: "the note's own words")
+        #expect(TagFailure(Old.rateLimited(context)) == .rateLimited)
+        #expect(TagFailure(Old.concurrentRequests(context)) == .concurrentRequests)
+        #expect(TagFailure(Old.refusal(.init(transcriptEntries: []), context)) == .refusal)
+        #expect(TagFailure(Old.decodingFailure(context)) == .decodingFailure)
+        #expect(TagFailure(CancellationError()) == nil)
+        #expect(TagFailure(NSError(domain: "a.domain", code: 7)) == nil)
+        guard #available(macOS 27.0, *) else { return }
+        let words = "the note's own words"
+        let named: [(any Error, String)] = [
+            (LanguageModelError.rateLimited(.init(resetDate: nil, debugDescription: words)), "rate_limited"),
+            (LanguageModelError.refusal(.init(explanation: words, debugDescription: words)), "refusal"),
+            (LanguageModelError.guardrailViolation(.init(debugDescription: words)), "guardrail_violation"),
+            (LanguageModelError.timeout(.init(debugDescription: words)), "timeout"),
+            (LanguageModelSession.Error.concurrentRequests, "concurrent_requests"),
+            (SystemLanguageModel.Error.assetsUnavailable(.init(debugDescription: words)), "assets_unavailable"),
+        ]
+        for (error, name) in named {
+            #expect(TagFailure(error)?.rawValue == name)
+        }
+        #expect(TagFailure(LanguageModelSession.Error.transcriptMutationWhileResponding) == nil)
+    }
+    #endif
 
     @Test("changed instructions on a live session are refused, never merged")
     func instructionsAreLocked() async throws {

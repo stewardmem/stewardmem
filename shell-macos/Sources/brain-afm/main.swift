@@ -184,6 +184,7 @@ enum BridgeError: Error {
     /// ONE ledger); a mismatching later request refuses rather than flips.
     case modelLocked(wanted: String, has: String)
     case topicsUnavailable(String)
+    case topicsRefused(TagFailure, String)
     case cancelled
     case busy
 
@@ -200,6 +201,7 @@ enum BridgeError: Error {
         case .modelExcluded: "model_excluded"
         case .modelLocked: "model_locked"
         case .topicsUnavailable: "topics_unavailable"
+        case .topicsRefused(let named, _): named.rawValue
         case .cancelled: "cancelled"
         case .busy: "bridge_busy"
         }
@@ -211,7 +213,7 @@ enum BridgeError: Error {
         switch self {
         case .modelUnavailable(let m), .generationFailed(let m), .badRequest(let m),
             .modelExcluded(let m), .guardrailRefused(let m), .escalationFailed(let m),
-            .topicsUnavailable(let m):
+            .topicsUnavailable(let m), .topicsRefused(_, let m):
             m
         case .modelLocked(let wanted, let has):
             "session is locked to \(has); refusing \(wanted)"
