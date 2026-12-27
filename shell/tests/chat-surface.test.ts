@@ -423,6 +423,38 @@ describe('an answer memory does not carry', () => {
 		);
 	const verdictShown = () => waitFor(() => expect(screen.getByTestId('chat-support')).toBeTruthy());
 
+	test('a_declined_answer_marks_the_review_queue_and_a_given_one_does_not', async () => {
+		const { queueMark } = await import('../src/lib/shell/queue-news.svelte.js');
+		const declined = (): Response =>
+			new Response(
+				[
+					`event: grounding\ndata: ${HITS}\n\n`,
+					'event: final\ndata: {"text":"Nothing in your memory answers this.","tier":"deterministic","turn":0,"inputTokens":0,"outputTokens":0,"abstain":true,"claims":[]}\n\n',
+					'event: support\ndata: {"cited":0,"uncited":0,"unknown_refs":0,"quoted":0,"paraphrase":0,"carried":0,"decision":"abstained"}\n\n'
+				].join(''),
+				{ status: 200, headers: { 'content-type': 'text/event-stream' } }
+			);
+		const given = turnOf('It is steamed.', [{ text: 'It is steamed.', cites: [0] }], {
+			cited: 1,
+			uncited: 0,
+			quoted: 1,
+			carried: 1,
+			decision: 'supported'
+		});
+		for (const [answer, moved] of [
+			[given, 0],
+			[declined, 1]
+		] as const) {
+			const before = queueMark();
+			await renderChat(ANSWERED, answer);
+			await sendQuery();
+			await verdictShown();
+			await waitFor(() => expect(screen.getByTestId('chat-composer')).toBe(document.activeElement));
+			expect(queueMark() - before).toBe(moved);
+			cleanup();
+		}
+	});
+
 	test('an_unsupported_answer_waits_behind_a_closed_disclosure', async () => {
 		const claims = [{ text: 'Velmora.', cites: [] }];
 		await renderChat(ANSWERED, turnOf('Velmora.', claims, { cited: 0, uncited: 1, carried: 0, decision: 'unsupported' }));

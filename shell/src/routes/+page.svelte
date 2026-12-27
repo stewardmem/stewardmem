@@ -89,6 +89,7 @@
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
 	import { pageHeld } from '#lib/shell/page-held.js';
+	import { queueChanged } from '#lib/shell/queue-news.svelte.js';
 	import { keepUnsent, unsentText } from '#lib/shell/unsent.js';
 	import { reasonOf } from '#lib/reason.js';
 	import {
@@ -592,6 +593,7 @@
 		let passages: Passage[] = [];
 		let evidence: ProvenanceBlock | null = null;
 		let answered = false;
+		let declined = false;
 
 		// Deltas land in a buffer; ONE flush per animation frame coalesces the
 		// token-rate > frame-rate bursts. The flush re-renders THIS turn's text
@@ -622,6 +624,7 @@
 				// REPLACE the streaming text with the answer of record.
 				buffer.flushNow();
 				answered = true;
+				declined = final.abstain === true;
 				updateTurn(id, { rendering: generatedFromFinal(query, final, passages), at: unixNow() });
 			},
 			onSupport: (support) => {
@@ -685,6 +688,7 @@
 			// FINAL (the pair persisted inside it), or a fallback answer's end.
 			// A failed, refused or stopped turn persisted nothing.
 			if (answered) noteFinal();
+			if (declined) queueChanged();
 		}
 	}
 

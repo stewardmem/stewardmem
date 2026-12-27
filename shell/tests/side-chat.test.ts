@@ -71,6 +71,27 @@ test('an answer memory does not carry is not shown as one here either', async ()
 	expect(screen.getByTestId('side-chat-exchange').textContent).toContain('Velmora.');
 });
 
+test('a declined answer marks the review queue, a given one does not', async () => {
+	const { queueMark } = await import('../src/lib/shell/queue-news.svelte.js');
+	render(SideChat, { props: { session: 's-copy', context: 'x' } });
+	for (const [abstain, moved] of [
+		[false, 0],
+		[true, 1]
+	] as const) {
+		const said = screen.queryAllByTestId('side-chat-support').length;
+		const before = queueMark();
+		script = (h) => {
+			h.onFinal({ ...final('Nothing in your memory answers this.'), abstain });
+			h.onSupport({ ...verdict, decision: abstain ? 'abstained' : 'supported' });
+		};
+		await userEvent.type(screen.getByTestId('side-chat-composer'), 'The capital?');
+		await userEvent.click(screen.getByTestId('side-chat-send'));
+		await waitFor(() => expect(screen.getAllByTestId('side-chat-support')).toHaveLength(said + 1));
+		await waitFor(() => expect(screen.getByTestId('side-chat-composer')).toBe(document.activeElement));
+		expect(queueMark() - before).toBe(moved);
+	}
+});
+
 test('a refusal is named and the panel stays usable', async () => {
 	script = (h) => h.onRefusal({ status: 403, posture: null, code: null } as never);
 	render(SideChat, { props: { session: 's-copy', context: '' } });

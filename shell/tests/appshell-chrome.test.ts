@@ -279,6 +279,25 @@ test('the_review_count_rides_the_entry_only_while_the_queue_is_nonempty', async 
 	});
 });
 
+test('the_queue_count_is_read_after_a_queue_mark', async () => {
+	const { queueChanged } = await import('../src/lib/shell/queue-news.svelte.js');
+	serve({ '/proposals': [proposalRow(42), proposalRow(43)] });
+	await renderHost();
+	const count = async (n: number): Promise<void> =>
+		waitFor(() =>
+			expect(screen.getByTestId('review-badge').getAttribute('aria-label')).toBe(
+				m['review.badge']({ count: n })
+			)
+		);
+	await count(2);
+	serve({ '/proposals': [proposalRow(43)] });
+	queueChanged();
+	await count(1);
+	serve({ '/proposals': [] });
+	queueChanged();
+	await waitFor(() => expect(screen.queryByTestId('review-badge')).toBeNull());
+});
+
 test('the_sidebar_facts_are_read_from_the_kernel_and_never_guessed', async () => {
 	// ── everything answered: version, rows, and a verified chain ──
 	serve({

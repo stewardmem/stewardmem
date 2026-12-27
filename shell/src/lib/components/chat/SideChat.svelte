@@ -14,6 +14,7 @@
 	import { ArrowUpIcon, SquareIcon } from '#lib/icons.js';
 	import { turnSpine, type SpineSupportDecision, type SpineTurn } from '#lib/chat/spine.js';
 	import { isUnbacked } from '#lib/chat/turn.js';
+	import { queueChanged } from '#lib/shell/queue-news.svelte.js';
 	import { closeSideChat } from '#lib/shell/side-chat.svelte.js';
 
 	let { session, context }: { session: string; context: string } = $props();
@@ -50,6 +51,7 @@
 		const id = nextId++;
 		exchanges = [...exchanges, { id, query, text: '', support: null, carried: null, failed: false }];
 		let text = '';
+		let declined = false;
 		const fail = () => patch(id, { failed: true });
 		const turn = turnSpine(
 			{ message: query, session, locale: getLocale(), fromMemory: true },
@@ -59,7 +61,10 @@
 					text = replace ? delta : text + delta;
 					patch(id, { text });
 				},
-				onFinal: (final) => patch(id, { text: final.text }),
+				onFinal: (final) => {
+					declined = final.abstain === true;
+					patch(id, { text: final.text });
+				},
 				onSupport: ({ decision, carried }) => patch(id, { support: decision, carried }),
 				onStreamError: fail,
 				onRefusal: fail,
@@ -73,6 +78,7 @@
 		} finally {
 			active = null;
 			input?.focus();
+			if (declined) queueChanged();
 		}
 	}
 
