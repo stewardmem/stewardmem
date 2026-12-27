@@ -497,6 +497,13 @@ pub struct ChatTurnRequest {
     /// a memory turn. Absent = false: the kernel decides from the message.
     #[serde(default)]
     pub from_memory: bool,
+    /// Run the turn again: the answer cache is neither read nor written.
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+fn answer_is_kept(decision: crate::service::chat_support::SupportDecision, fresh: bool) -> bool {
+    !fresh && decision != crate::service::chat_support::SupportDecision::Unsupported
 }
 
 pub async fn chat_turn(
@@ -1402,8 +1409,10 @@ pub async fn chat_turn(
         crate::config::chat_model_id().as_deref(),
         PROMPT_VERSION,
         &prompt,
+        prior.as_ref().map_or("", |p| p.user_message.as_str()),
     );
-    if let Some(cached) = state.chat_answer_cache.get(&cache_key) {
+    let fresh = req.fresh;
+    if !fresh && let Some(cached) = state.chat_answer_cache.get(&cache_key) {
         // The verdict is recomputed over THIS turn's own grounding — never
         // copied from the cached answer's turn: the counts judge the cached
         // claims against the hits this turn actually sent.
@@ -1620,20 +1629,6 @@ pub async fn chat_turn(
                     } else {
                         (text, tier, abstain, claims)
                     };
-                    // the answer is stored for the NEXT identical
-                    // (model, prompt) — this arm only runs on a MISS (the
-                    // hit path returns before the bridge is asked), and the
-                    // model's raw assertions are what's cached: the support
-                    // verdict below is recomputed per turn, never stored.
-                    cache.store(
-                        cache_key.clone(),
-                        crate::service::chat_answer_cache::CachedAnswer {
-                            text: text.clone(),
-                            tier: tier.clone(),
-                            abstain,
-                            claims: claims.clone(),
-                        },
-                    );
                     // THE CLAIMS THE VERDICT JUDGES. The tier's own, and one
                     // the kernel derives by the shared span law for every
                     // sentence they leave out — otherwise an empty list, or
@@ -1658,6 +1653,22 @@ pub async fn chat_turn(
                         &evidence_texts,
                         grounding_degraded,
                     );
+                    // the answer is stored for the NEXT identical
+                    // (model, prior message, prompt), unless nothing in
+                    // memory backs it or the caller asked for a fresh run.
+                    // The model's raw assertions are what's cached: the
+                    // verdict is recomputed per turn, never stored.
+                    if answer_is_kept(support.decision, fresh) {
+                        cache.store(
+                            cache_key.clone(),
+                            crate::service::chat_answer_cache::CachedAnswer {
+                                text: text.clone(),
+                                tier: tier.clone(),
+                                abstain,
+                                claims: claims.clone(),
+                            },
+                        );
+                    }
                     // THE PAIR PERSISTS AT THE FINAL, before the event is
                     // forwarded: the bridge delivered the answer, so the turn
                     // of record is complete — a consumer that disconnects on
@@ -2066,6 +2077,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_unsupported_turn_is_not_cached() {
+        use crate::service::chat_support::SupportDecision;
+        for (decision, fresh, kept) in [
+            (SupportDecision::Supported, false, true),
+            (SupportDecision::Partial, false, true),
+            (SupportDecision::Abstained, false, true),
+            (SupportDecision::Degraded, false, true),
+            (SupportDecision::Unsupported, false, false),
+            (SupportDecision::Supported, true, false),
+            (SupportDecision::Unsupported, true, false),
+        ] {
+            assert_eq!(
+                answer_is_kept(decision, fresh),
+                kept,
+                "{decision:?} {fresh}"
+            );
+        }
+        let src = include_str!("chat.rs");
+        let turn = &src[src
+            .find("bridge\n        .turn(BridgeTurn {")
+            .expect("the bridge turn call")..];
+        let judged = turn
+            .find("chat_support::support_verdict(")
+            .expect("the final is judged");
+        let asked = turn
+            .find("if answer_is_kept(support.decision, fresh)")
+            .expect("the store asks the verdict");
+        let stored = turn
+            .find(concat!("service::chat_answer_cache::Cached", "Answer {"))
+            .expect("the final arm stores");
+        assert!(judged < asked && asked < stored);
+    }
+
     /// CG-11 E3 / P-4, the SAMPLED half: the turn request carries NO
     /// sampling vocabulary — a client that injects a sampling knob gets it
     /// silently dropped by serde's closed-field deserialization, so a
@@ -2138,6 +2183,7 @@ mod tests {
                 Some("qwen3-8b-4bit"),
                 PROMPT_VERSION,
                 prompt,
+                "",
             )
         };
         let cache = crate::service::chat_answer_cache::ChatAnswerCache::new();

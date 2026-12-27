@@ -68,6 +68,7 @@ fn stub_bridge() -> Option<&'static PathBuf> {
 import sys, json
 
 ANSWER = "Green tea is made from Camellia sinensis leaves that are steamed soon after picking. It was first brewed in Belgium in 1642 for the Spanish court."
+INVENTED = "It was first brewed in Belgium in 1642 for the Spanish court."
 
 def reply(line):
     try:
@@ -94,8 +95,9 @@ def reply(line):
                               "inputTokens": 9, "outputTokens": 2,
                               "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
             return
-        print(json.dumps({"id": rid, "event": "delta", "text": ANSWER, "replace": False}), flush=True)
-        print(json.dumps({"id": rid, "event": "final", "text": ANSWER,
+        said = INVENTED if "Spanish court" in req.get("prompt", "") else ANSWER
+        print(json.dumps({"id": rid, "event": "delta", "text": said, "replace": False}), flush=True)
+        print(json.dumps({"id": rid, "event": "final", "text": said,
                           "abstain": False, "claims": [],
                           "inputTokens": 20, "outputTokens": 30,
                           "tier": "mlx_native", "turn": 1, "escalationRefused": False}), flush=True)
@@ -219,14 +221,23 @@ async fn post_turn(
     session: &str,
     message: &str,
 ) -> Vec<(String, serde_json::Value)> {
+    post_body(
+        state,
+        serde_json::json!({ "session": session, "message": message }),
+    )
+    .await
+}
+
+async fn post_body(
+    state: std::sync::Arc<brain_server::AppState>,
+    body: serde_json::Value,
+) -> Vec<(String, serde_json::Value)> {
     let turn = axum::http::Request::builder()
         .method("POST")
         .uri("/chat/turns")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {OP_TOKEN}"))
-        .body(Body::from(format!(
-            r#"{{"session":{session:?},"message":{message:?}}}"#
-        )))
+        .body(Body::from(body.to_string()))
         .expect("chat request");
     let resp = app(state).oneshot(turn).await.expect("oneshot");
     assert_eq!(
@@ -439,4 +450,66 @@ async fn a_reply_cap_too_small_for_a_typed_answer_is_refused_before_the_model_is
         Some("chat_reply_cap_invalid"),
         "the refusal is named: {body}"
     );
+}
+
+fn generated(events: &[(String, serde_json::Value)]) -> bool {
+    event(events, "final").expect("a final event")["inputTokens"].as_u64() != Some(0)
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_unsupported_answer_is_generated_again_when_the_question_returns() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: an_unsupported_answer_is_generated_again_when_the_question_returns (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for session in ["unsupported-1", "unsupported-2"] {
+        let events = post_turn(
+            state.clone(),
+            session,
+            "Was green tea first made for the Spanish court?",
+        )
+        .await;
+        let support = event(&events, "support").expect("a support event");
+        assert_eq!(
+            support["decision"].as_str(),
+            Some("unsupported"),
+            "{support}"
+        );
+        assert!(generated(&events), "{session} was served from the cache");
+        assert!(state.chat_answer_cache.is_empty(), "{session} was stored");
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn fresh_bypasses_read_and_write_once() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!("SKIPPING: fresh_bypasses_read_and_write_once (the stub owns it)");
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, fresh, asked, held) in [
+        ("fresh-1", true, true, 0),
+        ("fresh-2", false, true, 1),
+        ("fresh-3", true, true, 1),
+        ("fresh-4", false, false, 1),
+    ] {
+        let events = post_body(
+            state.clone(),
+            serde_json::json!({
+                "session": session,
+                "message": "How is green tea made?",
+                "fresh": fresh,
+            }),
+        )
+        .await;
+        assert_eq!(generated(&events), asked, "{session}");
+        assert_eq!(state.chat_answer_cache.len(), held, "{session}");
+    }
 }

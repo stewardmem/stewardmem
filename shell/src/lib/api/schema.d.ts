@@ -8670,6 +8670,8 @@ export interface operations {
                     max_response_tokens?: number;
                     /** @description The user chose a memory answer (the reply to the kernel's question, or their own pick): the route classifier is skipped. Absent = false. */
                     from_memory?: boolean;
+                    /** @description Run the turn again: the answer cache is neither read nor written, so the tier generates a new answer and the cached one stays as it was. Absent = false. */
+                    fresh?: boolean;
                 };
             };
         };

@@ -91,12 +91,16 @@ impl ChatAnswerCache {
 
     /// The EXACT key: (wire model id, prompt hash). The prompt hash covers
     /// the prompt version and the full prompt the bridge would see — the
-    /// fenced context and the message; two turns with the same prompt and
-    /// the same model are the same greedy computation by law.
-    pub fn key(model: Option<&str>, prompt_version: &str, prompt: &str) -> CacheKey {
+    /// fenced context and the message — and the user message before it,
+    /// because the bridge's session has read that one too; two turns with
+    /// the same prompt, the same prior message and the same model are the
+    /// same greedy computation by law.
+    pub fn key(model: Option<&str>, prompt_version: &str, prompt: &str, prior: &str) -> CacheKey {
         let mut hasher = Sha256::new();
         hasher.update(prompt_version.as_bytes());
         hasher.update([0u8]);
+        hasher.update((prior.len() as u64).to_le_bytes());
+        hasher.update(prior.as_bytes());
         hasher.update(prompt.as_bytes());
         CacheKey {
             model: model.unwrap_or_default().to_owned(),
@@ -188,7 +192,26 @@ mod tests {
     }
 
     fn key_of(model: Option<&str>, version: &str, prompt: &str) -> CacheKey {
-        ChatAnswerCache::key(model, version, prompt)
+        ChatAnswerCache::key(model, version, prompt, "")
+    }
+
+    #[test]
+    fn the_key_binds_the_prior_turn_when_there_is_one() {
+        let after = |prior: &str, prompt: &str| ChatAnswerCache::key(None, "v", prompt, prior);
+        assert_eq!(
+            after("", "and in winter?"),
+            key_of(None, "v", "and in winter?")
+        );
+        assert_eq!(
+            after("When do I sow beans?", "and in winter?"),
+            after("When do I sow beans?", "and in winter?")
+        );
+        assert_ne!(
+            after("When do I sow beans?", "and in winter?"),
+            after("When do I water the lemon tree?", "and in winter?")
+        );
+        assert_ne!(after("ab", "c"), after("a", "bc"));
+        assert_ne!(after("a\0b", "c"), after("a", "b\0c"));
     }
 
     /// THE ROUND TRIP: store → get → Some; an unknown key → None; a repeat
