@@ -113,19 +113,13 @@ pub fn coding_envelope() -> brain_engine_sdk::executor::CapabilityEnvelope {
 /// Read gate is never the gate on a write.
 pub(crate) async fn route_outcome(
     state: &Arc<AppState>,
-    principal: &Option<crate::auth::Principal>,
+    principal: &OptPrincipal,
     session: &str,
     message: &str,
 ) -> Option<Response> {
     use crate::service::chat_route::ChatRoute;
     let pool = state.pool.clone();
-    let scope = {
-        let gate = crate::handlers::gate::record_read_gate(principal, &pool);
-        gate.owner_in.map_or_else(
-            crate::service::chat_sessions::OwnerScope::unrestricted,
-            crate::service::chat_sessions::OwnerScope::narrowed,
-        )
-    };
+    let scope = crate::handlers::own_chats(principal, &pool);
     let prior_session = session.to_owned();
     let (projects, prior) = tokio::task::spawn_blocking(move || {
         let conn = pool.get().ok()?;
@@ -142,8 +136,8 @@ pub(crate) async fn route_outcome(
     .flatten()?;
     let route = crate::service::chat_route::classify(message, prior.as_deref(), &projects);
     let text = crate::service::chat_coding::route_message(&route)?;
-    let text = crate::gate::sanitize_read(&text, false, principal);
-    let clean = |s: &str| crate::gate::sanitize_read(s, false, principal);
+    let text = crate::gate::sanitize_read(&text, false, &principal.0);
+    let clean = |s: &str| crate::gate::sanitize_read(s, false, &principal.0);
     let payload = match &route {
         ChatRoute::Recall => return None,
         ChatRoute::Coding { project } => json!({

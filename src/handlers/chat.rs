@@ -574,7 +574,7 @@ pub async fn chat_turn(
     // and, with no project registered, the only path.
     if !req.from_memory
         && let Some(outcome) =
-            crate::handlers::chat_coding::route_outcome(&state, &principal.0, &session, &message)
+            crate::handlers::chat_coding::route_outcome(&state, &principal, &session, &message)
                 .await
     {
         return outcome;
@@ -623,19 +623,14 @@ pub async fn chat_turn(
     // FOLLOW-UP GROUNDING: the query carries the session's previous
     // user turn as the topic — a follow-up with no topic term of its own
     // ("What are the benefits?" after "what is Vitamin D") retrieves from
-    // the topic the PRIOR turn set, not the corpus generic. The read rides
-    // the SAME owner fence the session surfaces use; a first turn, an
+    // the topic the PRIOR turn set, not the corpus generic. The read takes
+    // only the caller's own chat, as the turn does; a first turn, an
     // unknown/foreign session, or a failed read all degrade to the current
     // message alone (first-turn query byte-identical to pre-fix). Zero
     // model tokens: the topic is the user's own persisted words.
     let grounding_pool = state.pool.clone();
-    let grounding_scope = {
-        let gate = crate::handlers::gate::record_read_gate(&principal.0, &grounding_pool);
-        gate.owner_in.map_or_else(
-            crate::service::chat_sessions::OwnerScope::unrestricted,
-            crate::service::chat_sessions::OwnerScope::narrowed,
-        )
-    };
+    let grounding_scope = crate::handlers::own_chats(&principal, &grounding_pool);
+    let own_scope = crate::service::chat_sessions::OwnerScope::own(&owner);
     let grounding_session = session.clone();
     let (prior, seed_entries, history) = tokio::task::spawn_blocking(move || {
         let Some(conn) = grounding_pool.get().ok() else {
@@ -647,11 +642,10 @@ pub async fn chat_turn(
             &grounding_scope,
             &grounding_session,
         );
-        let history = crate::service::chat_sessions::history_digest(
-            &conn,
-            &grounding_scope,
-            &grounding_session,
-        );
+        // The live chat has read every turn of the caller's own chat, also
+        // for a caller whose gate does not let the kernel read it back.
+        let history =
+            crate::service::chat_sessions::history_digest(&conn, &own_scope, &grounding_session);
         (prior, seed, history.ok())
     })
     .await
@@ -678,9 +672,13 @@ pub async fn chat_turn(
     // without it would poison seeding. A failed prewarm is logged and
     // never fails the turn — the turn itself materializes the same
     // session, just cold.
+    //
+    // The bridge keeps a live chat by its id alone, so the id is the name
+    // no other person's chat has.
+    let live_chat = crate::service::chat_sessions::full_name(&session, &owner);
     if let Err(e) = bridge
         .prewarm(
-            &session,
+            &live_chat,
             Some(CHAT_INSTRUCTIONS_V1),
             seed_history.as_deref(),
             crate::config::chat_model_id().as_deref(),
@@ -1554,7 +1552,7 @@ pub async fn chat_turn(
 
     let (bridge_id, mut rx) = match bridge
         .turn(BridgeTurn {
-            session: session.clone(),
+            session: live_chat,
             prompt,
             instructions: Some(CHAT_INSTRUCTIONS_V1.to_owned()),
             max_response_tokens: Some(max_response_tokens),
@@ -1871,7 +1869,10 @@ pub(crate) fn bounded_session_label(raw: Option<&str>) -> Result<String, String>
         ));
     }
     if trimmed.split_whitespace().count() != 1 {
-        return Err("the session label must be a single token".to_owned());
+        return Err(
+            "the session label must be a single token; a chat listed with its owner is someone else's and cannot be continued"
+                .to_owned(),
+        );
     }
     Ok(trimmed.to_owned())
 }
@@ -2628,7 +2629,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let prewarm_needle = concat!(
-            ".prewarm(\n            &session,\n            Some(CHAT_INSTRUCTIONS_V1),",
+            ".prewarm(\n            &live_chat,\n            Some(CHAT_INSTRUCTIONS_V1),",
             "\n            seed_history.as_deref(),"
         );
         let recall_needle = concat!("let grounding = ", "run_recall(");

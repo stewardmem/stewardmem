@@ -35,6 +35,7 @@ while read -r line; do
     echo "cancel $(of target)" >>"$0.seen" ;;
   *'"op":"turn"'*)
     session=$(of session)
+    session=${session%% *}
     echo "$session $id" >>"$0.seen"
     if [ "$session" = answered ]; then
       while [ ! -e "$0.answer" ]; do sleep 0.05; done

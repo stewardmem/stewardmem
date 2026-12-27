@@ -353,7 +353,7 @@ export async function copyChat(key: string, throughSeq: number): Promise<string 
 		});
 		if (result.response && result.response.status !== 200) return null;
 		void refresh();
-		return newKey;
+		return result.data?.session_key ?? newKey;
 	} catch {
 		return null;
 	}

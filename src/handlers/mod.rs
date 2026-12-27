@@ -539,10 +539,25 @@ pub(crate) fn owner_scope(
     pool: &crate::Pool,
 ) -> Result<crate::service::chat_sessions::OwnerScope, HandlerError> {
     let gate = crate::handlers::gate::record_read_gate(&principal.0, pool);
-    Ok(gate.owner_in.map_or_else(
+    let scope = gate.owner_in.map_or_else(
         crate::service::chat_sessions::OwnerScope::unrestricted,
         crate::service::chat_sessions::OwnerScope::narrowed,
-    ))
+    );
+    Ok(scope.seen_by(&owner_stamp(principal)))
+}
+
+/// What a chat turn reads of its chat: the caller's own, also for a caller
+/// who may read everyone's. Nothing when the gate does not admit even that.
+pub(crate) fn own_chats(
+    principal: &crate::handlers::auth::OptPrincipal,
+    pool: &crate::Pool,
+) -> crate::service::chat_sessions::OwnerScope {
+    use crate::service::chat_sessions::OwnerScope;
+    let owner = owner_stamp(principal);
+    match crate::handlers::gate::record_read_gate(&principal.0, pool).owner_in {
+        Some(owners) if !owners.contains(&owner) => OwnerScope::narrowed(Vec::new()),
+        _ => OwnerScope::own(&owner),
+    }
 }
 
 pub fn guard_capacity(state: &crate::AppState) -> Result<(), HandlerError> {

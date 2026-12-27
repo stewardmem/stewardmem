@@ -957,7 +957,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the caller's chat sessions (v1.29.33 line — the chat spine's durable store). Owner-scoped: a JWT principal reads its own rows (the review-queue fence); loopback/opaque and Admin read all. Rows exist only when a turn named their key (lazy creation — there is no create route, and an empty session row is a defect). */
+        /** List the caller's chat sessions (v1.29.33 line — the chat spine's durable store). Owner-scoped: a JWT principal reads its own rows (the review-queue fence); loopback/opaque and Admin read all. Rows exist only when a turn named their key (lazy creation — there is no create route, and an empty session row is a defect). `session_key` opens the chat on the routes below. It is the id the chat's turns sent; for another person's chat, which only a reader of other people's chats sees, it is that id, a space and the owner. */
         get: operations["listChatSessions"];
         put?: never;
         post?: never;
@@ -8662,7 +8662,7 @@ export interface operations {
                 "application/json": {
                     /** @description The user's turn (≤ 2000 bytes, /recall's own bound). */
                     message: string;
-                    /** @description Conversation id — a single token ≤ 64 bytes. Absent = "default" (Round 1 ships one conversation; the sidebar's session ids arrive with Round 2). */
+                    /** @description Conversation id — a single token ≤ 64 bytes. Absent = "default". The id is the caller's own: the turn continues the caller's chat under it or starts one, also when another person uses the same id. */
                     session?: string;
                     /** @description Generation locale (primary BCP-47 tag). Fail-closed against the model's MEASURED supported languages. */
                     locale?: string;
@@ -8816,6 +8816,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description The chat's `session_key` as the list gives it. */
                 session: string;
             };
             cookie?: never;
@@ -8869,6 +8870,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The chat's `session_key` as the list gives it. */
                 session: string;
             };
             cookie?: never;
@@ -8913,7 +8915,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description chat_session_exists — the new key already names a session. */
+            /** @description chat_session_exists — the chat's owner already has a session under the new key. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8927,6 +8929,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The chat's `session_key` as the list gives it. */
                 session: string;
             };
             cookie?: never;
@@ -8959,6 +8962,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The chat's `session_key` as the list gives it. */
                 session: string;
             };
             cookie?: never;

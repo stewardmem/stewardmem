@@ -25,6 +25,12 @@
 //!   unrestricted — loopback/opaque/Admin; `Some(..)` = only these owners)
 //!   and the SQL decides. A foreign key and an unknown key answer the SAME
 //!   `SessionNotFound` — no existence oracle.
+//! - **A label belongs to a person.** Two people may use the same label for
+//!   two chats. `session_key` is unique, so the first chat under a label is
+//!   stored under the label itself and another person's under the label, a
+//!   space and the owner ([`full_name`]; a label holds no whitespace). A
+//!   label only ever opens the viewer's own chat; a reader of other
+//!   people's chats is shown those under their full names.
 //! - **A failed generation writes nothing.** The pair persists only at the
 //!   FINAL; there is no user-row-without-answer shape in this module.
 //! - **Screen at write, sanitize at read.** The stored form passes the
@@ -78,7 +84,7 @@ pub enum ChatSessionError {
     /// The branch point is not an answer of this session, so the copy would
     /// end on a question or hold nothing.
     InvalidBranchPoint,
-    /// The key the branch asked for already names a session.
+    /// The key the branch asked for already names a session of that person.
     SessionExists,
     /// A query or write failed; the rusqlite text travels unchanged (the
     /// handler maps it onto the route's frozen internal-error body).
@@ -117,19 +123,40 @@ impl From<rusqlite::Error> for ChatSessionError {
 /// The owner fence, resolved by the handler (the review-queue shape:
 /// `record_read_gate().owner_in`). `None` = NO owner predicate (loopback/
 /// opaque superuser, Admin); `Some(..)` = only rows whose `owner` is in the
-/// set.
+/// set. `viewer` is who asks: a bare label means the viewer's own chat.
 #[derive(Debug, Clone)]
 pub struct OwnerScope {
     pub owner_in: Option<Vec<String>>,
+    viewer: Option<String>,
 }
 
 impl OwnerScope {
     pub fn unrestricted() -> Self {
-        OwnerScope { owner_in: None }
+        OwnerScope {
+            owner_in: None,
+            viewer: None,
+        }
     }
     pub fn narrowed(owners: Vec<String>) -> Self {
         OwnerScope {
             owner_in: Some(owners),
+            viewer: None,
+        }
+    }
+    /// One person's own rows.
+    pub fn own(owner: &str) -> Self {
+        Self::narrowed(vec![owner.to_owned()]).seen_by(owner)
+    }
+    pub(crate) fn seen_by(mut self, viewer: &str) -> Self {
+        self.viewer = Some(viewer.to_owned());
+        self
+    }
+    /// The name the viewer opens this chat with.
+    fn name_of(&self, stored_key: &str, owner: &str) -> String {
+        let label = stored_key.split(' ').next().unwrap_or(stored_key);
+        match &self.viewer {
+            Some(viewer) if viewer != owner => full_name(label, owner),
+            _ => label.to_owned(),
         }
     }
     pub(crate) fn reads_everyone(&self) -> bool {
@@ -178,6 +205,46 @@ fn bounded_session_key(key: &str) -> Result<String, ChatSessionError> {
         return Err(ChatSessionError::InvalidKey);
     }
     Ok(trimmed.to_owned())
+}
+
+/// The name no other chat has, whoever uses the same label: what the model
+/// bridge keeps a live chat under, and what a second person's chat is stored
+/// under.
+pub fn full_name(label: &str, owner: &str) -> String {
+    format!("{label} {owner}")
+}
+
+/// A chat as a caller names it: the label for their own, the full name for
+/// someone else's.
+fn named_chat(name: &str) -> Result<(String, Option<&str>), ChatSessionError> {
+    let (label, owner) = name
+        .trim()
+        .split_once(' ')
+        .map_or((name, None), |(label, owner)| (label, Some(owner)));
+    Ok((bounded_session_key(label)?, owner))
+}
+
+/// The key a chat is stored under, which is what its audit rows name.
+fn stored_key(tx: &Connection, session_id: i64) -> Result<String, ChatSessionError> {
+    Ok(tx.query_row(
+        "SELECT session_key FROM chat_sessions WHERE id = ?1",
+        params![session_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The key a new chat is stored under.
+fn new_key(tx: &Connection, label: &str, owner: &str) -> Result<String, ChatSessionError> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE session_key = ?1)",
+        params![label],
+        |r| r.get(0),
+    )?;
+    Ok(if taken {
+        full_name(label, owner)
+    } else {
+        label.to_owned()
+    })
 }
 
 /// The label's fence: non-empty after trim, at most [`MAX_LABEL_BYTES`] bytes.
@@ -268,7 +335,7 @@ pub fn list_sessions(
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT session_key, label, turn_count, created_at, last_turn_at
+        "SELECT session_key, label, turn_count, created_at, last_turn_at, owner
          FROM chat_sessions WHERE {clause}
          ORDER BY last_turn_at DESC, id DESC
          LIMIT ?{} OFFSET ?{}",
@@ -280,13 +347,7 @@ pub fn list_sessions(
     bind_values.push(offset.to_string());
     let rows = stmt
         .query_map(rusqlite::params_from_iter(bind_values.iter()), |r| {
-            Ok(SessionRow {
-                session_key: r.get(0)?,
-                label: r.get(1)?,
-                turn_count: r.get(2)?,
-                created_at: r.get(3)?,
-                last_turn_at: r.get(4)?,
-            })
+            session_row(r, scope)
         })?
         .flatten()
         .collect();
@@ -302,11 +363,10 @@ pub fn list_turns(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<TurnRow>, i64), ChatSessionError> {
-    let key = bounded_session_key(session_key)?;
     let limit = limit.clamp(1, MAX_PAGE_LIMIT);
     let offset = offset.max(0);
     let tx_like = TxProbe { conn };
-    let Some(session_id) = tx_like.owned_session_id(&key, scope)? else {
+    let Some(session_id) = tx_like.owned_session_id(session_key, scope)? else {
         return Err(ChatSessionError::SessionNotFound);
     };
     let total: i64 = conn.query_row(
@@ -383,9 +443,8 @@ pub fn history_digest(
     scope: &OwnerScope,
     session_key: &str,
 ) -> Result<[u8; 32], ChatSessionError> {
-    let key = bounded_session_key(session_key)?;
     let mut hasher = Sha256::new();
-    if let Some(session_id) = (TxProbe { conn }).owned_session_id(&key, scope)? {
+    if let Some(session_id) = (TxProbe { conn }).owned_session_id(session_key, scope)? {
         let mut turns = conn
             .prepare("SELECT role, content FROM chat_turns WHERE session_id = ?1 ORDER BY seq")?;
         let mut rows = turns.query(params![session_id])?;
@@ -412,9 +471,10 @@ fn role_of(raw: &str) -> &'static str {
 
 /// Persist ONE turn pair at the bridge's FINAL: the user's message and the
 /// assistant's final answer, in ONE transaction, lazily creating the session
-/// row when the key is fresh (the create INSERT lives HERE, inside the same
-/// tx — an empty session row is unrepresentable), bumping the activity
-/// counters, and writing the audit evidence inside the same tx.
+/// row when the owner has no chat under the key (the create INSERT lives
+/// HERE, inside the same tx — an empty session row is unrepresentable),
+/// bumping the activity counters, and writing the audit evidence inside the
+/// same tx.
 ///
 /// `support_decision` is the cite-or-abstain verdict's wire name (LL-04,
 /// `service::chat_support`), stored on the assistant row: an Unsupported
@@ -453,17 +513,7 @@ pub fn persist_turn_pair(
     let user_stored = screened(user_message);
     let assistant_stored = screened(assistant_text);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let existing: Option<i64> = tx
-        .query_row(
-            "SELECT id FROM chat_sessions WHERE session_key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })?;
+    let existing = TxProbe { conn: &tx }.owned_session_id(&key, &OwnerScope::own(owner))?;
     let session_id = match existing {
         Some(id) => {
             tx.execute(
@@ -478,17 +528,18 @@ pub fn persist_turn_pair(
             // UI2 S10: the row names itself from the first prompt's head —
             // the list reads as conversations, not a wall of "Conversation".
             let label = first_prompt_label(&user_stored);
+            let stored = new_key(&tx, &key, owner)?;
             tx.execute(
                 "INSERT INTO chat_sessions(session_key, owner, label, created_at, last_turn_at, turn_count)
                  VALUES (?1, ?2, ?4, ?3, ?3, 1)",
-                params![key, owner, now_unix, label],
+                params![stored, owner, now_unix, label],
             )?;
             let id = tx.last_insert_rowid();
             crate::audit::record(
                 &tx,
                 crate::audit::AuditKind::Chat,
                 owner,
-                &key,
+                &stored,
                 AuditStatus::Ok,
                 "chat_session_create",
             );
@@ -524,7 +575,7 @@ pub fn persist_turn_pair(
         &tx,
         crate::audit::AuditKind::Chat,
         owner,
-        &key,
+        &stored_key(&tx, session_id)?,
         AuditStatus::Ok,
         "chat_turn",
     );
@@ -541,10 +592,9 @@ pub fn rename_session(
     label: &str,
     actor: &str,
 ) -> Result<SessionRow, ChatSessionError> {
-    let key = bounded_session_key(session_key)?;
     let label = bounded_label(label)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(session_id) = TxProbe { conn: &tx }.owned_session_id(&key, scope)? else {
+    let Some(session_id) = TxProbe { conn: &tx }.owned_session_id(session_key, scope)? else {
         return Err(ChatSessionError::SessionNotFound);
     };
     tx.execute(
@@ -555,11 +605,11 @@ pub fn rename_session(
         &tx,
         crate::audit::AuditKind::Chat,
         actor,
-        &key,
+        &stored_key(&tx, session_id)?,
         AuditStatus::Ok,
         "chat_session_rename",
     );
-    let row = read_session_row(&tx, session_id)?;
+    let row = read_session_row(&tx, session_id, scope)?;
     tx.commit()?;
     Ok(row)
 }
@@ -574,17 +624,14 @@ pub fn branch_session(
     conn: &mut Connection,
     scope: &OwnerScope,
     session_key: &str,
-    new_key: &str,
+    branch_key: &str,
     through_seq: i64,
     actor: &str,
     now_unix: i64,
 ) -> Result<SessionRow, ChatSessionError> {
-    let key = bounded_session_key(session_key)?;
-    let new_key = bounded_session_key(new_key)?;
+    let branch_key = bounded_session_key(branch_key)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(source_id) = TxProbe { conn: &tx }.owned_session_id(&key, scope)? else {
-        return Err(ChatSessionError::SessionNotFound);
-    };
+    let (source_id, owner) = owned_session(&tx, scope, session_key)?;
     let is_answer: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM chat_turns
                        WHERE session_id = ?1 AND seq = ?2 AND role = 'assistant')",
@@ -594,21 +641,21 @@ pub fn branch_session(
     if !is_answer {
         return Err(ChatSessionError::InvalidBranchPoint);
     }
-    let taken: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE session_key = ?1)",
-        params![new_key],
-        |r| r.get(0),
-    )?;
-    if taken {
+    let probe = TxProbe { conn: &tx };
+    if probe
+        .owned_session_id(&branch_key, &OwnerScope::own(&owner))?
+        .is_some()
+    {
         return Err(ChatSessionError::SessionExists);
     }
+    let stored = new_key(&tx, &branch_key, &owner)?;
     tx.execute(
         "INSERT INTO chat_sessions(session_key, owner, label, created_at, last_turn_at, turn_count)
          SELECT ?2, owner, label, ?3, ?3,
                 (SELECT COUNT(*) FROM chat_turns
                  WHERE session_id = ?1 AND seq <= ?4 AND role = 'assistant')
          FROM chat_sessions WHERE id = ?1",
-        params![source_id, new_key, now_unix, through_seq],
+        params![source_id, stored, now_unix, through_seq],
     )?;
     let branch_id = tx.last_insert_rowid();
     tx.execute(
@@ -621,11 +668,11 @@ pub fn branch_session(
         &tx,
         crate::audit::AuditKind::Chat,
         actor,
-        &new_key,
+        &stored,
         AuditStatus::Ok,
         "chat_session_branch",
     );
-    let row = read_session_row(&tx, branch_id)?;
+    let row = read_session_row(&tx, branch_id, scope)?;
     tx.commit()?;
     Ok(row)
 }
@@ -640,11 +687,11 @@ pub fn delete_session(
     session_key: &str,
     actor: &str,
 ) -> Result<i64, ChatSessionError> {
-    let key = bounded_session_key(session_key)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(session_id) = TxProbe { conn: &tx }.owned_session_id(&key, scope)? else {
+    let Some(session_id) = TxProbe { conn: &tx }.owned_session_id(session_key, scope)? else {
         return Err(ChatSessionError::SessionNotFound);
     };
+    let stored = stored_key(&tx, session_id)?;
     crate::service::chat_interview::erase(&tx, session_id)
         .map_err(|e| ChatSessionError::Storage(e.to_string()))?;
     let deleted = tx.execute(
@@ -659,7 +706,7 @@ pub fn delete_session(
         &tx,
         crate::audit::AuditKind::Chat,
         actor,
-        &key,
+        &stored,
         AuditStatus::Ok,
         "chat_session_delete",
     );
@@ -667,9 +714,10 @@ pub fn delete_session(
     Ok(deleted as i64)
 }
 
-/// The owner-scoped session lookup, shared by the three {session}-keyed
-/// verbs: the owner scope rides the WHERE clause, so a foreign key and an
-/// unknown key both answer `None` — no existence oracle.
+/// The owner-scoped session lookup, shared by every caller that opens a chat
+/// by name: the owner scope rides the WHERE clause, so a foreign key and an
+/// unknown key both answer `None` — no existence oracle. A label never falls
+/// through to someone else's chat: a repeated erase must find nothing.
 struct TxProbe<'a> {
     conn: &'a Connection,
 }
@@ -677,17 +725,22 @@ struct TxProbe<'a> {
 impl TxProbe<'_> {
     fn owned_session_id(
         &self,
-        key: &str,
+        name: &str,
         scope: &OwnerScope,
     ) -> Result<Option<i64>, ChatSessionError> {
-        // The key is ?1; the scope's placeholders shift to ?2.. so the two
-        // predicates cannot collide (owner IN (?1) would silently bind the
-        // KEY as an owner — the wrong-number-of-parameters failure is the
-        // loud version, and this offset is what keeps it impossible).
-        let (clause, binds) = scope.clause_for(1);
-        let sql = format!("SELECT id FROM chat_sessions WHERE session_key = ?1 AND {clause}");
+        let (label, named_owner) = named_chat(name)?;
+        let owner = named_owner.or(scope.viewer.as_deref());
+        let full = owner.map(|owner| full_name(&label, owner));
+        // The scope's placeholders start after this statement's own three, so
+        // the predicates cannot collide (owner IN (?1) would silently bind
+        // the KEY as an owner).
+        let (clause, binds) = scope.clause_for(3);
+        let sql = format!(
+            "SELECT id FROM chat_sessions
+             WHERE session_key IN (?1, ?2) AND (?3 IS NULL OR owner = ?3) AND {clause}"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut params_vec: Vec<&dyn rusqlite::ToSql> = vec![&key];
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> = vec![&label, &full, &owner];
         for b in &binds {
             params_vec.push(b);
         }
@@ -704,9 +757,8 @@ pub(crate) fn owned_session(
     scope: &OwnerScope,
     session_key: &str,
 ) -> Result<(i64, String), ChatSessionError> {
-    let key = bounded_session_key(session_key)?;
     let id = TxProbe { conn }
-        .owned_session_id(&key, scope)?
+        .owned_session_id(session_key, scope)?
         .ok_or(ChatSessionError::SessionNotFound)?;
     let owner = conn.query_row(
         "SELECT owner FROM chat_sessions WHERE id = ?1",
@@ -716,21 +768,27 @@ pub(crate) fn owned_session(
     Ok((id, owner))
 }
 
-fn read_session_row(tx: &Connection, session_id: i64) -> Result<SessionRow, ChatSessionError> {
+fn read_session_row(
+    tx: &Connection,
+    session_id: i64,
+    scope: &OwnerScope,
+) -> Result<SessionRow, ChatSessionError> {
     Ok(tx.query_row(
-        "SELECT session_key, label, turn_count, created_at, last_turn_at
+        "SELECT session_key, label, turn_count, created_at, last_turn_at, owner
          FROM chat_sessions WHERE id = ?1",
         params![session_id],
-        |r| {
-            Ok(SessionRow {
-                session_key: r.get(0)?,
-                label: r.get(1)?,
-                turn_count: r.get(2)?,
-                created_at: r.get(3)?,
-                last_turn_at: r.get(4)?,
-            })
-        },
+        |r| session_row(r, scope),
     )?)
+}
+
+fn session_row(r: &rusqlite::Row<'_>, scope: &OwnerScope) -> rusqlite::Result<SessionRow> {
+    Ok(SessionRow {
+        session_key: scope.name_of(&r.get::<_, String>(0)?, &r.get::<_, String>(5)?),
+        label: r.get(1)?,
+        turn_count: r.get(2)?,
+        created_at: r.get(3)?,
+        last_turn_at: r.get(4)?,
+    })
 }
 
 #[cfg(test)]
@@ -904,6 +962,41 @@ mod tests {
         assert_eq!(total, 1);
         let (turns, _) = list_turns(&conn, &OwnerScope::unrestricted(), "s-owned", 50, 0).unwrap();
         assert_eq!(turns.len(), 2);
+    }
+
+    #[test]
+    fn one_label_is_a_chat_per_person_also_after_an_erasure() {
+        let mut conn = db();
+        let say = |conn: &mut Connection, who: &str, q: &str| {
+            persist_turn_pair(conn, "same", who, q, "a", None, None, None, T0).unwrap()
+        };
+        let stored = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT session_key FROM chat_sessions ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let first = say(&mut conn, OWNER, "a1");
+        let second = say(&mut conn, OTHER, "b1");
+        assert_ne!(first, second);
+        assert_eq!(say(&mut conn, OWNER, "a2"), first);
+        assert_eq!(say(&mut conn, OTHER, "b2"), second);
+        assert_eq!(stored(&conn), ["same", "same user-b"]);
+        let named = "SELECT COUNT(DISTINCT target_hash) FROM audit_events WHERE kind = 'chat'";
+        let named: i64 = conn.query_row(named, [], |r| r.get(0)).unwrap();
+        assert_eq!(named, 2, "the audit rows tell the two chats apart");
+        let seed = seed_entries(&conn, &OwnerScope::own(OTHER), "same");
+        assert_eq!(seed[0], ("user".to_owned(), "b1".to_owned()));
+
+        delete_session(&mut conn, &OwnerScope::own(OWNER), "same", OWNER).unwrap();
+        let third = say(&mut conn, "user-c", "c1");
+        assert_eq!(say(&mut conn, OTHER, "b3"), second);
+        assert_eq!(say(&mut conn, "user-c", "c2"), third);
+        assert_eq!(stored(&conn), ["same user-b", "same"]);
+        let gone = list_turns(&conn, &OwnerScope::own(OWNER), "same", 50, 0).unwrap_err();
+        assert!(matches!(gone, ChatSessionError::SessionNotFound));
     }
 
     /// THE BOUNDS LAW. An over-ceiling ask is capped and the total stays
