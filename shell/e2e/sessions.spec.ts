@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
+import { isUnbacked, parseSupportLabel } from '../src/lib/chat/turn';
 
 /**
  * M3-c — the session region over the REAL loopback kernel (plan 23 §4's
@@ -24,12 +25,14 @@ interface TurnProbe {
 	ok: boolean;
 	finalText: string | null;
 	groundingSeen: boolean;
+	withheld: boolean;
 	code?: string;
 }
 
 /** One real turn over the kernel's SSE spine: `grounding` → `delta`* →
- * `final`|`error`. Returns the FINAL text (the answer of record) and
- * whether the grounding event carried hits. */
+ * `final` → `support`, or `error`. Returns the FINAL text (the answer of
+ * record), whether the grounding event carried hits, and whether the kernel's
+ * verdict makes the app withhold the answer. */
 async function driveTurn(session: string, message: string): Promise<TurnProbe> {
 	const response = await fetch(`${kernelUrl}/chat/turns`, {
 		method: 'POST',
@@ -44,13 +47,14 @@ async function driveTurn(session: string, message: string): Promise<TurnProbe> {
 		} catch {
 			// the status is the fact
 		}
-		return { ok: false, finalText: null, groundingSeen: false, code };
+		return { ok: false, finalText: null, groundingSeen: false, withheld: false, code };
 	}
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = '';
 	let finalText: string | null = null;
 	let groundingSeen = false;
+	let withheld = false;
 	let done = false;
 	while (!done) {
 		const { value, done: finished } = await reader.read();
@@ -75,18 +79,35 @@ async function driveTurn(session: string, message: string): Promise<TurnProbe> {
 				groundingSeen = Array.isArray(hits) && hits.length > 0;
 			} else if (kind === 'final') {
 				finalText = typeof payload['text'] === 'string' ? payload['text'] : null;
+			} else if (kind === 'support') {
+				withheld = isUnbacked(parseSupportLabel(payload['decision']), Number(payload['carried']));
 				done = true;
 			} else if (kind === 'error') {
 				return {
 					ok: false,
 					finalText: null,
 					groundingSeen,
+					withheld,
 					code: String(payload['code'] ?? 'error')
 				};
 			}
 		}
 	}
-	return { ok: finalText !== null, finalText, groundingSeen };
+	return { ok: finalText !== null, finalText, groundingSeen, withheld };
+}
+
+/** A replayed turn shows what the live turn showed: a backed answer in full,
+ * a withheld one behind the disclosure. The model picks the words, so the
+ * kernel's own verdict says which of the two this run must see. */
+async function expectAnswerAsShownLive(turn: Locator, probe: TurnProbe): Promise<void> {
+	const answer = probe.finalText!.slice(0, 30);
+	if (probe.withheld) {
+		const card = turn.getByTestId('chat-answer-abstained');
+		await expect(card).toBeVisible();
+		await expect(turn).not.toContainText(answer);
+		await card.getByRole('button', { expanded: false }).click();
+	}
+	await expect(turn).toContainText(answer);
 }
 
 test('sessions_create_by_turn_switch_rename_delete_over_the_real_kernel', async ({ page }) => {
@@ -178,7 +199,7 @@ test('sessions_create_by_turn_switch_rename_delete_over_the_real_kernel', async 
 	await openByName('Beta drill');
 	const turnB = page.getByTestId('chat-turn').first();
 	await expect(turnB).toContainText(QUESTION_B, { ignoreCase: true });
-	await expect(turnB).toContainText(second.finalText!.slice(0, 30));
+	await expectAnswerAsShownLive(turnB, second);
 
 	await openByName(autoLabel);
 	// The self-named row is the only one left showing its auto label (Beta
@@ -200,7 +221,7 @@ test('sessions_create_by_turn_switch_rename_delete_over_the_real_kernel', async 
 	const turnA = page.getByTestId('chat-turn').first();
 	await expect(turnA).toContainText(QUESTION_A, { ignoreCase: true });
 	// The ANSWER TEXT is on the replayed turn (the answer of record).
-	await expect(turnA).toContainText(probe.finalText!.slice(0, 30));
+	await expectAnswerAsShownLive(turnA, probe);
 
 	// The grounding evidence is on the replayed turn (the provenance-first
 	// law survives replay): the evidence affordance exists and opens.
