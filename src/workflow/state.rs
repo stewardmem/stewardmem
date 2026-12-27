@@ -192,6 +192,16 @@ pub enum AnswerError {
     Storage(String),
 }
 
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPendingQuestion => write!(f, "no_pending_question"),
+            Self::DigestMismatch => write!(f, "question_digest_mismatch"),
+            Self::Storage(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for AnswerError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Storage(e.to_string())

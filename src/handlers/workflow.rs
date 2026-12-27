@@ -1609,7 +1609,7 @@ pub async fn post_answer(
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)?;
         let now = jiff::Timestamp::now().as_second();
         let revision = if chat_interview::owner_of(tx.tx(), id)?.is_some() {
-            chat_interview::answer(tx.tx(), &scope, id, &want, &answer, now)?.revision
+            chat_interview::answer_question(tx.tx(), &scope, id, &want, &answer, now)?.revision
         } else {
             crate::workflow::state::answer_run(tx.tx(), id, &want, &answer, now)?
         };
@@ -2444,7 +2444,7 @@ mod tests {
     #[tokio::test]
     async fn an_interview_run_opens_only_to_its_chats_owner_and_never_changes_chat() {
         use crate::handlers::auth::OptPrincipal;
-        use crate::service::chat_interview::{ask, open};
+        use crate::service::chat_interview::{ask_question, open_interview};
         use crate::service::chat_sessions::{OwnerScope, persist_turn_pair};
         use axum::extract::{Path, State};
 
@@ -2462,8 +2462,8 @@ mod tests {
                 &mut conn, "s-1", "ana", "it broke", "noted", None, None, None, 1,
             )
             .unwrap();
-            let run_id = open(&conn, &everyone, "s-1", 1).unwrap().run_id;
-            ask(&conn, &everyone, "s-1", "What broke?", 1).unwrap();
+            let run_id = open_interview(&conn, &everyone, "s-1", 1).unwrap().run_id;
+            ask_question(&conn, &everyone, "s-1", "What broke?", 1).unwrap();
             run_id
         };
         let as_owner = |sub: &str| {

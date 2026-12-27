@@ -15,7 +15,7 @@ use crate::workflow::state::{
 };
 
 const KIND: &str = "interview";
-const DOMAIN: &str = "global";
+const RUN_DOMAIN: &str = "global";
 const THRESHOLD_UNITS: u32 = 500;
 const THRESHOLD_SOURCE: &str = "default";
 const MAX_QUESTION_BYTES: usize = 4000;
@@ -43,7 +43,7 @@ impl std::fmt::Display for ChatInterviewError {
             Self::Closed => write!(f, "interview_closed"),
             Self::QuestionPending => write!(f, "interview_question_pending"),
             Self::QuestionRefused => write!(f, "interview_question_refused"),
-            Self::Answer(e) => write!(f, "{e:?}"),
+            Self::Answer(e) => write!(f, "{e}"),
             Self::Session(e) | Self::Storage(e) => write!(f, "{e}"),
             Self::Core(e) => write!(f, "{e}"),
             Self::Cas(e) => write!(f, "{e}"),
@@ -168,7 +168,7 @@ impl Run {
     }
 }
 
-pub fn open(
+pub fn open_interview(
     conn: &Connection,
     scope: &OwnerScope,
     session: &str,
@@ -189,7 +189,7 @@ pub fn open(
         interview: initialize_context(THRESHOLD_UNITS, THRESHOLD_SOURCE),
         routing: Map::new(),
     };
-    let run_id = open_run(conn, DOMAIN, KIND, &serde_json::to_string(&state)?, now)?;
+    let run_id = open_run(conn, RUN_DOMAIN, KIND, &serde_json::to_string(&state)?, now)?;
     crate::workflow::audit_write_checked(
         conn,
         run_id,
@@ -206,7 +206,7 @@ pub fn open(
     .next())
 }
 
-pub fn ask(
+pub fn ask_question(
     conn: &Connection,
     scope: &OwnerScope,
     session: &str,
@@ -233,7 +233,7 @@ pub fn ask(
     run.save(conn, "active", now)
 }
 
-pub fn answer(
+pub fn answer_question(
     conn: &Connection,
     scope: &OwnerScope,
     run_id: i64,
@@ -265,7 +265,7 @@ pub fn answer(
     run.save(conn, "active", now)
 }
 
-pub fn close(
+pub fn close_interview(
     conn: &Connection,
     scope: &OwnerScope,
     session: &str,
@@ -371,7 +371,7 @@ mod tests {
     fn opened(conn: &mut Connection, session: &str) -> Next {
         turn(conn, session, OWNER);
         let mut tx = WorkflowTx::begin(conn).expect("begin");
-        let next = open(tx.tx(), &mine(), session, T0).expect("open");
+        let next = open_interview(tx.tx(), &mine(), session, T0).expect("open");
         tx.commit().expect("commit");
         next
     }
@@ -382,9 +382,9 @@ mod tests {
         question: &str,
         text: &str,
     ) -> Result<Next, ChatInterviewError> {
-        let asked = ask(conn, &mine(), session, question, T0)?;
+        let asked = ask_question(conn, &mine(), session, question, T0)?;
         let digest = crate::audit::hash(question);
-        answer(conn, &mine(), asked.run_id, &digest, text, T0)
+        answer_question(conn, &mine(), asked.run_id, &digest, text, T0)
     }
 
     fn state_of(conn: &Connection, run_id: i64) -> Value {
@@ -419,7 +419,8 @@ mod tests {
         let mut conn = db();
         let first = opened(&mut conn, "s-1");
         assert_eq!(first.revision, 0);
-        let again = open(&conn, &mine(), "s-1", T0 + 1).expect("an empty interview reopens");
+        let again =
+            open_interview(&conn, &mine(), "s-1", T0 + 1).expect("an empty interview reopens");
         assert_eq!(again, first);
         let other = opened(&mut conn, "s-2");
         assert_ne!(other.run_id, first.run_id);
@@ -429,26 +430,26 @@ mod tests {
 
         say(&conn, "s-1", "What broke?", "the pump").expect("answer");
         assert_eq!(
-            open(&conn, &mine(), "s-1", T0 + 3).unwrap_err(),
+            open_interview(&conn, &mine(), "s-1", T0 + 3).unwrap_err(),
             ChatInterviewError::Core(InterviewError::Conflict(
                 "DI_INTERVIEW_ALREADY_ACTIVE".into()
             ))
         );
-        close(&conn, &mine(), "s-1", T0 + 4).expect("close");
+        close_interview(&conn, &mine(), "s-1", T0 + 4).expect("close");
         assert_eq!(
-            open(&conn, &mine(), "s-1", T0 + 5).unwrap_err(),
+            open_interview(&conn, &mine(), "s-1", T0 + 5).unwrap_err(),
             ChatInterviewError::Closed
         );
         assert_eq!(
-            answer(&conn, &mine(), first.run_id, "q-2", "late", T0 + 6).unwrap_err(),
+            answer_question(&conn, &mine(), first.run_id, "q-2", "late", T0 + 6).unwrap_err(),
             ChatInterviewError::NotOpen
         );
         assert_eq!(
-            close(&conn, &mine(), "s-1", T0 + 7).unwrap_err(),
+            close_interview(&conn, &mine(), "s-1", T0 + 7).unwrap_err(),
             ChatInterviewError::NotOpen
         );
         assert!(matches!(
-            open(&conn, &mine(), "never-spoken", T0).unwrap_err(),
+            open_interview(&conn, &mine(), "never-spoken", T0).unwrap_err(),
             ChatInterviewError::Session(_)
         ));
         assert_eq!(runs(&conn), 2);
@@ -497,23 +498,26 @@ mod tests {
     fn a_foreign_session_cannot_answer_an_interview() {
         let mut conn = db();
         let next = opened(&mut conn, "s-1");
-        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        ask_question(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
         let digest = crate::audit::hash("What broke?");
         let before = run_row(&conn, next.run_id).expect("read");
-        let foreign = answer(&conn, &theirs(), next.run_id, &digest, "mine now", T0).unwrap_err();
-        let unknown = answer(&conn, &theirs(), 9_999, &digest, "mine now", T0).unwrap_err();
+        let foreign =
+            answer_question(&conn, &theirs(), next.run_id, &digest, "mine now", T0).unwrap_err();
+        let unknown =
+            answer_question(&conn, &theirs(), 9_999, &digest, "mine now", T0).unwrap_err();
         assert!(matches!(foreign, ChatInterviewError::Session(_)));
         assert_eq!(foreign, unknown);
         assert_eq!(
-            open(&conn, &theirs(), "s-1", T0).unwrap_err(),
-            close(&conn, &theirs(), "s-1", T0).unwrap_err()
+            open_interview(&conn, &theirs(), "s-1", T0).unwrap_err(),
+            close_interview(&conn, &theirs(), "s-1", T0).unwrap_err()
         );
         assert_eq!(
-            ask(&conn, &theirs(), "s-1", "Whose is it?", T0).unwrap_err(),
+            ask_question(&conn, &theirs(), "s-1", "Whose is it?", T0).unwrap_err(),
             foreign
         );
         assert_eq!(run_row(&conn, next.run_id).expect("read"), before);
-        answer(&conn, &mine(), next.run_id, &digest, "the pump", T0).expect("the owner answers");
+        answer_question(&conn, &mine(), next.run_id, &digest, "the pump", T0)
+            .expect("the owner answers");
     }
 
     #[test]
@@ -552,10 +556,10 @@ mod tests {
         let refused = (0..64)
             .find_map(|n| {
                 let question = format!("Round {n}?");
-                ask(&conn, &mine(), "s-1", &question, T0).expect("ask");
+                ask_question(&conn, &mine(), "s-1", &question, T0).expect("ask");
                 let before = run_row(&conn, next.run_id).expect("read");
                 let digest = crate::audit::hash(&question);
-                answer(&conn, &mine(), next.run_id, &digest, &long, T0)
+                answer_question(&conn, &mine(), next.run_id, &digest, &long, T0)
                     .err()
                     .map(|e| (e, before))
             })
@@ -575,7 +579,7 @@ mod tests {
         turn(&mut conn, "s-1", OWNER);
         let quiet = audits(&conn);
         let mut tx = WorkflowTx::begin(&mut conn).expect("begin");
-        open(tx.tx(), &mine(), "s-1", T0).expect("open");
+        open_interview(tx.tx(), &mine(), "s-1", T0).expect("open");
         drop(tx);
         assert_eq!((runs(&conn), audits(&conn)), (0, quiet));
 
@@ -583,7 +587,7 @@ mod tests {
         let before = audits(&conn);
         say(&conn, "s-1", "What broke?", "the pump").expect("answer");
         let answered = audits(&conn);
-        close(&conn, &mine(), "s-1", T0).expect("close");
+        close_interview(&conn, &mine(), "s-1", T0).expect("close");
         assert!(before > quiet && answered > before && audits(&conn) > answered);
     }
 
@@ -608,7 +612,7 @@ mod tests {
         let mut conn = db();
         let theirs = opened(&mut conn, "s-1");
         turn(&mut conn, "s-2", "bo");
-        let other = open(&conn, &OwnerScope::unrestricted(), "s-2", T0).expect("open");
+        let other = open_interview(&conn, &OwnerScope::unrestricted(), "s-2", T0).expect("open");
         let mut erase = |dry_run| {
             crate::service::dsar::run_pool(
                 &mut conn, "global", OWNER, "purge", dry_run, 1_000, true, None, false, "dpo",
@@ -656,18 +660,18 @@ mod tests {
         let next = opened(&mut conn, "s-1");
         let digest = crate::audit::hash("What broke?");
         let reply = |conn: &Connection, digest: &str| {
-            answer(conn, &mine(), next.run_id, digest, "the pump", T0)
+            answer_question(conn, &mine(), next.run_id, digest, "the pump", T0)
         };
         let nothing_asked = Err(ChatInterviewError::Answer(AnswerError::NoPendingQuestion));
         assert_eq!(reply(&conn, &digest), nothing_asked);
-        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        ask_question(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
         let paused = run_row(&conn, next.run_id).expect("read");
         assert_eq!(
             reply(&conn, &crate::audit::hash("What else broke?")),
             Err(ChatInterviewError::Answer(AnswerError::DigestMismatch))
         );
         assert_eq!(
-            ask(&conn, &mine(), "s-1", "What else broke?", T0),
+            ask_question(&conn, &mine(), "s-1", "What else broke?", T0),
             Err(ChatInterviewError::QuestionPending)
         );
         assert_eq!(run_row(&conn, next.run_id).expect("read"), paused);
@@ -675,7 +679,7 @@ mod tests {
         assert_eq!(reply(&conn, &digest), nothing_asked);
         for refused in ["", " ", &"x".repeat(MAX_QUESTION_BYTES + 1)] {
             assert_eq!(
-                ask(&conn, &mine(), "s-1", refused, T0),
+                ask_question(&conn, &mine(), "s-1", refused, T0),
                 Err(ChatInterviewError::QuestionRefused)
             );
         }
@@ -686,7 +690,7 @@ mod tests {
         use brain_engine_sdk::workflow_state::{Decision, decide};
         let mut conn = db();
         let next = opened(&mut conn, "s-1");
-        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        ask_question(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
         let digest = crate::audit::hash("What broke?");
         let question = "What broke?".to_string();
         assert_eq!(
@@ -696,13 +700,13 @@ mod tests {
         let paused = run_row(&conn, next.run_id).expect("read");
 
         let mut tx = WorkflowTx::begin(&mut conn).expect("begin");
-        answer(tx.tx(), &mine(), next.run_id, &digest, "the pump", T0).expect("answer");
+        answer_question(tx.tx(), &mine(), next.run_id, &digest, "the pump", T0).expect("answer");
         drop(tx);
         assert_eq!(run_row(&conn, next.run_id).expect("read"), paused);
 
         let mut tx = WorkflowTx::begin(&mut conn).expect("begin");
-        let answered =
-            answer(tx.tx(), &mine(), next.run_id, &digest, "the pump", T0).expect("answer");
+        let answered = answer_question(tx.tx(), &mine(), next.run_id, &digest, "the pump", T0)
+            .expect("answer");
         tx.commit().expect("commit");
         assert_eq!(answered.revision, 2);
         let state = state_of(&conn, next.run_id);
@@ -721,11 +725,11 @@ mod tests {
     fn closing_an_interview_takes_its_question_with_it() {
         let mut conn = db();
         let next = opened(&mut conn, "s-1");
-        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
-        close(&conn, &mine(), "s-1", T0).expect("close");
+        ask_question(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        close_interview(&conn, &mine(), "s-1", T0).expect("close");
         assert_eq!(state_of(&conn, next.run_id).get(PENDING_QUESTION), None);
         assert_eq!(
-            ask(&conn, &mine(), "s-1", "What broke?", T0),
+            ask_question(&conn, &mine(), "s-1", "What broke?", T0),
             Err(ChatInterviewError::NotOpen)
         );
     }
