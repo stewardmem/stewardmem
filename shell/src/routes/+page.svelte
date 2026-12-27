@@ -1321,28 +1321,28 @@
 							turn.rendering.support === 'partial'
 								? sentencesOf(turn.rendering.answer, citedClaims, uncited)
 								: { sentences: [], unplaced: uncited }}
-						<div data-testid="chat-answer" data-support={turn.rendering.support ?? ''}>
+						<section data-testid="chat-answer" data-support={turn.rendering.support ?? ''}>
 							{#if sentences.length > 0}
-								<div class="chat-markdown text-sm">
+								<section class="chat-markdown text-sm">
 									{#each sentences as sentence, i (i)}
 										<div
-											class="inline [&_.chat-markdown]:inline [&_p]:inline"
+											class="inline [&_.chat-markdown]:inline [&_p]:inline {sentence.claim === null
+												? '[&_.chat-markdown]:opacity-60'
+												: ''}"
 											data-testid="chat-sentence"
 											data-carried={sentence.claim !== null}
 										>
-											<div class={sentence.claim === null ? 'inline opacity-60' : 'inline'}>
-												<Markdown md={sentence.text} />
-											</div>
+											<Markdown md={sentence.text} />
 											{#if sentence.claim === null}
 												{@render unsupportedChip()}
 											{/if}
 										</div>
 									{/each}
-								</div>
+								</section>
 							{:else}
 								<Markdown md={turn.rendering.answer} />
 							{/if}
-						</div>
+						</section>
 						{#if turn.rendering.tier === 'deterministic'}
 							<p
 								class="text-xs text-muted-foreground"

@@ -774,10 +774,10 @@ pub fn operator_key_state() -> OperatorKey {
     // user mint capability tokens; refuse it LOUDLY (the legacy scan
     // silently skipped leaked files — an operator with a leaked key never
     // heard about it).
-    match crate::auth::check_secret_permissions(&path) {
-        Ok(()) => OperatorKey::Present(path),
-        Err(e) => OperatorKey::Refused(format!("{OPERATOR_KEY_FILE} refuses: {e}")),
+    if let Err(e) = crate::auth::check_secret_permissions(&path) {
+        return OperatorKey::Refused(format!("{OPERATOR_KEY_FILE} refuses: {e}"));
     }
+    OperatorKey::Present(path)
 }
 
 /// The resolver proper: `Ok(None)` = no key (absent — the legitimate L2
