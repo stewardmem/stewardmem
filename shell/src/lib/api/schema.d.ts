@@ -15760,6 +15760,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Workflow run not found (probe-blind — absent and foreign runs answer identically) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description no_pending_question | question_digest_mismatch */
             409: {
                 headers: {

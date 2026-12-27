@@ -8390,6 +8390,7 @@ paths:
         "409": { description: no_pending_question | question_digest_mismatch }
         "401": { description: Not authenticated }
         "403": { description: Not authorized (domain Write or approve role gate) }
+        "404": { description: Workflow run not found (probe-blind — absent and foreign runs answer identically) }
   /workflow/runs/{id}/steering:
     post:
       summary: Queue a steering message for a run (Write + approve-class role gate)
