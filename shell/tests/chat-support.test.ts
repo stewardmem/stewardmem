@@ -287,6 +287,22 @@ describe('UI1 S2 · buildTurnMeta (the one row\'s token list)', () => {
 		expect(tokens[3]).toMatchObject({ kind: 'sources', count: 3 });
 	});
 
+	test('the_counts_name_the_claims_carried_by_words_apart_from_the_quotes', () => {
+		const counts = (quoted: number, paraphrase: number, carried: number | null) =>
+			buildTurnMeta(
+				withSupportLabel(
+					generatedFromFinal('q', { text: 'a', tier: null, abstain: false, claims: null }, []),
+					'supported',
+					{ quoted, paraphrase, carried }
+				),
+				null
+			).find((token) => token.kind === 'counts');
+		expect(counts(1, 3, 3)).toEqual({ kind: 'counts', quoted: 1, words: 2, paraphrase: 1 });
+		expect(counts(2, 1, 2)).toEqual({ kind: 'counts', quoted: 2, words: 0, paraphrase: 1 });
+		expect(counts(2, 1, null)).toEqual({ kind: 'counts', quoted: 2, words: 0, paraphrase: 1 });
+		expect(counts(2, 1, 9)).toEqual({ kind: 'counts', quoted: 2, words: 1, paraphrase: 0 });
+	});
+
 	test('null_facts_are_absent_tokens_never_zero_tokens', () => {
 		// A verdict-less, count-less generated turn with no evidence: the row
 		// carries NOTHING but what exists — the omit law as an ABSENCE, never

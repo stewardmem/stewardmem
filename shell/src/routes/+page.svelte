@@ -476,6 +476,12 @@
 		return tier === 'pcc' ? m['chat.tier.pcc']({ tier }) : m['chat.tier']({ tier });
 	}
 
+	function countsSentence({ quoted, words, paraphrase }: Extract<TurnMetaToken, { kind: 'counts' }>): string {
+		return words === 0
+			? m['chat.support.counts']({ quoted, paraphrase })
+			: m['chat.support.counts_words']({ quoted, words, paraphrase });
+	}
+
 	/** UI1 S2 — the verdict dot's colour, CSS vars only (no new palette):
 	 * the dot is DECORATION (aria-hidden — falsifier F3); the SENTENCE
 	 * beside it carries the meaning, so the colour never has to. */
@@ -1550,8 +1556,8 @@
 				{:else if token.kind === 'counts'}
 					<span
 						data-testid="chat-support-counts"
-						title={m['chat.support.counts']({ quoted: token.quoted, paraphrase: token.paraphrase })}
-							>{m['chat.support.counts']({ quoted: token.quoted, paraphrase: token.paraphrase })}</span
+						title={countsSentence(token)}
+							>{countsSentence(token)}</span
 					>
 				{:else if token.kind === 'recalled'}
 					<span data-testid="chat-recalled" title={recalledSentence(token)}

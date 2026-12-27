@@ -95,6 +95,13 @@ def reply(line):
                               "inputTokens": 9, "outputTokens": 2,
                               "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
             return
+        if req.get("session", "").startswith("words-"):
+            said = "Steamed leaves preserve EGCG."
+            print(json.dumps({"id": rid, "event": "final", "text": said, "abstain": False,
+                              "claims": [{"text": said, "cites": [0]}],
+                              "inputTokens": 9, "outputTokens": 9,
+                              "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
+            return
         said = INVENTED if "Spanish court" in req.get("prompt", "") else ANSWER
         print(json.dumps({"id": rid, "event": "delta", "text": said, "replace": False}), flush=True)
         print(json.dumps({"id": rid, "event": "final", "text": said,
@@ -548,4 +555,39 @@ async fn an_approved_capture_does_not_answer_its_own_question() {
         )
         .expect("count");
     assert_eq!(waiting, 1, "one question, one capture");
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_claim_carried_by_words_is_grounded_on_the_wire_and_partial_in_the_store() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: a_claim_carried_by_words_is_grounded_on_the_wire_and_partial_in_the_store (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, generates) in [("words-1", true), ("words-2", false)] {
+        let events = post_turn(state.clone(), session, "What do steamed leaves preserve?").await;
+        assert_eq!(generated(&events), generates, "{session}");
+        let support = event(&events, "support").expect("a support event");
+        assert_eq!(support["quoted"].as_u64(), Some(0), "{support}");
+        assert_eq!(support["carried"].as_u64(), Some(1), "{support}");
+        assert_eq!(support["decision"].as_str(), Some("supported"), "{support}");
+        assert!(support.get("stored").is_none(), "{support}");
+        let stored: String = state
+            .pool
+            .get()
+            .expect("conn")
+            .query_row(
+                "SELECT t.support_decision FROM chat_turns t
+                 JOIN chat_sessions s ON s.id = t.session_id
+                 WHERE t.role = 'assistant' ORDER BY t.id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a stored verdict");
+        assert_eq!(stored, "partial", "{session}");
+    }
 }

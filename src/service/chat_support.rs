@@ -86,6 +86,7 @@ impl SupportDecision {
 /// the counts ride the wire additively beside the decision).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Support {
+    pub stored: SupportDecision,
     pub cited: u16,
     pub uncited: u16,
     pub unknown_refs: u16,
@@ -292,6 +293,13 @@ pub fn claim_is_quoted(text: &str, cites: &[i64], evidence: &[&str]) -> bool {
     })
 }
 
+pub fn claim_is_carried(text: &str, cites: &[i64], evidence: &[&str]) -> bool {
+    cites
+        .iter()
+        .filter_map(|&index| evidence.get(usize::try_from(index).ok()?))
+        .any(|hit| super::chat_grounding::words_carry(text, hit))
+}
+
 /// The verdict, pure and total: any (abstain, claims, evidence, grounding
 /// posture) maps to exactly one label. Totality is the gate's point — there
 /// is no input shape that escapes labeling. The evidence slice IS the cite
@@ -331,39 +339,45 @@ pub fn support_verdict(
                 carried += 1;
             } else {
                 paraphrase += 1;
+                if claim_is_carried(&claim.text, &claim.cites, evidence) {
+                    carried += 1;
+                }
             }
         } else {
             uncited += 1;
         }
     }
-    let decision = if unknown_refs > 0 {
-        // A fabricated citation is the stronger fact, a decline or not: the
-        // reader must not glide past it.
-        SupportDecision::Unsupported
-    } else if abstain {
-        // The model declined to answer from memory. Its flag wins over
-        // whatever claims it also sent: measured on the on-device tier, a
-        // request for more than the memory holds comes back `abstain: true`
-        // with the claims the memory does support, and that turn is a
-        // decline, not a grounded answer.
-        SupportDecision::Abstained
-    } else if cited == 0 && !claims.is_empty() {
-        SupportDecision::Unsupported
-    } else if uncited > 0 || (carried == 0 && !claims.is_empty()) {
-        SupportDecision::Partial
-    } else if degraded_grounding {
-        SupportDecision::Degraded
-    } else {
-        SupportDecision::Supported
+    let decide = |backed: u16| {
+        if unknown_refs > 0 {
+            // A fabricated citation is the stronger fact, a decline or not: the
+            // reader must not glide past it.
+            SupportDecision::Unsupported
+        } else if abstain {
+            // The model declined to answer from memory. Its flag wins over
+            // whatever claims it also sent: measured on the on-device tier, a
+            // request for more than the memory holds comes back `abstain: true`
+            // with the claims the memory does support, and that turn is a
+            // decline, not a grounded answer.
+            SupportDecision::Abstained
+        } else if cited == 0 && !claims.is_empty() {
+            SupportDecision::Unsupported
+        } else if uncited > 0 || (backed == 0 && !claims.is_empty()) {
+            SupportDecision::Partial
+        } else if degraded_grounding {
+            SupportDecision::Degraded
+        } else {
+            SupportDecision::Supported
+        }
     };
     Support {
+        stored: decide(quoted),
         cited,
         uncited,
         unknown_refs,
         quoted,
         paraphrase,
         carried,
-        decision,
+        decision: decide(carried),
     }
 }
 
@@ -812,6 +826,67 @@ mod tests {
         let both = [claim("Green tea is steamed. It holds EGCG.", &[0])];
         let judged = claims_to_judge(false, &both, "It holds EGCG.", &evidence);
         assert_eq!(judged.len(), 1, "{judged:?}");
+    }
+
+    const ARTICLE: &str = "The article appeared in Letters in Gardening on 14 October 2025. \
+        A single dose of QRT raised blood EGCG 3.7-fold in 24 adults, more than PRT did. \
+        Another 400 patients were enrolled later. \
+        The study did not prove a health benefit. \
+        Olive oil may slow the uptake of catechins.";
+
+    fn carried_by_words(text: &str) -> bool {
+        claim_is_carried(text, &[0], &[ARTICLE])
+    }
+
+    #[test]
+    fn a_date_and_a_journal_are_carried() {
+        for text in [
+            "Letters in Gardening, 14 October 2025",
+            "QRT raised EGCG more than PRT.",
+            "The 16 adults had a dose of QRT.",
+        ] {
+            assert!(!claim_is_quoted(text, &[0], &[ARTICLE]), "{text}");
+            assert!(carried_by_words(text), "{text}");
+            assert!(!claim_is_carried(text, &[1, -1], &[ARTICLE]), "{text}");
+            let own = [claim(text, &[0])];
+            let support = support_verdict(false, &own, &[ARTICLE], false);
+            assert_eq!((support.carried, support.quoted), (1, 0), "{text}");
+            assert_eq!(support.decision, SupportDecision::Supported, "{text}");
+            assert_eq!(support.stored, SupportDecision::Partial, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_claim_with_a_new_content_word_is_not_carried() {
+        for text in [
+            "The study proved that QRT raised EGCG.",
+            "QRT cures 24 adults.",
+            "QRT raised EGCG 7.3-fold.",
+            "Yes.",
+            "...",
+        ] {
+            assert!(!carried_by_words(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_negated_claim_is_never_carried_by_words_alone() {
+        for text in [
+            "400 patients were not enrolled",
+            "400 patients weren't enrolled",
+            "400 patients weren’t enrolled",
+            "No patients were enrolled.",
+            "The study did not prove a benefit.",
+        ] {
+            assert!(!carried_by_words(text), "{text}");
+        }
+        assert!(carried_by_words("400 patients were enrolled"));
+    }
+
+    #[test]
+    fn a_lone_name_is_not_carried() {
+        assert!(!carried_by_words("Velmora"));
+        assert!(!carried_by_words("The capital is Velmora."));
     }
 
     #[test]

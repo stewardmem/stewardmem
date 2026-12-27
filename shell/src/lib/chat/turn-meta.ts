@@ -30,7 +30,12 @@ import { confidenceWord } from './provenance.js';
 export type TurnMetaToken =
 	| { readonly kind: 'verdict'; readonly support: SupportLabel }
 	| { readonly kind: 'tier'; readonly tier: string }
-	| { readonly kind: 'counts'; readonly quoted: number; readonly paraphrase: number }
+	| {
+			readonly kind: 'counts';
+			readonly quoted: number;
+			readonly words: number;
+			readonly paraphrase: number;
+	  }
 	| {
 			readonly kind: 'recalled';
 			readonly count: number;
@@ -64,7 +69,9 @@ export function buildTurnMeta(
 			tokens.push({ kind: 'tier', tier: rendering.tier });
 		}
 		if (rendering.quoted !== null && rendering.paraphrase !== null) {
-			tokens.push({ kind: 'counts', quoted: rendering.quoted, paraphrase: rendering.paraphrase });
+			const { quoted, paraphrase, carried } = rendering;
+			const words = Math.min(Math.max((carried ?? quoted) - quoted, 0), paraphrase);
+			tokens.push({ kind: 'counts', quoted, words, paraphrase: paraphrase - words });
 		}
 	} else if (rendering.kind === 'answered') {
 		const confidence = confidenceWord(rendering.confidence);

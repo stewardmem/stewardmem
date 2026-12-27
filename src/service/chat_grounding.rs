@@ -8,12 +8,33 @@ const QUESTION_WORDS: &[&str] = &[
     "what", "which", "who", "whom", "whose", "when", "where", "why", "how",
 ];
 
-pub fn content_terms(text: &str) -> BTreeSet<String> {
-    let mut read = &text[..text.floor_char_boundary(MAX_TERM_BYTES)];
-    if read.len() < text.len() {
-        read = read.trim_end_matches(char::is_alphanumeric);
+const NEGATIONS: &[&str] = &[
+    "no", "not", "never", "none", "nor", "neither", "nobody", "nothing", "nowhere", "without",
+    "cannot", "t", "geen", "niet", "nooit", "niemand", "niets", "noch", "zonder", "nicht", "kein",
+    "keine", "keinen", "keinem", "keiner", "keines", "nie", "niemals", "nichts", "ohne", "ne",
+    "pas", "non", "aucun", "aucune", "jamais", "rien", "ni", "sans", "nunca", "ningún", "ninguna",
+    "ninguno", "nada", "sin",
+];
+
+pub fn words_carry(claim: &str, hit: &str) -> bool {
+    if words(within_cap(claim)).any(|word| NEGATIONS.contains(&word.as_str())) {
+        return false;
     }
-    words(read)
+    let wanted = content_terms(claim);
+    !wanted.is_empty() && wanted.is_subset(&content_terms(hit))
+}
+
+fn within_cap(text: &str) -> &str {
+    let read = &text[..text.floor_char_boundary(MAX_TERM_BYTES)];
+    if read.len() < text.len() {
+        read.trim_end_matches(char::is_alphanumeric)
+    } else {
+        read
+    }
+}
+
+pub fn content_terms(text: &str) -> BTreeSet<String> {
+    words(within_cap(text))
         .filter(|word| {
             !crate::search::PRF_STOPWORDS.contains(&word.as_str())
                 && !QUESTION_WORDS.contains(&word.as_str())

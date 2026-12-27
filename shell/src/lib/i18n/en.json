@@ -590,6 +590,7 @@
   "chat.coding.failed": "The run stopped: {message}",
   "chat.coding.unreadable": "The server's answer could not be read. Check the files before you try again.",
   "chat.support.counts": "{quoted} quoted · {paraphrase} paraphrased",
+  "chat.support.counts_words": "{quoted} quoted · {words} in the memory's own words · {paraphrase} paraphrased",
   "chat.answer.unsupported_chip": "unsupported",
   "chat.claims.verbatim_from": "served verbatim from: {titles}",
   "chat.claims.record_count": "{count} claims · {titles}",

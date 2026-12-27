@@ -942,7 +942,7 @@ pub async fn chat_turn(
                         DETERMINISTIC_ABSTAIN_NOTICE,
                         Some(&abstain_grounding),
                         Some("deterministic"),
-                        Some(support.decision.as_str()),
+                        Some(support.stored.as_str()),
                         now_unix,
                     )
                     .map_err(|e| e.to_string())
@@ -1324,7 +1324,7 @@ pub async fn chat_turn(
         let cascade_message = message.clone();
         let cascade_grounding = cascade_grounding_event.to_string();
         let cascade_tier_row = cascade_tier.clone();
-        let cascade_support_row = support.decision.as_str().to_owned();
+        let cascade_support_row = support.stored.as_str().to_owned();
         let cascade_final = json!({
             "text": cascade_answer,
             "tier": cascade_tier,
@@ -1508,7 +1508,7 @@ pub async fn chat_turn(
                         &cached.text,
                         Some(&persist_grounding),
                         Some(cached.tier.as_str()),
-                        Some(support.decision.as_str()),
+                        Some(support.stored.as_str()),
                         now_unix,
                     )
                     .map_err(|e| e.to_string())
@@ -1707,7 +1707,7 @@ pub async fn chat_turn(
                         let session = session.clone();
                         let answer = text.clone();
                         let tier = tier.clone();
-                        let decision = support.decision.as_str();
+                        let decision = support.stored.as_str();
                         move || -> Result<i64, String> {
                             let mut conn = pool.get().map_err(|e| e.to_string())?;
                             crate::service::chat_sessions::persist_turn_pair(
