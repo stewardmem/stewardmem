@@ -9385,7 +9385,7 @@ paths:
         "403": { description: Not authorized (the DPO dual gate — Admin action AND the DPO role) }
   /workflow/decision-runs/{id}:
     get:
-      summary: The stored decision-run trace by row id (Read on global + workflow role)
+      summary: The stored decision-run trace by row id (Read on the run's domain + workflow role)
       description: >
         Returns the stored trace document verbatim — digests and refs only
         (the input query rides only as its digest; per-stage records carry
@@ -9406,7 +9406,7 @@ paths:
                 type: object
                 description: The trace document (run_id, pipeline_version, mode, config_hash, model_refs, input_digest, context_refs, retrieval_params, env_fingerprint, stages[], outcome).
         "401": { description: Not authenticated }
-        "403": { description: Not authorized (Read on the global domain + the workflow role) }
+        "403": { description: Not authorized (Read on the run's domain + the workflow role) }
         "404": { description: Decision run trace not found (probe-blind) }
   /workflow/decision-runs/{id}/replay-diff:
     post:

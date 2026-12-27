@@ -4224,7 +4224,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The stored decision-run trace by row id (Read on global + workflow role)
+         * The stored decision-run trace by row id (Read on the run's domain + workflow role)
          * @description Returns the stored trace document verbatim — digests and refs only (the input query rides only as its digest; per-stage records carry input/output digests, trust tiers, and timing). Absent ids answer the probe-blind 404. The read is audited.
          */
         get: operations["workflowDecisionRunGet"];
@@ -17013,7 +17013,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Not authorized (Read on the global domain + the workflow role) */
+            /** @description Not authorized (Read on the run's domain + the workflow role) */
             403: {
                 headers: {
                     [name: string]: unknown;
