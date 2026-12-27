@@ -341,7 +341,10 @@ keyword-and-project check with no model call. It decides whether a chat
 message goes to recall, to a coding run, to a clarifying question, or is
 refused as an unregistered path. It is active only when
 `BRAIN_CODING_PROJECTS` names at least one project, and it never picks a
-model: the coding run uses the one engine the operator configured.
+model: the coding run uses the one engine the operator configured. The front
+door (`src/service/front_door.rs`) reads its answer and the approved routing
+examples, and names a ceiling on how far the turn's data may go. The ceiling
+is recorded and sent, not enforced, and it selects no model either.
 
 **This was an unpinned accident, and that was the finding.** The property held
 because of how the code happens to be written, with zero assertions anywhere

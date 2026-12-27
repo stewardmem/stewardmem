@@ -568,14 +568,29 @@ pub async fn chat_turn(
 
     let owner = crate::handlers::owner_stamp(&principal);
 
-    // THE ROUTE, decided by the kernel from the message before any model
-    // runs (and before the bridge is needed: a coding message is never
-    // refused because the chat model is absent). Recall is the default
-    // and, with no project registered, the only path.
-    if !req.from_memory
-        && let Some(outcome) =
-            crate::handlers::chat_coding::route_outcome(&state, &principal, &session, &message)
-                .await
+    // THE FRONT DOOR, decided and on record before any model runs (and
+    // before the bridge is needed: a coding message is never refused because
+    // the chat model is absent). Memory is the default path.
+    // The cascade's writer runs under its own cap, whatever the request asks.
+    let reply_tokens = if crate::config::chat_cascade_enabled() {
+        WRITER_RESPONSE_TOKENS
+    } else {
+        max_response_tokens
+    };
+    let door = match crate::handlers::chat_coding::front_door(
+        &state,
+        &principal,
+        &session,
+        &message,
+        req.from_memory,
+        reply_tokens,
+    )
+    .await
+    {
+        Ok(door) => door,
+        Err(e) => return e.into_response(),
+    };
+    if let Some(outcome) = crate::handlers::chat_coding::route_outcome(&door, &principal, &message)
     {
         return outcome;
     }

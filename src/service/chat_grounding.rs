@@ -454,7 +454,7 @@ pub fn content_terms(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+pub(super) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | ','))
         .flat_map(|run| {
             let mut parts: Vec<String> = Vec::new();
