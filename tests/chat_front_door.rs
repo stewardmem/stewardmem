@@ -45,6 +45,8 @@ for line in sys.stdin:
                "abstain": False, "claims": [], "inputTokens": 20, "outputTokens": 30,
                "tier": "pcc" if "cloud" in chat else "on_device", "turn": 1,
                "escalationRefused": False}
+        if "unnamed" in chat:
+            del out["tier"]
     else:
         continue
     print(json.dumps(out), flush=True)
@@ -164,6 +166,68 @@ async fn the_decision_is_written_to_audit_before_the_model_is_asked() {
     assert_eq!(names(&events), ["grounding", "final", "support"]);
     assert!(asked("written") > 0, "the stub is what answers here");
     assert_eq!(rows_about(&srv, QUESTION), 1);
+}
+
+/// Reads until the model's first words, hangs up, and waits for the row that
+/// follows.
+async fn stop_after_the_first_words(srv: &TestServer, token: &str, message: &str) {
+    use tokio_stream::StreamExt;
+    let body = json!({"message": message, "session": "stopped"}).to_string();
+    let reply = ask(srv, Some(token), "POST", "/chat/turns", &body).await;
+    let mut stream = reply.into_body().into_data_stream();
+    let heard = async {
+        while let Some(Ok(bytes)) = stream.next().await {
+            if String::from_utf8_lossy(&bytes).contains("event: delta") {
+                return;
+            }
+        }
+        panic!("the stream ended without a word");
+    };
+    let limit = std::time::Duration::from_secs(10);
+    tokio::time::timeout(limit, heard).await.expect("a word");
+    drop(stream);
+    for _ in 0..50 {
+        if rows_about(srv, message) > 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_off_device_turn_logs_a_hash_never_the_text() {
+    if stub_bridge().is_none() {
+        return;
+    }
+    let (srv, token) = server_that_knows_tea().await;
+    for (chat, message, rows) in [
+        ("here", "How is green tea made at home?", 1),
+        ("cloud", "How is green tea made in Japan?", 2),
+        ("cloud-fails", "How is green tea made in China?", 2),
+        ("fails", "How is green tea made in India?", 2),
+        ("unnamed", "How is green tea made in Nepal?", 2),
+    ] {
+        let body = json!({"message": message, "session": chat});
+        let (status, _) = turn(&srv, &token, body).await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        assert_eq!(rows_about(&srv, message), rows, "{chat}");
+    }
+    let stopped = "How is green tea made in Kenya?";
+    stop_after_the_first_words(&srv, &token, stopped).await;
+    assert_eq!(rows_about(&srv, stopped), 2, "stopped");
+    let conn = srv.state.pool.get().expect("conn");
+    let mut read = conn
+        .prepare("SELECT * FROM audit_events")
+        .expect("the rows");
+    let columns = read.column_count();
+    let mut rows = read.query([]).expect("the rows");
+    while let Some(row) = rows.next().expect("a row") {
+        for column in 0..columns {
+            let value = row.get_ref(column).expect("a value");
+            let told = String::from_utf8_lossy(value.as_bytes().unwrap_or_default());
+            assert!(!told.to_lowercase().contains("tea"), "{told}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -274,6 +274,31 @@ pub fn record(
     write_row(conn, actor, message, &door.audit_detail(edition))
 }
 
+/// Whether a turn's text reached a model outside this machine, when it did
+/// or when nobody can say that it did not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftDevice {
+    Yes,
+    Perhaps,
+}
+
+/// Marks such a turn, beside the row that decided it.
+pub fn record_left_device(
+    conn: &Connection,
+    actor: &str,
+    message: &str,
+    tier_ceiling: Tier,
+    left: LeftDevice,
+) -> Result<i64, AuditWriteError> {
+    let detail = serde_json::json!({
+        "event": "chat_left_device",
+        "left": left,
+        "tier_ceiling": tier_ceiling,
+    });
+    write_row(conn, actor, message, &detail.to_string())
+}
+
 fn write_row(
     conn: &Connection,
     actor: &str,

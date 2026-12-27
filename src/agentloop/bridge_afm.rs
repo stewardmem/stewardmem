@@ -867,7 +867,7 @@ fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) -
                 tier: value
                     .get("tier")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("on_device")
+                    .unwrap_or("unknown")
                     .to_owned(),
                 turn: value.get("turn").and_then(|v| v.as_i64()).unwrap_or(0),
                 input_tokens: value

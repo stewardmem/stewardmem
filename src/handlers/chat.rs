@@ -65,6 +65,7 @@ use crate::agentloop::bridge_afm::{self, BridgeEvent, BridgeTurn};
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
 use crate::handlers::recall::{RecallRequest, run_recall};
+use crate::service::front_door::{self, LeftDevice};
 
 /// The system instructions for a chat session, VERSIONED: the prompt is a
 /// versioned artifact. Any edit to the instructions bumps
@@ -520,6 +521,71 @@ pub struct ChatTurnRequest {
     pub from_memory: bool,
     #[serde(default)]
     pub fresh: bool,
+}
+
+/// The tiers that answer on this machine.
+const LOCAL_TIERS: [&str; 2] = ["on_device", "mlx_native"];
+
+/// Did this turn's text reach a model outside this machine? Only an answer
+/// names the tier that wrote it. A turn that failed, was stopped or lost its
+/// bridge names none, so while the bridge may use the cloud it perhaps did.
+fn left_this_device(last: Option<&BridgeEvent>, cloud_permitted: bool) -> Option<LeftDevice> {
+    match last {
+        Some(BridgeEvent::Final { tier, .. }) if tier == "pcc" => Some(LeftDevice::Yes),
+        Some(BridgeEvent::Final { tier, .. }) if LOCAL_TIERS.contains(&tier.as_str()) => None,
+        _ => cloud_permitted.then_some(LeftDevice::Perhaps),
+    }
+}
+
+/// Puts on record that a turn's text left this machine, or perhaps did. It is
+/// made before the bridge is asked, so a turn that is dropped anywhere before
+/// its end is on record too.
+struct Departure {
+    pool: crate::Pool,
+    owner: String,
+    message: String,
+    tier_ceiling: front_door::Tier,
+    cloud_permitted: bool,
+    settled: bool,
+}
+
+impl Departure {
+    /// The turn's end, on record before the reader hears of it.
+    async fn settle(&mut self, last: &BridgeEvent) {
+        self.settled = true;
+        if let Some(written) = self.write(Some(last))
+            && let Err(e) = written.await
+        {
+            tracing::error!("the audit row of a turn that may have left this device: {e}");
+        }
+    }
+
+    fn write(&self, last: Option<&BridgeEvent>) -> Option<tokio::task::JoinHandle<()>> {
+        let left = left_this_device(last, self.cloud_permitted)?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let (pool, owner) = (self.pool.clone(), self.owner.clone());
+        let (message, ceiling) = (self.message.clone(), self.tier_ceiling);
+        Some(runtime.spawn_blocking(move || {
+            let written = pool.get().map_err(|e| e.to_string()).and_then(|conn| {
+                front_door::record_left_device(&conn, &owner, &message, ceiling, left)
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(e) = written {
+                tracing::error!(
+                    error = %crate::server::router::memory::LogValue::new(&e),
+                    "a turn may have left this device and its audit row was not written"
+                );
+            }
+        }))
+    }
+}
+
+impl Drop for Departure {
+    fn drop(&mut self) {
+        if !self.settled {
+            drop(self.write(None));
+        }
+    }
 }
 
 fn answer_is_kept(decision: crate::service::chat_support::SupportDecision, fresh: bool) -> bool {
@@ -1565,6 +1631,14 @@ pub async fn chat_turn(
             .into_response();
     }
 
+    let mut departure = Departure {
+        pool: state.pool.clone(),
+        owner: owner.clone(),
+        message: message.clone(),
+        tier_ceiling: door.tier_ceiling,
+        cloud_permitted: caps.escalation_permitted,
+        settled: false,
+    };
     let (bridge_id, mut rx) = match bridge
         .turn(BridgeTurn {
             session: live_chat,
@@ -1644,6 +1718,9 @@ pub async fn chat_turn(
             // Delta is the only non-terminal kind; decide before the match
             // destructure moves the payload.
             let terminal = !matches!(event, BridgeEvent::Delta { .. });
+            if terminal {
+                departure.settle(&event).await;
+            }
             // The support event trails the final, exactly once (the wire
             // contract); nothing else carries a trailing frame.
             let mut trailing_support: Option<Event> = None;
@@ -1904,6 +1981,40 @@ mod tests {
     /// `generation_failed`. It now refuses by name before the model is
     /// asked. Above the ceiling is refused too: the ceiling is the reply
     /// reserve the planner subtracts from the window.
+    /// Only a tier known to be local is read as "it stayed here", unless the
+    /// bridge may not use the cloud at all.
+    #[test]
+    fn a_turn_that_names_no_tier_perhaps_left_this_device() {
+        let answered = |tier: &str| BridgeEvent::Final {
+            text: "Green tea.".to_owned(),
+            tier: tier.to_owned(),
+            turn: 1,
+            input_tokens: 1,
+            output_tokens: 1,
+            abstain: false,
+            claims: Vec::new(),
+        };
+        let failed = BridgeEvent::Failed {
+            code: "generation_failed".to_owned(),
+            message: None,
+            shortfall_tokens: None,
+            feedback: None,
+        };
+        let (cloud, here) = (answered("pcc"), answered("on_device"));
+        let unknown = answered("pcc2");
+        for permitted in [true, false] {
+            let perhaps = permitted.then_some(LeftDevice::Perhaps);
+            assert_eq!(
+                left_this_device(Some(&cloud), permitted),
+                Some(LeftDevice::Yes)
+            );
+            assert_eq!(left_this_device(Some(&here), permitted), None);
+            assert_eq!(left_this_device(Some(&failed), permitted), perhaps);
+            assert_eq!(left_this_device(Some(&unknown), permitted), perhaps);
+            assert_eq!(left_this_device(None, permitted), perhaps);
+        }
+    }
+
     #[test]
     fn a_reply_cap_below_the_typed_answers_floor_or_above_the_reserve_is_refused() {
         assert_eq!(reply_cap(None), Ok(512), "absent is the default");

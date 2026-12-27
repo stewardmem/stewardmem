@@ -640,9 +640,12 @@ the message goes in `src/service/front_door.rs`, and writes the decision to
 the audit log beside the message, both as hashes: they can be checked and
 never read. If that row cannot be written, for example because the store is
 locked, the turn ends with 503 `chat_route_unrecorded` and no model is asked.
-The first cut is the coding classifier, `src/service/chat_route.rs`. It is a
-pure function with no model, no I/O and no SQL. It follows these rules, in
-order:
+A turn answered by Apple's cloud gets a second row. So does one that failed,
+was stopped or lost its bridge while the cloud was permitted, because nobody
+can say that its text stayed here. A turn cut off while the kernel itself
+stops may miss its second row. The first cut is the coding classifier,
+`src/service/chat_route.rs`. It is a pure function with no model, no I/O and
+no SQL. It follows these rules, in order:
 
 1. With no project registered, every message is a memory question (the
    classifier is not even called).
