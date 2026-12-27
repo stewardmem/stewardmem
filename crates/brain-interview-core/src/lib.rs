@@ -2,6 +2,7 @@ pub mod ambiguity;
 pub mod draft;
 pub mod inspect;
 pub mod payload;
+pub mod receipt;
 pub mod recorder;
 pub mod repair;
 pub mod state;

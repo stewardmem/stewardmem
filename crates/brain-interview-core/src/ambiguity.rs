@@ -1,3 +1,4 @@
+use crate::state::InterviewState;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +65,27 @@ pub fn compute_ambiguity_floor(
         auto_ratio_units: auto_ratio,
         floor_units: floor,
     }
+}
+
+pub fn floor_of(state: &InterviewState) -> FloorBreakdown {
+    let disputed = state.established_facts.iter().filter(|fact| {
+        let superseded = fact.superseded_by.as_deref().unwrap_or_default();
+        fact.disputed && superseded.trim().is_empty()
+    });
+    let components = state.topology.iter().flat_map(|t| &t.components);
+    let unscored = components.filter(|component| {
+        let scores = &component.clarity_scores;
+        component.active
+            && !component.deferred
+            && [scores.goal, scores.constraints, scores.criteria].contains(&None)
+    });
+    let scored = state.rounds.iter().filter(|r| r.lifecycle == "scored");
+    compute_ambiguity_floor(
+        disputed.count() as u32,
+        unscored.count() as u32,
+        state.auto_answered_rounds,
+        scored.count() as u32,
+    )
 }
 
 pub fn clamp_reported(reported_units: u32, floor_units: u32) -> (u32, bool) {

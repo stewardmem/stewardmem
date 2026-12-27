@@ -33,6 +33,8 @@ pub struct InterviewState {
     pub current_ambiguity: u32,
     #[serde(default)]
     pub ambiguity_floor: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weighted_ambiguity: Option<u32>,
     #[serde(default)]
     pub topology: Option<Topology>,
     #[serde(default)]
@@ -40,7 +42,7 @@ pub struct InterviewState {
     #[serde(default)]
     pub auto_answered_rounds: u32,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Round {
     pub id: String,
@@ -50,6 +52,57 @@ pub struct Round {
     pub answer: Option<String>,
     #[serde(default)]
     pub score: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_answered: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Trigger>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Dimension {
+    Goal,
+    Constraints,
+    Criteria,
+    Context,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub enum TriggerKind {
+    A,
+    B,
+    C,
+    D,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TriggerStatus {
+    Active,
+    Disputed,
+    Unresolved,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerMetrics {
+    pub prior_dimension_score: Option<u32>,
+    pub new_dimension_score: Option<u32>,
+    pub prior_effective_ambiguity: Option<u32>,
+    pub new_effective_ambiguity: Option<u32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Trigger {
+    pub kind: TriggerKind,
+    pub name: String,
+    pub status: TriggerStatus,
+    pub component: String,
+    pub dimension: Dimension,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contradicted_fact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<TriggerMetrics>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -59,10 +112,50 @@ pub struct Fact {
     #[serde(default)]
     pub superseded_by: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Topology {
-    pub components: Vec<String>,
+    pub components: Vec<Component>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_targeted_component_id: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Component {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+    #[serde(default)]
+    pub clarity_scores: ClarityScores,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weakest_dimension: Option<Dimension>,
+}
+impl From<&str> for Component {
+    fn from(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            active: true,
+            deferred: false,
+            clarity_scores: ClarityScores::default(),
+            weakest_dimension: None,
+        }
+    }
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ClarityScores {
+    pub goal: Option<u32>,
+    pub constraints: Option<u32>,
+    pub criteria: Option<u32>,
+    pub context: Option<u32>,
 }
 
 pub fn validate_limits(env: &InterviewEnvelope) -> Result<(), InterviewError> {
@@ -89,6 +182,7 @@ pub fn initialize_context(threshold: u32, source: &str) -> InterviewEnvelope {
             established_facts: vec![],
             current_ambiguity: 10000,
             ambiguity_floor: 0,
+            weighted_ambiguity: None,
             topology: None,
             state_revision: 0,
             auto_answered_rounds: 0,
@@ -153,6 +247,9 @@ pub fn apply_round_result(
     }
     r.score = Some(score);
     r.lifecycle = "scored".into();
+    if r.auto_answered {
+        env.state.auto_answered_rounds += 1;
+    }
     env.state.state_revision += 1;
     Ok(())
 }
@@ -166,6 +263,7 @@ mod tests {
             &mut e,
             Topology {
                 components: vec!["a".into()],
+                ..Topology::default()
             },
             0,
         )
@@ -174,7 +272,8 @@ mod tests {
             confirm_topology(
                 &mut e,
                 Topology {
-                    components: vec!["b".into()]
+                    components: vec!["b".into()],
+                    ..Topology::default()
                 },
                 0
             )
@@ -189,8 +288,7 @@ mod tests {
                 id: format!("r{i}"),
                 question_id: "q".into(),
                 lifecycle: "answered".into(),
-                answer: None,
-                score: None,
+                ..Round::default()
             })
             .collect();
         assert!(validate_limits(&e).is_err());

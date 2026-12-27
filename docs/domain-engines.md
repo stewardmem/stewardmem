@@ -149,16 +149,22 @@ ambiguous it still is:
   6000 / 3000 breaks).
 - **Drafts** (`crates/brain-interview-core/src/draft.rs`): `DraftStore::{create, update, get}` with
   revision CAS (`DI_DRAFT_REVISION_CONFLICT`), missing drafts
-  (`DI_DRAFT_NOT_FOUND`), and a 1-hour TTL (`expires_at = now + 3600`,
-  `DI_DRAFT_EXPIRED`).
+  (`DI_DRAFT_NOT_FOUND`), a lifetime of `DRAFT_TTL_SECS` (one hour,
+  `DI_DRAFT_EXPIRED`), and a quota of `MAX_DRAFTS`
+  (`DI_DRAFT_STORAGE_QUOTA`).
+- **Receipts** (`crates/brain-interview-core/src/receipt.rs`): `verify` reads
+  the receipt of a stored envelope and refuses it as `DI_RECEIPT_MALFORMED`,
+  `DI_RECEIPT_MISSING` or `DI_RECEIPT_CHECKSUM_MISMATCH`.
 - **Repair is a mode, not a fork** (`crates/brain-interview-core/src/repair.rs`): the same `DI_*`
   conflict vocabulary, the same revision CAS, the same floor govern the
   repair path exactly as the answering path.
-- **Recorder, payloads, inspection**: `recorder::verify_and_apply`
-  refuses past 3 auto-answered rounds; `payload::{parse_question,
-  parse_answer, parse_result}` are `deny_unknown_fields` parses with
-  `DI_INVALID_*_JSON` refusals; `inspect::{summary, pending}` are
-  deterministic, digest-pinned reads.
+- **Recorder, payloads, inspection**: after 3 auto-answered rounds in a row
+  `recorder::verify_and_apply` refuses a fourth until the user answers one;
+  `payload::{parse_question, parse_answer, parse_result}` are
+  `deny_unknown_fields` parses with `DI_INVALID_*_JSON` refusals;
+  `inspect::{summary, pending, topology, triggers, floor}` are deterministic,
+  digest-pinned reads, the last three bounded to 16 KiB
+  (`DI_OUTPUT_LIMIT_EXCEEDED`).
 
 **What it proves.** That no answer, score, topology, or draft lands
 without winning its revision race, and that reported ambiguity cannot
@@ -186,10 +192,17 @@ cargo test --features bench --lib service::chat_interview::
 ```
 
 **Honest limits.** Hard output caps in `validate_limits`
-(`crates/brain-interview-core/src/state.rs:68-81`): serialized envelope over 24 KiB or more than
+(`crates/brain-interview-core/src/state.rs:161-174`): serialized envelope over 24 KiB or more than
 64 rounds refuses with `DI_OUTPUT_LIMIT_EXCEEDED`. The recorder's
 auto-answer ceiling (3) is a tripwire, not a policy argument. Payloads
 are shape-checked, never semantically checked.
+
+The oracles in `crates/brain-interview-core/tests/oracle/` are read-only
+copies from the source engine, named with their commit and license in the
+folder's `README.md`. The source engine also has the views `recent-scored`,
+`round` and `facts` and pages its lists with cursors; no suite there tests
+them, so this crate does not have them and `Page::cursor` is always empty.
+Nothing in the kernel writes a trigger, a component score or a receipt yet.
 
 ## brain-evidence-core (`crates/brain-evidence-core`, 1.29.0)
 

@@ -258,7 +258,7 @@ pub fn answer(
             question_id: question_digest.into(),
             lifecycle: "answered".into(),
             answer: Some(text.into()),
-            score: None,
+            ..Round::default()
         },
         expected,
     )?;
