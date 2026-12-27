@@ -2044,14 +2044,17 @@ paths:
         (citations), `delta`* (incremental text; `replace` marks a wholesale
         revision), exactly one terminal `final` (additively carrying the
         typed answer: `abstain` and `claims:[{text, cites}]` — what the
-        model asserted, verbatim; when the tier sent no claims and did not
-        abstain, `claims` are the kernel's, one per sentence, cited where
-        the memory carries the sentence, and `claimsDerived` is true),
+        model asserted, verbatim; unless it abstained, one claim of the
+        kernel's follows for every sentence of the answer that none of them
+        covers, cited where the memory carries the sentence, and
+        `claimsDerived` is true when there is one),
         then exactly one `support`
-        (`{cited, uncited, unknown_refs, decision}` — the kernel's
-        cite-or-abstain verdict, pure index arithmetic over the hits the
-        kernel sent: supported · partial · unsupported · abstained ·
-        degraded), or `error`. When grounding found nothing (zero hits,
+        (`{cited, uncited, unknown_refs, quoted, paraphrase, carried,
+        decision}` — the kernel's cite-or-abstain verdict, pure index
+        arithmetic over the hits the kernel sent: supported · partial ·
+        unsupported · abstained · degraded; `carried` counts the claims the
+        cited memory carries, and at zero nothing of the answer is from
+        memory), or `error`. When grounding found nothing (zero hits,
         whatever the decision), the kernel answers deterministically
         WITHOUT calling the model: `final`
         carries `abstain:true` and the plain notice, `support` names

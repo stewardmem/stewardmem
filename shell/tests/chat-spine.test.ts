@@ -66,7 +66,7 @@ const SUPPORT_FRAME = (decision = 'partial', extra: Record<string, unknown> = {}
 
 /** The 22A shape: the additive counts ride the verdict. */
 const TYPED_SUPPORT_FRAME = (decision = 'partial') =>
-	SUPPORT_FRAME(decision, { quoted: 1, paraphrase: 0 });
+	SUPPORT_FRAME(decision, { quoted: 1, paraphrase: 0, carried: 1 });
 
 const ERROR_FRAME = (code: string, message?: string) =>
 	`event: error\ndata: ${JSON.stringify(
@@ -352,6 +352,7 @@ describe('the SSE parser', () => {
 			unknownRefs: 0,
 			quoted: null,
 			paraphrase: null,
+			carried: null,
 			decision: 'unsupported'
 		});
 		expect(parser.terminalOverflow, 'the contract trailing frame is NOT overflow').toBe(0);
@@ -411,6 +412,7 @@ describe('the SSE parser', () => {
 			unknownRefs: 0,
 			quoted: null,
 			paraphrase: null,
+			carried: null,
 			decision: 'abstained'
 		});
 	});
@@ -427,6 +429,7 @@ describe('the SSE parser', () => {
 			unknownRefs: 0,
 			quoted: 1,
 			paraphrase: 0,
+			carried: 1,
 			decision: 'supported'
 		});
 		// A PRESENT but unlawful count is a malformed frame, never a silent
@@ -438,6 +441,9 @@ describe('the SSE parser', () => {
 			'\n\n';
 		strict.push(TYPED_FINAL_FRAME + badFrame);
 		expect(strict.malformed, 'a present-but-unlawful count is malformed').toBe(1);
+		const carriedStrict = mod.createSpineParser();
+		carriedStrict.push(TYPED_FINAL_FRAME + SUPPORT_FRAME('partial', { carried: -1 }));
+		expect(carriedStrict.malformed, 'an unlawful carried count is malformed').toBe(1);
 	});
 });
 
@@ -1381,7 +1387,11 @@ describe('the envelope law', () => {
 		// the form files a proposal there and says so, 2 keys × five locales
 		// → 1_898_170 (+555), measured on two builds. Named act, midpoint
 		// moves.
-		const R0_BASELINE = 1_898_170;
+		// 2026-12-27, an answer nothing in memory backs waits behind a closed
+		// card, and a sentence memory does not carry is dimmed where it stands,
+		// 2 keys × five locales → 1_899_891 (+1,721), measured on two builds.
+		// Named act, midpoint moves.
+		const R0_BASELINE = 1_899_891;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

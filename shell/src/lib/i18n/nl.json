@@ -596,6 +596,8 @@
   "chat.claims.expand": "claimregister tonen",
   "chat.claims.collapse": "claimregister verbergen",
   "chat.answer.abstained_title": "Geen antwoord uit je geheugen.",
+  "chat.answer.unbacked": "Er is een antwoord geschreven, maar niets in je geheugen onderbouwt het.",
+  "chat.answer.unbacked_open": "Wat er is geschreven, niet uit je geheugen",
   "chat.actions.copy": "Kopieer",
   "chat.actions.copied": "Gekopieerd",
   "chat.actions.branch": "Vertak naar een nieuwe chat",

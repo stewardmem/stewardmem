@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.stubGlobal('__TAURI_INTERNALS__', {});
 
 const asked: SpineRequest[] = [];
+let carried: number | null = null;
 vi.mock('../src/lib/chat/spine.js', async (original) => ({
 	...(await original<object>()),
 	turnSpine: (request: SpineRequest, handlers: SpineHandlers) => {
@@ -52,6 +53,7 @@ vi.mock('../src/lib/chat/spine.js', async (original) => ({
 			abstain: null,
 			claims: null
 		} as never);
+		if (carried !== null) handlers.onSupport({ carried, decision: 'partial' } as never);
 		return { abort: () => {}, done: Promise.resolve() };
 	}
 }));
@@ -68,6 +70,7 @@ beforeEach(() => {
 	talk.stopTalk();
 	invoked.length = 0;
 	asked.length = 0;
+	carried = null;
 	available = true;
 	listener = null;
 });
@@ -95,6 +98,23 @@ test('a spoken question is asked, its answer read aloud, and Talk listens again'
 	expect(screen.queryByTestId('chat-talk-failure')).toBeNull();
 	expect(screen.getByTestId('chat-talk').getAttribute('aria-pressed')).toBe('false');
 	expect(screen.getAllByTestId('chat-turn')).toHaveLength(1);
+});
+
+test('an answer memory does not carry is not read aloud, nor is the one before it', async () => {
+	let runs = 0;
+	script = (say) => {
+		runs += 1;
+		if (runs === 2) carried = 0;
+		if (runs <= 2) say({ event: 'final', text: 'What did I write?' });
+		else say({ event: 'error', code: 'no_speech' });
+	};
+	render(Page);
+	await userEvent.click(await screen.findByTestId('chat-talk'));
+	await waitFor(() => expect(calls('speak')).toHaveLength(2));
+	expect(calls('speak').map((call) => call.args?.text)).toEqual([
+		'You wrote that coffee helps.',
+		'No answer from your memory.'
+	]);
 });
 
 test('the composer shows what is heard, and the button ends Talk', async () => {

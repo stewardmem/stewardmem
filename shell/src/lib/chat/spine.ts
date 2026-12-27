@@ -103,6 +103,7 @@ export interface SpineSupport {
 	readonly unknownRefs: number;
 	readonly quoted: number | null;
 	readonly paraphrase: number | null;
+	readonly carried: number | null;
 	readonly decision: SpineSupportDecision;
 }
 
@@ -136,6 +137,7 @@ export type SpineEvent =
 				unknownRefs: number;
 				quoted: number | null;
 				paraphrase: number | null;
+				carried: number | null;
 				decision: SpineSupportDecision;
 		  }
 	| { kind: 'error'; code: string; message: string | null; shortfallTokens: number | null }
@@ -309,12 +311,14 @@ function parsePayload(eventName: string, data: string): SpineEvent | null {
 			};
 			const quoted = additiveCount(record['quoted']);
 			const paraphrase = additiveCount(record['paraphrase']);
+			const carried = additiveCount(record['carried']);
 			if (
 				!isCount(cited) ||
 				!isCount(uncited) ||
 				!isCount(unknownRefs) ||
 				quoted === undefined ||
-				paraphrase === undefined
+				paraphrase === undefined ||
+				carried === undefined
 			)
 				return null;
 			if (typeof decision !== 'string' || !SUPPORT_DECISIONS.includes(decision as SpineSupportDecision))
@@ -326,6 +330,7 @@ function parsePayload(eventName: string, data: string): SpineEvent | null {
 				unknownRefs,
 				quoted,
 				paraphrase,
+				carried,
 				decision: decision as SpineSupportDecision
 			};
 		}
@@ -646,6 +651,7 @@ export interface SpineSupportEvent {
 	/** Additive (22A): `null` on a pre-22A kernel. */
 	readonly quoted: number | null;
 	readonly paraphrase: number | null;
+	readonly carried: number | null;
 	readonly decision: SpineSupportDecision;
 }
 
@@ -813,6 +819,7 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 						unknownRefs: event.unknownRefs,
 						quoted: event.quoted,
 						paraphrase: event.paraphrase,
+						carried: event.carried,
 						decision: event.decision
 					});
 					return false;

@@ -596,6 +596,8 @@
   "chat.claims.expand": "Belegaufzeichnung anzeigen",
   "chat.claims.collapse": "Belegaufzeichnung ausblenden",
   "chat.answer.abstained_title": "Keine Antwort aus Ihrem Memory.",
+  "chat.answer.unbacked": "Es wurde eine Antwort geschrieben, aber nichts in Ihrem Memory belegt sie.",
+  "chat.answer.unbacked_open": "Was geschrieben wurde, nicht aus Ihrem Memory",
   "chat.actions.copy": "Kopieren",
   "chat.actions.copied": "Kopiert",
   "chat.actions.branch": "In einen neuen Chat abzweigen",

@@ -8,10 +8,12 @@
 	import { getLocale } from '$paraglide/runtime.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
+	import AbstainCard from '#lib/components/chat/AbstainCard.svelte';
 	import Markdown from '#lib/components/chat/Markdown.svelte';
 	import TrailingPane from '#lib/components/TrailingPane.svelte';
 	import { ArrowUpIcon, SquareIcon } from '#lib/icons.js';
 	import { turnSpine, type SpineSupportDecision, type SpineTurn } from '#lib/chat/spine.js';
+	import { isUnbacked } from '#lib/chat/turn.js';
 	import { closeSideChat } from '#lib/shell/side-chat.svelte.js';
 
 	let { session, context }: { session: string; context: string } = $props();
@@ -21,6 +23,7 @@
 		readonly query: string;
 		text: string;
 		support: SpineSupportDecision | null;
+		carried: number | null;
 		failed: boolean;
 	}
 
@@ -45,7 +48,7 @@
 		if (query.length === 0 || active !== null) return;
 		draft = '';
 		const id = nextId++;
-		exchanges = [...exchanges, { id, query, text: '', support: null, failed: false }];
+		exchanges = [...exchanges, { id, query, text: '', support: null, carried: null, failed: false }];
 		let text = '';
 		const fail = () => patch(id, { failed: true });
 		const turn = turnSpine(
@@ -57,7 +60,7 @@
 					patch(id, { text });
 				},
 				onFinal: (final) => patch(id, { text: final.text }),
-				onSupport: (support) => patch(id, { support: support.decision }),
+				onSupport: ({ decision, carried }) => patch(id, { support: decision, carried }),
 				onStreamError: fail,
 				onRefusal: fail,
 				onTransportFault: fail,
@@ -97,7 +100,9 @@
 		{#each exchanges as exchange (exchange.id)}
 			<div class="grid gap-2" data-testid="side-chat-exchange">
 				<p class="justify-self-end rounded-2xl bg-surface-2 px-3 py-1.5 text-sm">{exchange.query}</p>
-				{#if exchange.text.length > 0}
+				{#if isUnbacked(exchange.support, exchange.carried)}
+					<AbstainCard text={exchange.text} unbacked />
+				{:else if exchange.text.length > 0}
 					<Markdown md={exchange.text} streaming={active !== null && exchange.support === null && !exchange.failed} />
 				{/if}
 				{#if exchange.failed}

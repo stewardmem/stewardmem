@@ -596,6 +596,8 @@
   "chat.claims.expand": "mostrar el registro de afirmaciones",
   "chat.claims.collapse": "ocultar el registro de afirmaciones",
   "chat.answer.abstained_title": "Sin respuesta de tu memoria.",
+  "chat.answer.unbacked": "Se escribió una respuesta, pero nada en tu memoria la respalda.",
+  "chat.answer.unbacked_open": "Lo que se escribió, no viene de tu memoria",
   "chat.actions.copy": "Copiar",
   "chat.actions.copied": "Copiado",
   "chat.actions.branch": "Ramificar en un chat nuevo",

@@ -596,6 +596,8 @@
   "chat.claims.expand": "show the claim record",
   "chat.claims.collapse": "hide the claim record",
   "chat.answer.abstained_title": "No answer from your memory.",
+  "chat.answer.unbacked": "An answer was written, but nothing in your memory backs it.",
+  "chat.answer.unbacked_open": "What was written, not from your memory",
   "chat.actions.copy": "Copy",
   "chat.actions.copied": "Copied",
   "chat.actions.branch": "Branch into a new chat",

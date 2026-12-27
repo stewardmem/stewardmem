@@ -64,6 +64,7 @@ export type SupportLabel = 'supported' | 'partial' | 'unsupported' | 'abstained'
 export interface SupportCounts {
 	readonly quoted: number | null;
 	readonly paraphrase: number | null;
+	readonly carried: number | null;
 }
 
 /** One sentence-level claim from the typed final (the model's sentence and
@@ -96,6 +97,7 @@ export type TurnRendering =
 			 * replay OMITS (never zeroes) what the store never held. */
 			quoted: number | null;
 			paraphrase: number | null;
+			carried: number | null;
 		  }
 	| { kind: 'streaming'; query: string; text: string; passages: Passage[] }
 	| {
@@ -241,7 +243,8 @@ export function generatedFromFinal(
 		claims: final.claims,
 		support: null,
 		quoted: counts?.quoted ?? null,
-		paraphrase: counts?.paraphrase ?? null
+		paraphrase: counts?.paraphrase ?? null,
+		carried: counts?.carried ?? null
 	};
 }
 
@@ -259,8 +262,13 @@ export function withSupportLabel(
 		...rendering,
 		support: label,
 		quoted: counts?.quoted ?? null,
-		paraphrase: counts?.paraphrase ?? null
+		paraphrase: counts?.paraphrase ?? null,
+		carried: counts?.carried ?? null
 	};
+}
+
+export function isUnbacked(support: SupportLabel | null, carried: number | null): boolean {
+	return support === 'unsupported' || (carried === 0 && support !== 'abstained');
 }
 
 /** Parse a stored verdict name (the replay wire / the DB's vocabulary).

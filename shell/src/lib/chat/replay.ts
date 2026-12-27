@@ -122,6 +122,7 @@ export interface ReplayedTurn {
 		 * The pin is `replay_rows_omit_the_counts_never_zero`. */
 		quoted: null;
 		paraphrase: null;
+		carried: null;
 	};
 	/** The grounding passages, for the page's provenance block. */
 	readonly passages: Passage[];
@@ -164,7 +165,8 @@ export function replayTurns(turns: readonly StoredTurn[]): ReplayedTurn[] {
 				claims: null,
 				support: parseSupportLabel(turn.support),
 				quoted: null,
-				paraphrase: null
+				paraphrase: null,
+				carried: null
 			},
 			passages,
 			seq: turn.seq,

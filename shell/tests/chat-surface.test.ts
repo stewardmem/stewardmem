@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { shellRoot } from './fixtures';
+import { invoke } from '@tauri-apps/api/core';
 import { m } from '$paraglide/messages.js';
 
 /**
@@ -406,6 +407,78 @@ describe('CG-02 W-4 — the chip renders the tier word', () => {
 			document.querySelector('[data-trust]'),
 			'a citation with no tier must render no tier line — never an empty claim'
 		).toBeNull();
+	});
+});
+
+describe('an answer memory does not carry', () => {
+	const HITS = '{"decision":"ok","hits":[{"id":7,"title":"Gate law","score":0.91,"domain":"global","flagged":false}]}';
+	const turnOf = (text: string, claims: unknown[], support: Record<string, unknown>) => (): Response =>
+		new Response(
+			[
+				`event: grounding\ndata: ${HITS}\n\n`,
+				`event: final\ndata: ${JSON.stringify({ text, tier: 'on_device', turn: 1, inputTokens: 4, outputTokens: 2, abstain: false, claims })}\n\n`,
+				`event: support\ndata: ${JSON.stringify({ unknown_refs: 0, quoted: 0, paraphrase: 0, ...support })}\n\n`
+			].join(''),
+			{ status: 200, headers: { 'content-type': 'text/event-stream' } }
+		);
+	const verdictShown = () => waitFor(() => expect(screen.getByTestId('chat-support')).toBeTruthy());
+
+	test('an_unsupported_answer_waits_behind_a_closed_disclosure', async () => {
+		const claims = [{ text: 'Velmora.', cites: [] }];
+		await renderChat(ANSWERED, turnOf('Velmora.', claims, { cited: 0, uncited: 1, carried: 0, decision: 'unsupported' }));
+		await sendQuery();
+		await verdictShown();
+		const card = screen.getByTestId('chat-answer-abstained');
+		expect(within(card).getByText(m['chat.answer.abstained_title']())).toBeTruthy();
+		expect(within(card).getByText(m['chat.answer.unbacked']())).toBeTruthy();
+		const turn = screen.getByTestId('chat-turn');
+		expect(turn.textContent).not.toContain('Velmora');
+		expect(screen.queryByTestId('chat-answer')).toBeNull();
+		const open = within(card).getByTestId('chat-unbacked-open');
+		expect(open.getAttribute('aria-expanded')).toBe('false');
+		await userEvent.click(open);
+		expect(open.getAttribute('aria-expanded')).toBe('true');
+		expect(card.textContent).toContain('Velmora.');
+		await userEvent.click(open);
+		expect(turn.textContent).not.toContain('Velmora');
+	});
+
+	test('an_answer_with_nothing_carried_is_not_shown_and_not_offered_to_copy', async () => {
+		const claims = [{ text: 'It is good for you.', cites: [0] }];
+		await renderChat(ANSWERED, turnOf('It is good for you.', claims, { cited: 1, uncited: 0, paraphrase: 1, carried: 0, decision: 'partial' }));
+		await sendQuery();
+		await verdictShown();
+		expect(screen.getByTestId('chat-answer-abstained')).toBeTruthy();
+		await userEvent.click(screen.getByTestId('chat-unbacked-open'));
+		await userEvent.click(screen.getByTestId('chat-copy'));
+		const copied = vi.mocked(invoke).mock.calls.filter(([command]) => command === 'copy_text');
+		expect(copied.map(([, args]) => args)).toEqual([
+			{ text: m['chat.answer.abstained_title'](), html: null }
+		]);
+	});
+
+	test('a_partial_answer_dims_only_the_sentences_memory_does_not_carry', async () => {
+		const claims = [
+			{ text: 'Green tea is steamed.', cites: [0] },
+			{ text: 'It cures cancer.', cites: [] },
+			{ text: 'A thing the prose never said.', cites: [4] }
+		];
+		await renderChat(
+			ANSWERED,
+			turnOf('Green tea is **steamed**. It cures cancer.', claims.map((c, i) => (i === 0 ? { ...c, text: 'Green tea is **steamed**.' } : c)), {
+				cited: 1, uncited: 2, quoted: 1, carried: 1, decision: 'partial'
+			})
+		);
+		await sendQuery();
+		await verdictShown();
+		const sentences = screen.getAllByTestId('chat-sentence');
+		expect(sentences.map((s) => s.dataset.carried)).toEqual(['true', 'false']);
+		expect(sentences[0]!.querySelector('strong')?.textContent).toBe('steamed');
+		expect(within(sentences[0]!).queryByTestId('chat-unsupported-chip')).toBeNull();
+		expect(within(sentences[1]!).getByTestId('chat-unsupported-chip')).toBeTruthy();
+		const listed = screen.getByTestId('chat-claims-uncited');
+		expect(listed.textContent).toContain('A thing the prose never said.');
+		expect(listed.textContent).not.toContain('It cures cancer.');
 	});
 });
 

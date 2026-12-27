@@ -283,6 +283,7 @@ async fn a_zero_claim_answer_is_judged_by_its_sentences_not_labelled_supported()
         "one sentence carried, one invented: {support}"
     );
     assert_eq!(support["cited"].as_u64(), Some(1), "{support}");
+    assert_eq!(support["carried"].as_u64(), Some(1), "{support}");
     assert_eq!(support["uncited"].as_u64(), Some(1), "{support}");
 
     let final_event = event(&events, "final").expect("a final event");

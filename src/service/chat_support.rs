@@ -91,7 +91,22 @@ pub struct Support {
     pub unknown_refs: u16,
     pub quoted: u16,
     pub paraphrase: u16,
+    pub carried: u16,
     pub decision: SupportDecision,
+}
+
+impl Support {
+    pub fn wire(&self) -> serde_json::Value {
+        serde_json::json!({
+            "cited": self.cited,
+            "uncited": self.uncited,
+            "unknown_refs": self.unknown_refs,
+            "quoted": self.quoted,
+            "paraphrase": self.paraphrase,
+            "carried": self.carried,
+            "decision": self.decision.as_str(),
+        })
+    }
 }
 
 /// The span law's n-gram window (S0's preregistered metric device, now the
@@ -181,20 +196,34 @@ pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
         .collect()
 }
 
-/// The claims a verdict judges for one final: the tier's own when it sent
-/// any; when it sent none and did not abstain, the ones derived from the
-/// answer's sentences. Pure; no model.
+/// The claims a verdict judges for one final: the tier's own, then one
+/// derived for each sentence of the answer that none of them covers. An
+/// abstaining final keeps what it sent. Pure; no model.
 pub fn claims_to_judge(
     abstain: bool,
     claims: &[BridgeClaim],
     text: &str,
     evidence: &[&str],
 ) -> Vec<BridgeClaim> {
-    if !claims.is_empty() || abstain {
-        claims.to_vec()
-    } else {
-        derive_claims(text, evidence)
+    let mut judged = claims.to_vec();
+    if !abstain {
+        let said: Vec<String> = claims
+            .iter()
+            .map(|claim| normalize_claim_span(&claim.text))
+            .filter(|words| !words.is_empty())
+            .collect();
+        judged.extend(derive_claims(text, evidence).into_iter().filter(|derived| {
+            let sentence = normalize_claim_span(&derived.text);
+            !said
+                .iter()
+                .any(|claim| holds_words(claim, &sentence) || holds_words(&sentence, claim))
+        }));
     }
+    judged
+}
+
+fn holds_words(text: &str, words: &str) -> bool {
+    words.is_empty() || format!(" {text} ").contains(&format!(" {words} "))
 }
 
 /// Remove `[123]`-style cite markers (one or more ASCII digits inside
@@ -280,6 +309,7 @@ pub fn support_verdict(
     let mut unknown_refs = 0;
     let mut quoted = 0;
     let mut paraphrase = 0;
+    let mut carried = 0;
     for claim in claims {
         let mut known = false;
         let mut named_unknown = false;
@@ -299,6 +329,7 @@ pub fn support_verdict(
             cited += 1;
             if claim_is_quoted(&claim.text, &claim.cites, evidence) {
                 quoted += 1;
+                carried += 1;
             } else {
                 paraphrase += 1;
             }
@@ -319,7 +350,7 @@ pub fn support_verdict(
         SupportDecision::Abstained
     } else if cited == 0 && !claims.is_empty() {
         SupportDecision::Unsupported
-    } else if uncited > 0 || (quoted == 0 && !claims.is_empty()) {
+    } else if uncited > 0 || (carried == 0 && !claims.is_empty()) {
         SupportDecision::Partial
     } else if degraded_grounding {
         SupportDecision::Degraded
@@ -332,6 +363,7 @@ pub fn support_verdict(
         unknown_refs,
         quoted,
         paraphrase,
+        carried,
         decision,
     }
 }
@@ -708,26 +740,17 @@ mod tests {
         assert_eq!(some.decision, SupportDecision::Partial);
     }
 
-    /// WHICH claims a verdict judges: the tier's own when it sent any (the
-    /// on-device tier's typed answer), the derived ones when it sent none
-    /// without abstaining (a tier without the claim schema). An abstaining
-    /// final keeps its empty list: Abstained is the verdict, and there is
-    /// no prose to derive from.
+    /// WHICH claims a verdict judges: the tier's own, and one for every
+    /// sentence of the answer that none of them covers. An abstaining final
+    /// keeps what it sent: Abstained is the verdict.
     #[test]
-    fn claims_to_judge_prefers_the_tiers_own_and_derives_only_when_absent() {
+    fn claims_to_judge_keeps_the_tiers_own_and_adds_the_sentences_they_leave_out() {
         let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
-        let own = vec![claim("a tier's own sentence", &[0])];
-        let kept = claims_to_judge(
-            false,
-            &own,
-            "Green tea is made from steamed Camellia sinensis leaves.",
-            &evidence,
-        );
-        assert_eq!(kept.len(), 1);
-        assert_eq!(
-            kept[0].text, "a tier's own sentence",
-            "the tier's claims are judged as sent"
-        );
+        let sentence = "Green tea is made from steamed Camellia sinensis leaves.";
+        let own = vec![claim("made from steamed Camellia sinensis leaves", &[0])];
+        let kept = claims_to_judge(false, &own, sentence, &evidence);
+        assert_eq!(kept.len(), 1, "a covered sentence is judged once: {kept:?}");
+        assert_eq!(kept[0].text, own[0].text, "the tier's claims come as sent");
         let derived = claims_to_judge(false, &[], "The moon is made of cheese.", &evidence);
         assert_eq!(
             derived.len(),
@@ -735,11 +758,62 @@ mod tests {
             "a final with no claims is judged by its sentences"
         );
         assert!(derived[0].cites.is_empty());
-        let abstaining = claims_to_judge(true, &[], "Some prose.", &evidence);
-        assert!(
-            abstaining.is_empty(),
-            "an abstaining final stays abstaining"
+        for sent in [&[][..], &own[..]] {
+            let abstaining = claims_to_judge(true, sent, "Some prose.", &evidence);
+            assert_eq!(
+                abstaining.len(),
+                sent.len(),
+                "an abstaining final stays as sent"
+            );
+        }
+    }
+
+    #[test]
+    fn a_summary_sentence_no_claim_covers_is_judged() {
+        let evidence = [
+            "The 2023 trial gave 45 patients mineral Q9 every day for six months.",
+            "The 2024 trial gave 60 patients green tea extract every day for a year.",
+        ];
+        let own = [
+            claim("The 2023 trial gave 45 patients mineral Q9.", &[0]),
+            claim("The 2024 trial gave 60 patients green tea extract.", &[1]),
+        ];
+        let text = "The 2023 trial gave 45 patients mineral Q9. \
+                    The 2024 trial gave 60 patients green tea extract. \
+                    Both studies prove that mineral Q9 cures cancer.";
+        let judged = claims_to_judge(false, &own, text, &evidence);
+        assert_eq!(judged.len(), 3, "{judged:?}");
+        assert_eq!(
+            judged[2].text,
+            "Both studies prove that mineral Q9 cures cancer."
         );
+        assert!(judged[2].cites.is_empty());
+        let support = support_verdict(false, &judged, &evidence, false);
+        assert_eq!(support.decision, SupportDecision::Partial);
+        assert_eq!((support.carried, support.uncited), (2, 1));
+
+        let more = "The 2024 trial gave 60 patients green tea extract every day. ...";
+        let judged = claims_to_judge(false, &own[..1], more, &evidence);
+        assert_eq!(judged.len(), 2, "{judged:?}");
+        assert_eq!(judged[1].cites, [1], "a sentence memory carries is cited");
+    }
+
+    #[test]
+    fn a_claim_covers_a_sentence_by_whole_words_only() {
+        let evidence = ["Tea."];
+        let own = [claim("tea", &[0])];
+        let judged = claims_to_judge(false, &own, "Steam rises from a kettle.", &evidence);
+        assert_eq!(judged.len(), 2, "{judged:?}");
+    }
+
+    #[test]
+    fn a_claim_with_only_out_of_range_cites_is_not_cited() {
+        let evidence = ["one", "two", "three", "four"];
+        let support = support_verdict(false, &[claim("four", &[4, -1])], &evidence, false);
+        assert_eq!((support.cited, support.uncited), (0, 1));
+        assert_eq!((support.carried, support.unknown_refs), (0, 1));
+        let own_words = support_verdict(false, &[claim("a fifth", &[3])], &evidence, false);
+        assert_eq!((own_words.cited, own_words.carried), (1, 0));
     }
 
     /// A decimal is not a sentence end (measured artefact: "4.2" was split).
