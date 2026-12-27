@@ -845,6 +845,7 @@
   "settings.ingest.landed.pdf": "Gespeichert: {pages} Seiten gelesen, {added} Erinnerungen hinzugefügt.",
   "settings.ingest.landed.pdf.corrected": "Eine korrigierte Variante wurde daneben gespeichert.",
   "settings.ingest.landed.review": "Zu Ihrer Prüfung gespeichert.",
+  "settings.ingest.landed.review.unread": "Zu Ihrer Prüfung gespeichert, weil die App ihre Edition nicht erkennen konnte.",
   "settings.ingest.proposed": "Zur Prüfung eingereicht, {count} Vorschlag/Vorschläge, ID(s) {ids}. Nichts ist gespeichert, bis Sie freigeben.",
   "settings.ingest.proposed.corrected": "Korrigierte Variante: ID(s) {ids}.",
   "settings.ingest.refused": "Abgelehnt: {reason}",

@@ -845,6 +845,7 @@
   "settings.ingest.landed.pdf": "Opgeslagen: {pages} pagina's gelezen, {added} herinneringen toegevoegd.",
   "settings.ingest.landed.pdf.corrected": "Er is een gecorrigeerde variant naast opgeslagen.",
   "settings.ingest.landed.review": "Opgeslagen voor jouw beoordeling.",
+  "settings.ingest.landed.review.unread": "Opgeslagen voor jouw beoordeling, omdat de app niet kon zien welke editie dit is.",
   "settings.ingest.proposed": "Ter beoordeling ingediend, {count} voorstel/voorstellen, id('s) {ids}. Niets wordt opgeslagen totdat je goedkeurt.",
   "settings.ingest.proposed.corrected": "Gecorrigeerde variant: id('s) {ids}.",
   "settings.ingest.refused": "Geweigerd: {reason}",

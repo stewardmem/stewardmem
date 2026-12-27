@@ -845,6 +845,7 @@
   "settings.ingest.landed.pdf": "Stored: {pages} pages read, {added} memories added.",
   "settings.ingest.landed.pdf.corrected": "A corrected variant was stored alongside.",
   "settings.ingest.landed.review": "Saved for your review.",
+  "settings.ingest.landed.review.unread": "Saved for your review, because the app could not tell which edition it is.",
   "settings.ingest.proposed": "Filed for review, {count} proposal(s), id(s) {ids}. Nothing is stored until you approve.",
   "settings.ingest.proposed.corrected": "Corrected variant: id(s) {ids}.",
   "settings.ingest.refused": "Refused: {reason}",

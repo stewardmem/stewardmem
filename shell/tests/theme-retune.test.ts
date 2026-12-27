@@ -783,6 +783,7 @@ const TEXT_AUDIT: Readonly<Record<string, AuditRow>> = {
 	'settings.ingest.landed.pdf': 'law',
 	'settings.ingest.landed.pdf.corrected': 'law',
 	'settings.ingest.landed.review': 'law',
+	'settings.ingest.landed.review.unread': 'law',
 	'settings.ingest.proposed': 'law',
 	'settings.ingest.proposed.corrected': 'law',
 	'settings.ingest.refused': 'law',

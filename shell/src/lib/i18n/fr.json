@@ -845,6 +845,7 @@
   "settings.ingest.landed.pdf": "Stocké : {pages} pages lues, {added} mémoires ajoutées.",
   "settings.ingest.landed.pdf.corrected": "Une variante corrigée a été stockée à côté.",
   "settings.ingest.landed.review": "Enregistré pour votre relecture.",
+  "settings.ingest.landed.review.unread": "Enregistré pour votre relecture, car l’app n’a pas pu savoir de quelle édition il s’agit.",
   "settings.ingest.proposed": "Déposé pour révision, {count} proposition(s), id(s) {ids}. Rien n'est stocké avant votre approbation.",
   "settings.ingest.proposed.corrected": "Variante corrigée : id(s) {ids}.",
   "settings.ingest.refused": "Refusé : {reason}",

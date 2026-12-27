@@ -58,13 +58,16 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 /** The Tauri core: only the wire diagnosis and the token read. */
 let wireStatusKind: string = 'unknown';
-let channel: 'direct' | 'mas' = 'direct';
+let channel: string | null = 'direct';
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		if (command === 'kernel_wire_status') return { kind: wireStatusKind };
 		if (command === 'kernel_proven') return true;
-		if (command === 'build_channel') return channel;
+		if (command === 'build_channel') {
+			if (channel === null) throw new Error('the core did not answer');
+			return channel;
+		}
 		if (command === 'kernel_token') return 'ingest-section-test-token';
 		throw new Error(`unexpected command ${command}`);
 	})
@@ -199,6 +202,67 @@ describe('the ingest surface', () => {
 
 			await user.selectOptions(screen.getByTestId('settings-ingest-kind'), 'pdf');
 			expect(screen.getByTestId('settings-ingest-note').textContent).not.toMatch(/On this edition/);
+		} finally {
+			delete tauriWindow.__TAURI_INTERNALS__;
+		}
+	});
+
+	test.each([
+		['the edition call rejects', null],
+		['the edition call gives an unexpected answer', 'testflight']
+	])('an_unreadable_edition_waits_in_review_and_says_why: %s', async (_case, answer) => {
+		channel = answer;
+		const user = userEvent.setup();
+		const sent: { path: string; body: Record<string, unknown> }[] = [];
+		stubFetch(async (url, request) => {
+			sent.push({ path: new URL(url).pathname, body: await request.json() });
+			return jsonResponse({ id: 5, status: 'pending' });
+		});
+		tauriWindow.__TAURI_INTERNALS__ = {};
+		try {
+			render(IngestSection);
+			await vi.waitFor(() =>
+				expect(screen.getByTestId('settings-ingest-note').textContent).toMatch(/waits in Review/)
+			);
+			setValue('settings-ingest-text', 'one fact');
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			const filed = await screen.findByTestId('settings-ingest-proposed');
+			expect(filed.textContent).toBe(
+				'Saved for your review, because the app could not tell which edition it is.'
+			);
+			expect(screen.queryByTestId('settings-ingest-outcome')).toBeNull();
+
+			await user.selectOptions(screen.getByTestId('settings-ingest-kind'), 'markdown');
+			setValue('settings-ingest-markdown', '# Notes\n\ntyped by hand');
+			setValue('settings-ingest-title', 'My notes');
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			await vi.waitFor(() => expect(sent.length).toBe(2));
+
+			const why = 'The app could not read its edition, so this text waits in Review.';
+			expect(sent).toEqual([
+				{
+					path: '/ingest/proposal',
+					body: { content: 'one fact', kind: 'fact', source_prompt: why }
+				},
+				{
+					path: '/ingest/proposal',
+					body: {
+						content: '# Notes\n\ntyped by hand',
+						kind: 'fact',
+						title: 'My notes',
+						source_prompt: why
+					}
+				}
+			]);
+
+			await vi.waitFor(() =>
+				expect(screen.getByTestId('settings-ingest-submit').hasAttribute('disabled')).toBe(false)
+			);
+			setValue('settings-ingest-markdown', 'x'.repeat(10_001));
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			const refusal = await screen.findByTestId('settings-ingest-refusal');
+			expect(refusal.textContent).toContain('10 kB');
+			expect(sent.length, 'a refused text goes nowhere').toBe(2);
 		} finally {
 			delete tauriWindow.__TAURI_INTERNALS__;
 		}

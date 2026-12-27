@@ -9,8 +9,10 @@
  * memory typed into a webview enters the store the same way one captured
  * from a channel does — through Review.
  *
- * The request carries `content`, `kind` and, for a document, its `title`,
- * and nothing else. The outcome is
+ * The request carries `content`, `kind`, for a document its `title`, and
+ * the reason when a text waits because the edition could not be read. The
+ * reason goes in `source_prompt`: `source` would label the approved memory
+ * as imported. The outcome is
  * named: `filed` with the proposal's id, a `refused` with the kernel's
  * status, `offline` for the wire fault, or `malformed` for an answer this
  * module cannot prove — never a silent success.
@@ -25,6 +27,8 @@ import type { WireFault } from '#lib/api/client.js';
 export type ProposalKind = 'fact' | 'procedure';
 
 export const PROPOSAL_CONTENT_MAX = 10000;
+export const EDITION_UNREAD =
+	'The app could not read its edition, so this text waits in Review.';
 
 export type ProposeOutcome =
 	| { readonly kind: 'filed'; readonly id: number }
@@ -36,11 +40,17 @@ export type ProposeOutcome =
 export async function proposeMemory(
 	content: string,
 	kind: ProposalKind,
-	title = ''
+	title = '',
+	reason = ''
 ): Promise<ProposeOutcome> {
 	try {
 		const result = await client.POST('/ingest/proposal', {
-			body: { content, kind, ...(title !== '' ? { title } : {}) }
+			body: {
+				content,
+				kind,
+				...(title !== '' ? { title } : {}),
+				...(reason !== '' ? { source_prompt: reason } : {})
+			}
 		});
 		if (namedError(result.error).code === NOT_READY) return { kind: 'notReady' };
 		if (result.response.status !== 200) {

@@ -845,6 +845,7 @@
   "settings.ingest.landed.pdf": "Guardado: {pages} páginas leídas, {added} memorias añadidas.",
   "settings.ingest.landed.pdf.corrected": "Una variante corregida se guardó junto a ella.",
   "settings.ingest.landed.review": "Guardado para tu revisión.",
+  "settings.ingest.landed.review.unread": "Guardado para tu revisión, porque la app no ha podido saber qué edición es.",
   "settings.ingest.proposed": "Presentado a revisión, {count} propuesta(s), id(s) {ids}. Nada queda guardado hasta que apruebes.",
   "settings.ingest.proposed.corrected": "Variante corregida: id(s) {ids}.",
   "settings.ingest.refused": "Rechazado: {reason}",

@@ -1391,7 +1391,11 @@ describe('the envelope law', () => {
 		// card, and a sentence memory does not carry is dimmed where it stands,
 		// 2 keys × five locales → 1_899_891 (+1,721), measured on two builds.
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_899_891;
+		// 2026-12-27, when the app cannot read its edition, text typed by hand
+		// waits in Review and the form says why, 1 key × five locales
+		// → 1_900_630 (+739), measured on two builds. Named act, midpoint
+		// moves.
+		const R0_BASELINE = 1_900_630;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
