@@ -41,6 +41,7 @@
 //! - `consent_registry.subject_hash` → keyed by the re-hashed subject, no
 //!   FK, no dependents.
 
+use crate::service::chat_interview::SESSION_OF;
 use std::collections::HashSet;
 
 use super::DsarError;
@@ -202,8 +203,7 @@ pub(crate) fn subject_runs(
     let sql = format!(
         "SELECT id FROM workflow_runs WHERE state_json LIKE ?2 ESCAPE '\\'
          UNION SELECT id FROM workflow_runs WHERE {} IN ({}) ORDER BY id",
-        crate::service::chat_interview::SESSION_OF,
-        CHATS.doomed,
+        SESSION_OF, CHATS.doomed,
     );
     let pattern = crate::workflow::kcs::like_contains_pattern(subject);
     let runs = tx
@@ -269,6 +269,15 @@ pub(crate) fn delete_run(
     // `dsar_sweep_takes_the_run_fk_children_delegations_and_channel_threads`.
     report.dependent_rows += tx.execute(
         "DELETE FROM delegations WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    // A chat's interview takes its decision traces with it: once the run is
+    // gone, nothing says whose they were.
+    report.dependent_rows += tx.execute(
+        &format!(
+            "DELETE FROM decision_run_traces WHERE run_id = ?1 AND EXISTS(
+                 SELECT 1 FROM workflow_runs WHERE id = ?1 AND ({SESSION_OF}) IS NOT NULL)"
+        ),
         rusqlite::params![run_id],
     )?;
     report.dependent_rows += tx.execute(

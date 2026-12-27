@@ -1470,5 +1470,18 @@ mod tests {
             )
         };
         assert_eq!(replay(trace).await, replay(9_999).await);
+
+        crate::service::chat_sessions::delete_session(
+            &mut f.state.pool.get().unwrap(),
+            &crate::service::chat_sessions::OwnerScope::unrestricted(),
+            "s-1",
+            "ana",
+        )
+        .expect("ana erases the chat");
+        assert_eq!(
+            read("bo", trace).await,
+            read("bo", 9_999).await,
+            "the trace goes with the interview: nothing is left to say whose it was"
+        );
     }
 }
