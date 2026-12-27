@@ -2056,7 +2056,9 @@ paths:
         cited memory carries: quoted, or with every content word in one
         sentence of a cited hit, no negation, and the same modals,
         comparatives and direction words on both sides. At zero nothing of
-        the answer is from memory. A claim that turns such a sentence keeps
+        the answer is from memory. A claim that shares six words in a row
+        with a hit and turns what it says (`did` for `did not`) is not
+        quoted. A claim that turns a sentence of memory keeps
         the verdict from `supported`, and `claims` repeats it with no cites.
         The stored verdict counts the quoted claims alone), or `error`. When grounding found nothing (zero hits,
         whatever the decision), the kernel answers deterministically

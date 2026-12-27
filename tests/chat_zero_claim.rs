@@ -95,9 +95,11 @@ def reply(line):
                               "inputTokens": 9, "outputTokens": 2,
                               "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
             return
-        if req.get("session", "").startswith(("words-", "turned-")):
-            said = ("Leaves steamed after picking preserve EGCG." if req["session"].startswith("words-")
-                    else "Leaves steamed before picking preserve EGCG.")
+        if req.get("session", "").startswith(("words-", "turned-", "flipped-")):
+            said = {"words": "Leaves steamed after picking preserve EGCG.",
+                    "turned": "Leaves steamed before picking preserve EGCG.",
+                    "flipped": "Green tea is not made from Camellia sinensis leaves that are steamed soon after picking."
+                    }[req["session"].split("-")[0]]
             print(json.dumps({"id": rid, "event": "final", "text": said, "abstain": False,
                               "claims": [{"text": said, "cites": [0]}],
                               "inputTokens": 9, "outputTokens": 9,
@@ -602,8 +604,13 @@ async fn a_claim_that_turns_memory_is_doubted_on_the_wire() {
     };
     let (_lock, _env) = StubBridgeEnv::set(stub);
     let state = app_with_memory(MEMORY).await;
-    for (session, generates) in [("turned-1", true), ("turned-2", false)] {
-        let events = post_turn(state.clone(), session, "When are the leaves steamed?").await;
+    for (session, question, generates) in [
+        ("turned-1", "When are the leaves steamed?", true),
+        ("turned-2", "When are the leaves steamed?", false),
+        ("flipped-1", "What is green tea made from?", true),
+        ("flipped-2", "What is green tea made from?", false),
+    ] {
+        let events = post_turn(state.clone(), session, question).await;
         assert_eq!(generated(&events), generates, "{session}");
         let support = event(&events, "support").expect("a support event");
         assert_eq!(support["carried"].as_u64(), Some(0), "{support}");
@@ -627,8 +634,15 @@ async fn a_stored_turn_keeps_the_verdict_it_was_shown_with() {
     };
     let (_lock, _env) = StubBridgeEnv::set(stub);
     let state = app_with_memory(MEMORY).await;
-    for session in ["words-1", "words-2", "turned-1", "plain-1"] {
-        let events = post_turn(state.clone(), session, "How are the leaves steamed?").await;
+    for (session, question, generates) in [
+        ("words-1", "How are the leaves steamed?", true),
+        ("words-2", "How are the leaves steamed?", false),
+        ("turned-1", "When are the leaves steamed?", true),
+        ("flipped-1", "What is green tea made from?", true),
+        ("plain-1", "What do the leaves preserve?", true),
+    ] {
+        let events = post_turn(state.clone(), session, question).await;
+        assert_eq!(generated(&events), generates, "{session}");
         let support = event(&events, "support").expect("a support event");
         let row: String = state
             .pool

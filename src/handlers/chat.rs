@@ -1322,6 +1322,11 @@ pub async fn chat_turn(
             &cascade_evidence_texts,
             false,
         );
+        let derived_claims = crate::service::chat_support::claims_to_show(
+            judged.abstained,
+            derived_claims,
+            &cascade_evidence_texts,
+        );
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -2105,6 +2110,23 @@ mod tests {
             store > bridge_call,
             "only a bridge-produced final is cached — the hit path never re-stores"
         );
+    }
+
+    #[test]
+    fn every_judged_answer_is_sent_with_its_turned_claims_doubted() {
+        let src = include_str!("chat.rs");
+        let served = &src[..src.find("#[cfg(test)]").expect("the tests start")];
+        let judged = served
+            .matches(concat!("chat_support::support_", "verdict("))
+            .count();
+        let declined = served
+            .matches(concat!("support_verdict(true, ", "&[], &[]"))
+            .count();
+        let doubted = served
+            .matches(concat!("chat_support::claims_", "to_show("))
+            .count();
+        assert_eq!((judged, declined), (4, 1), "cascade, cache, live, decline");
+        assert_eq!(doubted, judged - declined);
     }
 
     #[test]

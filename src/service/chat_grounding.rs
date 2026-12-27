@@ -1,3 +1,4 @@
+use super::chat_support::{holds_words, normalize_claim_span, shares_a_span, split_sentences};
 use std::collections::BTreeSet;
 
 pub const CAPTURE_PREFIX: &str = "Unanswered chat question (abstention capture for human review): ";
@@ -58,7 +59,7 @@ const NEGATOR_STEMS: &[&str] = &[
     "fail", "lack", "refus", "deny", "denie", "absen", "kein", "aucun", "ningun", "ningún",
 ];
 
-const QUALIFIERS: &[&str] = &[
+const HEDGES: &[&str] = &[
     "can",
     "could",
     "may",
@@ -122,6 +123,9 @@ const QUALIFIERS: &[&str] = &[
     "deben",
     "debería",
     "quizá",
+];
+
+const QUALIFIERS: &[&str] = &[
     "more",
     "most",
     "less",
@@ -255,30 +259,37 @@ const QUALIFIER_STEMS: &[&str] = &[
     "dismin",
 ];
 
+const CLAUSE_JOINS: &[&str] = &["and", "en", "und", "et", "y"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WordMatch {
     Apart,
     Turned,
     Carried,
+    Quoted,
 }
 
 struct Said {
     terms: BTreeSet<String>,
+    hedges: BTreeSet<String>,
     turns: BTreeSet<String>,
     negated: bool,
 }
 
 impl Said {
     fn of(text: &str) -> Self {
-        let (mut turns, mut negated) = (BTreeSet::new(), false);
+        let (mut hedges, mut turns, mut negated) = (BTreeSet::new(), BTreeSet::new(), false);
         for word in words(text) {
             negated |= negates(&word);
-            if qualifies(&word) {
+            if HEDGES.contains(&word.as_str()) {
+                hedges.insert(word);
+            } else if qualifies(&word) {
                 turns.insert(without_plural(word));
             }
         }
         Self {
             terms: content_terms(text),
+            hedges,
             turns,
             negated,
         }
@@ -291,8 +302,20 @@ impl Said {
             .collect()
     }
 
+    fn stands_as(&self, held: &Self) -> bool {
+        self.negated == held.negated && self.hedges == held.hedges
+    }
+
+    fn agrees(&self, held: &Self) -> bool {
+        self.stands_as(held) && self.turns == held.turns
+    }
+
+    fn shares(&self, held: &Self) -> usize {
+        self.subject().intersection(&held.subject()).count()
+    }
+
     fn found_in(&self, held: &Self) -> WordMatch {
-        let same = self.negated == held.negated && self.turns == held.turns;
+        let same = self.agrees(held);
         let subject = self.subject();
         if same && !self.negated && !self.terms.is_empty() && self.terms.is_subset(&held.terms) {
             WordMatch::Carried
@@ -309,16 +332,102 @@ fn negates(word: &str) -> bool {
 }
 
 fn qualifies(word: &str) -> bool {
-    QUALIFIERS.contains(&word) || QUALIFIER_STEMS.iter().any(|stem| word.starts_with(stem))
+    HEDGES.contains(&word)
+        || QUALIFIERS.contains(&word)
+        || QUALIFIER_STEMS.iter().any(|stem| word.starts_with(stem))
 }
 
 pub fn match_words(claim: &str, hit: &str) -> WordMatch {
     let said = Said::of(within_cap(claim));
-    super::chat_support::split_sentences(within_cap(hit))
+    passages(within_cap(hit))
         .iter()
-        .map(|sentence| said.found_in(&Said::of(sentence)))
+        .map(|(lead, sentence)| said.found_in(&Said::of(&format!("{lead} {sentence}"))))
         .max()
         .unwrap_or(WordMatch::Apart)
+}
+
+pub fn keeps_the_sense(quote: &str, hit: &str) -> bool {
+    let read = |text: &str| -> Vec<(Said, String)> {
+        passages(text)
+            .iter()
+            .flat_map(|(lead, sentence)| {
+                clauses(sentence)
+                    .into_iter()
+                    .map(move |clause| format!("{lead} {clause}"))
+            })
+            .map(|clause| (Said::of(&clause), normalize_claim_span(&clause)))
+            .collect()
+    };
+    let held = read(hit);
+    read(quote).into_iter().all(|(said, key)| {
+        let most = held.iter().map(|(one, _)| said.shares(one)).max();
+        let about = 2 * most.unwrap_or(0) > said.subject().len() || shares_a_span(&key, hit);
+        !about
+            || held
+                .iter()
+                .filter(|(one, _)| Some(said.shares(one)) == most)
+                .any(|(one, text)| match holds_words(text, &key) {
+                    true => said.stands_as(one),
+                    false => said.agrees(one),
+                })
+    })
+}
+
+fn clauses(sentence: &str) -> Vec<&str> {
+    let (mut out, mut from) = (Vec::new(), 0);
+    for (at, mark) in sentence.match_indices([',', ';']) {
+        let next = sentence[at + mark.len()..].split_whitespace().next();
+        if mark == ";" || next.is_some_and(|word| CLAUSE_JOINS.contains(&word)) {
+            out.push(&sentence[from..at]);
+            from = at + mark.len();
+        }
+    }
+    out.push(&sentence[from..]);
+    out
+}
+
+fn passages(text: &str) -> Vec<(String, String)> {
+    let mut parts = vec![(false, String::new())];
+    for line in text.lines() {
+        let entry = list_entry(line);
+        let listed = parts.last().is_some_and(|(listed, _)| *listed);
+        if entry.is_some() || (listed && line.trim().is_empty()) {
+            parts.push((entry.is_some(), String::new()));
+        }
+        if let Some((_, part)) = parts.last_mut() {
+            part.push_str(entry.unwrap_or(line));
+            part.push('\n');
+        }
+    }
+    let mut lead = String::new();
+    let mut out = Vec::new();
+    for (listed, part) in parts {
+        let sentences = split_sentences(&part);
+        let next = sentences
+            .last()
+            .filter(|last| !listed || last.ends_with(':'))
+            .cloned();
+        out.extend(sentences.into_iter().map(|sentence| match listed {
+            true => (lead.clone(), sentence),
+            false => (String::new(), sentence),
+        }));
+        lead = next.unwrap_or(lead);
+    }
+    out
+}
+
+fn list_entry(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    if number.len() < line.len() {
+        number
+            .strip_prefix(". ")
+            .or_else(|| number.strip_prefix(") "))
+    } else {
+        ["- ", "* ", "+ ", "• "]
+            .iter()
+            .find_map(|mark| line.strip_prefix(mark))
+    }
 }
 
 fn within_cap(text: &str) -> &str {
@@ -381,7 +490,7 @@ pub fn is_capture_record(content: &str) -> bool {
 }
 
 pub fn same_question(asked: &str, waiting: &str) -> bool {
-    let key = |text: &str| match super::chat_support::normalize_claim_span(text) {
+    let key = |text: &str| match normalize_claim_span(text) {
         words if words.is_empty() => text.trim().to_owned(),
         words => words,
     };

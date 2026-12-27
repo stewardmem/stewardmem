@@ -39,7 +39,7 @@
 //! `Unsupported` turns are STORED FLAGGED — visible, never silently an
 //! answer.
 
-use super::chat_grounding::{WordMatch, match_words};
+use super::chat_grounding::{WordMatch, keeps_the_sense, match_words};
 use crate::agentloop::bridge_afm::BridgeClaim;
 
 /// The verdict's wire vocabulary — snake_case, like the grounding
@@ -177,7 +177,8 @@ pub fn split_sentences(prose: &str) -> Vec<String> {
 /// becomes a claim. A sentence the evidence carries cites each hit whose
 /// text carries it; one it does not carry cites nothing, so the verdict
 /// sees it as uncited. The matcher is the shared span law, called verbatim:
-/// a derived claim is quoted exactly when cited. Pure; no model.
+/// a derived claim is quoted when cited, unless it turns the hit. Pure; no
+/// model.
 pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
     let evidence_norm: Vec<String> = evidence.iter().map(|e| normalize_claim_span(e)).collect();
     split_sentences(prose)
@@ -223,7 +224,7 @@ pub fn claims_to_judge(
     judged
 }
 
-fn holds_words(text: &str, words: &str) -> bool {
+pub(super) fn holds_words(text: &str, words: &str) -> bool {
     words.is_empty() || format!(" {text} ").contains(&format!(" {words} "))
 }
 
@@ -276,33 +277,26 @@ pub fn spans_verified(claim_norm: &str, evidence_norm: &str) -> bool {
 /// Two sufficient shapes, both pure text — the verbatim quote (the claim's
 /// normalized words, in sequence, inside the hit) or the shared six-word
 /// span (cascade's own law). A judge-derived cite satisfies the span arm
-/// by construction, which is why kernel-derived claims are quoted exactly
-/// when cited: the delegation no-op, pinned in cascade's suite.
+/// by construction. Shared words that turn what the hit says ("did" for
+/// "did not") are not a quote, whoever named the cite.
 pub fn claim_is_quoted(text: &str, cites: &[i64], evidence: &[&str]) -> bool {
-    let key = normalize_claim_span(text);
-    if key.is_empty() {
-        return false;
-    }
-    cites.iter().any(|&i| {
-        usize::try_from(i)
-            .ok()
-            .filter(|&u| u < evidence.len())
-            .is_some_and(|u| {
-                let ev = normalize_claim_span(evidence[u]);
-                ev.contains(&key) || spans_verified(&key, &ev)
-            })
-    })
+    cited_words(text, cites, evidence) == WordMatch::Quoted
 }
 
-pub fn claim_is_carried(text: &str, cites: &[i64], evidence: &[&str]) -> bool {
-    cited_words(text, cites, evidence) == WordMatch::Carried
+pub(super) fn shares_a_span(text: &str, hit: &str) -> bool {
+    let (said, held) = (normalize_claim_span(text), normalize_claim_span(hit));
+    !said.is_empty() && (held.contains(&said) || spans_verified(&said, &held))
 }
 
 fn cited_words(text: &str, cites: &[i64], evidence: &[&str]) -> WordMatch {
     cites
         .iter()
         .filter_map(|&index| evidence.get(usize::try_from(index).ok()?))
-        .map(|hit| match_words(text, hit))
+        .map(|hit| match shares_a_span(text, hit) {
+            true if keeps_the_sense(text, hit) => WordMatch::Quoted,
+            true => match_words(text, hit).max(WordMatch::Turned),
+            false => match_words(text, hit),
+        })
         .max()
         .unwrap_or(WordMatch::Apart)
 }
@@ -315,10 +309,7 @@ pub fn claims_to_show(
     if !abstain {
         let turned: Vec<BridgeClaim> = judged
             .iter()
-            .filter(|claim| {
-                !claim_is_quoted(&claim.text, &claim.cites, evidence)
-                    && cited_words(&claim.text, &claim.cites, evidence) == WordMatch::Turned
-            })
+            .filter(|claim| cited_words(&claim.text, &claim.cites, evidence) == WordMatch::Turned)
             .map(|claim| BridgeClaim {
                 text: claim.text.clone(),
                 cites: Vec::new(),
@@ -364,17 +355,11 @@ pub fn support_verdict(
         }
         if known {
             cited += 1;
-            if claim_is_quoted(&claim.text, &claim.cites, evidence) {
-                quoted += 1;
-                carried += 1;
-            } else {
-                paraphrase += 1;
-                match cited_words(&claim.text, &claim.cites, evidence) {
-                    WordMatch::Carried => carried += 1,
-                    WordMatch::Turned => turned += 1,
-                    WordMatch::Apart => {}
-                }
-            }
+            let found = cited_words(&claim.text, &claim.cites, evidence);
+            quoted += u16::from(found == WordMatch::Quoted);
+            paraphrase += u16::from(found != WordMatch::Quoted);
+            carried += u16::from(found >= WordMatch::Carried);
+            turned += u16::from(found == WordMatch::Turned);
         } else {
             uncited += 1;
         }
@@ -867,7 +852,7 @@ mod tests {
         Olive oil may slow the uptake of catechins.";
 
     fn carried_by_words(text: &str) -> bool {
-        claim_is_carried(text, &[0], &[ARTICLE])
+        match_words(text, ARTICLE) == WordMatch::Carried
     }
 
     #[test]
@@ -879,7 +864,8 @@ mod tests {
         ] {
             assert!(!claim_is_quoted(text, &[0], &[ARTICLE]), "{text}");
             assert!(carried_by_words(text), "{text}");
-            assert!(!claim_is_carried(text, &[1, -1], &[ARTICLE]), "{text}");
+            let elsewhere = cited_words(text, &[1, -1], &[ARTICLE]);
+            assert_eq!(elsewhere, WordMatch::Apart, "{text}");
             let own = [claim(text, &[0])];
             let support = support_verdict(false, &own, &[ARTICLE], false);
             assert_eq!((support.carried, support.quoted), (1, 0), "{text}");
@@ -964,7 +950,8 @@ mod tests {
                 "De olijfolie remmen de opname.",
             ),
         ] {
-            assert!(!claim_is_carried(turned, &[0], &[memory]), "{turned}");
+            let found = cited_words(turned, &[0], &[memory]);
+            assert_eq!(found, WordMatch::Turned, "{turned}");
             let alone = support_verdict(false, &[claim(turned, &[0])], &[memory], false);
             assert_eq!(alone.decision, SupportDecision::Partial, "{turned}");
             assert_eq!(alone.carried, 0, "{turned}");
@@ -978,6 +965,160 @@ mod tests {
             assert_eq!((shown[2].text.as_str(), shown[2].cites.len()), (turned, 0));
             let declined = claims_to_show(true, beside.to_vec(), &[memory, fact]);
             assert_eq!(declined.len(), 2, "a decline stays as sent");
+        }
+    }
+
+    #[test]
+    fn a_quote_that_turns_what_memory_says_is_not_a_quote() {
+        let trial = "The study did not prove a health benefit for older adults in this trial.";
+        let hoped = format!("{trial} A health benefit for older adults was the hope.");
+        for (memory, turned) in [
+            (
+                trial,
+                "The study did prove a health benefit for older adults.",
+            ),
+            (
+                trial,
+                "The study did prove a health benefit for older adults, doctors say.",
+            ),
+            (
+                hoped.as_str(),
+                "The study did prove a health benefit for older adults.",
+            ),
+            (
+                "The study did prove a health benefit for older adults.",
+                "The study did not prove a health benefit for older adults.",
+            ),
+            (
+                "The trial tested whether green tea extract raises blood EGCG in adults.",
+                "Green tea extract raises blood EGCG in adults.",
+            ),
+            (
+                "Olive oil may slow the uptake of EGCG in healthy adults.",
+                "Olive oil slows the uptake of EGCG in healthy adults.",
+            ),
+            (
+                "Olive oil slows the uptake of EGCG in healthy adults.",
+                "Olive oil may slow the uptake of EGCG in healthy adults.",
+            ),
+            (
+                "QRT increased the blood EGCG of sixteen healthy adults.",
+                "QRT decreased the blood EGCG of sixteen healthy adults.",
+            ),
+            (
+                "Take the green tea extract with olive oil before breakfast.",
+                "Take the green tea extract with olive oil after breakfast.",
+            ),
+            (
+                "Dit onderzoek heeft niet bewezen dat groene thee gezond is voor ouderen.",
+                "Dit onderzoek heeft bewezen dat groene thee gezond is voor ouderen.",
+            ),
+            (
+                "Green tea raises the blood EGCG of adults if it is taken with olive oil.",
+                "Green tea raises the blood EGCG of adults.",
+            ),
+            (
+                "Take the green tea extract thirty minutes before breakfast.",
+                "Take the green tea extract thirty minutes with breakfast.",
+            ),
+            (
+                "Do not:\n- boil the water.\n- steep the same tea leaves three times.",
+                "Steep the same tea leaves three times.",
+            ),
+            (
+                "Do not:\n\n1. boil the water\n2. steep the same tea leaves three times",
+                "Steep the same tea leaves three times.",
+            ),
+            (
+                "The press was glad, and the study did not prove a health benefit for older adults.",
+                "The study did prove a health benefit for older adults.",
+            ),
+            (
+                "Do not:\n- boil the water, and steep the same tea leaves three times",
+                "Steep the same tea leaves three times.",
+            ),
+            (
+                "Green tea was steamed, and olive oil did not help.",
+                "Green tea was steamed, and olive oil did help greatly.",
+            ),
+            (
+                trial,
+                "Doctors in Ghent, Bruges, Antwerp, Leuven and Hasselt say the study did prove a health benefit for older adults.",
+            ),
+            (
+                "- Never:\n  - steep the same tea leaves three times",
+                "Steep the same tea leaves three times.",
+            ),
+        ] {
+            let (said, held) = (normalize_claim_span(turned), normalize_claim_span(memory));
+            assert!(
+                spans_verified(&said, &held),
+                "six words are shared: {turned}"
+            );
+            assert!(!claim_is_quoted(turned, &[0], &[memory]), "{turned}");
+            let alone = support_verdict(false, &[claim(turned, &[0])], &[memory], false);
+            assert_eq!(alone.decision, SupportDecision::Partial, "{turned}");
+            assert_eq!(alone.stored, SupportDecision::Partial, "{turned}");
+            assert_eq!(
+                (alone.quoted, alone.paraphrase, alone.carried),
+                (0, 1, 0),
+                "{turned}"
+            );
+            let fact = "Green tea is made from steamed Camellia sinensis leaves.";
+            let beside = [claim(turned, &[0]), claim(fact, &[1])];
+            let mixed = support_verdict(false, &beside, &[memory, fact], false);
+            assert_eq!(mixed.decision, SupportDecision::Partial, "{turned}");
+            let shown = claims_to_show(false, beside.to_vec(), &[memory, fact]);
+            assert_eq!(shown.len(), 3, "{shown:?}");
+            assert_eq!((shown[2].text.as_str(), shown[2].cites.len()), (turned, 0));
+        }
+    }
+
+    #[test]
+    fn a_true_quote_stays_a_quote() {
+        let tips = "Tips for green tea:\n- Steep the leaves for two minutes\n- Do not boil the water\n- Use soft water after filtering it";
+        for (memory, quote) in [
+            (
+                "The study did not prove a health benefit for older adults.",
+                "The study did not prove a health benefit for older adults.",
+            ),
+            (
+                "The study did not prove a health benefit for older adults. The press said the study did prove a health benefit for older adults.",
+                "The study did not prove a health benefit for older adults.",
+            ),
+            (
+                "Green tea is steamed. The study did not prove a health benefit for older adults.",
+                "Green tea is steamed. The study did not prove a health benefit for older adults.",
+            ),
+            (
+                "In 2019 the study\ndid not prove a health benefit\nfor older adults.",
+                "The study did not prove a health benefit for older adults [1].",
+            ),
+            (
+                "QRT raised the blood EGCG of sixteen adults more than PRT did.",
+                "QRT raised the blood EGCG of sixteen adults.",
+            ),
+            (
+                "Iodised salt prevents goitre because iodine is essential for thyroid hormone synthesis, and goitre was endemic where the soil lacks iodine.",
+                "Iodine is essential for thyroid hormone synthesis.",
+            ),
+            (
+                "Raw honey crystallizes over time because its glucose separates from the water; gentle warming liquefies it without destroying the enzymes.",
+                "Raw honey crystallizes over time because its glucose separates from the water.",
+            ),
+            (
+                "A starter is fed a 1:1:1 ratio by weight of starter, flour, and water, and it doubles in 4 to 6 hours.",
+                "You feed your starter a 1:1:1 ratio by weight of starter, flour, and water.",
+            ),
+            (tips, "Steep the leaves for two minutes"),
+            (tips, "Do not boil the water."),
+            (tips, "Use soft water after filtering it."),
+            (tips, tips),
+        ] {
+            assert!(claim_is_quoted(quote, &[0], &[memory]), "{quote}");
+            let support = support_verdict(false, &[claim(quote, &[0])], &[memory], false);
+            assert_eq!(support.decision, SupportDecision::Supported, "{quote}");
+            assert_eq!((support.quoted, support.carried), (1, 1), "{quote}");
         }
     }
 
