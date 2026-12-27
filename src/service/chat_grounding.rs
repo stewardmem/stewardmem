@@ -8,20 +8,317 @@ const QUESTION_WORDS: &[&str] = &[
     "what", "which", "who", "whom", "whose", "when", "where", "why", "how",
 ];
 
-const NEGATIONS: &[&str] = &[
-    "no", "not", "never", "none", "nor", "neither", "nobody", "nothing", "nowhere", "without",
-    "cannot", "t", "geen", "niet", "nooit", "niemand", "niets", "noch", "zonder", "nicht", "kein",
-    "keine", "keinen", "keinem", "keiner", "keines", "nie", "niemals", "nichts", "ohne", "ne",
-    "pas", "non", "aucun", "aucune", "jamais", "rien", "ni", "sans", "nunca", "ningún", "ninguna",
-    "ninguno", "nada", "sin",
+const NEGATORS: &[&str] = &[
+    "no",
+    "not",
+    "never",
+    "none",
+    "nor",
+    "neither",
+    "nobody",
+    "nothing",
+    "nowhere",
+    "without",
+    "cannot",
+    "unable",
+    "hardly",
+    "barely",
+    "rarely",
+    "seldom",
+    "scarcely",
+    "t",
+    "geen",
+    "niet",
+    "nooit",
+    "niemand",
+    "niets",
+    "noch",
+    "zonder",
+    "nauwelijks",
+    "nicht",
+    "nie",
+    "niemals",
+    "nichts",
+    "ohne",
+    "kaum",
+    "ne",
+    "pas",
+    "non",
+    "jamais",
+    "rien",
+    "ni",
+    "sans",
+    "nunca",
+    "nada",
+    "sin",
+    "tampoco",
 ];
 
-pub fn words_carry(claim: &str, hit: &str) -> bool {
-    if words(within_cap(claim)).any(|word| NEGATIONS.contains(&word.as_str())) {
-        return false;
+const NEGATOR_STEMS: &[&str] = &[
+    "fail", "lack", "refus", "deny", "denie", "absen", "kein", "aucun", "ningun", "ningún",
+];
+
+const QUALIFIERS: &[&str] = &[
+    "can",
+    "could",
+    "may",
+    "might",
+    "must",
+    "ought",
+    "shall",
+    "should",
+    "will",
+    "would",
+    "maybe",
+    "perhaps",
+    "possible",
+    "possibly",
+    "probable",
+    "probably",
+    "likely",
+    "unlikely",
+    "if",
+    "unless",
+    "whether",
+    "kan",
+    "kunnen",
+    "kon",
+    "konden",
+    "zou",
+    "zouden",
+    "mag",
+    "mogen",
+    "moet",
+    "moeten",
+    "misschien",
+    "mogelijk",
+    "kann",
+    "können",
+    "könnte",
+    "könnten",
+    "darf",
+    "dürfte",
+    "soll",
+    "sollte",
+    "sollten",
+    "muss",
+    "müssen",
+    "vielleicht",
+    "möglicherweise",
+    "falls",
+    "peut",
+    "peuvent",
+    "pourrait",
+    "pourraient",
+    "doit",
+    "doivent",
+    "devrait",
+    "si",
+    "puede",
+    "pueden",
+    "podría",
+    "podrían",
+    "debe",
+    "deben",
+    "debería",
+    "quizá",
+    "more",
+    "most",
+    "less",
+    "least",
+    "fewer",
+    "fewest",
+    "than",
+    "better",
+    "best",
+    "worse",
+    "worst",
+    "higher",
+    "highest",
+    "lowest",
+    "greater",
+    "greatest",
+    "larger",
+    "largest",
+    "smaller",
+    "smallest",
+    "longer",
+    "longest",
+    "shorter",
+    "shortest",
+    "faster",
+    "slower",
+    "stronger",
+    "weaker",
+    "meer",
+    "meest",
+    "minder",
+    "minst",
+    "beter",
+    "slechter",
+    "hoger",
+    "lager",
+    "groter",
+    "kleiner",
+    "mehr",
+    "weniger",
+    "besser",
+    "schlechter",
+    "höher",
+    "niedriger",
+    "größer",
+    "plus",
+    "moins",
+    "meilleur",
+    "pire",
+    "más",
+    "menos",
+    "mejor",
+    "peor",
+    "mayor",
+    "menor",
+    "before",
+    "after",
+    "above",
+    "below",
+    "over",
+    "under",
+    "up",
+    "down",
+    "until",
+    "since",
+    "earlier",
+    "later",
+    "rise",
+    "rising",
+    "rose",
+    "risen",
+    "fell",
+    "grew",
+    "voordat",
+    "nadat",
+    "boven",
+    "onder",
+    "steeg",
+    "gestegen",
+    "gedaald",
+    "toegenomen",
+    "afgenomen",
+    "vor",
+    "nach",
+    "über",
+    "unter",
+    "stieg",
+    "gestiegen",
+    "sank",
+    "gesunken",
+    "avant",
+    "après",
+    "antes",
+    "después",
+];
+
+const QUALIFIER_STEMS: &[&str] = &[
+    "increas",
+    "decreas",
+    "rais",
+    "lower",
+    "reduc",
+    "declin",
+    "fall",
+    "drop",
+    "grow",
+    "gain",
+    "improv",
+    "worsen",
+    "elevat",
+    "diminish",
+    "shrink",
+    "shrank",
+    "doubl",
+    "halv",
+    "stijg",
+    "daal",
+    "verhoog",
+    "verlaag",
+    "verminder",
+    "steig",
+    "sink",
+    "erhöh",
+    "senk",
+    "verringer",
+    "augment",
+    "diminu",
+    "rédu",
+    "baiss",
+    "aument",
+    "dismin",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WordMatch {
+    Apart,
+    Turned,
+    Carried,
+}
+
+struct Said {
+    terms: BTreeSet<String>,
+    turns: BTreeSet<String>,
+    negated: bool,
+}
+
+impl Said {
+    fn of(text: &str) -> Self {
+        let (mut turns, mut negated) = (BTreeSet::new(), false);
+        for word in words(text) {
+            negated |= negates(&word);
+            if qualifies(&word) {
+                turns.insert(without_plural(word));
+            }
+        }
+        Self {
+            terms: content_terms(text),
+            turns,
+            negated,
+        }
     }
-    let wanted = content_terms(claim);
-    !wanted.is_empty() && wanted.is_subset(&content_terms(hit))
+
+    fn subject(&self) -> BTreeSet<&String> {
+        self.terms
+            .iter()
+            .filter(|word| !negates(word) && !qualifies(word))
+            .collect()
+    }
+
+    fn found_in(&self, held: &Self) -> WordMatch {
+        let same = self.negated == held.negated && self.turns == held.turns;
+        let subject = self.subject();
+        if same && !self.negated && !self.terms.is_empty() && self.terms.is_subset(&held.terms) {
+            WordMatch::Carried
+        } else if !same && !subject.is_empty() && subject.is_subset(&held.subject()) {
+            WordMatch::Turned
+        } else {
+            WordMatch::Apart
+        }
+    }
+}
+
+fn negates(word: &str) -> bool {
+    NEGATORS.contains(&word) || NEGATOR_STEMS.iter().any(|stem| word.starts_with(stem))
+}
+
+fn qualifies(word: &str) -> bool {
+    QUALIFIERS.contains(&word) || QUALIFIER_STEMS.iter().any(|stem| word.starts_with(stem))
+}
+
+pub fn match_words(claim: &str, hit: &str) -> WordMatch {
+    let said = Said::of(within_cap(claim));
+    super::chat_support::split_sentences(within_cap(hit))
+        .iter()
+        .map(|sentence| said.found_in(&Said::of(sentence)))
+        .max()
+        .unwrap_or(WordMatch::Apart)
 }
 
 fn within_cap(text: &str) -> &str {
@@ -39,7 +336,7 @@ pub fn content_terms(text: &str) -> BTreeSet<String> {
             !crate::search::PRF_STOPWORDS.contains(&word.as_str())
                 && !QUESTION_WORDS.contains(&word.as_str())
         })
-        .map(singular)
+        .map(without_plural)
         .collect()
 }
 
@@ -66,7 +363,7 @@ fn joins_a_number(before: &str, after: &str) -> bool {
         && after.starts_with(|c: char| c.is_ascii_digit())
 }
 
-fn singular(word: String) -> String {
+fn without_plural(word: String) -> String {
     if let Some(stem) = word.strip_suffix("ies") {
         return format!("{stem}y");
     }

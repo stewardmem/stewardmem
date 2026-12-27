@@ -2053,9 +2053,12 @@ paths:
         decision}` — the kernel's cite-or-abstain verdict, pure index
         arithmetic over the hits the kernel sent: supported · partial ·
         unsupported · abstained · degraded; `carried` counts the claims the
-        cited memory carries, quoted or with every content word in one cited
-        hit and no negation, and at zero nothing of the answer is from
-        memory; the stored verdict counts the quoted claims alone), or `error`. When grounding found nothing (zero hits,
+        cited memory carries: quoted, or with every content word in one
+        sentence of a cited hit, no negation, and the same modals,
+        comparatives and direction words on both sides. At zero nothing of
+        the answer is from memory. A claim that turns such a sentence keeps
+        the verdict from `supported`, and `claims` repeats it with no cites.
+        The stored verdict counts the quoted claims alone), or `error`. When grounding found nothing (zero hits,
         whatever the decision), the kernel answers deterministically
         WITHOUT calling the model: `final`
         carries `abstain:true` and the plain notice, `support` names

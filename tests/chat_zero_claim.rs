@@ -95,8 +95,9 @@ def reply(line):
                               "inputTokens": 9, "outputTokens": 2,
                               "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
             return
-        if req.get("session", "").startswith("words-"):
-            said = "Steamed leaves preserve EGCG."
+        if req.get("session", "").startswith(("words-", "turned-")):
+            said = ("Leaves steamed after picking preserve EGCG." if req["session"].startswith("words-")
+                    else "Leaves steamed before picking preserve EGCG.")
             print(json.dumps({"id": rid, "event": "final", "text": said, "abstain": False,
                               "claims": [{"text": said, "cites": [0]}],
                               "inputTokens": 9, "outputTokens": 9,
@@ -589,5 +590,30 @@ async fn a_claim_carried_by_words_is_grounded_on_the_wire_and_partial_in_the_sto
             )
             .expect("a stored verdict");
         assert_eq!(stored, "partial", "{session}");
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_claim_that_turns_memory_is_doubted_on_the_wire() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!("SKIPPING: a_claim_that_turns_memory_is_doubted_on_the_wire (the stub owns it)");
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, generates) in [("turned-1", true), ("turned-2", false)] {
+        let events = post_turn(state.clone(), session, "When are the leaves steamed?").await;
+        assert_eq!(generated(&events), generates, "{session}");
+        let support = event(&events, "support").expect("a support event");
+        assert_eq!(support["carried"].as_u64(), Some(0), "{support}");
+        assert_eq!(support["decision"].as_str(), Some("partial"), "{support}");
+        let said = event(&events, "final").expect("a final event");
+        let claims = said["claims"].as_array().expect("claims");
+        assert_eq!(claims.len(), 2, "{said}");
+        assert_eq!(claims[0]["cites"], serde_json::json!([0]), "{said}");
+        assert_eq!(claims[1]["cites"], serde_json::json!([]), "{said}");
+        assert_eq!(claims[0]["text"], claims[1]["text"], "{said}");
+        assert_eq!(said["claimsDerived"].as_bool(), Some(true), "{said}");
     }
 }

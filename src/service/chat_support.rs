@@ -39,6 +39,7 @@
 //! `Unsupported` turns are STORED FLAGGED — visible, never silently an
 //! answer.
 
+use super::chat_grounding::{WordMatch, match_words};
 use crate::agentloop::bridge_afm::BridgeClaim;
 
 /// The verdict's wire vocabulary — snake_case, like the grounding
@@ -294,10 +295,38 @@ pub fn claim_is_quoted(text: &str, cites: &[i64], evidence: &[&str]) -> bool {
 }
 
 pub fn claim_is_carried(text: &str, cites: &[i64], evidence: &[&str]) -> bool {
+    cited_words(text, cites, evidence) == WordMatch::Carried
+}
+
+fn cited_words(text: &str, cites: &[i64], evidence: &[&str]) -> WordMatch {
     cites
         .iter()
         .filter_map(|&index| evidence.get(usize::try_from(index).ok()?))
-        .any(|hit| super::chat_grounding::words_carry(text, hit))
+        .map(|hit| match_words(text, hit))
+        .max()
+        .unwrap_or(WordMatch::Apart)
+}
+
+pub fn claims_to_show(
+    abstain: bool,
+    mut judged: Vec<BridgeClaim>,
+    evidence: &[&str],
+) -> Vec<BridgeClaim> {
+    if !abstain {
+        let turned: Vec<BridgeClaim> = judged
+            .iter()
+            .filter(|claim| {
+                !claim_is_quoted(&claim.text, &claim.cites, evidence)
+                    && cited_words(&claim.text, &claim.cites, evidence) == WordMatch::Turned
+            })
+            .map(|claim| BridgeClaim {
+                text: claim.text.clone(),
+                cites: Vec::new(),
+            })
+            .collect();
+        judged.extend(turned);
+    }
+    judged
 }
 
 /// The verdict, pure and total: any (abstain, claims, evidence, grounding
@@ -317,6 +346,7 @@ pub fn support_verdict(
     let mut quoted = 0;
     let mut paraphrase = 0;
     let mut carried = 0;
+    let mut turned = 0;
     for claim in claims {
         let mut known = false;
         let mut named_unknown = false;
@@ -339,15 +369,17 @@ pub fn support_verdict(
                 carried += 1;
             } else {
                 paraphrase += 1;
-                if claim_is_carried(&claim.text, &claim.cites, evidence) {
-                    carried += 1;
+                match cited_words(&claim.text, &claim.cites, evidence) {
+                    WordMatch::Carried => carried += 1,
+                    WordMatch::Turned => turned += 1,
+                    WordMatch::Apart => {}
                 }
             }
         } else {
             uncited += 1;
         }
     }
-    let decide = |backed: u16| {
+    let decide = |backed: u16, turned: u16| {
         if unknown_refs > 0 {
             // A fabricated citation is the stronger fact, a decline or not: the
             // reader must not glide past it.
@@ -361,7 +393,7 @@ pub fn support_verdict(
             SupportDecision::Abstained
         } else if cited == 0 && !claims.is_empty() {
             SupportDecision::Unsupported
-        } else if uncited > 0 || (backed == 0 && !claims.is_empty()) {
+        } else if uncited > 0 || turned > 0 || (backed == 0 && !claims.is_empty()) {
             SupportDecision::Partial
         } else if degraded_grounding {
             SupportDecision::Degraded
@@ -370,14 +402,14 @@ pub fn support_verdict(
         }
     };
     Support {
-        stored: decide(quoted),
+        stored: decide(quoted, 0),
         cited,
         uncited,
         unknown_refs,
         quoted,
         paraphrase,
         carried,
-        decision: decide(carried),
+        decision: decide(carried, turned),
     }
 }
 
@@ -843,7 +875,7 @@ mod tests {
         for text in [
             "Letters in Gardening, 14 October 2025",
             "QRT raised EGCG more than PRT.",
-            "The 16 adults had a dose of QRT.",
+            "Later 400 patients were enrolled.",
         ] {
             assert!(!claim_is_quoted(text, &[0], &[ARTICLE]), "{text}");
             assert!(carried_by_words(text), "{text}");
@@ -880,7 +912,91 @@ mod tests {
         ] {
             assert!(!carried_by_words(text), "{text}");
         }
-        assert!(carried_by_words("400 patients were enrolled"));
+        assert!(carried_by_words("400 patients were enrolled later"));
+    }
+
+    #[test]
+    fn a_claim_that_turns_what_memory_says_is_not_grounded() {
+        for (memory, turned) in [
+            (
+                "The study did not prove a health benefit.",
+                "The study did prove a health benefit.",
+            ),
+            (
+                "The study never proved a health benefit.",
+                "The study proved a health benefit.",
+            ),
+            (
+                "The study failed to prove a health benefit.",
+                "The study did prove a health benefit.",
+            ),
+            (
+                "The study did prove a health benefit.",
+                "The study did not prove a health benefit.",
+            ),
+            (
+                "The trial tested whether QRT raises blood EGCG.",
+                "QRT raises EGCG.",
+            ),
+            (
+                "Olive oil may slow the uptake.",
+                "Olive oil slows the uptake.",
+            ),
+            (
+                "Olive oil slows the uptake.",
+                "Olive oil may slow the uptake.",
+            ),
+            (
+                "Take the dose before breakfast.",
+                "Take the dose after breakfast.",
+            ),
+            (
+                "Warm the honey below 40 degrees.",
+                "Warm the honey above 40 degrees.",
+            ),
+            ("QRT increased blood EGCG.", "QRT decreased blood EGCG."),
+            (
+                "QRT raised EGCG less than PRT did.",
+                "QRT raised EGCG more than PRT did.",
+            ),
+            (
+                "Olijfolie kan de opname remmen.",
+                "De olijfolie remmen de opname.",
+            ),
+        ] {
+            assert!(!claim_is_carried(turned, &[0], &[memory]), "{turned}");
+            let alone = support_verdict(false, &[claim(turned, &[0])], &[memory], false);
+            assert_eq!(alone.decision, SupportDecision::Partial, "{turned}");
+            assert_eq!(alone.carried, 0, "{turned}");
+            let fact = "Green tea is made from steamed Camellia sinensis leaves.";
+            let beside = [claim(turned, &[0]), claim(fact, &[1])];
+            let mixed = support_verdict(false, &beside, &[memory, fact], false);
+            assert_eq!(mixed.decision, SupportDecision::Partial, "{turned}");
+            assert_eq!(mixed.stored, SupportDecision::Supported, "{turned}");
+            let shown = claims_to_show(false, beside.to_vec(), &[memory, fact]);
+            assert_eq!(shown.len(), 3, "{shown:?}");
+            assert_eq!((shown[2].text.as_str(), shown[2].cites.len()), (turned, 0));
+            let declined = claims_to_show(true, beside.to_vec(), &[memory, fact]);
+            assert_eq!(declined.len(), 2, "a decline stays as sent");
+        }
+    }
+
+    #[test]
+    fn a_paraphrase_beside_a_quote_is_not_a_turned_claim() {
+        let fact = "Green tea is made from steamed Camellia sinensis leaves.";
+        let memory = "The study did not prove a health benefit.";
+        for loose in ["The trial showed no gain.", "Tea leaves are steamed."] {
+            let claims = [claim(loose, &[0]), claim(fact, &[1])];
+            let support = support_verdict(false, &claims, &[memory, fact], false);
+            assert_eq!(support.decision, SupportDecision::Supported, "{loose}");
+        }
+        let same = [
+            claim("No health benefit did the study prove.", &[0]),
+            claim(fact, &[1]),
+        ];
+        let support = support_verdict(false, &same, &[memory, fact], false);
+        assert_eq!(support.carried, 1, "a negation is never carried by words");
+        assert_eq!(support.decision, SupportDecision::Supported);
     }
 
     #[test]

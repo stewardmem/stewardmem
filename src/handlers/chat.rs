@@ -1444,13 +1444,15 @@ pub async fn chat_turn(
             &cached.text,
             &evidence_texts,
         );
-        let claims_derived = claims.len() > cached.claims.len();
         let support = crate::service::chat_support::support_verdict(
             cached.abstain,
             &claims,
             &evidence_texts,
             grounding_degraded,
         );
+        let claims =
+            crate::service::chat_support::claims_to_show(cached.abstain, claims, &evidence_texts);
+        let claims_derived = claims.len() > cached.claims.len();
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1656,7 +1658,6 @@ pub async fn chat_turn(
                         &text,
                         &evidence_texts,
                     );
-                    let claims_derived = judged_claims.len() > claims.len();
                     // THE VERDICT, before anything leaves: pure index
                     // arithmetic over the packed set this turn actually
                     // sent — no LLM in the gate. The kernel labels the
@@ -1667,6 +1668,12 @@ pub async fn chat_turn(
                         &evidence_texts,
                         grounding_degraded,
                     );
+                    let judged_claims = crate::service::chat_support::claims_to_show(
+                        abstain,
+                        judged_claims,
+                        &evidence_texts,
+                    );
+                    let claims_derived = judged_claims.len() > claims.len();
                     // the answer is stored for the NEXT identical
                     // (model, prior message, prompt), unless nothing in
                     // memory backs it or the caller asked for a fresh run.
