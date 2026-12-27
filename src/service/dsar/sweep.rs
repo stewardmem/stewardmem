@@ -195,6 +195,24 @@ pub(crate) fn count_owned_rows(
     ))
 }
 
+pub(crate) fn subject_runs(
+    tx: &rusqlite::Transaction<'_>,
+    subject: &str,
+) -> Result<Vec<i64>, DsarError> {
+    let sql = format!(
+        "SELECT id FROM workflow_runs WHERE state_json LIKE ?2 ESCAPE '\\'
+         UNION SELECT id FROM workflow_runs WHERE {} IN ({}) ORDER BY id",
+        crate::service::chat_interview::SESSION_OF,
+        CHATS.doomed,
+    );
+    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
+    let runs = tx
+        .prepare(&sql)?
+        .query_map(rusqlite::params![subject, pattern], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(runs)
+}
+
 pub(crate) fn delete_run(
     tx: &rusqlite::Transaction<'_>,
     run_id: i64,
@@ -277,14 +295,7 @@ pub(crate) fn sweep_subject(
     if subject.is_empty() {
         return Ok(report);
     }
-    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
-    let mut stmt = tx
-        .prepare("SELECT id FROM workflow_runs WHERE state_json LIKE ?1 ESCAPE '\\' ORDER BY id")?;
-    let targets: Vec<i64> = stmt
-        .query_map(rusqlite::params![pattern], |r| r.get(0))?
-        .flatten()
-        .collect();
-    drop(stmt);
+    let targets = subject_runs(tx, subject)?;
     report.runs_matched = targets.len();
 
     let frozen = frozen_runs(tx)?;

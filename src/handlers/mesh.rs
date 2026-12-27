@@ -207,7 +207,7 @@ pub async fn post_delegation(
     Json(body): Json<DelegationRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let screened = channel::screen_content(&body.task).map_err(super::channel::channel_err)?;
     let actor = super::recall::principal_label(&principal);
@@ -262,7 +262,7 @@ pub async fn get_delegations(
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let parse_num = |k: &str| -> Result<Option<i64>, HandlerError> {
         match params.get(k).map(|s| s.parse::<i64>()) {
@@ -324,7 +324,7 @@ pub async fn post_delegation_result(
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let (id, delegation_id) = *path;
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let screened = channel::screen_content(&body.result).map_err(super::channel::channel_err)?;
     let actor = super::recall::principal_label(&principal);

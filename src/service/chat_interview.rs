@@ -1,4 +1,4 @@
-use brain_interview_core::InterviewError;
+pub use brain_interview_core::InterviewError;
 use brain_interview_core::ambiguity::{Milestone, derive_milestone};
 use brain_interview_core::state::{
     InterviewEnvelope, Round, initialize_context, record_answer, validate_limits,
@@ -8,22 +8,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::audit::AuditStatus;
-use crate::service::chat_sessions::{ChatSessionError, OwnerScope, owned_session};
+use crate::service::chat_sessions::{ChatSessionError, OwnerScope, owned_session, screened};
 use crate::service::dsar::sweep::{SweepReport, delete_run, frozen_runs};
-use crate::workflow::state::{CasError, cas_update, open_run};
+use crate::workflow::state::{
+    AnswerError, CasError, PENDING_QUESTION, cas_update, open_run, take_answer,
+};
 
 const KIND: &str = "interview";
 const DOMAIN: &str = "global";
 const THRESHOLD_UNITS: u32 = 500;
 const THRESHOLD_SOURCE: &str = "default";
+const MAX_QUESTION_BYTES: usize = 4000;
 const RUN_COLUMNS: &str = "SELECT id, state_json, state_revision, status FROM workflow_runs";
-const OF_SESSION: &str = "kind = 'interview' AND json_extract(
-    CASE WHEN json_valid(state_json) THEN state_json ELSE '{}' END, '$.chat.session_id') = ?1";
+pub(crate) const SESSION_OF: &str = "CASE WHEN kind = 'interview' AND json_valid(state_json)
+    THEN json_extract(state_json, '$.chat.session_id') END";
 
 #[derive(Debug, PartialEq)]
 pub enum ChatInterviewError {
     NotOpen,
     Closed,
+    QuestionPending,
+    QuestionRefused,
+    Answer(AnswerError),
     Session(String),
     Core(InterviewError),
     Cas(CasError),
@@ -35,6 +41,9 @@ impl std::fmt::Display for ChatInterviewError {
         match self {
             Self::NotOpen => write!(f, "interview_not_open"),
             Self::Closed => write!(f, "interview_closed"),
+            Self::QuestionPending => write!(f, "interview_question_pending"),
+            Self::QuestionRefused => write!(f, "interview_question_refused"),
+            Self::Answer(e) => write!(f, "{e:?}"),
             Self::Session(e) | Self::Storage(e) => write!(f, "{e}"),
             Self::Core(e) => write!(f, "{e}"),
             Self::Cas(e) => write!(f, "{e}"),
@@ -60,6 +69,12 @@ impl From<rusqlite::Error> for ChatInterviewError {
 impl From<serde_json::Error> for ChatInterviewError {
     fn from(e: serde_json::Error) -> Self {
         Self::Storage(format!("corrupt interview state: {e}"))
+    }
+}
+
+impl From<AnswerError> for ChatInterviewError {
+    fn from(e: AnswerError) -> Self {
+        Self::Answer(e)
     }
 }
 
@@ -160,7 +175,7 @@ pub fn open(
     now: i64,
 ) -> Result<Next, ChatInterviewError> {
     let (session_id, owner) = owned_session(conn, scope, session)?;
-    if let Some(run) = Run::find(conn, OF_SESSION, session_id)? {
+    if let Some(run) = Run::find(conn, &format!("{SESSION_OF} = ?1"), session_id)? {
         return if !run.is_open() {
             Err(ChatInterviewError::Closed)
         } else if run.state.interview.state.rounds.is_empty() {
@@ -191,11 +206,38 @@ pub fn open(
     .next())
 }
 
+pub fn ask(
+    conn: &Connection,
+    scope: &OwnerScope,
+    session: &str,
+    question: &str,
+    now: i64,
+) -> Result<Next, ChatInterviewError> {
+    let (session_id, _) = owned_session(conn, scope, session)?;
+    let mut run = Run::find(conn, &format!("{SESSION_OF} = ?1"), session_id)?
+        .filter(Run::is_open)
+        .ok_or(ChatInterviewError::NotOpen)?;
+    let question = screened(question);
+    if question.trim().is_empty()
+        || question.len() > MAX_QUESTION_BYTES
+        || crate::screen::contains_suspicious_pattern(&question)
+    {
+        return Err(ChatInterviewError::QuestionRefused);
+    }
+    if run.state.routing.contains_key(PENDING_QUESTION) {
+        return Err(ChatInterviewError::QuestionPending);
+    }
+    run.state
+        .routing
+        .insert(PENDING_QUESTION.into(), Value::String(question));
+    run.save(conn, "active", now)
+}
+
 pub fn answer(
     conn: &Connection,
     scope: &OwnerScope,
     run_id: i64,
-    question_id: &str,
+    question_digest: &str,
     text: &str,
     now: i64,
 ) -> Result<Next, ChatInterviewError> {
@@ -205,14 +247,15 @@ pub fn answer(
     if !run.is_open() {
         return Err(ChatInterviewError::NotOpen);
     }
+    take_answer(&mut run.state.routing, question_digest, text, now)?;
     let envelope = &mut run.state.interview;
     let round = envelope.state.rounds.len() + 1;
     let expected = envelope.state.state_revision;
     record_answer(
         envelope,
         Round {
-            id: format!("{run_id}::r:{round}::q:{question_id}"),
-            question_id: question_id.into(),
+            id: format!("{run_id}::r:{round}::q:{question_digest}"),
+            question_id: question_digest.into(),
             lifecycle: "answered".into(),
             answer: Some(text.into()),
             score: None,
@@ -229,27 +272,74 @@ pub fn close(
     now: i64,
 ) -> Result<Next, ChatInterviewError> {
     let (session_id, _) = owned_session(conn, scope, session)?;
-    let mut run = Run::find(conn, OF_SESSION, session_id)?
+    let mut run = Run::find(conn, &format!("{SESSION_OF} = ?1"), session_id)?
         .filter(Run::is_open)
         .ok_or(ChatInterviewError::NotOpen)?;
+    run.state.routing.remove(PENDING_QUESTION);
     run.save(conn, "closed", now)
 }
 
 pub(crate) fn erase(tx: &Transaction<'_>, session_id: i64) -> Result<(), ChatInterviewError> {
-    let run_id: Option<i64> = tx
-        .query_row(
-            &format!("SELECT id FROM workflow_runs WHERE {OF_SESSION}"),
-            params![session_id],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let bound: Vec<i64> = tx
+        .prepare(&format!(
+            "SELECT id FROM workflow_runs WHERE {SESSION_OF} = ?1"
+        ))?
+        .query_map(params![session_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     let refused = |e: crate::service::dsar::DsarError| ChatInterviewError::Storage(e.to_string());
-    if let Some(run_id) = run_id
-        && !frozen_runs(tx).map_err(refused)?.contains(&run_id)
-    {
+    let frozen = frozen_runs(tx).map_err(refused)?;
+    for run_id in bound.into_iter().filter(|id| !frozen.contains(id)) {
         delete_run(tx, run_id, &mut SweepReport::default()).map_err(refused)?;
     }
     Ok(())
+}
+
+pub(crate) fn owner_of(conn: &Connection, run_id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT json_extract(CASE WHEN json_valid(state_json) THEN state_json ELSE '{}' END,
+                             '$.chat.owner')
+           FROM workflow_runs WHERE id = ?1 AND kind = 'interview'",
+        params![run_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
+pub(crate) fn binding(kind: &str, state_json: &str) -> Option<Value> {
+    if kind != KIND {
+        return None;
+    }
+    serde_json::from_str::<Value>(state_json)
+        .ok()?
+        .get("chat")
+        .cloned()
+}
+
+pub(crate) fn rebinds(
+    conn: &Connection,
+    run_id: i64,
+    new_state_json: &str,
+) -> rusqlite::Result<bool> {
+    let moved = |field: &str| {
+        let read = |state: &str| {
+            format!(
+                "json_extract(CASE WHEN json_valid({state}) THEN {state} END, '$.chat.{field}')"
+            )
+        };
+        format!("{} IS NOT {}", read("state_json"), read("?2"))
+    };
+    conn.query_row(
+        &format!(
+            "SELECT kind = 'interview' AND ({} OR {}) FROM workflow_runs WHERE id = ?1",
+            moved("session_id"),
+            moved("owner"),
+        ),
+        params![run_id, new_state_json],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|moved| moved.unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -286,6 +376,24 @@ mod tests {
         next
     }
 
+    fn say(
+        conn: &Connection,
+        session: &str,
+        question: &str,
+        text: &str,
+    ) -> Result<Next, ChatInterviewError> {
+        let asked = ask(conn, &mine(), session, question, T0)?;
+        let digest = crate::audit::hash(question);
+        answer(conn, &mine(), asked.run_id, &digest, text, T0)
+    }
+
+    fn state_of(conn: &Connection, run_id: i64) -> Value {
+        let (stored, _) = read_state_and_revision(conn, run_id)
+            .expect("read")
+            .expect("row");
+        serde_json::from_str(&stored).expect("json")
+    }
+
     fn mine() -> OwnerScope {
         OwnerScope::narrowed(vec![OWNER.to_string()])
     }
@@ -319,7 +427,7 @@ mod tests {
         let row = run_row(&conn, first.run_id).expect("read").expect("row");
         assert_eq!((row.2.as_str(), row.3.as_str()), ("interview", "active"));
 
-        answer(&conn, &mine(), first.run_id, "q-1", "the pump", T0 + 2).expect("answer");
+        say(&conn, "s-1", "What broke?", "the pump").expect("answer");
         assert_eq!(
             open(&conn, &mine(), "s-1", T0 + 3).unwrap_err(),
             ChatInterviewError::Core(InterviewError::Conflict(
@@ -389,33 +497,37 @@ mod tests {
     fn a_foreign_session_cannot_answer_an_interview() {
         let mut conn = db();
         let next = opened(&mut conn, "s-1");
+        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        let digest = crate::audit::hash("What broke?");
         let before = run_row(&conn, next.run_id).expect("read");
-        let foreign = answer(&conn, &theirs(), next.run_id, "q-1", "mine now", T0).unwrap_err();
-        let unknown = answer(&conn, &theirs(), 9_999, "q-1", "mine now", T0).unwrap_err();
+        let foreign = answer(&conn, &theirs(), next.run_id, &digest, "mine now", T0).unwrap_err();
+        let unknown = answer(&conn, &theirs(), 9_999, &digest, "mine now", T0).unwrap_err();
         assert!(matches!(foreign, ChatInterviewError::Session(_)));
         assert_eq!(foreign, unknown);
         assert_eq!(
             open(&conn, &theirs(), "s-1", T0).unwrap_err(),
             close(&conn, &theirs(), "s-1", T0).unwrap_err()
         );
+        assert_eq!(
+            ask(&conn, &theirs(), "s-1", "Whose is it?", T0).unwrap_err(),
+            foreign
+        );
         assert_eq!(run_row(&conn, next.run_id).expect("read"), before);
-        answer(&conn, &mine(), next.run_id, "q-1", "the pump", T0).expect("the owner answers");
+        answer(&conn, &mine(), next.run_id, &digest, "the pump", T0).expect("the owner answers");
     }
 
     #[test]
     fn an_answer_is_a_round_of_the_envelope_and_moves_no_score() {
         let mut conn = db();
         let next = opened(&mut conn, "s-1");
-        let one = answer(&conn, &mine(), next.run_id, "q-1", "the pump", T0).expect("one");
-        let two = answer(&conn, &mine(), next.run_id, "q-1", "since May", T0).expect("two");
-        assert_eq!((one.revision, two.revision), (1, 2));
+        let one = say(&conn, "s-1", "What broke?", "the pump").expect("one");
+        let two = say(&conn, "s-1", "What broke?", "since May").expect("two");
+        assert_eq!((one.revision, two.revision), (2, 4));
         assert_eq!(two.milestone, Milestone::Initial);
-        let (stored, _) = read_state_and_revision(&conn, next.run_id)
-            .expect("read")
-            .expect("row");
-        let state: serde_json::Value = serde_json::from_str(&stored).expect("json");
+        let state = state_of(&conn, next.run_id);
         let envelope: InterviewEnvelope =
             serde_json::from_value(state["interview"].clone()).expect("shape");
+        let digest = crate::audit::hash("What broke?");
         let rounds: Vec<_> = envelope
             .state
             .rounds
@@ -425,8 +537,8 @@ mod tests {
         assert_eq!(
             rounds,
             [
-                ("q-1", Some("the pump"), None),
-                ("q-1", Some("since May"), None)
+                (digest.as_str(), Some("the pump"), None),
+                (digest.as_str(), Some("since May"), None)
             ]
         );
         assert_eq!(envelope.state.current_ambiguity, 10_000);
@@ -439,8 +551,11 @@ mod tests {
         let long = "x".repeat(4_000);
         let refused = (0..64)
             .find_map(|n| {
+                let question = format!("Round {n}?");
+                ask(&conn, &mine(), "s-1", &question, T0).expect("ask");
                 let before = run_row(&conn, next.run_id).expect("read");
-                answer(&conn, &mine(), next.run_id, &format!("q-{n}"), &long, T0)
+                let digest = crate::audit::hash(&question);
+                answer(&conn, &mine(), next.run_id, &digest, &long, T0)
                     .err()
                     .map(|e| (e, before))
             })
@@ -464,9 +579,9 @@ mod tests {
         drop(tx);
         assert_eq!((runs(&conn), audits(&conn)), (0, quiet));
 
-        let next = opened(&mut conn, "s-1");
+        opened(&mut conn, "s-1");
         let before = audits(&conn);
-        answer(&conn, &mine(), next.run_id, "q-1", "the pump", T0).expect("answer");
+        say(&conn, "s-1", "What broke?", "the pump").expect("answer");
         let answered = audits(&conn);
         close(&conn, &mine(), "s-1", T0).expect("close");
         assert!(before > quiet && answered > before && audits(&conn) > answered);
@@ -504,5 +619,114 @@ mod tests {
         assert_eq!(erase(true), erase(false));
         assert!(run_row(&conn, theirs.run_id).expect("read").is_none());
         assert!(run_row(&conn, other.run_id).expect("read").is_some());
+    }
+
+    #[test]
+    fn erasing_a_person_named_in_a_chat_takes_that_chats_interview() {
+        let mut conn = db();
+        let next = opened(&mut conn, "s-1");
+        persist_turn_pair(
+            &mut conn,
+            "s-1",
+            OWNER,
+            "carol called",
+            "noted",
+            None,
+            None,
+            None,
+            T0,
+        )
+        .expect("turn");
+        let mut erase = |dry_run| {
+            let run = crate::service::dsar::run_pool(
+                &mut conn, "global", "carol", "purge", dry_run, 1_000, true, None, false, "dpo",
+            )
+            .expect("dsar");
+            (run.workflow_rows, run.chat_rows > 0)
+        };
+        let one_session_four_turns_and_the_interview = (1 + 4 + 1, true);
+        assert_eq!(erase(true), one_session_four_turns_and_the_interview);
+        assert_eq!(erase(false), one_session_four_turns_and_the_interview);
+        assert!(run_row(&conn, next.run_id).expect("read").is_none());
+    }
+
+    #[test]
+    fn an_interview_question_is_answered_only_with_its_digest() {
+        let mut conn = db();
+        let next = opened(&mut conn, "s-1");
+        let digest = crate::audit::hash("What broke?");
+        let reply = |conn: &Connection, digest: &str| {
+            answer(conn, &mine(), next.run_id, digest, "the pump", T0)
+        };
+        let nothing_asked = Err(ChatInterviewError::Answer(AnswerError::NoPendingQuestion));
+        assert_eq!(reply(&conn, &digest), nothing_asked);
+        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        let paused = run_row(&conn, next.run_id).expect("read");
+        assert_eq!(
+            reply(&conn, &crate::audit::hash("What else broke?")),
+            Err(ChatInterviewError::Answer(AnswerError::DigestMismatch))
+        );
+        assert_eq!(
+            ask(&conn, &mine(), "s-1", "What else broke?", T0),
+            Err(ChatInterviewError::QuestionPending)
+        );
+        assert_eq!(run_row(&conn, next.run_id).expect("read"), paused);
+        reply(&conn, &digest).expect("the live question's digest answers it");
+        assert_eq!(reply(&conn, &digest), nothing_asked);
+        for refused in ["", " ", &"x".repeat(MAX_QUESTION_BYTES + 1)] {
+            assert_eq!(
+                ask(&conn, &mine(), "s-1", refused, T0),
+                Err(ChatInterviewError::QuestionRefused)
+            );
+        }
+    }
+
+    #[test]
+    fn the_answer_appends_and_clears_the_question_in_one_transaction() {
+        use brain_engine_sdk::workflow_state::{Decision, decide};
+        let mut conn = db();
+        let next = opened(&mut conn, "s-1");
+        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        let digest = crate::audit::hash("What broke?");
+        let question = "What broke?".to_string();
+        assert_eq!(
+            decide(&state_of(&conn, next.run_id)),
+            Decision::AskHuman { question }
+        );
+        let paused = run_row(&conn, next.run_id).expect("read");
+
+        let mut tx = WorkflowTx::begin(&mut conn).expect("begin");
+        answer(tx.tx(), &mine(), next.run_id, &digest, "the pump", T0).expect("answer");
+        drop(tx);
+        assert_eq!(run_row(&conn, next.run_id).expect("read"), paused);
+
+        let mut tx = WorkflowTx::begin(&mut conn).expect("begin");
+        let answered =
+            answer(tx.tx(), &mine(), next.run_id, &digest, "the pump", T0).expect("answer");
+        tx.commit().expect("commit");
+        assert_eq!(answered.revision, 2);
+        let state = state_of(&conn, next.run_id);
+        assert_eq!(state.get(PENDING_QUESTION), None);
+        assert_eq!(
+            state["answers"],
+            serde_json::json!([{"answer": "the pump", "question_digest": digest, "ts": T0}])
+        );
+        assert_eq!(
+            state["interview"]["state"]["rounds"][0]["answer"],
+            "the pump"
+        );
+    }
+
+    #[test]
+    fn closing_an_interview_takes_its_question_with_it() {
+        let mut conn = db();
+        let next = opened(&mut conn, "s-1");
+        ask(&conn, &mine(), "s-1", "What broke?", T0).expect("ask");
+        close(&conn, &mine(), "s-1", T0).expect("close");
+        assert_eq!(state_of(&conn, next.run_id).get(PENDING_QUESTION), None);
+        assert_eq!(
+            ask(&conn, &mine(), "s-1", "What broke?", T0),
+            Err(ChatInterviewError::NotOpen)
+        );
     }
 }

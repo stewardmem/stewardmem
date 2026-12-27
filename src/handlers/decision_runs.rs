@@ -279,7 +279,7 @@ pub async fn post_decision_run(
     Json(body): Json<DecisionRunBody>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, body.run_id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, body.run_id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -536,7 +536,7 @@ pub async fn post_decision_run_replay_diff(
     // The run's residency is authoritative for the by-id act: an absent
     // or foreign run answers the SAME probe-blind 404 (the run_domain
     // law the decision surfaces share).
-    let domain = super::workflow::run_domain(&state, stored.run_id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, stored.run_id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;

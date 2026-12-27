@@ -166,11 +166,17 @@ be talked below its floor. It does not prove the questions are good,
 the scores are fair, or the facts are true — those arrive from outside
 the core.
 
-**How the kernel drives it.** `src/service/chat_interview.rs` opens, answers
-and closes one interview per chat session. The envelope is one `workflow_runs`
-row of kind `interview` whose state names the chat session and its owner; the
-owner scope of the chat store decides who may touch it, and erasing the chat
-session or the person erases the row.
+**How the kernel drives it.** `src/service/chat_interview.rs` opens, asks,
+answers and closes one interview per chat session. The envelope is one
+`workflow_runs` row of kind `interview` whose state names the chat session and
+its owner. The kernel alone sets that pair: a run opened, written or rewound
+over the workflow routes cannot name or change it. Every run route answers
+"not found" to a caller the chat store's owner scope does not admit, and
+erasing the chat session or the person erases the row.
+
+An open question waits in the run's `pending_question`, one at a time.
+`POST /workflow/runs/{id}/answer` takes the answer with the question's digest;
+the answer joins the envelope and the question is cleared in one transaction.
 
 **How to use / verify it.** The core's own suite, and the driver's:
 

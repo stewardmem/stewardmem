@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 use crate::AppState;
 use crate::handlers::HandlerError;
+use crate::service::chat_interview::{self, ChatInterviewError, InterviewError};
+use crate::workflow::state::AnswerError;
 
 #[derive(Serialize)]
 struct RunRow {
@@ -34,6 +36,7 @@ pub async fn get_run(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
+    run_domain(&state, &principal, id).await?;
     let pool = state.pool.clone();
     let row: Option<RunRow> = tokio::task::spawn_blocking(move || {
         let conn = pool.get().map_err(|e| format!("{e}"))?;
@@ -73,6 +76,7 @@ pub async fn list_steps(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
+    run_domain(&state, &principal, id).await?;
     let pool = state.pool.clone();
     let (domain, steps): (Option<String>, Vec<serde_json::Value>) =
         tokio::task::spawn_blocking(move || -> Result<_, String> {
@@ -159,27 +163,12 @@ pub async fn post_steering(
             "steering message matches a blocked prompt-injection pattern",
         ));
     }
-    let pool = state.pool.clone();
     // Resolve the run's domain first so the STANDARD gates apply: the shared
     // `authorize` Write check (loopback `None` = superuser is the documented
     // ambient posture for local harness processes) plus the HITL-class role
     // gate — steering shapes decisions, so a token whose roles omit the
     // approve capability may not steer, exactly as it may not approve.
-    let domain: String = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let conn = pool.get().map_err(|e| format!("{e}"))?;
-        crate::workflow::state::run_domain_of(&conn, id)
-            .map_err(|e| format!("{e}"))?
-            .ok_or_else(|| "workflow run not found".to_string())
-    })
-    .await
-    .map_err(|e| HandlerError::internal(format!("{e}")))?
-    .map_err(|e| {
-        if e == "workflow run not found" {
-            HandlerError::not_found(e)
-        } else {
-            HandlerError::internal(e)
-        }
-    })?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     super::authorize_role(&principal, &state.pool, "approve")?;
 
@@ -208,6 +197,7 @@ pub async fn get_suggestions(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
+    run_domain(&state, &principal, id).await?;
     let pool = state.pool.clone();
     let st = state.clone();
     let (domain, state_json): (String, String) =
@@ -935,6 +925,8 @@ pub(crate) const MAX_ANSWER_BYTES: usize = 4000;
 // is reused here — one definition, dup-guard enforced.
 use crate::workflow::channels::valid_domain_label;
 
+pub(crate) const REBIND_REFUSED: &str = "the chat an interview belongs to is set by the kernel";
+
 fn valid_kind(k: &str) -> bool {
     !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_graphic() && b != b'<')
 }
@@ -993,6 +985,9 @@ pub async fn post_run(
         ));
     }
     let _ = parsed;
+    if chat_interview::binding(&body.kind, &body.state_json).is_some() {
+        return Err(HandlerError::bad_request("state_invalid", REBIND_REFUSED));
+    }
     // Valet-kind runs vet their envelope AT THE FENCE: a readable
     // valet state whose `what` passed the same bounds + injection screen the
     // stamp holds. The screen asymmetry (Quarantine refuses here) lives on
@@ -1076,7 +1071,7 @@ pub async fn get_run_report(
     Query(q): Query<ReportQuery>,
 ) -> Result<Json<crate::workflow::report::RunReport>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = state.pool.clone();
     let pinned = q.law_version.clone();
@@ -1106,16 +1101,30 @@ pub async fn get_run_report(
 }
 
 /// Resolve a run's domain or 404 (probe-blind on missing runs).
-pub(crate) async fn run_domain(state: &Arc<AppState>, id: i64) -> Result<String, HandlerError> {
+pub(crate) async fn run_domain(
+    state: &Arc<AppState>,
+    principal: &Option<crate::auth::Principal>,
+    id: i64,
+) -> Result<String, HandlerError> {
     let pool = state.pool.clone();
-    tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
-        let conn = pool.get().map_err(|e| format!("{e}"))?;
-        crate::workflow::state::run_domain_of(&conn, id).map_err(|e| format!("{e}"))
+    let (domain, owner) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let conn = pool.get().map_err(|e| e.to_string())?;
+        let read = |e: rusqlite::Error| e.to_string();
+        Ok((
+            crate::workflow::state::run_domain_of(&conn, id).map_err(read)?,
+            chat_interview::owner_of(&conn, id).map_err(read)?,
+        ))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?
-    .map_err(HandlerError::internal)?
-    .ok_or_else(|| HandlerError::not_found("workflow run not found"))
+    .map_err(HandlerError::internal)?;
+    if let Some(owner) = owner {
+        let caller = crate::handlers::auth::OptPrincipal(principal.clone());
+        if !super::owner_scope(&caller, &state.pool)?.admits(&owner) {
+            return Err(HandlerError::not_found("workflow run not found"));
+        }
+    }
+    domain.ok_or_else(|| HandlerError::not_found("workflow run not found"))
 }
 
 /// `GET /workflow/runs/{id}/state` — the ENGINE-exact view
@@ -1130,7 +1139,7 @@ pub async fn get_run_state(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -1192,7 +1201,7 @@ pub async fn put_run_state(
     Json(body): Json<PutStateRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -1231,9 +1240,13 @@ pub async fn put_run_state(
     // `put_state_refuses_unscreened_valet_what`).
     let kind_pool = pool.clone();
     let run_id = id;
-    let run_kind = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+    let bound_state = body.state_json.clone();
+    let (run_kind, rebinds) = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let conn = kind_pool.get().map_err(|e| format!("{e}"))?;
-        crate::workflow::state::run_kind(&conn, run_id).map_err(|e| format!("{e}"))
+        let kind = crate::workflow::state::run_kind(&conn, run_id).map_err(|e| format!("{e}"))?;
+        let rebinds =
+            chat_interview::rebinds(&conn, run_id, &bound_state).map_err(|e| format!("{e}"))?;
+        Ok((kind, rebinds))
     })
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?
@@ -1260,6 +1273,21 @@ pub async fn put_run_state(
             "valet_what_refused",
             format!("valet run state rewrite refused the screen: {vet_err}"),
         ));
+    }
+    if rebinds {
+        let actor = super::recall::principal_label(&principal);
+        if let Ok(conn) = pool.get() {
+            crate::audit::record_tenant(
+                &conn,
+                crate::audit::AuditKind::Workflow,
+                &actor,
+                &format!("run:{id}"),
+                crate::audit::AuditStatus::Denied,
+                "interview_rebind_refused",
+                &domain,
+            );
+        }
+        return Err(HandlerError::bad_request("state_invalid", REBIND_REFUSED));
     }
     let new_state = body.state_json;
     let expected_rev = body.expected_rev;
@@ -1343,7 +1371,7 @@ pub async fn post_event(
     Json(body): Json<PostEventRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -1539,6 +1567,7 @@ pub async fn post_answer(
     Path(id): Path<i64>,
     Json(body): Json<AnswerRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
+    let scope = super::owner_scope(&principal, &state.pool)?;
     let principal = principal.0;
     if body.answer.len() > MAX_ANSWER_BYTES {
         return Err(HandlerError::bad_request(
@@ -1567,54 +1596,23 @@ pub async fn post_answer(
             "question_digest must be 64 hex chars",
         ));
     }
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "approve")?;
     let actor = super::recall::principal_label(&principal);
 
-    let result: Result<i64, String> = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let mut conn = pool.get().map_err(|e| format!("{e}"))?;
-        let mut tx =
-            crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(|e| format!("{e}"))?;
-        let (js, rev): (String, i64) = crate::workflow::state::read_state_and_revision(tx.tx(), id)
-            .map_err(|e| format!("{e}"))?
-            // A run verified to exist moments ago (the domain probe) can only
-            // vanish here through a concurrent delete — the same NoRows error
-            // text the direct query produced, by the same route (500).
-            .ok_or_else(|| "Query returned no rows".to_string())?;
-        let mut st: serde_json::Value =
-            serde_json::from_str(&js).map_err(|_| "corrupt state_json".to_string())?;
-        let Some(question) = st
-            .get("pending_question")
-            .and_then(|q| q.as_str())
-            .map(str::to_string)
-        else {
-            return Err("__no_pending__".to_string());
-        };
-        let got = crate::audit::hash(&question);
-        if got != want {
-            return Err(format!("__digest__:{got}"));
-        }
-        let answers = st
-            .as_object_mut()
-            .ok_or("corrupt state_json".to_string())?
-            .entry("answers".to_string())
-            .or_insert_with(|| serde_json::Value::Array(vec![]));
-        if let Some(arr) = answers.as_array_mut() {
-            arr.push(serde_json::json!({
-                "answer": answer,
-                "question_digest": want,
-                "ts": jiff::Timestamp::now().as_second(),
-            }));
-        }
-        st.as_object_mut()
-            .ok_or("corrupt state_json".to_string())?
-            .remove("pending_question");
+    let result = tokio::task::spawn_blocking(move || -> Result<i64, ChatInterviewError> {
+        let mut conn = pool
+            .get()
+            .map_err(|e| ChatInterviewError::Storage(e.to_string()))?;
+        let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)?;
         let now = jiff::Timestamp::now().as_second();
-        let new_json = serde_json::to_string(&st).map_err(|e| format!("{e}"))?;
-        crate::workflow::state::cas_update(tx.tx(), id, rev, &new_json, "active", now)
-            .map_err(|e| format!("{e:?}"))?;
+        let revision = if chat_interview::owner_of(tx.tx(), id)?.is_some() {
+            chat_interview::answer(tx.tx(), &scope, id, &want, &answer, now)?.revision
+        } else {
+            crate::workflow::state::answer_run(tx.tx(), id, &want, &answer, now)?
+        };
         crate::workflow::audit_write(
             tx.tx(),
             id,
@@ -1623,22 +1621,36 @@ pub async fn post_answer(
             "answer",
         );
         crate::workflow::crew::touch_cranking(tx.tx(), &domain, &actor, Some(&format!("run:{id}")));
-        tx.commit().map_err(|e| format!("{e}"))?;
-        Ok(rev + 1)
+        tx.commit()?;
+        Ok(revision)
     })
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?;
     match result {
         Ok(revision) => Ok(Json(serde_json::json!({"ok": true, "revision": revision}))),
-        Err(e) if e == "__no_pending__" => Err(HandlerError::conflict(
+        Err(
+            ChatInterviewError::Answer(AnswerError::NoPendingQuestion)
+            | ChatInterviewError::NotOpen,
+        ) => Err(HandlerError::conflict(
             "no_pending_question: the run has no pending_question to answer",
         )),
-        Err(e) if e.starts_with("__digest__:") => Err(HandlerError::conflict_with(
-            "question_digest_mismatch",
-            "question_digest does not bind to the live pending_question",
-            serde_json::json!({}),
-        )),
-        Err(e) => Err(HandlerError::internal(e)),
+        Err(ChatInterviewError::Answer(AnswerError::DigestMismatch)) => {
+            Err(HandlerError::conflict_with(
+                "question_digest_mismatch",
+                "question_digest does not bind to the live pending_question",
+                serde_json::json!({}),
+            ))
+        }
+        Err(ChatInterviewError::Session(_)) => {
+            Err(HandlerError::not_found("workflow run not found"))
+        }
+        Err(ChatInterviewError::Core(InterviewError::LimitExceeded(code))) => {
+            Err(HandlerError::bad_request(
+                "answer_too_long",
+                format!("{code}: the interview has no room for this answer"),
+            ))
+        }
+        Err(e) => Err(HandlerError::internal(e.to_string())),
     }
 }
 
@@ -1652,7 +1664,7 @@ pub async fn get_steering(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let pool = state.pool.clone();
@@ -1910,7 +1922,7 @@ pub async fn post_outreach_followup(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -1957,7 +1969,7 @@ pub async fn post_status_ref(
     Json(body): Json<StatusRefRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "approve")?;
@@ -2017,7 +2029,7 @@ pub async fn post_complaint_lifecycle(
     Json(body): Json<ComplaintTransitionRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -2064,7 +2076,7 @@ pub async fn post_complaint_remedy(
     Json(body): Json<ComplaintRemedyRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -2146,7 +2158,7 @@ pub async fn get_complaint_adr_packet(
     Query(q): Query<AdrPacketQuery>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -2193,7 +2205,7 @@ pub async fn post_complaint_ack(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     crate::handlers::authorize_role(&principal, &pool, "workflow")?;
@@ -2427,5 +2439,159 @@ mod tests {
         assert!(pinned1.contains(r#""legal_db_head":"npc-advisory-2026-01""#));
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_interview_run_opens_only_to_its_chats_owner_and_never_changes_chat() {
+        use crate::handlers::auth::OptPrincipal;
+        use crate::service::chat_interview::{ask, open};
+        use crate::service::chat_sessions::{OwnerScope, persist_turn_pair};
+        use axum::extract::{Path, State};
+
+        let f = crate::handlers::case_run::tests::fixture();
+        let everyone = OwnerScope::unrestricted();
+        let run_id = {
+            let mut conn = f.state.pool.get().unwrap();
+            crate::workflow::state::test_support::seed_role_with_capabilities(
+                &conn,
+                "limited",
+                &["read", "write", "workflow", "approve"],
+            )
+            .unwrap();
+            persist_turn_pair(
+                &mut conn, "s-1", "ana", "it broke", "noted", None, None, None, 1,
+            )
+            .unwrap();
+            let run_id = open(&conn, &everyone, "s-1", 1).unwrap().run_id;
+            ask(&conn, &everyone, "s-1", "What broke?", 1).unwrap();
+            run_id
+        };
+        let as_owner = |sub: &str| {
+            OptPrincipal(Some(crate::auth::Principal {
+                sub: sub.into(),
+                tenant: "global".into(),
+                scopes: vec![crate::auth::Scope {
+                    action: crate::auth::Action::Write,
+                    team: "*".into(),
+                    domain: "global".into(),
+                }],
+                jti: format!("j-{sub}"),
+                roles: vec!["limited".into()],
+                manages: vec![],
+                kind: crate::auth::PrincipalKind::Jwt,
+            }))
+        };
+        let reply = |principal: OptPrincipal| {
+            post_answer(
+                State(f.state.clone()),
+                principal,
+                Path(run_id),
+                axum::Json(AnswerRequest {
+                    answer: "the pump".into(),
+                    question_digest: crate::audit::hash("What broke?"),
+                }),
+            )
+        };
+        let run =
+            |principal: OptPrincipal, id: i64| get_run(State(f.state.clone()), principal, Path(id));
+        let foreign = run(as_owner("bo"), run_id).await.expect_err("fenced");
+        let unknown = run(as_owner("bo"), 9_999).await.expect_err("absent");
+        assert_eq!(foreign.status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(foreign.inner.message, unknown.inner.message);
+        for read in [
+            list_steps(State(f.state.clone()), as_owner("bo"), Path(run_id)).await,
+            get_run_state(State(f.state.clone()), as_owner("bo"), Path(run_id)).await,
+            get_suggestions(
+                State(f.state.clone()),
+                as_owner("bo"),
+                Path(run_id),
+                axum::extract::Query(std::collections::HashMap::new()),
+            )
+            .await,
+            post_steering(
+                State(f.state.clone()),
+                as_owner("bo"),
+                Path(run_id),
+                axum::Json(SteeringRequest {
+                    message: "ask about the pump".into(),
+                }),
+            )
+            .await,
+        ] {
+            assert_eq!(
+                read.expect_err("fenced").inner.message,
+                unknown.inner.message
+            );
+        }
+        let refused = reply(as_owner("bo")).await.expect_err("fenced");
+        assert_eq!(refused.status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(
+            run(as_owner("ana"), run_id).await.expect("hers").0["id"],
+            run_id
+        );
+
+        let forged = r#"{"chat":{"session_id":1,"owner":"bo"},"interview":{}}"#;
+        let opened = post_run(
+            State(f.state.clone()),
+            OptPrincipal(None),
+            axum::Json(OpenRunRequest {
+                domain: "global".into(),
+                kind: "interview".into(),
+                state_json: forged.into(),
+                jurisdiction: None,
+            }),
+        )
+        .await
+        .expect_err("only the kernel names an interview's chat");
+        assert_eq!(opened.inner.code, "state_invalid");
+        let twice =
+            r#"{"chat":{"session_id":1,"owner":"bo"},"chat":{"session_id":1,"owner":"ana"}}"#;
+        for state_json in [forged, twice, "{}"] {
+            let put = put_run_state(
+                State(f.state.clone()),
+                OptPrincipal(None),
+                Path(run_id),
+                axum::Json(PutStateRequest {
+                    expected_rev: 1,
+                    state_json: state_json.into(),
+                    status: None,
+                }),
+            )
+            .await
+            .expect_err("a state write keeps the chat it was opened for");
+            assert_eq!(put.inner.code, "state_invalid");
+        }
+        let event = post_event(
+            State(f.state.clone()),
+            OptPrincipal(None),
+            Path(run_id),
+            axum::Json(PostEventRequest {
+                topic: "workflow/checkpoint".into(),
+                payload_json: "{}".into(),
+                idempotency_key: "cp-1".into(),
+                parent_event_id: None,
+            }),
+        )
+        .await
+        .expect("checkpoint");
+        let rewound = crate::handlers::workflow_lineage::post_rewind(
+            State(f.state.clone()),
+            OptPrincipal(None),
+            Path(run_id),
+            axum::Json(crate::handlers::workflow_lineage::RewindRequest {
+                to_event_id: event.0["event_id"].as_i64().unwrap(),
+                reason: "start over".into(),
+            }),
+        )
+        .await
+        .expect_err("a rewind keeps the chat it was opened for");
+        assert_eq!(rewound.inner.code, "rewind_target_invalid");
+
+        assert_eq!(
+            reply(as_owner("ana")).await.expect("answered").0["revision"],
+            2
+        );
+        let again = reply(as_owner("ana")).await.expect_err("already answered");
+        assert_eq!(again.status, axum::http::StatusCode::CONFLICT);
     }
 }

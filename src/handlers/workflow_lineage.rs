@@ -23,7 +23,7 @@ pub async fn get_run_events(
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     crate::handlers::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let branch: Option<i64> = q
         .get("branch")
@@ -97,7 +97,7 @@ pub async fn get_run_context(
     const DEFAULT_BUDGET: usize = 2_000;
     const MAX_BUDGET: usize = 100_000;
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     crate::handlers::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let at_event: Option<i64> = q
         .get("at_event")
@@ -206,7 +206,7 @@ pub async fn post_rewind(
         ));
     }
     let to_event = body.to_event_id;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     crate::handlers::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     // The role store is per-domain: judge the approve capability against the
     // run's OWN domain pool, never the global one.
@@ -263,6 +263,13 @@ pub async fn post_rewind(
             let now = jiff::Timestamp::now().as_second();
             let new_json = serde_json::to_string(&st)
                 .map_err(|e| RewindErr::Corrupt(format!("serialize: {e}")))?;
+            if crate::service::chat_interview::rebinds(tx.tx(), id, &new_json)
+                .map_err(|e| RewindErr::Corrupt(format!("{e}")))?
+            {
+                return Err(RewindErr::Target(
+                    crate::handlers::workflow::REBIND_REFUSED.to_string(),
+                ));
+            }
             crate::workflow::state::cas_update(tx.tx(), id, rev, &new_json, "active", now)
                 .map_err(|e| RewindErr::Conflict(format!("{e:?}")))?;
             crate::workflow::audit_write(
@@ -326,7 +333,7 @@ pub async fn get_handoff(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = run_domain(&state, id).await?;
+    let domain = run_domain(&state, &principal, id).await?;
     crate::handlers::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let reader = principal.clone();
     let pool = state.pool.clone();
