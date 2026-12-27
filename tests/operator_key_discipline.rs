@@ -46,6 +46,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// The workflow modules that can advance a phase. Scanned as a DIRECTORY, so
 /// a new module that advances one is covered without editing this list — a
@@ -289,4 +290,41 @@ fn every_test_that_advances_a_phase_holds_the_operator_key() {
          that refused the v1.29.25 publication:\n{}",
         offenders.join("\n")
     );
+}
+
+#[derive(Clone, Default)]
+struct Refusals(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Refusals {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_refusal_is_logged_once_per_process() {
+    use brain_server::handlers::ump::{operator_signing_key, operator_verify_keys};
+    let dir = tempfile::TempDir::new().expect("key folder");
+    std::fs::write(dir.path().join("operator.ed25519"), [1u8; 16]).expect("short seed");
+    // SAFETY: no other test in this binary reads or writes the environment.
+    unsafe { std::env::set_var("BRAIN_UMP_KEY_DIR", dir.path()) };
+    let log = Refusals::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..3 {
+            assert!(operator_signing_key().is_none());
+            assert!(operator_verify_keys().is_empty());
+        }
+    });
+    let text = String::from_utf8(log.0.lock().expect("log").clone()).expect("utf-8");
+    let lines = text.matches("operator key resolution REFUSED").count();
+    assert_eq!(lines, 1, "{text}");
 }
