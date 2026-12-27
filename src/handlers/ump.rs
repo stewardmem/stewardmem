@@ -733,7 +733,12 @@ pub fn operator_signing_key() -> Option<(String, SigningKey)> {
 
 fn log_refusal_once(why: &str) {
     static LOGGED: std::sync::Once = std::sync::Once::new();
-    LOGGED.call_once(|| tracing::error!("operator key resolution REFUSED: {why}"));
+    LOGGED.call_once(|| {
+        tracing::error!(
+            "operator key resolution REFUSED: {}",
+            crate::server::router::memory::LogValue::new(why)
+        );
+    });
 }
 
 /// The fixed operator-key filenames (one overlap window, ONE key deep).

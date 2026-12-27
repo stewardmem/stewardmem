@@ -2530,8 +2530,10 @@ mod tests {
         assert!(!file("Who is the capital of Arvendia?", None, None).1);
         assert!(!file("?!", None, None).1);
         assert!(!file("!?", None, None).1);
-        conn.execute("UPDATE proposals SET status = 'approved'", [])
-            .expect("decided");
+        let tx = conn.unchecked_transaction().expect("tx");
+        let decided = crate::service::review::cas_rejected(&tx, first, 1, "reviewer");
+        assert_eq!(decided.expect("decided"), 1);
+        tx.commit().expect("commit");
         assert!(
             !file(asked, None, None).1,
             "a decided capture is not waiting"
