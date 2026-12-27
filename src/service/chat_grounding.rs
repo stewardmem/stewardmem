@@ -366,9 +366,12 @@ pub fn keeps_the_sense(quote: &str, hit: &str) -> bool {
             || held
                 .iter()
                 .filter(|(one, _)| Some(said.shares(one)) == most)
-                .any(|(one, text)| match holds_words(text, &key) {
-                    true => said.stands_as(one),
-                    false => said.agrees(one),
+                .any(|(one, text)| {
+                    if holds_words(text, &key) {
+                        said.stands_as(one)
+                    } else {
+                        said.agrees(one)
+                    }
                 })
     })
 }
@@ -407,10 +410,12 @@ fn passages(text: &str) -> Vec<(String, String)> {
             .last()
             .filter(|last| !listed || last.ends_with(':'))
             .cloned();
-        out.extend(sentences.into_iter().map(|sentence| match listed {
-            true => (lead.clone(), sentence),
-            false => (String::new(), sentence),
-        }));
+        let above = if listed { lead.as_str() } else { "" };
+        out.extend(
+            sentences
+                .into_iter()
+                .map(|sentence| (above.to_owned(), sentence)),
+        );
         lead = next.unwrap_or(lead);
     }
     out
