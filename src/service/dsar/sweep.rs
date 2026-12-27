@@ -271,15 +271,6 @@ pub(crate) fn delete_run(
         "DELETE FROM delegations WHERE run_id = ?1",
         rusqlite::params![run_id],
     )?;
-    // A chat's interview takes its decision traces with it: once the run is
-    // gone, nothing says whose they were.
-    report.dependent_rows += tx.execute(
-        &format!(
-            "DELETE FROM decision_run_traces WHERE run_id = ?1 AND EXISTS(
-                 SELECT 1 FROM workflow_runs WHERE id = ?1 AND ({SESSION_OF}) IS NOT NULL)"
-        ),
-        rusqlite::params![run_id],
-    )?;
     report.dependent_rows += tx.execute(
         "DELETE FROM channel_threads WHERE case_run_id = ?1",
         rusqlite::params![run_id],

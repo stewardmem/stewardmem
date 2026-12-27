@@ -427,26 +427,35 @@ pub async fn post_decision_run(
     Ok((StatusCode::CREATED, Json(outcome?)))
 }
 
-/// The stored trace, or `None` when it does not exist or was made on another
-/// person's interview.
+/// The stored trace, or `None` when it does not exist, when its run is gone,
+/// or when it was made on another person's interview.
 fn trace_for(
     state: &AppState,
     principal: &Option<crate::auth::Principal>,
     id: i64,
 ) -> Result<Option<String>, HandlerError> {
-    let pool = super::resolve_domain_pool(&state.registry, None)?;
-    let json = crate::workflow::harness::trace::load_decision_run_trace_json(
-        &*pool.get().map_err(HandlerError::db_down)?,
-        id,
-    )
-    .map_err(|e| HandlerError::internal(e.to_string()))?;
-    let run_id = json
-        .as_deref()
-        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-        .and_then(|doc| doc["run_id"].as_i64());
-    if let Some(run_id) = run_id
-        && super::workflow::refuses_foreign_interview(state, principal, run_id)?
-    {
+    let read = |e: rusqlite::Error| HandlerError::internal(e.to_string());
+    let (json, run_id) = {
+        let pool = super::resolve_domain_pool(&state.registry, None)?;
+        let conn = pool.get().map_err(HandlerError::db_down)?;
+        let json = crate::workflow::harness::trace::load_decision_run_trace_json(&conn, id)
+            .map_err(read)?;
+        let run_id = json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+            .and_then(|doc| doc["run_id"].as_i64());
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        if crate::workflow::state::run_domain_of(&conn, run_id)
+            .map_err(read)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        (json, run_id)
+    };
+    if super::workflow::refuses_foreign_interview(state, principal, run_id)? {
         return Ok(None);
     }
     Ok(json)
@@ -1481,7 +1490,15 @@ mod tests {
         assert_eq!(
             read("bo", trace).await,
             read("bo", 9_999).await,
-            "the trace goes with the interview: nothing is left to say whose it was"
+            "once the interview is gone, nothing says whose the trace was"
+        );
+        assert_eq!(
+            crate::workflow::state::test_support::decision_run_trace_count(
+                &f.state.pool.get().unwrap()
+            )
+            .unwrap(),
+            1,
+            "the row stays: a proposal may cite its id, and a freed id is given out again"
         );
     }
 }
