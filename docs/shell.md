@@ -290,7 +290,7 @@ program outside a StewardMem bundle as before; an install over a loaded
 agent applies it instead of rewriting the file silently. This is how an
 installed service picks up a key a newer app adds, at the app's next launch.
 
-The service and the app's own kernel get the same eleven environment keys.
+The service and the app's own kernel get the same twelve environment keys.
 The ninth, added on purpose, is `BRAIN_CAPACITY_TARGET=desktop`: without it
 the kernel runs the small-device envelope (10,000 documents, a 512 MiB
 database, a 512 MiB memory watchdog), refuses writes past it with 507 and
@@ -303,7 +303,10 @@ next launch. The eleventh is `BRAIN_UMP_KEY_DIR`, the `ump` folder inside that
 kernel's own store folder. The app's kernels no longer read an operator key
 made by hand in `~/.config/brain-server/ump`. To sign with a key of your own,
 make one in the new folder with `brain ump keygen --dir <store folder>/ump`,
-then restart the kernel.
+then restart the kernel. The twelfth is `BRAIN_EDITION`: `mas` for the App Store
+build, `direct` for the direct download. The kernel uses it for the ceiling it
+records with each chat turn. A kernel that is not told names this machine as
+the ceiling. Nothing enforces the ceiling yet.
 
 Each run mode keeps its own store (`kernel/` for the app's own kernel,
 `service/` for the background service), and grants live in the store. The

@@ -144,7 +144,7 @@ fn plist_env_is_the_spawn_allowlist_verbatim() {
     let spec = service_command_spec(&paths.sidecar, &paths.service_root);
     let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
 
-    // The ELEVEN documented keys, each with the value command_spec derives.
+    // The TWELVE documented keys, each with the value command_spec derives.
     let expected: Vec<(&str, String)> = vec![
         ("AUTH_TOKEN_FILE", paths.auth_file().display().to_string()),
         ("BIND_HOST", sidecar::BIND.to_string()),
@@ -166,8 +166,9 @@ fn plist_env_is_the_spawn_allowlist_verbatim() {
             "BRAIN_UMP_KEY_DIR",
             paths.service_root.join("ump").display().to_string(),
         ),
+        ("BRAIN_EDITION", crate::channel().to_string()),
     ];
-    assert_eq!(spec.env.len(), 11, "the allowlist is eleven keys");
+    assert_eq!(spec.env.len(), 12, "the allowlist is twelve keys");
     for (name, value) in expected {
         let pair = format!("<key>{name}</key>\n        <string>{value}</string>");
         assert!(
@@ -1538,8 +1539,8 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
     let spec = service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &config_dir);
     assert_eq!(
         spec.env.len(),
-        13,
-        "ON: the eleven + exactly the two rerank keys"
+        14,
+        "ON: the twelve + exactly the two rerank keys"
     );
     let xml = plist_xml(SERVICE_LABEL, &paths.sidecar, &spec.env, &paths.log_path());
     for (name, value) in &spec.env {
@@ -1550,11 +1551,11 @@ fn rerank_plist_environment_is_the_spec_output_on_and_off() {
         );
     }
 
-    // OFF: no marker → the eleven allowlist keys, byte-identical plist shape.
+    // OFF: no marker → the twelve allowlist keys, byte-identical plist shape.
     let off_dir = root.join("config-off");
     fs::create_dir_all(&off_dir).unwrap();
     let spec_off = service_command_spec_with_rerank(&paths.sidecar, &paths.service_root, &off_dir);
-    assert_eq!(spec_off.env.len(), 11, "OFF: the eleven allowlist keys");
+    assert_eq!(spec_off.env.len(), 12, "OFF: the twelve allowlist keys");
     let historical = service_command_spec(&paths.sidecar, &paths.service_root);
     assert_eq!(
         spec_off.env, historical.env,
