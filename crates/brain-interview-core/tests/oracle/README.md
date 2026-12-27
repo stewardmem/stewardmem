@@ -12,5 +12,6 @@ deliberate re-freeze and never an accident.
 - `suites/` is `packages/coding-agent/test/` and its `gjc-runtime/` folder
 
 The two fixtures and the line counts of the five largest suites match the
-values recorded at the port. That this commit is the frozen one is a reading
-of that match and still needs a person's sign-off.
+values recorded at the port. The maintainer signed off this commit as the
+frozen one on 2026-12-27. That covers which source was frozen, not whether the
+port is faithful to it.
