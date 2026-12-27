@@ -125,8 +125,11 @@ export function sentencesOf(
 ): { sentences: SentenceRender[]; unplaced: AnswerClaim[] } {
 	if (TABLE_OR_LISTING.test(answer)) return { sentences: [], unplaced: [...uncited] };
 	const split = splitSentences(answer);
+	const doubted = mapClaimsToSentences(split, uncited);
 	return {
-		sentences: mapClaimsToSentences(split, cited),
+		sentences: mapClaimsToSentences(split, cited).map((sentence, i) =>
+			doubted[i]?.claim ? { ...sentence, claim: null } : sentence
+		),
 		unplaced: uncited.filter((claim) =>
 			mapClaimsToSentences(split, [claim]).every((sentence) => sentence.claim === null)
 		)

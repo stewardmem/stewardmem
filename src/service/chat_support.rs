@@ -197,7 +197,8 @@ pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
 }
 
 /// The claims a verdict judges for one final: the tier's own, then one
-/// derived for each sentence of the answer that none of them covers. An
+/// derived for each sentence of the answer that none of them holds whole:
+/// a claim inside a longer sentence says nothing about the rest of it. An
 /// abstaining final keeps what it sent. Pure; no model.
 pub fn claims_to_judge(
     abstain: bool,
@@ -214,9 +215,7 @@ pub fn claims_to_judge(
             .collect();
         judged.extend(derive_claims(text, evidence).into_iter().filter(|derived| {
             let sentence = normalize_claim_span(&derived.text);
-            !said
-                .iter()
-                .any(|claim| holds_words(claim, &sentence) || holds_words(&sentence, claim))
+            !said.iter().any(|claim| holds_words(claim, &sentence))
         }));
     }
     judged
@@ -747,7 +746,10 @@ mod tests {
     fn claims_to_judge_keeps_the_tiers_own_and_adds_the_sentences_they_leave_out() {
         let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
         let sentence = "Green tea is made from steamed Camellia sinensis leaves.";
-        let own = vec![claim("made from steamed Camellia sinensis leaves", &[0])];
+        let own = vec![claim(
+            "Green tea is made from steamed Camellia sinensis leaves",
+            &[0],
+        )];
         let kept = claims_to_judge(false, &own, sentence, &evidence);
         assert_eq!(kept.len(), 1, "a covered sentence is judged once: {kept:?}");
         assert_eq!(kept[0].text, own[0].text, "the tier's claims come as sent");
@@ -799,10 +801,24 @@ mod tests {
     }
 
     #[test]
+    fn a_short_claim_does_not_vouch_for_the_sentence_around_it() {
+        let evidence = ["Green tea is made from steamed Camellia sinensis leaves."];
+        let own = [claim("Green tea", &[0])];
+        let judged = claims_to_judge(false, &own, "Green tea cures cancer.", &evidence);
+        assert_eq!(judged.len(), 2, "{judged:?}");
+        assert!(judged[1].cites.is_empty());
+        let support = support_verdict(false, &judged, &evidence, false);
+        assert_eq!(support.decision, SupportDecision::Partial);
+        let both = [claim("Green tea is steamed. It holds EGCG.", &[0])];
+        let judged = claims_to_judge(false, &both, "It holds EGCG.", &evidence);
+        assert_eq!(judged.len(), 1, "{judged:?}");
+    }
+
+    #[test]
     fn a_claim_covers_a_sentence_by_whole_words_only() {
         let evidence = ["Tea."];
-        let own = [claim("tea", &[0])];
-        let judged = claims_to_judge(false, &own, "Steam rises from a kettle.", &evidence);
+        let own = [claim("The steamed leaves", &[0])];
+        let judged = claims_to_judge(false, &own, "Steam.", &evidence);
         assert_eq!(judged.len(), 2, "{judged:?}");
     }
 

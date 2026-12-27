@@ -123,6 +123,17 @@ describe('sentencesOf', () => {
 		expect(team.sentences.map((sentence) => sentence.claim)).toEqual([null]);
 	});
 
+	test('a_sentence_an_uncited_claim_touches_is_dimmed', () => {
+		const tea = [{ text: 'Green tea', cites: [0] }];
+		const whole = [{ text: 'Green tea cures cancer.', cites: [] }];
+		const shown = sentencesOf('Green tea cures cancer.', tea, whole);
+		expect(shown.sentences.map((sentence) => sentence.claim)).toEqual([null]);
+		expect(shown.unplaced).toEqual([]);
+		const run = sentencesOf('It contains EGCG.It cures cancer.', cited, [uncited[0]!]);
+		expect(run.sentences.map((sentence) => sentence.claim)).toEqual([null]);
+		expect(run.unplaced).toEqual([]);
+	});
+
 	test('a_table_or_a_listing_is_never_cut_into_sentences', () => {
 		for (const answer of ['```\nfoo. bar\n```\nDone.', 'See:\n\n| a. b | c |\n| --- | --- |']) {
 			expect(sentencesOf(answer, cited, uncited)).toEqual({ sentences: [], unplaced: uncited });
