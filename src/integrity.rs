@@ -89,9 +89,8 @@ pub fn spawn_scheduler(db_path: PathBuf, state: SnapshotState) {
         // encryption is a posture, not a hot-reload knob).
         let passphrase = crate::config::backup_passphrase();
         if passphrase.is_none() {
-            warn!(
-                target: "brain::integrity",
-                "BRAIN_BACKUP_PASSPHRASE_FILE is not set: the integrity scheduler will run                  its check but RETAIN NO snapshot (an unencrypted retained snapshot is an                  erasure leak, not a recovery asset). Set it to retain sealed v3 snapshots                  restorable with `brain restore`."
+            note_no_passphrase(
+                std::env::var("BRAIN_DATA_ROOT").is_ok_and(|root| !root.trim().is_empty()),
             );
         }
         warn_about_legacy_plaintext_snapshots(&db_path);
@@ -122,6 +121,19 @@ pub fn spawn_scheduler(db_path: PathBuf, state: SnapshotState) {
             interval.tick().await;
         }
     });
+}
+
+const NO_PASSPHRASE: &str = "BRAIN_BACKUP_PASSPHRASE_FILE is not set: the integrity scheduler \
+    will run its check but RETAIN NO snapshot (an unencrypted retained snapshot is an erasure \
+    leak, not a recovery asset). Set it to retain sealed v3 snapshots restorable with \
+    `brain restore`.";
+
+fn note_no_passphrase(relocated: bool) {
+    if relocated {
+        info!(target: "brain::integrity", "{NO_PASSPHRASE}");
+    } else {
+        warn!(target: "brain::integrity", "{NO_PASSPHRASE}");
+    }
 }
 
 /// Pre-round snapshots are PLAINTEXT `<db>.snapshot-<ts>.bak` files. They are
@@ -360,6 +372,48 @@ mod tests {
     use tempfile::tempdir;
 
     const NEEDLE: &str = "SECRET-NEEDLE-7f3a";
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lines").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn noted(relocated: bool) -> String {
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || note_no_passphrase(relocated));
+        let bytes = lines.0.lock().expect("lines").clone();
+        String::from_utf8(bytes).expect("utf-8")
+    }
+
+    #[test]
+    fn the_notice_is_info_when_the_data_root_is_relocated() {
+        let text = noted(true);
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.trim_start().starts_with("INFO"), "{text}");
+        assert!(text.contains(NO_PASSPHRASE), "{text}");
+    }
+
+    #[test]
+    fn the_notice_is_warn_when_it_is_not() {
+        let text = noted(false);
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.trim_start().starts_with("WARN"), "{text}");
+        assert!(text.contains(NO_PASSPHRASE), "{text}");
+    }
 
     fn fixture_db(dir: &std::path::Path) -> std::path::PathBuf {
         let db = dir.join("brain.db");

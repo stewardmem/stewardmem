@@ -35,6 +35,7 @@
  */
 
 import { parseTrust, type Passage, type TrustTier } from '../api/recall';
+import { parseSupport } from './spine';
 import type { StoredTurn } from '../shell/sessions.svelte.js';
 import { parseSupportLabel } from './turn.js';
 
@@ -116,12 +117,9 @@ export interface ReplayedTurn {
 		abstain: boolean;
 		claims: readonly { text: string; cites: readonly number[] }[] | null;
 		support: ReturnType<typeof parseSupportLabel>;
-		/** UI1 S1 — the counts' OMIT LAW: the stored row predates them (they
-		 * ride only the live support event), so replay carries `null` —
-		 * never `0` (zero is a fact only the kernel's verdict can state).
-		 * The pin is `replay_rows_omit_the_counts_never_zero`. */
-		quoted: null;
-		paraphrase: null;
+		quoted: number | null;
+		paraphrase: number | null;
+		carried: number | null;
 	};
 	/** The grounding passages, for the page's provenance block. */
 	readonly passages: Passage[];
@@ -148,6 +146,11 @@ export function replayTurns(turns: readonly StoredTurn[]): ReplayedTurn[] {
 		}
 		if (open === null) continue;
 		const hits = groundingHits(turn.grounding);
+		const kept = turn.grounding?.['support'];
+		const shown =
+			typeof kept === 'object' && kept !== null
+				? parseSupport(kept as Record<string, unknown>)
+				: null;
 		const passages = hits.map(hitToPassage);
 		out.push({
 			rendering: {
@@ -162,9 +165,10 @@ export function replayTurns(turns: readonly StoredTurn[]): ReplayedTurn[] {
 				// the stored shape has no boolean.
 				abstain: false,
 				claims: null,
-				support: parseSupportLabel(turn.support),
-				quoted: null,
-				paraphrase: null
+				support: shown?.decision ?? parseSupportLabel(turn.support),
+				quoted: shown?.quoted ?? null,
+				paraphrase: shown?.paraphrase ?? null,
+				carried: shown?.carried ?? null
 			},
 			passages,
 			seq: turn.seq,

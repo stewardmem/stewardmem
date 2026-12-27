@@ -163,7 +163,7 @@ pub(crate) fn audit_target(scope: &str, raw: &str) -> String {
 
 /// Audit text: `:` and control characters become `_` (a `:` would read as
 /// a `run:` tenant hint), cut at `cap` bytes on a char boundary.
-fn neutral(raw: &str, cap: usize) -> String {
+pub(super) fn neutral(raw: &str, cap: usize) -> String {
     let mut cleaned: String = raw
         .chars()
         .map(|c| if c == ':' || c.is_control() { '_' } else { c })

@@ -11,18 +11,24 @@
  */
 
 export type BuildChannel = 'direct' | 'mas' | 'pwa';
+export type Edition = BuildChannel | 'unknown';
 
-export async function buildChannel(): Promise<BuildChannel> {
+export async function readEdition(): Promise<Edition> {
 	if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
 		return 'pwa';
 	}
 	try {
 		const { invoke } = await import('@tauri-apps/api/core');
 		const answer = await invoke<string>('build_channel');
-		return answer === 'mas' ? 'mas' : 'direct';
+		return answer === 'mas' || answer === 'direct' ? answer : 'unknown';
 	} catch {
-		// The core did not answer: the honest default is the direct channel
-		// (the pre-fork behavior), never a silent third posture.
-		return 'direct';
+		return 'unknown';
 	}
+}
+
+export async function buildChannel(): Promise<BuildChannel> {
+	const edition = await readEdition();
+	// The core did not answer: the honest default is the direct channel
+	// (the pre-fork behavior), never a silent third posture.
+	return edition === 'unknown' ? 'direct' : edition;
 }

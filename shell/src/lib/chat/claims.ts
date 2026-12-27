@@ -45,15 +45,19 @@ export interface SentenceRender {
 	readonly claim: AnswerClaim | null;
 }
 
-/** Normalize for matching: lowercase, collapse whitespace, strip the [n]
- * citation markers the prose may carry, and trim edge punctuation noise. */
+/** Normalize for matching as the kernel does: strip the [n] citation markers
+ * the prose may carry, lowercase, and turn everything that is not a letter
+ * or a number into one space, so markdown and punctuation never decide. */
 function normalize(text: string): string {
 	return text
-		.toLowerCase()
 		.replace(/\[\d+\]/g, '')
-		.replace(/[.,;:!?"'']+$/g, '')
-		.replace(/\s+/g, ' ')
+		.toLowerCase()
+		.replace(/[^\p{Alphabetic}\p{Number}]+/gu, ' ')
 		.trim();
+}
+
+function holdsWords(text: string, words: string): boolean {
+	return ` ${text} `.includes(` ${words} `);
 }
 
 /** Split the answer into sentences. Deliberately simple and deterministic:
@@ -97,10 +101,39 @@ export function mapClaimsToSentences(
 			if (claimKey.length === 0) return false;
 			// Either direction: the claim may be a shorter quote of the
 			// sentence, or the sentence a re-flow of the claim.
-			return claimKey.includes(key) || key.includes(claimKey);
+			return holdsWords(claimKey, key) || holdsWords(key, claimKey);
 		});
 		return { text: sentence, claim: match?.claim ?? null };
 	});
+}
+
+export function partitionClaims(
+	claims: readonly AnswerClaim[],
+	hits: readonly unknown[]
+): { cited: AnswerClaim[]; uncited: AnswerClaim[] } {
+	const inside = (claim: AnswerClaim): boolean =>
+		claim.cites.some((index) => index >= 0 && index < hits.length);
+	return { cited: claims.filter(inside), uncited: claims.filter((claim) => !inside(claim)) };
+}
+
+const ONE_BLOCK = /^\s*(\||```|~~~|\d+[.)]\s)/m;
+
+export function sentencesOf(
+	answer: string,
+	cited: readonly AnswerClaim[],
+	uncited: readonly AnswerClaim[]
+): { sentences: SentenceRender[]; unplaced: AnswerClaim[] } {
+	if (ONE_BLOCK.test(answer)) return { sentences: [], unplaced: [...uncited] };
+	const split = splitSentences(answer);
+	const doubted = mapClaimsToSentences(split, uncited);
+	return {
+		sentences: mapClaimsToSentences(split, cited).map((sentence, i) =>
+			doubted[i]?.claim ? { ...sentence, claim: null } : sentence
+		),
+		unplaced: uncited.filter((claim) =>
+			mapClaimsToSentences(split, [claim]).every((sentence) => sentence.claim === null)
+		)
+	};
 }
 
 /** The hit titles/domains one claim's indices resolve to, from the

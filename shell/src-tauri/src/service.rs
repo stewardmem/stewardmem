@@ -552,7 +552,7 @@ fn xml_escape(value: &str) -> String {
 }
 
 /// The LaunchAgent plist, GENERATED at install time. The env is exactly the
-/// spawn allowlist's ten keys (`command_spec`'s output, verbatim), the
+/// spawn allowlist's eleven keys (`command_spec`'s output, verbatim), the
 /// program is the bundle's own sidecar at its current absolute path, the
 /// agent names the app it belongs to (`AssociatedBundleIdentifiers`), and no
 /// secret rides the file — the token travels by reference.
@@ -596,7 +596,7 @@ pub fn plist_xml(label: &str, program: &Path, env: &[(String, String)], log_path
     out
 }
 
-/// The spawn allowlist for the SERVICE kernel: the same ten keys the
+/// The spawn allowlist for the SERVICE kernel: the same eleven keys the
 /// app-spawned child gets, pointed at the service root. One allowlist
 /// implementation, two consumers.
 pub fn service_command_spec(sidecar: &Path, service_root: &Path) -> SidecarCommand {

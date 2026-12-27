@@ -162,6 +162,26 @@ fn filter_media_stubs(
     (kept, dropped)
 }
 
+fn grounding_of_record(
+    grounding: &serde_json::Value,
+    support: &crate::service::chat_support::Support,
+) -> String {
+    let mut row = grounding.clone();
+    row["support"] = support.wire();
+    row.to_string()
+}
+
+fn filter_intake(
+    tagged: Vec<(crate::SearchResult, String)>,
+) -> (Vec<(crate::SearchResult, String)>, usize) {
+    let (kept, stubs) = filter_media_stubs(tagged);
+    let (kept, captures) = crate::service::chat_grounding::filter_capture_records(kept);
+    if captures > 0 {
+        tracing::info!(captures, "chat grounding: capture records are not evidence");
+    }
+    (kept, stubs + captures)
+}
+
 /// Bounds mirroring `/recall`'s own law: a query ≤ 2,000 bytes, a session
 /// label ≤ 64 bytes and single-token (the same shape a domain label takes).
 const MAX_MESSAGE_BYTES: usize = 2_000;
@@ -432,7 +452,8 @@ fn abstention_capture(
         .unwrap_or_default();
     let content = truncate_to_bytes(
         &format!(
-            "Unanswered chat question (abstention capture for human review): {message}{topic_line}"
+            "{}{message}{topic_line}",
+            crate::service::chat_grounding::CAPTURE_PREFIX
         ),
         crate::handlers::MAX_PROPOSAL_CONTENT,
     )
@@ -441,7 +462,7 @@ fn abstention_capture(
     crate::handlers::gate::ProposalRequest {
         content,
         kind: "fact".to_owned(),
-        source: Some("chat-abstention".to_owned()),
+        source: Some(crate::service::chat_grounding::CAPTURE_REF.to_owned()),
         origin_context: None,
         authority: None,
         observed_at: None,
@@ -497,6 +518,12 @@ pub struct ChatTurnRequest {
     /// a memory turn. Absent = false: the kernel decides from the message.
     #[serde(default)]
     pub from_memory: bool,
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+fn answer_is_kept(decision: crate::service::chat_support::SupportDecision, fresh: bool) -> bool {
+    !fresh && decision != crate::service::chat_support::SupportDecision::Unsupported
 }
 
 pub async fn chat_turn(
@@ -698,7 +725,7 @@ pub async fn chat_turn(
         Ok(outcome) => {
             // S3: the pool's read posture — media stubs fall at intake,
             // before the hits map, the fence, the count, the evidence.
-            let (tagged, media_filtered) = filter_media_stubs(outcome.tagged);
+            let (tagged, media_filtered) = filter_intake(outcome.tagged);
             let hits: Vec<serde_json::Value> = tagged
                 .iter()
                 .map(|(hit, domain)| {
@@ -784,7 +811,7 @@ pub async fn chat_turn(
             // S3: the carried intake passes the same read posture — a media
             // stub re-entering through the prior turn's query is the same
             // junk shape.
-            let (carried_tagged_raw, carried_filtered) = filter_media_stubs(outcome.tagged);
+            let (carried_tagged_raw, carried_filtered) = filter_intake(outcome.tagged);
             let merged = merge_carried(Vec::new(), carried_tagged_raw, prior.assistant_seq);
             let hits: Vec<serde_json::Value> = merged
                 .iter()
@@ -866,7 +893,7 @@ pub async fn chat_turn(
             .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
         let abstain_session = session.clone();
         let abstain_message = message.clone();
-        let abstain_grounding = grounding_event.to_string();
+        let abstain_grounding = grounding_of_record(&grounding_event, &support);
         // The capture proposal (ignorance becomes governed work): filed
         // through the SAME proposal core the review queue reads — a
         // pending row, never a knowledge row; only a human approval
@@ -907,14 +934,7 @@ pub async fn chat_turn(
             let _ = send(
                 Event::default()
                     .event("support")
-                    .json_data(json!({
-                        "cited": support.cited,
-                        "uncited": support.uncited,
-                        "unknown_refs": support.unknown_refs,
-                        "quoted": support.quoted,
-                        "paraphrase": support.paraphrase,
-                        "decision": support.decision.as_str(),
-                    }))
+                    .json_data(support.wire())
                     .unwrap_or_default(),
             )
             .await;
@@ -931,7 +951,7 @@ pub async fn chat_turn(
                         DETERMINISTIC_ABSTAIN_NOTICE,
                         Some(&abstain_grounding),
                         Some("deterministic"),
-                        Some(support.decision.as_str()),
+                        Some(support.stored.as_str()),
                         now_unix,
                     )
                     .map_err(|e| e.to_string())
@@ -961,11 +981,14 @@ pub async fn chat_turn(
                     // operator class with the capture reference.
                     crate::handlers::gate::ProposalStamp::new(
                         crate::handlers::gate::ProposalOrigin::Operator,
-                        "chat-abstention",
+                        crate::service::chat_grounding::CAPTURE_REF,
                     ),
                 )
                 .await
                 {
+                    Ok(filed) if filed.already_waiting => {
+                        tracing::info!(proposal_id = filed.id, "capture_pending");
+                    }
                     Ok(filed) => {
                         tracing::info!(
                             proposal_id = filed.id,
@@ -1087,7 +1110,7 @@ pub async fn chat_turn(
                 // S3: the deep intake passes the same read posture — the
                 // deeper pool replaces the turn's universe, so its media
                 // stubs fall at intake too (the count is cumulative).
-                let (deep_tagged, deep_filtered) = filter_media_stubs(outcome.tagged);
+                let (deep_tagged, deep_filtered) = filter_intake(outcome.tagged);
                 let deep_hits: Vec<serde_json::Value> = deep_tagged
                     .iter()
                     .map(|(hit, domain)| {
@@ -1299,6 +1322,11 @@ pub async fn chat_turn(
             &cascade_evidence_texts,
             false,
         );
+        let derived_claims = crate::service::chat_support::claims_to_show(
+            judged.abstained,
+            derived_claims,
+            &cascade_evidence_texts,
+        );
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1308,9 +1336,9 @@ pub async fn chat_turn(
             .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
         let cascade_session = session.clone();
         let cascade_message = message.clone();
-        let cascade_grounding = cascade_grounding_event.to_string();
+        let cascade_grounding = grounding_of_record(&cascade_grounding_event, &support);
         let cascade_tier_row = cascade_tier.clone();
-        let cascade_support_row = support.decision.as_str().to_owned();
+        let cascade_support_row = support.stored.as_str().to_owned();
         let cascade_final = json!({
             "text": cascade_answer,
             "tier": cascade_tier,
@@ -1350,14 +1378,7 @@ pub async fn chat_turn(
             let _ = send(
                 Event::default()
                     .event("support")
-                    .json_data(json!({
-                        "cited": support.cited,
-                        "uncited": support.uncited,
-                        "unknown_refs": support.unknown_refs,
-                        "quoted": support.quoted,
-                        "paraphrase": support.paraphrase,
-                        "decision": support.decision.as_str(),
-                    }))
+                    .json_data(support.wire())
                     .unwrap_or_default(),
             )
             .await;
@@ -1416,8 +1437,10 @@ pub async fn chat_turn(
         crate::config::chat_model_id().as_deref(),
         PROMPT_VERSION,
         &prompt,
+        prior.as_ref().map_or("", |p| p.user_message.as_str()),
     );
-    if let Some(cached) = state.chat_answer_cache.get(&cache_key) {
+    let fresh = req.fresh;
+    if !fresh && let Some(cached) = state.chat_answer_cache.get(&cache_key) {
         // The verdict is recomputed over THIS turn's own grounding — never
         // copied from the cached answer's turn: the counts judge the cached
         // claims against the hits this turn actually sent.
@@ -1425,23 +1448,25 @@ pub async fn chat_turn(
             .iter()
             .map(|(hit, _)| hit.content.as_str())
             .collect();
-        // A cached answer's claims are the tier's raw ones. A tier without
-        // the claim schema cached none, so they are derived here again,
-        // against THIS turn's grounding — the same law as the verdict:
-        // recomputed per turn, never copied.
+        // A cached answer's claims are the tier's raw ones. The sentences
+        // they leave out are derived here again, against THIS turn's
+        // grounding — the same law as the verdict: recomputed per turn,
+        // never copied.
         let claims = crate::service::chat_support::claims_to_judge(
             cached.abstain,
             &cached.claims,
             &cached.text,
             &evidence_texts,
         );
-        let claims_derived = cached.claims.is_empty() && !claims.is_empty();
         let support = crate::service::chat_support::support_verdict(
             cached.abstain,
             &claims,
             &evidence_texts,
             grounding_degraded,
         );
+        let claims =
+            crate::service::chat_support::claims_to_show(cached.abstain, claims, &evidence_texts);
+        let claims_derived = claims.len() > cached.claims.len();
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1450,7 +1475,7 @@ pub async fn chat_turn(
         let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
             .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
         let persist_message = message.clone();
-        let persist_grounding = grounding_event.to_string();
+        let persist_grounding = grounding_of_record(&grounding_event, &support);
         let persist_session = session.clone();
         let (tx, rx_out) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
         tokio::spawn(async move {
@@ -1484,14 +1509,7 @@ pub async fn chat_turn(
             let support_ok = send(
                 Event::default()
                     .event("support")
-                    .json_data(json!({
-                        "cited": support.cited,
-                        "uncited": support.uncited,
-                        "unknown_refs": support.unknown_refs,
-                        "quoted": support.quoted,
-                        "paraphrase": support.paraphrase,
-                        "decision": support.decision.as_str(),
-                    }))
+                    .json_data(support.wire())
                     .unwrap_or_default(),
             )
             .await;
@@ -1506,7 +1524,7 @@ pub async fn chat_turn(
                         &cached.text,
                         Some(&persist_grounding),
                         Some(cached.tier.as_str()),
-                        Some(support.decision.as_str()),
+                        Some(support.stored.as_str()),
                         now_unix,
                     )
                     .map_err(|e| e.to_string())
@@ -1571,7 +1589,7 @@ pub async fn chat_turn(
     let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
         .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
     let persist_message = message.clone();
-    let persist_grounding = grounding_event.to_string();
+    let persist_grounding = grounding_event.clone();
     let cache = state.chat_answer_cache.clone();
     let (tx, rx_out) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
@@ -1641,34 +1659,19 @@ pub async fn chat_turn(
                     } else {
                         (text, tier, abstain, claims)
                     };
-                    // the answer is stored for the NEXT identical
-                    // (model, prompt) — this arm only runs on a MISS (the
-                    // hit path returns before the bridge is asked), and the
-                    // model's raw assertions are what's cached: the support
-                    // verdict below is recomputed per turn, never stored.
-                    cache.store(
-                        cache_key.clone(),
-                        crate::service::chat_answer_cache::CachedAnswer {
-                            text: text.clone(),
-                            tier: tier.clone(),
-                            abstain,
-                            claims: claims.clone(),
-                        },
-                    );
-                    // THE CLAIMS THE VERDICT JUDGES. The tier's own when it
-                    // sent any; when it sent none and did not abstain (a
-                    // tier without the claim schema), the kernel derives
-                    // them from the answer's own sentences by the shared
-                    // span law — otherwise an empty list reads as supported
-                    // with nothing checked behind it. The derivation is per
-                    // turn, against this turn's grounding, like the verdict.
+                    // THE CLAIMS THE VERDICT JUDGES. The tier's own, and one
+                    // the kernel derives by the shared span law for every
+                    // sentence they leave out — otherwise an empty list, or
+                    // a summary written over grounded claims, reads as
+                    // supported with nothing checked behind it. The
+                    // derivation is per turn, against this turn's grounding,
+                    // like the verdict.
                     let judged_claims = crate::service::chat_support::claims_to_judge(
                         abstain,
                         &claims,
                         &text,
                         &evidence_texts,
                     );
-                    let claims_derived = claims.is_empty() && !judged_claims.is_empty();
                     // THE VERDICT, before anything leaves: pure index
                     // arithmetic over the packed set this turn actually
                     // sent — no LLM in the gate. The kernel labels the
@@ -1679,6 +1682,28 @@ pub async fn chat_turn(
                         &evidence_texts,
                         grounding_degraded,
                     );
+                    let judged_claims = crate::service::chat_support::claims_to_show(
+                        abstain,
+                        judged_claims,
+                        &evidence_texts,
+                    );
+                    let claims_derived = judged_claims.len() > claims.len();
+                    // the answer is stored for the NEXT identical
+                    // (model, prior message, prompt), unless nothing in
+                    // memory backs it or the caller asked for a fresh run.
+                    // The model's raw assertions are what's cached: the
+                    // verdict is recomputed per turn, never stored.
+                    if answer_is_kept(support.decision, fresh) {
+                        cache.store(
+                            cache_key.clone(),
+                            crate::service::chat_answer_cache::CachedAnswer {
+                                text: text.clone(),
+                                tier: tier.clone(),
+                                abstain,
+                                claims: claims.clone(),
+                            },
+                        );
+                    }
                     // THE PAIR PERSISTS AT THE FINAL, before the event is
                     // forwarded: the bridge delivered the answer, so the turn
                     // of record is complete — a consumer that disconnects on
@@ -1699,11 +1724,11 @@ pub async fn chat_turn(
                         let pool = persist_pool.clone();
                         let owner = persist_owner.clone();
                         let message = persist_message.clone();
-                        let grounding = persist_grounding.clone();
+                        let grounding = grounding_of_record(&persist_grounding, &support);
                         let session = session.clone();
                         let answer = text.clone();
                         let tier = tier.clone();
-                        let decision = support.decision.as_str();
+                        let decision = support.stored.as_str();
                         move || -> Result<i64, String> {
                             let mut conn = pool.get().map_err(|e| e.to_string())?;
                             crate::service::chat_sessions::persist_turn_pair(
@@ -1735,14 +1760,7 @@ pub async fn chat_turn(
                     trailing_support = Some(
                         Event::default()
                             .event("support")
-                            .json_data(json!({
-                                "cited": support.cited,
-                                "uncited": support.uncited,
-                                "unknown_refs": support.unknown_refs,
-                                "quoted": support.quoted,
-                                "paraphrase": support.paraphrase,
-                                "decision": support.decision.as_str(),
-                            }))
+                            .json_data(support.wire())
                             .unwrap_or_default(),
                     );
                     Event::default()
@@ -1756,10 +1774,10 @@ pub async fn chat_turn(
                             // THE TYPED FINAL (LL-04 §1.1), additive: what
                             // the model asserted crosses VERBATIM — the
                             // kernel has not judged it yet (the support
-                            // verdict follows as its own event). When the
-                            // tier sent no claims, these are the kernel's
-                            // derived ones (one per sentence), and
-                            // `claimsDerived` says so: the shell can dim
+                            // verdict follows as its own event). A sentence
+                            // no claim covers follows as one the kernel
+                            // derived, and `claimsDerived` says that there
+                            // is one: the shell can dim
                             // what nothing backs, and never reads them as
                             // the model's own assertions.
                             "abstain": abstain,
@@ -2094,6 +2112,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_judged_answer_is_sent_with_its_turned_claims_doubted() {
+        let src = include_str!("chat.rs");
+        let served = &src[..src.find("#[cfg(test)]").expect("the tests start")];
+        let judged = served
+            .matches(concat!("chat_support::support_", "verdict("))
+            .count();
+        let declined = served
+            .matches(concat!("support_verdict(true, ", "&[], &[]"))
+            .count();
+        let doubted = served
+            .matches(concat!("chat_support::claims_", "to_show("))
+            .count();
+        assert_eq!((judged, declined), (4, 1), "cascade, cache, live, decline");
+        assert_eq!(doubted, judged - declined);
+    }
+
+    #[test]
+    fn an_unsupported_turn_is_not_cached() {
+        use crate::service::chat_support::SupportDecision;
+        for (decision, fresh, kept) in [
+            (SupportDecision::Supported, false, true),
+            (SupportDecision::Partial, false, true),
+            (SupportDecision::Abstained, false, true),
+            (SupportDecision::Degraded, false, true),
+            (SupportDecision::Unsupported, false, false),
+            (SupportDecision::Supported, true, false),
+            (SupportDecision::Unsupported, true, false),
+        ] {
+            assert_eq!(
+                answer_is_kept(decision, fresh),
+                kept,
+                "{decision:?} {fresh}"
+            );
+        }
+        let src = include_str!("chat.rs");
+        let turn = &src[src
+            .find("bridge\n        .turn(BridgeTurn {")
+            .expect("the bridge turn call")..];
+        let judged = turn
+            .find("chat_support::support_verdict(")
+            .expect("the final is judged");
+        let asked = turn
+            .find("if answer_is_kept(support.decision, fresh)")
+            .expect("the store asks the verdict");
+        let stored = turn
+            .find(concat!("service::chat_answer_cache::Cached", "Answer {"))
+            .expect("the final arm stores");
+        assert!(judged < asked && asked < stored);
+    }
+
     /// CG-11 E3 / P-4, the SAMPLED half: the turn request carries NO
     /// sampling vocabulary — a client that injects a sampling knob gets it
     /// silently dropped by serde's closed-field deserialization, so a
@@ -2166,6 +2235,7 @@ mod tests {
                 Some("qwen3-8b-4bit"),
                 PROMPT_VERSION,
                 prompt,
+                "",
             )
         };
         let cache = crate::service::chat_answer_cache::ChatAnswerCache::new();
@@ -2306,7 +2376,7 @@ mod tests {
             "the abstention persists like any final (the pair tx)"
         );
         assert!(
-            branch.contains("decision\": support.decision.as_str()"),
+            branch.contains(".json_data(support.wire())"),
             "the support event comes from the verdict fn, one vocabulary source"
         );
         assert!(
@@ -2457,6 +2527,55 @@ mod tests {
         // No topic: the content still names the question alone.
         let req = abstention_capture("anyone there?", None, "anyone there?");
         assert!(req.content.contains("anyone there?"));
+    }
+
+    #[test]
+    fn the_same_question_files_one_capture() {
+        struct Flat;
+        impl crate::embed::Embedder for Flat {
+            fn encode(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+                texts.iter().map(|_| vec![0.1; 512]).collect()
+            }
+            fn model_id(&self) -> &str {
+                "flat"
+            }
+        }
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = rusqlite::Connection::open_in_memory().expect("store");
+        crate::migration::run_migration(&mut conn, 0).expect("migrated");
+        let file = |question: &str, prior: Option<&str>, owner: Option<&str>| {
+            let query = build_grounding_query(prior, question);
+            let (filed, _) = crate::handlers::gate::create_proposal_core(
+                &conn,
+                &Flat,
+                abstention_capture(question, prior, &query),
+                owner,
+                crate::handlers::gate::ProposalStamp::new(
+                    crate::handlers::gate::ProposalOrigin::Operator,
+                    crate::service::chat_grounding::CAPTURE_REF,
+                ),
+            )
+            .expect("filed");
+            (filed.id, filed.already_waiting)
+        };
+        let asked = "What is the capital of Arvendia?";
+        let (first, waited) = file(asked, None, None);
+        assert!(!waited);
+        assert_eq!(file(asked, Some(asked), None), (first, true));
+        let again = "what is the capital of  arvendia";
+        assert_eq!(file(again, Some("How is tea made?"), None), (first, true));
+        assert!(!file(asked, None, Some("someone-else")).1);
+        assert!(!file("Who is the capital of Arvendia?", None, None).1);
+        assert!(!file("?!", None, None).1);
+        assert!(!file("!?", None, None).1);
+        let tx = conn.unchecked_transaction().expect("tx");
+        let decided = crate::service::review::cas_rejected(&tx, first, 1, "reviewer");
+        assert_eq!(decided.expect("decided"), 1);
+        tx.commit().expect("commit");
+        assert!(
+            !file(asked, None, None).1,
+            "a decided capture is not waiting"
+        );
     }
 
     /// EXACTLY ONE FILING SITE (abstention → proposal): the proposal

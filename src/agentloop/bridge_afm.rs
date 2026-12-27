@@ -170,6 +170,14 @@ pub struct BridgeTurn {
 pub enum BridgeError {
     Unavailable(String),
     Protocol(String),
+    Refused { code: String, message: String },
+}
+
+impl BridgeError {
+    pub fn is_transient(&self) -> bool {
+        matches!(self, BridgeError::Refused { code, .. }
+            if matches!(code.as_str(), "bridge_busy" | "rate_limited" | "concurrent_requests"))
+    }
 }
 
 impl std::fmt::Display for BridgeError {
@@ -181,11 +189,16 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Protocol(detail) => {
                 write!(f, "the AFM bridge protocol broke: {detail}")
             }
+            BridgeError::Refused { code, message } => {
+                f.write_str(format!("{code} {message}").trim_end())
+            }
         }
     }
 }
 
 impl std::error::Error for BridgeError {}
+
+const REFUSAL_CAP: usize = 200;
 
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -618,10 +631,19 @@ impl AfmBridge {
             BridgeEvent::Final { text, .. } => serde_json::from_str::<Told>(&text)
                 .map(|told| told.topics)
                 .map_err(|e| BridgeError::Protocol(format!("topics body: {e}"))),
-            BridgeEvent::Failed { code, message, .. } => Err(BridgeError::Protocol(format!(
-                "{code} {}",
-                message.unwrap_or_default()
-            ))),
+            BridgeEvent::Failed { code, message, .. } => {
+                let shown = |text: &str, cap: usize| {
+                    crate::gate::sanitize_read(
+                        &super::executor_impl::neutral(text, cap),
+                        true,
+                        &None,
+                    )
+                };
+                Err(BridgeError::Refused {
+                    code: shown(&code, 64),
+                    message: shown(&message.unwrap_or_default(), REFUSAL_CAP),
+                })
+            }
             BridgeEvent::Delta { .. } => Err(BridgeError::Protocol("a delta for a tag".into())),
         }
     }
@@ -1126,6 +1148,33 @@ done"#;
         let refused = bridge.tag("Shed").await.expect_err("refused").to_string();
         assert!(refused.contains("topics_unavailable"), "{refused}");
         assert!(bridge.pending.lock().expect("pending").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tag_failure_is_named_not_a_broken_protocol() {
+        let dir = tempfile::TempDir::new().expect("tmp");
+        let body = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *Garden*) printf '{"id":"%s","event":"error","code":"refusal","message":"FoundationModels.LanguageModelError 3"}\n' "$id" ;;
+    *) printf '{"id":"%s","event":"error","code":"rate_limited","message":"\\u001b[31m<script>x</script>%0900d"}\n' "$id" 7 ;;
+  esac
+done"#;
+        let bridge = AfmBridge::spawn(&stub_bridge(dir.path(), body)).expect("spawn");
+        let refused = bridge.tag("Garden").await.expect_err("refused");
+        assert_eq!(
+            refused.to_string(),
+            "refusal FoundationModels.LanguageModelError 3"
+        );
+        assert!(!refused.is_transient());
+        let busy = bridge.tag("Shed").await.expect_err("refused");
+        assert!(busy.is_transient());
+        let BridgeError::Refused { code, message } = busy else {
+            panic!("a named failure is not a broken protocol: {busy}");
+        };
+        assert_eq!(code, "rate_limited");
+        assert!(message.len() <= REFUSAL_CAP, "{}", message.len());
+        assert!(!message.contains(['\u{1b}', '<']), "{message}");
     }
 
     fn a_turn(prompt: String) -> BridgeTurn {

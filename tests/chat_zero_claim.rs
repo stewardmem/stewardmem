@@ -68,6 +68,7 @@ fn stub_bridge() -> Option<&'static PathBuf> {
 import sys, json
 
 ANSWER = "Green tea is made from Camellia sinensis leaves that are steamed soon after picking. It was first brewed in Belgium in 1642 for the Spanish court."
+INVENTED = "It was first brewed in Belgium in 1642 for the Spanish court."
 
 def reply(line):
     try:
@@ -94,8 +95,19 @@ def reply(line):
                               "inputTokens": 9, "outputTokens": 2,
                               "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
             return
-        print(json.dumps({"id": rid, "event": "delta", "text": ANSWER, "replace": False}), flush=True)
-        print(json.dumps({"id": rid, "event": "final", "text": ANSWER,
+        if req.get("session", "").startswith(("words-", "turned-", "flipped-")):
+            said = {"words": "Leaves steamed after picking preserve EGCG.",
+                    "turned": "Leaves steamed before picking preserve EGCG.",
+                    "flipped": "Green tea is not made from Camellia sinensis leaves that are steamed soon after picking."
+                    }[req["session"].split("-")[0]]
+            print(json.dumps({"id": rid, "event": "final", "text": said, "abstain": False,
+                              "claims": [{"text": said, "cites": [0]}],
+                              "inputTokens": 9, "outputTokens": 9,
+                              "tier": "on_device", "turn": 1, "escalationRefused": False}), flush=True)
+            return
+        said = INVENTED if "Spanish court" in req.get("prompt", "") else ANSWER
+        print(json.dumps({"id": rid, "event": "delta", "text": said, "replace": False}), flush=True)
+        print(json.dumps({"id": rid, "event": "final", "text": said,
                           "abstain": False, "claims": [],
                           "inputTokens": 20, "outputTokens": 30,
                           "tier": "mlx_native", "turn": 1, "escalationRefused": False}), flush=True)
@@ -219,14 +231,23 @@ async fn post_turn(
     session: &str,
     message: &str,
 ) -> Vec<(String, serde_json::Value)> {
+    post_body(
+        state,
+        serde_json::json!({ "session": session, "message": message }),
+    )
+    .await
+}
+
+async fn post_body(
+    state: std::sync::Arc<brain_server::AppState>,
+    body: serde_json::Value,
+) -> Vec<(String, serde_json::Value)> {
     let turn = axum::http::Request::builder()
         .method("POST")
         .uri("/chat/turns")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {OP_TOKEN}"))
-        .body(Body::from(format!(
-            r#"{{"session":{session:?},"message":{message:?}}}"#
-        )))
+        .body(Body::from(body.to_string()))
         .expect("chat request");
     let resp = app(state).oneshot(turn).await.expect("oneshot");
     assert_eq!(
@@ -283,6 +304,7 @@ async fn a_zero_claim_answer_is_judged_by_its_sentences_not_labelled_supported()
         "one sentence carried, one invented: {support}"
     );
     assert_eq!(support["cited"].as_u64(), Some(1), "{support}");
+    assert_eq!(support["carried"].as_u64(), Some(1), "{support}");
     assert_eq!(support["uncited"].as_u64(), Some(1), "{support}");
 
     let final_event = event(&events, "final").expect("a final event");
@@ -438,4 +460,203 @@ async fn a_reply_cap_too_small_for_a_typed_answer_is_refused_before_the_model_is
         Some("chat_reply_cap_invalid"),
         "the refusal is named: {body}"
     );
+}
+
+fn generated(events: &[(String, serde_json::Value)]) -> bool {
+    event(events, "final").expect("a final event")["inputTokens"].as_u64() != Some(0)
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_unsupported_answer_is_generated_again_when_the_question_returns() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: an_unsupported_answer_is_generated_again_when_the_question_returns (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for session in ["unsupported-1", "unsupported-2"] {
+        let events = post_turn(
+            state.clone(),
+            session,
+            "Was green tea first made for the Spanish court?",
+        )
+        .await;
+        let support = event(&events, "support").expect("a support event");
+        assert_eq!(
+            support["decision"].as_str(),
+            Some("unsupported"),
+            "{support}"
+        );
+        assert!(generated(&events), "{session} was served from the cache");
+        assert!(state.chat_answer_cache.is_empty(), "{session} was stored");
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn fresh_bypasses_read_and_write_once() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!("SKIPPING: fresh_bypasses_read_and_write_once (the stub owns it)");
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, fresh, asked, held) in [
+        ("fresh-1", true, true, 0),
+        ("fresh-2", false, true, 1),
+        ("fresh-3", true, true, 1),
+        ("fresh-4", false, false, 1),
+    ] {
+        let events = post_body(
+            state.clone(),
+            serde_json::json!({
+                "session": session,
+                "message": "How is green tea made?",
+                "fresh": fresh,
+            }),
+        )
+        .await;
+        assert_eq!(generated(&events), asked, "{session}");
+        assert_eq!(state.chat_answer_cache.len(), held, "{session}");
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_approved_capture_does_not_answer_its_own_question() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: an_approved_capture_does_not_answer_its_own_question (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let asked = "Who wrote Antigone?";
+    let capture =
+        format!("Unanswered chat question (abstention capture for human review): {asked}");
+    let state = app_with_memory(&capture).await;
+    for session in ["empty-capture-1", "empty-capture-2", "empty-capture-2"] {
+        let events = post_turn(state.clone(), session, asked).await;
+        let grounding = event(&events, "grounding").expect("a grounding event");
+        assert_eq!(grounding["hits"], serde_json::json!([]), "{grounding}");
+        assert_eq!(grounding["filtered"].as_u64(), Some(1), "{grounding}");
+        let final_event = event(&events, "final").expect("a final event");
+        assert_eq!(final_event["tier"].as_str(), Some("deterministic"));
+        assert_eq!(final_event["abstain"].as_bool(), Some(true));
+    }
+    let waiting: i64 = state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM proposals WHERE status = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(waiting, 1, "one question, one capture");
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_claim_carried_by_words_is_grounded_on_the_wire_and_partial_in_the_store() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: a_claim_carried_by_words_is_grounded_on_the_wire_and_partial_in_the_store (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, generates) in [("words-1", true), ("words-2", false)] {
+        let events = post_turn(state.clone(), session, "What do steamed leaves preserve?").await;
+        assert_eq!(generated(&events), generates, "{session}");
+        let support = event(&events, "support").expect("a support event");
+        assert_eq!(support["quoted"].as_u64(), Some(0), "{support}");
+        assert_eq!(support["carried"].as_u64(), Some(1), "{support}");
+        assert_eq!(support["decision"].as_str(), Some("supported"), "{support}");
+        assert!(support.get("stored").is_none(), "{support}");
+        let stored: String = state
+            .pool
+            .get()
+            .expect("conn")
+            .query_row(
+                "SELECT t.support_decision FROM chat_turns t
+                 JOIN chat_sessions s ON s.id = t.session_id
+                 WHERE t.role = 'assistant' ORDER BY t.id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a stored verdict");
+        assert_eq!(stored, "partial", "{session}");
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_claim_that_turns_memory_is_doubted_on_the_wire() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!("SKIPPING: a_claim_that_turns_memory_is_doubted_on_the_wire (the stub owns it)");
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, question, generates) in [
+        ("turned-1", "When are the leaves steamed?", true),
+        ("turned-2", "When are the leaves steamed?", false),
+        ("flipped-1", "What is green tea made from?", true),
+        ("flipped-2", "What is green tea made from?", false),
+    ] {
+        let events = post_turn(state.clone(), session, question).await;
+        assert_eq!(generated(&events), generates, "{session}");
+        let support = event(&events, "support").expect("a support event");
+        assert_eq!(support["carried"].as_u64(), Some(0), "{support}");
+        assert_eq!(support["decision"].as_str(), Some("partial"), "{support}");
+        let said = event(&events, "final").expect("a final event");
+        let claims = said["claims"].as_array().expect("claims");
+        assert_eq!(claims.len(), 2, "{said}");
+        assert_eq!(claims[0]["cites"], serde_json::json!([0]), "{said}");
+        assert_eq!(claims[1]["cites"], serde_json::json!([]), "{said}");
+        assert_eq!(claims[0]["text"], claims[1]["text"], "{said}");
+        assert_eq!(said["claimsDerived"].as_bool(), Some(true), "{said}");
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_stored_turn_keeps_the_verdict_it_was_shown_with() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!("SKIPPING: a_stored_turn_keeps_the_verdict_it_was_shown_with (the stub owns it)");
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for (session, question, generates) in [
+        ("words-1", "How are the leaves steamed?", true),
+        ("words-2", "How are the leaves steamed?", false),
+        ("turned-1", "When are the leaves steamed?", true),
+        ("flipped-1", "What is green tea made from?", true),
+        ("plain-1", "What do the leaves preserve?", true),
+    ] {
+        let events = post_turn(state.clone(), session, question).await;
+        assert_eq!(generated(&events), generates, "{session}");
+        let support = event(&events, "support").expect("a support event");
+        let row: String = state
+            .pool
+            .get()
+            .expect("conn")
+            .query_row(
+                "SELECT grounding_json FROM chat_turns WHERE role = 'assistant'
+                 ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a stored turn");
+        let row: serde_json::Value = serde_json::from_str(&row).expect("json");
+        assert_eq!(&row["support"], support, "{session}");
+        assert!(row["hits"].is_array(), "{session}: {row}");
+    }
 }

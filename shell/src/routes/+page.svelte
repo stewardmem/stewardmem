@@ -25,12 +25,13 @@
 		type RecallRequest,
 		type Passage
 	} from '#lib/api/recall.js';
-	import { renderTurn, renderingToken, streamFailureToken, generatedFromFinal, streamingTurn, streamFailedTurn, withSupportLabel, type TurnRendering, type SupportLabel } from '#lib/chat/turn.js';
+	import { renderTurn, renderingToken, streamFailureToken, generatedFromFinal, streamingTurn, streamFailedTurn, withSupportLabel, isUnbacked, type TurnRendering, type SupportLabel } from '#lib/chat/turn.js';
 	import { buildTurnMeta, type TurnMetaToken } from '#lib/chat/turn-meta.js';
 	import { provenanceBlock, type ProvenanceBlock } from '#lib/chat/provenance.js';
 	import type { TrustTier } from '#lib/api/recall.js';
 	import { hitToPassage } from '#lib/chat/replay.js';
-	import { citeTitles } from '#lib/chat/claims.js';
+	import { citeTitles, partitionClaims, sentencesOf } from '#lib/chat/claims.js';
+	import AbstainCard from '#lib/components/chat/AbstainCard.svelte';
 	import Markdown from '#lib/components/chat/Markdown.svelte';
 	import {
 		turnSpine,
@@ -88,6 +89,7 @@
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
 	import { pageHeld } from '#lib/shell/page-held.js';
+	import { queueChanged } from '#lib/shell/queue-news.svelte.js';
 	import { keepUnsent, unsentText } from '#lib/shell/unsent.js';
 	import { reasonOf } from '#lib/reason.js';
 	import {
@@ -474,6 +476,12 @@
 		return tier === 'pcc' ? m['chat.tier.pcc']({ tier }) : m['chat.tier']({ tier });
 	}
 
+	function countsSentence({ quoted, words, paraphrase }: Extract<TurnMetaToken, { kind: 'counts' }>): string {
+		return words === 0
+			? m['chat.support.counts']({ quoted, paraphrase })
+			: m['chat.support.counts_words']({ quoted, words, paraphrase });
+	}
+
 	/** UI1 S2 — the verdict dot's colour, CSS vars only (no new palette):
 	 * the dot is DECORATION (aria-hidden — falsifier F3); the SENTENCE
 	 * beside it carries the meaning, so the colour never has to. */
@@ -591,6 +599,7 @@
 		let passages: Passage[] = [];
 		let evidence: ProvenanceBlock | null = null;
 		let answered = false;
+		let declined = false;
 
 		// Deltas land in a buffer; ONE flush per animation frame coalesces the
 		// token-rate > frame-rate bursts. The flush re-renders THIS turn's text
@@ -621,6 +630,7 @@
 				// REPLACE the streaming text with the answer of record.
 				buffer.flushNow();
 				answered = true;
+				declined = final.abstain === true;
 				updateTurn(id, { rendering: generatedFromFinal(query, final, passages), at: unixNow() });
 			},
 			onSupport: (support) => {
@@ -634,7 +644,8 @@
 					updateTurn(id, {
 						rendering: withSupportLabel(current.rendering, support.decision, {
 							quoted: support.quoted,
-							paraphrase: support.paraphrase
+							paraphrase: support.paraphrase,
+							carried: support.carried
 						})
 					});
 				}
@@ -683,6 +694,7 @@
 			// FINAL (the pair persisted inside it), or a fallback answer's end.
 			// A failed, refused or stopped turn persisted nothing.
 			if (answered) noteFinal();
+			if (declined) queueChanged();
 		}
 	}
 
@@ -755,8 +767,11 @@
 		await send(undefined, question);
 		const turn = turns.at(-1);
 		if (turns.length === before || turn?.rendering.kind !== 'generated') return null;
+		if (isUnbacked(turn.rendering.support, turn.rendering.carried)) return m['chat.answer.abstained_title']();
 		await tick();
-		const body = [...document.querySelectorAll<HTMLElement>('[data-testid="chat-turn"] .chat-markdown')].at(-1);
+		const body = [...document.querySelectorAll('[data-testid="chat-turn"]')]
+			.at(-1)
+			?.querySelector<HTMLElement>('.chat-markdown');
 		return (body && spokenText(body)) || turn.rendering.answer;
 	}
 
@@ -1278,15 +1293,14 @@
 					     ride beside it as evidence, collapsed like every other
 					     citation block (plan 21 §3). LL-04 §1.4: an ABSTAINING
 					     answer renders as first-class abstained content, never a
-					     toast; a claimed answer renders its sentences with
+					     toast, and so does one memory carries nothing of; a claimed answer renders its sentences with
 					     provenance chips where the model named a hit and dimmed
 					     with the `unsupported` chip where it did not; the kernel's
 					     verdict shows as the labeled line, never re-derived. -->
 					{#if turn.rendering.abstain}
-						<div class="grid gap-1 rounded-xl border border-brand/50 p-4 text-sm" data-testid="chat-answer-abstained">
-							<p class="font-semibold">{m['chat.answer.abstained_title']()}</p>
-							<p class="text-muted-foreground whitespace-pre-wrap">{turn.rendering.answer}</p>
-						</div>
+						<AbstainCard text={turn.rendering.answer} />
+					{:else if isUnbacked(turn.rendering.support, turn.rendering.carried)}
+						<AbstainCard text={turn.rendering.answer} unbacked />
 					{:else if turn.rendering.claims !== null && turn.rendering.claims.length > 0}
 						<!-- Round 18: the answer renders as a MARKDOWN DOCUMENT (the
 						     structured-content law). S5 (round 21): the citation
@@ -1297,14 +1311,38 @@
 						     default, the testids intact INSIDE the opened list);
 						     a `deterministic`-tier turn names its source on ONE
 						     line (`claims_record_collapsed`); an UNCITED claim
-						     NEVER collapses — it renders below the answer, dimmed
-						     with the `unsupported` chip (falsifier F6: the record
-						     compacts its PRESENTATION, never its EXISTENCE). -->
-						<div data-testid="chat-answer" data-support={turn.rendering.support ?? ''}>
-							<Markdown md={turn.rendering.answer} />
-						</div>
-						{@const citedClaims = turn.rendering.claims.filter((c) => c.cites.length > 0)}
-						{@const uncitedClaims = turn.rendering.claims.filter((c) => c.cites.length === 0)}
+						     NEVER collapses — a partly grounded answer dims its
+						     sentence in place, and one no sentence shows renders
+						     below the answer, both with the `unsupported` chip
+						     (falsifier F6: the record compacts its PRESENTATION,
+						     never its EXISTENCE). -->
+						{@const { cited: citedClaims, uncited } = partitionClaims(turn.rendering.claims, hitsOf(turn.id))}
+						{@const { sentences, unplaced: uncitedClaims } =
+							turn.rendering.support === 'partial'
+								? sentencesOf(turn.rendering.answer, citedClaims, uncited)
+								: { sentences: [], unplaced: uncited }}
+						<section data-testid="chat-answer" data-support={turn.rendering.support ?? ''}>
+							{#if sentences.length > 0}
+								<section class="chat-markdown text-sm">
+									{#each sentences as sentence, i (i)}
+										<div
+											class="inline [&_.chat-markdown]:inline [&_p]:inline {sentence.claim === null
+												? '[&_.chat-markdown]:opacity-60'
+												: ''}"
+											data-testid="chat-sentence"
+											data-carried={sentence.claim !== null}
+										>
+											<Markdown md={sentence.text} />
+											{#if sentence.claim === null}
+												{@render unsupportedChip()}
+											{/if}
+										</div>
+									{/each}
+								</section>
+							{:else}
+								<Markdown md={turn.rendering.answer} />
+							{/if}
+						</section>
 						{#if turn.rendering.tier === 'deterministic'}
 							<p
 								class="text-xs text-muted-foreground"
@@ -1367,12 +1405,7 @@
 										class="opacity-60"
 									>
 										<span class="opacity-80">{claim.text}</span>
-										<span
-											class="ml-1 text-destructive"
-											data-testid="chat-unsupported-chip"
-										>
-											{m['chat.answer.unsupported_chip']()}
-										</span>
+										{@render unsupportedChip()}
 									</li>
 								{/each}
 							</ul>
@@ -1453,7 +1486,9 @@
 				{#if turn.at !== undefined && turn.coding === undefined}
 					{#if turn.rendering.kind === 'generated'}
 						<AnswerActions
-							answer={turn.rendering.answer}
+							answer={isUnbacked(turn.rendering.support, turn.rendering.carried)
+								? m['chat.answer.abstained_title']()
+								: turn.rendering.answer}
 							at={turn.at}
 							{now}
 							pinned={isPinned(currentActiveKey(), turn.seq ?? null)}
@@ -1477,6 +1512,12 @@
 			</article>
 		{/each}
 	</div>
+
+	{#snippet unsupportedChip()}
+		<span class="ml-1 text-xs text-destructive" data-testid="chat-unsupported-chip">
+			{m['chat.answer.unsupported_chip']()}
+		</span>
+	{/snippet}
 
 	<!-- UI1 S2 — the ONE meta row's compiled body, shared by every arm that
 	     shows one (generated · streaming · answered): verdict dot + sentence,
@@ -1515,8 +1556,8 @@
 				{:else if token.kind === 'counts'}
 					<span
 						data-testid="chat-support-counts"
-						title={m['chat.support.counts']({ quoted: token.quoted, paraphrase: token.paraphrase })}
-							>{m['chat.support.counts']({ quoted: token.quoted, paraphrase: token.paraphrase })}</span
+						title={countsSentence(token)}
+							>{countsSentence(token)}</span
 					>
 				{:else if token.kind === 'recalled'}
 					<span data-testid="chat-recalled" title={recalledSentence(token)}

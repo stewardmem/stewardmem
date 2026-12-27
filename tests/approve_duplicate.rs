@@ -23,6 +23,8 @@ const PASTS: [&str; 3] = [
 const FILERS: &str = "SELECT owner FROM proposals ORDER BY id";
 const ARTICLE: &str = "kcs: case=crm:z:a:1\n# Printer offline\n## Resolution\nPower it off and on.";
 
+const UNREAD: &str = "The app could not read its edition, so this text waits in Review.";
+
 static SETTINGS: Mutex<()> = Mutex::const_new(());
 
 struct Desk {
@@ -399,4 +401,60 @@ async fn a_record_that_is_not_current_does_not_become_an_article() {
         );
         assert_eq!(desk.words("SELECT kcs_state FROM knowledge"), ["none"]);
     }
+}
+
+async fn filed_and_approved(more: Value) -> (Value, Value) {
+    let desk = Desk::open().await;
+    let mut asked = json!({ "content": TEA, "kind": "fact", "title": "My notes" });
+    for (field, value) in more.as_object().expect("fields") {
+        asked[field] = value.clone();
+    }
+    let (status, said) = call(
+        &desk.srv,
+        &desk.alice,
+        "POST",
+        "/ingest/proposal",
+        asked.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let id = said["id"].as_i64().expect("a waiting proposal");
+    let kept = desk.words("SELECT COALESCE(source_prompt, '') FROM proposals");
+    assert_eq!(kept, [asked["source_prompt"].as_str().unwrap_or("")]);
+    desk.approve(&desk.alice, id).await;
+    let row = desk.words(
+        "SELECT json_object('source', source, 'origin', origin, 'authority', authority,
+             'confidence', confidence, 'assertion', assertion_kind, 'flagged', flagged,
+             'title', title, 'kind', node_kind, 'owner', owner, 'pii', pii) FROM knowledge",
+    );
+    assert_eq!(row.len(), 1);
+    let reader = mint(
+        &desk.srv,
+        "reader-jti",
+        "alice",
+        &["read:global/global"],
+        &[],
+    );
+    let query = json!({ "v": 1, "query": TEA, "limit": 5, "provenance": true });
+    let (status, said) = call(&desk.srv, &reader, "POST", "/recall", query).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(said["hits"].as_array().map(Vec::len), Some(1), "{said}");
+    (
+        serde_json::from_str(&row[0]).expect("a row"),
+        said["hits"][0].clone(),
+    )
+}
+
+#[tokio::test]
+async fn the_reason_a_text_waited_does_not_change_the_record_it_becomes() {
+    let (plain, plain_hit) = filed_and_approved(json!({})).await;
+    let (told, told_hit) = filed_and_approved(json!({ "source_prompt": UNREAD })).await;
+    assert_eq!(told["origin"], "human");
+    assert_eq!(told, plain);
+    assert_eq!(told_hit["origin"], "human");
+    assert_eq!(told_hit, plain_hit);
+
+    let (named, named_hit) = filed_and_approved(json!({ "source": "edition-unread" })).await;
+    assert_eq!(named["origin"], "imported");
+    assert_eq!(named_hit["origin"], "imported");
 }

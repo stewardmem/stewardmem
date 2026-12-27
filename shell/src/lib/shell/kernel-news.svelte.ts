@@ -1,6 +1,7 @@
 import { untrack } from 'svelte';
 import { jobs } from '#lib/shell/jobs.svelte.js';
 import { pageHeld } from '#lib/shell/page-held.js';
+import { queueMark } from '#lib/shell/queue-news.svelte.js';
 
 export const COPY_SYNCED = 'mirror://synced';
 
@@ -19,6 +20,12 @@ export function onKernelNews(read: () => void): void {
 	$effect(() => {
 		if (jobs.ended === ended) return;
 		ended = jobs.ended;
+		untrack(news);
+	});
+	let marked = queueMark();
+	$effect(() => {
+		if (queueMark() === marked) return;
+		marked = queueMark();
 		untrack(news);
 	});
 	$effect(() => {

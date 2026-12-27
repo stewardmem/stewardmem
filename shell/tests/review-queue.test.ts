@@ -839,8 +839,11 @@ test('P8 nothing is read again while an approval is under way, and one read foll
 	expect(rowTitles(), 'a read from before the approval changes nothing').toEqual(titled(42, 43));
 	expect(outcome()).toBe(m['review.approve.busy']());
 
+	const { queueMark } = await import('../src/lib/shell/queue-news.svelte.js');
+	const mark = queueMark();
 	answerApproval();
 	await waitFor(() => expect(reads()).toBe(start + 2));
+	expect(queueMark(), 'the frame is told that the queue moved').toBe(mark + 1);
 	answerRead();
 	await waitFor(() => expect(rowTitles()).toEqual(titled(43)));
 	expect(outcome()).toBe(m['review.approve.inactive']());

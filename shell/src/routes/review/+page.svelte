@@ -31,6 +31,7 @@
 	import type { WireFault } from '#lib/api/client.js';
 	import { approveProposal, type ApproveOutcome } from '#lib/api/approve.js';
 	import { onKernelNews } from '#lib/shell/kernel-news.svelte.js';
+	import { queueChanged } from '#lib/shell/queue-news.svelte.js';
 	import { notReady } from '#lib/shell/search-model.svelte.js';
 	import { fetchPendingQueue } from '#lib/queue/client.js';
 	import {
@@ -98,6 +99,7 @@
 	let approveState = $state<ApproveState | null>(null);
 	let list = $state<HTMLElement | null>(null);
 	let generation = 0;
+	let renewed: number | null = null;
 
 	const afterwards = $derived.by(() => {
 		if (approveState?.phase !== 'done') return null;
@@ -169,14 +171,17 @@
 		// Re-read so the render is the kernel's fact, not an optimistic local
 		// one. The receipt stays until the re-read replaces the list.
 		const moved = outcome.kind === 'drift' || (outcome.kind === 'refused' && outcome.code === CONFLICT);
-		void follow(moved ? id : null);
+		renewed = moved ? id : null;
+		queueChanged();
 	}
 
-	async function follow(renewed: number | null = null): Promise<void> {
+	async function follow(): Promise<void> {
 		const current = ++generation;
+		const anew = renewed;
+		renewed = null;
 		const read = await fetchPendingQueue();
 		if (current !== generation || (read.kind === 'offline' && view.kind === 'live')) return;
-		const shown = view.kind === 'live' ? view.rows.filter((row) => row.id !== renewed) : [];
+		const shown = view.kind === 'live' ? view.rows.filter((row) => row.id !== anew) : [];
 		await inPlace(() => show(read, shown));
 	}
 

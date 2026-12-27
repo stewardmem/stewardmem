@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { shellRoot } from './fixtures';
 import type { Passage, RecallOutcome } from '../src/lib/api/recall';
-import { isAnswerLike, renderTurn, renderingToken } from '../src/lib/chat/turn';
+import { isAnswerLike, isUnbacked, renderTurn, renderingToken } from '../src/lib/chat/turn';
 import { groundingHits, hitToPassage, replayTurns } from '../src/lib/chat/replay.js';
 import {
 	confidenceWord,
@@ -364,4 +364,28 @@ describe('CG-02 W-4 — the trust tier rides the citation chain', () => {
 		expect(block.citations[0]!.trust).toBe('approved');
 		expect(block.citations[1]!.trust).toBeNull();
 	});
+});
+
+test('an_answer_from_outside_memory_is_withheld', () => {
+	const recorded = [
+		['Velmora', 'partial', 0],
+		['Tarsibel', 'partial', 0],
+		['No, brell tea does not contain mineral Q9.', 'partial', 0],
+		['Both reports compared the yields of feeds containing mineral Q9.', 'unsupported', 1]
+	] as const;
+	for (const [answer, support, carried] of recorded) {
+		expect(isUnbacked(support, carried), answer).toBe(true);
+	}
+});
+
+test('an_unsupported_turn_is_not_shown_as_an_answer', () => {
+	expect(isUnbacked('unsupported', 2), 'a fabricated citation outranks what is carried').toBe(true);
+	expect(isUnbacked('unsupported', null), 'a stored turn has its verdict and no counts').toBe(true);
+	expect(isUnbacked('partial', 0)).toBe(true);
+	expect(isUnbacked('supported', 0), 'an answer too short to hold a claim').toBe(true);
+	expect(isUnbacked('partial', 1)).toBe(false);
+	expect(isUnbacked('supported', 3)).toBe(false);
+	expect(isUnbacked('partial', null), 'a kernel without the count says nothing').toBe(false);
+	expect(isUnbacked(null, null)).toBe(false);
+	expect(isUnbacked('abstained', 0), 'a decline has its own card').toBe(false);
 });

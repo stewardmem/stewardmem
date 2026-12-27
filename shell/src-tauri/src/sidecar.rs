@@ -1746,7 +1746,7 @@ pub fn hex_32(bytes: &[u8; 32]) -> String {
 }
 
 /// The command allowlist. Args are empty by construction; the environment is
-/// exactly the ten documented keys, and `BIND_HOST` is the loopback
+/// exactly the eleven documented keys, and `BIND_HOST` is the loopback
 /// literal. The rerank extension lives in [`command_spec_with_rerank`].
 pub fn command_spec(sidecar: &Path, data_root: &Path, auth_file: &Path) -> SidecarCommand {
     SidecarCommand {
@@ -1780,12 +1780,16 @@ pub fn command_spec(sidecar: &Path, data_root: &Path, auth_file: &Path) -> Sidec
                 "BRAIN_PROOF_KEY_FILE".to_string(),
                 data_root.join(proof::KEY_FILE).display().to_string(),
             ),
+            (
+                "BRAIN_UMP_KEY_DIR".to_string(),
+                data_root.join("ump").display().to_string(),
+            ),
         ],
     }
 }
 
 /// CG-12: the rerank tier's spawn-env extension — IFF the choice marker says
-/// on, the spec carries EXACTLY two more keys appended after the ten
+/// on, the spec carries EXACTLY two more keys appended after the eleven
 /// (P-2); `None` is the historical shape, byte-identical (P-1). The
 /// extension stays on the ONE allowlist implementation: both consumers (the
 /// app-spawned child here, the service plist in `service.rs`) read the same

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
  * cascade lane (plan 18 §1 — R18-9/10/12, the pins the manual S5 observation
  * owed as regression gates).
  *
- * FIVE tests, and neither ever SKIPS:
+ * SEVEN tests, and none ever SKIPS (the last two play a staged stream):
  *
  * 1. `the_composer_streams_the_machine_real_posture` — the machine's own
  *    posture IS the assertion. With the AFM bridge resolved by the harness,
@@ -496,4 +496,61 @@ test('the_cascade_answer_renders_as_a_document_with_citations', async ({ page })
 			'a bridge-less machine persists nothing: the default session was never created'
 		).toBe(404);
 	}
+});
+
+async function answerWith(page: Page, text: string, claims: unknown[], support: object): Promise<void> {
+	const frame = (event: string, data: unknown): string => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+	await page.route('**/chat/turns', (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: 'text/event-stream',
+			body:
+				frame('grounding', { decision: 'ok', hits: [{ id: 1, title: 'Tea', score: 0.4, domain: 'global' }] }) +
+				frame('final', { text, tier: 'on_device', turn: 1, abstain: false, claims }) +
+				frame('support', { unknown_refs: 0, quoted: 0, paraphrase: 0, ...support })
+		})
+	);
+	await page.goto('/');
+	await page.getByTestId('chat-composer').fill('What is the capital of Arvendia?');
+	await page.getByTestId('chat-send').click();
+	await expect(page.getByTestId('chat-support')).toBeVisible();
+}
+
+test('an_unsupported_turn_renders_no_answer_until_opened', async ({ page }) => {
+	await answerWith(page, 'It is Velmora.', [{ text: 'It is Velmora.', cites: [] }], {
+		cited: 0,
+		uncited: 1,
+		carried: 0,
+		decision: 'unsupported'
+	});
+	const turn = page.getByTestId('chat-turn').last();
+	const card = turn.getByTestId('chat-answer-abstained');
+	await expect(card).toContainText('No answer from your memory.');
+	await expect(turn).not.toContainText('Velmora');
+	const open = card.getByRole('button', { expanded: false });
+	await expect(open).toContainText('not from your memory');
+	await open.press('Enter');
+	await expect(card).toContainText('It is Velmora.');
+	await expect(card.getByRole('button', { expanded: true })).toBeVisible();
+});
+
+test('a_partial_turn_dims_only_the_un-carried_sentences', async ({ page }) => {
+	await answerWith(
+		page,
+		'Green tea is **steamed**. It cures cancer. It holds EGCG.',
+		[
+			{ text: 'Green tea is steamed.', cites: [0] },
+			{ text: 'It holds EGCG.', cites: [0] },
+			{ text: 'It cures cancer.', cites: [] }
+		],
+		{ cited: 2, uncited: 1, quoted: 2, carried: 2, decision: 'partial' }
+	);
+	const sentences = page.getByTestId('chat-sentence');
+	await expect(sentences).toHaveCount(3);
+	const dimmed = page.locator('[data-testid="chat-sentence"][data-carried="false"]');
+	await expect(dimmed).toHaveCount(1);
+	await expect(dimmed).toContainText('It cures cancer.');
+	await expect(dimmed.getByTestId('chat-unsupported-chip')).toBeVisible();
+	const tops = await sentences.evaluateAll((all) => all.map((one) => one.getClientRects()[0]?.top));
+	expect(new Set(tops).size, 'short sentences stay on one line').toBe(1);
 });

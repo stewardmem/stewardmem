@@ -725,10 +725,20 @@ pub fn operator_signing_key() -> Option<(String, SigningKey)> {
     match resolve_operator_key() {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("operator key resolution REFUSED: {e}");
+            log_refusal_once(&e);
             None
         }
     }
+}
+
+fn log_refusal_once(why: &str) {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        tracing::error!(
+            "operator key resolution REFUSED: {}",
+            crate::server::router::memory::LogValue::new(why)
+        );
+    });
 }
 
 /// The fixed operator-key filenames (one overlap window, ONE key deep).
@@ -736,19 +746,27 @@ pub const OPERATOR_KEY_FILE: &str = "operator.ed25519";
 pub const OPERATOR_KEY_PREV_FILE: &str = "operator.ed25519.prev";
 const OPERATOR_KEY_SEED_LEN: usize = 32;
 
-/// The resolver proper: `Ok(None)` = no key (absent — the legitimate L2
-/// posture); `Ok(Some((did, key)))` = sign with this; `Err` = the file is
-/// THERE but unusable (wrong size, leaked perms, unreadable) — the caller
-/// must refuse loudly, never silently degrade. Callers that only have the
-/// [`operator_signing_key`] shape get the loud log for free.
-pub fn resolve_operator_key() -> Result<Option<(String, SigningKey)>, String> {
+pub enum OperatorKey {
+    Absent,
+    Present(std::path::PathBuf),
+    Refused(String),
+}
+
+pub fn operator_key_state() -> OperatorKey {
+    use std::io::ErrorKind::NotFound;
     let dir = crate::config::ump_key_dir();
     let path = dir.join(OPERATOR_KEY_FILE);
-    if !path.exists() {
-        migrate_legacy_first_file_key(&dir, &path)?;
+    let mut found = std::fs::metadata(&path);
+    if found.as_ref().is_err_and(|e| e.kind() == NotFound) {
+        if let Err(e) = migrate_legacy_first_file_key(&dir, &path) {
+            return OperatorKey::Refused(e);
+        }
+        found = std::fs::metadata(&path);
     }
-    if !path.exists() {
-        return Ok(None);
+    match found {
+        Ok(_) => {}
+        Err(e) if e.kind() == NotFound => return OperatorKey::Absent,
+        Err(e) => return OperatorKey::Refused(format!("{OPERATOR_KEY_FILE} refuses: {e}")),
     }
     // the seed is a signing secret —
     // same 0600 owner-only enforcement the JWT keys / token file /
@@ -756,8 +774,23 @@ pub fn resolve_operator_key() -> Result<Option<(String, SigningKey)>, String> {
     // user mint capability tokens; refuse it LOUDLY (the legacy scan
     // silently skipped leaked files — an operator with a leaked key never
     // heard about it).
-    crate::auth::check_secret_permissions(&path)
-        .map_err(|e| format!("{OPERATOR_KEY_FILE} refuses: {e}"))?;
+    if let Err(e) = crate::auth::check_secret_permissions(&path) {
+        return OperatorKey::Refused(format!("{OPERATOR_KEY_FILE} refuses: {e}"));
+    }
+    OperatorKey::Present(path)
+}
+
+/// The resolver proper: `Ok(None)` = no key (absent — the legitimate L2
+/// posture); `Ok(Some((did, key)))` = sign with this; `Err` = the file is
+/// THERE but unusable (wrong size, leaked perms, unreadable) — the caller
+/// must refuse loudly, never silently degrade. Callers that only have the
+/// [`operator_signing_key`] shape get the loud log for free.
+pub fn resolve_operator_key() -> Result<Option<(String, SigningKey)>, String> {
+    let path = match operator_key_state() {
+        OperatorKey::Absent => return Ok(None),
+        OperatorKey::Refused(e) => return Err(e),
+        OperatorKey::Present(path) => path,
+    };
     let seed = std::fs::read(&path).map_err(|e| format!("{OPERATOR_KEY_FILE} unreadable: {e}"))?;
     if seed.len() != OPERATOR_KEY_SEED_LEN {
         return Err(format!(
@@ -785,7 +818,8 @@ fn migrate_legacy_first_file_key(
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         // no dir = no key = legitimate L2; nothing to migrate.
-        Err(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{OPERATOR_KEY_FILE} refuses: {e}")),
     };
     for e in entries.flatten() {
         let p = e.path();
@@ -829,7 +863,7 @@ pub fn operator_verify_keys() -> Vec<SigningKey> {
     match resolve_operator_key() {
         Ok(Some((_, sk))) => keys.push(sk),
         Ok(None) => {}
-        Err(e) => tracing::error!("operator key resolution REFUSED: {e}"),
+        Err(e) => log_refusal_once(&e),
     }
     let prev = crate::config::ump_key_dir().join(OPERATOR_KEY_PREV_FILE);
     if prev.exists() {
@@ -1315,6 +1349,70 @@ mod tests {
         assert!(err.contains("operator.ed25519"), "names the file: {err}");
         assert!(err.contains("16"), "names the size: {err}");
         unsafe { std::env::remove_var("BRAIN_UMP_KEY_DIR") };
+    }
+
+    struct UmpDir(std::path::PathBuf);
+
+    impl UmpDir {
+        fn set(dir: &std::path::Path) -> Self {
+            // SAFETY: callers hold ENV_LOCK.
+            unsafe { std::env::set_var("BRAIN_UMP_KEY_DIR", dir) };
+            Self(dir.to_path_buf())
+        }
+    }
+
+    impl Drop for UmpDir {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let open = std::fs::Permissions::from_mode(0o700);
+            if let Err(e) = std::fs::set_permissions(&self.0, open) {
+                eprintln!("{:?} keeps its mode: {e}", self.0);
+            }
+            // SAFETY: callers hold ENV_LOCK.
+            unsafe { std::env::remove_var("BRAIN_UMP_KEY_DIR") };
+        }
+    }
+
+    #[test]
+    fn an_unreadable_key_folder_is_refused_not_absent() {
+        use crate::test_support::lock_env;
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = lock_env();
+        let dir = tempfile::TempDir::new().unwrap();
+        let _env = UmpDir::set(dir.path());
+        assert!(matches!(operator_key_state(), OperatorKey::Absent));
+        for mode in [0o000, 0o100] {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+            let OperatorKey::Refused(why) = operator_key_state() else {
+                panic!("a key folder of mode {mode:03o} is refused");
+            };
+            assert!(why.contains("ermission denied"), "{why}");
+            assert_eq!(resolve_operator_key().err(), Some(why));
+        }
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(dir.path()).unwrap();
+        assert!(matches!(operator_key_state(), OperatorKey::Absent));
+        assert!(matches!(resolve_operator_key(), Ok(None)));
+        std::fs::create_dir(dir.path()).unwrap();
+        write_seed_0600(&dir.path().join(OPERATOR_KEY_FILE), &[3u8; 32]);
+        let OperatorKey::Present(path) = operator_key_state() else {
+            panic!("a seed only its owner can read is present");
+        };
+        assert_eq!(path, dir.path().join(OPERATOR_KEY_FILE));
+    }
+
+    #[test]
+    fn resolve_operator_key_refuses_a_seed_other_users_can_read() {
+        use crate::test_support::lock_env;
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = lock_env();
+        let dir = tempfile::TempDir::new().unwrap();
+        let _env = UmpDir::set(dir.path());
+        let seed = dir.path().join(OPERATOR_KEY_FILE);
+        write_seed_0600(&seed, &[4u8; 32]);
+        std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let why = resolve_operator_key().expect_err("a shared seed is refused");
+        assert!(why.starts_with("operator.ed25519 refuses: "), "{why}");
     }
 
     /// A legacy install (seed under an arbitrary filename) migrates

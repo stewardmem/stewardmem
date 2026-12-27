@@ -39,7 +39,7 @@ const final = (text: string) => ({
 	abstain: null,
 	claims: null
 });
-const verdict = { cited: 1, uncited: 0, unknownRefs: 0, quoted: null, paraphrase: null };
+const verdict = { cited: 1, uncited: 0, unknownRefs: 0, quoted: null, paraphrase: null, carried: null };
 
 test('a question goes to the copy and its answer shows with its verdict', async () => {
 	script = (h) => {
@@ -55,6 +55,41 @@ test('a question goes to the copy and its answer shows with its verdict', async 
 	expect(asked[0]).toMatchObject({ message: 'How many cups?', session: 's-copy', fromMemory: true });
 	expect(screen.getByTestId('side-chat-exchange').textContent).toContain('Two cups a day.');
 	expect((screen.getByTestId('side-chat-composer') as HTMLTextAreaElement).value).toBe('');
+});
+
+test('an answer memory does not carry is not shown as one here either', async () => {
+	script = (h) => {
+		h.onFinal(final('Velmora.'));
+		h.onSupport({ ...verdict, cited: 0, uncited: 1, carried: 0, decision: 'unsupported' });
+	};
+	render(SideChat, { props: { session: 's-copy', context: 'x' } });
+	await userEvent.type(screen.getByTestId('side-chat-composer'), 'The capital?');
+	await userEvent.click(screen.getByTestId('side-chat-send'));
+	await waitFor(() => expect(screen.getByTestId('chat-answer-abstained')).toBeTruthy());
+	expect(screen.getByTestId('side-chat-exchange').textContent).not.toContain('Velmora');
+	await userEvent.click(screen.getByTestId('chat-unbacked-open'));
+	expect(screen.getByTestId('side-chat-exchange').textContent).toContain('Velmora.');
+});
+
+test('a declined answer marks the review queue, a given one does not', async () => {
+	const { queueMark } = await import('../src/lib/shell/queue-news.svelte.js');
+	render(SideChat, { props: { session: 's-copy', context: 'x' } });
+	for (const [abstain, moved] of [
+		[false, 0],
+		[true, 1]
+	] as const) {
+		const said = screen.queryAllByTestId('side-chat-support').length;
+		const before = queueMark();
+		script = (h) => {
+			h.onFinal({ ...final('Nothing in your memory answers this.'), abstain });
+			h.onSupport({ ...verdict, decision: abstain ? 'abstained' : 'supported' });
+		};
+		await userEvent.type(screen.getByTestId('side-chat-composer'), 'The capital?');
+		await userEvent.click(screen.getByTestId('side-chat-send'));
+		await waitFor(() => expect(screen.getAllByTestId('side-chat-support')).toHaveLength(said + 1));
+		await waitFor(() => expect(screen.getByTestId('side-chat-composer')).toBe(document.activeElement));
+		expect(queueMark() - before).toBe(moved);
+	}
 });
 
 test('a refusal is named and the panel stays usable', async () => {

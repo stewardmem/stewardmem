@@ -1,4 +1,5 @@
 #if canImport(FoundationModels)
+import AppleFMProbe
 import Foundation
 import FoundationModels
 import NaturalLanguage
@@ -52,8 +53,10 @@ struct TopicsRequest: Sendable {
             )
             .respond(to: text, generating: RecordTopics.self).content.topics
         } catch {
-            let error = error as NSError
-            throw BridgeError.topicsUnavailable("\(error.domain) \(error.code)")
+            let seen = error as NSError
+            let place = "\(seen.domain) \(seen.code)"
+            guard let named = TagFailure(error) else { throw BridgeError.topicsUnavailable(place) }
+            throw BridgeError.topicsRefused(named, place)
         }
         guard !told.isEmpty else { throw BridgeError.topicsUnavailable("no topics") }
         return Array(told.prefix(limit))
