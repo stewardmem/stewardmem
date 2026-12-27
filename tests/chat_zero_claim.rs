@@ -513,3 +513,39 @@ async fn fresh_bypasses_read_and_write_once() {
         assert_eq!(state.chat_answer_cache.len(), held, "{session}");
     }
 }
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_approved_capture_does_not_answer_its_own_question() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!(
+            "SKIPPING: an_approved_capture_does_not_answer_its_own_question (the stub owns it)"
+        );
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let asked = "Who wrote Antigone?";
+    let capture =
+        format!("Unanswered chat question (abstention capture for human review): {asked}");
+    let state = app_with_memory(&capture).await;
+    for session in ["empty-capture-1", "empty-capture-2", "empty-capture-2"] {
+        let events = post_turn(state.clone(), session, asked).await;
+        let grounding = event(&events, "grounding").expect("a grounding event");
+        assert_eq!(grounding["hits"], serde_json::json!([]), "{grounding}");
+        assert_eq!(grounding["filtered"].as_u64(), Some(1), "{grounding}");
+        let final_event = event(&events, "final").expect("a final event");
+        assert_eq!(final_event["tier"].as_str(), Some("deterministic"));
+        assert_eq!(final_event["abstain"].as_bool(), Some(true));
+    }
+    let waiting: i64 = state
+        .pool
+        .get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM proposals WHERE status = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(waiting, 1, "one question, one capture");
+}

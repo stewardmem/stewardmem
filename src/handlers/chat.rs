@@ -162,6 +162,17 @@ fn filter_media_stubs(
     (kept, dropped)
 }
 
+fn filter_intake(
+    tagged: Vec<(crate::SearchResult, String)>,
+) -> (Vec<(crate::SearchResult, String)>, usize) {
+    let (kept, stubs) = filter_media_stubs(tagged);
+    let (kept, captures) = crate::service::chat_grounding::filter_capture_records(kept);
+    if captures > 0 {
+        tracing::info!(captures, "chat grounding: capture records are not evidence");
+    }
+    (kept, stubs + captures)
+}
+
 /// Bounds mirroring `/recall`'s own law: a query ≤ 2,000 bytes, a session
 /// label ≤ 64 bytes and single-token (the same shape a domain label takes).
 const MAX_MESSAGE_BYTES: usize = 2_000;
@@ -432,7 +443,8 @@ fn abstention_capture(
         .unwrap_or_default();
     let content = truncate_to_bytes(
         &format!(
-            "Unanswered chat question (abstention capture for human review): {message}{topic_line}"
+            "{}{message}{topic_line}",
+            crate::service::chat_grounding::CAPTURE_PREFIX
         ),
         crate::handlers::MAX_PROPOSAL_CONTENT,
     )
@@ -441,7 +453,7 @@ fn abstention_capture(
     crate::handlers::gate::ProposalRequest {
         content,
         kind: "fact".to_owned(),
-        source: Some("chat-abstention".to_owned()),
+        source: Some(crate::service::chat_grounding::CAPTURE_REF.to_owned()),
         origin_context: None,
         authority: None,
         observed_at: None,
@@ -704,7 +716,7 @@ pub async fn chat_turn(
         Ok(outcome) => {
             // S3: the pool's read posture — media stubs fall at intake,
             // before the hits map, the fence, the count, the evidence.
-            let (tagged, media_filtered) = filter_media_stubs(outcome.tagged);
+            let (tagged, media_filtered) = filter_intake(outcome.tagged);
             let hits: Vec<serde_json::Value> = tagged
                 .iter()
                 .map(|(hit, domain)| {
@@ -790,7 +802,7 @@ pub async fn chat_turn(
             // S3: the carried intake passes the same read posture — a media
             // stub re-entering through the prior turn's query is the same
             // junk shape.
-            let (carried_tagged_raw, carried_filtered) = filter_media_stubs(outcome.tagged);
+            let (carried_tagged_raw, carried_filtered) = filter_intake(outcome.tagged);
             let merged = merge_carried(Vec::new(), carried_tagged_raw, prior.assistant_seq);
             let hits: Vec<serde_json::Value> = merged
                 .iter()
@@ -960,11 +972,14 @@ pub async fn chat_turn(
                     // operator class with the capture reference.
                     crate::handlers::gate::ProposalStamp::new(
                         crate::handlers::gate::ProposalOrigin::Operator,
-                        "chat-abstention",
+                        crate::service::chat_grounding::CAPTURE_REF,
                     ),
                 )
                 .await
                 {
+                    Ok(filed) if filed.already_waiting => {
+                        tracing::info!(proposal_id = filed.id, "capture_pending");
+                    }
                     Ok(filed) => {
                         tracing::info!(
                             proposal_id = filed.id,
@@ -1086,7 +1101,7 @@ pub async fn chat_turn(
                 // S3: the deep intake passes the same read posture — the
                 // deeper pool replaces the turn's universe, so its media
                 // stubs fall at intake too (the count is cumulative).
-                let (deep_tagged, deep_filtered) = filter_media_stubs(outcome.tagged);
+                let (deep_tagged, deep_filtered) = filter_intake(outcome.tagged);
                 let deep_hits: Vec<serde_json::Value> = deep_tagged
                     .iter()
                     .map(|(hit, domain)| {
@@ -2474,6 +2489,53 @@ mod tests {
         // No topic: the content still names the question alone.
         let req = abstention_capture("anyone there?", None, "anyone there?");
         assert!(req.content.contains("anyone there?"));
+    }
+
+    #[test]
+    fn the_same_question_files_one_capture() {
+        struct Flat;
+        impl crate::embed::Embedder for Flat {
+            fn encode(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+                texts.iter().map(|_| vec![0.1; 512]).collect()
+            }
+            fn model_id(&self) -> &str {
+                "flat"
+            }
+        }
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let mut conn = rusqlite::Connection::open_in_memory().expect("store");
+        crate::migration::run_migration(&mut conn, 0).expect("migrated");
+        let file = |question: &str, prior: Option<&str>, owner: Option<&str>| {
+            let query = build_grounding_query(prior, question);
+            let (filed, _) = crate::handlers::gate::create_proposal_core(
+                &conn,
+                &Flat,
+                abstention_capture(question, prior, &query),
+                owner,
+                crate::handlers::gate::ProposalStamp::new(
+                    crate::handlers::gate::ProposalOrigin::Operator,
+                    crate::service::chat_grounding::CAPTURE_REF,
+                ),
+            )
+            .expect("filed");
+            (filed.id, filed.already_waiting)
+        };
+        let asked = "What is the capital of Arvendia?";
+        let (first, waited) = file(asked, None, None);
+        assert!(!waited);
+        assert_eq!(file(asked, Some(asked), None), (first, true));
+        let again = "what is the capital of  arvendia";
+        assert_eq!(file(again, Some("How is tea made?"), None), (first, true));
+        assert!(!file(asked, None, Some("someone-else")).1);
+        assert!(!file("Who is the capital of Arvendia?", None, None).1);
+        assert!(!file("?!", None, None).1);
+        assert!(!file("!?", None, None).1);
+        conn.execute("UPDATE proposals SET status = 'approved'", [])
+            .expect("decided");
+        assert!(
+            !file(asked, None, None).1,
+            "a decided capture is not waiting"
+        );
     }
 
     /// EXACTLY ONE FILING SITE (abstention → proposal): the proposal

@@ -1252,7 +1252,7 @@ fn leg_keeps(leg: LegFilter, source: Option<SearchSource>) -> bool {
 // ── Pseudo-relevance feedback (PRF) ─────────────────────────────────────────
 
 /// A small stopword set for PRF term extraction.
-const PRF_STOPWORDS: &[&str] = &[
+pub(crate) const PRF_STOPWORDS: &[&str] = &[
     "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
     "do", "does", "did", "will", "would", "could", "should", "may", "might", "must", "can", "this",
     "that", "these", "those", "i", "you", "he", "she", "it", "we", "they", "and", "or", "but",

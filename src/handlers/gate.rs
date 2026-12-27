@@ -720,7 +720,8 @@ pub(crate) fn create_proposal_core(
         derived_from: stamp.origin.as_str(),
         producer_ref: stamp.producer_ref.as_deref(),
     };
-    let queued = if owner.is_some() && !is_appeal && !is_customer_request {
+    let is_capture = candidate.producer_ref == Some(crate::service::chat_grounding::CAPTURE_REF);
+    let queued = if (owner.is_some() || is_capture) && !is_appeal && !is_customer_request {
         crate::service::review::insert_proposal_once(conn, &candidate)
     } else {
         crate::service::review::insert_proposal(conn, &candidate).map(|id| {

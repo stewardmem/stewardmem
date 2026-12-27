@@ -576,7 +576,11 @@ pub(crate) fn insert_proposal_once(
 ) -> Result<QueuedProposal, GateError> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .map_err(GateError::from)?;
-    if let Some(waiting) = waiting_twin(&tx, p).map_err(GateError::from)? {
+    let waiting = match (p.producer_ref, p.source_prompt) {
+        (Some(super::chat_grounding::CAPTURE_REF), Some(asked)) => waiting_capture(&tx, p, asked),
+        _ => waiting_twin(&tx, p),
+    };
+    if let Some(waiting) = waiting.map_err(GateError::from)? {
         return Ok(waiting);
     }
     let id = insert_proposal(&tx, p)?;
@@ -622,6 +626,38 @@ fn waiting_twin(
         },
     )
     .optional()
+}
+
+fn waiting_capture(
+    conn: &Connection,
+    p: &NewProposal<'_>,
+    asked: &str,
+) -> rusqlite::Result<Option<QueuedProposal>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, novelty, conflict_with, salience, source_prompt FROM proposals
+         WHERE status = 'pending' AND owner IS ?1 AND domain = ?2
+           AND producer_ref = ?3 AND source_prompt IS NOT NULL AND created_at >= ?4
+         ORDER BY id",
+    )?;
+    let mut rows = stmt.query(params![
+        p.owner,
+        p.domain,
+        p.producer_ref,
+        p.created_at - crate::config::proposal_ttl_secs(),
+    ])?;
+    while let Some(row) = rows.next()? {
+        let waiting: String = row.get(4)?;
+        if super::chat_grounding::same_question(asked, &waiting) {
+            return Ok(Some(QueuedProposal {
+                id: row.get(0)?,
+                novelty: row.get(1)?,
+                conflict_with: row.get(2)?,
+                salience: row.get(3)?,
+                waiting: true,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// Find a live chunk whose subject conflicts with the candidate content. Reuses
