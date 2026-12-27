@@ -1547,7 +1547,8 @@ paths:
           description: >-
             Proposal already decided (replay = decided queue, never a second
             approval), or a crank on a run that does not exist (a chat's
-            interview answers identically)
+            interview and a run outside the bridge's domain answer
+            identically)
         "409":
           description: Proposal content changed since it was rendered (digest mismatch)
   /workflow/channel/user-map:
