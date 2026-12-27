@@ -134,8 +134,12 @@ describe('sentencesOf', () => {
 		expect(run.unplaced).toEqual([]);
 	});
 
-	test('a_table_or_a_listing_is_never_cut_into_sentences', () => {
-		for (const answer of ['```\nfoo. bar\n```\nDone.', 'See:\n\n| a. b | c |\n| --- | --- |']) {
+	test('a_table_a_listing_or_a_numbered_list_is_never_cut_into_sentences', () => {
+		for (const answer of [
+			'```\nfoo. bar\n```\nDone.',
+			'See:\n\n| a. b | c |\n| --- | --- |',
+			'Two steps:\n\n1. It contains EGCG.\n2. It cures cancer.'
+		]) {
 			expect(sentencesOf(answer, cited, uncited)).toEqual({ sentences: [], unplaced: uncited });
 		}
 	});

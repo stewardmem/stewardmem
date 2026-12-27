@@ -497,7 +497,6 @@ pub struct ChatTurnRequest {
     /// a memory turn. Absent = false: the kernel decides from the message.
     #[serde(default)]
     pub from_memory: bool,
-    /// Run the turn again: the answer cache is neither read nor written.
     #[serde(default)]
     pub fresh: bool,
 }

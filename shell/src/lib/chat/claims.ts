@@ -116,14 +116,14 @@ export function partitionClaims(
 	return { cited: claims.filter(inside), uncited: claims.filter((claim) => !inside(claim)) };
 }
 
-const TABLE_OR_LISTING = /^\s*(\||```|~~~)/m;
+const ONE_BLOCK = /^\s*(\||```|~~~|\d+[.)]\s)/m;
 
 export function sentencesOf(
 	answer: string,
 	cited: readonly AnswerClaim[],
 	uncited: readonly AnswerClaim[]
 ): { sentences: SentenceRender[]; unplaced: AnswerClaim[] } {
-	if (TABLE_OR_LISTING.test(answer)) return { sentences: [], unplaced: [...uncited] };
+	if (ONE_BLOCK.test(answer)) return { sentences: [], unplaced: [...uncited] };
 	const split = splitSentences(answer);
 	const doubted = mapClaimsToSentences(split, uncited);
 	return {
