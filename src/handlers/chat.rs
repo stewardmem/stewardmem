@@ -162,6 +162,15 @@ fn filter_media_stubs(
     (kept, dropped)
 }
 
+fn grounding_of_record(
+    grounding: &serde_json::Value,
+    support: &crate::service::chat_support::Support,
+) -> String {
+    let mut row = grounding.clone();
+    row["support"] = support.wire();
+    row.to_string()
+}
+
 fn filter_intake(
     tagged: Vec<(crate::SearchResult, String)>,
 ) -> (Vec<(crate::SearchResult, String)>, usize) {
@@ -884,7 +893,7 @@ pub async fn chat_turn(
             .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
         let abstain_session = session.clone();
         let abstain_message = message.clone();
-        let abstain_grounding = grounding_event.to_string();
+        let abstain_grounding = grounding_of_record(&grounding_event, &support);
         // The capture proposal (ignorance becomes governed work): filed
         // through the SAME proposal core the review queue reads — a
         // pending row, never a knowledge row; only a human approval
@@ -1322,7 +1331,7 @@ pub async fn chat_turn(
             .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
         let cascade_session = session.clone();
         let cascade_message = message.clone();
-        let cascade_grounding = cascade_grounding_event.to_string();
+        let cascade_grounding = grounding_of_record(&cascade_grounding_event, &support);
         let cascade_tier_row = cascade_tier.clone();
         let cascade_support_row = support.stored.as_str().to_owned();
         let cascade_final = json!({
@@ -1461,7 +1470,7 @@ pub async fn chat_turn(
         let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
             .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
         let persist_message = message.clone();
-        let persist_grounding = grounding_event.to_string();
+        let persist_grounding = grounding_of_record(&grounding_event, &support);
         let persist_session = session.clone();
         let (tx, rx_out) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
         tokio::spawn(async move {
@@ -1575,7 +1584,7 @@ pub async fn chat_turn(
     let persist_owner = crate::handlers::gate::content_owner_stamp(&principal.0)
         .unwrap_or_else(|| crate::handlers::gate::LOOPBACK_OPERATOR_OWNER.to_owned());
     let persist_message = message.clone();
-    let persist_grounding = grounding_event.to_string();
+    let persist_grounding = grounding_event.clone();
     let cache = state.chat_answer_cache.clone();
     let (tx, rx_out) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
@@ -1710,7 +1719,7 @@ pub async fn chat_turn(
                         let pool = persist_pool.clone();
                         let owner = persist_owner.clone();
                         let message = persist_message.clone();
-                        let grounding = persist_grounding.clone();
+                        let grounding = grounding_of_record(&persist_grounding, &support);
                         let session = session.clone();
                         let answer = text.clone();
                         let tier = tier.clone();

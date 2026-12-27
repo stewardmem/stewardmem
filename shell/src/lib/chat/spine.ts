@@ -223,6 +223,52 @@ function parseHit(value: unknown): SpineHit | null {
 	};
 }
 
+export function parseSupport(
+	record: Record<string, unknown>
+): Extract<SpineEvent, { kind: 'support' }> | null {
+	// THE VERDICT (LL-04): counts are non-negative integers and the
+	// decision names the five-word vocabulary — anything else is a
+	// frame this contract cannot lawfully carry. The 22A counts
+	// (quoted/paraphrase) are ADDITIVE and all-or-nothing per key: an
+	// absent key is the pre-22A shape (`null`), a present key must
+	// carry a lawful count or the frame is malformed — the typed-final
+	// precedent, applied to the counts.
+	const cited = record['cited'];
+	const uncited = record['uncited'];
+	const unknownRefs = record['unknown_refs'];
+	const decision = record['decision'];
+	const isCount = (v: unknown): v is number =>
+		typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+	const additiveCount = (v: unknown): number | null | undefined => {
+		if (v === undefined) return null; // absent = the pre-22A shape
+		return isCount(v) ? v : undefined; // present but unlawful = malformed
+	};
+	const quoted = additiveCount(record['quoted']);
+	const paraphrase = additiveCount(record['paraphrase']);
+	const carried = additiveCount(record['carried']);
+	if (
+		!isCount(cited) ||
+		!isCount(uncited) ||
+		!isCount(unknownRefs) ||
+		quoted === undefined ||
+		paraphrase === undefined ||
+		carried === undefined
+	)
+		return null;
+	if (typeof decision !== 'string' || !SUPPORT_DECISIONS.includes(decision as SpineSupportDecision))
+		return null;
+	return {
+		kind: 'support',
+		cited,
+		uncited,
+		unknownRefs,
+		quoted,
+		paraphrase,
+		carried,
+		decision: decision as SpineSupportDecision
+	};
+}
+
 /** Validate one frame's payload against its event name. Returns null for a
  * payload the event name cannot lawfully carry — the caller counts it
  * malformed and moves on. */
@@ -291,49 +337,8 @@ function parsePayload(eventName: string, data: string): SpineEvent | null {
 				claims
 			};
 		}
-		case 'support': {
-			// THE VERDICT (LL-04): counts are non-negative integers and the
-			// decision names the five-word vocabulary — anything else is a
-			// frame this contract cannot lawfully carry. The 22A counts
-			// (quoted/paraphrase) are ADDITIVE and all-or-nothing per key: an
-			// absent key is the pre-22A shape (`null`), a present key must
-			// carry a lawful count or the frame is malformed — the typed-final
-			// precedent, applied to the counts.
-			const cited = record['cited'];
-			const uncited = record['uncited'];
-			const unknownRefs = record['unknown_refs'];
-			const decision = record['decision'];
-			const isCount = (v: unknown): v is number =>
-				typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-			const additiveCount = (v: unknown): number | null | undefined => {
-				if (v === undefined) return null; // absent = the pre-22A shape
-				return isCount(v) ? v : undefined; // present but unlawful = malformed
-			};
-			const quoted = additiveCount(record['quoted']);
-			const paraphrase = additiveCount(record['paraphrase']);
-			const carried = additiveCount(record['carried']);
-			if (
-				!isCount(cited) ||
-				!isCount(uncited) ||
-				!isCount(unknownRefs) ||
-				quoted === undefined ||
-				paraphrase === undefined ||
-				carried === undefined
-			)
-				return null;
-			if (typeof decision !== 'string' || !SUPPORT_DECISIONS.includes(decision as SpineSupportDecision))
-				return null;
-			return {
-				kind: 'support',
-				cited,
-				uncited,
-				unknownRefs,
-				quoted,
-				paraphrase,
-				carried,
-				decision: decision as SpineSupportDecision
-			};
-		}
+		case 'support':
+			return parseSupport(record);
 		case 'error': {
 			const code = record['code'];
 			if (typeof code !== 'string' || code.length === 0) return null;

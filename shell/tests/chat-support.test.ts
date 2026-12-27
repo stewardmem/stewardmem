@@ -8,6 +8,7 @@ import {
 } from '../src/lib/chat/claims';
 import {
 	generatedFromFinal,
+	isUnbacked,
 	parseSupportLabel,
 	withSupportLabel,
 	type TurnRendering
@@ -252,6 +253,22 @@ describe('replay carries the stored verdict', () => {
 		expect(junk[0]?.rendering.support, 'a name outside the vocabulary is not a label').toBeNull();
 		const old = replayTurns(storedTurns(null));
 		expect(old[0]?.rendering.support, 'pre-LL-04 rows render unlabeled').toBeNull();
+	});
+
+	test('a_withheld_answer_stays_withheld_after_a_reload', () => {
+		const replayed = (support: unknown) => {
+			const [user, assistant] = storedTurns('partial');
+			const row = { ...assistant!, grounding: { hits: [], support } };
+			return replayTurns([user!, row])[0]!.rendering;
+		};
+		const counts = { cited: 1, uncited: 0, unknown_refs: 0, quoted: 0, paraphrase: 1 };
+		const withheld = replayed({ ...counts, carried: 0, decision: 'partial' });
+		expect(isUnbacked(withheld.support, withheld.carried)).toBe(true);
+		const grounded = replayed({ ...counts, carried: 1, decision: 'supported' });
+		expect(grounded).toMatchObject({ support: 'supported', quoted: 0, paraphrase: 1, carried: 1 });
+		for (const junk of [null, 'partial', { ...counts, carried: -1, decision: 'supported' }]) {
+			expect(replayed(junk)).toMatchObject({ support: 'partial', quoted: null, carried: null });
+		}
 	});
 
 	test('replay_rows_omit_the_counts_never_zero', () => {

@@ -617,3 +617,32 @@ async fn a_claim_that_turns_memory_is_doubted_on_the_wire() {
         assert_eq!(said["claimsDerived"].as_bool(), Some(true), "{said}");
     }
 }
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_stored_turn_keeps_the_verdict_it_was_shown_with() {
+    let Some(stub) = stub_bridge() else {
+        eprintln!("SKIPPING: a_stored_turn_keeps_the_verdict_it_was_shown_with (the stub owns it)");
+        return;
+    };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let state = app_with_memory(MEMORY).await;
+    for session in ["words-1", "words-2", "turned-1", "plain-1"] {
+        let events = post_turn(state.clone(), session, "How are the leaves steamed?").await;
+        let support = event(&events, "support").expect("a support event");
+        let row: String = state
+            .pool
+            .get()
+            .expect("conn")
+            .query_row(
+                "SELECT grounding_json FROM chat_turns WHERE role = 'assistant'
+                 ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a stored turn");
+        let row: serde_json::Value = serde_json::from_str(&row).expect("json");
+        assert_eq!(&row["support"], support, "{session}");
+        assert!(row["hits"].is_array(), "{session}: {row}");
+    }
+}

@@ -8834,7 +8834,7 @@ export interface operations {
                             /** @enum {string} */
                             role: "user" | "assistant";
                             content: string;
-                            /** @description The grounding event (assistant rows) verbatim. */
+                            /** @description The grounding event (assistant rows) verbatim, with `support`, the verdict as it was sent with the answer. A row stored before it has none. */
                             grounding?: Record<string, never> | null;
                             tier?: string | null;
                             /**
