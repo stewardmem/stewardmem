@@ -472,29 +472,34 @@ pub async fn get_decision_run(
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
-    super::authorize(&principal, crate::auth::Action::Read, "", "global")?;
     super::authorize_role(&principal, &pool, "workflow")?;
+    let (asked, caller) = (state.clone(), principal.clone());
+    let trace_json = tokio::task::spawn_blocking(move || trace_for(&asked, &caller, id))
+        .await
+        .map_err(|e| HandlerError::internal(format!("{e}")))??
+        .ok_or_else(|| HandlerError::not_found("decision run trace not found"))?;
+    let doc: serde_json::Value =
+        serde_json::from_str(&trace_json).map_err(|e| HandlerError::internal(e.to_string()))?;
+
+    let run_id = doc["run_id"].as_i64().unwrap_or_default();
+    let domain = super::workflow::run_domain(&state, &principal, run_id).await?;
+    super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let who = super::recall::principal_label(&principal);
-    let trace_json = tokio::task::spawn_blocking(move || -> Result<String, HandlerError> {
-        let json = trace_for(&state, &principal, id)?;
-        if json.is_some() {
-            let conn = pool.get().map_err(HandlerError::db_down)?;
-            crate::audit::record_tenant(
-                &conn,
-                crate::audit::AuditKind::Workflow,
-                crate::workflow::ACTOR,
-                &format!("decision_run:{id}"),
-                crate::audit::AuditStatus::Ok,
-                &format!("principal={who} read=trace"),
-                "global",
-            );
-        }
-        json.ok_or_else(|| HandlerError::not_found("decision run trace not found"))
+    tokio::task::spawn_blocking(move || -> Result<(), HandlerError> {
+        let conn = pool.get().map_err(HandlerError::db_down)?;
+        crate::audit::record_tenant(
+            &conn,
+            crate::audit::AuditKind::Workflow,
+            crate::workflow::ACTOR,
+            &format!("decision_run:{id}"),
+            crate::audit::AuditStatus::Ok,
+            &format!("principal={who} read=trace"),
+            "global",
+        );
+        Ok(())
     })
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))??;
-    let doc: serde_json::Value =
-        serde_json::from_str(&trace_json).map_err(|e| HandlerError::internal(e.to_string()))?;
     Ok(Json(doc))
 }
 
@@ -1434,6 +1439,44 @@ mod tests {
                 .as_str()
                 .is_some_and(|value| value.len() == 64)
         );
+    }
+
+    #[tokio::test]
+    async fn a_decision_run_opens_only_to_a_reader_of_its_own_domain() {
+        use crate::service::chat_interview::test_support::chat_user;
+        let f = fixture();
+        seed_promoted_model(&f.state);
+        let run = seed_run(&f.state, "beta");
+        let config = config_json(&digest_of(&table_value()));
+        let body = run_body(&config, TABLE_JSON, run, "deterministic");
+        let (status, made) =
+            post_json(&f.state, "/workflow/decision-runs", body, Some(OP_TOKEN)).await;
+        assert_eq!(status, axum::http::StatusCode::CREATED, "{made}");
+        let trace = made["trace_id"].as_i64().expect("the trace id");
+        let read = async |domain: &str, id: i64| {
+            let mut user = chat_user(&f.state.pool.get().unwrap(), "bo");
+            user.0.as_mut().unwrap().scopes[0].domain = domain.into();
+            get_decision_run(State(f.state.clone()), user, Path(id))
+                .await
+                .map(|body| body.0["run_id"].as_i64())
+                .map_err(|e| (e.status, serde_json::to_string(&e.inner).unwrap()))
+        };
+        assert_eq!(read("beta", trace).await, Ok(Some(run)));
+        let refused = read("global", trace).await.expect_err("no Read on beta");
+        assert_eq!(
+            refused.0,
+            axum::http::StatusCode::FORBIDDEN,
+            "{}",
+            refused.1
+        );
+        let missing = read("beta", 9_999).await.expect_err("no such record");
+        assert_eq!(
+            missing.0,
+            axum::http::StatusCode::NOT_FOUND,
+            "{}",
+            missing.1
+        );
+        assert_eq!(read("global", 9_999).await, Err(missing));
     }
 
     #[tokio::test]

@@ -83,7 +83,7 @@ pub async fn get_day_sheet(
                 let link = sheet
                     .entries
                     .get(i)
-                    .and_then(|e| work_entries::link_wire(&conn, e.link_json.as_deref()));
+                    .and_then(|e| work_entries::link_wire(&conn, e));
                 if let Some(obj) = row.as_object_mut() {
                     obj.insert("link".to_owned(), link.unwrap_or(serde_json::Value::Null));
                 }
@@ -165,7 +165,7 @@ pub async fn share_day_sheet(
                         let link = sheet
                             .entries
                             .get(i)
-                            .and_then(|e| work_entries::link_wire(&tx, e.link_json.as_deref()));
+                            .and_then(|e| work_entries::link_wire(&tx, e));
                         if let Some(obj) = row.as_object_mut() {
                             obj.insert("link".to_owned(), link.unwrap_or(serde_json::Value::Null));
                         }

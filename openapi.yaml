@@ -1547,7 +1547,8 @@ paths:
           description: >-
             Proposal already decided (replay = decided queue, never a second
             approval), or a crank on a run that does not exist (a chat's
-            interview answers identically)
+            interview and a run outside the bridge's domain answer
+            identically)
         "409":
           description: Proposal content changed since it was rendered (digest mismatch)
   /workflow/channel/user-map:
@@ -2103,8 +2104,9 @@ paths:
                   type: string
                   description: >
                     Conversation id — a single token ≤ 64 bytes. Absent =
-                    "default" (Round 1 ships one conversation; the sidebar's
-                    session ids arrive with Round 2).
+                    "default". The id is the caller's own: the turn
+                    continues the caller's chat under it or starts one,
+                    also when another person uses the same id.
                 locale:
                   type: string
                   description: >
@@ -2235,6 +2237,9 @@ paths:
         (the review-queue fence); loopback/opaque and Admin read all.
         Rows exist only when a turn named their key (lazy creation — there
         is no create route, and an empty session row is a defect).
+        `session_key` opens the chat on the routes below. It is the id the
+        chat's turns sent; for another person's chat, which only a reader of
+        other people's chats sees, it is that id, a space and the owner.
       operationId: listChatSessions
       parameters:
         - name: limit
@@ -2283,7 +2288,8 @@ paths:
         - name: session
           in: path
           required: true
-          schema: { type: string, maxLength: 64 }
+          schema: { type: string }
+          description: The chat's `session_key` as the list gives it.
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 50 }
@@ -2346,7 +2352,8 @@ paths:
         - name: session
           in: path
           required: true
-          schema: { type: string, maxLength: 64 }
+          schema: { type: string }
+          description: The chat's `session_key` as the list gives it.
       requestBody:
         required: true
         content:
@@ -2376,7 +2383,7 @@ paths:
         "400": { description: chat_branch_invalid (through_seq is not one of the session's answers) or chat_session_invalid (a malformed key). }
         "404":
           description: chat_session_not_found — unknown and foreign keys answer identically.
-        "409": { description: chat_session_exists — the new key already names a session. }
+        "409": { description: chat_session_exists — the chat's owner already has a session under the new key. }
   /chat/sessions/{session}:
     patch:
       summary: >
@@ -2387,7 +2394,8 @@ paths:
         - name: session
           in: path
           required: true
-          schema: { type: string, maxLength: 64 }
+          schema: { type: string }
+          description: The chat's `session_key` as the list gives it.
       requestBody:
         required: true
         content:
@@ -2429,7 +2437,8 @@ paths:
         - name: session
           in: path
           required: true
-          schema: { type: string, maxLength: 64 }
+          schema: { type: string }
+          description: The chat's `session_key` as the list gives it.
       responses:
         "200":
           description: The erasure receipt.
@@ -9384,7 +9393,7 @@ paths:
         "403": { description: Not authorized (the DPO dual gate — Admin action AND the DPO role) }
   /workflow/decision-runs/{id}:
     get:
-      summary: The stored decision-run trace by row id (Read on global + workflow role)
+      summary: The stored decision-run trace by row id (Read on the run's domain + workflow role)
       description: >
         Returns the stored trace document verbatim — digests and refs only
         (the input query rides only as its digest; per-stage records carry
@@ -9405,7 +9414,7 @@ paths:
                 type: object
                 description: The trace document (run_id, pipeline_version, mode, config_hash, model_refs, input_digest, context_refs, retrieval_params, env_fingerprint, stages[], outcome).
         "401": { description: Not authenticated }
-        "403": { description: Not authorized (Read on the global domain + the workflow role) }
+        "403": { description: Not authorized (Read on the run's domain + the workflow role) }
         "404": { description: Decision run trace not found (probe-blind) }
   /workflow/decision-runs/{id}/replay-diff:
     post:

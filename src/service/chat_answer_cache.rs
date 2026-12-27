@@ -27,6 +27,9 @@
 //!   of the effective input; a `PROMPT_VERSION` bump is an input change
 //!   and invalidates every cached answer — the same reasoning that puts
 //!   the model id in the key.
+//! - **One person's answers stay theirs.** The owner and the whole chat
+//!   before the question are in the key: the model has read that chat, so
+//!   its answer can repeat any of it.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -54,7 +57,8 @@ pub struct CacheKey {
     /// The wire model id (`BRAIN_CHAT_MODEL`), empty string for the AFM
     /// default — the same vocabulary the turn op transports.
     model: String,
-    /// SHA-256 over (prompt version, NUL, prompt bytes).
+    owner: String,
+    /// SHA-256 over (prompt version, NUL, history digest, prompt bytes).
     prompt: [u8; 32],
 }
 
@@ -89,21 +93,26 @@ impl ChatAnswerCache {
         Self::default()
     }
 
-    /// The EXACT key: (wire model id, prompt hash). The prompt hash covers
-    /// the prompt version and the full prompt the bridge would see — the
-    /// fenced context and the message — and the user message before it,
-    /// because the bridge's session has read that one too; two turns with
-    /// the same prompt, the same prior message and the same model are the
-    /// same greedy computation by law.
-    pub fn key(model: Option<&str>, prompt_version: &str, prompt: &str, prior: &str) -> CacheKey {
+    /// The EXACT key: (wire model id, owner, prompt hash). The prompt hash
+    /// covers the prompt version, the full prompt the bridge would see (the
+    /// fenced context and the message) and `history`, the digest of every
+    /// turn before it (`chat_sessions::history_digest`): a live bridge
+    /// session has read them all, a seeded one the first and the last.
+    pub fn key(
+        model: Option<&str>,
+        owner: &str,
+        prompt_version: &str,
+        prompt: &str,
+        history: &[u8; 32],
+    ) -> CacheKey {
         let mut hasher = Sha256::new();
         hasher.update(prompt_version.as_bytes());
         hasher.update([0u8]);
-        hasher.update((prior.len() as u64).to_le_bytes());
-        hasher.update(prior.as_bytes());
+        hasher.update(history);
         hasher.update(prompt.as_bytes());
         CacheKey {
             model: model.unwrap_or_default().to_owned(),
+            owner: owner.to_owned(),
             prompt: hasher.finalize().into(),
         }
     }
@@ -192,16 +201,14 @@ mod tests {
     }
 
     fn key_of(model: Option<&str>, version: &str, prompt: &str) -> CacheKey {
-        ChatAnswerCache::key(model, version, prompt, "")
+        ChatAnswerCache::key(model, "ana", version, prompt, &[0; 32])
     }
 
     #[test]
     fn the_key_binds_the_prior_turn_when_there_is_one() {
-        let after = |prior: &str, prompt: &str| ChatAnswerCache::key(None, "v", prompt, prior);
-        assert_eq!(
-            after("", "and in winter?"),
-            key_of(None, "v", "and in winter?")
-        );
+        let after = |prior: &str, prompt: &str| {
+            ChatAnswerCache::key(None, "ana", "v", prompt, &Sha256::digest(prior).into())
+        };
         assert_eq!(
             after("When do I sow beans?", "and in winter?"),
             after("When do I sow beans?", "and in winter?")
@@ -212,6 +219,13 @@ mod tests {
         );
         assert_ne!(after("ab", "c"), after("a", "bc"));
         assert_ne!(after("a\0b", "c"), after("a", "b\0c"));
+    }
+
+    #[test]
+    fn the_key_binds_the_owner() {
+        let of = |owner: &str| ChatAnswerCache::key(None, owner, "v", "and in winter?", &[0; 32]);
+        assert_eq!(of("ana"), of("ana"));
+        assert_ne!(of("ana"), of("bo"));
     }
 
     /// THE ROUND TRIP: store → get → Some; an unknown key → None; a repeat

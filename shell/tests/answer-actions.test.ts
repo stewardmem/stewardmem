@@ -32,6 +32,7 @@ const rows = [
 ];
 const posted: { url: string; body: unknown }[] = [];
 let branchStatus = 200;
+let branchMade = {};
 vi.stubGlobal(
 	'fetch',
 	vi.fn(async (request: Request) => {
@@ -40,7 +41,7 @@ vi.stubGlobal(
 			new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 		if (url.pathname.endsWith('/branch')) {
 			posted.push({ url: url.pathname, body: await request.json() });
-			return json({}, branchStatus);
+			return json(branchMade, branchStatus);
 		}
 		if (url.pathname.endsWith('/turns') && request.method === 'GET') {
 			return json({ turns: rows, total: rows.length });
@@ -127,6 +128,14 @@ test('branch copies up to this answer and opens the copy; a refusal says so', as
 		url: '/chat/sessions/s-stored/branch',
 		body: { session_key: sessions.currentActiveKey(), through_seq: 2 }
 	});
+});
+
+test('a copy opens under the key the kernel gives it', async () => {
+	const [first] = await openStoredChat();
+	branchMade = { session_key: 's-copy ana' };
+	await userEvent.click(within(first).getByTestId('chat-branch'));
+	await waitFor(() => expect(sessions.currentActiveKey()).toBe('s-copy ana'));
+	branchMade = {};
 });
 
 test('a side chat copies up to this answer and leaves the open chat open', async () => {

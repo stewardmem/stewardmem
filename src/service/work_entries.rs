@@ -81,9 +81,9 @@ pub enum WorkEntryError {
     /// The kind is not in the closed list. Carries the offending value.
     KindInvalid(String),
     /// The link is not the closed shape (unknown key, unknown type, a bad
-    /// session key, a non-positive knowledge id), the linked chat does not
-    /// exist or belongs to another person, or the linked article is absent
-    /// or quarantined. Carries the reason, fixed-string by the Display law.
+    /// session key, a non-positive knowledge id), the entry's
+    /// owner has no such chat, or the linked article is absent or
+    /// quarantined. Carries the reason, fixed-string by the Display law.
     /// Case links carry the connector posture: they land with the connector
     /// work (the decision record's default).
     LinkInvalid(String),
@@ -199,7 +199,7 @@ pub struct EntryPatch {
 
 /// The write-time screen — the chat store's ONE definition, reused (the
 /// stored form is the read-seam pipeline's output, computed ONCE at write).
-use crate::service::chat_sessions::screened;
+use crate::service::chat_sessions::{ChatSessionError, owned_session, screened};
 
 /// The day's fence: `YYYY-MM-DD` exactly, a real calendar day, year ≥ 1.
 /// The kernel computes nothing about the filer's local day — the caller
@@ -406,28 +406,13 @@ pub fn verify_entry_link(
 ) -> Result<(), WorkEntryError> {
     match link {
         WorkLink::Chat { session_key } => {
-            let stored_owner: Option<String> = conn
-                .query_row(
-                    "SELECT owner FROM chat_sessions WHERE session_key = ?1",
-                    params![session_key],
-                    |r| r.get(0),
-                )
-                .map(Some)
-                .or_else(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                    other => Err(WorkEntryError::from(other)),
-                })?;
-            let Some(stored) = stored_owner else {
-                return Err(WorkEntryError::LinkInvalid(
+            match owned_session(conn, &OwnerScope::own(owner), session_key) {
+                Ok(_) => Ok(()),
+                Err(ChatSessionError::Storage(e)) => Err(WorkEntryError::Storage(e)),
+                Err(_) => Err(WorkEntryError::LinkInvalid(
                     "the linked chat does not exist".to_owned(),
-                ));
-            };
-            if stored != owner {
-                return Err(WorkEntryError::LinkInvalid(
-                    "the linked chat belongs to another person".to_owned(),
-                ));
+                )),
             }
-            Ok(())
         }
         WorkLink::Article { knowledge_id } => {
             let flagged: Option<i64> = conn
@@ -463,18 +448,10 @@ pub fn verify_entry_link(
 /// resolution is EXISTENCE-ONLY: a target that no longer resolves reads as
 /// `resolved: false` and carries no title (the sheet renders "removed"),
 /// never a failure of the sheet.
-fn resolve_title(conn: &Connection, link: &WorkLink) -> Option<String> {
+fn resolve_title(conn: &Connection, owner: &str, link: &WorkLink) -> Option<String> {
     match link {
         WorkLink::Chat { session_key } => {
-            let id: Option<i64> = conn
-                .query_row(
-                    "SELECT id FROM chat_sessions WHERE session_key = ?1",
-                    params![session_key],
-                    |r| r.get(0),
-                )
-                .map(Some)
-                .unwrap_or(None);
-            let id = id?;
+            let (id, _) = owned_session(conn, &OwnerScope::own(owner), session_key).ok()?;
             let label: String = conn
                 .query_row(
                     "SELECT label FROM chat_sessions WHERE id = ?1",
@@ -517,12 +494,12 @@ fn resolve_title(conn: &Connection, link: &WorkLink) -> Option<String> {
 /// title, resolved}` — the resolved title present only when the target
 /// still exists (§5: the entries and sheet reads return `link` with a
 /// resolved title and a resolved flag). `None` for an unlinked entry.
-pub fn link_wire(conn: &Connection, link_json: Option<&str>) -> Option<serde_json::Value> {
-    let raw = link_json?;
+pub fn link_wire(conn: &Connection, entry: &EntryRow) -> Option<serde_json::Value> {
+    let raw = entry.link_json.as_deref()?;
     let link = WorkLink::from_json(raw)?;
     let mut wire = serde_json::from_str::<serde_json::Value>(raw).ok()?;
     let obj = wire.as_object_mut()?;
-    match resolve_title(conn, &link) {
+    match resolve_title(conn, &entry.owner, &link) {
         Some(title) => {
             obj.insert("title".to_owned(), serde_json::json!(title));
             obj.insert("resolved".to_owned(), serde_json::json!(true));
@@ -786,23 +763,22 @@ pub fn update_entry(
     // The patch's link, three states (plan 05): None leaves it, Some(None)
     // clears it, Some(Some(link)) sets it — the set/clear arm is verified
     // inside the tx (the create's law). The source follows the link.
-    let new_link_json = match &patch.link {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(link)) => {
-            verify_entry_link(conn, actor, link)?;
-            Some(Some(link.to_json()))
-        }
-    };
+    let new_link_json = patch
+        .link
+        .as_ref()
+        .map(|link| link.as_ref().map(WorkLink::to_json));
     let link_now_linked = match &patch.link {
         None => None,
         Some(None) => Some(false),
         Some(Some(_)) => Some(true),
     };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(_row) = owned_entry_row(&tx, id, scope)? else {
+    let Some(row) = owned_entry_row(&tx, id, scope)? else {
         return Err(WorkEntryError::NotFound);
     };
+    if let Some(Some(link)) = &patch.link {
+        verify_entry_link(&tx, &row.owner, link)?;
+    }
     tx.execute(
         "UPDATE work_entries SET
             text = COALESCE(?2, text),

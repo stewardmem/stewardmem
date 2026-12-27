@@ -212,7 +212,7 @@ pub async fn create_entry(
         };
         let row = work_entries::insert_entry(&mut conn, &scope, &actor, &draft, now)
             .map_err(map_entry_err)?;
-        let link = work_entries::link_wire(&conn, row.link_json.as_deref());
+        let link = work_entries::link_wire(&conn, &row);
         Ok((row, link))
     })
     .await
@@ -248,7 +248,7 @@ pub async fn list_entries(
         let shaped: Vec<(work_entries::EntryRow, Option<serde_json::Value>)> = rows
             .into_iter()
             .map(|row| {
-                let link = work_entries::link_wire(&conn, row.link_json.as_deref());
+                let link = work_entries::link_wire(&conn, &row);
                 (row, link)
             })
             .collect();
@@ -311,7 +311,7 @@ pub async fn update_entry(
         };
         let row = work_entries::update_entry(&mut conn, &scope, id, &patch, &actor, now)
             .map_err(map_entry_err)?;
-        let link = work_entries::link_wire(&conn, row.link_json.as_deref());
+        let link = work_entries::link_wire(&conn, &row);
         Ok((row, link))
     })
     .await

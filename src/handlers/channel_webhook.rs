@@ -938,15 +938,19 @@ async fn console_crank_action(
     // The helper signs in with the service's own token, so the run is checked
     // here: after this, nothing tells it who asked.
     let pool = state.pool.clone();
+    let bridge_domain = cfg.domain.clone();
     let refusal = tokio::task::spawn_blocking(move || -> Result<Option<&'static str>, String> {
         let conn = pool.get().map_err(|e| e.to_string())?;
         if crate::service::chat_interview::belongs_to_a_chat(&conn, run_id) {
             return Ok(Some("crank_interview_refused"));
         }
-        let known = crate::workflow::state::run_domain_of(&conn, run_id)
-            .map_err(|e| e.to_string())?
-            .is_some();
-        Ok((!known).then_some("crank_unknown_run"))
+        let domain =
+            crate::workflow::state::run_domain_of(&conn, run_id).map_err(|e| e.to_string())?;
+        Ok(match domain {
+            None => Some("crank_unknown_run"),
+            Some(domain) if domain != bridge_domain => Some("crank_foreign_domain"),
+            Some(_) => None,
+        })
     })
     .await;
     match refusal {
@@ -1605,11 +1609,11 @@ mod tests {
     }
 
     #[test]
-    fn a_console_crank_treats_a_chats_interview_as_a_missing_run() {
+    fn a_console_crank_treats_an_interview_or_another_domains_case_as_a_missing_run() {
         use crate::service::chat_interview::test_support::waiting_interview;
         use crate::workflow::state::{read_state_and_revision, test_support as runs};
         let f = crate::handlers::case_run::tests::fixture();
-        let (interview, case) = {
+        let (interview, elsewhere, case) = {
             let mut conn = f.state.pool.get().unwrap();
             runs::seed_role_with_capabilities(&conn, "cranker", &["write"]).unwrap();
             crate::workflow::channels::apply_user_map_change(
@@ -1629,10 +1633,14 @@ mod tests {
             let interview = waiting_interview(&mut conn, "ana");
             (
                 interview,
+                runs::insert_fresh_troubleshoot_run(&conn, "beta", 1).unwrap(),
                 runs::insert_fresh_troubleshoot_run(&conn, "global", 1).unwrap(),
             )
         };
-        let stored = || read_state_and_revision(&f.state.pool.get().unwrap(), interview).unwrap();
+        let stored = || {
+            let conn = f.state.pool.get().unwrap();
+            [interview, elsewhere].map(|run| read_state_and_revision(&conn, run).unwrap())
+        };
         let before = stored();
 
         let dir = tempfile::tempdir().unwrap();
@@ -1666,17 +1674,19 @@ mod tests {
                 )
             })
         };
-        let (theirs, missing) = (crank(interview), crank(9_999));
-        assert!(!started.exists(), "no helper starts for either");
-        assert_eq!(theirs, missing);
-        assert_eq!(theirs.0, StatusCode::NOT_FOUND);
-        assert_eq!(stored(), before, "the interview is as it was");
+        let missing = crank(9_999);
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        assert_eq!(crank(interview), missing);
+        assert_eq!(crank(elsewhere), missing);
+        assert!(!started.exists(), "no helper starts for any of them");
+        assert_eq!(stored(), before, "both runs are as they were");
         let refusals = |run_id: i64, reason: &str| {
             runs::denied_workflow_rows(&f.state.pool.get().unwrap(), run_id, "console", reason)
                 .unwrap()
         };
         assert_eq!(refusals(interview, "crank_interview_refused"), 1);
         assert_eq!(refusals(9_999, "crank_unknown_run"), 1);
+        assert_eq!(refusals(elsewhere, "crank_foreign_domain"), 1);
 
         assert_eq!(crank(case).0, StatusCode::OK, "a case still cranks");
         assert!(started.exists());

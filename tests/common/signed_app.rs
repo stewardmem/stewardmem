@@ -105,6 +105,18 @@ pub fn serve(model: Arc<dyn brain_server::embed::Embedder>) -> TestServer {
 }
 
 pub fn mint(srv: &TestServer, jti: &str, sub: &str, scopes: &[&str], roles: &[&str]) -> String {
+    mint_lead(srv, jti, sub, scopes, roles, &[])
+}
+
+/// A token whose `manages` claim names the people this person leads.
+pub fn mint_lead(
+    srv: &TestServer,
+    jti: &str,
+    sub: &str,
+    scopes: &[&str],
+    roles: &[&str],
+    manages: &[&str],
+) -> String {
     use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -121,7 +133,7 @@ pub fn mint(srv: &TestServer, jti: &str, sub: &str, scopes: &[&str], roles: &[&s
         tenant: "global".to_string(),
         scopes: scopes.iter().map(|s| s.to_string()).collect(),
         roles: roles.iter().map(|s| s.to_string()).collect(),
-        manages: Vec::new(),
+        manages: manages.iter().map(|s| s.to_string()).collect(),
         chain: None,
         azp: None,
     };
