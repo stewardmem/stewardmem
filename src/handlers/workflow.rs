@@ -2544,9 +2544,12 @@ mod tests {
         .await
         .expect_err("only the kernel names an interview's chat");
         assert_eq!(opened.inner.code, "state_invalid");
-        let twice =
-            r#"{"chat":{"session_id":1,"owner":"bo"},"chat":{"session_id":1,"owner":"ana"}}"#;
-        for state_json in [forged, twice, "{}"] {
+        let (hers, his) = (
+            r#""chat":{"session_id":1,"owner":"ana"}"#,
+            r#""chat":{"session_id":1,"owner":"bo"}"#,
+        );
+        let either_way = [format!("{{{his},{hers}}}"), format!("{{{hers},{his}}}")];
+        for state_json in [forged, "{}", &either_way[0], &either_way[1]] {
             let put = put_run_state(
                 State(f.state.clone()),
                 OptPrincipal(None),

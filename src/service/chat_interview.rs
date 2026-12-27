@@ -329,17 +329,17 @@ pub(crate) fn rebinds(
         };
         format!("{} IS NOT {}", read("state_json"), read("?2"))
     };
-    conn.query_row(
+    let (kind, stored, first_key_moved): (String, String, bool) = conn.query_row(
         &format!(
-            "SELECT kind = 'interview' AND ({} OR {}) FROM workflow_runs WHERE id = ?1",
+            "SELECT kind, state_json, {} OR {} FROM workflow_runs WHERE id = ?1",
             moved("session_id"),
             moved("owner"),
         ),
         params![run_id, new_state_json],
-        |r| r.get(0),
-    )
-    .optional()
-    .map(|moved| moved.unwrap_or(false))
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let last_key_moved = binding(&kind, &stored) != binding(&kind, new_state_json);
+    Ok(kind == KIND && (first_key_moved || last_key_moved))
 }
 
 #[cfg(test)]
