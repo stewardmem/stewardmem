@@ -2890,6 +2890,7 @@ paths:
                     `evaluation_refs` are refused. This is not a generic
                     signature record and does not make `evaluated` reachable.
                 source: { type: string }
+                source_prompt: { type: string, description: The question or prompt this text came from (at most 2048 bytes) }
                 origin_context:
                   type: string
                   enum: [owner, channel]

@@ -9448,6 +9448,8 @@ export interface operations {
                      */
                     kind?: "fact" | "procedure" | "step" | "decision" | "episodic" | "entitlement" | "draft" | "channel/template" | "registry_lifecycle";
                     source?: string;
+                    /** @description The question or prompt this text came from (at most 2048 bytes) */
+                    source_prompt?: string;
                     /**
                      * @description `channel` stamps the proposal's source as `channel-capture` — the review-queue badge the operator approves against; the promoted row carries the origin.
                      * @enum {string}
