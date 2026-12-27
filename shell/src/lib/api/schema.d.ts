@@ -8140,7 +8140,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Proposal already decided (replay = decided queue, never a second approval) */
+            /** @description Proposal already decided (replay = decided queue, never a second approval), or a crank on a run that does not exist (a chat's interview answers identically) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -15755,6 +15755,13 @@ export interface operations {
             };
             /** @description Not authorized (domain Write or approve role gate) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workflow run not found (probe-blind — absent and foreign runs answer identically) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

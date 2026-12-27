@@ -130,6 +130,8 @@ pub(crate) async fn run_gdl_case(
         ));
     }
 
+    super::workflow::run_domain(&state, &principal, run_id).await?;
+
     // Unknown run refuses BEFORE any provider contact (probe-blind 404,
     // the get_run pattern). The freshness/revision columns ride the same
     // read so the launch law is one DB round-trip.

@@ -19,6 +19,7 @@
 //! ISO 18295-1 posture, stated as the standard's own: tools make workload
 //! visible; management manages. Enforcement stays human.
 
+use crate::service::chat_interview::SESSION_OF;
 use std::collections::BTreeMap;
 
 use rusqlite::Connection;
@@ -334,11 +335,11 @@ pub struct CoverageRow {
 /// Read-only.
 pub fn coverage_view(conn: &Connection, domain: &str) -> Result<Vec<CoverageRow>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT kind, COUNT(*) FROM workflow_runs
-             WHERE domain = ?1 AND status = 'active'
-             GROUP BY kind ORDER BY kind",
-        )
+             WHERE domain = ?1 AND status = 'active' AND ({SESSION_OF}) IS NULL
+             GROUP BY kind ORDER BY kind"
+        ))
         .map_err(|e| e.to_string())?;
     let demand: Vec<(String, i64)> = stmt
         .query_map(rusqlite::params![domain], |r| {

@@ -41,6 +41,7 @@
 //! - `consent_registry.subject_hash` → keyed by the re-hashed subject, no
 //!   FK, no dependents.
 
+use crate::service::chat_interview::SESSION_OF;
 use std::collections::HashSet;
 
 use super::DsarError;
@@ -195,6 +196,93 @@ pub(crate) fn count_owned_rows(
     ))
 }
 
+pub(crate) fn subject_runs(
+    tx: &rusqlite::Transaction<'_>,
+    subject: &str,
+) -> Result<Vec<i64>, DsarError> {
+    let sql = format!(
+        "SELECT id FROM workflow_runs WHERE state_json LIKE ?2 ESCAPE '\\'
+         UNION SELECT id FROM workflow_runs WHERE {} IN ({}) ORDER BY id",
+        SESSION_OF, CHATS.doomed,
+    );
+    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
+    let runs = tx
+        .prepare(&sql)?
+        .query_map(rusqlite::params![subject, pattern], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(runs)
+}
+
+pub(crate) fn delete_run(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: i64,
+    report: &mut SweepReport,
+) -> Result<(), DsarError> {
+    // Contradictions referencing this run's findings (either side or resolver).
+    report.dependent_rows += tx.execute(
+        "DELETE FROM contradictions WHERE id IN (
+             SELECT c.id FROM contradictions c
+             LEFT JOIN findings fa ON fa.id = c.finding_a_id
+             LEFT JOIN findings fb ON fb.id = c.finding_b_id
+             WHERE c.run_id = ?1 OR fa.run_id = ?1 OR fb.run_id = ?1)",
+        rusqlite::params![run_id],
+    )?;
+    report.dependent_rows += tx.execute(
+        "DELETE FROM findings WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    report.dependent_rows += tx.execute(
+        "DELETE FROM workflow_steps WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    // Channel + handover + CRM-linkage rows are FK children of the run:
+    // they MUST go before the run row or the delete violates the foreign
+    // key and the whole erasure fails (offers predated the case_notes
+    // sweep; the Bridges linkage predates both — all three families clear
+    // here, before their parent row; the external CRM case itself is out
+    // of reach by design, only this server's link row dies).
+    report.dependent_rows += tx.execute(
+        "DELETE FROM case_notes WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    // The status ref dies WITH its run (Keystone: a purged subject must
+    // not leave an unguessable-but-live public page behind).
+    report.status_refs += crate::workflow::case_status::purge_for_runs(tx, &[run_id])
+        .map_err(|e| DsarError::Database(e.to_string()))?;
+    report.dependent_rows += tx.execute(
+        "DELETE FROM handover_offers WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    report.dependent_rows += tx.execute(
+        "UPDATE crm_cases SET run_id = NULL WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    report.dependent_rows += tx.execute(
+        "DELETE FROM outbox WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    // Mesh delegations + Switchboard channel threads are declared FK
+    // children of the run (see the module FK-children map): pre-Quarry
+    // sweeps missed both, so a subject whose runs carried them failed the
+    // whole DSAR on the parent delete. They die with the run now —
+    // fail-path delta, pinned by
+    // `dsar_sweep_takes_the_run_fk_children_delegations_and_channel_threads`.
+    report.dependent_rows += tx.execute(
+        "DELETE FROM delegations WHERE run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    report.dependent_rows += tx.execute(
+        "DELETE FROM channel_threads WHERE case_run_id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    report.runs_deleted += 1;
+    tx.execute(
+        "DELETE FROM workflow_runs WHERE id = ?1",
+        rusqlite::params![run_id],
+    )?;
+    Ok(())
+}
+
 /// Sweep every workflow table in this pool for rows carrying `subject`,
 /// deleting matched runs with their dependents in the caller's transaction.
 /// Frozen runs are skipped and reported. Best-effort over-match posture,
@@ -207,14 +295,7 @@ pub(crate) fn sweep_subject(
     if subject.is_empty() {
         return Ok(report);
     }
-    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
-    let mut stmt = tx
-        .prepare("SELECT id FROM workflow_runs WHERE state_json LIKE ?1 ESCAPE '\\' ORDER BY id")?;
-    let targets: Vec<i64> = stmt
-        .query_map(rusqlite::params![pattern], |r| r.get(0))?
-        .flatten()
-        .collect();
-    drop(stmt);
+    let targets = subject_runs(tx, subject)?;
     report.runs_matched = targets.len();
 
     let frozen = frozen_runs(tx)?;
@@ -241,68 +322,7 @@ pub(crate) fn sweep_subject(
                 .push((run_id, held.get(&-run_id).cloned().unwrap_or_default()));
             continue;
         }
-        // Contradictions referencing this run's findings (either side or resolver).
-        report.dependent_rows += tx.execute(
-            "DELETE FROM contradictions WHERE id IN (
-                 SELECT c.id FROM contradictions c
-                 LEFT JOIN findings fa ON fa.id = c.finding_a_id
-                 LEFT JOIN findings fb ON fb.id = c.finding_b_id
-                 WHERE c.run_id = ?1 OR fa.run_id = ?1 OR fb.run_id = ?1)",
-            rusqlite::params![run_id],
-        )?;
-        report.dependent_rows += tx.execute(
-            "DELETE FROM findings WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        report.dependent_rows += tx.execute(
-            "DELETE FROM workflow_steps WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        // Channel + handover + CRM-linkage rows are FK children of the run:
-        // they MUST go before the run row or the delete violates the foreign
-        // key and the whole erasure fails (offers predated the case_notes
-        // sweep; the Bridges linkage predates both — all three families clear
-        // here, before their parent row; the external CRM case itself is out
-        // of reach by design, only this server's link row dies).
-        report.dependent_rows += tx.execute(
-            "DELETE FROM case_notes WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        // The status ref dies WITH its run (Keystone: a purged subject must
-        // not leave an unguessable-but-live public page behind).
-        report.status_refs += crate::workflow::case_status::purge_for_runs(tx, &[run_id])
-            .map_err(|e| DsarError::Database(e.to_string()))?;
-        report.dependent_rows += tx.execute(
-            "DELETE FROM handover_offers WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        report.dependent_rows += tx.execute(
-            "UPDATE crm_cases SET run_id = NULL WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        report.dependent_rows += tx.execute(
-            "DELETE FROM outbox WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        // Mesh delegations + Switchboard channel threads are declared FK
-        // children of the run (see the module FK-children map): pre-Quarry
-        // sweeps missed both, so a subject whose runs carried them failed the
-        // whole DSAR on the parent delete. They die with the run now —
-        // fail-path delta, pinned by
-        // `dsar_sweep_takes_the_run_fk_children_delegations_and_channel_threads`.
-        report.dependent_rows += tx.execute(
-            "DELETE FROM delegations WHERE run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        report.dependent_rows += tx.execute(
-            "DELETE FROM channel_threads WHERE case_run_id = ?1",
-            rusqlite::params![run_id],
-        )?;
-        report.runs_deleted += 1;
-        tx.execute(
-            "DELETE FROM workflow_runs WHERE id = ?1",
-            rusqlite::params![run_id],
-        )?;
+        delete_run(tx, run_id, &mut report)?;
     }
 
     // ── Consent registry (Outreach): rows are keyed by the hashed subject,

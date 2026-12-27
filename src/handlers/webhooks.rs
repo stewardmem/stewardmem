@@ -1025,8 +1025,11 @@ async fn land_signal(state: Arc<AppState>, text: String, id: String) -> Response
             }
             match cmd {
                 SignalCommand::Steering { run_id, message } => {
+                    let of_a_chat =
+                        crate::service::chat_interview::belongs_to_a_chat(&conn, run_id);
                     let domain = crate::workflow::state::run_domain_of(&conn, run_id)
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| e.to_string())?
+                        .filter(|_| !of_a_chat);
                     let Some(domain) = domain else {
                         crate::audit::record(
                             &conn,
@@ -1034,7 +1037,11 @@ async fn land_signal(state: Arc<AppState>, text: String, id: String) -> Response
                             &actor,
                             &format!("run:{run_id}"),
                             crate::audit::AuditStatus::Denied,
-                            "signal/steering unknown-run",
+                            if of_a_chat {
+                                "signal/steering interview-refused"
+                            } else {
+                                "signal/steering unknown-run"
+                            },
                         );
                         return Err("unknown_run".to_string());
                     };
@@ -1533,6 +1540,35 @@ mod valet_tests {
         let res = receive_signal(&state, &headers, &body).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(steering_rows(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_signal_message_reaches_a_chats_interview_no_more_than_a_missing_run() {
+        let (dir, state) = test_state();
+        let _env_guard = SIGNAL_ENV_LOCK.lock().await;
+        let secret = install_secret(&dir);
+        let run = crate::service::chat_interview::test_support::waiting_interview(
+            &mut state.pool.get().expect("conn"),
+            "ana",
+        );
+        let mut replies = Vec::new();
+        for (delivery, case) in [("sig-i1", run), ("sig-i2", 9_999)] {
+            let (headers, body) = signed_request(
+                &secret,
+                delivery,
+                &serde_json::json!({ "text": format!("[case {case}] try the pump") }),
+            );
+            let res = receive_signal(&state, &headers, &body).await;
+            let status = res.status();
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            replies.push((status, body));
+        }
+        assert_eq!(replies[0], replies[1]);
+        let conn = state.pool.get().expect("conn");
+        let steering = crate::workflow::outbox::steering_inbox(&conn, run, 0).expect("read");
+        assert!(steering.is_empty(), "nothing landed in the interview");
     }
 
     /// `[draft N] approve <digest>` binds the digest: the quoted digest must

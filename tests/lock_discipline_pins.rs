@@ -1040,6 +1040,7 @@ fn crates_consumed_set_is_pinned() {
         "brain-consensus-core",    // root
         "brain-executor-core",     // root
         "brain-evolve-core",       // root
+        "brain-interview-core",    // root
         "brain-troubleshoot-core", // steward-harness
         "gold-sets",               // steward-harness
     ];
@@ -1054,14 +1055,9 @@ fn crates_consumed_set_is_pinned() {
 
     // The ISLANDS: unconsumed, with the per-entry reason the register owes.
     // `brain-fuzz` is the nightly-only fuzz workspace (its own Cargo.lock is
-    // gitignored by design); the three *-core members are domain engines
+    // gitignored by design); the two *-core members are domain engines
     // reserved by the product roadmap, unwired deliberately.
-    let islands = [
-        "brain-aftersales-core",
-        "brain-care-core",
-        "brain-interview-core",
-        "brain-fuzz",
-    ];
+    let islands = ["brain-aftersales-core", "brain-care-core", "brain-fuzz"];
     // ANTI-VACUITY: the probe above can only fail if it can SEE. A needle that
     // never matches would make every island arm pass vacuously, so the census
     // names one member cargo is known to resolve and requires the probe to find

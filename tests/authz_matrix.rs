@@ -5337,3 +5337,35 @@ async fn a_read_only_principal_gets_403_on_both_scaffold_post_paths() {
     let st = send(&srv, Some(&tok), "/workflow/scaffolds/1/sign", "POST", "").await;
     assert_eq!(st, StatusCode::FORBIDDEN, "the sign act is Write-gated");
 }
+
+/// A caller who may not see a run is told it does not exist, so every
+/// operation under a run documents that answer.
+#[test]
+fn every_operation_under_a_run_documents_its_404() {
+    let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.yaml"))
+        .expect("openapi.yaml");
+    let mut under_a_run = false;
+    let mut path = "";
+    let mut operations: Vec<(String, bool)> = Vec::new();
+    for line in spec.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let key = line.trim().trim_end_matches(':');
+        if indent == 2 && key.starts_with('/') {
+            path = key;
+            under_a_run = key.starts_with("/workflow/runs/{id}");
+        } else if under_a_run
+            && indent == 4
+            && ["get", "post", "put", "patch", "delete"].contains(&key)
+        {
+            operations.push((format!("{key} {path}"), false));
+        } else if under_a_run && indent == 8 && key.starts_with("\"404\"") {
+            operations
+                .last_mut()
+                .expect("a response has an operation")
+                .1 = true;
+        }
+    }
+    assert!(operations.len() >= 31, "found only {}", operations.len());
+    let silent: Vec<_> = operations.iter().filter(|(_, named)| !named).collect();
+    assert!(silent.is_empty(), "no 404 row: {silent:?}");
+}

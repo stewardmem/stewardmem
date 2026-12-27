@@ -140,7 +140,7 @@ pub async fn post_delivery_advance(
     let principal = principal.0;
     // Authorize before the core opens a transaction. The domain read is the
     // only thing that precedes it, and it is probe-blind.
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -218,7 +218,7 @@ pub async fn post_delivery_answer(
     Json(body): Json<AnswerBody>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -262,7 +262,7 @@ pub async fn post_delivery_gates(
     Json(body): Json<GatesBody>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -318,7 +318,7 @@ pub async fn get_delivery_attestations(
     Query(_query): Query<AttestationsQuery>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -369,7 +369,7 @@ pub async fn get_delivery_replay_verify(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -402,7 +402,7 @@ pub async fn get_delivery_trace(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -566,7 +566,7 @@ pub async fn post_delivery_release(
     if let Some(p) = &principal {
         refuse_agent(p)?;
     }
-    let domain = super::workflow::run_domain(&state, body.run_id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, body.run_id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -999,7 +999,7 @@ pub async fn get_delivery_run(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -1026,7 +1026,7 @@ pub async fn get_delivery_run_steps(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;

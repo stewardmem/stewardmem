@@ -37,12 +37,12 @@ that applies them, not in prose that can drift from it.
 
 | Class | Tests | Share |
 |---|---:|---:|
-| `behavioral_pin` | 4285 | 85.1% |
-| `structural` | 564 | 11.2% |
+| `behavioral_pin` | 4303 | 85.1% |
+| `structural` | 566 | 11.2% |
 | `control` | 102 | 2.0% |
-| `residual_documentation` | 73 | 1.5% |
+| `residual_documentation` | 73 | 1.4% |
 | `unclassified` | 10 | 0.2% |
-| **total** | **5034** | |
+| **total** | **5054** | |
 
 Scope: `src/` + `tests/`, the two trees the badge's count comes from.
 The census reads HIGHER than the README badge for two reasons, both
@@ -60,7 +60,7 @@ eleven such cases). The census counts what the compiler does.
 |---|---:|
 | `tests/main_suite.rs` | 362 |
 | `src/workflow/gdl.rs` | 207 |
-| `tests/authz_matrix.rs` | 63 |
+| `tests/authz_matrix.rs` | 64 |
 | `src/agentloop/run_loop.rs` | 59 |
 | `src/search/tests.rs` | 55 |
 | `src/workflow/delivery.rs` | 54 |
@@ -81,7 +81,7 @@ have no call in it.
 |---|
 | `src/auth/revocation.rs:476` `revocation_cache_is_stateless_unit_struct` |
 | `src/authz/policy.rs:300` `r47_oracle_is_total_over_its_closed_vocabulary` |
-| `src/handlers/case_run.rs:493` `the_gdl_route_budget_exceeds_the_wall_cap` |
+| `src/handlers/case_run.rs:495` `the_gdl_route_budget_exceeds_the_wall_cap` |
 | `src/handlers/relay.rs:486` `decline_reason_validation_bounds_hold` |
 | `src/trace.rs:47` `trace_traversal_caps_are_bounded` |
 | `src/workflow/gdl.rs:7666` `adversarial_task_bound_is_pinned_by_value` |

@@ -32,6 +32,8 @@ pub const RUN_STATUSES: &[&str] = &[
     "resolved",
 ];
 
+pub(crate) const PENDING_QUESTION: &str = "pending_question";
+
 fn db_err(e: rusqlite::Error) -> CasError {
     CasError::Database(e.to_string())
 }
@@ -181,6 +183,74 @@ pub(crate) fn read_state_and_revision(
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
     )
     .optional()
+}
+
+#[derive(Debug, PartialEq)]
+pub enum AnswerError {
+    NoPendingQuestion,
+    DigestMismatch,
+    Storage(String),
+}
+
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPendingQuestion => write!(f, "no_pending_question"),
+            Self::DigestMismatch => write!(f, "question_digest_mismatch"),
+            Self::Storage(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for AnswerError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Storage(e.to_string())
+    }
+}
+
+pub(crate) fn take_answer(
+    state: &mut serde_json::Map<String, serde_json::Value>,
+    question_digest: &str,
+    answer: &str,
+    now: i64,
+) -> Result<(), AnswerError> {
+    let question = state
+        .get(PENDING_QUESTION)
+        .and_then(|q| q.as_str())
+        .ok_or(AnswerError::NoPendingQuestion)?;
+    if crate::audit::hash(question) != question_digest {
+        return Err(AnswerError::DigestMismatch);
+    }
+    let answers = state
+        .entry("answers".to_string())
+        .or_insert_with(|| serde_json::Value::Array(vec![]));
+    if let Some(arr) = answers.as_array_mut() {
+        arr.push(serde_json::json!({
+            "answer": answer,
+            "question_digest": question_digest,
+            "ts": now,
+        }));
+    }
+    state.remove(PENDING_QUESTION);
+    Ok(())
+}
+
+pub(crate) fn answer_run(
+    conn: &Connection,
+    run_id: i64,
+    question_digest: &str,
+    answer: &str,
+    now: i64,
+) -> Result<i64, AnswerError> {
+    let corrupt = |_| AnswerError::Storage("corrupt state_json".to_string());
+    let (state_json, revision) = read_state_and_revision(conn, run_id)?
+        .ok_or_else(|| AnswerError::Storage("Query returned no rows".to_string()))?;
+    let mut state = serde_json::from_str(&state_json).map_err(corrupt)?;
+    take_answer(&mut state, question_digest, answer, now)?;
+    let new_json = serde_json::to_string(&state).map_err(corrupt)?;
+    cas_update(conn, run_id, revision, &new_json, "active", now)
+        .map_err(|e| AnswerError::Storage(format!("{e:?}")))?;
+    Ok(revision + 1)
 }
 
 /// The run's kind (`valet/…`, `interview`, …) — the X-W4 completion's
@@ -472,6 +542,25 @@ pub(crate) mod test_support {
             "SELECT kind, decision_run_ref, content, status FROM proposals WHERE id = ?1",
             params![proposal_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+    }
+
+    /// How many refusals `actor` was given on a run for one named reason.
+    pub(crate) fn denied_workflow_rows(
+        conn: &Connection,
+        run_id: i64,
+        actor: &str,
+        reason: &str,
+    ) -> rusqlite::Result<i64> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE kind = 'workflow' AND status = 'denied' \
+             AND target_hash = ?1 AND actor = ?2 AND detail_hash = ?3",
+            [
+                crate::audit::hash(&format!("run:{run_id}")),
+                actor.to_string(),
+                crate::audit::hash(reason),
+            ],
+            |r| r.get(0),
         )
     }
 

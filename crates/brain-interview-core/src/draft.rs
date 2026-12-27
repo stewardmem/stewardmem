@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+pub const DRAFT_TTL_SECS: u64 = 60 * 60;
+pub const MAX_DRAFTS: usize = 256;
 #[derive(Debug, Clone)]
 pub struct Draft {
     pub id: String,
@@ -15,13 +17,16 @@ impl DraftStore {
         if self.drafts.contains_key(id) {
             return Err("DI_DRAFT_REVISION_CONFLICT".into());
         }
+        if self.drafts.len() > MAX_DRAFTS {
+            return Err("DI_DRAFT_STORAGE_QUOTA".into());
+        }
         self.drafts.insert(
             id.into(),
             Draft {
                 id: id.into(),
                 revision: 0,
                 content,
-                expires_at: now + 3600,
+                expires_at: now + DRAFT_TTL_SECS,
             },
         );
         Ok(())
@@ -43,7 +48,7 @@ impl DraftStore {
             .drafts
             .get(id)
             .ok_or("DI_DRAFT_NOT_FOUND".to_string())?;
-        if now > d.expires_at {
+        if now >= d.expires_at {
             return Err("DI_DRAFT_EXPIRED".into());
         }
         Ok(d)

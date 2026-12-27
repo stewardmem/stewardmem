@@ -29,6 +29,7 @@
 //!   inside the enqueue (the fence holds of the FUNCTION).
 
 use crate::audit::AuditStatus;
+use crate::service::chat_interview::SESSION_OF;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::audit_write;
@@ -642,7 +643,9 @@ pub(crate) fn land_inbound_message(
     if let Some(run_id) = parse_case_addressing(&screened) {
         let known: Option<String> = conn
             .query_row(
-                "SELECT domain FROM workflow_runs WHERE id = ?1",
+                &format!(
+                    "SELECT domain FROM workflow_runs WHERE id = ?1 AND ({SESSION_OF}) IS NULL"
+                ),
                 params![run_id],
                 |r| r.get(0),
             )
@@ -2004,6 +2007,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(dom, "global");
+    }
+
+    #[test]
+    fn a_bridge_reaches_a_chats_interview_no_more_than_a_missing_run() {
+        let mut conn = db();
+        let run = crate::service::chat_interview::test_support::waiting_interview(&mut conn, "ana");
+        let text = format!("[case {run}] try the pump");
+        let err = land_inbound_message(&conn, &cfg("global"), &envelope("+31", &text, "e1"), 4000)
+            .expect_err("an interview is not a case");
+        assert!(matches!(err, LandError::UnknownCase(id) if id == run));
+        assert_eq!(count_like(&conn, "case_notes", "%pump%"), 0);
     }
 
     // ── PIN 3: `[case N]` overrides the map; CROSS-DOMAIN REFUSES LOUDLY ───

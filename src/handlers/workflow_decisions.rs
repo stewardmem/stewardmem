@@ -121,7 +121,7 @@ pub async fn post_handoff_decision(
     Json(body): Json<HandoffDecisionBody>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -192,7 +192,7 @@ pub async fn post_back_referral_return(
     Json(body): Json<BackReferralReturnBody>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;

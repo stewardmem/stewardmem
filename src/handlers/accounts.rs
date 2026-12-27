@@ -313,11 +313,21 @@ pub async fn post_link(
             .map_err(|e| HandlerError::internal(format!("{e}")))?;
         let mut tx = crate::workflow::tx::WorkflowTx::begin(&mut conn)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        crate::workflow::accounts::link_request_to_account(&mut tx, id, run_id, now)
-            .map_err(account_err)?;
-        tx.commit()
-            .map_err(|e| HandlerError::internal(e.to_string()))?;
-        Ok(())
+        match crate::workflow::accounts::link_request_to_account(&mut tx, id, run_id, now) {
+            Ok(_) => {
+                tx.commit()
+                    .map_err(|e| HandlerError::internal(e.to_string()))?;
+                Ok(())
+            }
+            Err(e) => {
+                drop(tx);
+                drop(conn);
+                if e == "link_run_absent" {
+                    super::workflow::refuses_foreign_interview(&state, &principal, run_id)?;
+                }
+                Err(account_err(e))
+            }
+        }
     })
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?;

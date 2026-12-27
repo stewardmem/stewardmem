@@ -150,7 +150,7 @@ pub async fn post_handover_offer(
     Json(body): Json<OfferRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -263,7 +263,7 @@ async fn decide_route(
     reason: Option<String>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -365,7 +365,7 @@ pub async fn post_handover_accept(
         &principal.0,
         crate::auth::Action::Write,
         "",
-        &super::workflow::run_domain(&state, id).await?,
+        &super::workflow::run_domain(&state, &principal.0, id).await?,
     )?;
     decide_route(state, principal, id, offer_id, true, None).await
 }
@@ -388,7 +388,7 @@ pub async fn post_handover_decline(
         &principal.0,
         crate::auth::Action::Write,
         "",
-        &super::workflow::run_domain(&state, id).await?,
+        &super::workflow::run_domain(&state, &principal.0, id).await?,
     )?;
     decide_route(state, principal, id, offer_id, false, Some(body.reason)).await
 }

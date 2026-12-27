@@ -11,6 +11,7 @@
 //! server, and the DPO switch (`crew_config`) hides everything when off or
 //! unreadable.
 
+use crate::service::chat_interview::belongs_to_a_chat;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Active window: a principal seen within this many seconds is `active`.
@@ -232,7 +233,14 @@ pub fn touch(
     }
     let roles_json = serde_json::to_string(&sanitize_roles(roles))
         .map_err(|e| CrewError::Database(e.to_string()))?;
-    let case_ref = current_case_ref.map(|r| r.chars().take(128).collect::<String>());
+    let names_a_chat = |r: &&str| {
+        r.strip_prefix("run:")
+            .and_then(|id| id.parse().ok())
+            .is_some_and(|id| belongs_to_a_chat(conn, id))
+    };
+    let case_ref = current_case_ref
+        .filter(|r| !names_a_chat(r))
+        .map(|r| r.chars().take(128).collect::<String>());
     conn.execute(
         "INSERT INTO presence(domain, principal, ts, activity_kind, current_case_ref, roles_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)

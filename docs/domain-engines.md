@@ -98,9 +98,9 @@ new concepts (the crate's own words, `crates/brain-care-core/src/lib.rs:1-4`). S
 closed vocabulary `CARE_KINDS = ["care_inquiry", "account"]` and
 refuses anything else loudly (`not_a_care_worktype: {kind}`). An
 opened dialog owns a `DraftStore` (`drafts()`); ambiguity scoring,
-drafts, and revision-conflict repair are interview-core's machinery
-re-exported verbatim (`pub use brain_interview_core::{ambiguity,
-draft, repair, state}`, `crates/brain-care-core/src/lib.rs:14`).
+drafts, and revision-conflict repair are interview-core's machinery. The
+crate does not re-export it: a caller that wants the interview uses
+`brain-interview-core` itself.
 
 **How to use / verify it.** Open a dialog for a care worktype, drive
 it with the interview-core functions below, close it. Like its sibling
@@ -149,16 +149,22 @@ ambiguous it still is:
   6000 / 3000 breaks).
 - **Drafts** (`crates/brain-interview-core/src/draft.rs`): `DraftStore::{create, update, get}` with
   revision CAS (`DI_DRAFT_REVISION_CONFLICT`), missing drafts
-  (`DI_DRAFT_NOT_FOUND`), and a 1-hour TTL (`expires_at = now + 3600`,
-  `DI_DRAFT_EXPIRED`).
+  (`DI_DRAFT_NOT_FOUND`), a lifetime of `DRAFT_TTL_SECS` (one hour,
+  `DI_DRAFT_EXPIRED`), and a quota of `MAX_DRAFTS`
+  (`DI_DRAFT_STORAGE_QUOTA`).
+- **Receipts** (`crates/brain-interview-core/src/receipt.rs`): `verify` reads
+  the receipt of a stored envelope and refuses it as `DI_RECEIPT_MALFORMED`,
+  `DI_RECEIPT_MISSING` or `DI_RECEIPT_CHECKSUM_MISMATCH`.
 - **Repair is a mode, not a fork** (`crates/brain-interview-core/src/repair.rs`): the same `DI_*`
   conflict vocabulary, the same revision CAS, the same floor govern the
   repair path exactly as the answering path.
-- **Recorder, payloads, inspection**: `recorder::verify_and_apply`
-  refuses past 3 auto-answered rounds; `payload::{parse_question,
-  parse_answer, parse_result}` are `deny_unknown_fields` parses with
-  `DI_INVALID_*_JSON` refusals; `inspect::{summary, pending}` are
-  deterministic, digest-pinned reads.
+- **Recorder, payloads, inspection**: after 3 auto-answered rounds in a row
+  `recorder::verify_and_apply` refuses a fourth until the user answers one;
+  `payload::{parse_question, parse_answer, parse_result}` are
+  `deny_unknown_fields` parses with `DI_INVALID_*_JSON` refusals;
+  `inspect::{summary, pending, topology, triggers, floor}` are deterministic,
+  digest-pinned reads, the last three bounded to 16 KiB
+  (`DI_OUTPUT_LIMIT_EXCEEDED`).
 
 **What it proves.** That no answer, score, topology, or draft lands
 without winning its revision race, and that reported ambiguity cannot
@@ -166,19 +172,41 @@ be talked below its floor. It does not prove the questions are good,
 the scores are fair, or the facts are true — those arrive from outside
 the core.
 
-**How to use / verify it.** The core has no `src/` path-dependency edge
-at HEAD (its unwired persistence adapter was deleted as dead code in the
-loops-harden-release round), so drive it as a library:
+**How the kernel drives it.** `src/service/chat_interview.rs` opens, asks,
+answers and closes one interview per chat session. The envelope is one
+`workflow_runs` row of kind `interview` whose state names the chat session and
+its owner. The kernel alone sets that pair: a run opened, written or rewound
+over the workflow routes cannot name or change it. Every run route answers
+"not found" to a caller the chat store's owner scope does not admit, and the
+audit log keeps the reason. The hand-over board, the crew roster, the coverage
+view and the event stream leave such a run out for everyone, and an account
+link, a Signal message or a channel bridge treats it as a run that does not
+exist. Erasing the chat session or the person erases the row, unless a legal
+hold freezes it.
+
+An open question waits in the run's `pending_question`, one at a time.
+`POST /workflow/runs/{id}/answer` takes the answer with the question's digest;
+the answer joins the envelope and the question is cleared in one transaction.
+
+**How to use / verify it.** The core's own suite, and the driver's:
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml -p brain-interview-core
+cargo test --features bench --lib service::chat_interview::
 ```
 
 **Honest limits.** Hard output caps in `validate_limits`
-(`crates/brain-interview-core/src/state.rs:68-81`): serialized envelope over 24 KiB or more than
+(`crates/brain-interview-core/src/state.rs:161-174`): serialized envelope over 24 KiB or more than
 64 rounds refuses with `DI_OUTPUT_LIMIT_EXCEEDED`. The recorder's
 auto-answer ceiling (3) is a tripwire, not a policy argument. Payloads
 are shape-checked, never semantically checked.
+
+The oracles in `crates/brain-interview-core/tests/oracle/` are read-only
+copies from the source engine, named with their commit and license in the
+folder's `README.md`. The source engine also has the views `recent-scored`,
+`round` and `facts` and pages its lists with cursors; no suite there tests
+them, so this crate does not have them and `Page::cursor` is always empty.
+Nothing in the kernel writes a trigger, a component score or a receipt yet.
 
 ## brain-evidence-core (`crates/brain-evidence-core`, 1.29.0)
 

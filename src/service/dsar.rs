@@ -970,11 +970,7 @@ pub fn run_pool(
         let workflow_rows: usize = if subject.is_empty() {
             0
         } else {
-            tx.query_row(
-                "SELECT COUNT(*) FROM workflow_runs WHERE state_json LIKE ?1 ESCAPE '\\'",
-                params![crate::workflow::kcs::like_contains_pattern(subject)],
-                |r| r.get::<_, i64>(0),
-            )? as usize
+            sweep::subject_runs(&tx, subject)?.len()
         };
         let (chat_rows, work_rows) = sweep::count_owned_rows(&tx, subject)?;
         return Ok(DsarRun {

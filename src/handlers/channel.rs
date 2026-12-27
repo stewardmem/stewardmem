@@ -102,7 +102,7 @@ pub async fn post_notes(
     Json(body): Json<NoteRequest>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
 
     // Screen BEFORE any write: bounds + blocklist + strip. The stored form is
@@ -188,7 +188,7 @@ pub async fn get_notes(
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Read, "", &domain)?;
     let parse_num = |k: &str| -> Result<Option<i64>, HandlerError> {
         match params.get(k).map(|s| s.parse::<i64>()) {
@@ -266,7 +266,7 @@ pub async fn post_invite_accept(
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let (id, invite_id) = *path;
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let actor = super::recall::principal_label(&principal);
 

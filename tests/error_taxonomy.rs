@@ -155,6 +155,13 @@ const KNOWN_ERRORS: &[(&str, &str, &str, &str)] = &[
         "service",
         "display",
     ),
+    (
+        "ChatInterviewError",
+        "service/chat_interview.rs",
+        "service",
+        "display",
+    ),
+    ("AnswerError", "workflow/state.rs", "workflow", "display"),
     // The day sheet's work-entry core (plan 01). `service` category: the
     // Display names the cap, the day's shape, or the closed kind list —
     // fixed strings, never stored entry text (the ChatSessionError

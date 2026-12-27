@@ -279,7 +279,7 @@ pub async fn post_decision_run(
     Json(body): Json<DecisionRunBody>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), HandlerError> {
     let principal = principal.0;
-    let domain = super::workflow::run_domain(&state, body.run_id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, body.run_id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -427,6 +427,40 @@ pub async fn post_decision_run(
     Ok((StatusCode::CREATED, Json(outcome?)))
 }
 
+/// The stored trace, or `None` when it does not exist, when its run is gone,
+/// or when it was made on another person's interview.
+fn trace_for(
+    state: &AppState,
+    principal: &Option<crate::auth::Principal>,
+    id: i64,
+) -> Result<Option<String>, HandlerError> {
+    let read = |e: rusqlite::Error| HandlerError::internal(e.to_string());
+    let (json, run_id) = {
+        let pool = super::resolve_domain_pool(&state.registry, None)?;
+        let conn = pool.get().map_err(HandlerError::db_down)?;
+        let json = crate::workflow::harness::trace::load_decision_run_trace_json(&conn, id)
+            .map_err(read)?;
+        let run_id = json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+            .and_then(|doc| doc["run_id"].as_i64());
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        if crate::workflow::state::run_domain_of(&conn, run_id)
+            .map_err(read)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        (json, run_id)
+    };
+    if super::workflow::refuses_foreign_interview(state, principal, run_id)? {
+        return Ok(None);
+    }
+    Ok(json)
+}
+
 /// `GET /workflow/decision-runs/{id}` — the stored trace by ROW id. The
 /// 404 is probe-blind (an absent id and a foreign run's id answer the
 /// same), the body is the stored document verbatim — digests and refs
@@ -442,10 +476,9 @@ pub async fn get_decision_run(
     super::authorize_role(&principal, &pool, "workflow")?;
     let who = super::recall::principal_label(&principal);
     let trace_json = tokio::task::spawn_blocking(move || -> Result<String, HandlerError> {
-        let conn = pool.get().map_err(HandlerError::db_down)?;
-        let json = crate::workflow::harness::trace::load_decision_run_trace_json(&conn, id)
-            .map_err(|e| HandlerError::internal(e.to_string()))?;
+        let json = trace_for(&state, &principal, id)?;
         if json.is_some() {
+            let conn = pool.get().map_err(HandlerError::db_down)?;
             crate::audit::record_tenant(
                 &conn,
                 crate::audit::AuditKind::Workflow,
@@ -520,14 +553,10 @@ pub async fn post_decision_run_replay_diff(
     Json(body): Json<ReplayDiffBody>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let pool = super::resolve_domain_pool(&state.registry, None)?;
-    let trace_row = tokio::task::spawn_blocking(move || -> Result<Option<String>, HandlerError> {
-        let conn = pool.get().map_err(HandlerError::db_down)?;
-        crate::workflow::harness::trace::load_decision_run_trace_json(&conn, id)
-            .map_err(|e| HandlerError::internal(e.to_string()))
-    })
-    .await
-    .map_err(|e| HandlerError::internal(format!("{e}")))?;
+    let (asked, caller) = (state.clone(), principal.clone());
+    let trace_row = tokio::task::spawn_blocking(move || trace_for(&asked, &caller, id))
+        .await
+        .map_err(|e| HandlerError::internal(format!("{e}")))?;
     let trace_json =
         trace_row?.ok_or_else(|| HandlerError::not_found("decision run trace not found"))?;
     let stored: crate::workflow::harness::trace::DecisionRunTrace =
@@ -536,7 +565,7 @@ pub async fn post_decision_run_replay_diff(
     // The run's residency is authoritative for the by-id act: an absent
     // or foreign run answers the SAME probe-blind 404 (the run_domain
     // law the decision surfaces share).
-    let domain = super::workflow::run_domain(&state, stored.run_id).await?;
+    let domain = super::workflow::run_domain(&state, &principal, stored.run_id).await?;
     super::authorize(&principal, crate::auth::Action::Write, "", &domain)?;
     let pool = super::resolve_domain_pool(&state.registry, None)?;
     super::authorize_role(&principal, &pool, "workflow")?;
@@ -1404,6 +1433,72 @@ mod tests {
             trace["config_hash"]
                 .as_str()
                 .is_some_and(|value| value.len() == 64)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_decision_run_on_a_chats_interview_opens_only_to_its_owner() {
+        use crate::service::chat_interview::test_support::{chat_user, waiting_interview};
+        let f = fixture();
+        seed_promoted_model(&f.state);
+        let interview = waiting_interview(&mut f.state.pool.get().unwrap(), "ana");
+        let config = config_json(&digest_of(&table_value()));
+        let body = run_body(&config, TABLE_JSON, interview, "deterministic");
+        let (status, made) =
+            post_json(&f.state, "/workflow/decision-runs", body, Some(OP_TOKEN)).await;
+        assert_eq!(status, axum::http::StatusCode::CREATED, "{made}");
+        let trace = made["trace_id"].as_i64().expect("the trace id");
+        let read = async |sub: &str, id: i64| {
+            let user = chat_user(&f.state.pool.get().unwrap(), sub);
+            get_decision_run(State(f.state.clone()), user, Path(id))
+                .await
+                .map(|body| body.0["run_id"].as_i64())
+                .map_err(|e| (e.status, serde_json::to_string(&e.inner).unwrap()))
+        };
+        assert_eq!(read("ana", trace).await, Ok(Some(interview)));
+        assert_eq!(read("bo", trace).await, read("bo", 9_999).await);
+        let replay = async |id: i64| {
+            let user = chat_user(&f.state.pool.get().unwrap(), "bo");
+            let body = Json(ReplayDiffBody {
+                config: serde_json::json!({}),
+                rules_config: serde_json::json!({}),
+                mode: "deterministic".into(),
+                request_id: "req-1".into(),
+                question_id: None,
+                question_kind: None,
+                question_ids: vec![],
+                query: "ask".into(),
+            });
+            let refused =
+                post_decision_run_replay_diff(State(f.state.clone()), user, Path(id), body)
+                    .await
+                    .expect_err("not theirs");
+            (
+                refused.status,
+                serde_json::to_string(&refused.inner).unwrap(),
+            )
+        };
+        assert_eq!(replay(trace).await, replay(9_999).await);
+
+        crate::service::chat_sessions::delete_session(
+            &mut f.state.pool.get().unwrap(),
+            &crate::service::chat_sessions::OwnerScope::unrestricted(),
+            "s-1",
+            "ana",
+        )
+        .expect("ana erases the chat");
+        assert_eq!(
+            read("bo", trace).await,
+            read("bo", 9_999).await,
+            "once the interview is gone, nothing says whose the trace was"
+        );
+        assert_eq!(
+            crate::workflow::state::test_support::decision_run_trace_count(
+                &f.state.pool.get().unwrap()
+            )
+            .unwrap(),
+            1,
+            "the row stays: a proposal may cite its id, and a freed id is given out again"
         );
     }
 }

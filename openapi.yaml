@@ -1544,7 +1544,10 @@ paths:
         "403":
           description: Actor not mapped in the user map, unroled, or lacking the capability
         "404":
-          description: Proposal already decided (replay = decided queue, never a second approval)
+          description: >-
+            Proposal already decided (replay = decided queue, never a second
+            approval), or a crank on a run that does not exist (a chat's
+            interview answers identically)
         "409":
           description: Proposal content changed since it was rendered (digest mismatch)
   /workflow/channel/user-map:
@@ -8390,6 +8393,7 @@ paths:
         "409": { description: no_pending_question | question_digest_mismatch }
         "401": { description: Not authenticated }
         "403": { description: Not authorized (domain Write or approve role gate) }
+        "404": { description: Workflow run not found (probe-blind — absent and foreign runs answer identically) }
   /workflow/runs/{id}/steering:
     post:
       summary: Queue a steering message for a run (Write + approve-class role gate)
