@@ -935,6 +935,37 @@ async fn console_crank_action(
         Err(e) => return HandlerError::internal(format!("{e}")).into_response(),
     };
 
+    // The helper signs in with the service's own token, so the run is checked
+    // here: after this, nothing tells it who asked.
+    let pool = state.pool.clone();
+    let refusal = tokio::task::spawn_blocking(move || -> Result<Option<&'static str>, String> {
+        let conn = pool.get().map_err(|e| e.to_string())?;
+        if crate::service::chat_interview::belongs_to_a_chat(&conn, run_id) {
+            return Ok(Some("crank_interview_refused"));
+        }
+        let known = crate::workflow::state::run_domain_of(&conn, run_id);
+        Ok(match known.map_err(|e| e.to_string())? {
+            Some(_) => None,
+            None => Some("crank_unknown_run"),
+        })
+    })
+    .await;
+    match refusal {
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(reason))) => {
+            console_audit(
+                state,
+                actor,
+                &format!("run:{run_id}"),
+                crate::audit::AuditStatus::Denied,
+                reason,
+            );
+            return HandlerError::not_found("workflow run not found").into_response();
+        }
+        Ok(Err(e)) => return HandlerError::internal(e).into_response(),
+        Err(e) => return HandlerError::internal(format!("{e}")).into_response(),
+    }
+
     // The crank is the steward-harness act the `brain workflow crank` CLI
     // performs — same binary resolution, bounded steps, ONE timeout window.
     // It runs on the kernel host because THAT is where the engine lives; the
@@ -1572,6 +1603,84 @@ mod tests {
             "{}",
             &refused[..refused.len().min(200)]
         );
+    }
+
+    #[test]
+    fn a_console_crank_treats_a_chats_interview_as_a_missing_run() {
+        use crate::service::chat_interview::test_support::waiting_interview;
+        use crate::workflow::state::{read_state_and_revision, test_support as runs};
+        let f = crate::handlers::case_run::tests::fixture();
+        let (interview, case) = {
+            let mut conn = f.state.pool.get().unwrap();
+            runs::seed_role_with_capabilities(&conn, "cranker", &["write"]).unwrap();
+            crate::workflow::channels::apply_user_map_change(
+                &conn,
+                &crate::workflow::channels::UserMapChange {
+                    action: "add".into(),
+                    channel: "whatsapp".into(),
+                    tenant: "acme".into(),
+                    platform_user_id: "UOPERATOR".into(),
+                    principal: "ops@acme".into(),
+                    roles: vec!["cranker".into()],
+                },
+                "seed",
+                1,
+            )
+            .unwrap();
+            let interview = waiting_interview(&mut conn, "ana");
+            (
+                interview,
+                runs::insert_fresh_troubleshoot_run(&conn, "global", 1).unwrap(),
+            )
+        };
+        let stored = || read_state_and_revision(&f.state.pool.get().unwrap(), interview).unwrap();
+        let before = stored();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (helper, started) = (dir.path().join("steward-harness"), dir.path().join("ran"));
+        write_executable(
+            &helper,
+            &format!(
+                "#!/bin/sh\nread -r line\ntouch \"{}\"\necho '{{\"stopped_at\":\"s1\",\"steps_executed\":1}}'\n",
+                started.display()
+            ),
+        );
+        let _env = crank_env_lock();
+        let _bin = EnvGuard::set("BRAIN_STEWARD_BIN", helper.to_str().unwrap());
+        let cfg = ChannelBridgeConfig {
+            kind: "whatsapp".into(),
+            tenant: "acme".into(),
+            domain: "global".into(),
+            webhook_secret: b"secret".to_vec(),
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let crank = |run_id: i64| {
+            let asked = serde_json::json!({ "actor_ref": "UOPERATOR", "run_id": run_id });
+            runtime.block_on(async {
+                let reply = console_crank_action(&f.state, &cfg, "console", &asked).await;
+                let status = reply.status();
+                (
+                    status,
+                    axum::body::to_bytes(reply.into_body(), 1 << 16)
+                        .await
+                        .unwrap(),
+                )
+            })
+        };
+        let (theirs, missing) = (crank(interview), crank(9_999));
+        assert!(!started.exists(), "no helper starts for either");
+        assert_eq!(theirs, missing);
+        assert_eq!(theirs.0, StatusCode::NOT_FOUND);
+        assert_eq!(stored(), before, "the interview is as it was");
+        let refusals = |run_id: i64, reason: &str| {
+            runs::denied_workflow_rows(&f.state.pool.get().unwrap(), run_id, "console", reason)
+                .unwrap()
+        };
+        assert_eq!(refusals(interview, "crank_interview_refused"), 1);
+        assert_eq!(refusals(9_999, "crank_unknown_run"), 1);
+
+        assert_eq!(crank(case).0, StatusCode::OK, "a case still cranks");
+        assert!(started.exists());
     }
 
     /// `crank_timeout_kills_child` (X-M5, scaled) — a sleep-harness records

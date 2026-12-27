@@ -427,6 +427,31 @@ pub async fn post_decision_run(
     Ok((StatusCode::CREATED, Json(outcome?)))
 }
 
+/// The stored trace, or `None` when it does not exist or was made on another
+/// person's interview.
+fn trace_for(
+    state: &AppState,
+    principal: &Option<crate::auth::Principal>,
+    id: i64,
+) -> Result<Option<String>, HandlerError> {
+    let pool = super::resolve_domain_pool(&state.registry, None)?;
+    let json = crate::workflow::harness::trace::load_decision_run_trace_json(
+        &*pool.get().map_err(HandlerError::db_down)?,
+        id,
+    )
+    .map_err(|e| HandlerError::internal(e.to_string()))?;
+    let run_id = json
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+        .and_then(|doc| doc["run_id"].as_i64());
+    if let Some(run_id) = run_id
+        && super::workflow::refuses_foreign_interview(state, principal, run_id)?
+    {
+        return Ok(None);
+    }
+    Ok(json)
+}
+
 /// `GET /workflow/decision-runs/{id}` — the stored trace by ROW id. The
 /// 404 is probe-blind (an absent id and a foreign run's id answer the
 /// same), the body is the stored document verbatim — digests and refs
@@ -442,20 +467,7 @@ pub async fn get_decision_run(
     super::authorize_role(&principal, &pool, "workflow")?;
     let who = super::recall::principal_label(&principal);
     let trace_json = tokio::task::spawn_blocking(move || -> Result<String, HandlerError> {
-        let load = |conn: &rusqlite::Connection| {
-            crate::workflow::harness::trace::load_decision_run_trace_json(conn, id)
-                .map_err(|e| HandlerError::internal(e.to_string()))
-        };
-        let mut json = load(&*pool.get().map_err(HandlerError::db_down)?)?;
-        let run_id = json
-            .as_deref()
-            .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-            .and_then(|doc| doc["run_id"].as_i64());
-        if let Some(run_id) = run_id
-            && super::workflow::refuses_foreign_interview(&state, &principal, run_id)?
-        {
-            json = None;
-        }
+        let json = trace_for(&state, &principal, id)?;
         if json.is_some() {
             let conn = pool.get().map_err(HandlerError::db_down)?;
             crate::audit::record_tenant(
@@ -532,14 +544,10 @@ pub async fn post_decision_run_replay_diff(
     Json(body): Json<ReplayDiffBody>,
 ) -> Result<Json<serde_json::Value>, HandlerError> {
     let principal = principal.0;
-    let pool = super::resolve_domain_pool(&state.registry, None)?;
-    let trace_row = tokio::task::spawn_blocking(move || -> Result<Option<String>, HandlerError> {
-        let conn = pool.get().map_err(HandlerError::db_down)?;
-        crate::workflow::harness::trace::load_decision_run_trace_json(&conn, id)
-            .map_err(|e| HandlerError::internal(e.to_string()))
-    })
-    .await
-    .map_err(|e| HandlerError::internal(format!("{e}")))?;
+    let (asked, caller) = (state.clone(), principal.clone());
+    let trace_row = tokio::task::spawn_blocking(move || trace_for(&asked, &caller, id))
+        .await
+        .map_err(|e| HandlerError::internal(format!("{e}")))?;
     let trace_json =
         trace_row?.ok_or_else(|| HandlerError::not_found("decision run trace not found"))?;
     let stored: crate::workflow::harness::trace::DecisionRunTrace =
@@ -1440,5 +1448,27 @@ mod tests {
         };
         assert_eq!(read("ana", trace).await, Ok(Some(interview)));
         assert_eq!(read("bo", trace).await, read("bo", 9_999).await);
+        let replay = async |id: i64| {
+            let user = chat_user(&f.state.pool.get().unwrap(), "bo");
+            let body = Json(ReplayDiffBody {
+                config: serde_json::json!({}),
+                rules_config: serde_json::json!({}),
+                mode: "deterministic".into(),
+                request_id: "req-1".into(),
+                question_id: None,
+                question_kind: None,
+                question_ids: vec![],
+                query: "ask".into(),
+            });
+            let refused =
+                post_decision_run_replay_diff(State(f.state.clone()), user, Path(id), body)
+                    .await
+                    .expect_err("not theirs");
+            (
+                refused.status,
+                serde_json::to_string(&refused.inner).unwrap(),
+            )
+        };
+        assert_eq!(replay(trace).await, replay(9_999).await);
     }
 }

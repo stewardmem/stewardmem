@@ -8140,7 +8140,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Proposal already decided (replay = decided queue, never a second approval) */
+            /** @description Proposal already decided (replay = decided queue, never a second approval), or a crank on a run that does not exist (a chat's interview answers identically) */
             404: {
                 headers: {
                     [name: string]: unknown;

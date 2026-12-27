@@ -9,7 +9,7 @@
 //! never PII** (the client fetches detail from endpoints); `expiry` fires **once per
 //! boundary crossed** via the pure [`tier_transition`] core.
 
-use crate::service::chat_interview::belongs_to_a_chat;
+use crate::service::chat_interview::outbox_row_of_a_chat;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
@@ -249,6 +249,7 @@ async fn workflow_replay_since(
     let principal = principal.clone();
     tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
+        let of_a_chat = outbox_row_of_a_chat();
         // Global replay cap: the per-domain batch multiplies by registered
         // domain count, so one reconnect with a stale Last-Event-ID must
         // still materialize a bounded set. The client resumes by reconnecting.
@@ -269,11 +270,12 @@ async fn workflow_replay_since(
                 continue;
             };
             let rows: Vec<(i64, i64, String, String, Option<i64>)> = conn
-                .prepare(
+                .prepare(&format!(
                     "SELECT id, run_id, topic, payload_json, parent_id FROM outbox
-                      WHERE id > ?1 AND (topic LIKE 'workflow/%' OR topic LIKE 'case/%')
-                      ORDER BY id ASC LIMIT ?2",
-                )
+                          WHERE id > ?1 AND (topic LIKE 'workflow/%' OR topic LIKE 'case/%')
+                            AND NOT {of_a_chat}
+                          ORDER BY id ASC LIMIT ?2"
+                ))
                 .and_then(|mut stmt| {
                     stmt.query_map(rusqlite::params![since, WORKFLOW_DRAIN_BATCH], |r| {
                         Ok((
@@ -290,9 +292,6 @@ async fn workflow_replay_since(
             for (id, run_id, topic, payload_json, parent_event_id) in rows {
                 if out.len() >= REPLAY_TOTAL_CAP {
                     break;
-                }
-                if belongs_to_a_chat(&conn, run_id) {
-                    continue;
                 }
                 let payload_json = crate::gate::sanitize_stored(&payload_json, false, &None);
                 out.push(json!({
@@ -339,6 +338,9 @@ pub(crate) fn publish(state: &Arc<AppState>, kind: &str, payload: Value) {
 /// never a single unbounded scan.
 const WORKFLOW_DRAIN_BATCH: i64 = 100;
 
+/// `(id, run_id, topic, payload_json, parent_id, idempotency_key, of a chat)`.
+type PendingEvent = (i64, i64, String, String, Option<i64>, String, bool);
+
 /// One drain pass over every registered domain's workflow
 /// outbox. Each drained row advances to `delivered` via
 /// [`crate::workflow::outbox::deliver`] (its audit row commits in the same tx)
@@ -360,6 +362,7 @@ pub(crate) fn drain_workflow_events(state: &Arc<AppState>) -> usize {
     // byte-intact for CAS. The no-PII-in-run-state guarantee is therefore
     // enforced at WRITE time (steering/answer are prompt-screened at their
     // routes), not by redaction here.
+    let of_a_chat = outbox_row_of_a_chat();
     let mut published = 0usize;
     for domain in state.registry.known_domains() {
         let Ok(pool) = state.registry.pool_for(&domain) else {
@@ -368,12 +371,13 @@ pub(crate) fn drain_workflow_events(state: &Arc<AppState>) -> usize {
         let Ok(conn) = pool.get() else {
             continue;
         };
-        let rows: Vec<(i64, i64, String, String, Option<i64>, String)> = conn
-            .prepare(
-                "SELECT id, run_id, topic, payload_json, parent_id, idempotency_key FROM outbox
+        let rows: Vec<PendingEvent> = conn
+            .prepare(&format!(
+                "SELECT id, run_id, topic, payload_json, parent_id, idempotency_key,
+                        {of_a_chat} FROM outbox
                   WHERE status = 'pending' AND (topic LIKE 'workflow/%' OR topic LIKE 'case/%')
-                  ORDER BY id ASC LIMIT ?1",
-            )
+                  ORDER BY id ASC LIMIT ?1"
+            ))
             .and_then(|mut stmt| {
                 stmt.query_map(rusqlite::params![WORKFLOW_DRAIN_BATCH], |r| {
                     Ok((
@@ -383,17 +387,18 @@ pub(crate) fn drain_workflow_events(state: &Arc<AppState>) -> usize {
                         r.get::<_, String>(3)?,
                         r.get::<_, Option<i64>>(4)?,
                         r.get::<_, String>(5)?,
+                        r.get::<_, bool>(6)?,
                     ))
                 })
                 .and_then(|it| it.collect())
             })
             .unwrap_or_default();
-        for (id, run_id, topic, payload_json, parent_event_id, idempotency_key) in rows {
+        for (id, run_id, topic, payload_json, parent_event_id, idempotency_key, hidden) in rows {
             // Deliver first (audit row in its tx); a failed delivery skips the
             // publish — an undrained event reads as lag, never as a phantom.
             if crate::workflow::outbox::deliver(&conn, id, jiff::Timestamp::now().as_second())
                 .is_err()
-                || belongs_to_a_chat(&conn, run_id)
+                || hidden
             {
                 continue;
             }
@@ -1105,25 +1110,48 @@ mod tests {
     #[tokio::test]
     async fn a_chat_interviews_events_stay_off_the_shared_bus() {
         let (_dir, state, mut rx) = witness_state();
-        let id = {
-            let mut conn = state.pool.get().expect("conn");
-            let run =
-                crate::service::chat_interview::test_support::waiting_interview(&mut conn, "ana");
+        let post = |run: i64, key: &str| {
             crate::workflow::outbox::enqueue_child(
-                &conn,
+                &state.pool.get().expect("conn"),
                 run,
                 None,
                 "workflow/checkpoint",
                 r#"{"answer":"the pump"}"#,
-                "cp-1",
+                key,
                 1,
             )
             .expect("enqueue")
             .1
         };
+        let interview = crate::service::chat_interview::test_support::waiting_interview(
+            &mut state.pool.get().expect("conn"),
+            "ana",
+        );
+        let id = post(interview, "cp-1");
         assert_eq!(drain_workflow_events(&state), 0, "nothing is published");
         assert!(rx.try_recv().is_err());
-        assert!(workflow_replay_since(&state, 0, &None).await.is_empty());
+        for n in 2..=WORKFLOW_DRAIN_BATCH {
+            post(interview, &format!("cp-{n}"));
+        }
+        let case = crate::workflow::state::open_run(
+            &state.pool.get().expect("conn"),
+            "global",
+            "troubleshoot",
+            "{}",
+            1,
+        )
+        .expect("case");
+        let shown = post(case, "cp-case");
+        let replayed = workflow_replay_since(&state, 0, &None).await;
+        let ids: Vec<_> = replayed
+            .iter()
+            .map(|v| v["payload"]["event_id"].as_i64())
+            .collect();
+        assert_eq!(
+            ids,
+            [Some(shown)],
+            "a full batch of them hides nothing else"
+        );
         let status: String = state
             .pool
             .get()

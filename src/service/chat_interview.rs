@@ -23,6 +23,14 @@ const RUN_COLUMNS: &str = "SELECT id, state_json, state_revision, status FROM wo
 pub(crate) const SESSION_OF: &str = "CASE WHEN kind = 'interview' AND json_valid(state_json)
     THEN json_extract(state_json, '$.chat.session_id') END";
 
+/// For a query over `outbox`: the row's run is a chat's interview.
+pub(crate) fn outbox_row_of_a_chat() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM workflow_runs
+                 WHERE workflow_runs.id = outbox.run_id AND ({SESSION_OF}) IS NOT NULL)"
+    )
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ChatInterviewError {
     NotOpen,
