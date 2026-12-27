@@ -1118,13 +1118,26 @@ pub(crate) async fn run_domain(
     .await
     .map_err(|e| HandlerError::internal(format!("{e}")))?
     .map_err(HandlerError::internal)?;
+    let domain = domain.ok_or_else(|| HandlerError::not_found("workflow run not found"))?;
     if let Some(owner) = owner {
         let caller = crate::handlers::auth::OptPrincipal(principal.clone());
         if !super::owner_scope(&caller, &state.pool)?.admits(&owner) {
+            let actor = super::recall::principal_label(principal);
+            if let Ok(conn) = state.pool.get() {
+                crate::audit::record_tenant(
+                    &conn,
+                    crate::audit::AuditKind::Workflow,
+                    &actor,
+                    &format!("run:{id}"),
+                    crate::audit::AuditStatus::Denied,
+                    "interview_foreign_owner_refused",
+                    &domain,
+                );
+            }
             return Err(HandlerError::not_found("workflow run not found"));
         }
     }
-    domain.ok_or_else(|| HandlerError::not_found("workflow run not found"))
+    Ok(domain)
 }
 
 /// `GET /workflow/runs/{id}/state` — the ENGINE-exact view
@@ -2494,10 +2507,30 @@ mod tests {
         };
         let run =
             |principal: OptPrincipal, id: i64| get_run(State(f.state.clone()), principal, Path(id));
+        let refusals = |id: i64| {
+            crate::workflow::state::test_support::denied_workflow_rows(
+                &f.state.pool.get().unwrap(),
+                id,
+                "bo",
+                "interview_foreign_owner_refused",
+            )
+            .unwrap()
+        };
+        let on_the_wire = |e: &HandlerError| {
+            (
+                e.status,
+                serde_json::to_string(&e.inner).expect("the error body"),
+            )
+        };
         let foreign = run(as_owner("bo"), run_id).await.expect_err("fenced");
         let unknown = run(as_owner("bo"), 9_999).await.expect_err("absent");
         assert_eq!(foreign.status, axum::http::StatusCode::NOT_FOUND);
-        assert_eq!(foreign.inner.message, unknown.inner.message);
+        assert_eq!(on_the_wire(&foreign), on_the_wire(&unknown));
+        assert_eq!(
+            (refusals(run_id), refusals(9_999)),
+            (1, 0),
+            "the audit row, not the reply, says it is someone else's"
+        );
         for read in [
             list_steps(State(f.state.clone()), as_owner("bo"), Path(run_id)).await,
             get_run_state(State(f.state.clone()), as_owner("bo"), Path(run_id)).await,
@@ -2519,16 +2552,18 @@ mod tests {
             .await,
         ] {
             assert_eq!(
-                read.expect_err("fenced").inner.message,
-                unknown.inner.message
+                on_the_wire(&read.expect_err("fenced")),
+                on_the_wire(&unknown)
             );
         }
         let refused = reply(as_owner("bo")).await.expect_err("fenced");
-        assert_eq!(refused.status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(on_the_wire(&refused), on_the_wire(&unknown));
+        assert_eq!(refusals(run_id), 6, "one row for each refused call");
         assert_eq!(
             run(as_owner("ana"), run_id).await.expect("hers").0["id"],
             run_id
         );
+        assert_eq!(refusals(run_id), 6, "the owner's own read is no refusal");
 
         let forged = r#"{"chat":{"session_id":1,"owner":"bo"},"interview":{}}"#;
         let opened = post_run(

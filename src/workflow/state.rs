@@ -545,6 +545,25 @@ pub(crate) mod test_support {
         )
     }
 
+    /// How many refusals `actor` was given on a run for one named reason.
+    pub(crate) fn denied_workflow_rows(
+        conn: &Connection,
+        run_id: i64,
+        actor: &str,
+        reason: &str,
+    ) -> rusqlite::Result<i64> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE kind = 'workflow' AND status = 'denied' \
+             AND target_hash = ?1 AND actor = ?2 AND detail_hash = ?3",
+            [
+                crate::audit::hash(&format!("run:{run_id}")),
+                actor.to_string(),
+                crate::audit::hash(reason),
+            ],
+            |r| r.get(0),
+        )
+    }
+
     /// The workflow-kind audit row count (the route-audit pin).
     pub(crate) fn workflow_audit_row_count(conn: &Connection) -> rusqlite::Result<i64> {
         conn.query_row(
