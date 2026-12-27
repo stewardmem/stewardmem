@@ -943,11 +943,10 @@ async fn console_crank_action(
         if crate::service::chat_interview::belongs_to_a_chat(&conn, run_id) {
             return Ok(Some("crank_interview_refused"));
         }
-        let known = crate::workflow::state::run_domain_of(&conn, run_id);
-        Ok(match known.map_err(|e| e.to_string())? {
-            Some(_) => None,
-            None => Some("crank_unknown_run"),
-        })
+        let known = crate::workflow::state::run_domain_of(&conn, run_id)
+            .map_err(|e| e.to_string())?
+            .is_some();
+        Ok((!known).then_some("crank_unknown_run"))
     })
     .await;
     match refusal {
