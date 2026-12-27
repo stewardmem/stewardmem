@@ -9,7 +9,8 @@
  * memory typed into a webview enters the store the same way one captured
  * from a channel does — through Review.
  *
- * The request carries `content` and `kind` and nothing else. The outcome is
+ * The request carries `content`, `kind` and, for a document, its `title`,
+ * and nothing else. The outcome is
  * named: `filed` with the proposal's id, a `refused` with the kernel's
  * status, `offline` for the wire fault, or `malformed` for an answer this
  * module cannot prove — never a silent success.
@@ -32,10 +33,14 @@ export type ProposeOutcome =
 	| { readonly kind: 'offline'; readonly fault: WireFault }
 	| { readonly kind: 'malformed' };
 
-export async function proposeMemory(content: string, kind: ProposalKind): Promise<ProposeOutcome> {
+export async function proposeMemory(
+	content: string,
+	kind: ProposalKind,
+	title = ''
+): Promise<ProposeOutcome> {
 	try {
 		const result = await client.POST('/ingest/proposal', {
-			body: { content, kind }
+			body: { content, kind, ...(title !== '' ? { title } : {}) }
 		});
 		if (namedError(result.error).code === NOT_READY) return { kind: 'notReady' };
 		if (result.response.status !== 200) {

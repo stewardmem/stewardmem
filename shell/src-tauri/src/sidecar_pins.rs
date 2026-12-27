@@ -409,7 +409,7 @@ fn the_sidecar_command_is_loopback_and_carries_the_paths() {
     );
 
     let env: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
-    assert_eq!(env.len(), 10, "the env allowlist is exactly ten keys");
+    assert_eq!(env.len(), 11, "the env allowlist is exactly eleven keys");
     assert_eq!(
         env.get("BRAIN_PROOF_KEY_FILE").map(String::as_str),
         data_root.join("proof-key").to_str()
@@ -1935,12 +1935,34 @@ fn rerank_pin_scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// P-1: OFF = the ten allowlist keys, in the pinned ORDER — the
+#[test]
+fn the_key_folder_is_the_data_roots_never_home() {
+    let scratch = Scratch::new("key-folder");
+    let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
+    for root in ["kernel", "service"] {
+        let data_root = scratch.path().join(root);
+        let spec = sidecar::command_spec(
+            &scratch.path().join("brain-server"),
+            &data_root,
+            &data_root.join(sidecar::AUTH_FILE),
+        );
+        let named: Vec<&str> = spec
+            .env
+            .iter()
+            .filter(|(name, _)| name == "BRAIN_UMP_KEY_DIR")
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(named, vec![data_root.join("ump").to_str().expect("utf-8")]);
+        assert!(!Path::new(named[0]).starts_with(home.join(".config")));
+    }
+}
+
+/// P-1: OFF = the eleven allowlist keys, in the pinned ORDER — the
 /// plist iterates the env in order, so "byte-identical" is an ordered law.
 /// RED against an always-carry mutant (damage-proofed in the evidence: the
 /// wrapper pushing the two keys unconditionally REDS here).
 #[test]
-fn rerank_off_spec_is_the_ten_allowlist_keys_in_order() {
+fn rerank_off_spec_is_the_eleven_allowlist_keys_in_order() {
     let scratch = rerank_pin_scratch("off-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1961,16 +1983,17 @@ fn rerank_off_spec_is_the_ten_allowlist_keys_in_order() {
             "CORS_ORIGINS",
             "BRAIN_CAPACITY_TARGET",
             "BRAIN_PROOF_KEY_FILE",
+            "BRAIN_UMP_KEY_DIR",
         ],
-        "OFF is the ten allowlist keys, byte-identical and in order"
+        "OFF is the eleven allowlist keys, byte-identical and in order"
     );
 }
 
-/// P-2: ON = the ten + EXACTLY the two rerank keys, appended in the pinned
+/// P-2: ON = the eleven + EXACTLY the two rerank keys, appended in the pinned
 /// order; the model dir value is ABSOLUTE (the kernel's writable-CWD refusal
 /// makes a relative dir a silent no-op — the env must never carry one).
 #[test]
-fn rerank_on_spec_is_ten_plus_exactly_two_keys_in_order() {
+fn rerank_on_spec_is_eleven_plus_exactly_two_keys_in_order() {
     let scratch = rerank_pin_scratch("on-shape");
     let sidecar_path = scratch.join("Contents").join("MacOS").join("brain-server");
     let data_root = scratch.join("kernel");
@@ -1994,10 +2017,11 @@ fn rerank_on_spec_is_ten_plus_exactly_two_keys_in_order() {
             "CORS_ORIGINS",
             "BRAIN_CAPACITY_TARGET",
             "BRAIN_PROOF_KEY_FILE",
+            "BRAIN_UMP_KEY_DIR",
             "BRAIN_RERANK_ENABLED",
             "BRAIN_RERANK_MODEL_DIR",
         ],
-        "ON is the ten + exactly the two rerank keys, in the pinned order"
+        "ON is the eleven + exactly the two rerank keys, in the pinned order"
     );
     let values: std::collections::BTreeMap<String, String> = spec.env.into_iter().collect();
     assert_eq!(values["BRAIN_RERANK_ENABLED"], "1");

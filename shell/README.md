@@ -136,8 +136,9 @@ sits ABOVE the chrome: a refusal renders no nav and no app content.
   `BRAIN_REQUIRE_AUTH=1`, `RUST_LOG=warn`, `CORS_ORIGINS` (this app's own
   origin), `BRAIN_CAPACITY_TARGET=desktop` (the kernel's unset default is
   the small-device envelope, which refuses writes past 10,000 documents or a
-  512 MiB database) and `BRAIN_PROOF_KEY_FILE` (the path of the secret the
-  kernel proves itself with); no argv, no `sh -c`, no inherited
+  512 MiB database), `BRAIN_PROOF_KEY_FILE` (the path of the secret the
+  kernel proves itself with) and `BRAIN_UMP_KEY_DIR` (the `ump` folder in the
+  data root, for an operator key); no argv, no `sh -c`, no inherited
   operator credentials. The auth token is the shell's own (keychain →
   `BRAIN_SHELL_TOKEN`); it is never logged and never enters a DTO.
 - **Paths and modes (macOS).** Data root `~/Library/Application

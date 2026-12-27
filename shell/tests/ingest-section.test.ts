@@ -58,11 +58,13 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 /** The Tauri core: only the wire diagnosis and the token read. */
 let wireStatusKind: string = 'unknown';
+let channel: 'direct' | 'mas' = 'direct';
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn(async (command: string) => {
 		if (command === 'kernel_wire_status') return { kind: wireStatusKind };
 		if (command === 'kernel_proven') return true;
+		if (command === 'build_channel') return channel;
 		if (command === 'kernel_token') return 'ingest-section-test-token';
 		throw new Error(`unexpected command ${command}`);
 	})
@@ -92,8 +94,11 @@ function setValue(testId: string, value: string): void {
 	field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+const tauriWindow = window as unknown as Record<string, unknown>;
+
 beforeEach(() => {
 	wireStatusKind = 'unknown';
+	channel = 'direct';
 });
 
 describe('the ingest surface', () => {
@@ -136,6 +141,84 @@ describe('the ingest surface', () => {
 		// THE COPY LAW: a pending proposal is never worded as stored.
 		expect(proposed.textContent).not.toMatch(/Stored/);
 		expect(screen.queryByTestId('settings-ingest-outcome')).toBeNull();
+	});
+
+	test('the_store_channel_proposes_and_the_direct_channel_stores', async () => {
+		const user = userEvent.setup();
+		const sent: { path: string; body: string }[] = [];
+		stubFetch(async (url, request) => {
+			const path = new URL(url).pathname;
+			sent.push({ path, body: await request.text() });
+			if (path === '/ingest/proposal') return jsonResponse({ id: 5, status: 'pending' });
+			return jsonResponse({
+				status: 'success',
+				chunk_id: 7,
+				chunk_ids: [7],
+				entries_added: 1,
+				duplicates_skipped: 0,
+				quarantined_chunk_ids: []
+			});
+		});
+		tauriWindow.__TAURI_INTERNALS__ = {};
+		try {
+			const direct = render(IngestSection);
+			setValue('settings-ingest-text', 'one fact');
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			await screen.findByTestId('settings-ingest-outcome');
+			expect(sent).toEqual([{ path: '/ingest/memory', body: 'one fact' }]);
+			expect(screen.getByTestId('settings-ingest-note').textContent).not.toMatch(/On this edition/);
+			direct.unmount();
+
+			channel = 'mas';
+			sent.length = 0;
+			render(IngestSection);
+			setValue('settings-ingest-text', 'one fact');
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			const filed = await screen.findByTestId('settings-ingest-proposed');
+			expect(filed.textContent).toBe('Saved for your review.');
+			expect(screen.queryByTestId('settings-ingest-outcome')).toBeNull();
+			expect(screen.getByTestId('settings-ingest-note').textContent).toBe(
+				'On this edition what you add waits in Review until you approve it.'
+			);
+			expect(sent.map(({ path, body }) => ({ path, body: JSON.parse(body) }))).toEqual([
+				{ path: '/ingest/proposal', body: { content: 'one fact', kind: 'fact' } }
+			]);
+
+			sent.length = 0;
+			await user.selectOptions(screen.getByTestId('settings-ingest-kind'), 'markdown');
+			setValue('settings-ingest-markdown', '# Notes\n\ntyped by hand');
+			setValue('settings-ingest-title', 'My notes');
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			await vi.waitFor(() => expect(sent.length).toBe(1));
+			expect(sent[0]!.path).toBe('/ingest/proposal');
+			expect(JSON.parse(sent[0]!.body)).toEqual({
+				content: '# Notes\n\ntyped by hand',
+				kind: 'fact',
+				title: 'My notes'
+			});
+
+			await user.selectOptions(screen.getByTestId('settings-ingest-kind'), 'pdf');
+			expect(screen.getByTestId('settings-ingest-note').textContent).not.toMatch(/On this edition/);
+		} finally {
+			delete tauriWindow.__TAURI_INTERNALS__;
+		}
+	});
+
+	test('on_the_store_channel_a_text_over_the_proposal_cap_is_refused_and_never_cut', async () => {
+		channel = 'mas';
+		const user = userEvent.setup();
+		stubFetch(async () => jsonResponse({ id: 5, status: 'pending' }));
+		tauriWindow.__TAURI_INTERNALS__ = {};
+		try {
+			render(IngestSection);
+			setValue('settings-ingest-text', 'x'.repeat(10_001));
+			await user.click(screen.getByTestId('settings-ingest-submit'));
+			const refusal = await screen.findByTestId('settings-ingest-refusal');
+			expect(refusal.textContent).toContain('10 kB');
+			expect(fetchState.calls).toBe(0);
+		} finally {
+			delete tauriWindow.__TAURI_INTERNALS__;
+		}
 	});
 
 	test('a_named_400_refusal_carries_the_kernel_message', async () => {
@@ -288,12 +371,14 @@ describe('the ingest surface', () => {
 	test('the_section_reaches_the_kernel_only_through_the_typed_contract', () => {
 		const code = codeOf(componentSource);
 		// The one-wire law (D5): no raw fetch, no hand-named endpoint, no
-		// invoke — the three doors ride `#lib/api/ingest.js` and nothing else.
+		// invoke — the three doors ride `#lib/api/ingest.js`, and the store
+		// edition's review door rides `#lib/api/propose.js`, and nothing else.
 		expect(code.includes('fetch(')).toBe(false);
 		expect(code.includes('/ingest/')).toBe(false);
 		expect(code.includes('invoke')).toBe(false);
 		expect(code.includes('ingestMemory')).toBe(true);
 		expect(code.includes('ingestMarkdown')).toBe(true);
 		expect(code.includes('ingestDocument')).toBe(true);
+		expect(code.includes('proposeMemory')).toBe(true);
 	});
 });

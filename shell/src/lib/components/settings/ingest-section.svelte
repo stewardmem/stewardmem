@@ -4,13 +4,15 @@
 	// kernel serves everywhere (`/ingest/memory`, `/ingest/markdown`,
 	// `/ingest/document`). The write posture is the KERNEL's, not this
 	// form's: under review the kernel answers 202 with proposals and the
-	// section says exactly that, never "stored".
+	// section says exactly that, never "stored". On the store edition text
+	// typed here is always a proposal (`#lib/api/propose.js`).
 	//
 	// The typed contract (`#lib/api/ingest.js`) makes the two success arms
 	// distinct and refuses to call a 202 a landing, so this markup only
 	// renders what the outcome union names: landed, proposed, refused,
 	// offline, malformed. HTTP routes, both channels: the form is NOT gated
 	// on the Tauri runtime; a dead kernel is `offline`, honestly.
+	import { onMount } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { NOT_READY, notReady } from '#lib/shell/search-model.svelte.js';
 	import {
@@ -21,6 +23,8 @@
 		ingestMemory,
 		type IngestOutcome
 	} from '#lib/api/ingest.js';
+	import { buildChannel, type BuildChannel } from '#lib/api/channel.js';
+	import { PROPOSAL_CONTENT_MAX, proposeMemory, type ProposeOutcome } from '#lib/api/propose.js';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
 	import type { WireFault } from '#lib/api/client.js';
 
@@ -42,6 +46,13 @@
 	let pdfData = $state('');
 	let outcome = $state<SectionOutcome | null>(null);
 	let busy = $state(false);
+	let channel = $state<BuildChannel | null>(null);
+
+	const edition = buildChannel();
+
+	onMount(async () => {
+		channel = await edition;
+	});
 
 	function utf8Bytes(text: string): number {
 		return new TextEncoder().encode(text).length;
@@ -127,15 +138,40 @@
 		}
 	}
 
-	async function submitMemory(): Promise<void> {
-		if (busy) return;
-		if (utf8Bytes(memoryText) > INGEST_MAX_BYTES) {
-			refuse(m['settings.ingest.tooLarge']({ limit: formatLimit(INGEST_MAX_BYTES) }));
+	function proposalSection(result: ProposeOutcome): SectionOutcome {
+		switch (result.kind) {
+			case 'filed':
+				return { kind: 'proposed', text: m['settings.ingest.landed.review']() };
+			case 'refused':
+				return {
+					kind: 'refused',
+					text: refusedLine('', null, result.status, result.status === null ? result.fault : null)
+				};
+			case 'notReady':
+				return { kind: 'refused', text: refusedLine('', NOT_READY, null, null) };
+			default:
+				return toSection(result, () => '');
+		}
+	}
+
+	async function propose(text: string, title = ''): Promise<void> {
+		if ([...text].length > PROPOSAL_CONTENT_MAX) {
+			refuse(m['settings.ingest.tooLarge']({ limit: formatLimit(PROPOSAL_CONTENT_MAX) }));
 			return;
 		}
+		outcome = proposalSection(await proposeMemory(text, 'fact', title));
+	}
+
+	async function submitMemory(): Promise<void> {
+		if (busy) return;
 		busy = true;
 		outcome = null;
 		try {
+			if ((await edition) === 'mas') return await propose(memoryText);
+			if (utf8Bytes(memoryText) > INGEST_MAX_BYTES) {
+				refuse(m['settings.ingest.tooLarge']({ limit: formatLimit(INGEST_MAX_BYTES) }));
+				return;
+			}
 			const result = await ingestMemory(memoryText);
 			outcome = toSection(result, (detail) =>
 				detail.status === 'unchanged'
@@ -153,14 +189,15 @@
 
 	async function submitMarkdown(): Promise<void> {
 		if (busy) return;
-		if (utf8Bytes(markdownText) > MARKDOWN_CONTENT_MAX) {
-			refuse(m['settings.ingest.tooLarge']({ limit: formatLimit(MARKDOWN_CONTENT_MAX) }));
-			return;
-		}
 		busy = true;
 		outcome = null;
 		try {
 			const title = markdownTitle.trim();
+			if ((await edition) === 'mas') return await propose(markdownText, title);
+			if (utf8Bytes(markdownText) > MARKDOWN_CONTENT_MAX) {
+				refuse(m['settings.ingest.tooLarge']({ limit: formatLimit(MARKDOWN_CONTENT_MAX) }));
+				return;
+			}
 			const result = await ingestMarkdown({
 				content: markdownText,
 				...(title !== '' ? { title } : {})
@@ -227,7 +264,11 @@
 <div class="grid gap-2" data-testid="settings-ingest">
 	<h3 class="text-sm font-semibold">{m['settings.ingest.heading']()}</h3>
 	<p class="text-xs text-muted-foreground">{m['settings.ingest.hint']()}</p>
-	<p class="text-xs text-muted-foreground">{m['settings.ingest.note']()}</p>
+	<p class="text-xs text-muted-foreground" data-testid="settings-ingest-note">
+		{channel === 'mas' && kind !== 'pdf'
+			? m['settings.ingest.note.review']()
+			: m['settings.ingest.note']()}
+	</p>
 
 	<label class="grid gap-1" for="ingest-kind">
 		<span class="text-sm">{m['settings.ingest.kind.label']()}</span>

@@ -290,7 +290,7 @@ program outside a StewardMem bundle as before; an install over a loaded
 agent applies it instead of rewriting the file silently. This is how an
 installed service picks up a key a newer app adds, at the app's next launch.
 
-The service and the app's own kernel get the same ten environment keys.
+The service and the app's own kernel get the same eleven environment keys.
 The ninth, added on purpose, is `BRAIN_CAPACITY_TARGET=desktop`: without it
 the kernel runs the small-device envelope (10,000 documents, a 512 MiB
 database, a 512 MiB memory watchdog), refuses writes past it with 507 and
@@ -299,7 +299,11 @@ in the VM). The desktop envelope is 50,000 documents, 2 GiB and 1,024 MiB.
 The tenth is `BRAIN_PROOF_KEY_FILE`, described under **Who gets the
 credential**. An installed service whose plist lacks it, or whose key file is
 missing or readable by others, gets a new key and one reload at the app's
-next launch.
+next launch. The eleventh is `BRAIN_UMP_KEY_DIR`, the `ump` folder inside that
+kernel's own store folder. The app's kernels no longer read an operator key
+made by hand in `~/.config/brain-server/ump`. To sign with a key of your own,
+make one in the new folder with `brain ump keygen --dir <store folder>/ump`,
+then restart the kernel.
 
 Each run mode keeps its own store (`kernel/` for the app's own kernel,
 `service/` for the background service), and grants live in the store. The

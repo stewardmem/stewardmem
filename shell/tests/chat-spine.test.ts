@@ -1377,7 +1377,11 @@ describe('the envelope law', () => {
 		// after it says whether the row changed or left, 4 keys × five locales
 		// → 1_897_615 (+779), measured on two builds. Named act, midpoint
 		// moves.
-		const R0_BASELINE = 1_897_615;
+		// 2026-12-27, text typed by hand waits in Review on the store edition:
+		// the form files a proposal there and says so, 2 keys × five locales
+		// → 1_898_170 (+555), measured on two builds. Named act, midpoint
+		// moves.
+		const R0_BASELINE = 1_898_170;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),
