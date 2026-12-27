@@ -144,11 +144,12 @@ export type SpineEvent =
 	| ({ kind: 'route' } & SpineRoute);
 
 /**
- * The kernel's route outcome (the coding path in one conversation): the
- * message asked for a change to a registered project, so the memory route
- * answered ONE `route` frame instead of a memory answer, and ended. Terminal
- * like `final`/`error`. `coding` carries what the run starts with; `ask`
- * the projects the message is between; `unregistered` the path named back.
+ * The kernel's route outcome (every path in one conversation): the message
+ * did not go to memory, so the memory route answered ONE `route` frame
+ * instead of a memory answer, and ended. Terminal like `final`/`error`.
+ * `coding` carries what the run starts with; `ask` the projects the message
+ * is between; `interview` is a problem to work through, which the kernel
+ * does not open yet; `unregistered` the path named back.
  * `message` is the kernel's sentence (English); the page renders its own
  * localized line from the structured fields.
  */
@@ -160,6 +161,7 @@ export type SpineRoute =
 			readonly objective: string;
 			readonly message: string;
 	  }
+	| { readonly path: 'interview'; readonly objective: string; readonly message: string }
 	| { readonly path: 'unregistered'; readonly named: string; readonly message: string };
 
 function parseRoute(record: Record<string, unknown>): SpineRoute | null {
@@ -183,6 +185,11 @@ function parseRoute(record: Record<string, unknown>): SpineRoute | null {
 				return null;
 			}
 			return { path: 'ask', candidates: candidates as string[], objective, message };
+		}
+		case 'interview': {
+			const objective = record['objective'];
+			if (typeof objective !== 'string') return null;
+			return { path: 'interview', objective, message };
 		}
 		case 'unregistered': {
 			const named = record['named'];

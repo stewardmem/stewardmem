@@ -113,6 +113,17 @@ describe('the route frame on the memory turn', () => {
 		expect(run.seen.errors.map((e) => e.code)).toEqual(['contract_violation']);
 	});
 
+	test('an_interview_reaches_onRoute', async () => {
+		const { turnSpine } = await import('../src/lib/chat/spine');
+		const interview = { path: 'interview', objective: 'the kettle broke', message: 'a problem' };
+		const extra = { worktype: null, tier_ceiling: 'local_model', budget: { output_tokens: 192, seconds: 300 } };
+		responder = async () => sseResponse([frame('route', { ...interview, ...extra })]);
+		const { seen, handlers } = memoryHandlers(true);
+		await turnSpine({ message: 'the kettle broke' }, handlers).done;
+		expect(seen.routes).toEqual([interview]);
+		expect(seen.errors).toEqual([]);
+	});
+
 	test('a_consumer_without_onRoute_sees_a_named_error', async () => {
 		const { turnSpine } = await import('../src/lib/chat/spine');
 		responder = async () => sseResponse([frame('route', CODING_ROUTE)]);

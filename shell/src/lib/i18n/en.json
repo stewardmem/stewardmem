@@ -568,6 +568,7 @@
   "chat.support.degraded": "The memory evidence was degraded: treat this answer with care.",
   "chat.coding.route_coding": "This asks for a change to {project}. I will work on a copy of it; nothing in your files changes until you approve.",
   "chat.coding.route_ask": "Should I change files in one of these projects, or answer from memory?",
+  "chat.coding.route_interview": "This is a problem to work through with questions. This version cannot do that yet, so nothing was started.",
   "chat.coding.route_unregistered": "{named} is not a registered project, so I will not touch it.",
   "chat.coding.use_project": "Change {project}",
   "chat.coding.answer_from_memory": "Answer from memory instead",

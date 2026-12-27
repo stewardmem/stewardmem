@@ -568,6 +568,7 @@
   "chat.support.degraded": "Het geheugenbewijs was verminderd: behandel dit antwoord met zorg.",
   "chat.coding.route_coding": "Dit vraagt om een wijziging in {project}. Ik werk op een kopie; er verandert niets in je bestanden tot je akkoord geeft.",
   "chat.coding.route_ask": "Zal ik bestanden in een van deze projecten wijzigen, of uit het geheugen antwoorden?",
+  "chat.coding.route_interview": "Dit is een probleem om met vragen uit te zoeken. Dat kan deze versie nog niet, dus er is niets gestart.",
   "chat.coding.route_unregistered": "{named} is geen geregistreerd project, dus ik raak het niet aan.",
   "chat.coding.use_project": "{project} wijzigen",
   "chat.coding.answer_from_memory": "Liever uit het geheugen antwoorden",

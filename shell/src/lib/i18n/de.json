@@ -568,6 +568,7 @@
   "chat.support.degraded": "Die Memory-Evidenz war beeinträchtigt: behandeln Sie diese Antwort mit Vorsicht.",
   "chat.coding.route_coding": "Das ist eine Änderung an {project}. Ich arbeite an einer Kopie; in Ihren Dateien ändert sich nichts, bis Sie zustimmen.",
   "chat.coding.route_ask": "Soll ich Dateien in einem dieser Projekte ändern oder aus dem Gedächtnis antworten?",
+  "chat.coding.route_interview": "Das ist ein Problem, das sich mit Fragen klären lässt. Das kann diese Version noch nicht, daher wurde nichts gestartet.",
   "chat.coding.route_unregistered": "{named} ist kein registriertes Projekt, daher fasse ich es nicht an.",
   "chat.coding.use_project": "{project} ändern",
   "chat.coding.answer_from_memory": "Stattdessen aus dem Gedächtnis antworten",

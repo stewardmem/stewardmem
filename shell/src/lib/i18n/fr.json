@@ -568,6 +568,7 @@
   "chat.support.degraded": "La preuve en mémoire était dégradée : traitez cette réponse avec prudence.",
   "chat.coding.route_coding": "Ceci demande une modification de {project}. Je travaille sur une copie ; rien ne change dans vos fichiers avant votre accord.",
   "chat.coding.route_ask": "Dois-je modifier des fichiers dans l'un de ces projets, ou répondre depuis la mémoire ?",
+  "chat.coding.route_interview": "C'est un problème à examiner avec des questions. Cette version ne sait pas encore le faire, rien n'a donc été lancé.",
   "chat.coding.route_unregistered": "{named} n'est pas un projet enregistré, je n'y toucherai donc pas.",
   "chat.coding.use_project": "Modifier {project}",
   "chat.coding.answer_from_memory": "Répondre depuis la mémoire",
