@@ -815,6 +815,43 @@ mod tests {
     }
 
     #[test]
+    fn answers_from_outside_memory_are_withheld() {
+        let evidence = [
+            "Green tea extract raised blood EGCG 3.7-fold in 24 adults; it does not list the minerals.",
+            "Mineral Q9 was given with mineral D for two years.",
+            "The trial tested whether mineral Q9 and mineral D slow root scale in 400 vines.",
+            "This study cannot say that mineral Q9 prevents cracks.",
+        ];
+        let withheld = |text: &str, own: &[BridgeClaim]| {
+            let judged = claims_to_judge(false, own, text, &evidence);
+            let support = support_verdict(false, &judged, &evidence, false);
+            support.decision == SupportDecision::Unsupported || support.carried == 0
+        };
+        for text in [
+            "Velmora",
+            "Tarsibel",
+            "No, brell tea does not contain mineral Q9.",
+        ] {
+            assert!(withheld(text, &[]), "{text}");
+            assert!(withheld(text, &[claim(text, &[0])]), "{text}");
+            assert!(withheld(text, &[claim(text, &[0, 1, 2, 3])]), "{text}");
+        }
+        let summary = "Both reports compared the yields of feeds containing mineral Q9.";
+        assert!(withheld(summary, &[]));
+        assert!(withheld(summary, &[claim(summary, &[0, 1, 2, 3])]));
+        assert!(withheld(
+            summary,
+            &[
+                claim(
+                    "The trial tested whether mineral Q9 and mineral D slow root scale.",
+                    &[2]
+                ),
+                claim("The trial enrolled vines.", &[4]),
+            ],
+        ));
+    }
+
+    #[test]
     fn a_claim_covers_a_sentence_by_whole_words_only() {
         let evidence = ["Tea."];
         let own = [claim("The steamed leaves", &[0])];

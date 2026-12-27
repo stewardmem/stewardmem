@@ -366,6 +366,18 @@ describe('CG-02 W-4 — the trust tier rides the citation chain', () => {
 	});
 });
 
+test('an_answer_from_outside_memory_is_withheld', () => {
+	const recorded = [
+		['Velmora', 'partial', 0],
+		['Tarsibel', 'partial', 0],
+		['No, brell tea does not contain mineral Q9.', 'partial', 0],
+		['Both reports compared the yields of feeds containing mineral Q9.', 'unsupported', 1]
+	] as const;
+	for (const [answer, support, carried] of recorded) {
+		expect(isUnbacked(support, carried), answer).toBe(true);
+	}
+});
+
 test('an_unsupported_turn_is_not_shown_as_an_answer', () => {
 	expect(isUnbacked('unsupported', 2), 'a fabricated citation outranks what is carried').toBe(true);
 	expect(isUnbacked('unsupported', null), 'a stored turn has its verdict and no counts').toBe(true);
