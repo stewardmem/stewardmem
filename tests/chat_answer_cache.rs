@@ -47,6 +47,16 @@ fn final_of(events: &[(String, serde_json::Value)]) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+fn decision_of(events: &[(String, serde_json::Value)]) -> String {
+    events
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "support")
+        .and_then(|(_, data)| data["decision"].as_str())
+        .expect("a support verdict")
+        .to_owned()
+}
+
 async fn post_turn(
     state: Arc<brain_server::AppState>,
     session: &str,
@@ -218,7 +228,12 @@ async fn the_identical_repeat_turn_is_served_with_zero_decode() {
     );
 
     // A DIFFERENT prompt is a MISS (a different message decodes again).
-    let turn3 = post_turn(state.clone(), "cache-b", "Why is vitamin D fat-soluble?").await;
+    let turn3 = post_turn(
+        state.clone(),
+        "cache-c",
+        "Where in the body is vitamin D3 produced?",
+    )
+    .await;
     let final3 = final_of(&turn3);
     assert_eq!(
         final3["tier"].as_str(),
@@ -229,5 +244,15 @@ async fn the_identical_repeat_turn_is_served_with_zero_decode() {
         final3["outputTokens"].as_i64().unwrap_or_default() > 0,
         "a different prompt is not served from the cache"
     );
+    assert_ne!(decision_of(&turn3), "unsupported", "{final3}");
     assert_eq!(state.chat_answer_cache.len(), 2, "the new prompt stored");
+
+    let turn4 = post_turn(state.clone(), "cache-d", "Why is vitamin D fat-soluble?").await;
+    let kept = usize::from(decision_of(&turn4) != "unsupported");
+    assert_eq!(
+        state.chat_answer_cache.len(),
+        2 + kept,
+        "an unsupported answer is not stored: {}",
+        final_of(&turn4)
+    );
 }
