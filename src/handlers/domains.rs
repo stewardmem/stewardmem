@@ -301,7 +301,7 @@ pub async fn delete_domain(
         // Transaction for atomicity: every delete either all-succeeds or all-rolls-back.
         // VACUUM cannot run inside a tx, so we run it after commit.
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("tx begin failed: {e}")))?;
         crate::service::domains_admin::delete_domain_data(&tx, &name, multi_db, root.as_deref())?;
         tx.commit()

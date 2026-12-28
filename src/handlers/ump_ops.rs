@@ -844,7 +844,7 @@ pub async fn revise(
             let _news = news;
             let mut conn = pool.get().map_err(HandlerError::db_down)?;
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
             let now_utc = jiff::Timestamp::now()
                 .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
@@ -909,7 +909,7 @@ pub async fn forget(
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let id = resolve_row_id(&conn, &id_arg)?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
         let exists = crate::service::ump_ops::chunk_exists(&tx, id)
             .map_err(|e| HandlerError::internal(format!("existence check failed: {e}")))?;

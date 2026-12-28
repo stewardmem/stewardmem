@@ -98,7 +98,7 @@ pub async fn register_client(
             .map_err(super::map_domain_error)?;
         let mut conn = st.pool.get().map_err(HandlerError::db_down)?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
         crate::service::register::scaffold_and_register(
             &tx,
@@ -830,7 +830,7 @@ pub async fn client_end(
             let outcome = {
                 let mut conn = domain_pool.get().map_err(HandlerError::db_down)?;
                 let tx = conn
-                    .transaction()
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| HandlerError::internal(e.to_string()))?;
                 let out = crate::service::register::termination_clause(
                     &tx,

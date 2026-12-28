@@ -25486,7 +25486,7 @@ mod r70_seams {
             .find("pool.get()")
             .expect("the closure takes a connection");
         let tx_at = closure
-            .find(".transaction()")
+            .find(".transaction_with_behavior(")
             .expect("the closure opens a tx");
 
         assert!(

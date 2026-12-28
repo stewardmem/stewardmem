@@ -908,7 +908,14 @@ pub fn egress_client_pinned_to(host: &str, addrs: &[SocketAddr]) -> reqwest::Cli
 /// Pop and return the oldest queued delivery (by `id`), deleting it. Returns
 /// `None` when the queue is empty. Used by the drain worker.
 fn drain_one(conn: &rusqlite::Connection) -> rusqlite::Result<Option<(String, String, String)>> {
-    let tx = conn.unchecked_transaction()?;
+    // The worker asks every two seconds, so an empty queue takes no write lock.
+    let queued: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM webhook_queue)", [], |r| {
+        r.get(0)
+    })?;
+    if !queued {
+        return Ok(None);
+    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let row: Option<(i64, String, String, String)> = tx
         .query_row(
             "SELECT id, kind, event, payload_hash FROM webhook_queue ORDER BY id ASC LIMIT 1",
@@ -989,6 +996,33 @@ mod tests {
         )
         .unwrap();
         Arc::new(pool)
+    }
+
+    /// The drain runs every two seconds: with nothing queued it must not ask
+    /// for the write lock, and with something queued it waits its turn.
+    #[test]
+    fn the_drain_waits_for_a_write_only_when_something_is_queued() {
+        crate::register_sqlite_vec::register_sqlite_vec();
+        let dir = tempfile::tempdir().expect("scratch");
+        let open = || rusqlite::Connection::open(dir.path().join("brain.db")).expect("a store");
+        let mut conn = open();
+        crate::migration::run_migration(&mut conn, 0).expect("migration");
+        let other = open();
+        other.execute_batch("BEGIN IMMEDIATE").expect("the lock");
+        assert_eq!(drain_one(&conn).expect("nothing to wait for"), None);
+        other
+            .execute_batch(
+                "INSERT INTO webhook_queue(kind, event, delivery_hash, payload_hash)
+                 VALUES ('gh', 'push', 'd', 'p'); COMMIT; BEGIN IMMEDIATE",
+            )
+            .expect("a delivery, then another write");
+        let writing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            other.execute_batch("COMMIT")
+        });
+        let drained = drain_one(&conn).expect("the drain waits");
+        writing.join().expect("joined").expect("the other write");
+        assert_eq!(drained, Some(("gh".into(), "push".into(), "p".into())));
     }
 
     #[test]

@@ -165,7 +165,7 @@ pub(crate) fn purge_targets(
             tracing::warn!("secure_delete=ON failed for purge: {e}");
         }
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let purged = run_in_tx(&tx, ids, owner, now)?;
     tx.commit()
         .map_err(|e| LifecyclePurgeError::Database(format!("commit failed: {e}")))?;

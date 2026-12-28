@@ -1047,7 +1047,9 @@ async fn land_signal(state: Arc<AppState>, text: String, id: String) -> Response
                     };
                     let sanitized = crate::gate::sanitize_read(&message, false, &None);
                     let payload_json = serde_json::json!({"message": sanitized}).to_string();
-                    let tx = conn.transaction().map_err(|e| format!("{e}"))?;
+                    let tx = conn
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                        .map_err(|e| format!("{e}"))?;
                     crate::workflow::outbox::enqueue_steering_tx(
                         &tx,
                         run_id,
@@ -1540,6 +1542,25 @@ mod valet_tests {
         let res = receive_signal(&state, &headers, &body).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(steering_rows(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_signal_message_waits_for_a_write_that_is_under_way() {
+        let (dir, state) = test_state();
+        let run = seed_run(&state);
+        let other = rusqlite::Connection::open(dir.path().join("brain.db")).expect("the store");
+        other.execute_batch("BEGIN IMMEDIATE").expect("the lock");
+        let writing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            other.execute_batch("COMMIT")
+        });
+        let text = format!("[case {run}] try the pump");
+        let res = land_signal(Arc::clone(&state), text, "sig-w".into()).await;
+        writing.join().expect("joined").expect("the other write");
+        assert_eq!(res.status(), StatusCode::OK);
+        let conn = state.pool.get().expect("conn");
+        let steering = crate::workflow::outbox::steering_inbox(&conn, run, 0).expect("read");
+        assert_eq!(steering.len(), 1);
     }
 
     #[tokio::test]

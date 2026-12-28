@@ -100,7 +100,7 @@ pub async fn reconcile(
     let report = tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
         let mut conn = state.pool.get().map_err(HandlerError::db_down)?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("transaction failed: {e}")))?;
         // preflight the to-be-swept set inside the
         // same tx — if ANY chunk a reconcile would retire is under an active
@@ -163,7 +163,7 @@ pub async fn delete_source(
     let deleted = tokio::task::spawn_blocking(move || -> Result<bool, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("transaction failed: {e}")))?;
         // a source with any active-held chunk
         // refuses deletion (all-or-nothing, matching `/purge`). The operator

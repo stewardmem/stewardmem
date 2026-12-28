@@ -71,7 +71,7 @@ pub(crate) async fn post_legal_hold_for_domain(
         tokio::task::spawn_blocking(move || -> Result<(usize, Vec<i64>), HandlerError> {
             let mut conn = pool_for.get().map_err(HandlerError::db_down)?;
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
             // Existence check inside the same tx as the inserts: an id deleted
             // between check + write is impossible, an unknown id refuses the
@@ -143,7 +143,7 @@ pub async fn release_legal_hold(
         move || -> Result<Option<crate::legal_hold::LegalHoldRow>, HandlerError> {
             let mut conn = pool_for.get().map_err(HandlerError::db_down)?;
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
             let now = jiff::Timestamp::now().as_second();
             let hold = crate::legal_hold::release(&tx, id, now)?;
