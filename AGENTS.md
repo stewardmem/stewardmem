@@ -1,6 +1,6 @@
 # brain-server — agent instructions
 
-**Release:** v1.29.56 (2026-12-16) · notes in `CHANGELOG.md` §[1.29.56].
+**Release:** v1.29.57 (2026-12-28) · notes in `CHANGELOG.md` §[1.29.57].
 Round history is `docs/AGENTS_HISTORY.md` (append-only, load on demand).
 New rounds are appended there — not here.
 
@@ -48,7 +48,7 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 ## Open commitments
 
 - **loops-harden-release (2026-12-07)**: every agent loop hardened and
-  released as v1.29.52 (tag local, not pushed). Left for the operator,
+  released as v1.29.52 (public since 2026-12-09). Left for the operator,
   with reasons in `CHANGELOG.md` §[1.29.52] and the round record: the
   case recheck shows every hypothesis as confirmed (no status field);
   an untouched expired change set is never swept (expiry is lazy); the
@@ -59,6 +59,7 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   refused by the secret tripwire, as all loop input is. Not verified here: the real AFM bridge and a real gjc run
   under the new sandbox profile.
 - **v1.29.49** — the claim gate should also scan the newest changelog section.
+  It still starts at an older entry, so §[1.29.57] was written unscanned.
 - **chat-truth-contract (2026-12-06)**: the coding path is wired end
   to end (route, run, approval before the first write, the shell
   block), pinned against a stub engine.
@@ -68,7 +69,9 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   Open: the product does not launch the coding engine; the classifier
   is unmeasured; T3 reopens only
   if the chat default moves to an MLX tier; the span matcher's six-word
-  floor.
+  floor. Since 2026-12-27 the verdict a person sees and the stored one can
+  differ: the quote guard lowers the shown verdict of a quote that turns what
+  memory says, and the stored one still follows the six-word span alone.
 - **SI0 CLOSED (2026-11-29); SI1+SI2 LANDED (2026-11-30); SI3–SI6
   RE-PLANNING-PENDING** — si1: the bench runner computes (`brain
   scaffold-bench`), the route records (`POST /workflow/scaffolds/
@@ -115,27 +118,3 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
 Per-release detail: `CHANGELOG.md` §[version]. Per-round detail:
 `docs/AGENTS_HISTORY.md` (load on demand). Nothing older than the open
 commitments above is kept here.
->
-> **THE 18-KV TAG-ERA RE-POINT (2026-12-16):** the watch caught the cut —
-> `3.33.0` = `ca661dc6885f8603e911746838b60d312439a368` is the newest tag
-> (#648 closed 27/27; the maintainer cut it the week he committed to on
-> #797). The adoption's return-to-tags law executed: `Package.swift:81`
-> `from: "3.33.0"`, the stamps name the release; the snapshot→tag delta is
-> **17 commits, fast-forward only** (nothing measured on was revised away);
-> the resolved diff disclosed (sibling 0.33.0 unchanged, swift-jinja
-> 3.0.0→3.3.0, the floor holds, transformers unchanged). The tag-era S0
-> landed BEFORE any matrix run (`docs/REKRA_PLAN_PREREGISTRATION_2026-12-16.md`:
-> weights pin three-way fetch agreement — zero drift in a month; the
-> arithmetic's third derivation agreeing; THE DECEMBER AMENDMENTS as the
-> preregistered conscious moves: the kill-arm re-pointed to the
-> 9B-heretic-5bit battery tier, the 8B leaves the rotation but stays in the
-> registry AND the measured set, AFM-first already the kernel default, the
-> uncensored MLX fallback flip recorded as a battery-gated named act, and
-> the measurement law superseded — the tag-era matrix IS the measurement of
-> record). The conscious pin move, third iteration (3.32.3 → main-63529075
-> → 3.33.0): kv_ratchet_pins 8/8. Gates: swift build ZERO ERRORS (110 s
-> fresh resolve), swift test **52/52** in 14 suites (plan 19's thinking-
-> budget seam carried through the re-point untouched), census/badges
-> untouched (no Rust surface). The GPU acts (B0's battery + the C-6
-> re-probe + the MTP ≥40% measurement + the KV matrix per the unchanged
-> bump prompt §0→S4) schedule on the operator's go.

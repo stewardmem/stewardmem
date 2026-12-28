@@ -16966,3 +16966,53 @@ Left open:
 - The Mac app looks for the store of a credential file from an earlier build
   only in its own folder. When the service keeps its store elsewhere, the file
   is deleted and the credential stays in that store's roster, unused.
+
+## 2026-12-16: the 18-KV tag-era re-point
+
+Moved here from `AGENTS.md` on 2026-12-28, unchanged.
+
+The watch caught the cut —
+`3.33.0` = `ca661dc6885f8603e911746838b60d312439a368` is the newest tag
+(#648 closed 27/27; the maintainer cut it the week he committed to on
+#797). The adoption's return-to-tags law executed: `Package.swift:81`
+`from: "3.33.0"`, the stamps name the release; the snapshot→tag delta is
+**17 commits, fast-forward only** (nothing measured on was revised away);
+the resolved diff disclosed (sibling 0.33.0 unchanged, swift-jinja
+3.0.0→3.3.0, the floor holds, transformers unchanged). The tag-era S0
+landed BEFORE any matrix run (`docs/REKRA_PLAN_PREREGISTRATION_2026-12-16.md`:
+weights pin three-way fetch agreement — zero drift in a month; the
+arithmetic's third derivation agreeing; THE DECEMBER AMENDMENTS as the
+preregistered conscious moves: the kill-arm re-pointed to the
+9B-heretic-5bit battery tier, the 8B leaves the rotation but stays in the
+registry AND the measured set, AFM-first already the kernel default, the
+uncensored MLX fallback flip recorded as a battery-gated named act, and
+the measurement law superseded — the tag-era matrix IS the measurement of
+record). The conscious pin move, third iteration (3.32.3 → main-63529075
+→ 3.33.0): kv_ratchet_pins 8/8. Gates: swift build ZERO ERRORS (110 s
+fresh resolve), swift test **52/52** in 14 suites (plan 19's thinking-
+budget seam carried through the re-point untouched), census/badges
+untouched (no Rust surface). The GPU acts (B0's battery + the C-6
+re-probe + the MTP ≥40% measurement + the KV matrix per the unchanged
+bump prompt §0→S4) schedule on the operator's go.
+
+## 2026-12-28: v1.29.57 prepared
+
+`main` at `41ccf4ff`, 375 commits and their merges since v1.29.56, plus one
+line of `openapi.yaml`: `POST /ingest/proposal` names the `source_prompt` it
+already accepted. No crate the ranker depends on moved in `Cargo.lock`, so
+the canary was not owed. Apple's macOS notes were last read on 2026-12-24;
+a tag after 2026-12-31 needs them read again.
+
+- `CHANGELOG.md`: the round of 2026-12-23 had been pasted into the opening
+  paragraph, at the first place that says `## [Unreleased]`. It has its own
+  section now. Add a round below the paragraph, never by replacing that text.
+- The macOS 27 work, the Review and answer rounds, the interview, the owner and
+  domain checks and the front door had no round section. The release section
+  names their commits.
+- Two old reds came to light and are fixed here: a lint that is new in Rust 1.101
+  (`src/bin/cascade_bench.rs`), and a line number in
+  `tests/external_claim_pins.rs` that had moved on 2026-12-25. The claim test
+  runs only beside the private repo, so the public matrix does not see it.
+
+Not witnessed: Siri by voice in a built app, Talk with a real microphone, and
+the public matrix, which runs on the tag.

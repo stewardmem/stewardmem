@@ -7,22 +7,234 @@ are consistent at that tag.
 **TWO LAYERS, and the headings say which is which.** A RELEASED version's
 section (`## [1.29.28]`) carries the PUBLISHED notes — a `### Release notes`
 block of user-facing bullets, which is what the release page shows. A section
-titled `## [Unreleased] — 2026-12-23 — the Mac installer works on a fresh clone
-
-- **The bug.** `scripts/install-service.sh` stopped before installing anything
-  unless the machine could also build the desktop app, and it asked for a
-  launchd job that a new machine does not have.
-- **The fix.** The app is built only where its gjc build or a `gajae-code`
-  checkout is present (`BRAIN_DESKTOP_APP=1` or `0` decides it by hand). A
-  missing launchd job is written; an existing one is edited as before. Run
-  `pnpm install` in `shell/` first. A first install waits up to 30 minutes for
-  the model downloads.
-
-## [Unreleased]` that sits BELOW a released version is that round's
+titled `## [Unreleased]` that sits BELOW a released version is that round's
 ENGINEERING RECORD: what was built, which drills ran, and what the tree
 measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
+
+## [1.29.57] — 2026-12-28 — Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that say when memory does not back them
+
+The Mac app now works with Siri, Shortcuts, Spotlight and the menu bar, and
+lists every folder it can read. Chat says so when your memory does not back an
+answer. Deleting a document or a person no longer takes away what somebody else
+also sent, and a security round covered the whole server.
+
+**Before you upgrade.** Make a backup: an older version cannot open the store
+once this one has upgraded it. Every file in
+`~/.config/brain-server/connectors/` has to be `-rw-------` and must not be
+empty. Some pending approvals ask for a fresh review. `brain key prune` now
+deletes the private half of every signing key but the newest.
+
+### Release notes
+
+**New**
+
+- **Siri, Shortcuts and Spotlight.** Find, open and save notes from Shortcuts
+  and Siri, in the app's five languages. Spotlight finds records by title, topic
+  and date. A saved note waits in Review. The text of your records stays out of
+  Spotlight and out of spoken answers until you turn that on.
+- **Folders you pick yourself.** The app imports from a folder, or changes one,
+  only after you picked it. The OpenClaw import adds its own workspace folder the
+  first time you use it. Settings lists every folder, with a Remove button. The
+  direct download can also import a whole folder.
+- **A copy of your records as files** (direct download). Markdown files in a
+  folder you choose, kept up to date. Any app that may read the folder can read
+  them.
+- **See what StewardMem is doing.** Imports, reindexes and coding runs show
+  their progress in the app and in the menu bar, and a coding run can be
+  cancelled. On macOS 27.3 or later a running job is a Live Activity.
+- **Talk, Dictate and side chats.** Speak with StewardMem on macOS 27, dictate a
+  question, or ask about one answer without changing the main chat.
+- **Appearance settings.** Light or dark, a theme, the font and the text size.
+- **`stewardmem://` links** open a record, a search or a page of Settings.
+
+**Improvements**
+
+- **An answer your memory does not back is no longer shown as one.** Every
+  sentence is checked against what was found, and a sentence that turns "not" or
+  "before" around does not count as backed.
+- **The same question asked twice in one chat gets a fresh answer.** A kept
+  answer belongs to one person and one whole chat.
+- **Text you type into Add knowledge waits in Review** in the App Store edition,
+  and wherever the app cannot tell which edition it is.
+- **Every chat message is on record before a model sees it**, as a fingerprint
+  and never as text. If the record cannot be written, StewardMem says so and asks
+  no model. Send the message again.
+- **An answer says when it is not known where it was made**, and no longer claims
+  that it was made on your device.
+- **The search model is downloaded only after you say yes.** The app says what
+  it downloads, how large it is and from where.
+- **The Mac app follows the system's look**, and every text a page shows comes in
+  all five languages.
+- **Review stays honest.** A text that changed elsewhere is not approved unread,
+  and the first of two approvals says it waits for the second.
+
+**Bug fixes**
+
+- **Deleting one document or person keeps what somebody else also sent**, text
+  and graph links alike. A PDF you deleted can be sent again.
+- **Erasing a person takes their own chats, work entries, targets and
+  check-ins.** Run an earlier erasure again to remove what it left behind.
+- **A leftover search vector no longer blocks every new text**, and a store with
+  a corrected link starts again.
+- **Records marked not exportable stay out of `/export` and parcels.**
+- **Long scans and long PDFs** no longer fail in the document helper.
+- **Closing the page or pressing Stop ends a running answer.**
+- **A failed update check says what went wrong.**
+- **Expired and quarantined articles** cannot be approved or published, and the
+  public site leaves them out.
+- **The Mac installer works on a fresh clone**, and the Docker image
+  builds again.
+- **`brain` opens only the store it was told to use**, and an unknown flag no
+  longer starts the server.
+- **Two backups at the same moment** no longer break each other.
+
+**Security fixes**
+
+- **Two people who use the same chat name no longer share a chat.** Chats two
+  people already shared stay with the person who used the name first.
+- **A stored decision run opens only to someone who may read its domain**, and a
+  console command acts only on cases of the console's own domain.
+- **A server without a token refuses a web page from another site.** An empty
+  token setting now stops the start.
+- **Hidden links, tags and markers** no longer slip through in text shown to a
+  model or a browser, and more phone numbers and addresses are masked.
+- **Revoking a token ends its whole refresh family**, and a retired key can no
+  longer sign.
+- **An import is checked before it is used**, and a store's own schema is not
+  trusted.
+- **The app checks the signature of each bundled program before it runs**, and
+  programs the server starts no longer inherit its credentials.
+- **The release build stops on arithmetic overflow again.** Releases 1.29.38 to
+  1.29.56 did not have this.
+
+### Known limits
+
+- When the model declines to answer, the answer is not marked as a decline yet.
+- StewardMem does not check first whether your records cover a question, and it
+  does not yet answer with a passage from them, word for word, without a model.
+- A sentence that swaps who did what can still read as backed.
+- An answer that your memory does back can still read "Partly grounded". That
+  happened with 2 of 21 recorded answers and 3 of 21 fresh ones.
+- Review does not show yet which question a waiting text came from
+  (`source_prompt`).
+- The interview has no page yet, and three of its views and the page limits of
+  its lists are not built.
+- What the care edition answers when no model runs on the organisation's own host
+  is not decided.
+- Erasing a chat does not clear the model helper's live copy: a new chat under the
+  same name can continue it until the helper restarts.
+- How far the text of a chat message may go is recorded. Nothing enforces it yet.
+- While an approved coding change is being applied, a chat message can be refused.
+  Send it again.
+
+### Engineering record
+
+The rounds of 2026-12-17 to 2026-12-25 below carry their own detail. The macOS 27
+work, the Review and answer rounds, the interview, the owner and domain checks and
+the front door have no round section; the commits below and
+`docs/AGENTS_HISTORY.md` are their record.
+
+- **Wire.** Twelve new paths: `/proof`, `/chat/sessions/{session}/branch`,
+  `/ump/manifest`, `/ump/file/{id}`, `/jobs`, `/jobs/events`, `/jobs/{id}`,
+  `/jobs/{id}/cancel`, `/grants`, `/grants/{id}`, `/grants/{id}/report`,
+  `/coding/projects`. `POST /ingest/proposal` documents the `source_prompt` it
+  already accepted (`e4cba5e6`). `x-api-version` moves.
+- **Store.** Schema 1.32.38 to 1.32.44.
+- **The front door.** Every `POST /chat/turns` needs one audit row before a
+  model is asked. If it cannot be written, for example because the store stays
+  locked for more than five seconds, the turn ends with 503
+  `chat_route_unrecorded`. A turn whose text went to Apple's cloud, or perhaps
+  did, gets a second row; that one is best-effort. The `route` event carries
+  `worktype`, `tier_ceiling` and `budget`, and can name the path `interview`,
+  which this version does not open. The app tells its kernel its edition in
+  `BRAIN_EDITION` (`mas` or `direct`). The kernel also knows `care`, which no
+  app built here sends. The ceiling is recorded, not enforced.
+- **The interview** has its runtime and its crate in the kernel. Nothing in the
+  app opens one yet.
+- **The ranker canary is not owed.** `ort`, `fastembed`, `model2vec-rs` and
+  `rusqlite` did not move in `Cargo.lock`.
+- **Not witnessed.** Siri itself by voice in a built app, and Talk with a real
+  microphone.
+
+Every commit in `v1.29.56..` this cut:
+
+- Security round over the whole server: `2d542861`, `fb6f5046`.
+- Security audit of the deployment files: `3a5fac9a`, `8a920787`, `651e8e2b`,
+  `07d135ee`, `852ac17f`, `3bac569f`, `1b681df5`.
+- MLX engine pin: `1ce55ca5`, `9bc0a30d`, `a1ec8174`, `1e38176a`.
+- Withdrawals and erasures: `15c9b720`, `47bdb25e`, `228ccefa`, `b71a4dc9`,
+  `859361ae`, `c274e7dd`, `436328cb`, `6e1635f3`, `d20936ee`, `f3e6a21c`,
+  `9d4ba1aa`, `7ae6a446`, `0de5200a`.
+- The interview (nothing in the app opens one yet): `b43975d5`, `4e04cf20`,
+  `ed23e018`, `03e268da`, `94f536e4`, `1969f235`, `86d3abc8`, `5ae0e2be`,
+  `1d458168`, `feeeb8a7`, `4ae531dd`, `bdd7a2c3`, `0184b137`, `73740d06`.
+- Owner and domain checks: `bbf5e0c4`, `0e74aa28`, `347a7455`, `af7b53ad`.
+- The front door: `d99ca8ee`, `11b6138d`, `b7d8ceaa`, `af018d45`, `43a26ea7`,
+  `1cc7cd82`, `88b3a164`, `1341d20e`, `ceef2249`, `a25c3317`, `7b36f2c8`,
+  `0a576e6c`, `c8dcc9df`, `821895cf`, `356becb1`, `1f38c74c`, `d1de141b`.
+- What a chat answer may claim: `b64a76fc`, `108d9f2f`, `0d92aebd`, `043c7d3b`,
+  `ae4d113b`, `e99dece6`, `d4b20be6`, `01be52ca`, `15364b91`, `9b9733b9`,
+  `949e1d0c`, `a3c2821a`, `2573287b`, `66f2c39b`, `75c1c82b`, `98a56b8f`,
+  `d6696a06`, `c7a5ff9a`, `a4313c8e`, `da8f527c`, `a4547bbb`, `0ee0cff8`.
+- Knowledge base and articles: `531e90c5`, `2921824b`, `7504f49f`, `1968ca0e`,
+  `7b9aa1d6`, `018970a0`, `cacf3695`, `c72e649d`, `99fcb0c6`.
+- Review and approval: `90a74837`, `4d3a950f`, `62271000`, `4bbc5700`,
+  `3aad3898`, `41c29783`, `9992c014`, `f6b61261`, `f602b063`, `d8492f54`,
+  `be71bb53`, `15c9c0de`, `7bf75143`, `43df8886`, `33273626`, `7ffbb501`,
+  `d3b37211`.
+- Jobs and Live Activities: `e4c3ea56`, `9d6b861c`, `b1e68912`, `a7c66e1f`,
+  `feb071d1`, `2c33555a`, `6a1b8795`, `b116dace`, `90a01904`, `07fd5e55`,
+  `7944ff8a`, `cbde7b3b`, `00d7f3bc`, `2c4336a3`, `888b631c`, `c6588f9e`,
+  `dbb5006a`, `47e65e02`, `e54e16b4`, `3c4ee9dd`, `cf70deab`, `b973b095`,
+  `83b36baa`, `dd149936`.
+- Folders, projects and the folder copy: `c8c11c3e`, `2a253737`, `641a343f`,
+  `98f4bcbb`, `e6feaf00`, `b4918d67`, `6c58fab3`, `3a3293b1`, `0c7bbb18`,
+  `cb6aefd4`, `7050bfe6`, `8cc75704`, `d1aada21`, `34f73fb5`, `b5bc829f`,
+  `e166e31b`, `7f1230d5`, `4b6c88a8`, `bc4c0c3c`, `5c89da7d`, `d06d7cd3`,
+  `09b1eaf9`, `dd24d51a`, `58d89180`, `0adcc63a`, `48d3a2eb`, `e121f4a5`,
+  `9e03fa10`, `6e55f0c8`, `98945591`, `c6a76393`, `d83339bb`, `46bd50e1`,
+  `5f350bb8`, `b8d2ce67`, `b1d52831`, `cab813c8`, `6e21272c`, `17b9ff9c`,
+  `8c5e1239`, `deacf21c`, `567406ad`, `2443a2b6`, `2a4cf744`, `a4f8291b`,
+  `a381e91f`, `da96a07d`, `5c2dc3e7`, `f4d46b9b`, `9786bd67`.
+- Siri, Shortcuts and Spotlight: `b8e4561c`, `f4a93eb7`, `d4e99728`,
+  `6e61548c`, `92feae76`, `ae729945`, `5aaea567`, `e7f7d613`, `6917c55c`,
+  `572a4f03`, `e956865d`, `9f123070`, `eb5c9e8a`, `bc8d02b3`, `ebd35ac7`,
+  `2ae12540`, `75e2d9f6`, `4d0d67fb`, `8a8385ad`, `c3d4169c`, `1f2da0e8`,
+  `720e8bea`, `1d10fecb`, `a5ea6e91`, `4a1426f8`, `219f9819`, `db5e7834`,
+  `75d425b8`, `b73d0e55`.
+- Links, menu bar, helpers and signatures: `c8b36ae7`, `5ac372d2`, `9ba2d71a`,
+  `1e27769e`, `bd24dd73`, `8d2c9d8f`, `967e17fb`, `eb13314e`, `0ccd1610`,
+  `6f4f64a7`, `3f09ba9e`, `1d630f5e`, `7846d5c6`, `523aec09`, `b2a7238c`,
+  `99d10314`, `1f7e5132`, `e891410b`, `120b1e72`, `c9864da3`, `0fdfda57`,
+  `46ce1081`, `6219ef8b`, `49c96267`, `f414036d`, `74ffc45f`, `8e150ed4`,
+  `38a0b504`, `04ae8fa0`, `6b7a25bb`, `a0e0036c`, `cca34da7`.
+- Kernel start, stop and command line: `f92e2678`, `da46994f`, `0060c0ff`,
+  `2b2103b3`, `1dd9a539`, `56614056`, `88d60a74`, `5abe705b`, `8279bb73`,
+  `e403fcef`, `c9867031`, `5c538d06`, `07019987`, `ae22d047`, `6c4fea13`,
+  `9f0519d6`, `2263465a`, `3b03be9c`, `7cb785d6`, `6c6666d5`, `55b10dfc`,
+  `ad94a535`, `af60327e`, `cf92d147`, `6d0981c8`, `50d5d2fd`, `c00cfb40`,
+  `b24e69f0`, `1d8eb3d5`, `fb290b16`, `1013874b`, `f12e29d5`, `c601029a`,
+  `51c07cdc`, `54c5153d`.
+- Mac app: `996b8300`, `efa78cae`, `3acd43fd`, `7315ef4e`, `4656f7c8`,
+  `5323ffc8`, `2340ba8d`, `1dca5924`, `0a3c1abb`, `e7201861`, `a2c7529d`,
+  `ea4b7688`, `1ce52713`, `946d3150`, `66ba5293`, `fa83354e`, `4ff2e7dc`,
+  `b0efca49`, `94eb4d25`, `c736a8a7`, `8feca4a7`, `46ab4ed1`, `262d75a1`,
+  `fe70f997`, `15f00e83`, `561ac4ef`, `06cfabc3`, `ce00bee2`, `87ec6de9`,
+  `9680a099`, `f8cdb7f7`, `05597e24`, `2bb6ef42`, `ae0ee8d7`, `6c54d571`,
+  `ede6ebe9`, `0e6145a5`, `1245adce`, `15afa2f0`, `1b0edd41`, `1c78955c`,
+  `baccbb6c`, `2bb7d14b`, `c71baa27`, `affec2dd`, `765d5f25`, `ae5f5df6`,
+  `5dcf9f0f`, `3d386add`, `14be37f2`, `e35b0003`, `4c10f1b8`, `d2217cbe`,
+  `37750484`, `827f57f1`, `30af6243`, `72a9a28e`, `edcc58cb`, `6c80bbdc`,
+  `d6571c4b`, `0d7f793d`, `c4c3ae03`, `c65dd914`, `5d6967e2`, `7f8c74e0`,
+  `1541021f`, `befdb4d2`, `2ba709b3`, `28f00f9a`, `6076195f`, `e86b5477`,
+  `482aab17`.
+- Docs, tests and counts: `2449edda`, `a7183e1b`, `6d666c01`, `d34070c5`,
+  `8ebc2daf`, `6d369be3`, `d23a2580`, `8e494104`, `316ec2d8`, `5e24a8b8`,
+  `719d199c`, `2f92e91a`, `61660a37`, `16742551`, `50c49e42`, `a6de9877`,
+  `eff8aebc`, `2607ba83`, `3eec1059`, `3e968cbf`, `6a6e8d0a`, `98599fe1`,
+  `5c81f853`, `5e0aeea0`.
 
 ## [Unreleased] — 2026-12-25 — a security round over the whole server
 
@@ -133,6 +345,17 @@ were when the round landed — not because the work is still unreleased.
   against.
 - The App Store edition is unchanged: it has no update check, and the store
   updates it.
+
+## [Unreleased] — 2026-12-23 — the Mac installer works on a fresh clone
+
+- **The bug.** `scripts/install-service.sh` stopped before installing anything
+  unless the machine could also build the desktop app, and it asked for a
+  launchd job that a new machine does not have.
+- **The fix.** The app is built only where its gjc build or a `gajae-code`
+  checkout is present (`BRAIN_DESKTOP_APP=1` or `0` decides it by hand). A
+  missing launchd job is written; an existing one is edited as before. Run
+  `pnpm install` in `shell/` first. A first install waits up to 30 minutes for
+  the model downloads.
 
 ## [Unreleased] — 2026-12-19 — a DSAR erasure takes the person's own chats and work entries
 

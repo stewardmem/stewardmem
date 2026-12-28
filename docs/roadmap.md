@@ -11,9 +11,13 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.56, 2026-12-16: agent tokens
-read the shared pool again, chat links can no longer navigate the window,
-and the App Store edition runs its own kernel; the wire is unchanged.
+**v1.29.x — the current server line (1.29.57, 2026-12-28: Siri, Shortcuts
+and Spotlight, folders the person picks, a copy of the records as files,
+long work shown while it runs, answers that say when memory does not back
+them, withdrawals that keep what somebody else also sent, and a security
+round; the wire grows by twelve paths. Before it, 1.29.56, 2026-12-16:
+agent tokens read the shared pool again, chat links can no longer navigate
+the window, and the App Store edition runs its own kernel.
 Before it, 1.29.55, 2026-12-13: the day sheet and the Today page. Before
 that, 1.29.54: the shell's
 polish round lands — launch reveal, motion, skeletons, the audit
