@@ -252,6 +252,11 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
+      # The image has Metal's compiler for its default Xcode only. Without this
+      # every .metal file fails with "Could not read serialized diagnostics file".
+      - name: Install the Metal Toolchain for the selected Xcode
+        run: xcodebuild -downloadComponent MetalToolchain
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
