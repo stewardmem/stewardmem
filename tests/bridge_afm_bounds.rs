@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,14 +5,16 @@ use std::time::{Duration, Instant};
 use brain_server::agentloop::bridge_afm::{AfmBridge, BridgeBounds, BridgeEvent, BridgeTurn};
 use tokio::sync::mpsc::Receiver;
 
+#[path = "common/program.rs"]
+mod program;
+
 const PATIENCE: Duration = Duration::from_secs(15);
 const READ_ID: &str = r#"read -r line
 id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')"#;
 
 fn helper(dir: &tempfile::TempDir, body: &str) -> PathBuf {
     let path = dir.path().join("helper");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the helper is written");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
+    program::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 

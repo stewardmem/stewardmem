@@ -1549,10 +1549,8 @@ mod tests {
 
     /// A2 helper: an executable script in `dir`, allowlisted alone.
     fn allow_script(dir: &std::path::Path, name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         let path = path.canonicalize().unwrap().to_string_lossy().into_owned();
         unsafe { std::env::set_var("BRAIN_ENGINE_EXEC_ALLOWLIST", &path) };
         path

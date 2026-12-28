@@ -47,6 +47,9 @@ use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use tower::ServiceExt;
 
+#[path = "common/program.rs"]
+mod program;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/documents");
 const OP_TOKEN: &str = "improve06-docling-op-token";
 
@@ -302,13 +305,7 @@ if [ -z "${DC_STUB_NO_META:-}" ]; then
 fi
 exit "${DC_STUB_EXIT:-0}"
 "#;
-    std::fs::write(&path, script).expect("stub written");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("stub executable");
-    }
+    program::write_program(&path, script);
     path
 }
 

@@ -1121,10 +1121,8 @@ mod tests {
     use super::*;
 
     fn stub_bridge(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("afm-stub");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        crate::test_program::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 

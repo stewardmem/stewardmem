@@ -34,6 +34,9 @@ use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use tower::ServiceExt;
 
+#[path = "common/program.rs"]
+mod program;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/documents");
 const OPENAPI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.yaml");
 const OP_TOKEN: &str = "improve161-vlm-op-token";
@@ -294,13 +297,7 @@ fi
 printf '{"tool":"%s","version":"%s","pages":%s}\n' "$tool" "$version" "$meta_pages" > "$out/meta.json"
 exit "$exit_code"
 "#;
-    std::fs::write(&path, script).expect("stub written");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("stub executable");
-    }
+    program::write_program(&path, script);
     path
 }
 

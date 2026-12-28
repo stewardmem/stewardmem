@@ -1640,10 +1640,8 @@ mod tests {
     }
 
     fn tool(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("tool.sh");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("tool");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::test_program::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 

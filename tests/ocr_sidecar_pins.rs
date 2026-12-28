@@ -40,6 +40,9 @@ use brain_server::server::router::app;
 use brain_server::server::router::auth::JwtMiddlewareState;
 use tower::ServiceExt;
 
+#[path = "common/program.rs"]
+mod program;
+
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/documents");
 const OP_TOKEN: &str = "improve05-ocr-op-token";
 
@@ -271,13 +274,7 @@ fn write_stub(dir: &std::path::Path, reply: &str) -> PathBuf {
          printf '%s\\n' \"$reply\" | sed \"s/__ID__/$req_id/\"\n"
         .replace("__REPLY__", reply);
     let _ = std::fs::write("/tmp/stubtest/actual-stub", &script);
-    std::fs::write(&path, script).expect("stub written");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("stub executable");
-    }
+    program::write_program(&path, &script);
     path
 }
 
@@ -833,7 +830,6 @@ struct StubHelper {
 }
 
 fn stub_helper(body: &str) -> StubHelper {
-    use std::os::unix::fs::PermissionsExt;
     let guard = vision_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -841,9 +837,7 @@ fn stub_helper(body: &str) -> StubHelper {
     let exe = dir.path().join("helper");
     let pid_file = dir.path().join("helper.pid");
     let script = format!("#!/bin/sh\necho $$ > '{}'\n{body}\n", pid_file.display());
-    std::fs::write(&exe, script).expect("helper written");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
-        .expect("helper executable");
+    program::write_program(&exe, &script);
     StubHelper {
         exe,
         pid_file,

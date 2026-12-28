@@ -268,6 +268,9 @@ pub mod otel;
 pub mod docs_truth;
 #[cfg(test)]
 pub mod dup_guard;
+#[cfg(test)]
+#[path = "../tests/common/program.rs"]
+mod test_program;
 /// Test-only shared process-env lock. Several suites point
 /// `BRAIN_UMP_KEY_DIR` (and friends) at fixture dirs, and cargo runs test
 /// threads in parallel — per-module locks guarded nothing ACROSS modules:

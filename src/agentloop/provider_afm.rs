@@ -399,7 +399,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_exchange_is_cancelled_while_the_child_is_silent() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::TempDir::new().expect("tmp");
         let path = dir.path().join("child");
         let body = r#"#!/bin/sh
@@ -411,8 +410,7 @@ while read -r line; do
   esac
 done
 "#;
-        std::fs::write(&path, body).expect("child");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        crate::test_program::write_program(&path, body);
         let heard = |what: &str| {
             std::fs::read_to_string(dir.path().join("child.heard"))
                 .unwrap_or_default()

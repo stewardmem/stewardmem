@@ -1135,10 +1135,8 @@ mod tests {
     }
 
     fn stub(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("gjc-stub");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("stub written");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("stub +x");
+        crate::test_program::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 
