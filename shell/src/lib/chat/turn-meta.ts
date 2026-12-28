@@ -22,8 +22,24 @@
  * kernel's verdict can state).
  */
 
+import { m } from '$paraglide/messages.js';
 import type { SupportLabel, TurnRendering } from './turn.js';
 import { confidenceWord } from './provenance.js';
+
+/** The tiers that write an answer on this device. */
+const LOCAL_TIERS: readonly string[] = ['on_device', 'mlx_native', 'deterministic'];
+
+/** Where an answer was generated. Only a tier on the local list reads as made
+ * here. A name nobody knows claims neither this device nor the cloud. */
+export function tierSentence(tier: string): string {
+	if (tier === 'pcc') return m['chat.tier.pcc']({ tier });
+	return LOCAL_TIERS.includes(tier) ? m['chat.tier']({ tier }) : m['chat.tier.unknown']();
+}
+
+/** What the row shows: the bare word for a local tier, else the sentence. */
+export function tierShown(tier: string): string {
+	return LOCAL_TIERS.includes(tier) ? tier : tierSentence(tier);
+}
 
 /** One token of the meta row. The kind is the discriminant; the page's
  * switch is exhaustive over it (`assertNever`-shaped by the type). */

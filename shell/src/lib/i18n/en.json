@@ -547,6 +547,7 @@
   "chat.sessions.delete.confirm": "Delete",
   "chat.tier": "generated on-device ({tier})",
   "chat.tier.pcc": "generated on Apple's Private Cloud Compute ({tier})",
+  "chat.tier.unknown": "not known where this was generated",
   "chat.disclosure.ai_interaction": "This chat is an AI assistant. Answers are generated from your own memory, on this device or, if a conversation gets too long for it, on Apple's Private Cloud Compute. It can be wrong, so every claim names its source, or the assistant declines to answer.",
   "chat.stop": "Stop",
   "chat.stream.bridge_unavailable": "On-device generation is unavailable right now, so this answer came from your memory alone.",

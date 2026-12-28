@@ -547,6 +547,7 @@
   "chat.sessions.delete.confirm": "Löschen",
   "chat.tier": "auf dem Gerät generiert ({tier})",
   "chat.tier.pcc": "in Apples Private Cloud Compute generiert ({tier})",
+  "chat.tier.unknown": "nicht bekannt, wo das generiert wurde",
   "chat.disclosure.ai_interaction": "Dieser Chat ist ein KI-Assistent. Antworten werden aus Ihrem eigenen Speicher generiert, auf diesem Gerät oder, wenn ein Gespräch dafür zu lang wird, in Apples Private Cloud Compute. Er kann irren, deshalb nennt jede Aussage ihre Quelle, oder der Assistent lehnt eine Antwort ab.",
   "chat.stop": "Stopp",
   "chat.stream.bridge_unavailable": "Die Erzeugung auf dem Gerät ist gerade nicht verfügbar: diese Antwort stammt allein aus Ihrem Speicher.",

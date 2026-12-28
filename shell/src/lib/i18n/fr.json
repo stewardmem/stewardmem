@@ -547,6 +547,7 @@
   "chat.sessions.delete.confirm": "Supprimer",
   "chat.tier": "généré sur l'appareil ({tier})",
   "chat.tier.pcc": "généré sur Private Cloud Compute d'Apple ({tier})",
+  "chat.tier.unknown": "lieu de génération inconnu",
   "chat.disclosure.ai_interaction": "Cette conversation est un assistant IA. Les réponses sont générées à partir de votre propre mémoire, sur cet appareil ou, si une conversation devient trop longue pour lui, sur Private Cloud Compute d'Apple. Il peut se tromper, c'est pourquoi chaque affirmation cite sa source, ou l'assistant décline de répondre.",
   "chat.stop": "Arrêter",
   "chat.stream.bridge_unavailable": "La génération sur l'appareil est indisponible pour le moment ; cette réponse vient donc de votre seule mémoire.",
