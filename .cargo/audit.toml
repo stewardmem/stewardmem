@@ -61,6 +61,19 @@
 #     last two locks and this entry goes with them.
 #   - a real vulnerability lands against chrono (re-evaluate posture).
 #
+# ── RUSTSEC-2026-0724 (zbus, denial of service), waived 2026-12-28 ────────
+#
+# A message with an unknown header field cuts a program off from D-Bus. Fixed
+# in zbus 6.9.0. The lock holds 5.19.0 in one place, shell/src-tauri, through
+# tauri-plugin-opener and tauri-plugin-single-instance, and the newest release
+# of both (2.7.3 and 2.5.5) still asks for zbus 5. Both ask for it on Linux and
+# the BSDs only: `cargo tree -i zbus` prints nothing for either macOS target,
+# and macOS is the only system the app is built and shipped for. What compiles
+# it is the Linux test lane.
+#
+# Prune this entry when both plugins accept zbus 6.9, and before the app is
+# ever shipped for Linux.
+#
 # Re-check with: cargo audit (exit 0 required for green CI).
 [advisories]
 # Each ignore carries its crate inline: the staleness pin
@@ -69,4 +82,5 @@
 # lockfile — a fixed-and-removed advisory must not stay suppressed forever.
 ignore = [
     "RUSTSEC-2026-0543", # chrono — shell lock only via tauri-utils → serde_with optional dep (compiled on no target, tree-verified 2026-12-07); signal-gateway lock via presage/libsignal-service (upstream-blocked). Root/crates/channel/harness/fuzz graphs migrated to jiff 1.1.0 at the 2026-12-07 dep-refresh round. Clears when tauri-utils/serde_with and presage both drop chrono.
+    "RUSTSEC-2026-0724", # zbus — shell lock only, Linux and BSD targets of two tauri plugins; compiled into nothing we ship. Clears when tauri-plugin-opener and tauri-plugin-single-instance accept zbus 6.9.
 ]

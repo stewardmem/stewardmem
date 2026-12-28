@@ -17009,6 +17009,12 @@ a tag after 2026-12-31 needs them read again.
 - The macOS 27 work, the Review and answer rounds, the interview, the owner and
   domain checks and the front door had no round section. The release section
   names their commits.
+- The first push of this line to `main` was red in five lanes that the local
+  gate did not copy: `cargo audit` and `cargo deny` ran on the root lockfile
+  only, the app was linted on macOS only, the lanes moved to Xcode 27.3 never
+  installed its Metal compiler, and a model test passed only when another test
+  had started the download. The release skill now lists the audits as CI runs
+  them.
 - Two old reds came to light and are fixed here: a lint that is new in Rust 1.101
   (`src/bin/cascade_bench.rs`), and a line number in
   `tests/external_claim_pins.rs` that had moved on 2026-12-25. The claim test

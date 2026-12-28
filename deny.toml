@@ -127,10 +127,16 @@ skip = []
 skip-tree = []
 
 [sources]
-# Defaults, pinned: crates.io is the only registry, git sources warn and
-# each one is reviewed against its pin. A new registry or git source is a
-# named act.
+# crates.io is the only registry. A git source is refused unless it is named
+# below, and a new one is a named act.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# The Signal stack of tools/signal-gateway, published nowhere else. Its
+# Cargo.toml pins presage by rev, and that rev fixes the other three.
+allow-git = [
+    "https://github.com/whisperfish/presage",
+    "https://github.com/whisperfish/libsignal-service-rs",
+    "https://github.com/signalapp/libsignal",
+    "https://github.com/signalapp/SparsePostQuantumRatchet.git",
+]

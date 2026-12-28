@@ -1613,3 +1613,9 @@ then green; what each fix still owes is in the row.
 | S23 | S1A-18: the store edition's kernel port; the `Entitlements.plist` comment's port; the sandboxed app's loopback server is reachable by other local processes |
 | S28 | S1A-23's doc half; the `CHANGELOG.md:6739` reopen note (§1.29.19); the map re-stamp (S1A-17) |
 | Next release wrap | the changelog lines for `3a5fac9a`, `8a920787`, `651e8e2b`, `07d135ee`, `852ac17f`; the §1.29.19 reopen note; the re-stamp |
+
+## 2026-12-28 — one waiver added (RUSTSEC-2026-0724, zbus), the Signal stack's git sources named
+
+`zbus` 5.19.0 sits in `shell/src-tauri/Cargo.lock` only, through `tauri-plugin-opener` and `tauri-plugin-single-instance`, for Linux and the BSDs. `cargo tree -i zbus` prints nothing for either macOS target, and macOS is the only system the app ships for. The fix is in 6.9.0; the newest release of both plugins still asks for zbus 5. The waiver goes when they accept 6.9, or before the app ships for Linux.
+
+`deny.toml` refuses unknown git sources since 2026-12-25 and named none, so `tools/signal-gateway` failed the policy lane. Its four sources are named now. Their pins did not move.

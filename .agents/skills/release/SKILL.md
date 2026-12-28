@@ -38,6 +38,11 @@ cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path tools/steward-harness/Cargo.toml
 cargo clippy --all-targets --features otel -- -D warnings
 cargo test --all-targets --features otel
+# CI audits every tracked lockfile, not only the root one.
+for l in $(git ls-files '*Cargo.lock'); do cargo audit --file "$l"; done
+cargo deny check advisories licenses bans sources
+for l in $(git ls-files '*/Cargo.lock'); do (cd "$(dirname "$l")" && cargo deny check licenses bans sources); done
+(cd shell && pnpm audit --prod --audit-level high)
 scripts/badges.sh --verify-count
 scripts/badges.sh --selfcheck
 # After the push to main: the cargo/pnpm/npm audits, and CodeQL's verdict on
