@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 mod signed_app;
 use signed_app::{TestServer, ask, build_server, call, person_token};
 
-const MEMORY: &str = "Green tea is made from Camellia sinensis leaves that are steamed soon after picking, which preserves catechins like EGCG.";
-const QUESTION: &str = "How is green tea made?";
+const MEMORY: &str =
+    "The lighthouse on Fern Island was painted red last spring, and its lamp turns twice a minute.";
+const QUESTION: &str = "What color is the lighthouse on Fern Island?";
 const EXAMPLE: &str = r#"{"text":"kettle is broken","path":"interview","worktype":"incident"}"#;
 
 const STUB: &str = r#"#!/usr/bin/env python3
@@ -35,13 +36,13 @@ for line in sys.stdin:
     elif op == "prewarm":
         out = {"id": rid, "ok": True}
     elif op == "turn" and "stopped" in chat:
-        out = {"id": rid, "event": "delta", "text": "Green tea"}
+        out = {"id": rid, "event": "delta", "text": "The lighthouse"}
     elif op == "turn" and "fails" in chat:
         code = "escalation_failed" if "cloud" in chat else "generation_failed"
         out = {"id": rid, "event": "error", "code": code, "message": "no"}
     elif op == "turn":
         out = {"id": rid, "event": "final",
-               "text": "Green tea is made from Camellia sinensis leaves that are steamed soon after picking.",
+               "text": "The lighthouse on Fern Island was painted red last spring.",
                "abstain": False, "claims": [], "inputTokens": 20, "outputTokens": 30,
                "tier": "pcc" if "cloud" in chat else "on_device", "turn": 1,
                "escalationRefused": False}
@@ -79,11 +80,11 @@ fn stub_bridge() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
-async fn server_that_knows_tea() -> (TestServer, String) {
+async fn server_that_knows_the_island() -> (TestServer, String) {
     let srv = build_server();
     let token = person_token(&srv, "ana");
-    let tea = json!({ "title": "Green tea", "content": MEMORY });
-    let (status, body) = call(&srv, &token, "POST", "/ingest", tea).await;
+    let note = json!({ "title": "Fern Island", "content": MEMORY });
+    let (status, body) = call(&srv, &token, "POST", "/ingest", note).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     (srv, token)
 }
@@ -147,7 +148,7 @@ async fn the_decision_is_written_to_audit_before_the_model_is_asked() {
         let log = std::fs::read_to_string(log).expect("the stub's log");
         log.lines().filter(|line| line.contains(chat)).count()
     };
-    let (srv, token) = server_that_knows_tea().await;
+    let (srv, token) = server_that_knows_the_island().await;
     run_sql(
         &srv,
         "CREATE TRIGGER no_chat_rows BEFORE INSERT ON audit_events WHEN NEW.kind = 'chat'
@@ -199,20 +200,20 @@ async fn an_off_device_turn_logs_a_hash_never_the_text() {
     if stub_bridge().is_none() {
         return;
     }
-    let (srv, token) = server_that_knows_tea().await;
+    let (srv, token) = server_that_knows_the_island().await;
     for (chat, message, rows) in [
-        ("here", "How is green tea made at home?", 1),
-        ("cloud", "How is green tea made in Japan?", 2),
-        ("cloud-fails", "How is green tea made in China?", 2),
-        ("fails", "How is green tea made in India?", 2),
-        ("unnamed", "How is green tea made in Nepal?", 2),
+        ("here", "When was the lighthouse painted?", 1),
+        ("cloud", "Who painted the lighthouse on Fern Island?", 2),
+        ("cloud-fails", "How fast does the lighthouse lamp turn?", 2),
+        ("fails", "Is the lighthouse on Fern Island red?", 2),
+        ("unnamed", "Which island has the red lighthouse?", 2),
     ] {
         let body = json!({"message": message, "session": chat});
         let (status, _) = turn(&srv, &token, body).await;
         assert_eq!(status, StatusCode::OK, "{chat}");
         assert_eq!(rows_about(&srv, message), rows, "{chat}");
     }
-    let stopped = "How is green tea made in Kenya?";
+    let stopped = "Does the lighthouse lamp turn at all?";
     stop_after_the_first_words(&srv, &token, stopped).await;
     assert_eq!(rows_about(&srv, stopped), 2, "stopped");
     let conn = srv.state.pool.get().expect("conn");
@@ -225,7 +226,7 @@ async fn an_off_device_turn_logs_a_hash_never_the_text() {
         for column in 0..columns {
             let value = row.get_ref(column).expect("a value");
             let told = String::from_utf8_lossy(value.as_bytes().unwrap_or_default());
-            assert!(!told.to_lowercase().contains("tea"), "{told}");
+            assert!(!told.to_lowercase().contains("lighthouse"), "{told}");
         }
     }
 }
@@ -235,8 +236,8 @@ async fn an_approved_example_routes_a_turn_and_opens_nothing() {
     if stub_bridge().is_none() {
         return;
     }
-    let (srv, token) = server_that_knows_tea().await;
-    let message = "My kettle is broken, no green tea today";
+    let (srv, token) = server_that_knows_the_island().await;
+    let message = "My kettle is broken and the lighthouse is closed";
     let body = json!({"message": message, "session": "example"});
     run_sql(
         &srv,
