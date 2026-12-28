@@ -1892,7 +1892,7 @@ fn classify_pool(
         (Some(p), Some(r)) if p + r > 0.0 => Some(2.0 * p * r / (p + r)),
         _ => None,
     };
-    let false_decline = (!answer_recs.is_empty()).then(|| fp as f64 / answer_recs.len() as f64);
+    let false_decline = (!answer_recs.is_empty()).then_some(fp as f64 / answer_recs.len() as f64);
     // The trap-specific columns ride the pool's OWN kinds — a pool without
     // near-miss rows shows no contamination, one without contradiction rows
     // shows no conflict-surfacing (the pool row measures its own class).

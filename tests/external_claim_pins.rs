@@ -1342,7 +1342,7 @@ fn r45_0_governing_spec_call_site_count_matches_measurement() {
     let sites: &[(&str, usize, usize)] = &[
         ("standby.rs", 279, 532),
         ("provenance.rs", 122, 269),
-        ("provenance.rs", 826, 269),
+        ("provenance.rs", 847, 269),
         ("workflow/parcels.rs", 248, 530),
         ("workflow/parcels.rs", 746, 530),
         ("ump_integrity.rs", 553, 450),
