@@ -33,6 +33,8 @@ pub enum DeepLinkRefusal {
     CaptureEmpty,
 }
 
+// Only the macOS link handler prints it.
+#[cfg(any(target_os = "macos", test))]
 impl DeepLinkRefusal {
     pub fn code(self) -> &'static str {
         match self {
