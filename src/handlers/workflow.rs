@@ -984,8 +984,7 @@ pub async fn post_run(
             "state_json must not be null",
         ));
     }
-    let _ = parsed;
-    if chat_interview::binding(&body.kind, &body.state_json).is_some() {
+    if chat_interview::binding(&body.kind, &parsed).is_some() {
         return Err(HandlerError::bad_request("state_invalid", REBIND_REFUSED));
     }
     // Valet-kind runs vet their envelope AT THE FENCE: a readable
@@ -1263,7 +1262,7 @@ pub async fn put_run_state(
             ),
         ));
     }
-    valid_state_body(&body.state_json)?;
+    let decoded = valid_state_body(&body.state_json)?;
     // X-W4 completion: a valet run's `what` is fenced at OPEN
     // (`post_run`) and the label rides the alert bus to Signal relays at
     // fire time — the CAS path was the remaining unscreened write seam, so
@@ -1276,8 +1275,8 @@ pub async fn put_run_state(
     let (run_kind, rebinds) = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let conn = kind_pool.get().map_err(|e| format!("{e}"))?;
         let kind = crate::workflow::state::run_kind(&conn, run_id).map_err(|e| format!("{e}"))?;
-        let rebinds =
-            chat_interview::rebinds(&conn, run_id, &bound_state).map_err(|e| format!("{e}"))?;
+        let rebinds = chat_interview::rebinds(&conn, run_id, &bound_state, &decoded)
+            .map_err(|e| format!("{e}"))?;
         Ok((kind, rebinds))
     })
     .await

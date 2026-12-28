@@ -263,7 +263,7 @@ pub async fn post_rewind(
             let now = jiff::Timestamp::now().as_second();
             let new_json = serde_json::to_string(&st)
                 .map_err(|e| RewindErr::Corrupt(format!("serialize: {e}")))?;
-            if crate::service::chat_interview::rebinds(tx.tx(), id, &new_json)
+            if crate::service::chat_interview::rebinds(tx.tx(), id, &new_json, &st)
                 .map_err(|e| RewindErr::Corrupt(format!("{e}")))?
             {
                 return Err(RewindErr::Target(

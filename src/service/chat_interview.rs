@@ -320,20 +320,17 @@ pub(crate) fn belongs_to_a_chat(conn: &Connection, run_id: i64) -> bool {
     owner_of(conn, run_id).map_or(true, |owner| owner.is_some())
 }
 
-pub(crate) fn binding(kind: &str, state_json: &str) -> Option<Value> {
-    if kind != KIND {
-        return None;
-    }
-    serde_json::from_str::<Value>(state_json)
-        .ok()?
-        .get("chat")
-        .cloned()
+pub(crate) fn binding<'a>(kind: &str, state: &'a Value) -> Option<&'a Value> {
+    (kind == KIND).then(|| state.get("chat")).flatten()
 }
 
+/// `new_state` is `new_state_json` decoded: the store reads the first of two
+/// same keys and the decoder the last, so both are compared.
 pub(crate) fn rebinds(
     conn: &Connection,
     run_id: i64,
     new_state_json: &str,
+    new_state: &Value,
 ) -> rusqlite::Result<bool> {
     let moved = |field: &str| {
         let read = |state: &str| {
@@ -352,7 +349,8 @@ pub(crate) fn rebinds(
         params![run_id, new_state_json],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let last_key_moved = binding(&kind, &stored) != binding(&kind, new_state_json);
+    let stored: Value = serde_json::from_str(&stored).unwrap_or_default();
+    let last_key_moved = binding(&kind, &stored) != binding(&kind, new_state);
     Ok(kind == KIND && (first_key_moved || last_key_moved))
 }
 
