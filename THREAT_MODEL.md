@@ -144,6 +144,17 @@ kernel one — they are owned and dated, not omitted.
 | **D**enial of service | Fill audit table | Bounded by writes; rotation policy documented | 🚧 |
 | **E**levation of privilege | Non-admin queries `/audit` | `admin:<tenant>/*` scope required (v1.2) | ✅ |
 
+**The two rows of a chat turn, as built.** Both hold hashes and never the text.
+
+- **The decision row is binding.** The front door writes where the message goes
+  before any model is asked. If the row cannot be written, the turn ends with
+  503 `chat_route_unrecorded` and no model is asked.
+- **The departure row is best-effort.** It says that the turn's text left this
+  machine, or perhaps did, and it is written after the bridge was asked. If it
+  cannot be written, the kernel logs an error and the turn goes on. A write
+  that is still waiting when the kernel stops is lost without a log line. So a
+  missing departure row does not prove that a turn stayed here.
+
 ### Asset 4: Binary / supply chain
 
 | Threat | Attack | Mitigation | Status |

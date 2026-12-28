@@ -562,7 +562,12 @@ impl Departure {
 
     fn write(&self, last: Option<&BridgeEvent>) -> Option<tokio::task::JoinHandle<()>> {
         let left = left_this_device(last, self.cloud_permitted)?;
-        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::error!(
+                "a turn may have left this device and its audit row was not written: no runtime is left to write it"
+            );
+            return None;
+        };
         let (pool, owner) = (self.pool.clone(), self.owner.clone());
         let (message, ceiling) = (self.message.clone(), self.tier_ceiling);
         Some(runtime.spawn_blocking(move || {
@@ -1986,7 +1991,7 @@ mod tests {
     #[test]
     fn a_turn_that_names_no_tier_perhaps_left_this_device() {
         let answered = |tier: &str| BridgeEvent::Final {
-            text: "Green tea.".to_owned(),
+            text: "Red.".to_owned(),
             tier: tier.to_owned(),
             turn: 1,
             input_tokens: 1,
@@ -2012,6 +2017,43 @@ mod tests {
             assert_eq!(left_this_device(Some(&failed), permitted), perhaps);
             assert_eq!(left_this_device(Some(&unknown), permitted), perhaps);
             assert_eq!(left_this_device(None, permitted), perhaps);
+        }
+    }
+
+    /// A turn dropped where no runtime is left to write its row says so.
+    #[test]
+    fn a_departure_that_cannot_be_written_is_logged() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for (cloud_permitted, lines) in [(true, 1), (false, 0)] {
+            let log = Log::default();
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .finish();
+            let departure = Departure {
+                pool: crate::Pool::builder()
+                    .build_unchecked(crate::pool::SqliteConnectionManager::memory()),
+                owner: "ana".to_owned(),
+                message: "where is the zebra".to_owned(),
+                tier_ceiling: front_door::Tier::LocalModel,
+                cloud_permitted,
+                settled: false,
+            };
+            tracing::subscriber::with_default(subscriber, || drop(departure));
+            let said = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            let named = said.matches("its audit row was not written").count();
+            assert_eq!(named, lines, "{said}");
+            assert!(!said.contains("zebra"), "{said}");
         }
     }
 
