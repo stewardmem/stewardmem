@@ -41,6 +41,33 @@ with a schema change, on the record). You do not need to trust that story:
 purge a subject whose memory came from a proposal and check the proposals
 list.
 
+## What an erasure reaches, check by check
+
+A DSAR erasure deletes what the person owns, and the owner must match
+exactly. Since this release that includes their saved chats with all their
+turns, their work entries, and their targets with their check-ins. Before,
+those rows were found only by searching their text for the person's
+identifier, so a chat that never mentioned it stayed in the store. Two
+checks follow:
+
+- The dry run counts these rows under `workflow_rows`. Give a test person a
+  chat and a work entry, run the dry run, and check that both were counted.
+- The certificate carries two fields for what was deleted: `chat_rows` and
+  `work_rows`.
+
+What is not reached, for your pack as stated limits:
+
+- A request for one person does not touch what was saved without a sign-in
+  (owner `loopback`). Only a request for `loopback` itself deletes those.
+- An erasure run on an earlier version is not repeated. To remove what one
+  left behind, the operator runs the same erasure again for the same person.
+  Ask whether they did.
+- `POST /purge` by owner deletes stored texts only. It is not the DSAR
+  erasure.
+- The DSAR export does not include the person's chats or work entries.
+- Erasing a chat does not clear the live copy the model helper keeps. A new
+  chat under the same name can continue it until the helper restarts.
+
 ## The deadline is on the ledger
 
 ```bash

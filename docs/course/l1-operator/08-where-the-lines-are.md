@@ -59,10 +59,13 @@ own audit trail will show what it did while misconfigured.
 
 ## What is deliberately not here
 
-From lesson 1, still true: there is no local-model chat window in this
-release. The chat integration provides memory only. It loads no language
-model of its own, which is why it is fast and free to run. If someone
-promises you that feature today, they are describing a different product.
+From lesson 1, still true: the server itself loads no language model. Recall
+is search, fast and free to run. The chat in the Mac app does use a model,
+and lesson 1 says how its answer is checked. What is still not here: an
+answer quoted word for word from your records with no model, a check on
+whether your records cover a question first, and the interview, which the
+server can name but not open. If someone promises you those today, they are
+describing a different product.
 
 ## How to ask for help, usefully
 

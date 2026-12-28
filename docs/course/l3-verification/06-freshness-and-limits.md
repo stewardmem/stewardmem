@@ -48,8 +48,37 @@ none is hidden in an appendix.
 - **The injection screen is a tripwire, not a boundary.** It catches what
   it knows; the fence around recalled memory and the human gate are the
   actual controls.
-- **A local-model chat window does not exist in this release.** The chat
-  integration provides memory only.
+- **A chat answer is checked, not guaranteed.** The Mac app's chat writes
+  its answer with a model (on the device by default, a local tier, or
+  Apple's cloud on the App Store edition), and the kernel judges every
+  sentence against what recall found. The judgment is text arithmetic with
+  a known floor, a shared run of six words.
+- **No coverage check before an answer.** StewardMem does not check first
+  whether your records cover a question, and it does not yet answer with a
+  passage from them, word for word, without a model.
+- **A sentence that swaps who did what can still read as backed.**
+- **An answer your memory does back can still read "Partly grounded".** The
+  release record in the changelog says how often that was measured.
+- **A declined answer is not yet marked as a decline.** When the model
+  declines, read the text, not only the label.
+- **The verdict on screen and the verdict in the store can differ.** Lesson
+  5 says how.
+- **Review does not show which question a waiting text came from**
+  (`source_prompt`).
+- **The interview has no page yet**, and three of its views and the page
+  limits of its lists are not built.
+- **How far the text of a chat message may go is recorded, not enforced.**
+  `BRAIN_EDITION` sets the limit (`code_only`, `local_model`,
+  `organisation_host` or `own_provider`); nothing stops a turn that reaches
+  past it.
+- **While an approved coding change is being applied, a chat message can be
+  refused.** Send it again.
+- **Erasing a chat does not clear the model helper's live copy.** A new chat
+  under the same name can continue it until the helper restarts.
+- **What the care edition answers when no model runs on the organisation's
+  own host is not decided.**
+- **Not witnessed before this release:** Siri by voice in a built app, and
+  Talk with a real microphone.
 
 Read that list once more and notice what it is: a map of where NOT to take
 the system's other claims at face value. A vendor that gives you this map

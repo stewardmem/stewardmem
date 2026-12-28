@@ -4,7 +4,8 @@ An agent loop lets a model take more than one step: it asks the model, runs
 the tools the model asked for, and asks again until the model stops or a limit
 stops it. This server has four of them. This page says, for each one, who
 starts it, what it can touch, what limits it, how it audits and how it fails.
-It is checked against the v1.29.52 source.
+It is checked against the v1.29.52 source; the chat route (the front door and
+its two audit rows) against v1.29.57.
 
 | Loop | Code | Started by |
 |---|---|---|
@@ -30,9 +31,9 @@ flowchart TD
     KL --> RC["Adversarial recheck<br/>(one child loop)"]
     KL --> CAPT["Capture proposals<br/>for human review"]
 
-    R2 --> CL{"Chat route classifier<br/>(no model)"}
-    CL -->|"recall (default)"| MEM["Memory answer"]
-    CL -->|"coding · ask · unregistered"| EV["One route event;<br/>the shell decides"]
+    R2 --> FD{"Front door<br/>(no model): the decision row comes first"}
+    FD -->|"recall (default)"| MEM["Memory answer"]
+    FD -->|"coding · ask · unregistered · interview"| EV["One route event;<br/>the shell decides"]
     EV -. "user goes ahead" .-> R3
 
     R3 -->|"Write · one per project · two in all"| CX["CoderExecutor<br/>with_coding_harness"]
@@ -325,7 +326,8 @@ Humans enter at the edges this loop deliberately leaves open:
   in v1.29.0 (2026-09-25); the exec OS boundary and the human
   handoff-decision routes landed in v1.28.92 (2026-09-22); the case runner's
   own wall cap and cancellation, and the native coding loop's chat route,
-  landed in v1.29.52 (2026-12-07). Correct this page when the tree moves,
+  landed in v1.29.52 (2026-12-07); the front door, its two audit rows and the
+  editions landed in v1.29.57 (2026-12-28). Correct this page when the tree moves,
   never the other way round.
 
 ## GDL workflow cases
@@ -637,13 +639,23 @@ sequenceDiagram
 
 **1. The front door.** Before any model runs, `POST /chat/turns` decides where
 the message goes in `src/service/front_door.rs`, and writes the decision to
-the audit log beside the message, both as hashes: they can be checked and
-never read. If that row cannot be written, for example because the store is
-locked, the turn ends with 503 `chat_route_unrecorded` and no model is asked.
+the audit log as one row: the message as a hash, which can be checked and
+never read, and beside it the path, the tier ceiling, the budget and the
+edition, each by name. If that row cannot be written, for example because the
+store is locked, the turn ends with 503 `chat_route_unrecorded` and no model
+is asked. The approval of a coding change holds the store's write lock while
+it applies the change, so a message sent then can meet this refusal; send it
+again.
+
 A turn answered by Apple's cloud gets a second row. So does one that failed,
 was stopped or lost its bridge while the cloud was permitted, because nobody
-can say that its text stayed here. A turn cut off while the kernel itself
-stops may miss its second row. The first cut is the coding classifier,
+can say that its text stayed here. That second row is best-effort: it is
+written after the bridge was asked, a write that fails is logged and the turn
+goes on, and a turn cut off while the kernel itself stops may miss it. The
+cascade (`BRAIN_CHAT_CASCADE`, off by default) asks a model up to twice before
+this row can exist; those calls stay on this machine because each opens a new
+bridge session, and the bridge never sends a session's first turn to the
+cloud. The first cut is the coding classifier,
 `src/service/chat_route.rs`. It is a pure function with no model, no I/O and
 no SQL. It follows these rules, in order:
 
@@ -693,7 +705,10 @@ asks no model is `code_only` in all of them:
 
 `organisation_host` is a model the organisation pins, on a host it controls. No
 app built here sends `care` yet, and naming it does not make a kernel a care
-build. The ceiling is recorded and sent; nothing enforces it yet.
+build. The ceiling is recorded and sent; nothing enforces it yet. The decision
+row also names the edition itself, as `unknown` for a kernel that was told
+nothing or any other word. The kernel takes `BRAIN_EDITION` as the statement
+of whoever started it; nothing signs that word.
 
 **2. `POST /chat/coding/runs`.** The gate is Write. The checks, in order:
 

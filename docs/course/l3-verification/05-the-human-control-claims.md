@@ -15,7 +15,10 @@ scope caveat you must record: the direct write endpoints, on an
 `open` posture instance, insert immediately, screened but not gated. The
 console and assistant captures ride the proposal path. Which posture a
 deployment runs is a configuration fact, visible in the running config,
-and your report should state it as a fact, not assume it.
+and your report should state it as a fact, not assume it. One scope fact
+new to this release: in the Mac app, text typed into Add knowledge is always
+a proposal in the App Store edition, and whenever the app cannot tell which
+edition it is, whatever the posture.
 
 **Claim two: the approval binds to the exact bytes.** The digest mechanics,
 level 1 lesson 3, are enforced server-side. The check: edit a pending
@@ -65,6 +68,53 @@ to see the configuration that would enable it (there is none, by design,
 until a deliberate future release). Claims about absence are only ever as
 good as the machinery that enforces the absence.
 
+## The claim a chat turn makes: no answer before the record
+
+A chat turn carries a claim of its own in this release, and it checks the
+same way as the three above. Before any model runs, the kernel decides
+where the message goes (`src/service/front_door.rs`) and writes that
+decision to the audit log beside the message, both as hashes. The row can
+be checked and never read back as words.
+
+There are two rows, and they do not carry the same weight:
+
+- **The decision row fails closed.** If it cannot be written, for example
+  because the store is locked for longer than the five-second busy timeout,
+  the turn ends with 503 `chat_route_unrecorded` and no model is asked. The
+  person sends the message again. Expect the same refusal while an approved
+  coding change is being applied, because that approval holds the store's
+  write lock across its files.
+- **The departure row is best effort.** A turn whose text went to Apple's
+  cloud, or may have (it failed, was stopped or lost its bridge while the
+  cloud was permitted), gets a second row, `chat_left_device`. If that row
+  fails, the error is logged and the turn stands. A turn cut off while the
+  kernel itself stops may miss it.
+
+Both rows store the message and the decision as keyed hashes
+(`target_hash` and `detail_hash`: HMAC-SHA256 under the chain key, plain
+SHA-256 where no key is set), never as text. A path is written under its
+name alone, because its fields could repeat the message. That is the
+property to record: the audit log can prove a message was routed, and
+cannot tell you what it said.
+
+## The verdict on screen, and the verdict in the store
+
+Every sentence of a chat answer is checked against what recall found. A
+sentence that turns "not" or "before" around, or any of the other negation,
+modal, comparative and direction words the kernel lists, does not count as
+backed, however many words it shares with a record. An answer that memory
+does not back is not shown as one.
+
+The check that matters for an assessor: the verdict a person sees and the
+verdict stored on the turn's row can differ, and that is by design. The
+shown verdict counts only the claims the cited memory carries, and a quote
+that turns what memory says lowers it from `supported`. The stored verdict
+(`chat_turns.support_decision`) still follows the shared six-word span
+alone, turned or not. So one turn can read `supported` in the store and
+`partial` on screen. The shown verdict rides the wire, in the `support`
+event, and the screen. Do not read the stored column as what the person was
+told.
+
 ## Exercise
 
 1. All three claim checks above, including the negative controls. For the
@@ -75,6 +125,10 @@ good as the machinery that enforces the absence.
    refusal code.
 3. Read a scoreboard with any history available to you. If the history is
    synthetic, say so in your pack, and note what real data would show.
+4. On your throwaway instance, hold the store's write lock for more than
+   five seconds and post a chat turn. Keep the named refusal,
+   `chat_route_unrecorded`, and confirm in the audit log that no decision
+   row was written for it.
 
 ## Next
 

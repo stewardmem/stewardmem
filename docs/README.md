@@ -220,3 +220,5 @@ These are the source-of-truth technical records referenced throughout this guide
   was never git-tracked and moved to the private plans archive on 2026-10-04;
   the in-repo roadmap is [docs/roadmap.md](./roadmap.md) and the narrative
   history is [docs/roadmap-and-release-history.md](./roadmap-and-release-history.md).)
+- **release-notes.md** — the current release in plain words: what is new,
+  what changed, and the known limits, with the full record in `CHANGELOG.md`.

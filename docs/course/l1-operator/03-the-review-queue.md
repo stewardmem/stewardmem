@@ -25,6 +25,19 @@ knows which posture yours uses. The queue you see in the Review panel is
 everything waiting for a human, and on a review-configured server, nothing
 from an assistant bypasses it.
 
+There is a second wrinkle. Text you type into Add knowledge waits in Review
+in the App Store edition of the Mac app, and also when the app cannot tell
+which edition it is. The app says "Saved for your review", and nothing is
+stored until you approve it. On the direct download the write posture of the
+server decides, as it does for every other write. A PDF you add there is not
+held for this reason.
+
+One thing Review does not show yet: which question a waiting text came
+from. Some captures arrive out of a conversation, and the question that led
+to one is kept beside it, but the panel does not show it. If a candidate
+makes sense only with its question in front of it, ask the person whose
+conversation it came from before you decide.
+
 ## The four things to check, in order
 
 The Review panel shows you the candidate's words, its source, its screen
@@ -138,6 +151,9 @@ On a throwaway copy:
 - Proposals are held drafts. Your approval is the only door into memory.
 - Check truth, durability, wording, and duplication, in that order.
 - Approval binds to the exact bytes via the digest, and the server enforces it.
+- Text typed into Add knowledge waits in Review in the App Store edition,
+  and when the edition is unknown.
+- Review does not show yet which question a waiting text came from.
 - Rejection is recorded, but your typed reason is not stored.
 - Speed is not the metric. The queue is a checkpoint, not a backlog.
 

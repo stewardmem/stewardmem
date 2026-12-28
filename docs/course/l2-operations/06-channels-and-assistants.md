@@ -37,6 +37,40 @@ refused at startup now, loudly, because a string allowlist once degraded
 into substring matching, which admitted agents nobody intended. If the
 plugin refuses to boot over config, that is the typecheck doing its job.
 
+## Where a chat message goes: the front door
+
+The chat in the Mac app does not start by asking a model. Before anything
+runs, the server decides where the message goes and writes that decision to
+the audit log. The message and the decision are both written as hashes: the
+row can be checked later, and never read back as words.
+
+The paths, in operator terms:
+
+- **Memory.** The default. The message is answered from what recall finds.
+  A message the server is not sure about goes here too, and nobody is asked.
+  So a wrong guess costs a memory answer, never a file edit.
+- **Coding.** The message asks to change one project that is registered
+  (`BRAIN_CODING_PROJECTS`, or a project added in Settings). The app then
+  starts a coding run. Nothing reaches the project's files until a person
+  approves the change.
+- **Ask.** The message names two registered projects. The server asks which
+  one, and nothing runs.
+- **Unregistered.** The message names a folder that is not registered. It is
+  named back, and never searched.
+- **Interview.** A problem to work through with questions. The server can
+  name this path in this release, but it does not open one yet.
+
+With no project registered, every message goes to memory. Every turn also
+records a limit, the highest model its text may reach, which follows
+`BRAIN_EDITION` (lesson 1). That limit is recorded and sent, not enforced.
+
+The record comes first, and it is strict. If the row cannot be written, for
+example because the store is locked for more than five seconds, the turn
+ends with `chat_route_unrecorded` (503) and no model is asked. The person
+sends the message again. A turn whose text went to Apple's cloud, or may
+have, gets a second row. That one is written on a best-effort basis: if it
+fails, the error is logged and the turn is not undone.
+
 ## The personal assistant: valet
 
 ```bash
@@ -95,6 +129,8 @@ your ops notes, because an auditor will ask exactly that question.
 
 - The plugin's five safety knobs, and the fence the assistant's memory
   rides in.
+- The front door decides where a chat message goes before any model runs,
+  and puts it on record as hashes. No record, no answer.
 - Valet acts only under standing consent, revocable in one command.
 - Messaging edges are governed acts, digest-bound approvals, no "just send
   it" mode.

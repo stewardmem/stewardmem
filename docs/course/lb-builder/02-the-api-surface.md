@@ -35,6 +35,18 @@ curl -s -X POST $B/ingest/proposal -H 'content-type: application/json' \
 Never render memory as system instructions, and never let the model treat
 fence content as commands. The server marks; you (or your host) fence.
 
+**What must my client handle on the chat route, `POST /chat/turns`?** Two
+things from this release. Before any model runs, the kernel decides where
+the message goes and writes that decision to the audit log as hashes. A
+turn that does not go to memory answers ONE `route` event and the stream
+ends, so a client that expects `grounding` then `delta` has to read `route`
+first. And if that decision row cannot be written, the turn ends with 503
+`chat_route_unrecorded` and no model is asked. Treat it as retryable: the
+person sends the message again. One more: the `support` event's `decision`
+is the verdict shown to the person. It can be stricter than the verdict
+stored on the turn's row, because a quote that turns what memory says
+lowers the shown one and not the stored one.
+
 ## The read seam, and why it matters to you
 
 Every text field the server emits passes a sanitizer: hostile elements

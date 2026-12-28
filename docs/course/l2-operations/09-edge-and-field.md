@@ -17,6 +17,16 @@ stopping, verify after starting). The [deployment](../../deployment.md)
 page carries tier profiles (`deploy/tiers/`) that bundle the knobs for
 exactly this: pick the tier, boot it, smoke it.
 
+**Can a chat answer leave the machine?** Recall never leaves, and nothing
+in the recall path calls out. The chat is the one place to check. Where the
+`brain-afm` helper is not beside the server, the chat route refuses by name
+(`chat_bridge_unavailable`) and every other surface works as before. On a
+Mac the default chat tier writes its answer on the device, and only the App
+Store edition offers Apple's cloud, for its escalated tier. The limit each
+edition records for how far a chat message may go (`BRAIN_EDITION`, lesson
+1) is recorded, not enforced. On an air-gapped box that changes nothing: the
+control is that there is no route out.
+
 **What is different operationally at the edge?**
 
 - **Updates are deliberate.** No auto-update anything. You ship the

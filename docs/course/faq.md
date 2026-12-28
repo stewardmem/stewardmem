@@ -23,12 +23,16 @@ rather than serve a weak match. [Builder lesson 1](lb-builder/01-why-memory-as-a
 
 ## How do you stop the AI from hallucinating memories?
 
-Three ways that stack. Retrieval is deterministic (same query, same
+Four ways that stack. Retrieval is deterministic (same query, same
 corpus, same result, no LLM in the loop). Every hit is marked
 `untrusted: true` and hosts wrap memory in an unforgeable fence so it
-reads as history, never instructions. And the system abstains when
+reads as history, never instructions. The system abstains when
 confidence is low: "I do not have that in memory with any confidence" is
 a designed answer, not a failure. [L1 lesson 4](l1-operator/04-when-it-says-no.md).
+And in the Mac app's chat every sentence of an answer is checked against
+what was found: a sentence that turns "not" or "before" around does not
+count as backed, and an answer memory does not back is not shown as one.
+[L3 lesson 5](l3-verification/05-the-human-control-claims.md).
 
 ## How does it handle prompt injection?
 
@@ -45,9 +49,14 @@ screen is a tripwire, the human gate and the fence are the boundary.
 
 Yes, with evidence. A purge removes the person's rows AND the proposals
 behind them, leaves tombstones so nothing resurrects, and emits a
-certificate that chain-verifies. Deadlines ride the request ledger. The
-stated ceiling: backups taken before an erasure retain the old bytes and
-age out on schedule. [L1 lesson 6](l1-operator/06-people-and-their-data.md),
+certificate that chain-verifies. It also takes what the person owns beyond
+their notes: their chats, work entries, targets and check-ins. An erasure
+run on an earlier version did not reach those, so run it again for the same
+person. Deadlines ride the request ledger. The stated ceilings: backups
+taken before an erasure retain the old bytes and age out on schedule, and
+erasing a chat does not clear the live copy the model helper keeps until
+that helper restarts.
+[L1 lesson 6](l1-operator/06-people-and-their-data.md),
 [L3 lesson 4](l3-verification/04-rights-and-records.md).
 
 ## Does using it cost tokens per query?
@@ -60,8 +69,13 @@ costs whatever it costs, the memory layer adds nothing.
 ## Where does my data live?
 
 On your machine, in one SQLite file (WAL mode), with vector, full-text,
-and graph indexes beside it. No cloud, no telemetry, no vendor copy.
-Backups are encrypted, secrets never ride inside them.
+and graph indexes beside it. No telemetry, no vendor copy. Backups are
+encrypted, secrets never ride inside them. One honest exception: a chat
+answer is written by a model. By default it runs on your Mac. The App Store
+edition can send a chat turn to Apple's cloud for its escalated tier, and
+the answer says when it left the device, and says so when it does not know.
+The limit each edition records for how far a chat message may go is
+recorded, not enforced.
 [L3 lesson 7](l3-verification/07-storage-and-chain-internals.md).
 
 ## Can the AI update its own memory?

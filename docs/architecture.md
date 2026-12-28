@@ -37,7 +37,9 @@ engine's wire (`brain coder print --live` and `POST /chat/coding/runs`) may
 reach a loopback IP literal, and nothing else changes.
 
 > **This page is measured against the tree.** Every path, count and constant
-> below was re-checked against the v1.29.52 source on 2026-12-07. The
+> below was re-checked against the v1.29.52 source on 2026-12-07; the front
+> door, the chat surface and the editions were re-checked against the
+> v1.29.57 source on 2026-12-28. The
 > private IP repo carries a claim-verification script that re-checks paths,
 > line references and line counts mechanically. Correct this page when the
 > tree moves — never the other way round.
@@ -780,7 +782,7 @@ flowchart TB
     subgraph PROC["brain-server — one process, one SQLite file"]
         direction TB
         H["Handlers (Axum)<br/>parse · authorize · spawn_blocking"]
-        CR["Chat route classifier<br/>recall · coding · ask · unregistered"]
+        CR["Front door, no model<br/>recall · coding · ask · unregistered · interview"]
         R["Recall engine<br/>vector + BM25 + graph → RRF k=60<br/>(rerank: profile-gated tier)"]
         E["Embeddings — in-process<br/>model2vec static (default) ·<br/>neural tiers (feature-gated)"]
         AL["Agent loops<br/>kernel loop (GDL cases) ·<br/>native coding loop"]
@@ -794,8 +796,9 @@ flowchart TB
 
     CLI -->|"bearer token"| H
     H -->|"chat turns"| CR
+    CR -->|"the decision row,<br/>before any model"| A
     CR -->|"recall (default)"| R
-    CR -.->|"coding: route event,<br/>the shell starts the run"| CLI
+    CR -.->|"coding · ask · unregistered · interview:<br/>one route event, the shell decides"| CLI
     H -->|"auth + AuthZ<br/>capability scoped"| R
     R --> DB
     R --> E
@@ -830,7 +833,7 @@ flowchart LR
     subgraph START["Who starts a loop"]
         direction TB
         G1["POST /workflow/cases/{id}/gdl<br/>(Write + workflow role)"]
-        C1["POST /chat/turns<br/>classifier answers a route event"]
+        C1["POST /chat/turns<br/>the front door answers a route event"]
         C2["POST /chat/coding/runs<br/>(Write)"]
         P1["brain coder print · run · bench"]
         B1["brain coder bench --arm gjc"]
@@ -871,11 +874,52 @@ Two related routes are not loops. The chat route classifier
 (`src/service/chat_route.rs`) is a pure function that runs before any model.
 It sends a message to recall (the default), to a coding run, to one clarifying
 question, or refuses it as an unregistered path. It is active only when
-`BRAIN_CODING_PROJECTS` names a project. The front door
-(`src/service/front_door.rs`) reads its answer, then the approved routing
-examples, and writes the decision to the audit log before a model is asked. `POST /v1/pi/stream` is a model proxy
+`BRAIN_CODING_PROJECTS` names a project. `POST /v1/pi/stream` is a model proxy
 to one loopback engine. It returns the model's tool calls as events and runs
 none of them.
+
+### The front door (v1.29.57)
+
+The front door (`src/service/front_door.rs`) is a stage before generation.
+Before any model is asked it decides where a chat message goes, and it puts
+that decision on record:
+
+- **The paths.** Memory, `coding`, `ask`, `unregistered` and `interview`. The
+  first three come from the classifier's first cut. `interview` can be named
+  only by an approved `route_example` proposal; this version does not open an
+  interview, and no route files an example yet. An uncertain message, one that
+  nothing declares or that examples of two paths hold, goes to memory and
+  nobody is asked.
+- **The route event.** Every path but memory ends the turn with one `route`
+  SSE event carrying `path`, `worktype`, `tier_ceiling` and `budget`. The
+  shell, not the kernel, starts what follows.
+- **The decision row (fail-closed).** `front_door::record_route` writes an
+  audit row with the message's hash and never its text. If the row cannot be
+  written, for example because the store stays locked for more than five
+  seconds, the turn ends with `503 chat_route_unrecorded` and no model is
+  asked. The approval of a coding change holds the store's write lock while
+  the change is applied, so a chat message sent then can be refused. Send it
+  again.
+- **The departure row (best-effort).** A turn whose text reached Apple's
+  cloud, or perhaps did, gets a second row (`chat_left_device`, with `left:
+  yes` or `perhaps`). It is written after the bridge was asked. If it cannot
+  be written, the kernel logs an error and the turn goes on. So a missing
+  departure row does not prove that a turn stayed on this machine.
+- **The editions.** The app tells its kernel its edition in `BRAIN_EDITION`:
+  `mas` (App Store), `direct` (direct download) or `care` (a kernel an
+  organisation runs for itself; no app built here sends it). The edition sets
+  the `tier_ceiling` the row records, one of `code_only`, `local_model`,
+  `organisation_host` or `own_provider`. A path that asks no model is
+  `code_only` in every edition.
+
+| Edition | Evidence and interview answers | Project files |
+|---|---|---|
+| `mas`, unset, or any other word | `local_model` | `local_model` |
+| `direct` | `local_model` | `own_provider` |
+| `care` | `organisation_host` | `organisation_host` |
+
+The ceiling is recorded and sent, never enforced. The kernel takes
+`BRAIN_EDITION` as a same-user launch assertion: nothing signs it.
 
 ### The thin binary
 
@@ -1231,6 +1275,17 @@ judged by the kernel's span law against the evidence it served (the cite-truth v
 answer is stored flagged, never silently an answer). The turn pair persists, and the
 decision rides the audit chain like every other act.
 
+Since v1.29.57 the check covers every sentence of the answer. A sentence that
+turns "not" or "before" around does not count as backed
+(`chat_grounding::keeps_the_sense`), and a sentence memory does not back is
+shown without its citations (`chat_support::claims_to_show`). The verdict a
+person sees and the verdict stored on the `chat_turns` row can therefore
+differ: the stored one follows the six-word span alone. A turn is also on
+record before any model runs (see [The front door](#the-front-door-v12957)),
+and a kept answer belongs to one person and one whole chat
+(`chat_answer_cache`), so the same question asked twice in one chat gets a
+fresh answer.
+
 When the routing gate is armed (`BRAIN_CHAT_CASCADE=1` or `true`; OFF at rest, and a set but unrecognized value
 does not arm it), the turn's own grounding feeds the tiered cascade:
 
@@ -1246,6 +1301,11 @@ since 1.29.52). Its answers carry the abstain flag and the sentence-level claims
 the support verdict judges. `BRAIN_CASCADE_WRITER_MODEL` names the cascade writer
 and defaults to `qwen3.5-4b-4bit`. The four-tier law page is [TIERED_CASCADE.md](./TIERED_CASCADE.md); the shell's
 rendering of it (receipts, verdict chips, the tier badge) is [The shell](./shell.md).
+
+The tier on an answer is the one the bridge reports, never one the kernel
+assumes. Since v1.29.57 an answer whose tier is not known no longer claims to
+have been made on the device, and the app labels it "not known where this was
+generated".
 
 ---
 

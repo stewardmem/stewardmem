@@ -82,6 +82,43 @@ you never babysit it, and you read logs when something odd happens.
 Know which one your instance runs. It changes what your reviewers see, and
 it is a one-line answer your auditors will ask for.
 
+## The setting that says which edition this is: `BRAIN_EDITION`
+
+The Mac app comes in two editions. The app tells the server it starts or
+installs which edition it belongs to, in `BRAIN_EDITION`. The values:
+
+- `mas`: the App Store edition. The app sets this on every server it starts
+  or installs for that edition.
+- `direct`: the direct download. The app sets this the same way.
+- `care`: a server an organisation runs for itself. No app built here sends
+  this value yet, and naming it does not make a server a care build.
+
+Unset, or any other value, means the edition is not known. The server then
+names this machine, and never records a wider limit than the narrowest
+edition.
+
+The setting shapes one thing: the limit a chat turn records for how far its
+text may go. The server writes that limit with every chat turn, in the row
+that says where the message went, and sends it with a turn that does not go
+to memory. The limit has four values:
+
+- `code_only`: the turn asks no model at all.
+- `local_model`: a model on this machine.
+- `organisation_host`: a model the organisation pins, on a host it controls.
+- `own_provider`: the provider the owner chose.
+
+| Edition | A question and the notes found for it | A coding run's project files |
+|---|---|---|
+| `mas`, unset, or any other value | `local_model` | `local_model` |
+| `direct` | `local_model` | `own_provider` |
+| `care` | `organisation_host` | `organisation_host` |
+
+The limit is recorded, not enforced. Nothing stops a turn for reaching past
+it yet, so this setting allows nothing and blocks nothing by itself. It is a
+statement on record: the audit row of every chat turn carries it, as a hash
+that can be checked and never read back as words. Set it correctly for that
+reason.
+
 ## First-run configuration, the guided way
 
 ```bash
@@ -120,6 +157,7 @@ an inconvenience the first time and like a saved week the second.
 - Default bind is loopback. The bind warns, the token protects.
 - install-service.sh gives you a boot-persistent service and a 0600 token.
 - WRITE_POSTURE review versus open, and why it shapes the whole team's day.
+- EDITION mas, direct or care. The limit it sets is recorded, not enforced.
 - brain setup for guided configuration; one knob at a time.
 - Secret files must be 0600, and the system enforces it loudly.
 

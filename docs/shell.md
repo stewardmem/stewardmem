@@ -33,8 +33,11 @@ The conversation is the app. Each turn shows what the kernel did with it:
   `deterministic` (the recall reader, zero model tokens), `on_device` (the
   on-device writer), or `mlx_native` (the local writer tier). A saved coding
   run shows as `coding`. A chat turn the cascade routes to the frontier is
-  refused, audited, and served by the writer instead. See
-  [Tiered cascade](./TIERED_CASCADE.md).
+  refused, audited, and served by the writer instead. Since v1.29.57 only
+  those three local tiers read as made on this device. A tier the app does not
+  know says "not known where this was generated" and claims neither this
+  device nor the cloud, so an answer no longer says it was made here when
+  that is not known. See [Tiered cascade](./TIERED_CASCADE.md).
 - **The local writer's models.** A model that is complete on this Mac loads
   without the network, and that copy is kept: nobody is asked for a newer one.
   One that is absent or half downloaded is fetched. When the fetch gets no
@@ -50,6 +53,16 @@ The conversation is the app. Each turn shows what the kernel did with it:
   minutes, or prints more than its limits (1 MiB in one line, 8 MiB in one run),
   is stopped and the chat says "Talk stopped." The helper gets none of the app's
   environment.
+- **Dictate** (desktop app, since v1.29.57). A button in the composer starts the
+  Mac's own dictation. macOS listens and types into the composer; the app
+  never records, and nothing is sent until you send it. The button is there
+  only when the Mac's own menu offers dictation.
+- **Side chats** (since v1.29.57). **Ask in a side chat**, in the row under
+  an answer, opens a side chat beside the main one. It starts as a copy of
+  the chat up to that answer (the kernel's branch route,
+  `POST /chat/sessions/{session}/branch`), so a question asked there has that
+  answer's context and the main chat is left as it was. The copy is an
+  ordinary chat in the list.
 
 ### Coding runs in the chat
 
@@ -136,19 +149,36 @@ their own sentence; any other refusal names its status and code.
 Where two people have to approve, the first approval saves nothing yet. The page
 says that it counts and that someone else has to approve too, and the row stays.
 
-## Settings: three categories
+## Settings: four categories
 
-Settings is a full page at `/settings`, with three categories:
+Settings is a full page at `/settings`, with four categories:
 
 - **General**: the language (English, German, Spanish, French, Dutch; the
   Mac's own until one is chosen, then kept), how StewardMem runs (the gate's one-time
   decision, re-runnable as a section, with its detection cards), whether
-  closing the window keeps StewardMem in the menu bar, and the workspace
-  import.
+  closing the window keeps StewardMem in the menu bar, the workspace import,
+  the folders it may read, the copy of the records as files, Add knowledge,
+  and Siri & Spotlight.
+- **Appearance** (since v1.29.57): Auto, Light or Dark; a theme, imported
+  from an iTerm2 color file; the font and the code font, the system's or one
+  you pick; and, on the Mac app, the text size. Auto is the default, so the
+  app follows the system's look until you choose.
 - **About** — version facts and, on the desktop app, the software update.
 - **Advanced**: read-only fact surfaces (the retrieval model's facts, the
-  rerank tier's facts, the signal section), and one collapsed **Advanced**
-  disclosure with the kernel-origin override and the token section.
+  rerank tier's facts, the signal section), the projects StewardMem may
+  change, and one collapsed **Advanced** disclosure with the kernel-origin
+  override and the token section.
+
+**Add knowledge** takes pasted text, a Markdown document or a PDF. Since
+v1.29.57, in the App Store edition and wherever the app cannot tell which
+edition it is, pasted text and a Markdown document wait in Review: the form
+files a proposal, nothing is stored until you approve it, and the section says
+"On this edition what you add waits in Review until you approve it." After
+saving it says "Saved for your review", or, when the edition could not be
+read, "Saved for your review, because the app could not tell which edition it
+is." A PDF always goes through the kernel's own route, as text does on the
+direct download and in a browser; there the kernel's write posture decides
+whether it is stored or waits in Review.
 
 The kernel token section appears only in the desktop app, where the app can
 hold it; the web seat never asks for it in-page. The direct edition takes a
@@ -304,10 +334,14 @@ kernel's own store folder. The app's kernels no longer read an operator key
 made by hand in `~/.config/brain-server/ump`. To sign with a key of your own,
 make one in the new folder with `brain ump keygen --dir <store folder>/ump`,
 then restart the kernel. The twelfth is `BRAIN_EDITION`: `mas` for the App Store
-build, `direct` for the direct download. The kernel uses it for the ceiling it
-records with each chat turn. A kernel that is not told names this machine as
-the ceiling. The kernel also knows the word `care`, which no app built here
-sends. Nothing enforces the ceiling yet.
+build, `direct` for the direct download. The kernel uses it for the edition and
+the ceiling it records with each chat turn. A kernel that is not told, or told
+any other word, is recorded as edition `unknown` and names this machine as the
+ceiling. The kernel also knows the word `care`, for a kernel an organisation
+runs for itself, which no app built here sends; a kernel told `care` is
+recorded as `care`, with the organisation's own host as the ceiling. Nothing
+enforces the ceiling yet, and nothing signs the word: the kernel takes it as
+the statement of whoever started it.
 
 Each run mode keeps its own store (`kernel/` for the app's own kernel,
 `service/` for the background service), and grants live in the store. The

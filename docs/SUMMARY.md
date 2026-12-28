@@ -262,6 +262,7 @@
 
 # Project
 
+- [Release notes](release-notes.md)
 - [Changelog](CHANGELOG.md)
 - [Release history](roadmap-and-release-history.md)
 - [Roadmap](roadmap.md)

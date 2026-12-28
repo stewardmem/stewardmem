@@ -1,16 +1,20 @@
 # Features
 
-StewardMem packs a lot of capability into a single Rust binary. This page is the complete feature tour, grouped by what each feature does for you. It is a **living inventory of what is shipped**. The inventory was verified against the codebase at v1.29.2 (the governed model-identity/delivery line), re-derived on 2026-11-28 against 1.29.49 (the chat surface below, the version-tagged bullets re-checked at their mechanisms, the GUI claims rewritten to the shipped shell), re-verified on 2026-12-04 against 1.29.51 (the RP8 coder bench, gjc arm, and code-index surfaces; see `docs/cli-reference.md` and `BENCHMARKS.md`), and checked on 2026-12-07 against 1.29.52 (coding runs from the chat and the agent loops). If a capability is described here, it exists in the current source.
+StewardMem packs a lot of capability into a single Rust binary. This page is the complete feature tour, grouped by what each feature does for you. It is a **living inventory of what is shipped**. The inventory was verified against the codebase at v1.29.2 (the governed model-identity/delivery line), re-derived on 2026-11-28 against 1.29.49 (the chat surface below, the version-tagged bullets re-checked at their mechanisms, the GUI claims rewritten to the shipped shell), re-verified on 2026-12-04 against 1.29.51 (the RP8 coder bench, gjc arm, and code-index surfaces; see `docs/cli-reference.md` and `BENCHMARKS.md`), and checked on 2026-12-07 against 1.29.52 (coding runs from the chat and the agent loops), and on 2026-12-28 against 1.29.57 (Siri, Shortcuts and Spotlight, the folders a person picks, the chat's truth rules and its front door, the security fixes, and the known limits listed at the end). If a capability is described here, it exists in the current source.
 
 ## Chat: the answer surface
 
 - **Chat is the home**: the shell's first surface is a conversation, and the kernel grounds every memory turn in its own recall before any model runs. Answers carry receipts (the exact quoted memory) and the kernel's own support verdict (`supported`, `partial`, `degraded`, `unsupported` or `abstained`), computed by pure span arithmetic over the evidence it served, never by the model grading itself.
+- **An answer your memory does not back is not shown as one** (v1.29.57): every sentence is checked against what was found. A sentence that turns "not" or "before" around does not count as backed, and it is shown without its receipts. The verdict you see and the verdict the kernel stores can differ, because this stricter check acts on what is shown.
+- **Every chat message is on record before anything is asked** (v1.29.57): before an answer is made, the kernel decides where the message goes (a memory answer, a coding run, a question back, an unregistered path, or an interview, which is named but not opened yet) and writes that decision to the audit log, with the message as a hash and never as its text. A message the kernel is unsure about goes to memory, and nobody is asked which it was. If the record cannot be written, the turn is refused (`503 chat_route_unrecorded`) and nothing is asked. Send the message again.
+- **A fresh answer to a repeated question** (v1.29.57): a kept answer belongs to one person and one whole chat, so the same question asked twice in one chat is answered again.
+- **An answer says when it is not known where it was made** (v1.29.57): it no longer claims to have been made on your device.
 - **The tiered cascade** (v1.28.5 "Cascade", the writer posture measured default since v1.29.45): `deterministic` answers at zero generative tokens, the on-device writer composes when prose is needed, and the frontier exists only behind an explicit per-task grant. See [**TIERED_CASCADE.md**](./TIERED_CASCADE.md).
 - **The on-device writer by default** (v1.29.52): unset `BRAIN_CHAT_MODEL` selects `afm3-core`, whose answers carry the claims the support verdict checks. An answer with no claims is judged by its own sentences, and zero hits get the kernel's own notice without asking a model.
 - **Coding runs from the chat** (v1.29.52): when the operator registers projects (`BRAIN_CODING_PROJECTS`), a message asking to change one starts a coding run in a detached copy of that project. You watch each tool call, then apply or discard the change; nothing reaches your files before you apply. A kernel classifier (no model) decides the route, and recall stays the default. See [**The agent loops**](./agentloop.md#coding-runs-from-the-chat).
 - **A model proxy** (v1.29.52): `POST /v1/pi/stream` passes a conversation to one loopback engine and runs none of the tools the model asks for.
 - **Sessions**: a chat session names itself from its first prompt; the list groups by day.
-- **The shell**: chat, memory, review, audit, governance, journey, decisions, and three settings categories in one SvelteKit + Tauri GUI; see [**The shell**](./shell.md).
+- **The shell**: chat, memory, review, audit, governance, journey, decisions, and four settings categories in one SvelteKit + Tauri GUI; see [**The shell**](./shell.md).
 
 ## Retrieval
 
@@ -47,6 +51,7 @@ StewardMem packs a lot of capability into a single Rust binary. This page is the
 - **Reviewer calibration** (v1.20.23, API-side): `GET /suggest/metrics` and the suggestion-feedback ledger record accept/dismiss outcomes so rubber-stamping is measurable against the recorded decisions.
 - **Origin labels end to end** (v1.28.74, on the store): every row carries its origin vocabulary (`operator` / `agent` / `watch` / `legacy`, widened with `customer` at 1.32.35), the review queue renders the stamps beside the content, and recall labels channel captures so they can be excluded from auto-injection.
 - **Consequential and recorded**: every approve / reject / supersede / expire is appended to the audit hash chain, making each operator decision reconstructable. (A free-text reject rationale is a client-side affordance; the server records the decision itself, not the reason.)
+- **Text typed into Add knowledge waits in Review** (v1.29.57) in the App Store edition, and wherever the app cannot tell which edition it is.
 - **Human-only erasure**: agents can read and propose, but *only a human can delete* memory. The `memory_forget` agent tool was removed (v1.20.25); erasure runs through the audited HTTP API paths (`DELETE /memory/{id}`, `POST /purge`, DSAR). The `ump.forget` tool is fence-gated by the legal-hold guard (`409 legal_hold_active` when the id is held).
 - **The governed workflow loop** (v1.28): a real engine (`tools/steward-harness`) drives role-gated run routes through CAS state transitions, exactly-once event keys, and an AskHuman gate whose answers are digest-bound to the live pending question and prompt-injection-screened. Every engine tool-effect crosses one mediated, auditable hostcall door (v1.28.16): `exec` is argv-only behind an operator allowlist, `http` egress is deny-by-default, `events` ride the outbox only. Since v1.28.17 "Settle" the budget door fails closed before any handler runs and cooperative cancel settles exactly between steps. Everything added since "Settle" (lineage, witness, the case-room/swarm surfaces, parcels, and the Charter → Goodwill conformance arc) has its own bullets in [the section below](#the-governed-loop-since-settle-v12818). See the [API reference](./api.md).
 
@@ -114,6 +119,8 @@ StewardMem packs a lot of capability into a single Rust binary. This page is the
 - **Breach notification** (v1.25): human-opened (by the DPO role) append-only incident workflow with a notification/knowledge event log, per-jurisdiction notification deadlines, and every event hash-chained into the audit. `POST /breach`, `/breach/{id}/event`, `/breach/{id}/close`, `GET /breaches`, `GET /breaches/{id}`.
 - **BPO client register** (v1.27): one row per operating client (name, isolation domain, jurisdiction, bound profile, status) in the global DB. This is the spine of the BPO arc. `POST`/`GET /clients`, `GET /clients/{name}`, per-client DSAR (`/clients/{name}/dsar`), legal hold (`/clients/{name}/hold`), and termination (`/clients/{name}/end`). Client-auditor role tokens see only their granted domains (`read:team/*` wildcards only reach the shared `global` pool).
 - **Supervisor QA queue** (v1.27.8): `/clients/{name}/proposals` (same `ProposalView` shape as `/proposals`) + `POST /clients/{name}/proposals/{id}/coach` coaching notes, so a supervisor can review an agent's proposed memories before promotion.
+- **Erasing a person takes their own chats too** (v1.29.57): their chats, work entries, targets and check-ins go with them. Run an earlier erasure again to remove what it left behind. Erasing a chat does not clear the live copy held by the helper that writes answers, so a new chat under the same name can continue it until that helper restarts.
+- **Deleting one document or person keeps what somebody else also sent** (v1.29.57): text and graph links alike. A PDF you deleted can be sent again. Records marked not exportable stay out of `/export` and parcels.
 
 ## Domains & routing
 
@@ -139,6 +146,29 @@ StewardMem packs a lot of capability into a single Rust binary. This page is the
 - **AI transparency + SSO discovery**: `/.well-known/ai-notice`, `/.well-known/security.txt`, `/.well-known/openid-configuration`, `/.well-known/jwks.json` for JWT/OIDC mode.
 - **Fail-closed auth admissions + two-principal approvals** (v1.28.80): `BRAIN_REQUIRE_AUTH=1` refuses token-less boot (otherwise a loud warn plus an `authn` echo on `/health/db`); total-grant `*/*` scopes grant nothing without `BRAIN_ALLOW_WILDCARD_GRANT=1`; `BRAIN_APPROVAL_QUORUM=2` needs two distinct approvers before a proposal promotes (first approval returns `pending_second` and is hash-chained).
 - **Visible mixing + honest verification** (v1.28.80): `/recall` carries `included_global` so global-corpus rescue into domain queries is explicit; `/health/db` counts `allow_policy_bypasses` (ingests unscreened under `INJECTION_POLICY=allow`); provenance verify output states `authentication` (`operator-pinned` or keyless `self-asserted`).
+- **Two people who use the same chat name no longer share a chat** (v1.29.57). Chats two people already shared stay with the person who used the name first.
+- **A stored decision run opens only to someone who may read its domain** (v1.29.57), and a console command acts only on cases of the console's own domain.
+- **The app checks the signature of each bundled program before it runs** (v1.29.57), and programs the server starts no longer inherit its credentials.
+- **An import is checked before it is used** (v1.29.57), and a store's own schema is not trusted.
+- **A server without a token refuses a web page from another site** (v1.29.57). An empty token setting now stops the start.
+- **Revoking a token ends its whole refresh family** (v1.29.57), and a retired key can no longer sign.
+- **Hidden links, tags and markers** (v1.29.57) no longer slip through in text shown in a browser or handed to the writer, and more phone numbers and addresses are masked.
+- **The release build stops on arithmetic overflow again** (v1.29.57). Releases 1.29.38 to 1.29.56 did not have this.
+- **Two backups at the same moment** (v1.29.57) no longer break each other.
+
+## The Mac app: Siri, Shortcuts and Spotlight
+
+The desktop app (`shell/`, the direct download and the App Store edition) gained the following in v1.29.57. The mechanics of each are in [**The shell**](./shell.md).
+
+- **Siri, Shortcuts and Spotlight**: find, open and save notes from Shortcuts and Siri, in the app's five languages. Spotlight finds records by title, topic and date. A saved note waits in Review. The text of your records stays out of Spotlight and out of spoken answers until you turn that on.
+- **Folders you pick yourself**: the app imports from a folder, or changes one, only after you picked it. The OpenClaw import adds its own workspace folder the first time you use it. Settings lists every folder, with a Remove button. The direct download can also import a whole folder.
+- **A copy of your records as files** (direct download): Markdown files in a folder you choose, kept up to date. Any app that may read the folder can read them.
+- **See what StewardMem is doing**: imports, reindexes and coding runs show their progress in the app and in the menu bar, and a coding run can be cancelled. On macOS 27.3 or later a running job is a Live Activity.
+- **Talk, Dictate and side chats**: speak with StewardMem on macOS 27, dictate a question, or ask about one answer without changing the main chat.
+- **Appearance settings**: light or dark, a theme, the font and the text size.
+- **`stewardmem://` links** open a record, a search or a page of Settings.
+- **Review stays honest**: a text that changed elsewhere is not approved unread, and the first of two approvals says it waits for the second.
+- **Closing the page or pressing Stop ends a running answer.**
 
 ## Integration surface
 
@@ -146,8 +176,22 @@ StewardMem packs a lot of capability into a single Rust binary. This page is the
 - **MCP server**: `mcp` binary exposes search/recall/ingest plus the UMP family (`ump.remember/revise/forget/feedback/recall/get/audit/capabilities`, plus `ump.audit.verify` for live chain verification) as MCP tools.
 - **`brain` CLI**: the operator surface: status, doctor, query, explain, get, ingest-dir, reconcile, resolve, undo-resolve, check-consistency, verify-governance, classify, procedure, evaluate, suggest (+feedback/metrics), retention, domains (move/recompute), clients, ump, connect, workflow, valet, standby, ropa, kb, parcel, backup, restore, token, key, setup, sync, connector-status, snapshot-status, eval, bench, and more. `--json` envelope mode on data commands.
 - **UMP 1.0**: a full implementation of the open Universal Memory Protocol at conformance **L3** (L2 without an operator key): signed records, capability tokens, HTTP + MCP + file bindings, `GET /ump/capabilities`, `/ump/remember` / `revise` / `forget` / `feedback` / `recall` / `memory/{id}` / `subscribe` / `audit`.
-- **The shell, the one GUI**: a **SvelteKit + Tauri** app (`shell/`), served at `/app` by default and shipped as the StewardMem macOS app (the Dioxus client that once shared the seat retired 2026-11-13). Chat-first: answers carry receipts (the exact quoted memory) and the kernel's own support verdict (`supported`, `partial`, `degraded`, `unsupported` or `abstained`), plus the tier badge (`deterministic`, `on_device` or `mlx_native`; a saved coding run shows `coding`). Sessions name themselves and group by day; `Cmd/Ctrl-K` opens the palette (navigate + chat search). Six more surfaces: Memory (`/recall` with the trace viewer), Review (`/review`, the approve-only digest-bound write-back queue), Audit, Governance, Journey (the customer chain projection, verbatim), and Decisions. Settings in three categories; five locales with a parity gate; WCAG 2.2 AA; seven Playwright e2e lanes. See [**The shell**](./shell.md).
+- **The shell, the one GUI**: a **SvelteKit + Tauri** app (`shell/`), served at `/app` by default and shipped as the StewardMem macOS app (the Dioxus client that once shared the seat retired 2026-11-13). Chat-first: answers carry receipts (the exact quoted memory) and the kernel's own support verdict (`supported`, `partial`, `degraded`, `unsupported` or `abstained`), plus the tier badge (`deterministic`, `on_device` or `mlx_native`; a saved coding run shows `coding`; since v1.29.57 a tier the app does not know says "not known where this was generated"). Sessions name themselves and group by day; `Cmd/Ctrl-K` opens the palette (navigate + chat search). Six more surfaces: Memory (`/recall` with the trace viewer), Review (`/review`, the approve-only digest-bound write-back queue), Audit, Governance, Journey (the customer chain projection, verbatim), and Decisions. Settings in four categories (Appearance since v1.29.57); five locales with a parity gate; WCAG 2.2 AA; seven Playwright e2e lanes. See [**The shell**](./shell.md).
 - **OpenClaw plugin**: `brain-server/plugin/` (TypeScript) calls `/recall` each turn via openclaw's `before_prompt_build` hook, renders recalled context inside the `UNTRUSTED_*` fence, and offers the offline-queue + token-ladder posture.
+
+## Known limits (v1.29.57)
+
+- When StewardMem declines to answer, the answer is not marked as a decline yet.
+- StewardMem does not check first whether your records cover a question, and it does not yet answer with a passage from them, word for word, instead of a written answer.
+- A sentence that swaps who did what can still read as backed.
+- An answer that your memory does back can still read "Partly grounded". That happened with 2 of 21 recorded answers and 3 of 21 fresh ones.
+- Review does not show yet which question a waiting text came from.
+- The interview has no page yet, and three of its views and the page limits of its lists are not built.
+- How far the text of a chat message may go is recorded. Nothing enforces it yet.
+- The care edition may send its data only to the organisation's own host. What it answers when nothing on that host can write an answer is not decided.
+- Erasing a chat does not clear the live copy held by the helper that writes answers: a new chat under the same name can continue it until the helper restarts.
+- While an approved coding change is being applied, a chat message can be refused. Send it again.
+- Siri by voice in a built app, and Talk with a real microphone, were not seen working in a built app before this release.
 
 ## Next steps
 

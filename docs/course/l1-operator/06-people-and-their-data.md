@@ -69,6 +69,24 @@ this fingerprint was deleted on this date, by this decision. It keeps no
 content. The marker exists so that a later import or sync cannot resurrect
 the deleted data by accident, and so the deletion itself stays provable.
 
+Since this release an erasure also takes what the person owns beyond their
+notes: their saved chats with every turn in them, their work entries, and
+their targets with the check-ins. The match is on the owner, exactly. So an
+erasure for one person never touches what was saved without a sign-in, and
+only a request for that unsigned owner itself removes those. The dry run
+counts these rows, and the certificate carries two fields for what was
+deleted, `chat_rows` and `work_rows`.
+
+An erasure run on an earlier version did not reach these rows, and it is not
+repeated for you. If a person was erased before this release, run the same
+erasure again for the same person.
+
+Two things stay as they were. The export of a person's data does not
+include their chats or work entries. And erasing a chat does not clear the
+live copy that the helper which writes chat answers keeps: a new chat under
+the same name can continue the old one until that helper restarts. Raise it
+with your Level 2 person when an erased chat has to be gone at once.
+
 There is also a stronger, physical cleanup the operator can run after a
 purge, called shred, which rewrites the database file so the old bytes are
 not merely marked free but gone. That is a Level 2 verb, done in quiet
@@ -119,6 +137,8 @@ On a throwaway copy, with two ingested rows owned by a test subject:
 - Export produces data plus a chain-verified certificate.
 - Purge leaves tombstones, blocks resurrection, and backup copies are an
   honestly-named ceiling, not a secret.
+- An erasure takes the person's chats, work entries, targets and check-ins
+  too. Run an earlier erasure again to remove what it left behind.
 - Legal holds stop the purge, not the request. Escalate, humans decide.
 - Corrections ride the ordinary, audited supersession path.
 

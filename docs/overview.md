@@ -66,7 +66,8 @@ context. Outside recall, a few paths do call a model, and each is
 operator-configured:
 
 - the operator-launched GDL provider lane, for workflow cases (`POST /workflow/cases/{id}/gdl`);
-- the chat (`POST /chat/turns`), which writes its answer with an on-device tier;
+- the chat (`POST /chat/turns`), whose answer names the tier that wrote it, the
+  on-device one by default;
 - a coding run (`POST /chat/coding/runs`), which drives the coding engine the
   operator names;
 - `POST /v1/pi/stream`, a model proxy to a loopback engine that runs no tool.

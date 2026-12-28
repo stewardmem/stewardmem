@@ -5,8 +5,10 @@
 identity), NIST SP 800-207 (zero-trust architecture).
 
 **Coverage current through:** R152 (2026-11-07) for everything except
-section 5c (the coding path and the agent loops) and the model-binding rows
-of section 4b, which are current through v1.29.52 (2026-12-07). R152 is carried through the
+section 5c (the coding path and the agent loops), current through v1.29.52
+(2026-12-07), and the model-binding rows and the path-router paragraph of
+section 4b and the chat turn's two audit rows in section 2, current through
+v1.29.57 (2026-12-28). R152 is carried through the
 2026-11-14 repair round (v1.29.44) — the R152 refresh contributed the
 dependency-policy gate, the supply-chain provenance row, the CSP-vs-advisory
 resolution, the agent-harness taxonomy coverage check, and the post-quantum
@@ -148,7 +150,11 @@ kernel one — they are owned and dated, not omitted.
 
 - **The decision row is binding.** The front door writes where the message goes
   before any model is asked. If the row cannot be written, the turn ends with
-  503 `chat_route_unrecorded` and no model is asked.
+  503 `chat_route_unrecorded` and no model is asked. The refusal is coupled to
+  the coding approval: applying an approved change holds the store's write
+  lock, so a chat message sent while a change is being applied can be refused
+  for want of that row. The person sends it again; nothing was lost, because
+  no model was asked.
 - **The departure row is best-effort.** It says that the turn's text left this
   machine, or perhaps did, and it is written after the bridge was asked. If it
   cannot be written, the kernel logs an error and the turn goes on. A write
@@ -358,7 +364,12 @@ refused as an unregistered path. It is active only when
 model: the coding run uses the one engine the operator configured. The front
 door (`src/service/front_door.rs`) reads its answer and the approved routing
 examples, and names a ceiling on how far the turn's data may go. The ceiling
-is recorded and sent, not enforced, and it selects no model either.
+is recorded and sent, not enforced, and it selects no model either. It follows
+the edition named in `BRAIN_EDITION` (`mas`, `direct` or `care`), which the
+kernel reads from its environment and takes as a same-user launch assertion:
+nothing signs it. The kernel reads the word in this one place, so a wrong word
+widens a record and not a route; a kernel told nothing or any other word gets
+the narrowest ceiling and is recorded as edition `unknown`.
 
 **This was an unpinned accident, and that was the finding.** The property held
 because of how the code happens to be written, with zero assertions anywhere

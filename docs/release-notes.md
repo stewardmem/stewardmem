@@ -1,0 +1,138 @@
+# Release notes
+
+Per version, what changed for the person using StewardMem. The full record,
+with the engineering detail and every commit, is in
+[CHANGELOG.md](./CHANGELOG.md).
+
+## v1.29.57 (2026-12-28)
+
+Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that
+say when memory does not back them.
+
+The Mac app now works with Siri, Shortcuts, Spotlight and the menu bar, and
+lists every folder it can read. Chat says so when your memory does not back
+an answer. Deleting a document or a person no longer takes away what somebody
+else also sent, and a security round covered the whole server.
+
+**Before you upgrade.** Make a backup: an older version cannot open the store
+once this one has upgraded it. Every file in `~/.config/brain-server/connectors/`
+has to be `-rw-------` and must not be empty. Some pending approvals ask for a
+fresh review. `brain key prune` now deletes the private half of every signing
+key but the newest.
+
+### New
+
+- **Siri, Shortcuts and Spotlight.** Find, open and save notes from Shortcuts
+  and Siri, in the app's five languages. Spotlight finds records by title,
+  topic and date. A saved note waits in Review. The text of your records stays
+  out of Spotlight and out of spoken answers until you turn that on.
+- **Folders you pick yourself.** The app imports from a folder, or changes
+  one, only after you picked it. The OpenClaw import adds its own workspace
+  folder the first time you use it. Settings lists every folder, with a Remove
+  button. The direct download can also import a whole folder.
+- **A copy of your records as files** (direct download). Markdown files in a
+  folder you choose, kept up to date. Any app that may read the folder can
+  read them.
+- **See what StewardMem is doing.** Imports, reindexes and coding runs show
+  their progress in the app and in the menu bar, and a coding run can be
+  cancelled. On macOS 27.3 or later a running job is a Live Activity.
+- **Talk, Dictate and side chats.** Speak with StewardMem on macOS 27, dictate
+  a question, or ask about one answer without changing the main chat.
+- **Appearance settings.** Light or dark, a theme, the font and the text size.
+- **`stewardmem://` links** open a record, a search or a page of Settings.
+
+### Improvements
+
+- **An answer your memory does not back is no longer shown as one.** Every
+  sentence is checked against what was found, and a sentence that turns "not"
+  or "before" around does not count as backed.
+- **The same question asked twice in one chat gets a fresh answer.** A kept
+  answer belongs to one person and one whole chat.
+- **Text you type into Add knowledge waits in Review** in the App Store
+  edition, and wherever the app cannot tell which edition it is.
+- **Every chat message is on record before a model sees it**, as a fingerprint
+  and never as text. If the record cannot be written, StewardMem says so and
+  asks no model. Send the message again.
+- **An answer says when it is not known where it was made**, and no longer
+  claims that it was made on your device.
+- **The search model is downloaded only after you say yes.** The app says what
+  it downloads, how large it is and from where.
+- **The Mac app follows the system's look**, and every text a page shows comes
+  in all five languages.
+- **Review stays honest.** A text that changed elsewhere is not approved
+  unread, and the first of two approvals says it waits for the second.
+
+### Bug fixes
+
+- **Deleting one document or person keeps what somebody else also sent**, text
+  and graph links alike. A PDF you deleted can be sent again.
+- **Erasing a person takes their own chats, work entries, targets and
+  check-ins.** Run an earlier erasure again to remove what it left behind.
+- **A leftover search vector no longer blocks every new text**, and a store
+  with a corrected link starts again.
+- **Records marked not exportable stay out of `/export` and parcels.**
+- **Long scans and long PDFs** no longer fail in the document helper.
+- **Closing the page or pressing Stop ends a running answer.**
+- **A failed update check says what went wrong.**
+- **Expired and quarantined articles** cannot be approved or published, and
+  the public site leaves them out.
+- **The Mac installer works on a fresh clone**, and the Docker image builds
+  again.
+- **`brain` opens only the store it was told to use**, and an unknown flag no
+  longer starts the server.
+- **Two backups at the same moment** no longer break each other.
+
+### Security fixes
+
+- **Two people who use the same chat name no longer share a chat.** Chats two
+  people already shared stay with the person who used the name first.
+- **A stored decision run opens only to someone who may read its domain**, and
+  a console command acts only on cases of the console's own domain.
+- **A server without a token refuses a web page from another site.** An empty
+  token setting now stops the start.
+- **Hidden links, tags and markers** no longer slip through in text shown to a
+  model or a browser, and more phone numbers and addresses are masked.
+- **Revoking a token ends its whole refresh family**, and a retired key can no
+  longer sign.
+- **An import is checked before it is used**, and a store's own schema is not
+  trusted.
+- **The app checks the signature of each bundled program before it runs**, and
+  programs the server starts no longer inherit its credentials.
+- **The release build stops on arithmetic overflow again.** Releases 1.29.38
+  to 1.29.56 did not have this.
+
+### Known limits
+
+These are true of v1.29.57. They are written here so that nobody has to find
+them out from a wrong answer.
+
+- When the model declines to answer, the answer is not marked as a decline
+  yet.
+- StewardMem does not check first whether your records cover a question, and
+  it does not yet answer with a passage from them, word for word, without a
+  model.
+- A sentence that swaps who did what can still read as backed.
+- An answer that your memory does back can still read "Partly grounded". That
+  happened with 2 of 21 recorded answers and 3 of 21 fresh ones.
+- Review does not show yet which question a waiting text came from.
+- The interview has no page yet, and three of its views and the page limits
+  of its lists are not built.
+- What the care edition answers when no model runs on the organisation's own
+  host is not decided.
+- Erasing a chat does not clear the model helper's live copy: a new chat under
+  the same name can continue it until the helper restarts.
+- How far the text of a chat message may go is recorded. Nothing enforces it
+  yet.
+- While an approved coding change is being applied, a chat message can be
+  refused. Send it again.
+
+### Where to read more
+
+- [Features](./features.md) lists what the release does, with these limits
+  beside it.
+- [The course](./course/README.md) teaches the release in three levels: use,
+  operate, verify.
+- [When the system says no](./course/l1-operator/04-when-it-says-no.md) names
+  every refusal and what to do next, including the new one.
+- [The architecture](./architecture.md) describes where a chat message is
+  decided and recorded before anything else happens.

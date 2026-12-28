@@ -4,7 +4,7 @@
 
 ## What you will do
 
-Learn the three ways this system refuses, why each refusal is a feature, and
+Learn the four ways this system refuses, why each refusal is a feature, and
 what to do when you meet one. If you take one habit from Level 1, make it
 this: a refusal is information, not a malfunction.
 
@@ -86,6 +86,26 @@ When you bump into one of these walls, the wall is the product working. If a
 workflow genuinely needs one of these refusals lifted, that is a Level 2
 conversation about configuration, not something to work around.
 
+## Refusal four: "I could not put that on record"
+
+A chat message is on record before StewardMem answers it. The record keeps
+a fingerprint of the message, never its words, and it says where the
+message went: to memory, to a coding run, or back to the sender. If that
+record cannot be written, the turn stops there and no
+answer is written. The system names the fault, `chat_route_unrecorded`, and
+refuses with error 503.
+
+Why design it this way? A message that nothing on record can account for is
+a message nobody can explain later. The system would rather leave a question
+unanswered for a moment than answer it off the record.
+
+What to do: send the message again. The usual cause is a store that was
+busy, and a second send usually goes through. Expect it while an approved coding
+change is being applied to its files: for those seconds the store is taken,
+and a chat message sent then can be refused this way. If it happens when
+nothing else is running, that is worth reporting, and lesson 7 covers what
+to check.
+
 ## The flagged queue, revisited
 
 In lesson 2 Maria checked the flag count before the pending count. Now you
@@ -101,8 +121,8 @@ deciding", and you cannot go far wrong.
 2. Search for something you know is not in memory, any nonsense word. Look
    at the shape of the empty answer. That shape is abstention, not failure.
 3. Find the screen verdict on a proposal in the Review panel. Match its
-   vocabulary, clean, quarantine, reject, to the three sections of this
-   lesson.
+   vocabulary, clean, quarantine, reject, to the first three sections of
+   this lesson.
 
 ## What you learned
 
@@ -110,6 +130,7 @@ deciding", and you cannot go far wrong.
 - Quarantine holds suspicious writes for a person. Release or delete, your
   call, on the record.
 - Some refusals are load-bearing walls. Do not work around them.
+- A chat message that cannot be put on record gets no answer. Send it again.
 - Flags mean "read this one fully".
 
 ## Next

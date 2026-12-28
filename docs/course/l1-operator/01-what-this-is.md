@@ -68,14 +68,22 @@ auditors. Then the three versions drift apart, and nobody can say which one is
 true. This one has a single answer to "what happened", and it is the one the
 assistant was given.
 
-## What is coming later
+## What the chat does with your notes
 
-One thing is planned but not built yet, so please do not plan around it today:
-a chat window where you can use your own local models, with this memory
-attached to the conversation. Today the chat integration provides memory only.
-It deliberately never loads a language model of its own, which is why it stays
-fast and costs nothing to run. Running your own model inside that chat is
-future work, and it is not available in this release.
+The Mac app has its own chat, and this is where a model comes in. You ask a
+question, the app finds the matching notes, and the answer is written from
+them. By default that answer is written on your Mac. The server itself still
+loads no model: recall is search, which is why it stays fast and costs
+nothing to run.
+
+The answer is checked as it is made. Every sentence is compared with what
+was found, and a sentence the notes do not back is not shown as one that
+they do. The answer also says where it was written, on your device or
+somewhere else, and it says so when it does not know.
+
+Still not here in this release: an answer quoted word for word from your
+records with no model at all, and a check on whether your records cover a
+question before it is answered.
 
 ## What you learned
 
@@ -83,7 +91,8 @@ future work, and it is not available in this release.
 - "Not sure" is a correct answer, and you will see it often.
 - Drafting is the machine's job. Deciding is yours.
 - One record feeds everything, so the answers cannot drift apart.
-- A local-model chat is planned, not shipped.
+- The chat in the Mac app writes its answer with a model, and every
+  sentence is checked against your notes.
 
 ## Next
 
