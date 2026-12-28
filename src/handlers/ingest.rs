@@ -757,8 +757,10 @@ pub(crate) async fn ingest_one(
 
     let result = tokio::task::spawn_blocking(move || -> Result<IngestResponse, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
+        // The write lock first: SQLite does not wait for it on behalf of a
+        // transaction that has already read, and the store stage reads first.
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("transaction failed: {e}")))?;
 
         // The store stage — every statement of the ingest runs inside THIS

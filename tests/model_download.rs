@@ -254,6 +254,43 @@ fn a_model_that_is_whole_on_disk_loads_with_and_without_the_switch() {
     }
 }
 
+/// SQLite does not wait for the write lock on behalf of a transaction that has
+/// already read, so a save has to ask for the lock before its first read.
+#[test]
+fn a_save_waits_for_a_write_that_is_under_way() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    on_disk(scratch.path(), &FILES);
+    let host = Host::new();
+    let kernel = Kernel::start(scratch.path(), &host, Some("off"));
+    assert_eq!(kernel.settled()["model_state"], "ready");
+    let mut other = rusqlite::Connection::open(scratch.path().join("brain.db")).expect("the store");
+    other
+        .execute_batch("PRAGMA busy_timeout=5000; CREATE TABLE another_writer (at INTEGER)")
+        .expect("a table of its own");
+    let ways = [
+        ("/ingest", RECORD),
+        ("/ingest/proposal", RECORD),
+        ("/ump/remember", REMEMBER),
+    ];
+    let mut told = Vec::new();
+    for (path, body) in ways {
+        let writing = other
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("the write lock");
+        writing
+            .execute("INSERT INTO another_writer VALUES (1)", [])
+            .expect("a write");
+        let saved = std::thread::scope(|scope| {
+            let save = scope.spawn(|| kernel.ask("POST", path, body));
+            std::thread::sleep(Duration::from_millis(600));
+            writing.commit().expect("the other write lands");
+            save.join().expect("asked").expect("an answer")
+        });
+        told.push((path, status_of(&saved) / 100));
+    }
+    assert_eq!(told, ways.map(|(path, _)| (path, 2)));
+}
+
 #[test]
 fn a_model_under_hf_home_is_found_with_and_without_the_switch() {
     for switch in [None, Some("off")] {
