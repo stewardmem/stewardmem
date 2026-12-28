@@ -882,6 +882,46 @@ async fn a_coding_message_gets_the_route_outcome_not_a_memory_answer() {
     );
 }
 
+/// The route event says how far the project's files may go and what a run may
+/// spend. Only a kernel that the direct edition started may use the owner's
+/// own provider; one that nobody told its edition may not.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env window spans the body's awaits (the house shape)
+async fn the_route_event_names_the_ceiling_of_the_edition_and_the_budget() {
+    let projects = r#"[{"name":"garden log","root":"/tmp/garden-log"}]"#;
+    let (_lock, mut env) = CodingEnv::set(projects, None);
+    env.saved
+        .push(("BRAIN_EDITION", std::env::var("BRAIN_EDITION").ok()));
+    let state = app_state().await;
+    for (edition, ceiling) in [
+        (None, "local_model"),
+        (Some("mas"), "local_model"),
+        (Some("direct"), "own_provider"),
+        (Some("care"), "organisation_host"),
+        (Some("Care"), "local_model"),
+        (Some("enterprise"), "local_model"),
+        (Some(""), "local_model"),
+    ] {
+        match edition {
+            Some(edition) => unsafe { std::env::set_var("BRAIN_EDITION", edition) },
+            None => unsafe { std::env::remove_var("BRAIN_EDITION") },
+        }
+        let (_, events, json) = post_turn(
+            state.clone(),
+            serde_json::json!({"message":"fix the parser in the garden log"}),
+        )
+        .await;
+        let route = &events.first().unwrap_or_else(|| panic!("{json}")).1;
+        assert_eq!(route["tier_ceiling"], ceiling, "{edition:?}: {route}");
+        assert_eq!(
+            route["budget"],
+            serde_json::json!({"output_tokens": 8192, "seconds": 3600}),
+            "{route}"
+        );
+        assert_eq!(route["worktype"], serde_json::Value::Null, "{route}");
+    }
+}
+
 /// RECALL STAYS THE DEFAULT with projects registered: a question that
 /// mentions a project reaches the memory path, unchanged.
 #[tokio::test]

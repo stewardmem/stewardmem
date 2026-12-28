@@ -26,7 +26,7 @@
 		type Passage
 	} from '#lib/api/recall.js';
 	import { renderTurn, renderingToken, streamFailureToken, generatedFromFinal, streamingTurn, streamFailedTurn, withSupportLabel, isUnbacked, type TurnRendering, type SupportLabel } from '#lib/chat/turn.js';
-	import { buildTurnMeta, type TurnMetaToken } from '#lib/chat/turn-meta.js';
+	import { buildTurnMeta, tierSentence, tierShown, type TurnMetaToken } from '#lib/chat/turn-meta.js';
 	import { provenanceBlock, type ProvenanceBlock } from '#lib/chat/provenance.js';
 	import type { TrustTier } from '#lib/api/recall.js';
 	import { hitToPassage } from '#lib/chat/replay.js';
@@ -468,12 +468,6 @@
 			? m['chat.confidence.unknown']()
 			: m['chat.confidence']({ word: token.confidence });
 		return `${head} · ${tail}`;
-	}
-
-	/** Where a turn was generated. `pcc` left the device, so it must never
-	 * read as on-device; every other tier ran here. */
-	function tierSentence(tier: string): string {
-		return tier === 'pcc' ? m['chat.tier.pcc']({ tier }) : m['chat.tier']({ tier });
 	}
 
 	function countsSentence({ quoted, words, paraphrase }: Extract<TurnMetaToken, { kind: 'counts' }>): string {
@@ -1551,7 +1545,7 @@
 						data-testid="chat-tier"
 						data-tier={token.tier}
 						title={tierSentence(token.tier)}
-						>{token.tier === 'pcc' ? tierSentence(token.tier) : token.tier}</span
+						>{tierShown(token.tier)}</span
 					>
 				{:else if token.kind === 'counts'}
 					<span

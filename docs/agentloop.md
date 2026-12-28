@@ -635,9 +635,17 @@ sequenceDiagram
     K->>U: files written to the checkout, one audit row each
 ```
 
-**1. The route classifier.** Before any model runs, `POST /chat/turns` passes
-the message to `src/service/chat_route.rs`. It is a pure function with no
-model, no I/O and no SQL. It follows these rules, in order:
+**1. The front door.** Before any model runs, `POST /chat/turns` decides where
+the message goes in `src/service/front_door.rs`, and writes the decision to
+the audit log beside the message, both as hashes: they can be checked and
+never read. If that row cannot be written, for example because the store is
+locked, the turn ends with 503 `chat_route_unrecorded` and no model is asked.
+A turn answered by Apple's cloud gets a second row. So does one that failed,
+was stopped or lost its bridge while the cloud was permitted, because nobody
+can say that its text stayed here. A turn cut off while the kernel itself
+stops may miss its second row. The first cut is the coding classifier,
+`src/service/chat_route.rs`. It is a pure function with no model, no I/O and
+no SQL. It follows these rules, in order:
 
 1. With no project registered, every message is a memory question (the
    classifier is not even called).
@@ -658,11 +666,34 @@ model, no I/O and no SQL. It follows these rules, in order:
    word (one with a `/` or starting with `~`) is refused as unregistered.
    Without such a word it goes to recall.
 
+A message the classifier leaves to recall can still be a problem to work
+through with questions. The words that say so are never in the source. They
+come from approved proposals of kind `route_example`: words, and the path a
+message that holds them takes (`memory` or `interview`). A question holds no
+example, and a message that examples of both paths hold goes to memory: the
+kernel does not ask. No route files or approves an example yet, so today no
+message takes that path. When one does, the kernel says that it cannot open
+an interview yet.
+
 Recall is the default for a reason. If the classifier guesses wrong, the
 worst case is a memory answer to a coding request, never a file edit in answer
-to a question. For coding, ask and unregistered, the turn sends one `route`
-event and ends. The shell, not the kernel, starts the run.
-`from_memory:true` skips the classifier.
+to a question. For every path but recall, the turn sends one `route` event
+and ends. The shell, not the kernel, starts the run. `from_memory:true` skips
+the classifier and every example.
+
+The event names the highest model the turn's data may reach (`tier_ceiling`)
+and a budget. The ceiling follows the edition in `BRAIN_EDITION`. A path that
+asks no model is `code_only` in all of them:
+
+| Edition | Evidence and interview answers | Project files |
+|---|---|---|
+| `mas`, unset, or any other word | `local_model` | `local_model` |
+| `direct` | `local_model` | `own_provider` |
+| `care` | `organisation_host` | `organisation_host` |
+
+`organisation_host` is a model the organisation pins, on a host it controls. No
+app built here sends `care` yet, and naming it does not make a kernel a care
+build. The ceiling is recorded and sent; nothing enforces it yet.
 
 **2. `POST /chat/coding/runs`.** The gate is Write. The checks, in order:
 

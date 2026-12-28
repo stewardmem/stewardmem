@@ -35,6 +35,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// The tiers a final can name that answer on this machine.
+pub const LOCAL_TIERS: [&str; 2] = ["on_device", "mlx_native"];
+
 /// One streamed event from a turn, or its terminal outcome.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -867,7 +870,7 @@ fn route_line(pending: &Pending, id: Option<String>, value: serde_json::Value) -
                 tier: value
                     .get("tier")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("on_device")
+                    .unwrap_or("unknown")
                     .to_owned(),
                 turn: value.get("turn").and_then(|v| v.as_i64()).unwrap_or(0),
                 input_tokens: value

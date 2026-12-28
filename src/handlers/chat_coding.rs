@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -56,6 +57,8 @@ use crate::agentloop::executor::Executor as _;
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
 use crate::handlers::jobs::KernelJob;
+use crate::service::chat_route::ChatRoute;
+use crate::service::front_door::{self, Evidence, FrontDoor};
 use crate::service::grants::{GrantError, GrantKind, touch_root};
 use crate::service::jobs::{JobKind, JobSource, JobState};
 use brain_engine_sdk::host::WorkflowHost as _;
@@ -86,6 +89,7 @@ async fn stop_run<T>(
 }
 
 pub const CODING_MAX_WALL_SECS: u64 = 3600;
+pub const CODING_MAX_OUTPUT_TOKENS: u64 = 8192;
 
 /// The envelope: read + write in the worktree, no network. Exec only when
 /// the operator opted in (`BRAIN_CODING_EXEC=1`); the mediated tool then
@@ -98,66 +102,111 @@ pub fn coding_envelope() -> brain_engine_sdk::executor::CapabilityEnvelope {
         network: false,
         max_turns: CODING_MAX_TURNS,
         max_input_tokens: 0,
-        max_output_tokens: 8192,
+        max_output_tokens: CODING_MAX_OUTPUT_TOKENS,
         max_wall: std::time::Duration::from_secs(CODING_MAX_WALL_SECS),
     }
 }
 
-/// THE DISPATCH on the memory route (`POST /chat/turns`): the kernel
-/// classifies the message before any model runs. Recall (the default, and
-/// every message while no project is registered) answers `None` and the
-/// memory turn proceeds untouched. Any other path answers ONE SSE event,
-/// `route`, and ends: the coding outcome names the project and the
-/// objective the shell starts the run with; a tie asks; an unregistered
-/// path is named back. The memory route never starts a run itself, so its
-/// Read gate is never the gate on a write.
-pub(crate) async fn route_outcome(
+/// THE FRONT DOOR on the memory route (`POST /chat/turns`): where the message
+/// goes, decided and on record before any model runs. The first cut reads the
+/// registered projects; while there are none, it leaves every message to
+/// memory. What cannot be read is treated as not declared, so a turn falls
+/// back to memory. A decision that cannot be recorded ends the turn.
+pub(crate) async fn front_door(
     state: &Arc<AppState>,
     principal: &OptPrincipal,
     session: &str,
     message: &str,
-) -> Option<Response> {
-    use crate::service::chat_route::ChatRoute;
+    from_memory: bool,
+    reply_tokens: i64,
+) -> Result<FrontDoor, HandlerError> {
     let pool = state.pool.clone();
     let scope = crate::handlers::own_chats(principal, &pool);
-    let prior_session = session.to_owned();
-    let (projects, prior) = tokio::task::spawn_blocking(move || {
-        let conn = pool.get().ok()?;
-        let projects = crate::service::grants::registered_projects(&conn).ok()?;
-        if projects.is_empty() {
-            return None;
-        }
-        let prior =
-            crate::service::chat_coding::prior_coding_project(&conn, &scope, &prior_session);
-        Some((projects, prior))
+    let actor = crate::handlers::owner_stamp(principal);
+    let (session, message) = (session.to_owned(), message.to_owned());
+    super::jobs::blocking(move || {
+        let conn = pool.get().map_err(|e| {
+            crate::concurrency::note_pool_timeout();
+            unrecorded(&e)
+        })?;
+        let projects = declared_or_none(crate::service::grants::registered_projects(&conn));
+        let first_cut = if from_memory || projects.is_empty() {
+            ChatRoute::Recall
+        } else {
+            let prior = crate::service::chat_coding::prior_coding_project(&conn, &scope, &session);
+            crate::service::chat_route::classify(&message, prior.as_deref(), &projects)
+        };
+        let examples = declared_or_none(front_door::declared_examples(&conn));
+        let edition = crate::config::edition();
+        let evidence = Evidence {
+            first_cut,
+            from_memory,
+            reply_tokens,
+        };
+        let door = front_door::choose_path(&message, evidence, &examples, edition);
+        front_door::record_route(&conn, &actor, &message, &door, edition)
+            .map_err(|e| unrecorded(&e))?;
+        Ok(door)
     })
     .await
-    .ok()
-    .flatten()?;
-    let route = crate::service::chat_route::classify(message, prior.as_deref(), &projects);
-    let text = crate::service::chat_coding::route_message(&route)?;
-    let text = crate::gate::sanitize_read(&text, false, &principal.0);
+}
+
+fn unrecorded(why: &dyn std::fmt::Display) -> HandlerError {
+    tracing::error!(
+        error = %crate::server::router::memory::LogValue::new(&why.to_string()),
+        "the chat route's audit row was not written"
+    );
+    HandlerError::internal_with(
+        "chat_route_unrecorded",
+        "where this message goes could not be recorded, so no model was asked; try again",
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+}
+
+fn declared_or_none<T, E: std::fmt::Display>(read: Result<Vec<T>, E>) -> Vec<T> {
+    read.unwrap_or_else(|e| {
+        tracing::warn!(
+            error = %crate::server::router::memory::LogValue::new(&e.to_string()),
+            "the chat route reads as if nothing were declared"
+        );
+        Vec::new()
+    })
+}
+
+/// The answer to a message that does not go to memory: ONE SSE event,
+/// `route`, and the end. The coding outcome names the project and the
+/// objective the shell starts the run with; a tie asks; an unregistered path
+/// is named back; an interview is named and not opened. The memory route
+/// never starts anything itself, so its Read gate is never the gate on a
+/// write. `None` for a memory turn.
+pub(crate) fn route_outcome(
+    door: &FrontDoor,
+    principal: &OptPrincipal,
+    message: &str,
+) -> Option<Response> {
     let clean = |s: &str| crate::gate::sanitize_read(s, false, &principal.0);
-    let payload = match &route {
+    let text = crate::service::chat_coding::route_message(&door.path)?;
+    let mut payload = json!({
+        "path": door.path.name(),
+        "worktype": door.worktype.as_deref().map(clean),
+        "tier_ceiling": door.tier_ceiling,
+        "budget": door.budget,
+        "message": clean(&text),
+    });
+    match &door.path {
         ChatRoute::Recall => return None,
-        ChatRoute::Coding { project } => json!({
-            "path": "coding",
-            "project": clean(&project.name),
-            "objective": clean(message),
-            "message": text,
-        }),
-        ChatRoute::Ask { candidates } => json!({
-            "path": "ask",
-            "candidates": candidates.iter().map(|p| clean(&p.name)).collect::<Vec<_>>(),
-            "objective": clean(message),
-            "message": text,
-        }),
-        ChatRoute::Unregistered { named } => json!({
-            "path": "unregistered",
-            "named": clean(named),
-            "message": text,
-        }),
-    };
+        ChatRoute::Coding { project } => {
+            payload["project"] = json!(clean(&project.name));
+            payload["objective"] = json!(clean(message));
+        }
+        ChatRoute::Ask { candidates } => {
+            let names: Vec<String> = candidates.iter().map(|p| clean(&p.name)).collect();
+            payload["candidates"] = json!(names);
+            payload["objective"] = json!(clean(message));
+        }
+        ChatRoute::Unregistered { named } => payload["named"] = json!(clean(named)),
+        ChatRoute::Interview => payload["objective"] = json!(clean(message)),
+    }
     let event = Event::default()
         .event("route")
         .json_data(payload)

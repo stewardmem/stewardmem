@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { shellRoot } from './fixtures';
 import { invoke } from '@tauri-apps/api/core';
 import { m } from '$paraglide/messages.js';
+import { tierSentence } from '../src/lib/chat/turn-meta';
 
 /**
  * II-3 / II-4 / II-5 / II-7 — the SURFACE, not the model.
@@ -547,6 +548,28 @@ describe('UI1 S2 · the ONE meta row', () => {
 		expect(tier.getAttribute('data-tier')).toBe('pcc');
 		expect(sentence).toContain('Private Cloud Compute');
 		expect(sentence).not.toBe(m['chat.tier']({ tier: 'pcc' }));
+	});
+
+	test('an_answer_from_a_tier_nobody_knows_never_says_it_was_made_here', async () => {
+		for (const name of ['unknown', 'pcc-2', '']) {
+			await renderChat(ANSWERED, () => spineStream(name));
+			await sendQuery();
+			await waitFor(() => expect(screen.getAllByTestId('chat-turn').length).toBe(1));
+			const tier = screen.getByTestId('chat-tier');
+			const sentence = m['chat.tier.unknown']();
+			expect(tier.textContent, name).toBe(sentence);
+			expect(tier.getAttribute('title')).toBe(sentence);
+			expect(tier.getAttribute('data-tier')).toBe(name);
+			cleanup();
+		}
+	});
+
+	test('only_a_tier_known_to_be_local_reads_as_made_here', () => {
+		const here = ['on_device', 'mlx_native', 'deterministic'];
+		for (const name of [...here, 'pcc', 'unknown', 'on_device_2', 'constructor']) {
+			const says = tierSentence(name) === m['chat.tier']({ tier: name });
+			expect(says, name).toBe(here.includes(name));
+		}
 	});
 
 	test('the_turn_meta_is_one_row', async () => {

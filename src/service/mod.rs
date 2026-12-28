@@ -82,6 +82,7 @@ pub mod edge_support;
 pub mod embedding_space;
 pub mod entity_collisions;
 pub mod forget;
+pub mod front_door;
 pub mod gate;
 pub mod grants;
 pub mod ingest;

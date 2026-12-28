@@ -2075,15 +2075,37 @@ paths:
         turn grounded on real hits, those hits are carried forward labeled
         `carried_from_turn` with their source turn — never presented as
         fresh grounding. THE ROUTE: before any model runs the kernel
-        classifies the message. Recall is the default, and the only path
-        while no project is registered (GET /coding/projects is empty). A message
-        that asks for a change to a registered project answers ONE event,
-        `route`, and the stream ends: `{path:"coding", project, objective,
-        message}` (the client starts POST /chat/coding/runs with them),
-        `{path:"ask", candidates, objective, message}` when two registered
-        projects are named, or `{path:"unregistered", named, message}` for
-        a path that is not registered (never searched for). `message` is
-        the kernel's one plain sentence; no project root rides the wire.
+        decides where the message goes, and writes that decision to the
+        audit log beside the message, both as hashes: they can be checked
+        and never read. A turn whose decision cannot be written ends with
+        503 chat_route_unrecorded and no model is asked.
+        Memory is the default, and the only path while no project is
+        registered (GET /coding/projects is empty) and no example is
+        approved. An example is a proposal of kind `route_example`: words,
+        and the path a message that holds them takes (`memory` or
+        `interview`); a question holds no example, and a message that
+        examples of both paths hold goes to memory. A message that does not
+        go to memory answers ONE event, `route`, and the stream ends. Every
+        `route` carries `worktype` (the kind of work the examples name, or
+        null), `tier_ceiling` (the highest model the turn's data may
+        reach, recorded and sent, not yet enforced: `code_only` or
+        `local_model`, which stay on this machine, `organisation_host`,
+        a model the organisation pins on a host it controls, or
+        `own_provider`), `budget` (`{output_tokens, seconds}`, zero when
+        nothing runs) and `message`, the kernel's one plain sentence. By
+        path it also carries: `{path:"coding", project, objective}` for
+        a change to a registered project (the client starts POST
+        /chat/coding/runs with them), `{path:"ask", candidates,
+        objective}` when two registered projects are named,
+        `{path:"interview", objective}` for a problem to work through
+        with questions, which this version names and does not open, or
+        `{path:"unregistered", named}` for a path that is not registered
+        (never searched for). No project root rides the wire. The
+        ceiling follows `BRAIN_EDITION`: `own_provider` only for a
+        coding run on the `direct` edition, `organisation_host` for
+        every path that uses a model on `care`, and `local_model` when
+        the edition is not known. No app built here sends `care` yet,
+        and naming it does not make a kernel a care build.
         This route never starts a run. Errors are named
         codes — chat_bridge_unavailable (503, before the stream),
         locale_not_supported (400), and the bridge's own
@@ -2124,8 +2146,8 @@ paths:
                   type: boolean
                   description: >
                     The user chose a memory answer (the reply to the
-                    kernel's question, or their own pick): the route
-                    classifier is skipped. Absent = false.
+                    kernel's question, or their own pick): the message goes
+                    to memory whatever it says. Absent = false.
                 fresh:
                   type: boolean
                   description: >
@@ -2144,7 +2166,7 @@ paths:
         "400":
           description: chat_message_empty · chat_message_too_long · chat_session_invalid · chat_request_invalid · chat_reply_cap_invalid · locale_not_supported
         "503":
-          description: chat_bridge_unavailable — no brain-afm binary beside the kernel (every other surface unaffected)
+          description: chat_bridge_unavailable — no brain-afm binary beside the kernel (every other surface unaffected) · chat_route_unrecorded (the route's audit row could not be written, for example because the store is locked; no model was asked, try again)
   /chat/coding/runs:
     post:
       summary: >

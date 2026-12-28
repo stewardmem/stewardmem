@@ -157,6 +157,8 @@
 		<p data-testid="chat-coding-route">{m['chat.coding.route_coding']({ project: route.project })}</p>
 	{:else if route.path === 'ask'}
 		<p data-testid="chat-coding-route">{m['chat.coding.route_ask']()}</p>
+	{:else if route.path === 'interview'}
+		<p data-testid="chat-coding-route">{m['chat.coding.route_interview']()}</p>
 	{:else}
 		<p data-testid="chat-coding-route">
 			{m['chat.coding.route_unregistered']({ named: route.named })}

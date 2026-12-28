@@ -356,6 +356,15 @@ test('ui1_the_composer_posture_badge_sentence_exists_in_all_five_catalogs', () =
 				'Private Cloud Compute'
 			);
 		}
+		// An answer whose tier nobody knows, and one that broke off, was not
+		// shown to be made here, and not shown to have left either.
+		const here = { en: 'device', de: 'Gerät', fr: 'appareil', es: 'dispositivo', nl: 'apparaat' };
+		expect(values['chat.tier'], `${locale}: the word for this device`).toContain(here[locale]);
+		for (const key of ['chat.tier.unknown', 'chat.stream.bridge_exited', 'chat.stream.generation_failed']) {
+			for (const claim of [here[locale], 'Mac', 'Private Cloud Compute']) {
+				expect(values[key] ?? claim, `${locale}:${key}`).not.toContain(claim);
+			}
+		}
 		// The tooltip is a SENTENCE (a claim, not a word): it must say more
 		// than the badge's own label.
 		expect(values['chat.badge.ondevice.tip']!.length).toBeGreaterThan(

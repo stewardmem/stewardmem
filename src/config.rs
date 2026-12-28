@@ -3038,6 +3038,19 @@ pub fn ocr_bridge_path() -> Option<std::path::PathBuf> {
     .find(|candidate| candidate.is_file())
 }
 
+/// The edition named in `BRAIN_EDITION`: the app's own build channel, or
+/// `care`, which no app built here sends. Any other value, and a kernel that
+/// nobody told, is no edition.
+pub fn edition() -> Option<crate::service::front_door::Edition> {
+    use crate::service::front_door::Edition;
+    match std::env::var("BRAIN_EDITION").ok()?.trim() {
+        "mas" => Some(Edition::Mas),
+        "direct" => Some(Edition::Direct),
+        "care" => Some(Edition::Care),
+        _ => None,
+    }
+}
+
 /// The chat tier the spine requests, verbatim, as the bridge wire's
 /// additive-optional `model` field. Unset selects the on-device tier
 /// (`afm3-core`): its answer carries the abstain flag and the

@@ -871,7 +871,9 @@ Two related routes are not loops. The chat route classifier
 (`src/service/chat_route.rs`) is a pure function that runs before any model.
 It sends a message to recall (the default), to a coding run, to one clarifying
 question, or refuses it as an unregistered path. It is active only when
-`BRAIN_CODING_PROJECTS` names a project. `POST /v1/pi/stream` is a model proxy
+`BRAIN_CODING_PROJECTS` names a project. The front door
+(`src/service/front_door.rs`) reads its answer, then the approved routing
+examples, and writes the decision to the audit log before a model is asked. `POST /v1/pi/stream` is a model proxy
 to one loopback engine. It returns the model's tool calls as events and runs
 none of them.
 

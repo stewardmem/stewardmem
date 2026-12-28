@@ -144,6 +144,20 @@ kernel one — they are owned and dated, not omitted.
 | **D**enial of service | Fill audit table | Bounded by writes; rotation policy documented | 🚧 |
 | **E**levation of privilege | Non-admin queries `/audit` | `admin:<tenant>/*` scope required (v1.2) | ✅ |
 
+**The two rows of a chat turn, as built.** Both hold hashes and never the text.
+
+- **The decision row is binding.** The front door writes where the message goes
+  before any model is asked. If the row cannot be written, the turn ends with
+  503 `chat_route_unrecorded` and no model is asked.
+- **The departure row is best-effort.** It says that the turn's text left this
+  machine, or perhaps did, and it is written after the bridge was asked. If it
+  cannot be written, the kernel logs an error and the turn goes on. A write
+  that is still waiting when the kernel stops is lost without a log line. So a
+  missing departure row does not prove that a turn stayed here. The cascade
+  (`BRAIN_CHAT_CASCADE`, off by default) asks a model up to twice before this row
+  can exist; those calls stay on this machine because each opens a new bridge
+  session, and the bridge never sends a session's first turn to the cloud.
+
 ### Asset 4: Binary / supply chain
 
 | Threat | Attack | Mitigation | Status |
@@ -341,7 +355,10 @@ keyword-and-project check with no model call. It decides whether a chat
 message goes to recall, to a coding run, to a clarifying question, or is
 refused as an unregistered path. It is active only when
 `BRAIN_CODING_PROJECTS` names at least one project, and it never picks a
-model: the coding run uses the one engine the operator configured.
+model: the coding run uses the one engine the operator configured. The front
+door (`src/service/front_door.rs`) reads its answer and the approved routing
+examples, and names a ceiling on how far the turn's data may go. The ceiling
+is recorded and sent, not enforced, and it selects no model either.
 
 **This was an unpinned accident, and that was the finding.** The property held
 because of how the code happens to be written, with zero assertions anywhere

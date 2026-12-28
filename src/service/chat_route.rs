@@ -47,6 +47,22 @@ pub enum ChatRoute {
     /// The message names a root that is not registered. Refused by name at
     /// the route (stage C2); the classifier only reports it.
     Unregistered { named: String },
+    /// A problem to work through with questions. [`classify`] never returns
+    /// it: only an approved example can choose it.
+    Interview,
+}
+
+impl ChatRoute {
+    /// The path's name on the wire.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Recall => "recall",
+            Self::Coding { .. } => "coding",
+            Self::Ask { .. } => "ask",
+            Self::Unregistered { .. } => "unregistered",
+            Self::Interview => "interview",
+        }
+    }
 }
 
 /// The imperative verbs that mark a message as a request to CHANGE files,
@@ -119,6 +135,12 @@ fn reads_as_imperative(message: &str) -> bool {
     }
     let question = QUESTION_MARKERS.iter().any(|q| contains_phrase(message, q));
     !question
+}
+
+/// Does the message ask something? Wider than the coding classifier's own
+/// test, which needs a space before a question mark.
+pub(super) fn reads_as_question(message: &str) -> bool {
+    message.contains('?') || QUESTION_MARKERS.iter().any(|q| contains_phrase(message, q))
 }
 
 /// The project the message names, among the registered ones: by name

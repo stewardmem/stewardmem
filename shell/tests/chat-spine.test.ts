@@ -1395,7 +1395,11 @@ describe('the envelope law', () => {
 		// waits in Review and the form says why, 1 key × five locales
 		// → 1_900_630 (+739), measured on two builds. Named act, midpoint
 		// moves.
-		const R0_BASELINE = 1_900_630;
+		// 2026-12-28, the page says what an interview is when it cannot open one,
+		// and an answer whose tier nobody knows no longer reads as made here,
+		// 2 keys × five locales → 1_901_173 (+543), measured on two builds.
+		// Named act, midpoint moves.
+		const R0_BASELINE = 1_901_173;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

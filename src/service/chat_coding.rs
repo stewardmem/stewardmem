@@ -348,6 +348,10 @@ pub fn route_message(route: &crate::service::chat_route::ChatRoute) -> Option<St
                 names.join(" or ")
             ))
         }
+        ChatRoute::Interview => Some(
+            "This is a problem to work through with questions. This version cannot do that yet, so nothing was started. I can answer from memory instead."
+                .to_owned(),
+        ),
         ChatRoute::Unregistered { named } => Some(format!(
             "{named} is not a registered project, so I will not touch it. Add it in Settings, under Projects StewardMem may change, or the operator registers projects with BRAIN_CODING_PROJECTS; or ask me to answer from memory."
         )),

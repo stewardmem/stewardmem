@@ -65,6 +65,7 @@ use crate::agentloop::bridge_afm::{self, BridgeEvent, BridgeTurn};
 use crate::handlers::HandlerError;
 use crate::handlers::auth::OptPrincipal;
 use crate::handlers::recall::{RecallRequest, run_recall};
+use crate::service::front_door::{self, LeftDevice};
 
 /// The system instructions for a chat session, VERSIONED: the prompt is a
 /// versioned artifact. Any edit to the instructions bumps
@@ -522,6 +523,82 @@ pub struct ChatTurnRequest {
     pub fresh: bool,
 }
 
+/// Did this turn's text reach a model outside this machine? Only an answer
+/// names the tier that wrote it. A turn that failed, was stopped or lost its
+/// bridge names none, so while the bridge may use the cloud it perhaps did.
+fn left_this_device(last: Option<&BridgeEvent>, cloud_permitted: bool) -> Option<LeftDevice> {
+    match last {
+        Some(BridgeEvent::Final { tier, .. }) if tier == "pcc" => Some(LeftDevice::Yes),
+        Some(BridgeEvent::Final { tier, .. })
+            if bridge_afm::LOCAL_TIERS.contains(&tier.as_str()) =>
+        {
+            None
+        }
+        _ => cloud_permitted.then_some(LeftDevice::Perhaps),
+    }
+}
+
+/// Puts on record that a turn's text left this machine, or perhaps did. It is
+/// made before the bridge is asked, so a turn that is dropped anywhere before
+/// its end is on record too.
+///
+/// The cascade's two model calls come before it and need no row: each opens
+/// a new bridge session, and the bridge keeps a session's first turn on this
+/// machine (`ChatRouter.decide`). A cascade call that reuses a session needs
+/// this row.
+struct Departure {
+    pool: crate::Pool,
+    owner: String,
+    message: String,
+    tier_ceiling: front_door::Tier,
+    cloud_permitted: bool,
+    settled: bool,
+}
+
+impl Departure {
+    /// The turn's end, on record before the reader hears of it.
+    async fn settle(&mut self, last: &BridgeEvent) {
+        self.settled = true;
+        if let Some(written) = self.write(Some(last))
+            && let Err(e) = written.await
+        {
+            tracing::error!("the audit row of a turn that may have left this device: {e}");
+        }
+    }
+
+    fn write(&self, last: Option<&BridgeEvent>) -> Option<tokio::task::JoinHandle<()>> {
+        let left = left_this_device(last, self.cloud_permitted)?;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::error!(
+                "a turn may have left this device and its audit row was not written: no runtime is left to write it"
+            );
+            return None;
+        };
+        let (pool, owner) = (self.pool.clone(), self.owner.clone());
+        let (message, ceiling) = (self.message.clone(), self.tier_ceiling);
+        Some(runtime.spawn_blocking(move || {
+            let written = pool.get().map_err(|e| e.to_string()).and_then(|conn| {
+                front_door::record_left_device(&conn, &owner, &message, ceiling, left)
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(e) = written {
+                tracing::error!(
+                    error = %crate::server::router::memory::LogValue::new(&e),
+                    "a turn may have left this device and its audit row was not written"
+                );
+            }
+        }))
+    }
+}
+
+impl Drop for Departure {
+    fn drop(&mut self) {
+        if !self.settled {
+            drop(self.write(None));
+        }
+    }
+}
+
 fn answer_is_kept(decision: crate::service::chat_support::SupportDecision, fresh: bool) -> bool {
     !fresh && decision != crate::service::chat_support::SupportDecision::Unsupported
 }
@@ -568,14 +645,29 @@ pub async fn chat_turn(
 
     let owner = crate::handlers::owner_stamp(&principal);
 
-    // THE ROUTE, decided by the kernel from the message before any model
-    // runs (and before the bridge is needed: a coding message is never
-    // refused because the chat model is absent). Recall is the default
-    // and, with no project registered, the only path.
-    if !req.from_memory
-        && let Some(outcome) =
-            crate::handlers::chat_coding::route_outcome(&state, &principal, &session, &message)
-                .await
+    // THE FRONT DOOR, decided and on record before any model runs (and
+    // before the bridge is needed: a coding message is never refused because
+    // the chat model is absent). Memory is the default path.
+    // The cascade's writer runs under its own cap, whatever the request asks.
+    let reply_tokens = if crate::config::chat_cascade_enabled() {
+        WRITER_RESPONSE_TOKENS
+    } else {
+        max_response_tokens
+    };
+    let door = match crate::handlers::chat_coding::front_door(
+        &state,
+        &principal,
+        &session,
+        &message,
+        req.from_memory,
+        reply_tokens,
+    )
+    .await
+    {
+        Ok(door) => door,
+        Err(e) => return e.into_response(),
+    };
+    if let Some(outcome) = crate::handlers::chat_coding::route_outcome(&door, &principal, &message)
     {
         return outcome;
     }
@@ -1550,6 +1642,14 @@ pub async fn chat_turn(
             .into_response();
     }
 
+    let mut departure = Departure {
+        pool: state.pool.clone(),
+        owner: owner.clone(),
+        message: message.clone(),
+        tier_ceiling: door.tier_ceiling,
+        cloud_permitted: caps.escalation_permitted,
+        settled: false,
+    };
     let (bridge_id, mut rx) = match bridge
         .turn(BridgeTurn {
             session: live_chat,
@@ -1629,6 +1729,9 @@ pub async fn chat_turn(
             // Delta is the only non-terminal kind; decide before the match
             // destructure moves the payload.
             let terminal = !matches!(event, BridgeEvent::Delta { .. });
+            if terminal {
+                departure.settle(&event).await;
+            }
             // The support event trails the final, exactly once (the wire
             // contract); nothing else carries a trailing frame.
             let mut trailing_support: Option<Event> = None;
@@ -1880,6 +1983,77 @@ pub(crate) fn bounded_session_label(raw: Option<&str>) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a tier known to be local is read as "it stayed here", unless the
+    /// bridge may not use the cloud at all.
+    #[test]
+    fn a_turn_that_names_no_tier_perhaps_left_this_device() {
+        let answered = |tier: &str| BridgeEvent::Final {
+            text: "Red.".to_owned(),
+            tier: tier.to_owned(),
+            turn: 1,
+            input_tokens: 1,
+            output_tokens: 1,
+            abstain: false,
+            claims: Vec::new(),
+        };
+        let failed = BridgeEvent::Failed {
+            code: "generation_failed".to_owned(),
+            message: None,
+            shortfall_tokens: None,
+            feedback: None,
+        };
+        let (cloud, here) = (answered("pcc"), answered("on_device"));
+        let unknown = answered("pcc2");
+        for permitted in [true, false] {
+            let perhaps = permitted.then_some(LeftDevice::Perhaps);
+            assert_eq!(
+                left_this_device(Some(&cloud), permitted),
+                Some(LeftDevice::Yes)
+            );
+            assert_eq!(left_this_device(Some(&here), permitted), None);
+            assert_eq!(left_this_device(Some(&failed), permitted), perhaps);
+            assert_eq!(left_this_device(Some(&unknown), permitted), perhaps);
+            assert_eq!(left_this_device(None, permitted), perhaps);
+        }
+    }
+
+    /// A turn dropped where no runtime is left to write its row says so.
+    #[test]
+    fn a_departure_that_cannot_be_written_is_logged() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for (cloud_permitted, lines) in [(true, 1), (false, 0)] {
+            let log = Log::default();
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .finish();
+            let departure = Departure {
+                pool: crate::Pool::builder()
+                    .build_unchecked(crate::pool::SqliteConnectionManager::memory()),
+                owner: "ana".to_owned(),
+                message: "where is the zebra".to_owned(),
+                tier_ceiling: front_door::Tier::LocalModel,
+                cloud_permitted,
+                settled: false,
+            };
+            tracing::subscriber::with_default(subscriber, || drop(departure));
+            let said = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            let named = said.matches("its audit row was not written").count();
+            assert_eq!(named, lines, "{said}");
+            assert!(!said.contains("zebra"), "{said}");
+        }
+    }
 
     /// THE REPLY CAP IS CHECKED, NOT CLAMPED. The typed answer is a
     /// structure; a cap below what it needs to decode is a turn that cannot
