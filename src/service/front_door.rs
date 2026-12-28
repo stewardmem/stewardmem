@@ -192,7 +192,7 @@ pub fn ceiling(data: DataClass, edition: Option<Edition>) -> Tier {
 /// Where the message goes. The person's own answer comes first, then the
 /// first cut's clear cases, then the approved examples. A question is a
 /// memory question whatever words it holds.
-pub fn decide(
+pub fn choose_path(
     message: &str,
     evidence: Evidence,
     examples: &[Example],
@@ -271,7 +271,7 @@ impl FrontDoor {
 }
 
 /// Puts the decision on record. The caller asks no model until this returns.
-pub fn record(
+pub fn record_route(
     conn: &Connection,
     actor: &str,
     message: &str,
@@ -351,7 +351,7 @@ mod tests {
 
     fn door(message: &str, examples: &[Example]) -> FrontDoor {
         let first_cut = classify(message, None, &garden());
-        decide(message, seen(first_cut), examples, None)
+        choose_path(message, seen(first_cut), examples, None)
     }
 
     fn store() -> Connection {
@@ -532,7 +532,7 @@ mod tests {
                 from_memory: true,
                 ..seen(classify(message, None, &garden()))
             };
-            let door = decide(message, evidence, &examples, None);
+            let door = choose_path(message, evidence, &examples, None);
             let decided = (door.path, door.reason);
             assert_eq!(decided, (ChatRoute::Recall, Reason::Chosen), "{message}");
         }
@@ -604,7 +604,7 @@ mod tests {
             );
             assert_eq!(ceiling(DataClass::Nothing, edition), Tier::CodeOnly);
             let message = "fix the parser in the garden log";
-            let coding = decide(
+            let coding = choose_path(
                 message,
                 seen(classify(message, None, &garden())),
                 &[],
@@ -626,7 +626,7 @@ mod tests {
                 assert_eq!(ceiling(data, edition), highest, "{edition:?} {data:?}");
             }
             for message in ["where is the spare key", "the printer is stuck"] {
-                let door = decide(message, seen(ChatRoute::Recall), &examples, edition);
+                let door = choose_path(message, seen(ChatRoute::Recall), &examples, edition);
                 assert_eq!(door.tier_ceiling, highest, "{edition:?} {message}");
             }
         }
@@ -690,7 +690,7 @@ mod tests {
                 serde_json::from_str(&door.audit_detail(edition)).expect("json");
             assert_eq!(detail["edition"], told);
         }
-        let row = record(&conn, "ana", message, &door, None).expect("the row");
+        let row = record_route(&conn, "ana", message, &door, None).expect("the row");
         let (kind, actor, target, detail): (String, String, String, String) = conn
             .query_row(
                 "SELECT kind, actor, target_hash, detail_hash FROM audit_events WHERE id = ?1",
@@ -712,7 +712,8 @@ mod tests {
         conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
             .expect("no room to grow");
         let door = door("where is the spare key", &[]);
-        let full = (0..5000).find_map(|n| record(&conn, "ana", &format!("{n}"), &door, None).err());
+        let full =
+            (0..5000).find_map(|n| record_route(&conn, "ana", &format!("{n}"), &door, None).err());
         assert!(full.is_some(), "a store that cannot grow refuses the row");
         assert!(conn.is_autocommit(), "nothing is left half written");
     }
@@ -753,7 +754,7 @@ mod tests {
             assert!(typed_table(planted).is_some(), "the scan misses {planted}");
         }
         let src = production(include_str!("front_door.rs"));
-        assert!(src.contains("fn decide("), "the scan sees the module");
+        assert!(src.contains("fn choose_path("), "the scan sees the module");
         assert_eq!(typed_table(&src), None);
     }
 

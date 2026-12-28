@@ -35,6 +35,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// The tiers a final can name that answer on this machine.
+pub const LOCAL_TIERS: [&str; 2] = ["on_device", "mlx_native"];
+
 /// One streamed event from a turn, or its terminal outcome.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

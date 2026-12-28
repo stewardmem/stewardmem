@@ -523,16 +523,17 @@ pub struct ChatTurnRequest {
     pub fresh: bool,
 }
 
-/// The tiers that answer on this machine.
-const LOCAL_TIERS: [&str; 2] = ["on_device", "mlx_native"];
-
 /// Did this turn's text reach a model outside this machine? Only an answer
 /// names the tier that wrote it. A turn that failed, was stopped or lost its
 /// bridge names none, so while the bridge may use the cloud it perhaps did.
 fn left_this_device(last: Option<&BridgeEvent>, cloud_permitted: bool) -> Option<LeftDevice> {
     match last {
         Some(BridgeEvent::Final { tier, .. }) if tier == "pcc" => Some(LeftDevice::Yes),
-        Some(BridgeEvent::Final { tier, .. }) if LOCAL_TIERS.contains(&tier.as_str()) => None,
+        Some(BridgeEvent::Final { tier, .. })
+            if bridge_afm::LOCAL_TIERS.contains(&tier.as_str()) =>
+        {
+            None
+        }
         _ => cloud_permitted.then_some(LeftDevice::Perhaps),
     }
 }

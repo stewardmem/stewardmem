@@ -143,8 +143,9 @@ pub(crate) async fn front_door(
             from_memory,
             reply_tokens,
         };
-        let door = front_door::decide(&message, evidence, &examples, edition);
-        front_door::record(&conn, &actor, &message, &door, edition).map_err(|e| unrecorded(&e))?;
+        let door = front_door::choose_path(&message, evidence, &examples, edition);
+        front_door::record_route(&conn, &actor, &message, &door, edition)
+            .map_err(|e| unrecorded(&e))?;
         Ok(door)
     })
     .await
