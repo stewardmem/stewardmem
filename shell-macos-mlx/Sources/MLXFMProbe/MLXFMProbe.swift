@@ -119,9 +119,9 @@ public enum MLXFMProbe {
             promptStrategy: .templateFlag(key: "enable_thinking", defaultOn: false),
             isSpecialToken: false))
 
-    /// Build the model. Loading and any download are LAZY — the returned value
-    /// reports `.downloading` until weights are on disk, which is what
-    /// `availability` exists to let a caller gate on.
+    /// Build the model. Loading and any download are LAZY: until something asks
+    /// for the weights the returned value reports `.modelNotDownloaded`, then
+    /// `.downloading`, which is what `availability` lets a caller gate on.
     ///
     /// Capabilities are DECLARED, not inferred: the adapter defaults to
     /// `[.guidedGeneration]` and refuses anything not listed. Declaring

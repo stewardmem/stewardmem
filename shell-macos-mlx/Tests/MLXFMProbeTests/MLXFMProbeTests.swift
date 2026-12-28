@@ -40,14 +40,15 @@ struct MLXFMProbeTests {
         let asLanguageModel: any LanguageModel = model
         #expect(asLanguageModel.capabilities.contains(.toolCalling))
 
-        // Availability is a three-state value, and `.downloading` is a real
-        // state, not an error: weights are lazy. A probe that treated it as
-        // failure would be wrong about how the thing works.
+        // Weights are lazy, so `.downloading` and "not downloaded" are real
+        // states, not errors. Which of the two a Mac without the weights shows
+        // depends on whether another test has started the download yet. A failed
+        // download and a device that cannot run it stay failures.
         switch await model.availability {
-        case .available, .downloading:
+        case .available, .downloading, .unavailable(.modelNotDownloaded):
             break
-        case .unavailable:
-            Issue.record("model reported unavailable on a supported platform")
+        case let .unavailable(reason):
+            Issue.record("model reported unavailable on a supported platform: \(reason)")
         @unknown default:
             Issue.record("availability gained a case this probe has not seen")
         }
