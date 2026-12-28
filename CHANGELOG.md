@@ -13,6 +13,31 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-29 — a change waits for a write that is under way
+
+- **The bug.** v1.29.57 fixed saving during another write. Eighteen more
+  transactions behind the API had the same fault: they read first and wrote
+  after. SQLite does not wait for the write lock on behalf of a transaction
+  that has already read, so the request was refused at once with a 500. The
+  five-second wait never applied.
+- **What it touched.** Forgetting a record, deleting a source or a domain,
+  clearing sources that are gone, purging, erasing or exporting a person,
+  forgetting and revising over UMP, placing and releasing a legal hold, moving
+  records to another domain, breach events and closing a breach, registering a
+  client and ending one, and steering a run from the app or from Signal.
+  Marking a record as replaced (`POST /consolidate/apply`) was worse: it
+  answered 200 and recorded nothing.
+- **The fix.** Each of them asks for the write lock before its first read. The
+  worker that empties the webhook queue does too, but only when something is
+  queued. A preview of an erasure writes nothing and still waits for nobody.
+- **Not changed.** Requests that write first already waited: opening a breach,
+  coaching a proposal, a client's data terms, the processing register, undoing
+  a replacement, procedures, transfers, `/add` and document import.
+- **The pins.** `a_change_waits_for_a_write_that_is_under_way` and
+  `a_revision_waits_for_a_write_that_starts_after_its_save` ask a real kernel
+  while a second connection holds the lock. The Signal lane and the queue
+  worker have one each. All four failed on the old code.
+
 ## [1.29.57] — 2026-12-28 — Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that say when memory does not back them
 
 The Mac app now works with Siri, Shortcuts, Spotlight and the menu bar, and
