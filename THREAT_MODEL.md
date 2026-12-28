@@ -153,7 +153,10 @@ kernel one — they are owned and dated, not omitted.
   machine, or perhaps did, and it is written after the bridge was asked. If it
   cannot be written, the kernel logs an error and the turn goes on. A write
   that is still waiting when the kernel stops is lost without a log line. So a
-  missing departure row does not prove that a turn stayed here.
+  missing departure row does not prove that a turn stayed here. The cascade
+  (`BRAIN_CHAT_CASCADE`, off by default) asks a model twice before this row can
+  exist; those calls stay on this machine because each opens a new bridge
+  session, and the bridge never sends a session's first turn to the cloud.
 
 ### Asset 4: Binary / supply chain
 

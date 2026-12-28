@@ -540,6 +540,11 @@ fn left_this_device(last: Option<&BridgeEvent>, cloud_permitted: bool) -> Option
 /// Puts on record that a turn's text left this machine, or perhaps did. It is
 /// made before the bridge is asked, so a turn that is dropped anywhere before
 /// its end is on record too.
+///
+/// The cascade's two model calls come before it and need no row: each opens
+/// a new bridge session, and the bridge keeps a session's first turn on this
+/// machine (`ChatRouter.decide`). A cascade call that reuses a session needs
+/// this row.
 struct Departure {
     pool: crate::Pool,
     owner: String,
@@ -1978,14 +1983,6 @@ pub(crate) fn bounded_session_label(raw: Option<&str>) -> Result<String, String>
 mod tests {
     use super::*;
 
-    /// THE REPLY CAP IS CHECKED, NOT CLAMPED. The typed answer is a
-    /// structure; a cap below what it needs to decode is a turn that cannot
-    /// finish (measured: 16 to 96 fail, 112 is the smallest that produced a
-    /// final on a one-question turn). The kernel used to clamp a too-small
-    /// request up to 16 and send it, and the bridge answered
-    /// `generation_failed`. It now refuses by name before the model is
-    /// asked. Above the ceiling is refused too: the ceiling is the reply
-    /// reserve the planner subtracts from the window.
     /// Only a tier known to be local is read as "it stayed here", unless the
     /// bridge may not use the cloud at all.
     #[test]
@@ -2057,6 +2054,14 @@ mod tests {
         }
     }
 
+    /// THE REPLY CAP IS CHECKED, NOT CLAMPED. The typed answer is a
+    /// structure; a cap below what it needs to decode is a turn that cannot
+    /// finish (measured: 16 to 96 fail, 112 is the smallest that produced a
+    /// final on a one-question turn). The kernel used to clamp a too-small
+    /// request up to 16 and send it, and the bridge answered
+    /// `generation_failed`. It now refuses by name before the model is
+    /// asked. Above the ceiling is refused too: the ceiling is the reply
+    /// reserve the planner subtracts from the window.
     #[test]
     fn a_reply_cap_below_the_typed_answers_floor_or_above_the_reserve_is_refused() {
         assert_eq!(reply_cap(None), Ok(512), "absent is the default");
