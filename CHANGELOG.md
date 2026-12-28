@@ -89,6 +89,8 @@ deletes the private half of every signing key but the newest.
 - **`brain` opens only the store it was told to use**, and an unknown flag no
   longer starts the server.
 - **Two backups at the same moment** no longer break each other.
+- **A save waits its turn** when something else is being written at that moment.
+  It was refused before.
 
 **Security fixes**
 
@@ -170,6 +172,7 @@ Every commit in `v1.29.56..` this cut:
 - The interview (nothing in the app opens one yet): `b43975d5`, `4e04cf20`,
   `ed23e018`, `03e268da`, `94f536e4`, `1969f235`, `86d3abc8`, `5ae0e2be`,
   `1d458168`, `feeeb8a7`, `4ae531dd`, `bdd7a2c3`, `0184b137`, `73740d06`.
+- A save during another write: `68871e94`.
 - Owner and domain checks: `bbf5e0c4`, `0e74aa28`, `347a7455`, `af7b53ad`.
 - The front door: `d99ca8ee`, `11b6138d`, `b7d8ceaa`, `af018d45`, `43a26ea7`,
   `1cc7cd82`, `88b3a164`, `1341d20e`, `ceef2249`, `a25c3317`, `7b36f2c8`,
