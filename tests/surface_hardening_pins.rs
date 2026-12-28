@@ -289,6 +289,10 @@ fn field(body: &Value, name: &str) -> String {
         .to_string()
 }
 
+fn relay_secret() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// A Standard Webhooks delivery signed with `secret`.
 fn delivery(path: &str, secret: &[u8], id: &str, body: &Value) -> Request<Body> {
     let body = body.to_string();
@@ -443,27 +447,33 @@ async fn a_bridge_file_with_the_wrong_mode_is_a_refusal_not_a_crash() {
     let bridges = srv.dir.path().join("bridges");
     std::fs::create_dir_all(&bridges).expect("dir");
     point_env("BRAIN_CONNECTOR_CONFIG_DIR", &bridges);
-    let config = br#"{"domain":"acme","webhook_secret":"a-real-secret"}"#;
+    let (secret, guess) = (relay_secret(), relay_secret());
+    let config = json!({ "domain": "acme", "webhook_secret": secret }).to_string();
     let good = bridges.join("channel-signal-acme.json");
     let bad = bridges.join("channel-whatsapp-zeta.json");
     for (bytes, mode) in [
-        (config.as_slice(), 0o644),
+        (config.as_bytes(), 0o644),
         (b"{ not json".as_slice(), 0o600),
     ] {
         std::fs::remove_file(&good).ok();
         std::fs::write(&bad, bytes).expect("config");
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(mode)).expect("chmod");
         let before = srv.audit_rows();
-        let probe = delivery("/webhooks/channel/whatsapp", b"guess", "m-1", &json!({}));
+        let probe = delivery(
+            "/webhooks/channel/whatsapp",
+            guess.as_bytes(),
+            "m-1",
+            &json!({}),
+        );
         let (status, body) = srv.send(probe).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
         assert_eq!(srv.audit_rows(), before + 1, "the refusal left no row");
 
         // Another kind's bridge keeps working beside the broken file.
-        owner_only(&good, config);
+        owner_only(&good, config.as_bytes());
         let probe = delivery(
             "/webhooks/channel/signal",
-            b"a-real-secret",
+            secret.as_bytes(),
             "m-2",
             &json!({}),
         );
@@ -494,21 +504,17 @@ async fn an_empty_secret_file_verifies_nothing() {
     point_env("BRAIN_KB_FEEDBACK_SECRET_FILE", &secret);
     for blank in ["", "\n"] {
         owner_only(&secret, blank.as_bytes());
+        let held = std::fs::read(&secret).expect("the file");
         let forged = json!({ "text": format!("[draft 1] approve {digest}") });
         let id = format!("s-{}", blank.len());
         let (status, body) = srv
-            .send(delivery("/webhooks/signal", blank.as_bytes(), &id, &forged))
+            .send(delivery("/webhooks/signal", &held, &id, &forged))
             .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         let vote = json!({ "slug": "returns", "helpful": true, "day_bucket": "2026-12-24" });
         let id = format!("k-{}", blank.len());
         let (status, body) = srv
-            .send(delivery(
-                "/webhooks/kb-feedback",
-                blank.as_bytes(),
-                &id,
-                &vote,
-            ))
+            .send(delivery("/webhooks/kb-feedback", &held, &id, &vote))
             .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     }
@@ -525,14 +531,15 @@ async fn a_delivery_refused_for_volume_is_accepted_on_its_retry() {
     let _env = ENV.lock().await;
     let srv = jwt_server();
     let secret = srv.dir.path().join("signal.secret");
-    owner_only(&secret, b"a-real-secret");
+    let key = relay_secret();
+    owner_only(&secret, key.as_bytes());
     point_env("BRAIN_SIGNAL_WEBHOOK_SECRET_FILE", &secret);
     srv.exec(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
          INSERT INTO webhook_seen(delivery_hash) SELECT 'channel/x/y:' || i FROM n;",
     );
     let message = json!({ "text": "hello there" });
-    let other = delivery("/webhooks/signal", b"a-real-secret", "m-0", &message);
+    let other = delivery("/webhooks/signal", key.as_bytes(), "m-0", &message);
     let (status, body) = srv.send(other).await;
     assert_eq!(
         status,
@@ -541,7 +548,7 @@ async fn a_delivery_refused_for_volume_is_accepted_on_its_retry() {
     );
 
     srv.exec("UPDATE webhook_seen SET delivery_hash = 'signal:' || rowid");
-    let send = || delivery("/webhooks/signal", b"a-real-secret", "m-1", &message);
+    let send = || delivery("/webhooks/signal", key.as_bytes(), "m-1", &message);
 
     let (status, _) = srv.send(send()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

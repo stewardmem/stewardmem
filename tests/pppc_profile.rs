@@ -98,14 +98,15 @@ fn the_profile_parses_and_names_the_identity() {
         payloads[0]["PayloadType"],
         "com.apple.TCC.configuration-profile-policy"
     );
-    for uuid in [&profile["PayloadUUID"], &payloads[0]["PayloadUUID"]] {
+    let uuids = [&profile["PayloadUUID"], &payloads[0]["PayloadUUID"]];
+    for (at, uuid) in uuids.into_iter().enumerate() {
         let uuid = uuid.as_str().expect("a uuid");
         let parts: Vec<usize> = uuid.split('-').map(str::len).collect();
-        assert_eq!(parts, [8, 4, 4, 4, 12], "{uuid}");
+        assert_eq!(parts, [8, 4, 4, 4, 12], "uuid {at}");
         assert!(
             uuid.chars()
                 .all(|c| c == '-' || c.is_ascii_digit() || ('A'..='F').contains(&c)),
-            "{uuid}"
+            "uuid {at}"
         );
     }
     assert_ne!(profile["PayloadUUID"], payloads[0]["PayloadUUID"]);

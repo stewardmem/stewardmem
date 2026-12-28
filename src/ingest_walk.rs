@@ -530,7 +530,9 @@ mod tests {
         (tally, String::from_utf8(sink.0).expect("utf-8 lines"))
     }
 
-    const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    fn proof_key() -> ProofKey {
+        ProofKey::parse(&hex::encode(crate::testkeys::unit_hmac_key(7))).expect("key")
+    }
 
     type Heard = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
@@ -573,7 +575,7 @@ mod tests {
     }
 
     fn sent_to(port: u16, root: &Path) -> Result<Tally, String> {
-        let key = ProofKey::parse(KEY).expect("key");
+        let key = proof_key();
         let opts = Options {
             base: &format!("http://127.0.0.1:{port}"),
             token: Some("shell-bearer"),
@@ -595,7 +597,7 @@ mod tests {
     }
 
     fn proof(port: u16, nonce: &str) -> String {
-        let key = ProofKey::parse(KEY).expect("key");
+        let key = proof_key();
         json!({ "proof": key.answer(port, nonce) }).to_string()
     }
 

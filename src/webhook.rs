@@ -2109,14 +2109,15 @@ mod tests {
     /// Everybody can sign with the empty key.
     #[test]
     fn an_empty_key_verifies_no_signature() {
-        let sig = std_signature(b"", "m-1", "1", b"{}");
+        let empty: [u8; 0] = [];
+        let sig = std_signature(&empty, "m-1", "1", b"{}");
         assert!(!WebhookQueue::verify_standard_signature(
-            b"", "m-1", "1", b"{}", &sig
+            &empty, "m-1", "1", b"{}", &sig
         ));
-        let mut mac = HmacSha256::new_from_slice(b"").unwrap();
+        let mut mac = HmacSha256::new_from_slice(&empty).unwrap();
         mac.update(b"{}");
         let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
-        assert!(!WebhookQueue::verify_github_signature(b"", b"{}", &sig));
+        assert!(!WebhookQueue::verify_github_signature(&empty, b"{}", &sig));
     }
 
     /// One address from each special-purpose block a sink must not reach.

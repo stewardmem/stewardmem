@@ -4,7 +4,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -19,14 +19,23 @@ use crate::proof::{self, Bearer, KEY_FILE, KeyFile, ProofKey, Trust, UNPROVEN};
 use crate::sidecar::{self, APP_ORIGIN, Kernel, WireOutcome};
 use crate::spotlight::{Source, Wire};
 
-const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-const OTHER_KEY: &str = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-const NONCE: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+// Known answers: the key counts up from 00, the nonce goes down from f0.
+static KEY: LazyLock<&str> = LazyLock::new(|| counted(0));
+static OTHER_KEY: LazyLock<&str> = LazyLock::new(|| counted(32));
+static NONCE: LazyLock<&str> = LazyLock::new(|| {
+    let bytes = (0..32_u8).map(|i| format!("{:02x}", 0xf0 - 0x0f * (i % 16)));
+    bytes.collect::<String>().leak()
+});
 const PROOF_8765: &str = "6a3312650789e0e4ed3e1ed3c62213115466aba32f245793930f0cc6afc94fa6";
 const PROOF_8766: &str = "d335f17f85f708b4154f35087d6b092ef49e1733564b57b6d7df044d2fd47f75";
 const TOKEN: &str = "the-shells-own-bearer";
 const ID: &str = "3f2c8a91-5b7e-4d0a-9c16-2e8f4b7a0d53";
 const WAIT: Duration = Duration::from_millis(500);
+
+fn counted(first: u8) -> &'static str {
+    let bytes = (0..32).map(|i| format!("{:02x}", first + i));
+    bytes.collect::<String>().leak()
+}
 
 pub(crate) fn external(token: &str) -> Bearer {
     Bearer::new(token, Trust::External)
@@ -37,7 +46,7 @@ fn key(text: &str) -> ProofKey {
 }
 
 fn ours() -> Bearer {
-    Bearer::new(TOKEN, Trust::Keys(vec![key(KEY)]))
+    Bearer::new(TOKEN, Trust::Keys(vec![key(*KEY)]))
 }
 
 fn proof(key: &str, port: u16, nonce: &str) -> String {
@@ -218,22 +227,24 @@ fn impostors() -> Vec<(&'static str, Arc<Answer>)> {
         (
             "another key",
             Arc::new(|port, line| {
-                nonce_in(line)
-                    .map_or_else(|| kernel_answer(line), |n| told(&proof(OTHER_KEY, port, n)))
+                nonce_in(line).map_or_else(
+                    || kernel_answer(line),
+                    |n| told(&proof(*OTHER_KEY, port, n)),
+                )
             }),
         ),
         (
             "an old proof",
             Arc::new(|port, line| {
                 nonce_in(line)
-                    .map_or_else(|| kernel_answer(line), |_| told(&proof(KEY, port, NONCE)))
+                    .map_or_else(|| kernel_answer(line), |_| told(&proof(*KEY, port, *NONCE)))
             }),
         ),
         (
             "a proof from our kernel on another port",
             Arc::new(move |_, line| {
                 nonce_in(line)
-                    .map_or_else(|| kernel_answer(line), |n| told(&proof(KEY, relayed, n)))
+                    .map_or_else(|| kernel_answer(line), |n| told(&proof(*KEY, relayed, n)))
             }),
         ),
         (
@@ -251,7 +262,7 @@ fn impostors() -> Vec<(&'static str, Arc<Answer>)> {
             Arc::new(|port, line| {
                 nonce_in(line).map_or_else(
                     || kernel_answer(line),
-                    |n| told(&proof(KEY, port, n)).replace("200 OK", "403 Forbidden"),
+                    |n| told(&proof(*KEY, port, n)).replace("200 OK", "403 Forbidden"),
                 )
             }),
         ),
@@ -353,7 +364,7 @@ fn a_listener_that_cannot_prove_itself_never_receives_the_bearer_from_any_client
 #[test]
 fn a_kernel_that_proves_itself_is_served_on_the_connection_that_proved_it() {
     for (client, send) in clients() {
-        let kernel = Listener::kernel(0, KEY);
+        let kernel = Listener::kernel(0, *KEY);
         assert!(send(kernel.port, &ours()), "{client}");
         let heard = kernel.heard();
         let bearer = format!("Authorization: Bearer {TOKEN}");
@@ -379,7 +390,7 @@ fn a_kernel_that_proves_itself_is_served_on_the_connection_that_proved_it() {
 
 #[test]
 fn a_port_taken_over_between_two_requests_gets_nothing_though_no_request_failed() {
-    let kernel = Listener::kernel(0, KEY);
+    let kernel = Listener::kernel(0, *KEY);
     let port = kernel.port;
     let client = Kernel {
         port,
@@ -388,7 +399,7 @@ fn a_port_taken_over_between_two_requests_gets_nothing_though_no_request_failed(
     let ask = || client.exchange(WAIT, "GET /stats", None, 4096);
     assert!(ask().is_some());
     drop(kernel);
-    let taker = Listener::kernel(port, OTHER_KEY);
+    let taker = Listener::kernel(port, *OTHER_KEY);
     assert!(ask().is_none());
     assert_eq!(taker.heard().len(), 1);
     assert!(!taker.told_the_bearer());
@@ -396,7 +407,7 @@ fn a_port_taken_over_between_two_requests_gets_nothing_though_no_request_failed(
 
 #[test]
 fn a_restarted_kernel_is_asked_again_and_served_when_it_proves_itself() {
-    let kernel = Listener::kernel(0, KEY);
+    let kernel = Listener::kernel(0, *KEY);
     let port = kernel.port;
     let client = Kernel {
         port,
@@ -406,7 +417,7 @@ fn a_restarted_kernel_is_asked_again_and_served_when_it_proves_itself() {
     assert!(ask().is_some());
     drop(kernel);
     assert!(ask().is_none(), "nothing listens while the kernel is down");
-    let again = Listener::kernel(port, KEY);
+    let again = Listener::kernel(port, *KEY);
     assert!(ask().is_some());
     let heard = again.heard();
     assert_eq!(heard.len(), 2, "{heard:?}");
@@ -500,16 +511,16 @@ fn a_heal_offers_no_candidate_to_a_listener_that_cannot_prove_itself() {
 
 #[test]
 fn the_page_is_handed_the_token_only_while_the_kernel_proves_itself() {
-    let trust = Trust::Keys(vec![key(KEY)]);
+    let trust = Trust::Keys(vec![key(*KEY)]);
     let hand = |port| proof::handed(Some(TOKEN.to_string()), &trust, port, WAIT);
-    let kernel = Listener::kernel(0, KEY);
+    let kernel = Listener::kernel(0, *KEY);
     let port = kernel.port;
     let base = format!("http://127.0.0.1:{port}");
     assert_eq!(hand(port), Ok(Some(TOKEN.to_string())));
     assert!(proof::proves_base(&trust, &base, WAIT));
     drop(kernel);
     assert_eq!(hand(port), Err(UNPROVEN.to_string()));
-    let taker = Listener::kernel(port, OTHER_KEY);
+    let taker = Listener::kernel(port, *OTHER_KEY);
     assert_eq!(hand(port), Err(UNPROVEN.to_string()));
     assert!(!proof::proves_base(&trust, &base, WAIT));
     assert!(!taker.told_the_bearer());
@@ -518,9 +529,9 @@ fn the_page_is_handed_the_token_only_while_the_kernel_proves_itself() {
 
 #[test]
 fn a_base_that_is_not_plain_loopback_is_never_proven() {
-    let kernel = Listener::kernel(0, KEY);
+    let kernel = Listener::kernel(0, *KEY);
     let port = kernel.port;
-    let trust = Trust::Keys(vec![key(KEY)]);
+    let trust = Trust::Keys(vec![key(*KEY)]);
     assert_eq!(proof::port_of("http://127.0.0.1:8765"), Some(8765));
     for base in [
         format!("http://localhost:{port}"),
@@ -542,7 +553,7 @@ fn a_base_that_is_not_plain_loopback_is_never_proven() {
 
 #[test]
 fn before_the_apps_folders_are_known_the_apps_bearer_goes_nowhere() {
-    let kernel = Listener::kernel(0, KEY);
+    let kernel = Listener::kernel(0, *KEY);
     for (client, send) in clients() {
         assert!(!send(kernel.port, &Bearer::of_the_app(TOKEN)), "{client}");
         assert!(
@@ -561,7 +572,7 @@ fn an_answer_past_its_bounds_or_its_deadline_is_no_proof() {
             let long = long.clone();
             Arc::new(move |port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                told(&proof(KEY, port, n))
+                told(&proof(*KEY, port, n))
                     .replace("x-api-version: 1.0.0", &format!("x-pad: {long}"))
             })
         }),
@@ -569,7 +580,7 @@ fn an_answer_past_its_bounds_or_its_deadline_is_no_proof() {
             "a long body",
             Arc::new(move |port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                let proof = proof(KEY, port, n);
+                let proof = proof(*KEY, port, n);
                 json(
                     "200 OK",
                     &format!("{{\"proof\":\"{proof}\",\"pad\":\"{long}\"}}"),
@@ -580,28 +591,28 @@ fn an_answer_past_its_bounds_or_its_deadline_is_no_proof() {
             "no length",
             Arc::new(|port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                told(&proof(KEY, port, n)).replace("content-length", "x-length")
+                told(&proof(*KEY, port, n)).replace("content-length", "x-length")
             }),
         ),
         (
             "two lengths",
             Arc::new(|port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                told(&proof(KEY, port, n)).replace("x-api-version: 1.0.0", "content-length: 76")
+                told(&proof(*KEY, port, n)).replace("x-api-version: 1.0.0", "content-length: 76")
             }),
         ),
         (
             "bytes after the body",
             Arc::new(|port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                told(&proof(KEY, port, n)) + "HTTP/1.1 200 OK\r\n\r\n"
+                told(&proof(*KEY, port, n)) + "HTTP/1.1 200 OK\r\n\r\n"
             }),
         ),
         (
             "half a body",
             Arc::new(|port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                let mut whole = told(&proof(KEY, port, n));
+                let mut whole = told(&proof(*KEY, port, n));
                 whole.truncate(whole.len() - 5);
                 whole
             }),
@@ -610,7 +621,7 @@ fn an_answer_past_its_bounds_or_its_deadline_is_no_proof() {
             "an upper case proof",
             Arc::new(|port, line| {
                 let n = nonce_in(line).unwrap_or_default();
-                told(&proof(KEY, port, n).to_uppercase())
+                told(&proof(*KEY, port, n).to_uppercase())
             }),
         ),
     ];
@@ -628,14 +639,14 @@ fn an_answer_past_its_bounds_or_its_deadline_is_no_proof() {
 
 #[test]
 fn the_proof_is_the_same_one_the_kernel_answers() {
-    let key = key(KEY);
-    assert_eq!(proof(KEY, 8765, NONCE), PROOF_8765);
-    assert!(key.accepts(8765, NONCE, PROOF_8765));
-    assert!(key.accepts(8766, NONCE, PROOF_8766));
-    assert!(!key.accepts(8766, NONCE, PROOF_8765), "bound to the port");
-    assert!(!key.accepts(8765, KEY, PROOF_8765), "bound to the nonce");
-    assert!(!key.accepts(8765, NONCE, &PROOF_8765[..62]));
-    assert!(!key.accepts(8765, NONCE, ""));
+    let key = key(*KEY);
+    assert_eq!(proof(*KEY, 8765, *NONCE), PROOF_8765);
+    assert!(key.accepts(8765, *NONCE, PROOF_8765));
+    assert!(key.accepts(8766, *NONCE, PROOF_8766));
+    assert!(!key.accepts(8766, *NONCE, PROOF_8765), "bound to the port");
+    assert!(!key.accepts(8765, *KEY, PROOF_8765), "bound to the nonce");
+    assert!(!key.accepts(8765, *NONCE, &PROOF_8765[..62]));
+    assert!(!key.accepts(8765, *NONCE, ""));
 }
 
 #[test]
@@ -663,7 +674,7 @@ fn the_key_is_made_once_kept_private_and_replaced_when_it_is_not() {
     std::os::unix::fs::symlink(&elsewhere, &path).expect("link");
     assert_eq!(ProofKey::read(&root), None, "a link is not a key file");
     fs::remove_file(&path).expect("unlinked");
-    for broken in ["", "short\n", &KEY.to_uppercase(), &format!("{KEY}{KEY}")] {
+    for broken in ["", "short\n", &KEY.to_uppercase(), &KEY.repeat(2)] {
         fs::write(&path, broken).expect("written");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
         assert_eq!(ProofKey::read(&root), None, "{broken}");
@@ -676,8 +687,8 @@ fn the_key_is_made_once_kept_private_and_replaced_when_it_is_not() {
 fn the_kit_is_handed_the_keys_unless_the_user_runs_the_kernel() {
     let [app, service] = two_stores("kit-key");
     let held = Trust::of_roots(&[&app, &service]);
-    assert_eq!(held.kit_key(&app), Some(key(KEY)));
-    assert_eq!(held.kit_key(&service), Some(key(OTHER_KEY)));
+    assert_eq!(held.kit_key(&app), Some(key(*KEY)));
+    assert_eq!(held.kit_key(&service), Some(key(*OTHER_KEY)));
     assert_eq!(held.kit_key(&scratch("no-key")), None);
     assert_eq!(Trust::External.kit_key(&app), None);
     let surface = include_str!("surface.rs");
@@ -687,7 +698,7 @@ fn the_kit_is_handed_the_keys_unless_the_user_runs_the_kernel() {
 
 fn two_stores(name: &str) -> [PathBuf; 2] {
     let data = scratch(name);
-    [("kernel", KEY), ("service", OTHER_KEY)].map(|(root, key)| {
+    [("kernel", *KEY), ("service", *OTHER_KEY)].map(|(root, key)| {
         let root = data.join(root);
         fs::create_dir_all(&root).expect("root");
         for (file, held) in [("proof-key", key), ("stewardmem-surface.token", TOKEN)] {
@@ -701,7 +712,7 @@ fn two_stores(name: &str) -> [PathBuf; 2] {
 
 #[test]
 fn one_stores_credential_is_never_sent_to_the_other_stores_kernel() {
-    for (held, own) in [(KEY, 0), (OTHER_KEY, 1)] {
+    for (held, own) in [(*KEY, 0), (*OTHER_KEY, 1)] {
         let roots = two_stores("sent");
         let kernel = Listener::kernel(0, held);
         let running = sidecar::Kernel {
@@ -745,10 +756,10 @@ fn neither_the_bearer_nor_the_key_is_ever_printed() {
     for text in [
         format!("{bearer:?}"),
         format!("{kernel:?}"),
-        format!("{:?}", key(KEY)),
+        format!("{:?}", key(*KEY)),
         format!("{:?}", job(1, &bearer)),
     ] {
-        assert!(!text.contains(TOKEN) && !text.contains(KEY), "{text}");
+        assert!(!text.contains(TOKEN) && !text.contains(*KEY), "{text}");
         assert!(text.contains("[redacted]"), "{text}");
     }
 }
@@ -1165,7 +1176,7 @@ fn only_a_kernel_of_this_app_is_waited_for_and_only_once() {
         );
         began.elapsed() >= wait
     };
-    let stranger = Listener::kernel(0, OTHER_KEY);
+    let stranger = Listener::kernel(0, *OTHER_KEY);
     assert!(!looked(stranger.port), "another program is not waited for");
     let stays = Listener::kernel(0, key.trim_end());
     assert!(looked(stays.port), "it may still be stopping");

@@ -166,9 +166,14 @@ const RECORD: &str = r#"{"title":"hello","content":"hello world, a first record"
 
 const REMEMBER: &str = r#"{"body":{"text":"hello world, kept for later"}}"#;
 
+fn status_of(answer: &str) -> u16 {
+    let code = answer.split(' ').nth(1);
+    code.and_then(|code| code.parse().ok()).unwrap_or_default()
+}
+
 #[test]
 fn every_way_to_save_names_the_missing_model_only_while_the_switch_is_why() {
-    for (switch, status) in [(Some("off"), "503"), (None, "500")] {
+    for (switch, status) in [(Some("off"), 503), (None, 500)] {
         let scratch = tempfile::tempdir().expect("scratch");
         on_disk(scratch.path(), &FILES);
         let host = Host::new();
@@ -177,7 +182,7 @@ fn every_way_to_save_names_the_missing_model_only_while_the_switch_is_why() {
         let filed = ready
             .ask("POST", "/ingest/proposal", RECORD)
             .expect("filed");
-        assert!(filed.starts_with("HTTP/1.1 2"), "{filed}");
+        assert_eq!(status_of(&filed) / 100, 2, "{switch:?}");
         let listed = ready.ask("GET", "/proposals", "").expect("listed");
         let listed = listed.split_once("\r\n\r\n").expect("body").1;
         let digest = listed
@@ -192,9 +197,9 @@ fn every_way_to_save_names_the_missing_model_only_while_the_switch_is_why() {
 
         let kernel = Kernel::start(scratch.path(), &host, switch);
         assert_eq!(kernel.settled()["model_state"], "failed");
-        for (path, body, status) in [
-            ("/ingest", RECORD, "503"),
-            ("/ump/remember", REMEMBER, "503"),
+        let ways = [
+            ("/ingest", RECORD, 503),
+            ("/ump/remember", REMEMBER, 503),
             ("/ingest/proposal", RECORD, status),
             (
                 "/proposals/1/edit",
@@ -202,17 +207,12 @@ fn every_way_to_save_names_the_missing_model_only_while_the_switch_is_why() {
                 status,
             ),
             (&approve, "", status),
-        ] {
+        ];
+        for (way, (path, body, status)) in ways.into_iter().enumerate() {
             let told = kernel.ask("POST", path, body).expect("an answer");
-            assert!(
-                told.starts_with(&format!("HTTP/1.1 {status}")),
-                "{path} {told}"
-            );
-            assert_eq!(
-                told.contains("model_not_ready"),
-                status == "503",
-                "{path} {told}"
-            );
+            assert_eq!(status_of(&told), status, "{switch:?}, way {way}");
+            let named = told.contains("model_not_ready");
+            assert_eq!(named, status == 503, "{switch:?}, way {way}");
         }
     }
 }
@@ -238,8 +238,8 @@ fn a_forbidden_download_sends_nothing_and_says_so() {
         let error = told["model_error"].as_str().unwrap_or_default();
         assert!(error.contains(NAMED), "{files:?} {error}");
         let saved = saved.expect("an answer");
-        assert!(saved.starts_with("HTTP/1.1 503"), "{files:?} {saved}");
-        assert!(saved.contains("model_not_ready"), "{files:?} {saved}");
+        assert_eq!(status_of(&saved), 503, "{files:?}");
+        assert!(saved.contains("model_not_ready"), "{files:?}");
     }
 }
 
@@ -250,7 +250,7 @@ fn a_model_that_is_whole_on_disk_loads_with_and_without_the_switch() {
         assert_eq!(told["model_state"], "ready", "{switch:?} {told}");
         assert_eq!(host.asked(), [""; 0], "{switch:?}");
         let saved = saved.expect("an answer");
-        assert!(saved.starts_with("HTTP/1.1 2"), "{switch:?} {saved}");
+        assert_eq!(status_of(&saved) / 100, 2, "{switch:?}");
     }
 }
 
