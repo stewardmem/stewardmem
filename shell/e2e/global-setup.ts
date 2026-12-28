@@ -408,7 +408,8 @@ export default async function (): Promise<() => Promise<void>> {
 				BIND_HOST: '127.0.0.1',
 				BRAIN_WRITE_POSTURE: 'open',
 				BRAIN_AUDIT_READ_EVENTS: 'on',
-				CORS_ORIGINS: 'http://127.0.0.1:4173',
+				// The second is the app's own origin on Linux (sidecar.rs, APP_ORIGIN).
+				CORS_ORIGINS: 'http://127.0.0.1:4173,http://tauri.localhost',
 				// The AFM bridge is EXPLICIT here (never inherited): the candidate
 				// was resolved above, and a machine without one keeps the kernel's
 				// named 503 posture.
