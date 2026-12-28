@@ -169,6 +169,36 @@ async fn the_decision_is_written_to_audit_before_the_model_is_asked() {
     assert_eq!(rows_about(&srv, QUESTION), 1);
 }
 
+/// Another connection holds the store's write lock for longer than a turn
+/// waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_store_refuses_the_turn_by_name_and_the_next_one_is_answered() {
+    let Some(log) = stub_bridge() else { return };
+    let (srv, token) = server_that_knows_the_island().await;
+    let body = json!({"message": QUESTION, "session": "locked"});
+    let writer = srv.state.pool.get().expect("conn");
+    writer.execute_batch("BEGIN IMMEDIATE").expect("the lock");
+    let asked = std::time::Instant::now();
+    let (status, refusal) = call(&srv, &token, "POST", "/chat/turns", body.clone()).await;
+    let waited = asked.elapsed();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
+    assert!(
+        refusal.to_string().contains("chat_route_unrecorded"),
+        "{refusal}"
+    );
+    assert!(waited.as_secs() < 15, "the wait ends: {waited:?}");
+    let log = std::fs::read_to_string(log).expect("the stub's log");
+    assert!(!log.contains("locked"), "no model was asked");
+    println!("the refusal came after {waited:?}");
+
+    writer
+        .execute_batch("ROLLBACK")
+        .expect("the lock is let go");
+    let (status, events) = turn(&srv, &token, body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&events), ["grounding", "final", "support"]);
+}
+
 /// Reads until the model's first words, hangs up, and waits for the row that
 /// follows.
 async fn stop_after_the_first_words(srv: &TestServer, token: &str, message: &str) {

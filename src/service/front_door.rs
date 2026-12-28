@@ -670,6 +670,20 @@ mod tests {
         assert_eq!(detail, audit::hash(&door.audit_detail(None)));
     }
 
+    #[test]
+    fn a_full_store_takes_no_decision_row_and_says_so() {
+        let conn = store();
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .expect("the size");
+        conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+            .expect("no room to grow");
+        let door = door("where is the spare key", &[]);
+        let full = (0..5000).find_map(|n| record(&conn, "ana", &format!("{n}"), &door, None).err());
+        assert!(full.is_some(), "a store that cannot grow refuses the row");
+        assert!(conn.is_autocommit(), "nothing is left half written");
+    }
+
     /// The production half of a source file, without its comments.
     fn production(src: &str) -> String {
         let end = src.find("#[cfg(test)]").unwrap_or(src.len());
