@@ -885,7 +885,7 @@ Before any model is asked it decides where a chat message goes, and it puts
 that decision on record:
 
 - **The paths.** Memory, `coding`, `ask`, `unregistered` and `interview`. The
-  first three come from the classifier's first cut. `interview` can be named
+  first four come from the classifier's first cut. `interview` can be named
   only by an approved `route_example` proposal; this version does not open an
   interview, and no route files an example yet. An uncertain message, one that
   nothing declares or that examples of two paths hold, goes to memory and

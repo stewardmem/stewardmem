@@ -639,9 +639,9 @@ sequenceDiagram
 
 **1. The front door.** Before any model runs, `POST /chat/turns` decides where
 the message goes in `src/service/front_door.rs`, and writes the decision to
-the audit log as one row: the message as a hash, which can be checked and
-never read, and beside it the path, the tier ceiling, the budget and the
-edition, each by name. If that row cannot be written, for example because the
+the audit log as one row of two hashes: one of the message, and one of the
+decision, which names the path, the tier ceiling, the budget and the edition.
+Both can be checked and never read. If that row cannot be written, for example because the
 store is locked, the turn ends with 503 `chat_route_unrecorded` and no model
 is asked. The approval of a coding change holds the store's write lock while
 it applies the change, so a message sent then can meet this refusal; send it
