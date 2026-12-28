@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use crate::jobs::{
@@ -488,18 +488,22 @@ fn listening() -> (TcpListener, u16) {
     (listener, port)
 }
 
+fn accepted(listener: &TcpListener) -> Option<(TcpStream, String)> {
+    let (mut stream, _) = listener.accept().ok()?;
+    stream.set_nonblocking(false).expect("blocking");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("timeout");
+    let mut buf = [0_u8; 4096];
+    let read = stream.read(&mut buf).unwrap_or(0);
+    let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+    Some((stream, request))
+}
+
 fn heard(listener: &TcpListener) -> Vec<String> {
-    let mut requests = Vec::new();
-    while let Ok((mut stream, _)) = listener.accept() {
-        stream.set_nonblocking(false).expect("blocking");
-        stream
-            .set_read_timeout(Some(Duration::from_millis(500)))
-            .expect("timeout");
-        let mut buf = [0_u8; 4096];
-        let read = stream.read(&mut buf).unwrap_or(0);
-        requests.push(String::from_utf8_lossy(&buf[..read]).into_owned());
-    }
-    requests
+    std::iter::from_fn(|| accepted(listener))
+        .map(|(_, request)| request)
+        .collect()
 }
 
 fn service_gate(streams: &'static Streams, agent: u32) -> jobs::Gate {
@@ -632,23 +636,28 @@ fn a_stop_ends_an_open_stream_at_once_and_nothing_is_sent_after_it() {
             &mut |_| {},
         )
     });
+    // Held open until after the stop: a closed one is retried, and the retry
+    // may already be waiting at the listener when the stop comes.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let mut first = Vec::new();
-    while first.is_empty() && std::time::Instant::now() < deadline {
+    let (mut open, first) = loop {
+        if let Some(connection) = accepted(&listener) {
+            break connection;
+        }
+        assert!(std::time::Instant::now() < deadline, "no stream came");
         std::thread::sleep(Duration::from_millis(50));
-        first = heard(&listener);
-    }
-    assert_eq!(first.len(), 1);
-    assert!(first[0].starts_with("GET /jobs/events "), "{}", first[0]);
-    assert!(first[0].contains("Authorization: Bearer shell-bearer\r\n"));
-    while OWN.open_count() == 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    };
+    assert!(first.starts_with("GET /jobs/events "), "{first}");
+    assert!(first.contains("Authorization: Bearer shell-bearer\r\n"));
+    assert_eq!(OWN.open_count(), 1);
     let stopped_at = std::time::Instant::now();
     OWN.stop();
+    while !follower.is_finished() && stopped_at.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(follower.is_finished(), "the stop left the stream open");
     assert_eq!(follower.join().expect("join"), JobStreamError::Stopped);
-    assert!(stopped_at.elapsed() < Duration::from_secs(2));
     assert_eq!(OWN.open_count(), 0);
+    assert_eq!(open.read(&mut [0_u8; 64]).expect("ended"), 0);
     std::thread::sleep(Duration::from_millis(300));
     assert!(heard(&listener).is_empty());
 }
