@@ -16,8 +16,11 @@ paths, guard inventory, stale-marker probe. Under a second.
 - Newly copied macOS executables carry `com.apple.provenance`; Gatekeeper
   SIGKILLs them on first exec (exit 137). `scripts/install-service.sh` strips
   it; manual `cp` does not.
-- Private-repo Actions are disabled (billing). **The `v*` tag is the CI
-  trigger**; main is never pushed public. Nothing publishes unless the public
+- **`origin` and `public` are the same public repository.** A push to `main`
+  publishes every commit in it and runs CI and CodeQL there.
+  `scripts/release.sh` refuses to tag until `main` is pushed.
+- Private-repo Actions are disabled (billing). The `v*` tag runs the full CI
+  matrix again and starts the release. Nothing publishes unless the public
   matrix is green for the tagged SHA.
 - Customer-domain assets and StewardMem engine IP live in private repos.
   Never commit them here — this repo is public.
