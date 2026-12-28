@@ -24,6 +24,7 @@
 //! file-local mutex (the `CascadeGateEnv` shape), and a pin that meets a
 //! child killed by an earlier pin's exit drill simply respawns it from the
 //! same env: the stub's behavior is keyed on the SESSION, not the process.
+//! It also writes down the session of every turn, one per line.
 
 mod common;
 
@@ -36,6 +37,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use tower::ServiceExt;
 
 const OP_TOKEN: &str = "r18-writer-refusal-token";
+const GREENHOUSE: &str = "The greenhouse on Mill Lane got a rain barrel in May. The barrel holds two hundred litres and waters the tomatoes.";
 const GREEN_TEA: &str = "Green tea is made from Camellia sinensis leaves that are steamed soon after picking, which preserves catechins like EGCG. Its benefits include antioxidant support, improved metabolic markers, and a milder caffeine lift than coffee.";
 
 static GATE_LOCK: Mutex<()> = Mutex::new(());
@@ -88,6 +90,8 @@ def reply(line):
         return
     if op == "turn":
         session = req.get("session", "")
+        with open(__file__ + ".log", "a") as log:
+            log.write(session + "\n")
         if session.startswith("cascade-route-"):
             guided = json.dumps({"route": "synthesize", "confidence": 0.9})
             print(json.dumps({"id": rid, "event": "final", "text": guided,
@@ -339,6 +343,45 @@ async fn a_dead_cascade_writer_names_the_exit_never_masquerades() {
         named_terminal(status, &events),
         "the dead writer must end in the named vocabulary (bridge_exited / generation_failed / \
 		 chat_bridge_unavailable) — status {status}, events: {events:?}"
+    );
+}
+
+/// The cascade's calls leave no departure row, because the bridge keeps a
+/// session's first turn on this machine. So no call may reuse a session: not
+/// one of the cascade's own, and not the chat's.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn every_cascade_call_opens_a_session_of_its_own() {
+    let Some(stub) = stub_bridge() else { return };
+    let (_lock, _env) = StubBridgeEnv::set(stub);
+    let log = format!("{}.log", stub.display());
+    std::fs::write(&log, "").expect("an empty log");
+    let (state, _dir) = stub_app_with_memory(GREENHOUSE).await;
+    for message in [
+        "Summarize what changed in the greenhouse on Mill Lane.",
+        "How much does the rain barrel in the greenhouse hold?",
+    ] {
+        post_turn_raw(state.clone(), "mill-lane", message).await;
+    }
+    let log = std::fs::read_to_string(&log).expect("the stub's log");
+    let of = |kind: &str| log.lines().filter(|s| s.starts_with(kind)).count();
+    assert_eq!(
+        of("cascade-route-"),
+        2,
+        "the classifier, per message:\n{log}"
+    );
+    assert_eq!(of("cascade-chat-"), 2, "the writer, per message:\n{log}");
+    assert_eq!(
+        of("mill-lane"),
+        2,
+        "the chat's own turn, per message:\n{log}"
+    );
+    assert_eq!(log.lines().count(), 6, "and nothing else:\n{log}");
+    let sessions: std::collections::HashSet<&str> = log.lines().collect();
+    assert_eq!(
+        sessions.len(),
+        5,
+        "four cascade calls, four sessions, and the chat's one:\n{log}"
     );
 }
 
