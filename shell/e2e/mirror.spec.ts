@@ -140,14 +140,17 @@ test('the_copy_follows_the_kernel_and_leaves_only_the_persons_files', async () =
 		console.log(`[mirror] forget reached the folder in ${forgotten} ms`);
 
 		const sample = join(folder, after.get('harbour') ?? '');
-		const imported = spawnSync('mdimport', ['-n', '-d2', sample], { encoding: 'utf8', timeout: 60_000 });
-		expect(`${imported.stdout}${imported.stderr}`).toContain('RichText.mdimporter');
-		const looked = spawnSync('qlmanage', ['-t', '-x', '-s', '1200', '-o', thumbs, sample], {
-			encoding: 'utf8',
-			timeout: 60_000
-		});
-		expect(looked.status, looked.stderr).toBe(0);
-		expect(readdirSync(thumbs)).toHaveLength(1);
+		// Spotlight and Quick Look exist on a Mac only.
+		if (process.platform === 'darwin') {
+			const imported = spawnSync('mdimport', ['-n', '-d2', sample], { encoding: 'utf8', timeout: 60_000 });
+			expect(`${imported.stdout}${imported.stderr}`).toContain('RichText.mdimporter');
+			const looked = spawnSync('qlmanage', ['-t', '-x', '-s', '1200', '-o', thumbs, sample], {
+				encoding: 'utf8',
+				timeout: 60_000
+			});
+			expect(looked.status, looked.stderr).toBe(0);
+			expect(readdirSync(thumbs)).toHaveLength(1);
+		}
 
 		if (keepFolder) {
 			console.log(`[mirror] kept folder: ${folder}`);
