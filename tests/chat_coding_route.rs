@@ -897,6 +897,8 @@ async fn the_route_event_names_the_ceiling_of_the_edition_and_the_budget() {
         (None, "local_model"),
         (Some("mas"), "local_model"),
         (Some("direct"), "own_provider"),
+        (Some("care"), "organisation_host"),
+        (Some("Care"), "local_model"),
         (Some("enterprise"), "local_model"),
         (Some(""), "local_model"),
     ] {

@@ -678,10 +678,22 @@ an interview yet.
 Recall is the default for a reason. If the classifier guesses wrong, the
 worst case is a memory answer to a coding request, never a file edit in answer
 to a question. For every path but recall, the turn sends one `route` event
-and ends. The event names the highest model the turn's data may reach
-(`tier_ceiling`) and a budget. The ceiling is recorded and sent; nothing
-enforces it yet. The shell, not the kernel, starts the run.
-`from_memory:true` skips the classifier and every example.
+and ends. The shell, not the kernel, starts the run. `from_memory:true` skips
+the classifier and every example.
+
+The event names the highest model the turn's data may reach (`tier_ceiling`)
+and a budget. The ceiling follows the edition in `BRAIN_EDITION`. A path that
+asks no model is `code_only` in all of them:
+
+| Edition | Evidence and interview answers | Project files |
+|---|---|---|
+| `mas`, unset, or any other word | `local_model` | `local_model` |
+| `direct` | `local_model` | `own_provider` |
+| `care` | `organisation_host` | `organisation_host` |
+
+`organisation_host` is a model the organisation pins, on a host it controls. No
+app built here sends `care` yet, and naming it does not make a kernel a care
+build. The ceiling is recorded and sent; nothing enforces it yet.
 
 **2. `POST /chat/coding/runs`.** The gate is Write. The checks, in order:
 

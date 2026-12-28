@@ -2087,21 +2087,25 @@ paths:
         examples of both paths hold goes to memory. A message that does not
         go to memory answers ONE event, `route`, and the stream ends. Every
         `route` carries `worktype` (the kind of work the examples name, or
-        null), `tier_ceiling` (the highest model the turn's data may reach:
-        `code_only`, `local_model` or `own_provider`, the first two stay on
-        this machine; recorded and sent, not yet enforced), `budget`
-        (`{output_tokens, seconds}`, zero when nothing runs) and `message`,
-        the kernel's one plain sentence. By
-        path it also carries: `{path:"coding", project, objective}` for a
-        change to a registered project (the client starts POST
-        /chat/coding/runs with them), `{path:"ask", candidates, objective}`
-        when two registered projects are named, `{path:"interview",
-        objective}` for a problem to work through with questions, which this
-        version names and does not open, or `{path:"unregistered", named}` for a path that is not
-        registered (never searched for). No project root rides the wire.
-        `tier_ceiling` is `own_provider` only for a coding run on a kernel
-        whose app is the direct edition (`BRAIN_EDITION`); a kernel that
-        does not know its edition says `local_model`.
+        null), `tier_ceiling` (the highest model the turn's data may
+        reach, recorded and sent, not yet enforced: `code_only` or
+        `local_model`, which stay on this machine, `organisation_host`,
+        a model the organisation pins on a host it controls, or
+        `own_provider`), `budget` (`{output_tokens, seconds}`, zero when
+        nothing runs) and `message`, the kernel's one plain sentence. By
+        path it also carries: `{path:"coding", project, objective}` for
+        a change to a registered project (the client starts POST
+        /chat/coding/runs with them), `{path:"ask", candidates,
+        objective}` when two registered projects are named,
+        `{path:"interview", objective}` for a problem to work through
+        with questions, which this version names and does not open, or
+        `{path:"unregistered", named}` for a path that is not registered
+        (never searched for). No project root rides the wire. The
+        ceiling follows `BRAIN_EDITION`: `own_provider` only for a
+        coding run on the `direct` edition, `organisation_host` for
+        every path that uses a model on `care`, and `local_model` when
+        the edition is not known. No app built here sends `care` yet,
+        and naming it does not make a kernel a care build.
         This route never starts a run. Errors are named
         codes — chat_bridge_unavailable (503, before the stream),
         locale_not_supported (400), and the bridge's own

@@ -37,6 +37,8 @@ pub const INTERVIEW_ROUND_TOKENS: i64 = 192;
 pub enum Edition {
     Mas,
     Direct,
+    /// A kernel an organisation runs for itself. No app built here names it.
+    Care,
 }
 
 impl Edition {
@@ -44,6 +46,7 @@ impl Edition {
         match self {
             Self::Mas => "mas",
             Self::Direct => "direct",
+            Self::Care => "care",
         }
     }
 }
@@ -65,6 +68,8 @@ pub enum DataClass {
 pub enum Tier {
     CodeOnly,
     LocalModel,
+    /// A model the organisation pins, on a host it controls.
+    OrganisationHost,
     OwnProvider,
 }
 
@@ -172,11 +177,13 @@ pub fn declared_examples(conn: &Connection) -> rusqlite::Result<Vec<Example>> {
 }
 
 /// The ceiling for one kind of data in one edition. Only project files in
-/// the direct edition may reach the owner's own provider. Everything else,
-/// and every kernel that does not know its edition, stays on this machine.
+/// the direct edition may reach the owner's own provider. A care kernel names
+/// the organisation's host for all its data and nothing else. The rest, and
+/// every kernel that does not know its edition, stays on this machine.
 pub fn ceiling(data: DataClass, edition: Option<Edition>) -> Tier {
     match (data, edition) {
         (DataClass::Nothing, _) => Tier::CodeOnly,
+        (_, Some(Edition::Care)) => Tier::OrganisationHost,
         (DataClass::ProjectFiles, Some(Edition::Direct)) => Tier::OwnProvider,
         _ => Tier::LocalModel,
     }
@@ -575,15 +582,21 @@ mod tests {
         assert_eq!(approved(&many).len(), MAX_EXAMPLES, "the read is bounded");
     }
 
-    const EDITIONS: [Option<Edition>; 3] = [None, Some(Edition::Mas), Some(Edition::Direct)];
+    const EDITIONS: [Option<Edition>; 4] = [
+        None,
+        Some(Edition::Mas),
+        Some(Edition::Direct),
+        Some(Edition::Care),
+    ];
 
     #[test]
     fn the_tier_ceiling_follows_the_edition_and_the_data_class() {
-        for (edition, files) in
-            EDITIONS
-                .into_iter()
-                .zip([Tier::LocalModel, Tier::LocalModel, Tier::OwnProvider])
-        {
+        for (edition, files) in EDITIONS.into_iter().zip([
+            Tier::LocalModel,
+            Tier::LocalModel,
+            Tier::OwnProvider,
+            Tier::OrganisationHost,
+        ]) {
             assert_eq!(
                 ceiling(DataClass::ProjectFiles, edition),
                 files,
@@ -605,16 +618,33 @@ mod tests {
     fn interview_answers_and_evidence_never_rise_above_their_ceiling() {
         let examples = approved(&[STUCK]);
         for edition in EDITIONS {
+            let highest = match edition {
+                Some(Edition::Care) => Tier::OrganisationHost,
+                _ => Tier::LocalModel,
+            };
             for data in [DataClass::Evidence, DataClass::InterviewAnswers] {
-                assert_eq!(
-                    ceiling(data, edition),
-                    Tier::LocalModel,
-                    "{edition:?} {data:?}"
-                );
+                assert_eq!(ceiling(data, edition), highest, "{edition:?} {data:?}");
             }
             for message in ["where is the spare key", "the printer is stuck"] {
                 let door = decide(message, seen(ChatRoute::Recall), &examples, edition);
-                assert_eq!(door.tier_ceiling, Tier::LocalModel, "{edition:?} {message}");
+                assert_eq!(door.tier_ceiling, highest, "{edition:?} {message}");
+            }
+        }
+    }
+
+    /// The owner's own provider can be anyone's host, and a model on this
+    /// machine is not one the organisation pinned.
+    #[test]
+    fn a_care_kernel_names_only_the_organisations_own_host() {
+        for (data, highest) in [
+            (DataClass::Nothing, Tier::CodeOnly),
+            (DataClass::Evidence, Tier::OrganisationHost),
+            (DataClass::InterviewAnswers, Tier::OrganisationHost),
+            (DataClass::ProjectFiles, Tier::OrganisationHost),
+        ] {
+            assert_eq!(ceiling(data, Some(Edition::Care)), highest, "{data:?}");
+            for other in [None, Some(Edition::Mas), Some(Edition::Direct)] {
+                assert_ne!(ceiling(data, other), Tier::OrganisationHost, "{other:?}");
             }
         }
     }
@@ -652,7 +682,10 @@ mod tests {
                 assert!(!detail.contains(word), "{detail}");
             }
         }
-        for (edition, told) in EDITIONS.into_iter().zip(["unknown", "mas", "direct"]) {
+        for (edition, told) in EDITIONS
+            .into_iter()
+            .zip(["unknown", "mas", "direct", "care"])
+        {
             let detail: serde_json::Value =
                 serde_json::from_str(&door.audit_detail(edition)).expect("json");
             assert_eq!(detail["edition"], told);

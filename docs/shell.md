@@ -306,7 +306,8 @@ make one in the new folder with `brain ump keygen --dir <store folder>/ump`,
 then restart the kernel. The twelfth is `BRAIN_EDITION`: `mas` for the App Store
 build, `direct` for the direct download. The kernel uses it for the ceiling it
 records with each chat turn. A kernel that is not told names this machine as
-the ceiling. Nothing enforces the ceiling yet.
+the ceiling. The kernel also knows the word `care`, which no app built here
+sends. Nothing enforces the ceiling yet.
 
 Each run mode keeps its own store (`kernel/` for the app's own kernel,
 `service/` for the background service), and grants live in the store. The
