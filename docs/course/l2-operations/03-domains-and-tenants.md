@@ -56,7 +56,9 @@ Details that matter in practice:
   approved a mood" becomes a teaching moment instead of a silent drift.
 - **Termination** (`client end`) is the whole end-of-engagement ceremony:
   purge or return the data, archive the record, produce the certificate.
-  Not a DELETE statement with hope.
+  Not a DELETE statement with hope. It is refused when another client uses the
+  same domain, or used it before, and for a client on `global`, because the
+  records of both would go. `--confirm-domain <domain>` does it anyway.
 
 ## When to use what
 

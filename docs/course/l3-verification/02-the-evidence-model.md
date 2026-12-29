@@ -19,6 +19,13 @@ curl -s localhost:8765/audit/verify
 # {"ok":true}
 ```
 
+Since v1.29.58 the log also covers the chats themselves. Every question and
+answer leaves a fingerprint of the stored text, and
+`curl -s localhost:8765/ump/audit/verify` computes them all again. `chat_turns`
+counts the turns that match, were changed, are missing or are not covered, for
+example because they are older than that version. A changed or missing turn
+makes `ok` false.
+
 **Layer two: the off-host anchor.** Chains have a blind spot. An attacker
 with full database access could, in principle, rewrite rows AND recompute a
 consistent chain, and a chain-only verifier would pass. The anchor closes

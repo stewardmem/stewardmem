@@ -4,6 +4,43 @@ Per version, what changed for the person using StewardMem. The full record,
 with the engineering detail and every commit, is in
 [CHANGELOG.md](./CHANGELOG.md).
 
+## v1.29.58 (2026-12-29)
+
+A check on saved chats, and changes that wait their turn.
+
+**Before you upgrade.** The store keeps its format. A script that ends clients
+can now get the answer `409 client_domain_shared`; see below.
+
+### New
+
+- **A check on saved chats.** Every question and answer leaves a fingerprint in
+  the audit log, never the text. `GET /ump/audit/verify` says whether a saved
+  chat was changed or taken away afterwards. It covers chats from this version
+  on.
+
+### Bug fixes
+
+- **Deleting, erasing and other changes wait their turn** when something else is
+  being written at that moment. They were refused at once before.
+- **Marking a record as replaced** no longer reports success when nothing was
+  recorded.
+
+### Security fixes
+
+- **A client is ended only when its domain is its own.** When another client
+  uses the domain, or used it before, or the client is on `global`, StewardMem
+  refuses and names the others. To do it anyway, name the domain in
+  `confirm_domain`, or in `--confirm-domain` on the command line. Every record
+  in that domain then goes, whoever it belongs to.
+
+### Known limits
+
+- The app does not show the check on saved chats yet. It runs on request, over
+  the API or as an MCP tool.
+- The audit log and its key are on the same machine. The check is no proof
+  against somebody who has both. It does not cover the sources of an answer.
+- The limits listed under v1.29.57 still hold.
+
 ## v1.29.57 (2026-12-28)
 
 Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that

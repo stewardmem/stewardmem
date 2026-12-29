@@ -13,6 +13,95 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.58] — 2026-12-29 — a check on saved chats, and changes that wait their turn
+
+You can now check whether a saved chat was changed afterwards. Deleting,
+erasing and other changes wait when something else is being written, where they
+used to fail. Ending one client no longer takes the records of another that uses
+the same domain.
+
+**Before you upgrade.** The store keeps its format. A script that ends clients
+can now get the answer `409 client_domain_shared`; the notes below say when.
+
+### Release notes
+
+**New**
+
+- **A check on saved chats.** Every question and answer leaves a fingerprint in
+  the audit log, never the text. `GET /ump/audit/verify` says whether a saved
+  chat was changed or taken away afterwards. It covers chats from this version on.
+
+**Bug fixes**
+
+- **Deleting, erasing and other changes wait their turn** when something else is
+  being written at that moment. They were refused at once before. This covers
+  legal holds, moving records to another domain, breach events, and registering
+  or ending a client too.
+- **Marking a record as replaced** no longer reports success when nothing was
+  recorded.
+
+**Security fixes**
+
+- **A client is ended only when its domain is its own.** When another client uses
+  the domain, or used it before, or the client is on `global`, StewardMem refuses
+  and names the others. To do it anyway, name the domain in `confirm_domain`, or
+  in `--confirm-domain` on the command line. Every record in that domain then
+  goes, whoever it belongs to.
+
+### Known limits
+
+- The check on saved chats runs on request, over the API or as an MCP tool. The
+  app does not show it yet.
+- The audit log and its key are on the same machine. The check is no proof against
+  somebody who has both. It does not cover the sources of an answer. A log begun
+  before v1.27.31 and never re-anchored does not protect the fingerprints.
+- An approved case article is stored under `global`, whichever client the case
+  belongs to. Ending that client does not remove it: delete it by hand.
+- A client cannot be moved to another domain.
+- When all clients share one store, a request about one person inside one client
+  (`POST /clients/{name}/dsar`) still reaches that person's records at the others.
+- When the model declines to answer in words, the answer is not marked as a
+  decline.
+- StewardMem does not check first whether your records cover a question, and it
+  does not yet answer with a passage from them, word for word, without a model.
+- A sentence that swaps who did what can still read as backed.
+- An answer that your memory does back can still read "Partly grounded".
+- Review does not show yet which question a waiting text came from
+  (`source_prompt`).
+- The interview has no page yet, and three of its views and the page limits of
+  its lists are not built.
+- What the care edition answers when no model runs on the organisation's own host
+  is not decided.
+- Erasing a chat does not clear the model helper's live copy: a new chat under the
+  same name can continue it until the helper restarts.
+- How far the text of a chat message may go is recorded. Nothing enforces it yet.
+- While an approved coding change is being applied, a chat message can be refused.
+  Send it again.
+
+### Engineering record
+
+The three rounds of 2026-12-29 below carry the detail.
+
+- **Wire.** No new path. `GET /ump/audit/verify` and the `ump.audit.verify` tool
+  answer `chat_turns`. `POST /clients/{name}/end` takes `confirm_domain` and can
+  answer 409 `client_domain_shared` and 400 `confirm_domain_mismatch`.
+  `x-api-version` moves.
+- **Store.** Schema unchanged.
+- **The release lane.** `release-app-sign.sh --tools-only` stopped after it had
+  uploaded the Tools DMG, because it used names that only a full run sets. The
+  checksum list on the page then missed five files, and v1.29.57 got them by hand.
+  The mode now takes the checksums of the files it did not build from the page.
+- **The ranker canary is not owed.** `ort`, `fastembed`, `model2vec-rs` and
+  `rusqlite` did not move in `Cargo.lock`.
+
+Every commit in `v1.29.57..` this cut:
+
+- Changes wait for a write: `447132a0`, `173d8e06`, merge `204527fc`.
+- Ending a client: `47e432f9`, `f93a9c14`, `7fb4d099`, `342c9a60`, `2dab20c7`,
+  `a16b8be5`, merge `85804ba6`.
+- The check on saved chats: `ec68b58c`, `f7d10d2f`, `fe7fa69e`.
+- Release lane, tests and README: `5d9062d5`, `e592fc75`, `d8079e89`.
+
 ## [Unreleased] — 2026-12-29 — the audit check covers the stored chats
 
 - **The gap.** Every chat turn left a row in the audit log, but the row said

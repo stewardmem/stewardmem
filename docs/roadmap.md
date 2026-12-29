@@ -11,7 +11,10 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.57, 2026-12-28: Siri, Shortcuts
+**v1.29.x — the current server line (1.29.58, 2026-12-29: a check on saved
+chats, changes that wait for a write under way, and a client that is ended
+only when its domain is its own; no new path. Before it, 1.29.57,
+2026-12-28: Siri, Shortcuts
 and Spotlight, folders the person picks, a copy of the records as files,
 long work shown while it runs, answers that say when memory does not back
 them, withdrawals that keep what somebody else also sent, and a security

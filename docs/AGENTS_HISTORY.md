@@ -17022,3 +17022,25 @@ a tag after 2026-12-31 needs them read again.
 
 Not witnessed: Siri by voice in a built app, Talk with a real microphone, and
 the public matrix, which runs on the tag.
+
+## 2026-12-29: v1.29.58 prepared
+
+Three rounds since v1.29.57, each with its own section in `CHANGELOG.md`: a
+change waits for a write that is under way, a client is ended only when its
+domain is its own, and the audit check covers the stored chats. No crate the
+ranker depends on moved in `Cargo.lock`, so the canary was not owed. Apple's
+macOS notes were last read on 2026-12-24; a tag after 2026-12-31 needs them read
+again.
+
+- The signing lane's `--tools-only` mode stopped before it had written the
+  page's checksum list. `tests/release_page_gate.rs` now runs that last step
+  against a folder that stands in for the page.
+- A fresh worktree lacks `shell/src-tauri/binaries`, which git ignores. The app's
+  lint and tests fail there until the bundled programs are in place.
+- `swift build` without `--only-use-versions-from-resolved-file` moved
+  `shell-macos/Package.resolved` to newer versions. Pass it when checking.
+- One test failed once and passed in every run after it:
+  `without_the_switch_a_missing_file_is_asked_for_as_before` in
+  `tests/model_download.rs` ("the kernel never settled"). The cause is not known.
+
+Not witnessed: the public matrix, which runs after a push.
