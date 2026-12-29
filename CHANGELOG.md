@@ -119,6 +119,8 @@ deletes the private half of every signing key but the newest.
 
 - Clients registered on one domain share their records: ending one of them covers
   the records of both. A client registered on `global` covers every record there.
+- An approved case article is stored under `global`, whichever client the case
+  belongs to. Ending that client does not remove it: delete it by hand.
 - When all clients share one store, a request about one person inside one client
   (`POST /clients/{name}/dsar`) still reaches that person's records at the others.
 - When the model declines to answer, the answer is not marked as a decline yet.
