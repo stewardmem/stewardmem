@@ -1356,7 +1356,9 @@ print(next(a["sha256"] for a in rec["artifacts"] if a["name"]=="brain-afm-aarch6
 	# since ADDED five assets the workflow never saw — the chain's three, the
 	# first-install DMG, and the Tools DMG. Those five are re-summed from the
 	# exact bytes this lane produced; the workflow's lines for the assets
-	# whose bytes the lane never touched are kept VERBATIM. The internet-side
+	# whose bytes the lane never touched are kept VERBATIM. --tools-only
+	# builds the Tools DMG and none of the other four, so it lists those with
+	# the checksum GitHub took of each file on the page. The internet-side
 	# verification of the result is the page witness's — the page-shape check
 	# in release.sh and the round's own arms verify the published sums from
 	# the internet; that is the fail-closed net under this merge.
@@ -1372,13 +1374,24 @@ print(next(a["sha256"] for a in rec["artifacts"] if a["name"]=="brain-afm-aarch6
 		file="$(sed 's/^[0-9a-fA-F]* *//' <<<"$line")"
 		file="${file#\*}"
 		case "$file" in
-			latest.json | "$(basename "$ARTIFACT")" | "$(basename "$ARTIFACT").sig" | "$(basename "$DMG")" | StewardMem-Tools.dmg) ;;
+			latest.json | StewardMem.app.tar.gz | StewardMem.app.tar.gz.sig | StewardMem.dmg | StewardMem-Tools.dmg) ;;
 			*) echo "$line" >> "$fresh" ;;
 		esac
 	done < "$page_dir/SHA256SUMS"
 
-	local owned=("$MANIFEST" "$ARTIFACT" "$ARTIFACT.sig" "$DMG" "$dir/StewardMem-Tools.dmg")
-	local path
+	local owned=("$dir/StewardMem-Tools.dmg")
+	local path name sum
+	if [[ "$TOOLS_ONLY" == "1" ]]; then
+		gh release view "$TAG" --repo "$REPO_SLUG" --json assets \
+			--jq '.assets[] | "\(.digest)  \(.name)"' > "$page_dir/digests"
+		for name in latest.json StewardMem.app.tar.gz StewardMem.app.tar.gz.sig StewardMem.dmg; do
+			sum="$(awk -v name="$name" '$2 == name { sub(/^sha256:/, "", $1); print $1 }' "$page_dir/digests")"
+			[[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "refusing: the page gives no checksum for $name"
+			echo "$sum  $name" >> "$fresh"
+		done
+	else
+		owned=("$MANIFEST" "$ARTIFACT" "$ARTIFACT.sig" "$DMG" "${owned[@]}")
+	fi
 	for path in "${owned[@]}"; do
 		[[ -f "$path" ]] || die "refusing: the sums cannot describe an absent asset: $path"
 		echo "$(shasum -a 256 "$path" | awk '{print $1}')  $(basename "$path")" >> "$fresh"

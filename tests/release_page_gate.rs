@@ -259,3 +259,160 @@ fn the_network_mode_names_the_missing_tool() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+// ── the page's SHA256SUMS, written by the signing lane's last step ─────────
+
+/// What a run of the signing lane's last step left behind.
+struct SumsRun {
+    ok: bool,
+    said: String,
+    /// `SHA256SUMS` on the page after the run.
+    sums: String,
+    dir: PathBuf,
+}
+
+impl SumsRun {
+    fn hex(&self, place: &str, name: &str) -> String {
+        use sha2::Digest;
+        let bytes = std::fs::read(self.dir.join(place).join(name)).expect("the file is there");
+        hex::encode(sha2::Sha256::digest(bytes))
+    }
+}
+
+/// The files the lane adds to what the workflow published, in the list's order.
+const LANE_FILES: [&str; 5] = [
+    "latest.json",
+    "StewardMem.app.tar.gz",
+    "StewardMem.app.tar.gz.sig",
+    "StewardMem.dmg",
+    "StewardMem-Tools.dmg",
+];
+
+/// Runs the last step of `scripts/release-app-sign.sh` as it is written there,
+/// against a folder that stands in for the release page. The stand-in `gh`
+/// answers the calls the step makes. `built` says whether this run built the
+/// app files itself (a full run) or not (`--tools-only`).
+fn last_step(built: bool, digests: bool) -> SumsRun {
+    let dir = std::env::temp_dir().join(format!(
+        "brain-page-sums-{}-{}",
+        std::process::id(),
+        FIXTURE_SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    for sub in ["page", "work", "local", "bin"] {
+        std::fs::create_dir_all(dir.join(sub)).expect("the fixture dir is creatable");
+    }
+    let put = |place: &str, name: &str, text: &str| {
+        std::fs::write(dir.join(place).join(name), text).expect("the fixture is writable");
+    };
+    put("page", "SHA256SUMS", "aa11 *StewardMem-CLI-linux.tar.gz\n");
+    for name in &LANE_FILES[..4] {
+        put("page", name, &format!("published {name}"));
+        put("local", name, &format!("built here {name}"));
+    }
+    put("work", "StewardMem-Tools.dmg", "the new Tools DMG");
+    put(
+        "bin",
+        "gh",
+        r#"#!/usr/bin/env bash
+set -eu
+act="$2"; shift 3
+case "$act" in
+  upload) cp "$1" "$PAGE/" ;;
+  download) while [ "$1" != --pattern ]; do shift; done; cp "$PAGE/$2" "$4/" ;;
+  view) for f in "$PAGE"/*; do
+          sum="sha256:$(shasum -a 256 "$f" | cut -c1-64)"
+          [ "$DIGESTS" = 1 ] || sum=null
+          echo "$sum  $(basename "$f")"
+        done ;;
+esac
+"#,
+    );
+
+    let script = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-app-sign.sh"),
+    )
+    .expect("the signing script is there");
+    let step = script
+        .split_once("# ── 6 · THE UPLOAD")
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .and_then(|(_, body)| body.split_once("\n}\n"))
+        .expect("the script still has its last step")
+        .0;
+    let set_by_a_full_run = if built {
+        "MANIFEST=$LOCAL/latest.json ARTIFACT=$LOCAL/StewardMem.app.tar.gz DMG=$LOCAL/StewardMem.dmg"
+    } else {
+        "ARTIFACT="
+    };
+    put(
+        "bin",
+        "step.sh",
+        &format!(
+            "set -euo pipefail\nTAG={TAG} REPO_SLUG=owner/repo TOOLS_ONLY={}\n{set_by_a_full_run}\n\
+             die() {{ echo \"error: $*\" >&2; exit 1; }}\n\
+             last_step() {{\nlocal dir=\"$WORK\"\n{step}\n}}\nlast_step\n",
+            u8::from(!built),
+        ),
+    );
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg("chmod +x \"$BIN/gh\" && PATH=\"$BIN:$PATH\" exec bash \"$BIN/step.sh\"")
+        .env("BIN", dir.join("bin"))
+        .env("PAGE", dir.join("page"))
+        .env("WORK", dir.join("work"))
+        .env("LOCAL", dir.join("local"))
+        .env("DIGESTS", if digests { "1" } else { "0" })
+        .output()
+        .expect("the step is runnable");
+    SumsRun {
+        ok: output.status.success(),
+        said: String::from_utf8_lossy(&output.stderr).into_owned(),
+        sums: std::fs::read_to_string(dir.join("page/SHA256SUMS")).expect("the list is there"),
+        dir,
+    }
+}
+
+/// `--tools-only` builds the Tools DMG and nothing else, so the list has to
+/// take the other four files as they stand on the page. On 2026-12-29 it
+/// uploaded the DMG and stopped there: the list named two files of seven.
+#[test]
+fn a_tools_only_run_lists_the_files_already_on_the_page() {
+    let run = last_step(false, true);
+    assert!(run.ok, "the step stopped: {}", run.said);
+    let mut want = vec!["aa11 *StewardMem-CLI-linux.tar.gz".to_owned()];
+    for name in LANE_FILES {
+        want.push(format!("{}  {name}", run.hex("page", name)));
+    }
+    assert_eq!(run.sums.lines().collect::<Vec<_>>(), want);
+    std::fs::remove_dir_all(&run.dir).ok();
+}
+
+/// A full run lists the bytes it built, never what the page says about them.
+#[test]
+fn a_full_run_lists_the_bytes_it_built() {
+    let run = last_step(true, false);
+    assert!(run.ok, "the step stopped: {}", run.said);
+    let mut want = vec!["aa11 *StewardMem-CLI-linux.tar.gz".to_owned()];
+    for name in &LANE_FILES[..4] {
+        want.push(format!("{}  {name}", run.hex("local", name)));
+    }
+    want.push(format!(
+        "{}  StewardMem-Tools.dmg",
+        run.hex("work", "StewardMem-Tools.dmg")
+    ));
+    assert_eq!(run.sums.lines().collect::<Vec<_>>(), want);
+    std::fs::remove_dir_all(&run.dir).ok();
+}
+
+/// No checksum from the page, no new list: a line is never made up.
+#[test]
+fn a_tools_only_run_refuses_a_file_without_a_checksum() {
+    let run = last_step(false, false);
+    assert!(!run.ok, "the step wrote a list without checksums");
+    assert!(
+        run.said.contains("no checksum for latest.json"),
+        "{}",
+        run.said
+    );
+    assert_eq!(run.sums, "aa11 *StewardMem-CLI-linux.tar.gz\n");
+    std::fs::remove_dir_all(&run.dir).ok();
+}
