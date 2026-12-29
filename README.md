@@ -20,6 +20,7 @@ Website: **[stewardmem.com](https://stewardmem.com/)** · Documentation: [stewar
 - **Memory that stays yours.** Everything sits on your machine in one SQLite file. Copy it, back it up, or delete it. It never leaves.
 - **Answers with receipts.** Every answer shows which memory it used, with the exact quote. You can check it yourself.
 - **No guessing.** If the memory is not there, it says so. It does not invent facts.
+- **Chats you can check.** Every question and answer leaves a fingerprint in the log. One check tells you if a saved chat was changed later.
 - **Deleting works.** Remove a memory and it is gone, with a record of the removal that cannot be quietly changed.
 - **You hold the pen.** New memories can wait for your yes before they count. You decide what the AI keeps.
 
