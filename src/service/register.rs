@@ -383,18 +383,21 @@ pub(crate) fn scaffold_and_register(
 /// and — only when a row matched — emit its audit row INSIDE the same tx
 /// (the audit-per-write law; the note content is never stored raw in the
 /// audit — only the id + flagged flag). Returns the affected-row count so
-/// the handler 404s an unknown proposal.
+/// the handler 404s an unknown proposal. `label` as in [`termination_clause`]:
+/// another client's proposal is an unknown one.
 pub(crate) fn coach_note(
     tx: &Transaction,
     client_key: &str,
+    label: Option<&str>,
     proposal_id: i64,
     note: Option<String>,
     flagged: bool,
 ) -> Result<usize, RegisterError> {
     let n = tx
         .execute(
-            "UPDATE proposals SET qa_note = ?1 WHERE id = ?2",
-            rusqlite::params![note, proposal_id],
+            "UPDATE proposals SET qa_note = ?1
+              WHERE id = ?2 AND (?3 IS NULL OR domain = ?3)",
+            rusqlite::params![note, proposal_id, label],
         )
         .map_err(|e| RegisterError::Database(format!("coach update failed: {e}")))?;
     if n > 0 {
@@ -421,26 +424,31 @@ pub(crate) struct TerminationOutcome {
 }
 
 /// The per-client termination clause's DATA phase, inside the caller's
-/// DOMAIN-DB tx: the live id set, the hold split (held ids are DEFERRED —
-/// never purged, reported on the certificate), then purge
+/// DOMAIN-DB tx: the ids of the client's records, the hold split (held ids are
+/// DEFERRED — never purged, reported on the certificate), then purge
 /// ([`crate::service::purge::purge_chunk_ids`], the `dataset` tag riding as
 /// the reason) or the return-path export
 /// ([`crate::service::dsar::build_export_bundle`]). The archive flip +
 /// audit row are the caller's global-DB story (two-pool sequencing stays at
 /// the handler — shim mode shares one r2d2 pool, so the domain conn is
 /// dropped before the global one is taken).
+///
+/// `label` is the client's domain on a store that domains share, and only rows
+/// that carry it are the client's. `None` means the store is the client's
+/// alone, so all of it is taken whatever a row is labelled. The registry's
+/// `shared_label` decides which, at the handler.
 pub(crate) fn termination_clause(
     tx: &Transaction,
     subject: &str,
+    label: Option<&str>,
     purge: bool,
     now: i64,
     dataset: &str,
 ) -> Result<TerminationOutcome, RegisterError> {
-    let active: Vec<i64> = {
-        let mut stmt = tx.prepare("SELECT id FROM knowledge")?;
-        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-        rows.flatten().collect()
-    };
+    let active: Vec<i64> = tx
+        .prepare("SELECT id FROM knowledge WHERE ?1 IS NULL OR domain = ?1 ORDER BY id")?
+        .query_map([label], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     let held_set = crate::legal_hold::active_hold_ids(tx)?;
     let held_ids: Vec<i64> = active
         .iter()
@@ -453,6 +461,18 @@ pub(crate) fn termination_clause(
         .copied()
         .collect();
     let (n, bundle) = if purge {
+        // The review queue compares a new proposal with the whole store, so
+        // another client's pending text can point at one of these records, and
+        // the purge deletes whatever does. That text only loses the pointer.
+        if let Some(label) = label {
+            let mut unlink = tx.prepare(
+                "UPDATE proposals SET conflict_with = NULL
+                  WHERE conflict_with = ?1 AND domain <> ?2",
+            )?;
+            for id in &free {
+                unlink.execute(rusqlite::params![id, label])?;
+            }
+        }
         let n =
             crate::service::purge::purge_chunk_ids(tx, &free, now, dataset, None).map_err(|e| {
                 match e {
@@ -467,15 +487,14 @@ pub(crate) fn termination_clause(
         (
             0,
             Some(
-                crate::service::dsar::build_export_bundle(tx, subject, &active, &[]).map_err(
-                    |e| match e {
+                crate::service::dsar::build_export_bundle(tx, subject, label, &active, &[])
+                    .map_err(|e| match e {
                         crate::service::dsar::DsarError::Database(m) => RegisterError::Database(m),
                         crate::service::dsar::DsarError::LegalHold(held) => {
                             RegisterError::LegalHold(held)
                         }
                         other => RegisterError::Database(other.to_string()),
-                    },
-                )?,
+                    })?,
             ),
         )
     };
@@ -495,8 +514,9 @@ mod tests {
     use crate::domain_registry::DomainRegistry;
     use crate::handlers::auth::OptPrincipal;
     use crate::handlers::clients::{
-        ClientDsarRequest, ClientEndRequest, ClientHoldRequest, CoachRequest, client_dsar,
-        client_end, client_hold, client_proposals, coach_proposal, get_client, list_clients,
+        ClientDsarRequest, ClientEndRequest, ClientHoldRequest, CoachRequest,
+        TerminationCertificate as Certificate, client_dsar, client_end, client_hold,
+        client_proposals, coach_proposal, get_client, list_clients,
     };
     use crate::http_limit::{ConnectionTracker, RateLimiter};
     use crate::integrity::SnapshotState;
@@ -1266,6 +1286,258 @@ mod tests {
         assert_eq!(err.status, StatusCode::CONFLICT);
     }
 
+    /// `n` records that carry their domain's label, as every ingest path writes
+    /// them. On a shared store the label is all that tells two clients apart.
+    fn seed_labelled(state: &AppState, domain: &str, n: i64) -> Vec<i64> {
+        let conn = state.registry.register(domain).unwrap().get().unwrap();
+        (0..n)
+            .map(|i| {
+                conn.execute(
+                    "INSERT INTO knowledge(content, content_hash, owner, domain)
+                     VALUES (?1, ?1, 'o', ?2)",
+                    rusqlite::params![format!("{domain}-{i}"), domain],
+                )
+                .expect("seed row");
+                conn.last_insert_rowid()
+            })
+            .collect()
+    }
+
+    /// Every record id in the store that serves `domain`.
+    fn ids_left(state: &AppState, domain: &str) -> Vec<i64> {
+        let conn = state.registry.register(domain).unwrap().get().unwrap();
+        conn.prepare("SELECT id FROM knowledge ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    async fn end(state: &std::sync::Arc<AppState>, name: &str, purge: Option<bool>) -> Certificate {
+        client_end(
+            State(state.clone()),
+            crate::handlers::auth::OptPrincipal(None),
+            Path(name.to_string()),
+            Json(ClientEndRequest {
+                purge_opt: purge,
+                dataset: "termination".to_string(),
+            }),
+        )
+        .await
+        .expect("the client ends")
+        .0
+    }
+
+    /// Ending a client on a shared store erased every record in it that no
+    /// legal hold froze, whichever client it belonged to.
+    #[tokio::test]
+    async fn ending_a_client_on_a_shared_store_purges_only_its_own_records() {
+        let dir = tempfile::tempdir().unwrap();
+        // One connection: the domain step must hand it back before the archive.
+        let state = app_state_with(&dir, false, 1);
+        register_client(&state, "acme", "acme-us", "us");
+        register_client(&state, "beta", "beta-eu", "eu");
+        register_client(&state, "empty", "empty-de", "de");
+        let global = seed_labelled(&state, "global", 1);
+        let acme = seed_labelled(&state, "acme-us", 2);
+        let beta = seed_labelled(&state, "beta-eu", 3);
+
+        let cert = end(&state, "empty", Some(true)).await;
+        assert_eq!(cert.purged_chunk_count, 0, "it had no records of its own");
+        assert_eq!(
+            ids_left(&state, "global"),
+            [global.clone(), acme.clone(), beta.clone()].concat(),
+            "nobody else's record went"
+        );
+
+        // The same when the terms ask for the purge and the body does not.
+        set_client_dpa_direct(&state, "acme", "purge");
+        let cert = end(&state, "acme", None).await;
+        assert_eq!(cert.policy, "purge");
+        assert_eq!(cert.purged_chunk_count, 2, "the client's own records");
+        assert_eq!(
+            ids_left(&state, "global"),
+            [global, beta].concat(),
+            "the client's records are gone, the others stay"
+        );
+        let conn = state.pool.get().unwrap();
+        let tombstones: Vec<i64> = conn
+            .prepare("SELECT knowledge_id FROM tombstones ORDER BY knowledge_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tombstones, acme, "the registry names only what was erased");
+    }
+
+    #[tokio::test]
+    async fn ending_a_client_on_a_shared_store_reports_only_its_own_held_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state_with(&dir, false, 1);
+        register_client(&state, "acme", "acme-us", "us");
+        let acme = seed_labelled(&state, "acme-us", 2);
+        let beta = seed_labelled(&state, "beta-eu", 2);
+        {
+            let conn = state.pool.get().unwrap();
+            for id in [acme[1], beta[0]] {
+                conn.execute(
+                    "INSERT INTO legal_holds(knowledge_id, reason, held_by, held_at)
+                     VALUES (?1, 'case-42', 'test', 1)",
+                    [id],
+                )
+                .expect("hold");
+            }
+        }
+
+        let cert = end(&state, "acme", Some(true)).await;
+        assert_eq!(cert.purged_chunk_count, 1);
+        assert_eq!(cert.held_ids, vec![acme[1]], "another client's hold leaked");
+        assert_eq!(
+            ids_left(&state, "global"),
+            [vec![acme[1]], beta].concat(),
+            "the held record and the other client's stay"
+        );
+    }
+
+    /// The review queue compares a new proposal with the whole store, so another
+    /// client's pending text can point at a record this client owns. The purge
+    /// deletes whatever points at a record, and took that text with it.
+    #[tokio::test]
+    async fn ending_a_client_on_a_shared_store_keeps_another_clients_pending_proposal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state_with(&dir, false, 1);
+        register_client(&state, "acme", "acme-us", "us");
+        let acme = seed_labelled(&state, "acme-us", 1);
+        for domain in ["acme-us", "beta-eu"] {
+            let conn = state.pool.get().unwrap();
+            conn.execute(
+                "INSERT INTO proposals(kind, content, novelty, salience, created_at, owner,
+                                       domain, conflict_with)
+                 VALUES ('fact', ?1, 0.9, 0.5, 0, 'agent-1', ?1, ?2)",
+                rusqlite::params![domain, acme[0]],
+            )
+            .expect("proposal");
+        }
+
+        let cert = end(&state, "acme", Some(true)).await;
+        assert_eq!(cert.purged_chunk_count, 1);
+        let conn = state.pool.get().unwrap();
+        let left: Vec<(String, Option<i64>)> = conn
+            .prepare("SELECT content, conflict_with FROM proposals ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            left,
+            [("beta-eu".to_string(), None)],
+            "another client's pending text stays and points at nothing erased"
+        );
+    }
+
+    /// Two channel notes name the client, one of them in another domain.
+    fn seed_notes_naming(state: &AppState, name: &str, domain: &str, other: &str) {
+        let conn = state.registry.register(domain).unwrap().get().unwrap();
+        for (run, domain) in [(1, domain), (2, other)] {
+            conn.execute(
+                "INSERT INTO workflow_runs(id, domain, kind, state_json, status, created_at, updated_at)
+                 VALUES (?1, ?2, 'interview', '{}', 'active', 1, 1)",
+                rusqlite::params![run, domain],
+            )
+            .expect("run");
+            conn.execute(
+                "INSERT INTO case_notes(domain, run_id, author, kind, content, created_at)
+                 VALUES (?1, ?2, ?3, 'note', ?1, 1)",
+                rusqlite::params![domain, run, name],
+            )
+            .expect("note");
+        }
+    }
+
+    fn bundled(cert: &Certificate, list: &str) -> Vec<String> {
+        let bundle = cert.exported_bundle.as_deref().expect("a return bundle");
+        let v: serde_json::Value = serde_json::from_str(bundle).unwrap();
+        v[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["content"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_return_bundle_of_a_shared_store_holds_only_the_clients_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state_with(&dir, false, 1);
+        register_client(&state, "acme", "acme-us", "us");
+        seed_labelled(&state, "global", 1);
+        seed_labelled(&state, "acme-us", 2);
+        seed_labelled(&state, "beta-eu", 2);
+        seed_notes_naming(&state, "acme", "acme-us", "beta-eu");
+
+        let cert = end(&state, "acme", None).await;
+        assert_eq!(cert.policy, "return");
+        assert_eq!(bundled(&cert, "knowledge"), ["acme-us-0", "acme-us-1"]);
+        assert_eq!(bundled(&cert, "channel_notes"), ["acme-us"]);
+        assert_eq!(
+            ids_left(&state, "global").len(),
+            5,
+            "a return erases nothing"
+        );
+    }
+
+    /// A store of its own is the client's whole, whatever label a row carries.
+    #[tokio::test]
+    async fn a_store_per_domain_ends_whole_and_touches_no_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state(&dir);
+        register_client(&state, "acme", "acme-us", "us");
+        register_client(&state, "beta", "beta-eu", "eu");
+        seed_rows(&state, "acme-us", 1);
+        seed_labelled(&state, "acme-us", 1);
+        seed_notes_naming(&state, "acme", "acme-us", "global");
+        let beta = seed_labelled(&state, "beta-eu", 2);
+
+        let cert = end(&state, "acme", None).await;
+        assert_eq!(bundled(&cert, "knowledge"), ["data-0", "acme-us-0"]);
+        assert_eq!(bundled(&cert, "channel_notes"), ["acme-us", "global"]);
+
+        register_client(&state, "second", "acme-us", "us");
+        let cert = end(&state, "second", Some(true)).await;
+        assert_eq!(cert.purged_chunk_count, 2);
+        assert!(ids_left(&state, "acme-us").is_empty());
+        assert_eq!(ids_left(&state, "beta-eu"), beta);
+    }
+
+    /// `global` never gets a file of its own. Its store is the one every
+    /// domain shared before `BRAIN_MULTI_DB` was turned on, and turning it on
+    /// moves no rows, so other domains' records can still be in it.
+    #[tokio::test]
+    async fn ending_a_client_on_global_spares_the_rows_other_domains_left_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state(&dir);
+        register_client(&state, "house", "global", "us");
+        seed_labelled(&state, "global", 2);
+        let left_behind: i64 = state
+            .pool
+            .get()
+            .unwrap()
+            .query_row(
+                "INSERT INTO knowledge(content, content_hash, owner, domain)
+                 VALUES ('old', 'old', 'o', 'beta-eu') RETURNING id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let cert = end(&state, "house", Some(true)).await;
+        assert_eq!(cert.purged_chunk_count, 2);
+        assert_eq!(ids_left(&state, "global"), [left_behind]);
+    }
+
     #[test]
     fn client_end_unknown_client_404s_before_pool_work() {
         let dir = tempfile::tempdir().unwrap();
@@ -1381,7 +1653,15 @@ mod tests {
 
         let mut conn = state.registry.register("beta-eu").unwrap().get().unwrap();
         let tx = conn.transaction().unwrap();
-        let n = coach_note(&tx, "beta", did, Some("rolled back".to_string()), true).unwrap();
+        let n = coach_note(
+            &tx,
+            "beta",
+            None,
+            did,
+            Some("rolled back".to_string()),
+            true,
+        )
+        .unwrap();
         assert_eq!(n, 1);
         tx.rollback().unwrap();
 
@@ -1435,6 +1715,65 @@ mod tests {
         assert_eq!(resp.len(), 1, "only the managed agent's proposal surfaces");
         assert_eq!(resp[0].owner.as_deref(), Some("agent-1"));
         assert!(resp[0].qa_score > 0, "qa list carries a score");
+    }
+
+    /// The two per-client review routes on a shared store: the queue showed
+    /// every client's pending text, and a note could land on (and overwrite the
+    /// note of) another client's proposal.
+    #[tokio::test]
+    async fn the_review_routes_of_a_shared_store_reach_only_the_clients_proposals() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state_with(&dir, false, 1);
+        register_client(&state, "beta", "beta-eu", "eu");
+        let [own, foreign] = ["beta-eu", "acme-us"].map(|domain| -> i64 {
+            state
+                .pool
+                .get()
+                .unwrap()
+                .query_row(
+                    "INSERT INTO proposals(kind, content, novelty, salience, created_at, owner,
+                                           domain, qa_note)
+                     VALUES ('fact', ?1, 0.9, 0.5, 0, 'agent-1', ?1, 'as it was') RETURNING id",
+                    [domain],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        });
+
+        let queue = client_proposals(
+            State(state.clone()),
+            crate::handlers::auth::OptPrincipal(None),
+            Path("beta".to_string()),
+        )
+        .await
+        .expect("qa list runs");
+        let shown: Vec<i64> = queue.iter().map(|p| p.id).collect();
+        assert_eq!(shown, [own], "another client's pending text was shown");
+
+        let coach = |id| {
+            coach_proposal(
+                State(state.clone()),
+                crate::handlers::auth::OptPrincipal(None),
+                Path(("beta".to_string(), id)),
+                Json(CoachRequest {
+                    flagged: false,
+                    note: Some("coached".to_string()),
+                }),
+            )
+        };
+        let _ = coach(own).await.expect("the client's own proposal");
+        let refused = coach(foreign).await.map(drop);
+        let note = |id: i64| -> String {
+            let conn = state.pool.get().unwrap();
+            conn.query_row("SELECT qa_note FROM proposals WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(note(own), "coached");
+        assert_eq!(note(foreign), "as it was");
+        let err = refused.expect_err("not a proposal of this client");
+        assert_eq!(err.status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

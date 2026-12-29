@@ -1011,6 +1011,7 @@ mod pins {
         type Coach = fn(
             &rusqlite::Transaction,
             &str,
+            Option<&str>,
             i64,
             Option<String>,
             bool,

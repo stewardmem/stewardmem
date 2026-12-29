@@ -357,7 +357,8 @@ pub async fn coach_proposal(
         let tx = conn
             .transaction()
             .map_err(|e| HandlerError::internal(e.to_string()))?;
-        let n = crate::service::register::coach_note(&tx, &key_for, id, note, flagged)?;
+        let label = state.registry.shared_label(&domain);
+        let n = crate::service::register::coach_note(&tx, &key_for, label, id, note, flagged)?;
         tx.commit()
             .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
         Ok(n)
@@ -731,7 +732,7 @@ pub async fn client_proposals(
                 "pending",
                 crate::service::review::MAX_PROPOSALS,
                 None,
-                None,
+                state.registry.shared_label(&domain),
                 None,
             )
             .map_err(|e| HandlerError::internal(e.to_string()))?;
@@ -835,6 +836,7 @@ pub async fn client_end(
                 let out = crate::service::register::termination_clause(
                     &tx,
                     &key_for2,
+                    state_for.registry.shared_label(&domain),
                     purge,
                     now,
                     &dataset_for,

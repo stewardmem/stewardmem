@@ -122,6 +122,15 @@ impl DomainRegistry {
         self.multi_db
     }
 
+    /// The label that tells `domain`'s rows apart in the store
+    /// [`Self::pool_for`] opens for it: `None` when it has a file of its own,
+    /// where every row is its. `global` never has one. It keeps the file every
+    /// domain shared before `BRAIN_MULTI_DB` was turned on, and turning it on
+    /// moves no rows, so other domains' rows can still be there.
+    pub fn shared_label<'a>(&self, domain: &'a str) -> Option<&'a str> {
+        (!self.multi_db || domain == "global").then_some(domain)
+    }
+
     /// Validate a domain name is safe to use as a filename (matches the handler
     /// regex `^[a-z0-9][a-z0-9_-]{0,62}$`). Rejects empty, path separators,
     /// `..`, and uppercase. Delegates to `storage_layout::is_valid_domain` so
@@ -140,7 +149,7 @@ impl DomainRegistry {
         if !Self::is_valid_domain(domain) {
             return Err(DomainRegistryError::Invalid(domain.to_string()));
         }
-        if !self.multi_db || domain == "global" {
+        if self.shared_label(domain).is_some() {
             return Ok(self.global_pool.clone());
         }
         if !self.is_registered(domain) {

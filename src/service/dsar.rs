@@ -526,9 +526,12 @@ fn plan_erasure(
 /// build the portable export bundle (the JSON a live purge embeds
 /// into its ledger row) for the given locate result. The dry-run
 /// preview and the live path run the EXACT same query — behavior-preserving.
+/// `domain` keeps the channel notes to one label on a store that domains
+/// share; `None` takes the subject's notes from the whole store.
 pub fn build_export_bundle(
     tx: &rusqlite::Transaction,
     subject: &str,
+    domain: Option<&str>,
     roots: &[i64],
     derived: &[(i64, i64)],
 ) -> Result<String, DsarError> {
@@ -611,10 +614,10 @@ pub fn build_export_bundle(
     let mut note_stmt = tx.prepare(
         "SELECT id, run_id, kind, author, content, addressed_to, created_at
          FROM case_notes
-          WHERE author = ?1 OR addressed_to = ?1
+          WHERE (author = ?1 OR addressed_to = ?1) AND (?2 IS NULL OR domain = ?2)
           ORDER BY id",
     )?;
-    let q = note_stmt.query_map(params![subject], |row| {
+    let q = note_stmt.query_map(params![subject, domain], |row| {
         let content: String = row.get(4)?;
         let author: String = row.get(3)?;
         Ok(serde_json::json!({
@@ -943,7 +946,7 @@ pub fn run_pool(
     // 2. Export bundle (portable JSON; raw PII is never included). Shared by
     //    the live purge path and the dry-run preview — the same SELECT.
     let export_bundle = if matches!(action, "export" | "both") {
-        Some(build_export_bundle(&tx, subject, &roots, &derived)?)
+        Some(build_export_bundle(&tx, subject, None, &roots, &derived)?)
     } else {
         None
     };
@@ -1435,7 +1438,7 @@ mod tests {
         let (roots, derived) = dsar_locate(&tx, "alice@example.com").unwrap();
         assert_eq!(roots, vec![1]);
         assert_eq!(derived, vec![(2, 1)]);
-        let bundle = build_export_bundle(&tx, "alice@example.com", &roots, &derived).unwrap();
+        let bundle = build_export_bundle(&tx, "alice@example.com", None, &roots, &derived).unwrap();
         let export_rows: usize = serde_json::from_str::<serde_json::Value>(&bundle)
             .unwrap()
             .get("knowledge")
@@ -1637,7 +1640,7 @@ mod tests {
         let (roots, derived) = dsar_locate(&tx, "alice").unwrap();
         assert_eq!(roots, vec![1, 2, 3, 6]);
         assert_eq!(derived, vec![(4, 1), (7, 1), (5, 2)]);
-        let bundle = build_export_bundle(&tx, "alice", &roots, &derived).unwrap();
+        let bundle = build_export_bundle(&tx, "alice", None, &roots, &derived).unwrap();
         assert!(!bundle.contains("bob purpose"), "bob's terms are bob's");
         let bundle: serde_json::Value = serde_json::from_str(&bundle).unwrap();
         let shared = bundle["knowledge"]
@@ -1666,7 +1669,7 @@ mod tests {
         .unwrap();
         let tx = conn.transaction().unwrap();
         let bundle: serde_json::Value = serde_json::from_str(
-            &build_export_bundle(&tx, "alice@example.com", &[1, 2], &[]).unwrap(),
+            &build_export_bundle(&tx, "alice@example.com", None, &[1, 2], &[]).unwrap(),
         )
         .unwrap();
         let rows = bundle["knowledge"].as_array().unwrap();
@@ -1710,7 +1713,7 @@ mod tests {
         .unwrap();
         let tx = conn.transaction().unwrap();
         let (roots, derived) = dsar_locate(&tx, "alice@example.com").unwrap();
-        let bundle = build_export_bundle(&tx, "alice@example.com", &roots, &derived).unwrap();
+        let bundle = build_export_bundle(&tx, "alice@example.com", None, &roots, &derived).unwrap();
         let v: serde_json::Value = serde_json::from_str(&bundle).unwrap();
         assert_eq!(v["subject"], "alice@example.com");
         let k = v["knowledge"].as_array().unwrap();
@@ -1756,7 +1759,7 @@ mod tests {
         )
         .unwrap();
         let tx = conn.transaction().unwrap();
-        let bundle = build_export_bundle(&tx, "alice@example.com", &[1], &[]).unwrap();
+        let bundle = build_export_bundle(&tx, "alice@example.com", None, &[1], &[]).unwrap();
         let v: serde_json::Value = serde_json::from_str(&bundle).unwrap();
         let row = &v["knowledge"][0];
         assert!(!row["lawful_basis"].as_str().unwrap().contains("<img"));
