@@ -3749,13 +3749,14 @@ paths:
         memory per its DPA `retention_on_termination` (the default — a purge
         DPA is the common PH BPO posture), honor per-domain legal holds
         (deferred on the certificate, never purged), then archive the client +
-        domain. The audit chain is never deleted. Body: `{purge?, dataset?}` —
+        domain. The audit chain is never deleted. Body: `{purge?, dataset?, confirm_domain?}` —
         `purge` overrides the DPA policy (absent follows the terms); `dataset`
         is the tombstone/audit reason tag (default `termination`). Refused with
         409 `client_domain_shared`, and nothing changed, while another active
         client uses the domain or when the domain is `global`: a record names its
-        domain, not its client. Returns a TerminationCertificate. Admin + audited
-        (kind 'client').
+        domain, not its client. `confirm_domain` naming the client's domain goes
+        ahead anyway and takes every record in it. Returns a
+        TerminationCertificate. Admin + audited (kind 'client').
       parameters:
         - in: path
           name: name
@@ -3778,6 +3779,12 @@ paths:
                   type: string
                   default: termination
                   description: Tombstone + audit reason tag (max 2000 chars).
+                confirm_domain:
+                  type: string
+                  description: >
+                    The client's own domain, to end it although the domain is
+                    shared or `global`. Every record in the domain is erased or
+                    returned, whoever it belongs to.
       responses:
         "200":
           description: The TerminationCertificate
@@ -3785,6 +3792,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TerminationCertificate"
+        "400":
+          description: >
+            `confirm_domain` is not this client's domain
+            (`confirm_domain_mismatch`)
         "403":
           description: The principal is not admin
         "404":
@@ -3792,7 +3803,7 @@ paths:
         "409":
           description: >
             Client is not active (archived), or its domain is not its own
-            (`client_domain_shared`)
+            and `confirm_domain` does not name it (`client_domain_shared`)
   /clients/{name}/proposals:
     get:
       summary: The supervisor QA queue for a client (v1.27.8)

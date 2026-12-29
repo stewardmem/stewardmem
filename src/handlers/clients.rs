@@ -54,6 +54,9 @@ impl From<RegisterError> for HandlerError {
                 e.to_string(),
                 serde_json::json!({ "domain": domain, "clients": clients }),
             ),
+            RegisterError::ConfirmMismatch => {
+                HandlerError::bad_request("confirm_domain_mismatch", e.to_string())
+            }
             RegisterError::ArchivedReregister(name) => {
                 HandlerError::conflict(format!("client {name} is archived — re-register refused"))
             }
@@ -754,13 +757,16 @@ pub async fn client_proposals(
 
 /// `POST /clients/{name}/end` body. `purge` (optional) overrides the DPA
 /// `retention_on_termination` (absent → follow the terms); `dataset` is the
-/// tombstone/audit reason tag.
+/// tombstone/audit reason tag. `confirm_domain` names the client's domain to
+/// take it whole when it is not the client's alone.
 #[derive(Debug, Deserialize)]
 pub struct ClientEndRequest {
     #[serde(default, rename = "purge")]
     pub purge_opt: Option<bool>,
     #[serde(default = "default_dataset")]
     pub dataset: String,
+    #[serde(default)]
+    pub confirm_domain: Option<String>,
 }
 
 fn default_dataset() -> String {
@@ -790,7 +796,8 @@ pub struct TerminationCertificate {
 /// the core's `termination_clause` (around the shared purge/export
 /// primitives); the archive flip + its audit row are the core's, in the
 /// caller's global-DB tx. One audit row. Admin + audited. 404 unknown client,
-/// 409 archived, 409 `client_domain_shared` when the domain is not its own.
+/// 409 archived, 409 `client_domain_shared` when the domain is not its own and
+/// `confirm_domain` does not name it.
 pub async fn client_end(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
@@ -802,17 +809,19 @@ pub async fn client_end(
     let pool_for = pool.clone();
     let key = name.trim().to_ascii_lowercase();
     let key_for = key.clone();
-    let (domain, jurisdiction, dpa_purge) =
-        tokio::task::spawn_blocking(move || -> Result<(String, String, bool), HandlerError> {
+    let confirmed = req.confirm_domain;
+    let (domain, jurisdiction, dpa_purge, shared) =
+        tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
             let conn = pool_for.get().map_err(HandlerError::db_down)?;
             let c = crate::service::register::require_active_client(&conn, &key_for)?;
-            crate::service::register::require_own_domain(&conn, &c)?;
+            let shared =
+                crate::service::register::require_own_domain(&conn, &c, confirmed.as_deref())?;
             let dpa_purge = c
                 .dpa_terms
                 .as_ref()
                 .map(|t| t.retention_on_termination.trim() == "purge")
                 .unwrap_or(false);
-            Ok((c.domain, c.jurisdiction, dpa_purge))
+            Ok((c.domain, c.jurisdiction, dpa_purge, shared))
         })
         .await
         .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
@@ -872,13 +881,17 @@ pub async fn client_end(
                     "client row status changed concurrently".to_string(),
                 ));
             }
+            let mut detail = format!("termination:{policy_for}:{dataset_for}");
+            if let Some(others) = shared {
+                detail += &format!(":whole_domain:{domain}:{}", others.join(","));
+            }
             crate::audit::record(
                 &tx,
                 crate::audit::AuditKind::Client,
                 "api",
                 &format!("client:{key_for2}"),
                 crate::audit::AuditStatus::Ok,
-                &format!("termination:{policy_for}:{dataset_for}"),
+                &detail,
             );
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;

@@ -101,6 +101,8 @@ pub(crate) enum RegisterError {
         domain: String,
         clients: Vec<String>,
     },
+    /// The domain named to confirm a termination is not the client's.
+    ConfirmMismatch,
     /// An ARCHIVED client must not be silently re-registered; carries the
     /// client name for the exact pre-move conflict message.
     ArchivedReregister(String),
@@ -134,13 +136,16 @@ impl std::fmt::Display for RegisterError {
             RegisterError::ClientArchived => write!(f, "client not active (archived)"),
             RegisterError::DomainShared { domain, clients } if clients.is_empty() => write!(
                 f,
-                "not ended: domain {domain} holds every record saved without a domain"
+                "not ended: domain {domain} holds every record saved without a domain; name it in confirm_domain to take them all"
             ),
             RegisterError::DomainShared { domain, clients } => write!(
                 f,
-                "not ended: domain {domain} is also used by {}, and records do not say whose they are",
+                "not ended: domain {domain} is also used by {}, and records do not say whose they are; name it in confirm_domain to take them all",
                 clients.join(", ")
             ),
+            RegisterError::ConfirmMismatch => {
+                write!(f, "confirm_domain is not this client's domain")
+            }
             RegisterError::ArchivedReregister(name) => {
                 write!(f, "client {name} is archived — re-register refused")
             }
@@ -362,7 +367,19 @@ pub(crate) fn require_active_client(
 /// and return alike, and a record names its domain but no client. So the domain
 /// has to be this client's alone: no other active client on it, and not
 /// `global`, where every record saved without a domain lives.
-pub(crate) fn require_own_domain(conn: &Connection, client: &Client) -> Result<(), RegisterError> {
+///
+/// A caller that means it names the domain in `confirmed`. The answer is then
+/// the other active clients on a domain that is not the client's alone, for the
+/// audit row, and `None` for one that is.
+pub(crate) fn require_own_domain(
+    conn: &Connection,
+    client: &Client,
+    confirmed: Option<&str>,
+) -> Result<Option<Vec<String>>, RegisterError> {
+    let named = confirmed.map(|d| d.trim().eq_ignore_ascii_case(&client.domain));
+    if named == Some(false) {
+        return Err(RegisterError::ConfirmMismatch);
+    }
     let clients: Vec<String> = conn
         .prepare(
             "SELECT name FROM clients
@@ -371,12 +388,15 @@ pub(crate) fn require_own_domain(conn: &Connection, client: &Client) -> Result<(
         .query_map([&client.domain, &client.name], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     if clients.is_empty() && client.domain != "global" {
-        return Ok(());
+        return Ok(None);
     }
-    Err(RegisterError::DomainShared {
-        domain: client.domain.clone(),
-        clients,
-    })
+    if named.is_none() {
+        return Err(RegisterError::DomainShared {
+            domain: client.domain.clone(),
+            clients,
+        });
+    }
+    Ok(Some(clients))
 }
 
 /// Composition seam, shared by the handler + CLI.
@@ -1223,6 +1243,7 @@ mod tests {
             Json(ClientEndRequest {
                 purge_opt: None,
                 dataset: "termination".to_string(),
+                confirm_domain: None,
             }),
         )
         .await
@@ -1254,6 +1275,7 @@ mod tests {
             Json(ClientEndRequest {
                 purge_opt: Some(false),
                 dataset: "termination".to_string(),
+                confirm_domain: None,
             }),
         )
         .await
@@ -1296,6 +1318,7 @@ mod tests {
             Json(ClientEndRequest {
                 purge_opt: Some(true),
                 dataset: "termination".to_string(),
+                confirm_domain: None,
             }),
         )
         .await
@@ -1315,6 +1338,7 @@ mod tests {
             Json(ClientEndRequest {
                 purge_opt: Some(true),
                 dataset: "termination".to_string(),
+                confirm_domain: None,
             }),
         )
         .await
@@ -1358,6 +1382,7 @@ mod tests {
             Json(ClientEndRequest {
                 purge_opt: purge,
                 dataset: "termination".to_string(),
+                confirm_domain: None,
             }),
         )
         .await
@@ -1588,6 +1613,7 @@ mod tests {
                 Json(ClientEndRequest {
                     purge_opt: Some(purge),
                     dataset: "termination".to_string(),
+                    confirm_domain: None,
                 }),
             )
             .await
@@ -1636,6 +1662,85 @@ mod tests {
         }
     }
 
+    async fn end_naming(
+        state: &std::sync::Arc<AppState>,
+        name: &str,
+        purge: bool,
+        domain: &str,
+    ) -> Result<Certificate, crate::handlers::HandlerError> {
+        client_end(
+            State(state.clone()),
+            OptPrincipal(None),
+            Path(name.to_string()),
+            Json(ClientEndRequest {
+                purge_opt: Some(purge),
+                dataset: "termination".to_string(),
+                confirm_domain: Some(domain.to_string()),
+            }),
+        )
+        .await
+        .map(|cert| cert.0)
+    }
+
+    /// The way out of the refusal: the caller names the domain it is about to
+    /// take whole, and the audit row says so and whose records may be in it.
+    #[tokio::test]
+    async fn naming_the_domain_ends_a_client_that_shares_it() {
+        for multi_db in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = app_state_with(&dir, multi_db, 1);
+            register_client(&state, "one", "shared-us", "us");
+            register_client(&state, "two", "shared-us", "us");
+            register_client(&state, "house", "global", "us");
+            register_client(&state, "solo", "solo-eu", "eu");
+            seed_labelled(&state, "shared-us", 2);
+            seed_labelled(&state, "global", 1);
+            let solo = seed_labelled(&state, "solo-eu", 1);
+
+            for (name, wrong) in [("one", "global"), ("one", ""), ("solo", "shared-us")] {
+                let err = end_naming(&state, name, true, wrong)
+                    .await
+                    .map(drop)
+                    .expect_err("that is not this client's domain");
+                assert_eq!(err.status, StatusCode::BAD_REQUEST);
+                assert_eq!(err.inner.code, "confirm_domain_mismatch");
+            }
+            assert_eq!(
+                count_knowledge(&state, "shared-us"),
+                if multi_db { 2 } else { 4 }
+            );
+
+            let cert = end_naming(&state, "one", false, "shared-us").await.unwrap();
+            assert_eq!(bundled(&cert, "knowledge"), ["shared-us-0", "shared-us-1"]);
+            let cert = end_naming(&state, "house", true, " Global ").await.unwrap();
+            assert_eq!(cert.purged_chunk_count, 1);
+            let cert = end_naming(&state, "solo", true, "solo-eu").await.unwrap();
+            assert_eq!(cert.purged_chunk_count, solo.len() as i64);
+
+            let conn = state.pool.get().unwrap();
+            let still = by_name(&conn, "two").unwrap().unwrap();
+            assert_eq!(still.status, "active", "only the named client is archived");
+            let audited = |detail: &str| -> bool {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM audit_events WHERE detail_hash = ?1)",
+                    [crate::audit::hash(detail)],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            assert!(audited(
+                "termination:return:termination:whole_domain:shared-us:two"
+            ));
+            assert!(audited(
+                "termination:purge:termination:whole_domain:global:"
+            ));
+            assert!(
+                audited("termination:purge:termination"),
+                "its own domain: as before"
+            );
+        }
+    }
+
     /// `global` holds every record saved without a domain.
     #[tokio::test]
     async fn a_client_on_global_is_not_ended() {
@@ -1661,6 +1766,7 @@ mod tests {
             Json(ClientEndRequest {
                 purge_opt: None,
                 dataset: "termination".to_string(),
+                confirm_domain: None,
             }),
         ));
         let err = err.expect_err("unknown client 404s");
