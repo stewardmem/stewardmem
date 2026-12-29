@@ -55,20 +55,12 @@ const CFG_TEST_INCLUDED_FILES: [&str; 1] = ["src/search/tests.rs"];
 /// never upgrade; both WRITE transactions (the batch commit, the revert)
 /// are BEGIN IMMEDIATE by the discipline this file pins.
 const DEFERRED_BASELINE: &[(&str, usize)] = &[
-    ("src/handlers/breaches.rs", 3),
-    ("src/handlers/clients.rs", 5),
+    ("src/handlers/breaches.rs", 1),
+    ("src/handlers/clients.rs", 3),
     ("src/handlers/compliance.rs", 1),
-    ("src/handlers/consolidate.rs", 2),
-    ("src/handlers/domains.rs", 1),
-    ("src/handlers/forget.rs", 1),
-    ("src/handlers/holds.rs", 2),
-    ("src/handlers/ingest.rs", 1),
+    ("src/handlers/consolidate.rs", 1),
     ("src/handlers/procedure.rs", 1),
-    ("src/handlers/sources.rs", 2),
     ("src/handlers/transfers.rs", 1),
-    ("src/handlers/ump_ops.rs", 2),
-    ("src/handlers/webhooks.rs", 1),
-    ("src/handlers/workflow.rs", 1),
     ("src/migrate_merge.rs", 1),
     ("src/migration.rs", 2),
     // +1 (5): IMPROVE04's document write (write_document_ingest) — the same
@@ -81,13 +73,12 @@ const DEFERRED_BASELINE: &[(&str, usize)] = &[
     // transition); one document, two rows, each its own single-writer tx.
     // -1 (5), and the bootstrap row (1) is gone: both re-embed loops are one
     // function now, `reindex_all`, and it takes its lock up front.
-    ("src/server/router/memory.rs", 5),
+    // -1 (4): saving a document takes its lock up front since v1.29.57. The
+    // rows that are gone went the same way, with the lock fix after it.
+    ("src/server/router/memory.rs", 4),
     // The chat check reads the log and the chats in one snapshot. It never
     // writes, so it can never ask for the write lock halfway.
     ("src/service/chat_log.rs", 1),
-    ("src/service/domains_admin.rs", 1),
-    ("src/service/lifecycle/purge.rs", 1),
-    ("src/webhook.rs", 1),
 ];
 
 /// The IMMEDIATE floor at the Headroom open (2026-09-05): the sanctioned
