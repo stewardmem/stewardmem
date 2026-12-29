@@ -94,6 +94,10 @@ deletes the private half of every signing key but the newest.
 
 **Security fixes**
 
+- **Ending a client touches only that client's records.** When all clients share
+  one store, which is the default, a purge erased the records of every client and
+  the return file held them all. The review list and the review notes of one
+  client reached the others too.
 - **Two people who use the same chat name no longer share a chat.** Chats two
   people already shared stay with the person who used the name first.
 - **A stored decision run opens only to someone who may read its domain**, and a
@@ -113,6 +117,10 @@ deletes the private half of every signing key but the newest.
 
 ### Known limits
 
+- Clients registered on one domain share their records. Ending one of them still
+  covers the records of both.
+- When all clients share one store, a request about one person inside one client
+  (`POST /clients/{name}/dsar`) still reaches that person's records at the others.
 - When the model declines to answer, the answer is not marked as a decline yet.
 - StewardMem does not check first whether your records cover a question, and it
   does not yet answer with a passage from them, word for word, without a model.
@@ -172,6 +180,7 @@ Every commit in `v1.29.56..` this cut:
 - The interview (nothing in the app opens one yet): `b43975d5`, `4e04cf20`,
   `ed23e018`, `03e268da`, `94f536e4`, `1969f235`, `86d3abc8`, `5ae0e2be`,
   `1d458168`, `feeeb8a7`, `4ae531dd`, `bdd7a2c3`, `0184b137`, `73740d06`.
+- Ending a client: `71edd8e9`.
 - A save during another write: `68871e94`.
 - Owner and domain checks: `bbf5e0c4`, `0e74aa28`, `347a7455`, `af7b53ad`.
 - The front door: `d99ca8ee`, `11b6138d`, `b7d8ceaa`, `af018d45`, `43a26ea7`,
