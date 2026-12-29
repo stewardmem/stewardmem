@@ -854,6 +854,7 @@ const VALUE_FLAGS: &[&str] = &[
     "config",
     "confirm",
     "dataset",
+    "confirm-domain",
     "deletion",
     "dir",
     "domain",
@@ -3843,7 +3844,7 @@ fn cmd_client(args: &[String]) -> Result<(), String> {
         Some("qa") => cmd_client_qa(&args[1..]),
         Some("end") => cmd_client_end(&args[1..]),
         _ => Err(
-            "usage: brain client add <name> --domain D --jurisdiction J [--profile P] [--yes]\n       brain client dpa get <name> | set <name> --retention R --deletion D --audit A --breach B --onward O --sub-sub S\n       brain client dsar <name> <subject> --action purge|export|both [--dry-run] [--yes]\n       brain client hold add <name> <id> [<id> ...] --reason R | list <name>\n       brain client qa list <name> | coach <name> <id> --note N [--flag]\n       brain client end <name> [--purge|--return] [--dataset D] [--yes]"
+            "usage: brain client add <name> --domain D --jurisdiction J [--profile P] [--yes]\n       brain client dpa get <name> | set <name> --retention R --deletion D --audit A --breach B --onward O --sub-sub S\n       brain client dsar <name> <subject> --action purge|export|both [--dry-run] [--yes]\n       brain client hold add <name> <id> [<id> ...] --reason R | list <name>\n       brain client qa list <name> | coach <name> <id> --note N [--flag]\n       brain client end <name> [--purge|--return] [--dataset D] [--confirm-domain D] [--yes]"
                 .into(),
         ),
     }
@@ -4122,6 +4123,10 @@ fn cmd_client_end(args: &[String]) -> Result<(), String> {
         .get("dataset")
         .and_then(|o| o.clone())
         .unwrap_or_else(|| "termination".to_string());
+    let confirm_domain = match flags.get("confirm-domain") {
+        Some(None) => return Err("--confirm-domain needs the client's domain".to_string()),
+        given => given.cloned().flatten(),
+    };
     let yes = flags.contains_key("yes");
     let mode = match purge_opt {
         Some(true) => "and PURGE its data",
@@ -4129,13 +4134,21 @@ fn cmd_client_end(args: &[String]) -> Result<(), String> {
         None => "(policy from its DPA terms)",
     };
     if !yes {
-        let a = read_line(&format!("end contract for client '{name}' {mode}? [y/N]"))?;
+        let whole = confirm_domain.as_ref().map_or(String::new(), |d| {
+            format!(", with every record in domain '{d}', whoever it belongs to")
+        });
+        let a = read_line(&format!(
+            "end contract for client '{name}' {mode}{whole}? [y/N]"
+        ))?;
         if !a.eq_ignore_ascii_case("y") {
             println!("aborted (nothing changed)");
             return Ok(());
         }
     }
     let mut body = serde_json::json!({ "dataset": dataset });
+    if let Some(d) = confirm_domain {
+        body["confirm_domain"] = serde_json::json!(d);
+    }
     if let Some(p) = purge_opt {
         body["purge"] = serde_json::json!(p);
     }
@@ -8652,6 +8665,18 @@ mod tests {
             parse_safety_violations(&bad).is_err(),
             "a negative count must not become a zero"
         );
+    }
+
+    #[test]
+    fn the_flag_that_ends_a_shared_client_parses_and_needs_a_domain() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (pos, flags) = parse_flags(&args(&["one", "--confirm-domain", "shared-us"]))
+            .expect("--confirm-domain must be in the VALUE_FLAGS vocabulary");
+        assert_eq!(pos, ["one"]);
+        assert_eq!(flags["confirm-domain"].as_deref(), Some("shared-us"));
+        // Refused before anything is asked or sent.
+        let err = cmd_client_end(&args(&["one", "--yes", "--confirm-domain"])).unwrap_err();
+        assert!(err.contains("--confirm-domain needs"), "{err}");
     }
 
     /// A documented retrieval flag parses: `--depth` (A-7's candidate-list

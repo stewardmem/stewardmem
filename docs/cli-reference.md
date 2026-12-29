@@ -70,7 +70,7 @@ on the HTTP API or the client console.
 | `brain client dsar <name> <subject> --action purge\|export\|both [--dry-run] [--yes]` | Run a per-client jurisdiction-aware DSAR. `--action` is REQUIRED (400-free refusal without it — the old silent purge default is gone); purge/both prompt with the subject digest unless `--yes` |
 | `brain client hold add <name> <id> [<id> ...] --reason R` \| `list <name>` | Add a per-client legal hold; list holds. (Release lives on the HTTP API — `POST /legal-hold/{id}/release` — there is no CLI release verb) |
 | `brain client qa list <name>` \| `coach <name> <id> [--note N] [--flag]` | Supervisor QA queue + coaching note (v1.27.8, Admin). Note and flagged are both optional |
-| `brain client end <name> [--purge\|--return] [--dataset D] [--yes]` | Terminate a client: purge-or-return + archive + certificate |
+| `brain client end <name> [--purge\|--return] [--dataset D] [--confirm-domain D] [--yes]` | Terminate a client: purge-or-return + archive + certificate. Refused when another client uses its domain or did until it ended, or when that is `global`; `--confirm-domain` with the domain's name goes ahead and takes every record in it |
 
 ## Self-correction & maintenance
 

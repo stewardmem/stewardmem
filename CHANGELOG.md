@@ -13,6 +13,33 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-29 — a client is ended only when its domain is its own
+
+- **The gap.** v1.29.57 keeps the end of a client to that client's domain. Two
+  clients can be registered on one domain, though, and a record names its domain
+  and no client. Ending one of them erased, or handed over, the records of both.
+  Ending a client on `global` did the same to every record saved without a
+  domain.
+- **The change.** `POST /clients/{name}/end` answers 409 `client_domain_shared`
+  when another client uses the domain, and always for a client on `global`. The
+  answer names the other clients. It holds for a purge and for a return, and
+  nothing is erased or archived.
+- **Ended clients count too.** Ending a client with a return, or under a legal
+  hold, leaves records in its domain. A client registered there afterwards got
+  them in its own bundle, or had them erased as its own.
+- **Doing it anyway.** `confirm_domain` in the request, or `--confirm-domain` on
+  `brain client end`, has to name the client's domain. The end then takes every
+  record in that domain, whoever it belongs to, and the other clients stay as
+  they are. The audit row covers the domain and the other clients. A name that
+  is not the client's domain answers 400 `confirm_domain_mismatch`.
+- **What it costs.** A client on a domain that another one used before always
+  needs `confirm_domain`, also when nothing was left there.
+- **The pins.** `a_client_is_not_ended_while_another_uses_its_domain`,
+  `a_client_is_not_ended_on_the_domain_of_one_that_was`,
+  `a_client_on_global_is_not_ended` and
+  `naming_the_domain_ends_a_client_that_shares_it`, each with a shared store and
+  with a store per domain. All four failed first. One more covers the flag.
+
 ## [Unreleased] — 2026-12-29 — a change waits for a write that is under way
 
 - **The bug.** v1.29.57 fixed saving during another write. Eighteen more

@@ -1717,7 +1717,7 @@ export interface paths {
         put?: never;
         /**
          * Run a client's contract-end termination clause (v1.27.6)
-         * @description The clean exit: erase (purge) or export (return) the client's active memory per its DPA `retention_on_termination` (the default — a purge DPA is the common PH BPO posture), honor per-domain legal holds (deferred on the certificate, never purged), then archive the client + domain. The audit chain is never deleted. Body: `{purge?, dataset?}` — `purge` overrides the DPA policy (absent follows the terms); `dataset` is the tombstone/audit reason tag (default `termination`). Returns a TerminationCertificate. Admin + audited (kind 'client').
+         * @description The clean exit: erase (purge) or export (return) the client's active memory per its DPA `retention_on_termination` (the default — a purge DPA is the common PH BPO posture), honor per-domain legal holds (deferred on the certificate, never purged), then archive the client + domain. The audit chain is never deleted. Body: `{purge?, dataset?, confirm_domain?}` — `purge` overrides the DPA policy (absent follows the terms); `dataset` is the tombstone/audit reason tag (default `termination`). Refused with 409 `client_domain_shared`, and nothing changed, when another client uses the domain or did until it ended, or when the domain is `global`: a record names its domain, not its client, and an ended client can have left records there. `confirm_domain` naming the client's domain goes ahead anyway and takes every record in it. Returns a TerminationCertificate. Admin + audited (kind 'client').
          */
         post: operations["clientEnd"];
         delete?: never;
@@ -10413,6 +10413,8 @@ export interface operations {
                      * @default termination
                      */
                     dataset?: string;
+                    /** @description The client's own domain, to end it although the domain is shared or `global`. Every record in the domain is erased or returned, whoever it belongs to. */
+                    confirm_domain?: string;
                 };
             };
         };
@@ -10425,6 +10427,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TerminationCertificate"];
                 };
+            };
+            /** @description `confirm_domain` is not this client's domain (`confirm_domain_mismatch`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The principal is not admin */
             403: {
@@ -10440,7 +10449,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Client is not active (archived) */
+            /** @description Client is not active (archived), or its domain is not its own and `confirm_domain` does not name it (`client_domain_shared`) */
             409: {
                 headers: {
                     [name: string]: unknown;
