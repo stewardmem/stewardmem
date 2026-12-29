@@ -13,6 +13,24 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-29 — a client is ended only when its domain is its own
+
+- **The gap.** v1.29.57 keeps the end of a client to that client's domain. Two
+  clients can be registered on one domain, though, and a record names its domain
+  and no client. Ending one of them erased, or handed over, the records of both.
+  Ending a client on `global` did the same to every record saved without a
+  domain.
+- **The change.** `POST /clients/{name}/end` answers 409 `client_domain_shared`
+  while another active client uses the domain, and always for a client on
+  `global`. The answer names the other clients. It holds for a purge and for a
+  return, and nothing is erased or archived. An archived client no longer
+  counts.
+- **No way round it yet.** A client cannot be moved to another domain, so two
+  active clients on one domain, or a client on `global`, cannot be ended at all.
+- **The pins.** `a_client_is_not_ended_while_another_uses_its_domain` and
+  `a_client_on_global_is_not_ended`, each with a shared store and with a store
+  per domain. Both failed on the old code.
+
 ## [1.29.57] — 2026-12-28 — Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that say when memory does not back them
 
 The Mac app now works with Siri, Shortcuts, Spotlight and the menu bar, and
