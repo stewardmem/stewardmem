@@ -310,7 +310,7 @@ fn done(kernel: &Kernel, path: &str, body: serde_json::Value) -> serde_json::Val
     let told = kernel
         .ask("POST", path, &body.to_string())
         .expect("an answer");
-    assert_eq!(status_of(&told) / 100, 2, "{path} {told}");
+    assert_eq!(status_of(&told) / 100, 2, "{path}");
     let body = told.split_once("\r\n\r\n").expect("a body").1;
     serde_json::from_str(body).expect("json")
 }
@@ -329,7 +329,7 @@ fn a_change_waits_for_a_write_that_is_under_way() {
     };
     let sourced = |text: &str| {
         let told = kernel.ask("POST", "/ingest/memory", text).expect("told");
-        assert!(told.contains("\"entries_added\":1"), "{told}");
+        assert!(told.contains("\"entries_added\":1"), "{text}");
         let newest = "SELECT MAX(id) FROM sources";
         let id: Option<i64> = other.query_row(newest, [], |row| row.get(0)).expect("read");
         id.expect("the id of a source")
@@ -427,10 +427,10 @@ fn a_change_waits_for_a_write_that_is_under_way() {
         let told = told_during_a_write(&mut other, || kernel.ask(method, path, &body));
         let landed = !path.ends_with("/apply") || told.contains("\"recorded\":1");
         if status_of(&told) / 100 != 2 || !landed {
-            refused.push(format!("{method} {path}: {told}"));
+            refused.push(format!("{method} {path}: {}", status_of(&told)));
         }
     }
-    assert!(refused.is_empty(), "{}", refused.join("\n\n"));
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
 
 /// A revision saves the new text and then retires the old one. The other write
@@ -482,7 +482,7 @@ fn a_revision_waits_for_a_write_that_starts_after_its_save() {
         }
         revise.join().expect("asked").expect("an answer")
     });
-    assert_eq!(status_of(&told) / 100, 2, "{told}");
+    assert_eq!(status_of(&told) / 100, 2);
     let retired: bool = other
         .query_row(
             "SELECT valid_to IS NOT NULL FROM knowledge WHERE id = ?1",
@@ -490,7 +490,7 @@ fn a_revision_waits_for_a_write_that_starts_after_its_save() {
             |row| row.get(0),
         )
         .expect("read");
-    assert!(retired, "{told}");
+    assert!(retired);
 }
 
 #[test]
