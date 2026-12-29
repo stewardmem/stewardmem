@@ -441,7 +441,7 @@ is empty — the paths return 404, they are not auth failures.
 | GET/POST | `/clients/{name}/dpa` | Per-client DPA record: fetch / file the data-processing-agreement register row |
 | POST | `/clients/{name}/dsar` | Per-client jurisdiction-aware DSAR + certificate |
 | POST | `/clients/{name}/hold` | Per-client legal hold (resolves the client's domain) |
-| POST | `/clients/{name}/end` | Termination: purge-or-return + archive + certificate. `409 client_domain_shared` while another active client uses the domain, or when it is `global`, unless `confirm_domain` names that domain: then every record in it goes |
+| POST | `/clients/{name}/end` | Termination: purge-or-return + archive + certificate. `409 client_domain_shared` when another client uses the domain or did until it ended, or when it is `global`, unless `confirm_domain` names that domain: then every record in it goes |
 | GET | `/clients/{name}/proposals` · POST `/clients/{name}/proposals/{id}/coach` | Supervisor QA queue (same `ProposalView` shape as `/proposals`) + coaching note (v1.27.8, Admin) |
 | POST | `/clients/{name}/requests` | The customer's DSAR/erase request door (IMPROVE15): files as a proposal (`customer`-stamped path-side), the journey's own authz law; the operator disposes — nothing auto-runs |
 | POST | `/clients/{name}/appeals` | The appeal's filing door (IMPROVE15): the customer's appeal files as a PROPOSAL (digest-bound, bounded reason, `customer`-stamped path-side), the journey's own authz law; disposes through the existing queue + HITL ledger with a declared 7-day review clock; nothing auto-reverses |

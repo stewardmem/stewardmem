@@ -96,7 +96,7 @@ pub(crate) enum RegisterError {
     /// The client row is archived — per-client writes refuse (409).
     ClientArchived,
     /// The client cannot be ended: its domain is `global` (`clients` empty) or
-    /// the other active `clients` use it too.
+    /// the other `clients` use it too, or did until they ended.
     DomainShared {
         domain: String,
         clients: Vec<String>,
@@ -140,7 +140,7 @@ impl std::fmt::Display for RegisterError {
             ),
             RegisterError::DomainShared { domain, clients } => write!(
                 f,
-                "not ended: domain {domain} is also used by {}, and records do not say whose they are; name it in confirm_domain to take them all",
+                "not ended: domain {domain} is or was also used by {}, and records do not say whose they are; name it in confirm_domain to take them all",
                 clients.join(", ")
             ),
             RegisterError::ConfirmMismatch => {
@@ -365,12 +365,13 @@ pub(crate) fn require_active_client(
 
 /// The fence before a termination. It takes the client's domain whole, purge
 /// and return alike, and a record names its domain but no client. So the domain
-/// has to be this client's alone: no other active client on it, and not
-/// `global`, where every record saved without a domain lives.
+/// has to be this client's alone: never registered to another client, and not
+/// `global`, where every record saved without a domain lives. A client that has
+/// ended counts too, because a return and a legal hold leave its records there.
 ///
 /// A caller that means it names the domain in `confirmed`. The answer is then
-/// the other active clients on a domain that is not the client's alone, for the
-/// audit row, and `None` for one that is.
+/// the other clients on a domain that is not the client's alone, for the audit
+/// row, and `None` for one that is.
 pub(crate) fn require_own_domain(
     conn: &Connection,
     client: &Client,
@@ -383,7 +384,7 @@ pub(crate) fn require_own_domain(
     let clients: Vec<String> = conn
         .prepare(
             "SELECT name FROM clients
-              WHERE domain = ?1 AND name <> ?2 AND status = 'active' ORDER BY name",
+              WHERE domain = ?1 AND name <> ?2 ORDER BY name",
         )?
         .query_map([&client.domain, &client.name], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
@@ -1567,7 +1568,7 @@ mod tests {
         assert_eq!(bundled(&cert, "channel_notes"), ["acme-us", "global"]);
 
         register_client(&state, "second", "acme-us", "us");
-        let cert = end(&state, "second", Some(true)).await;
+        let cert = end_naming(&state, "second", true, "acme-us").await.unwrap();
         assert_eq!(cert.purged_chunk_count, 2);
         assert!(ids_left(&state, "acme-us").is_empty());
         assert_eq!(ids_left(&state, "beta-eu"), beta);
@@ -1650,14 +1651,26 @@ mod tests {
 
             let cert = end(&state, "solo", Some(true)).await;
             assert_eq!(cert.purged_chunk_count, 1, "a domain of its own still ends");
+        }
+    }
 
-            // An archived client no longer uses the domain.
-            let mut conn = state.pool.get().unwrap();
-            let tx = conn.transaction().unwrap();
-            assert!(archive(&tx, "two", 5).unwrap());
-            tx.commit().unwrap();
-            drop(conn);
-            let cert = end(&state, "one", Some(true)).await;
+    /// A return leaves the records where they are. The next client registered on
+    /// that domain got them in its own bundle, or had them erased as its own.
+    #[tokio::test]
+    async fn a_client_is_not_ended_on_the_domain_of_one_that_was() {
+        for multi_db in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = app_state_with(&dir, multi_db, 1);
+            register_client(&state, "gone", "once-us", "us");
+            seed_labelled(&state, "once-us", 2);
+            let cert = end(&state, "gone", Some(false)).await;
+            assert_eq!(cert.policy, "return");
+
+            register_client(&state, "next", "once-us", "us");
+            let told = refused(&state, "next", "once-us").await;
+            assert!(told.contains("gone"), "it names the ended client: {told}");
+
+            let cert = end_naming(&state, "next", true, "once-us").await.unwrap();
             assert_eq!(cert.purged_chunk_count, 2);
         }
     }
