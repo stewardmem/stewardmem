@@ -25,11 +25,18 @@ were when the round landed — not because the work is still unreleased.
   `global`. The answer names the other clients. It holds for a purge and for a
   return, and nothing is erased or archived. An archived client no longer
   counts.
-- **No way round it yet.** A client cannot be moved to another domain, so two
-  active clients on one domain, or a client on `global`, cannot be ended at all.
-- **The pins.** `a_client_is_not_ended_while_another_uses_its_domain` and
-  `a_client_on_global_is_not_ended`, each with a shared store and with a store
-  per domain. Both failed on the old code.
+- **Doing it anyway.** `confirm_domain` in the request, or `--confirm-domain` on
+  `brain client end`, has to name the client's domain. The end then takes every
+  record in that domain, whoever it belongs to, and the other clients stay
+  active. The audit row covers the domain and the other clients. A name that is
+  not the client's domain answers 400 `confirm_domain_mismatch`.
+- **Still open.** Ending a client with a return leaves its records in the domain.
+  A client registered on that domain afterwards takes them along when it is ended
+  in turn, and nothing refuses that, because the first one is archived.
+- **The pins.** `a_client_is_not_ended_while_another_uses_its_domain`,
+  `a_client_on_global_is_not_ended` and
+  `naming_the_domain_ends_a_client_that_shares_it`, each with a shared store and
+  with a store per domain. All three failed first. One more covers the flag.
 
 ## [1.29.57] — 2026-12-28 — Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that say when memory does not back them
 
