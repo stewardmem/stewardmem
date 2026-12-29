@@ -1175,6 +1175,9 @@ pub async fn audit(
 /// unlike the TTL-cached `/metrics` signal). Verifies EVERY
 /// registered domain's chain, not just the global pool — `ok` is the
 /// all-domains aggregate; the per-domain breakdown names a failing chain.
+/// The stored chats are held against the log as well (`chat_turns`): a turn
+/// that was changed or went missing makes `ok` false. Chats live in the global
+/// store only.
 pub async fn audit_verify(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
@@ -1191,9 +1194,14 @@ pub async fn audit_verify(
     let pk = signer.as_ref().map(|(_, sk)| sk.verifying_key().to_bytes());
     let targets = super::domain_pools(&state.registry, &state.pool);
     let scan_targets = targets.clone();
-    let (results, (verified, signed)) =
+    let chats = state.pool.clone();
+    let (results, turns, (verified, signed)) =
         tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
             let results = super::verify_domain_targets(targets);
+            let conn = chats.get().map_err(HandlerError::db_down)?;
+            let turns = crate::service::chat_log::compare_turns(&conn)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
+            drop(conn);
             let mut verified = 0u64;
             let mut signed = 0u64;
             for (domain, pool) in &scan_targets {
@@ -1211,22 +1219,18 @@ pub async fn audit_verify(
                 verified += v;
                 signed += s;
             }
-            Ok((results, (verified, signed)))
+            Ok((results, turns, (verified, signed)))
         })
         .await
         .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    let ok = results.iter().all(|(_, ok)| *ok);
+    let ok = results.iter().all(|(_, ok)| *ok) && turns.holds();
     let domains: serde_json::Map<String, Value> = results
         .into_iter()
         .map(|(d, ok)| (d, Value::Bool(ok)))
         .collect();
-    Ok(Json(audit_verify_payload(
-        ok,
-        domains,
-        verified,
-        signed,
-        key_present,
-    )))
+    let mut payload = audit_verify_payload(ok, domains, verified, signed, key_present);
+    payload["chat_turns"] = json!(turns);
+    Ok(Json(payload))
 }
 
 /// The per-domain integrity census (X-C2): emit every hash-bearing row the

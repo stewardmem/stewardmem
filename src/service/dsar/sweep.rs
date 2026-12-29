@@ -42,6 +42,7 @@
 //!   FK, no dependents.
 
 use crate::service::chat_interview::SESSION_OF;
+use crate::service::chat_log;
 use std::collections::HashSet;
 
 use super::DsarError;
@@ -183,6 +184,25 @@ impl Owned {
                 .map(|n| n as usize)
         })
     }
+}
+
+/// Puts the end of every doomed chat on record, as deleting it by hand does.
+/// Without that its logged turns would read as gone missing.
+fn record_ended_chats(tx: &rusqlite::Transaction<'_>, subject: &str) -> Result<(), DsarError> {
+    let sql = format!(
+        "SELECT session_key FROM chat_sessions WHERE id IN ({})",
+        CHATS.doomed
+    );
+    let pattern = crate::workflow::kcs::like_contains_pattern(subject);
+    let keys: Vec<String> = tx
+        .prepare(&sql)?
+        .query_map(rusqlite::params![subject, pattern], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for key in keys {
+        chat_log::record(tx, "dsar", &key, chat_log::DELETED)
+            .map_err(|e| DsarError::Database(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// The `(chat, work)` rows [`sweep_subject`] would delete, for the preview.
@@ -367,6 +387,7 @@ pub(crate) fn sweep_subject(
     // Counted under `chat_rows` (the named counter) AND folded into
     // `dependent_rows` so the footprint stays honest (the .76 discipline, as
     // feedback_rows).
+    record_ended_chats(tx, subject)?;
     report.chat_rows = CHATS.delete(tx, subject)?;
     report.dependent_rows += report.chat_rows;
     // ── Work entries (DS-01 §7): an entry is a person's own record. It goes

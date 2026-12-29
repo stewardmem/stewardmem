@@ -2196,6 +2196,36 @@ mod tests {
         );
     }
 
+    /// A merge brings memories, never chats or their log rows, so the chats of
+    /// both stores check as before.
+    #[test]
+    fn a_merge_leaves_the_chat_check_as_it_was() {
+        use crate::service::{chat_log::compare_turns, chat_sessions::persist_turn_pair};
+        let f = build_merge_fixture();
+        for (path, turns) in [(&f.source, 2), (&f.target, 1)] {
+            let mut conn = Connection::open(path).unwrap();
+            for _ in 0..turns {
+                persist_turn_pair(&mut conn, "s-1", "ana", "q", "a", None, None, None, 1).unwrap();
+            }
+        }
+        let args = merge_args(&f);
+        let src_conn = SourceHandle::open_read_only(&f.source).unwrap();
+        let src = SourceHandle::new(&src_conn);
+        let mut tgt = Connection::open(&f.target).unwrap();
+        tgt.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let before = compare_turns(&tgt).unwrap();
+        assert_eq!((before.checked, before.holds()), (1, true));
+        let (delta, mapping) = schema_delta(&src, &tgt).unwrap();
+        let (report, data) = plan_merge(&f.source, &args.dest, &src, &tgt, delta).unwrap();
+        let plan = report.plan.expect("plan");
+        let landed = commit_merge(
+            &f.source, &args.dest, &src, &mut tgt, &mapping, &data, &plan,
+        )
+        .unwrap();
+        assert!(landed.audit_row.is_some());
+        assert_eq!(compare_turns(&tgt).unwrap(), before);
+    }
+
     /// The red-drill arm, standing: the accident class the pin exists for,
     /// reproduced test-locally (a read-write open writing the source) so the
     /// pin's detection mechanism is PROVEN to fire — a sha comparison that

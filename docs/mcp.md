@@ -121,7 +121,7 @@ The tool list (verified from `src/bin/mcp.rs` `method_tools_list`):
 | `ump.forget` | `POST /ump/forget` | Soft (default) or hard erase (`hard: true` runs the v1.14 erase path and requires the `/purge` authority: Admin scope + the `purge` role capability — never a capability token) |
 | `ump.feedback` | `POST /ump/feedback` | Record outcome feedback (`followed`/`overridden`/`ignored`/`contradicted`). Target-row bound |
 | `ump.audit` | `POST /ump/audit` | Recent hash-chained audit rows |
-| `ump.audit.verify` | `GET /ump/audit/verify` | Full audit-chain integrity verification |
+| `ump.audit.verify` | `GET /ump/audit/verify` | Full audit-chain integrity verification, with the stored chats held against the log |
 
 There are **12 tools**: three `brain_*` retrieval/write tools and nine
 `ump.*` governance/data tools.

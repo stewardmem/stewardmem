@@ -1015,7 +1015,7 @@ fn method_tools_list_scoped(s: McpScope) -> Result<serde_json::Value, String> {
         },
         {
             "name": "ump.audit.verify",
-            "description": "Fresh full audit-chain verification (UMP §9). Admin. Returns `{ok: bool}`.",
+            "description": "Fresh full audit-chain verification (UMP §9), with the stored chats held against the log. Admin. Returns `{ok, domains, integrity, chat_turns: {checked, changed, missing, not_covered}}`; a changed or missing chat turn makes `ok` false.",
             "inputSchema": { "type": "object", "properties": {} }
         }
     ]);

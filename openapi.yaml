@@ -4433,24 +4433,64 @@ paths:
       description: >
         Authoritative full scan of the audit hash chain (unlike the TTL-cached
         `/metrics` signal). Admin. v1.27.31 "AuditRepair" (M4/F-22): verifies
-        EVERY registered domain's chain — `ok` is the all-domains aggregate
-        and `domains` names each chain. Since v1.28.67 "Pin" (X-C2) the
-        response carries the additive `integrity` census over the UMP record
-        population: `verified` = records that verify (the ones serve would
+        EVERY registered domain's chain — `ok` is the aggregate of all of them
+        and of the chats below, and `domains` names each chain. Since v1.28.67
+        "Pin" (X-C2) the response carries the additive `integrity` census over
+        the UMP record population: `verified` = records that verify (the ones serve would
         release), `signed` = carrying an operator signature under the current
         serve posture, `hash_only` = verified − signed. When the operator key
         EXISTS and `hash_only > 0`, a `note:
         hash_only_records_present` lights (the one combination an operator
         must act on). Visibility, not gating — serve behavior is unchanged.
+        `chat_turns` holds the stored chats against the log. The log row of a
+        turn carries a fingerprint of its question, answer, tier and verdict,
+        and this route computes each one again. A turn that was `changed`, or
+        that is `missing` from a chat nobody deleted, makes `ok` false.
+        `not_covered` turns prove nothing either way: turns from before the
+        fingerprint, turns copied into a branch, turns whose log row was
+        pruned or was written under another chain key, and turns put into the
+        store by hand. What this check cannot see: the sources shown with an
+        answer are not in the fingerprint; a chat that is gone whole goes
+        unnoticed once the log row that opened it has been pruned; and whoever
+        holds the chain key on this machine, or can write to a store that has
+        no key, can still rewrite the chats and the log together.
+        `/audit/verify` and `/metrics` check the log only.
       responses:
         "200":
-          description: "{ok, domains: {name: bool}, integrity: {verified, signed, hash_only}, note?}"
+          description: "{ok, domains: {name: bool}, integrity: {verified, signed, hash_only}, chat_turns: {checked, changed, missing, not_covered}, note?}"
           content:
             application/json:
               schema:
                 type: object
-                example: {"ok": true, "domains": {"global": true}, "integrity": {"verified": 410, "signed": 410, "hash_only": 0}}
-                description: 'authoritative full scan of every registered domain''s audit hash chain + the record-integrity census'
+                example: {"ok": true, "domains": {"global": true}, "integrity": {"verified": 410, "signed": 410, "hash_only": 0}, "chat_turns": {"checked": 128, "changed": 0, "missing": 0, "not_covered": 14}}
+                description: 'authoritative full scan of every registered domain''s audit hash chain, the stored chats held against it, and the record-integrity census'
+                required: [ok, domains, integrity, chat_turns]
+                properties:
+                  ok:
+                    type: boolean
+                    description: every chain verifies and no chat turn is changed or missing
+                  domains:
+                    type: object
+                    description: whether each domain's chain verifies
+                    additionalProperties: { type: boolean }
+                  integrity:
+                    type: object
+                    required: [verified, signed, hash_only]
+                    properties:
+                      verified: { type: integer }
+                      signed: { type: integer }
+                      hash_only: { type: integer }
+                  note:
+                    type: string
+                    enum: [hash_only_records_present]
+                  chat_turns:
+                    type: object
+                    required: [checked, changed, missing, not_covered]
+                    properties:
+                      checked: { type: integer, description: turns that are what their log row says }
+                      changed: { type: integer, description: stored turns that are not what the log says }
+                      missing: { type: integer, description: logged turns that are gone from a chat nobody deleted }
+                      not_covered: { type: integer, description: stored turns without a log row that can be checked }
   /.well-known/ump.json:
     get:
       summary: UMP discovery document (v1.17.3 M2)

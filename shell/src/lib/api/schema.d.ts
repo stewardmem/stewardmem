@@ -2095,7 +2095,7 @@ export interface paths {
         };
         /**
          * Fresh full-chain verification (v1.17.3 M2, UMP §9; v1.27.31 multi-domain)
-         * @description Authoritative full scan of the audit hash chain (unlike the TTL-cached `/metrics` signal). Admin. v1.27.31 "AuditRepair" (M4/F-22): verifies EVERY registered domain's chain — `ok` is the all-domains aggregate and `domains` names each chain. Since v1.28.67 "Pin" (X-C2) the response carries the additive `integrity` census over the UMP record population: `verified` = records that verify (the ones serve would release), `signed` = carrying an operator signature under the current serve posture, `hash_only` = verified − signed. When the operator key EXISTS and `hash_only > 0`, a `note: hash_only_records_present` lights (the one combination an operator must act on). Visibility, not gating — serve behavior is unchanged.
+         * @description Authoritative full scan of the audit hash chain (unlike the TTL-cached `/metrics` signal). Admin. v1.27.31 "AuditRepair" (M4/F-22): verifies EVERY registered domain's chain — `ok` is the aggregate of all of them and of the chats below, and `domains` names each chain. Since v1.28.67 "Pin" (X-C2) the response carries the additive `integrity` census over the UMP record population: `verified` = records that verify (the ones serve would release), `signed` = carrying an operator signature under the current serve posture, `hash_only` = verified − signed. When the operator key EXISTS and `hash_only > 0`, a `note: hash_only_records_present` lights (the one combination an operator must act on). Visibility, not gating — serve behavior is unchanged. `chat_turns` holds the stored chats against the log. The log row of a turn carries a fingerprint of its question, answer, tier and verdict, and this route computes each one again. A turn that was `changed`, or that is `missing` from a chat nobody deleted, makes `ok` false. `not_covered` turns prove nothing either way: turns from before the fingerprint, turns copied into a branch, turns whose log row was pruned or was written under another chain key, and turns put into the store by hand. What this check cannot see: the sources shown with an answer are not in the fingerprint; a chat that is gone whole goes unnoticed once the log row that opened it has been pruned; and whoever holds the chain key on this machine, or can write to a store that has no key, can still rewrite the chats and the log together. `/audit/verify` and `/metrics` check the log only.
          */
         get: operations["umpAuditVerify"];
         put?: never;
@@ -11173,13 +11173,37 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description {ok, domains: {name: bool}, integrity: {verified, signed, hash_only}, note?} */
+            /** @description {ok, domains: {name: bool}, integrity: {verified, signed, hash_only}, chat_turns: {checked, changed, missing, not_covered}, note?} */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": {
+                        /** @description every chain verifies and no chat turn is changed or missing */
+                        ok: boolean;
+                        /** @description whether each domain's chain verifies */
+                        domains: {
+                            [key: string]: boolean;
+                        };
+                        integrity: {
+                            verified: number;
+                            signed: number;
+                            hash_only: number;
+                        };
+                        /** @enum {string} */
+                        note?: "hash_only_records_present";
+                        chat_turns: {
+                            /** @description turns that are what their log row says */
+                            checked: number;
+                            /** @description stored turns that are not what the log says */
+                            changed: number;
+                            /** @description logged turns that are gone from a chat nobody deleted */
+                            missing: number;
+                            /** @description stored turns without a log row that can be checked */
+                            not_covered: number;
+                        };
+                    };
                 };
             };
         };

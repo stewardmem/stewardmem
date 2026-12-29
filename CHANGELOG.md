@@ -13,6 +13,32 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-29 — the audit check covers the stored chats
+
+- **The gap.** Every chat turn left a row in the audit log, but the row said
+  only that there was a turn. An answer or a refusal could be changed in the
+  store afterwards, and `GET /ump/audit/verify` still answered `ok: true`.
+- **The row.** It now carries a fingerprint of the turn as it is stored: its
+  place in the chat, the question, the answer, the tier and the verdict. No
+  text enters the log. A chat write whose row cannot be written no longer
+  happens; until now that was only a warning.
+- **The check.** `GET /ump/audit/verify`, and the `ump.audit.verify` tool with
+  it, computes every fingerprint again and answers `chat_turns` with the turns
+  checked, changed, missing and not covered. A changed or missing turn makes
+  `ok` false. `domains` still speaks for the chains alone.
+- **Erasing a person** now records the end of each chat it takes, as deleting
+  one does.
+- **Not covered.** Turns from before this version, turns copied into a branch,
+  turns whose row was pruned or was written under another chain key, and a turn
+  put into the store by hand. They are counted, and never read as changed. The
+  sources of an answer are not in the fingerprint. `/audit/verify`, the metrics
+  and the app still check the log only.
+- **Limits.** The log and its key are on the same machine, so this is no proof
+  against somebody who has both. A decline the model gives in words, without its
+  own flag, is still stored as `unsupported`.
+- **Going back.** After a return to v1.29.57, erasing a person there records no
+  end for their chats. After the next upgrade those chats read as missing.
+
 ## [Unreleased] — 2026-12-29 — a client is ended only when its domain is its own
 
 - **The gap.** v1.29.57 keeps the end of a client to that client's domain. Two

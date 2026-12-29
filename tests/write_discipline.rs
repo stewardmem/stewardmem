@@ -82,6 +82,9 @@ const DEFERRED_BASELINE: &[(&str, usize)] = &[
     // -1 (5), and the bootstrap row (1) is gone: both re-embed loops are one
     // function now, `reindex_all`, and it takes its lock up front.
     ("src/server/router/memory.rs", 5),
+    // The chat check reads the log and the chats in one snapshot. It never
+    // writes, so it can never ask for the write lock halfway.
+    ("src/service/chat_log.rs", 1),
     ("src/service/domains_admin.rs", 1),
     ("src/service/lifecycle/purge.rs", 1),
     ("src/webhook.rs", 1),

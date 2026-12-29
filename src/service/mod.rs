@@ -66,6 +66,7 @@ pub mod chat_answer_cache;
 pub mod chat_coding;
 pub mod chat_grounding;
 pub mod chat_interview;
+pub(crate) mod chat_log;
 pub mod chat_route;
 pub mod chat_sessions;
 pub mod chat_support;

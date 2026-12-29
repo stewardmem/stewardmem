@@ -80,7 +80,10 @@ is never silently converted, only re-anchored by the offline
   breakdown is deliberate, so a failing domain is named rather than a single
   opaque `false`.
 - **`POST /ump/audit`** / **`GET /ump/audit/verify`** — the UMP reference audit
-  facility over the same chain.
+  facility over the same chain. Its verify also holds the stored chats against
+  the log and reports `chat_turns: { checked, changed, missing, not_covered }`;
+  a changed or missing turn makes `ok` false. `/audit/verify` and `/metrics`
+  check the log only.
 
 Read-event auditing is controlled by `BRAIN_AUDIT_READ_EVENTS` (default `on` in
 JWT mode, `off` on loopback) and `BRAIN_AUDIT_READ_SAMPLE_RATE` (default `1.0`).

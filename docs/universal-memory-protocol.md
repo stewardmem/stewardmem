@@ -126,7 +126,7 @@ The full surface is ten routes under `/ump/`.
 | `POST /ump/feedback` | Tell the server whether a recalled memory was followed, overridden, ignored, or contradicted. |
 | `GET /ump/subscribe` | Server-sent event stream of changes, one event per write or per batch, whatever route made it. Events carry `{kind, id}` only, never record bodies. |
 | `POST /ump/audit` | Read the hash-chained audit log. |
-| `GET /ump/audit/verify` | Verify the audit chain is intact. |
+| `GET /ump/audit/verify` | Verify the audit chain is intact and the stored chats match it. |
 
 ### Target authorization
 

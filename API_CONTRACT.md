@@ -839,7 +839,7 @@ writable:true, audit:true}`.
 | `POST /ump/feedback` | Write | `write` (`derive` ok) | outcome `followed\|overridden\|ignored\|contradicted` → suggest-feedback upsert |
 | `GET /ump/subscribe` | Read | `read` | SSE change feed; `{kind,id}` events only, never bodies |
 | `POST /ump/audit` | Admin | — (denied to tokens) | §9 alias of `/audit` |
-| `GET /ump/audit/verify` | Admin | — (denied to tokens) | §9 alias of chain verify |
+| `GET /ump/audit/verify` | Admin | — (denied to tokens) | §9 chain verify, plus the stored chats held against the log: a changed or missing turn makes `ok` false |
 
 ### Capability tokens (§5.2)
 

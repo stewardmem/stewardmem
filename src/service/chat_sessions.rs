@@ -48,7 +48,8 @@
 //!   every future caller inherits it.
 //! - **No governance hash on chat rows.** That tuple is the KNOWLEDGE row's
 //!   governance state; the transcript's integrity story is the hash-chained
-//!   audit row per write.
+//!   audit row per write, and a turn's row holds the turn's fingerprint
+//!   ([`super::chat_log`]).
 //!
 //! Wall-clock time enters as an argument (`now_unix`), so a pin can hold
 //! the timestamps to a known second.
@@ -56,7 +57,7 @@
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
-use crate::audit::AuditStatus;
+use super::chat_log;
 
 /// The listing page's ceiling (the bounds law: every list surface capped).
 pub const MAX_PAGE_LIMIT: i64 = 50;
@@ -535,14 +536,7 @@ pub fn persist_turn_pair(
                 params![stored, owner, now_unix, label],
             )?;
             let id = tx.last_insert_rowid();
-            crate::audit::record(
-                &tx,
-                crate::audit::AuditKind::Chat,
-                owner,
-                &stored,
-                AuditStatus::Ok,
-                "chat_session_create",
-            );
+            chat_log::record(&tx, owner, &stored, chat_log::CREATED)?;
             id
         }
     };
@@ -569,16 +563,20 @@ pub fn persist_turn_pair(
             now_unix
         ],
     )?;
-    // audit-per-write: the pair and its evidence commit or roll back together.
-    // Identifiers only (the chain hashes target + detail) — never turn text.
-    crate::audit::record(
+    // The pair and its evidence commit or roll back together. The row holds a
+    // fingerprint of the pair, never its text.
+    chat_log::record(
         &tx,
-        crate::audit::AuditKind::Chat,
         owner,
         &stored_key(&tx, session_id)?,
-        AuditStatus::Ok,
-        "chat_turn",
-    );
+        &chat_log::turn_detail(
+            next_seq,
+            user_stored.as_bytes(),
+            assistant_stored.as_bytes(),
+            tier.map(str::as_bytes),
+            support_decision.map(str::as_bytes),
+        ),
+    )?;
     tx.commit()?;
     Ok(session_id)
 }
@@ -601,14 +599,7 @@ pub fn rename_session(
         "UPDATE chat_sessions SET label = ?2 WHERE id = ?1",
         params![session_id, label],
     )?;
-    crate::audit::record(
-        &tx,
-        crate::audit::AuditKind::Chat,
-        actor,
-        &stored_key(&tx, session_id)?,
-        AuditStatus::Ok,
-        "chat_session_rename",
-    );
+    chat_log::record(&tx, actor, &stored_key(&tx, session_id)?, chat_log::RENAMED)?;
     let row = read_session_row(&tx, session_id, scope)?;
     tx.commit()?;
     Ok(row)
@@ -664,14 +655,7 @@ pub fn branch_session(
          FROM chat_turns WHERE session_id = ?1 AND seq <= ?3 ORDER BY seq",
         params![source_id, branch_id, through_seq],
     )?;
-    crate::audit::record(
-        &tx,
-        crate::audit::AuditKind::Chat,
-        actor,
-        &stored,
-        AuditStatus::Ok,
-        "chat_session_branch",
-    );
+    chat_log::record(&tx, actor, &stored, chat_log::BRANCHED)?;
     let row = read_session_row(&tx, branch_id, scope)?;
     tx.commit()?;
     Ok(row)
@@ -702,14 +686,7 @@ pub fn delete_session(
         "DELETE FROM chat_sessions WHERE id = ?1",
         params![session_id],
     )?;
-    crate::audit::record(
-        &tx,
-        crate::audit::AuditKind::Chat,
-        actor,
-        &stored,
-        AuditStatus::Ok,
-        "chat_session_delete",
-    );
+    chat_log::record(&tx, actor, &stored, chat_log::DELETED)?;
     tx.commit()?;
     Ok(deleted as i64)
 }
