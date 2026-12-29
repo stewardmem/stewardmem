@@ -4454,6 +4454,9 @@ paths:
         unnoticed once the log row that opened it has been pruned; and whoever
         holds the chain key on this machine, or can write to a store that has
         no key, can still rewrite the chats and the log together.
+        A log begun before v1.27.31 and never re-anchored does not protect the
+        fingerprint in its rows, so there somebody who can write to the store
+        can make a changed turn read as `not_covered`.
         `/audit/verify` and `/metrics` check the log only.
       responses:
         "200":

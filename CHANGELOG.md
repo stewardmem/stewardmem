@@ -34,7 +34,9 @@ were when the round landed — not because the work is still unreleased.
   sources of an answer are not in the fingerprint. `/audit/verify`, the metrics
   and the app still check the log only.
 - **Limits.** The log and its key are on the same machine, so this is no proof
-  against somebody who has both. A decline the model gives in words, without its
+  against somebody who has both. A log begun before v1.27.31 and never
+  re-anchored does not protect the fingerprint in its rows: there, somebody who
+  can write to the store can make a changed turn read as not covered. A decline the model gives in words, without its
   own flag, is still stored as `unsupported`.
 - **Going back.** After a return to v1.29.57, erasing a person there records no
   end for their chats. After the next upgrade those chats read as missing.
