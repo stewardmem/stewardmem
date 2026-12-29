@@ -1717,7 +1717,7 @@ export interface paths {
         put?: never;
         /**
          * Run a client's contract-end termination clause (v1.27.6)
-         * @description The clean exit: erase (purge) or export (return) the client's active memory per its DPA `retention_on_termination` (the default — a purge DPA is the common PH BPO posture), honor per-domain legal holds (deferred on the certificate, never purged), then archive the client + domain. The audit chain is never deleted. Body: `{purge?, dataset?}` — `purge` overrides the DPA policy (absent follows the terms); `dataset` is the tombstone/audit reason tag (default `termination`). Returns a TerminationCertificate. Admin + audited (kind 'client').
+         * @description The clean exit: erase (purge) or export (return) the client's active memory per its DPA `retention_on_termination` (the default — a purge DPA is the common PH BPO posture), honor per-domain legal holds (deferred on the certificate, never purged), then archive the client + domain. The audit chain is never deleted. Body: `{purge?, dataset?}` — `purge` overrides the DPA policy (absent follows the terms); `dataset` is the tombstone/audit reason tag (default `termination`). Refused with 409 `client_domain_shared`, and nothing changed, while another active client uses the domain or when the domain is `global`: a record names its domain, not its client. Returns a TerminationCertificate. Admin + audited (kind 'client').
          */
         post: operations["clientEnd"];
         delete?: never;
@@ -10440,7 +10440,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Client is not active (archived) */
+            /** @description Client is not active (archived), or its domain is not its own (`client_domain_shared`) */
             409: {
                 headers: {
                     [name: string]: unknown;

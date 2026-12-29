@@ -95,6 +95,12 @@ pub(crate) enum RegisterError {
     UnknownClient,
     /// The client row is archived — per-client writes refuse (409).
     ClientArchived,
+    /// The client cannot be ended: its domain is `global` (`clients` empty) or
+    /// the other active `clients` use it too.
+    DomainShared {
+        domain: String,
+        clients: Vec<String>,
+    },
     /// An ARCHIVED client must not be silently re-registered; carries the
     /// client name for the exact pre-move conflict message.
     ArchivedReregister(String),
@@ -126,6 +132,15 @@ impl std::fmt::Display for RegisterError {
             RegisterError::Duplicate => write!(f, "client already exists"),
             RegisterError::UnknownClient => write!(f, "client not found"),
             RegisterError::ClientArchived => write!(f, "client not active (archived)"),
+            RegisterError::DomainShared { domain, clients } if clients.is_empty() => write!(
+                f,
+                "not ended: domain {domain} holds every record saved without a domain"
+            ),
+            RegisterError::DomainShared { domain, clients } => write!(
+                f,
+                "not ended: domain {domain} is also used by {}, and records do not say whose they are",
+                clients.join(", ")
+            ),
             RegisterError::ArchivedReregister(name) => {
                 write!(f, "client {name} is archived — re-register refused")
             }
@@ -341,6 +356,27 @@ pub(crate) fn require_active_client(
         return Err(RegisterError::ClientArchived);
     }
     Ok(c)
+}
+
+/// The fence before a termination. It takes the client's domain whole, purge
+/// and return alike, and a record names its domain but no client. So the domain
+/// has to be this client's alone: no other active client on it, and not
+/// `global`, where every record saved without a domain lives.
+pub(crate) fn require_own_domain(conn: &Connection, client: &Client) -> Result<(), RegisterError> {
+    let clients: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM clients
+              WHERE domain = ?1 AND name <> ?2 AND status = 'active' ORDER BY name",
+        )?
+        .query_map([&client.domain, &client.name], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if clients.is_empty() && client.domain != "global" {
+        return Ok(());
+    }
+    Err(RegisterError::DomainShared {
+        domain: client.domain.clone(),
+        clients,
+    })
 }
 
 /// Composition seam, shared by the handler + CLI.
@@ -1514,17 +1550,15 @@ mod tests {
 
     /// `global` never gets a file of its own. Its store is the one every
     /// domain shared before `BRAIN_MULTI_DB` was turned on, and turning it on
-    /// moves no rows, so other domains' records can still be in it.
+    /// moves no rows, so other domains' records can still be in it. The route
+    /// refuses a client on `global`; the clause under it keeps to the label.
     #[tokio::test]
-    async fn ending_a_client_on_global_spares_the_rows_other_domains_left_there() {
+    async fn the_clause_on_global_spares_the_rows_other_domains_left_there() {
         let dir = tempfile::tempdir().unwrap();
         let state = app_state(&dir);
-        register_client(&state, "house", "global", "us");
         seed_labelled(&state, "global", 2);
-        let left_behind: i64 = state
-            .pool
-            .get()
-            .unwrap()
+        let mut conn = state.pool.get().unwrap();
+        let left_behind: i64 = conn
             .query_row(
                 "INSERT INTO knowledge(content, content_hash, owner, domain)
                  VALUES ('old', 'old', 'o', 'beta-eu') RETURNING id",
@@ -1533,9 +1567,86 @@ mod tests {
             )
             .unwrap();
 
-        let cert = end(&state, "house", Some(true)).await;
-        assert_eq!(cert.purged_chunk_count, 2);
+        let tx = conn.transaction().unwrap();
+        let label = state.registry.shared_label("global");
+        let out = termination_clause(&tx, "house", label, true, 1, "termination").unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        assert_eq!(out.purged_chunk_count, 2);
         assert_eq!(ids_left(&state, "global"), [left_behind]);
+    }
+
+    /// Asks to end `name` both ways and expects both refused with nothing done.
+    async fn refused(state: &std::sync::Arc<AppState>, name: &str, domain: &str) -> String {
+        let before = ids_left(state, domain);
+        let mut told = String::new();
+        for purge in [true, false] {
+            let err = client_end(
+                State(state.clone()),
+                OptPrincipal(None),
+                Path(name.to_string()),
+                Json(ClientEndRequest {
+                    purge_opt: Some(purge),
+                    dataset: "termination".to_string(),
+                }),
+            )
+            .await
+            .map(drop)
+            .expect_err("the domain is not this client's alone");
+            assert_eq!(err.status, StatusCode::CONFLICT);
+            assert_eq!(err.inner.code, "client_domain_shared");
+            told = err.inner.message;
+        }
+        assert_eq!(ids_left(state, domain), before, "a refusal erases nothing");
+        let conn = state.pool.get().unwrap();
+        let client = by_name(&conn, name).unwrap().unwrap();
+        assert_eq!(client.status, "active", "a refusal archives nothing");
+        told
+    }
+
+    /// A record names its domain and no client, so ending one of two clients on
+    /// a domain erased, or handed over, the records of both.
+    #[tokio::test]
+    async fn a_client_is_not_ended_while_another_uses_its_domain() {
+        for multi_db in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = app_state_with(&dir, multi_db, 1);
+            register_client(&state, "one", "shared-us", "us");
+            register_client(&state, "two", "shared-us", "us");
+            register_client(&state, "solo", "solo-eu", "eu");
+            seed_labelled(&state, "shared-us", 2);
+            seed_labelled(&state, "solo-eu", 1);
+
+            let told = refused(&state, "one", "shared-us").await;
+            assert!(told.contains("two"), "it names the other client: {told}");
+            assert!(!told.contains("solo"), "and nobody else: {told}");
+            refused(&state, "two", "shared-us").await;
+
+            let cert = end(&state, "solo", Some(true)).await;
+            assert_eq!(cert.purged_chunk_count, 1, "a domain of its own still ends");
+
+            // An archived client no longer uses the domain.
+            let mut conn = state.pool.get().unwrap();
+            let tx = conn.transaction().unwrap();
+            assert!(archive(&tx, "two", 5).unwrap());
+            tx.commit().unwrap();
+            drop(conn);
+            let cert = end(&state, "one", Some(true)).await;
+            assert_eq!(cert.purged_chunk_count, 2);
+        }
+    }
+
+    /// `global` holds every record saved without a domain.
+    #[tokio::test]
+    async fn a_client_on_global_is_not_ended() {
+        for multi_db in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = app_state_with(&dir, multi_db, 1);
+            register_client(&state, "house", "global", "us");
+            seed_labelled(&state, "global", 2);
+            let told = refused(&state, "house", "global").await;
+            assert!(told.contains("global"), "it says why: {told}");
+        }
     }
 
     #[test]

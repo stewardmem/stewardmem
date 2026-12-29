@@ -46,6 +46,14 @@ impl From<RegisterError> for HandlerError {
             RegisterError::Duplicate => HandlerError::conflict("client already exists"),
             RegisterError::UnknownClient => HandlerError::not_found("client not found"),
             RegisterError::ClientArchived => HandlerError::conflict("client not active (archived)"),
+            RegisterError::DomainShared {
+                ref domain,
+                ref clients,
+            } => HandlerError::conflict_with(
+                "client_domain_shared",
+                e.to_string(),
+                serde_json::json!({ "domain": domain, "clients": clients }),
+            ),
             RegisterError::ArchivedReregister(name) => {
                 HandlerError::conflict(format!("client {name} is archived — re-register refused"))
             }
@@ -782,7 +790,7 @@ pub struct TerminationCertificate {
 /// the core's `termination_clause` (around the shared purge/export
 /// primitives); the archive flip + its audit row are the core's, in the
 /// caller's global-DB tx. One audit row. Admin + audited. 404 unknown client,
-/// 409 archived.
+/// 409 archived, 409 `client_domain_shared` when the domain is not its own.
 pub async fn client_end(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
@@ -798,6 +806,7 @@ pub async fn client_end(
         tokio::task::spawn_blocking(move || -> Result<(String, String, bool), HandlerError> {
             let conn = pool_for.get().map_err(HandlerError::db_down)?;
             let c = crate::service::register::require_active_client(&conn, &key_for)?;
+            crate::service::register::require_own_domain(&conn, &c)?;
             let dpa_purge = c
                 .dpa_terms
                 .as_ref()

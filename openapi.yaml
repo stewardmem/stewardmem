@@ -3751,8 +3751,11 @@ paths:
         (deferred on the certificate, never purged), then archive the client +
         domain. The audit chain is never deleted. Body: `{purge?, dataset?}` —
         `purge` overrides the DPA policy (absent follows the terms); `dataset`
-        is the tombstone/audit reason tag (default `termination`). Returns a
-        TerminationCertificate. Admin + audited (kind 'client').
+        is the tombstone/audit reason tag (default `termination`). Refused with
+        409 `client_domain_shared`, and nothing changed, while another active
+        client uses the domain or when the domain is `global`: a record names its
+        domain, not its client. Returns a TerminationCertificate. Admin + audited
+        (kind 'client').
       parameters:
         - in: path
           name: name
@@ -3787,7 +3790,9 @@ paths:
         "404":
           description: No client with this name
         "409":
-          description: Client is not active (archived)
+          description: >
+            Client is not active (archived), or its domain is not its own
+            (`client_domain_shared`)
   /clients/{name}/proposals:
     get:
       summary: The supervisor QA queue for a client (v1.27.8)
