@@ -218,7 +218,7 @@ pub async fn post_breach_event(
     let pushed = tokio::task::spawn_blocking(move || -> Result<bool, HandlerError> {
         let mut conn = pool_for.get().map_err(HandlerError::db_down)?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(e.to_string()))?;
         let ok =
             crate::breach::add_event(&tx, id, &et_for, jur_for.as_deref(), &body_for, &by, now)?;
@@ -264,7 +264,7 @@ pub async fn close_breach(
             // Returns (closed_at) when the breach was found (was it newly closed?).
             let mut conn = pool_for.get().map_err(HandlerError::db_down)?;
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| HandlerError::internal(e.to_string()))?;
             let row = crate::breach::close(&tx, id, now, &by)?;
             tx.commit()

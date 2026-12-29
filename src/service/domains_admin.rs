@@ -690,7 +690,7 @@ pub(crate) fn relabel_chunks(
 
     // One tx: relabel only rows currently in a different domain.
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| DomainAdminError::Database(format!("tx begin failed: {e}")))?;
     // Moving a row between domains is a GOVERNANCE act: the governance
     // tuple (owner, access_scope, domain) changes, so its hash must be

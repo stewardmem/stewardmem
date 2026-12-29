@@ -47,7 +47,7 @@ pub async fn forget(
     let outcome = tokio::task::spawn_blocking(move || -> Result<ForgetOutcome, HandlerError> {
         let mut conn = pool.get().map_err(HandlerError::db_down)?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("transaction failed: {e}")))?;
 
         // A held id is frozen against every erasure; refuse in-transaction so

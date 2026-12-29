@@ -206,7 +206,7 @@ pub async fn apply(
         let mut superseded = None;
         let mut rejected: Vec<String> = Vec::new();
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| HandlerError::internal(format!("tx failed: {e}")))?;
         for l in &links {
             // `supersedes` is the only kind that expires

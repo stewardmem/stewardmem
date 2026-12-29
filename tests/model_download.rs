@@ -254,19 +254,44 @@ fn a_model_that_is_whole_on_disk_loads_with_and_without_the_switch() {
     }
 }
 
-/// SQLite does not wait for the write lock on behalf of a transaction that has
-/// already read, so a save has to ask for the lock before its first read.
-#[test]
-fn a_save_waits_for_a_write_that_is_under_way() {
+/// A kernel whose model is on disk, and a second connection to its store.
+fn beside_another_writer() -> (tempfile::TempDir, Host, Kernel, rusqlite::Connection) {
     let scratch = tempfile::tempdir().expect("scratch");
     on_disk(scratch.path(), &FILES);
     let host = Host::new();
     let kernel = Kernel::start(scratch.path(), &host, Some("off"));
     assert_eq!(kernel.settled()["model_state"], "ready");
-    let mut other = rusqlite::Connection::open(scratch.path().join("brain.db")).expect("the store");
+    let other = rusqlite::Connection::open(scratch.path().join("brain.db")).expect("the store");
     other
         .execute_batch("PRAGMA busy_timeout=5000; CREATE TABLE another_writer (at INTEGER)")
         .expect("a table of its own");
+    (scratch, host, kernel, other)
+}
+
+/// The answer to a request that comes in while the other connection writes.
+fn told_during_a_write(
+    other: &mut rusqlite::Connection,
+    ask: impl FnOnce() -> Option<String> + Send,
+) -> String {
+    let writing = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("the write lock");
+    writing
+        .execute("INSERT INTO another_writer VALUES (1)", [])
+        .expect("a write");
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(ask);
+        std::thread::sleep(Duration::from_millis(600));
+        writing.commit().expect("the other write lands");
+        asked.join().expect("asked").expect("an answer")
+    })
+}
+
+/// SQLite does not wait for the write lock on behalf of a transaction that has
+/// already read, so a save has to ask for the lock before its first read.
+#[test]
+fn a_save_waits_for_a_write_that_is_under_way() {
+    let (_scratch, _host, kernel, mut other) = beside_another_writer();
     let ways = [
         ("/ingest", RECORD),
         ("/ingest/proposal", RECORD),
@@ -274,21 +299,198 @@ fn a_save_waits_for_a_write_that_is_under_way() {
     ];
     let mut told = Vec::new();
     for (path, body) in ways {
-        let writing = other
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .expect("the write lock");
-        writing
-            .execute("INSERT INTO another_writer VALUES (1)", [])
-            .expect("a write");
-        let saved = std::thread::scope(|scope| {
-            let save = scope.spawn(|| kernel.ask("POST", path, body));
-            std::thread::sleep(Duration::from_millis(600));
-            writing.commit().expect("the other write lands");
-            save.join().expect("asked").expect("an answer")
-        });
+        let saved = told_during_a_write(&mut other, || kernel.ask("POST", path, body));
         told.push((path, status_of(&saved) / 100));
     }
     assert_eq!(told, ways.map(|(path, _)| (path, 2)));
+}
+
+/// The JSON of an answer that has to be a success.
+fn done(kernel: &Kernel, path: &str, body: serde_json::Value) -> serde_json::Value {
+    let told = kernel
+        .ask("POST", path, &body.to_string())
+        .expect("an answer");
+    assert_eq!(status_of(&told) / 100, 2, "{path} {told}");
+    let body = told.split_once("\r\n\r\n").expect("a body").1;
+    serde_json::from_str(body).expect("json")
+}
+
+/// The same law for every change that first reads what it is about to change.
+#[test]
+fn a_change_waits_for_a_write_that_is_under_way() {
+    use serde_json::json;
+    let (_scratch, _host, kernel, mut other) = beside_another_writer();
+    let post = |path: &str, body| done(&kernel, path, body);
+    let saved = |text: &str, domain: &str| {
+        let record =
+            json!({"title": text, "content": format!("{text}, in full"), "domain": domain});
+        let id = post("/ingest", record)["id"].as_i64();
+        id.expect("the id of a record")
+    };
+    let sourced = |text: &str| {
+        let told = kernel.ask("POST", "/ingest/memory", text).expect("told");
+        assert!(told.contains("\"entries_added\":1"), "{told}");
+        let newest = "SELECT MAX(id) FROM sources";
+        let id: Option<i64> = other.query_row(newest, [], |row| row.get(0)).expect("read");
+        id.expect("the id of a source")
+    };
+    let source = sourced("a memory whose source is deleted");
+    sourced("a memory whose source is gone from the listing");
+    let [forgotten, purged, hidden, erased] =
+        ["forgotten", "purged", "hidden", "erased"].map(|text| saved(text, "global"));
+    let [held, freed, winner, loser, moved, hers] =
+        ["held", "freed", "winner", "loser", "moved", "hers"].map(|text| saved(text, "global"));
+    saved("deleted with its domain", "attic");
+    other
+        .execute("UPDATE knowledge SET owner = 'ana' WHERE id = ?1", [hers])
+        .expect("a record of somebody else");
+    let hold = post("/legal-hold", json!({"ids": [freed], "reason": "a case"}));
+    let hold = &hold["hold_ids"][0];
+    let breach = json!({"scope": "a", "description": "b", "severity": "low"});
+    let breach = &post("/breach", breach)["breach_id"];
+    let client = |name| json!({"name": name, "domain": name, "jurisdiction": "eu"});
+    post("/clients", client("leaving"));
+    let run = json!({"domain": "global", "kind": "case", "state_json": "{}"});
+    let run = &post("/workflow/runs", run)["run_id"];
+
+    // A preview of an erasure writes nothing, so it waits for nobody.
+    other.execute_batch("BEGIN IMMEDIATE").expect("the lock");
+    let preview = json!({"subject": "ana", "action": "purge", "dry_run": true});
+    assert_eq!(post("/dsar", preview)["footprint"]["roots"], 1);
+    other
+        .execute_batch("COMMIT")
+        .expect("the other write lands");
+
+    let link = json!({"from_chunk": winner, "to_chunk": loser, "kind": "supersedes"});
+    let ways = [
+        ("DELETE", format!("/memory/{forgotten}"), json!({})),
+        ("DELETE", format!("/sources/{source}"), json!({})),
+        (
+            "POST",
+            "/sources/reconcile".into(),
+            json!({"kind": "manual", "allow_empty": true}),
+        ),
+        ("POST", "/purge".into(), json!({"ids": [purged]})),
+        (
+            "POST",
+            "/dsar".into(),
+            json!({"subject": "ana", "action": "purge"}),
+        ),
+        (
+            "POST",
+            "/ump/forget".into(),
+            json!({"id": hidden.to_string()}),
+        ),
+        (
+            "POST",
+            "/ump/forget".into(),
+            json!({"id": erased.to_string(), "hard": true}),
+        ),
+        (
+            "POST",
+            "/legal-hold".into(),
+            json!({"ids": [held], "reason": "a case"}),
+        ),
+        ("POST", format!("/legal-hold/{hold}/release"), json!({})),
+        (
+            "POST",
+            "/consolidate/apply".into(),
+            json!({"links": [link]}),
+        ),
+        (
+            "POST",
+            "/domains/move?confirm=global".into(),
+            json!({"ids": [moved], "to": "cellar"}),
+        ),
+        ("DELETE", "/domains/attic?confirm=attic".into(), json!({})),
+        (
+            "POST",
+            format!("/breach/{breach}/event"),
+            json!({"event_type": "note", "body": "seen"}),
+        ),
+        ("POST", format!("/breach/{breach}/close"), json!({})),
+        (
+            "POST",
+            format!("/workflow/runs/{run}/steering"),
+            json!({"message": "look at the pump first"}),
+        ),
+        ("POST", "/clients".into(), client("joining")),
+        (
+            "POST",
+            "/clients/leaving/end".into(),
+            json!({"purge": true}),
+        ),
+    ];
+    let mut refused = Vec::new();
+    for (method, path, body) in &ways {
+        let body = body.to_string();
+        let told = told_during_a_write(&mut other, || kernel.ask(method, path, &body));
+        let landed = !path.ends_with("/apply") || told.contains("\"recorded\":1");
+        if status_of(&told) / 100 != 2 || !landed {
+            refused.push(format!("{method} {path}: {told}"));
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n\n"));
+}
+
+/// A revision saves the new text and then retires the old one. The other write
+/// starts between the two: after the save's last write, the centroid, and while
+/// the revision reads the holds. There are many, so that read takes a while.
+#[test]
+fn a_revision_waits_for_a_write_that_starts_after_its_save() {
+    let (_scratch, _host, kernel, other) = beside_another_writer();
+    let old = done(
+        &kernel,
+        "/ingest",
+        serde_json::from_str(RECORD).expect("json"),
+    )["id"]
+        .clone();
+    other
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300000)
+             INSERT INTO legal_holds(knowledge_id, reason, held_at) SELECT -i, 'a case', 1 FROM n",
+        )
+        .expect("many holds");
+    let saved = || -> bool {
+        let counted = "SELECT count = 2 FROM domain_centroids WHERE domain = 'global'";
+        other
+            .query_row(counted, [], |row| row.get(0))
+            .expect("read")
+    };
+    assert!(!saved());
+    other.busy_timeout(Duration::ZERO).expect("no waiting");
+    let patch = serde_json::json!({
+        "id": old.to_string(),
+        "patch": {"body": {"text": "hello world, a second text"}},
+    })
+    .to_string();
+    let told = std::thread::scope(|scope| {
+        let revise = scope.spawn(|| kernel.ask("POST", "/ump/revise", &patch));
+        let writing = loop {
+            if saved() && other.execute_batch("BEGIN IMMEDIATE").is_ok() {
+                break true;
+            }
+            if revise.is_finished() {
+                break false;
+            }
+        };
+        if writing {
+            std::thread::sleep(Duration::from_millis(600));
+            other
+                .execute_batch("COMMIT")
+                .expect("the other write lands");
+        }
+        revise.join().expect("asked").expect("an answer")
+    });
+    assert_eq!(status_of(&told) / 100, 2, "{told}");
+    let retired: bool = other
+        .query_row(
+            "SELECT valid_to IS NOT NULL FROM knowledge WHERE id = ?1",
+            [old.as_i64()],
+            |row| row.get(0),
+        )
+        .expect("read");
+    assert!(retired, "{told}");
 }
 
 #[test]

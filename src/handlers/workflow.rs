@@ -179,8 +179,9 @@ pub async fn post_steering(
         let mut conn = pool.get().map_err(|e| format!("{e}"))?;
         // The cap and the enqueue commit atomically: drop-oldest + enqueue in
         // one tx on one connection so the inbox bound can never race past 100.
-        let tx = conn.transaction().map_err(|e| format!("{e}"))?;
-        crate::workflow::outbox::enqueue_steering_tx(&tx, id, &domain, &payload, &actor)?;
+        let mut tx =
+            crate::workflow::tx::WorkflowTx::begin(&mut conn).map_err(|e| format!("{e}"))?;
+        crate::workflow::outbox::enqueue_steering_tx(tx.tx(), id, &domain, &payload, &actor)?;
         tx.commit().map_err(|e| format!("{e}"))?;
         Ok(())
     })

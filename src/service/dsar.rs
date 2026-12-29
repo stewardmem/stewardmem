@@ -922,7 +922,14 @@ pub fn run_pool(
     } else {
         "logical (secure_delete off; WAL/freelist/backup copies, audit-chain rows and log files may persist)".to_string()
     };
-    let tx = conn.transaction()?;
+    // SQLite does not wait for the write lock on behalf of a transaction that
+    // has already read, so a run that writes asks for it first. A preview
+    // writes nothing.
+    let tx = conn.transaction_with_behavior(if dry_run {
+        rusqlite::TransactionBehavior::Deferred
+    } else {
+        rusqlite::TransactionBehavior::Immediate
+    })?;
 
     // 1. Locate: the subject's chunks + transitive derived_from descendants.
     let (roots, derived) = dsar_locate(&tx, subject)?;
