@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -11,6 +11,8 @@ use base64::Engine as _;
 
 #[path = "common/bundled_kernel.rs"]
 mod bundled_kernel;
+#[path = "common/own_port.rs"]
+mod own_port;
 
 const NAMED: &str = r#"BRAIN_PARENT_PID=$$ "$KERNEL" >/dev/null 2>&1 & echo $!; wait"#;
 const UNNAMED: &str = r#""$KERNEL" >/dev/null 2>&1 & echo $!; wait"#;
@@ -36,10 +38,7 @@ struct Started {
 impl Started {
     fn new(script: &str, converter: Option<&str>) -> Self {
         let root = tempfile::tempdir().expect("scratch");
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|free| free.local_addr())
-            .expect("a free port")
-            .port();
+        let port = own_port::own_port();
         let mut kernel = bundled_kernel::bundled_kernel();
         kernel
             .env("HOME", root.path().join("home"))

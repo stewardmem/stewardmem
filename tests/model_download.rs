@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 #[path = "common/bundled_kernel.rs"]
 mod bundled_kernel;
+#[path = "common/own_port.rs"]
+mod own_port;
 
 const FILES: [&str; 3] = ["config.json", "tokenizer.json", "model.safetensors"];
 const NAMED: &str = "model_download_not_allowed";
@@ -60,7 +62,7 @@ impl Drop for Host {
 }
 
 struct Kernel {
-    child: Child,
+    child: Mutex<Child>,
     port: u16,
 }
 
@@ -70,10 +72,7 @@ impl Kernel {
     }
 
     fn start_with(root: &Path, host: &Host, switch: Option<&str>, hub: Option<&Path>) -> Self {
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|free| free.local_addr())
-            .expect("a free port")
-            .port();
+        let port = own_port::own_port();
         let mut command = bundled_kernel::bundled_kernel();
         command
             .env("HOME", root.join("home"))
@@ -89,7 +88,7 @@ impl Kernel {
         if let Some(hub) = hub {
             command.env("HF_HOME", hub);
         }
-        let child = command.spawn().expect("brain-server starts");
+        let child = Mutex::new(command.spawn().expect("brain-server starts"));
         Kernel { child, port }
     }
 
@@ -124,6 +123,8 @@ impl Kernel {
             }) {
                 return told;
             }
+            let left = self.child.lock().expect("child").try_wait().expect("asked");
+            assert_eq!(left, None, "the kernel left before it settled");
             assert!(Instant::now() < deadline, "the kernel never settled");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -132,8 +133,9 @@ impl Kernel {
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        self.child.kill().ok();
-        self.child.wait().ok();
+        let child = self.child.get_mut().expect("child");
+        child.kill().ok();
+        child.wait().ok();
     }
 }
 
