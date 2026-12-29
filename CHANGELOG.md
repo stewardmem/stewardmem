@@ -21,22 +21,24 @@ were when the round landed — not because the work is still unreleased.
   Ending a client on `global` did the same to every record saved without a
   domain.
 - **The change.** `POST /clients/{name}/end` answers 409 `client_domain_shared`
-  while another active client uses the domain, and always for a client on
-  `global`. The answer names the other clients. It holds for a purge and for a
-  return, and nothing is erased or archived. An archived client no longer
-  counts.
+  when another client uses the domain, and always for a client on `global`. The
+  answer names the other clients. It holds for a purge and for a return, and
+  nothing is erased or archived.
+- **Ended clients count too.** Ending a client with a return, or under a legal
+  hold, leaves records in its domain. A client registered there afterwards got
+  them in its own bundle, or had them erased as its own.
 - **Doing it anyway.** `confirm_domain` in the request, or `--confirm-domain` on
   `brain client end`, has to name the client's domain. The end then takes every
-  record in that domain, whoever it belongs to, and the other clients stay
-  active. The audit row covers the domain and the other clients. A name that is
-  not the client's domain answers 400 `confirm_domain_mismatch`.
-- **Still open.** Ending a client with a return leaves its records in the domain.
-  A client registered on that domain afterwards takes them along when it is ended
-  in turn, and nothing refuses that, because the first one is archived.
+  record in that domain, whoever it belongs to, and the other clients stay as
+  they are. The audit row covers the domain and the other clients. A name that
+  is not the client's domain answers 400 `confirm_domain_mismatch`.
+- **What it costs.** A client on a domain that another one used before always
+  needs `confirm_domain`, also when nothing was left there.
 - **The pins.** `a_client_is_not_ended_while_another_uses_its_domain`,
+  `a_client_is_not_ended_on_the_domain_of_one_that_was`,
   `a_client_on_global_is_not_ended` and
   `naming_the_domain_ends_a_client_that_shares_it`, each with a shared store and
-  with a store per domain. All three failed first. One more covers the flag.
+  with a store per domain. All four failed first. One more covers the flag.
 
 ## [1.29.57] — 2026-12-28 — Siri, Shortcuts and Spotlight, folders you pick yourself, and answers that say when memory does not back them
 
