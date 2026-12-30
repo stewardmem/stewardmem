@@ -13,6 +13,32 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-30 — no change without a log row when the log's key cannot be read
+
+- **The gap.** On a store with a keyed audit log, the server starts with a
+  warning when `audit-chain.key` cannot be read. It then took changes and left
+  no log row for them: a memory could be saved, approved or purged and the
+  answer said that it was done. Only `/audit/verify` showed that something was
+  wrong. The `brain` command already refused this; the server did not.
+- **The store.** While the key is missing, the server's connections may read
+  and copy the store but not change it. This holds for every route and for the
+  background jobs. One cleanup goes on: rows for sign-ins that have expired are
+  still removed, which never wrote a log row.
+- **The answer.** A request that needs write or admin permission gets
+  `503 audit_key_unavailable`, which says what to put back. A change on a path
+  that is also there to be read, such as a new agent card, answers with the
+  general error `500`.
+- **What goes on.** Search, recall and the other pages that only read answer
+  as before. The scoreboard does not: it escalates overdue cases before it
+  counts them, and now that is refused. The pages for models and for decision
+  evaluations already refused a read they cannot log. The server still updates
+  the store's layout when it starts, and still makes the safety copy before it.
+- **Not covered.** A key file that is deleted, not damaged: the server makes a
+  new key at the next start and goes on, and `/audit/verify` says false from
+  then on.
+- **Limit.** A search or a recall is answered while its own log row cannot be
+  written, as before.
+
 ## [1.29.58] — 2026-12-29 — a check on saved chats, and changes that wait their turn
 
 You can now check whether a saved chat was changed afterwards. Deleting,

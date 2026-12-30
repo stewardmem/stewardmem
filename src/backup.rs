@@ -216,8 +216,13 @@ pub fn vacuum_into(conn: &rusqlite::Connection, path: &Path) -> Result<()> {
         anyhow::bail!("NUL byte in VACUUM INTO path");
     }
     let lit = s.replace('\'', "''");
-    conn.execute_batch(&format!("VACUUM INTO '{lit}'"))
-        .with_context(|| format!("VACUUM INTO {path:?}"))
+    // The copy is a new file, so a connection that may not change its store
+    // (`pool.rs`) may still copy it.
+    let held: bool = conn.pragma_query_value(None, "query_only", |row| row.get(0))?;
+    conn.pragma_update(None, "query_only", false)?;
+    let copied = conn.execute_batch(&format!("VACUUM INTO '{lit}'"));
+    conn.pragma_update(None, "query_only", held)?;
+    copied.with_context(|| format!("VACUUM INTO {path:?}"))
 }
 
 /// Create a file that cannot clobber a pre-planted path (`create_new`, so a

@@ -64,7 +64,8 @@ pub fn run_migration_with_store_dim(
          PRAGMA cache_size=-64000; \
          PRAGMA temp_store=MEMORY; \
          PRAGMA mmap_size={mmap_bytes}; \
-         PRAGMA busy_timeout=5000;"
+         PRAGMA busy_timeout=5000; \
+         PRAGMA query_only=OFF;"
     );
     db.execute_batch(&pragmas)?;
 

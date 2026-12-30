@@ -94,7 +94,13 @@ impl ManageConnection for SqliteConnectionManager {
         if conn.quarantined || !conn.is_autocommit() {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        self.0.is_valid(&mut conn.connection)
+        self.0.is_valid(&mut conn.connection)?;
+        // Most writes ignore a log row that was refused and commit all the
+        // same, so a store whose log can take no row takes no change either.
+        if crate::store_key::chain_lacks_its_key(&conn.connection) {
+            conn.connection.pragma_update(None, "query_only", true)?;
+        }
+        Ok(())
     }
 
     fn has_broken(&self, conn: &mut ManagedConnection) -> bool {
@@ -173,5 +179,44 @@ mod tests {
             failing.connect(),
             Err(rusqlite::Error::InvalidQuery)
         ));
+    }
+
+    #[test]
+    fn a_store_whose_log_lacks_its_key_is_read_and_copied_but_not_changed() {
+        let _no_key = crate::audit::key_gate_for_test();
+        let folder = tempfile::tempdir().expect("folder");
+        let pool = r2d2::Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::file(folder.path().join("a.db")))
+            .expect("pool");
+        let write = |n: i64| {
+            let conn = pool.get().expect("connection");
+            conn.execute("INSERT INTO durable VALUES(?1)", [n]).is_ok()
+        };
+        let epoch = |epoch: &str| {
+            let sql = format!("UPDATE schema_meta SET value='{epoch}'");
+            let other = Connection::open(folder.path().join("a.db")).expect("other");
+            other.execute_batch(&sql).expect("the epoch");
+        };
+        pool.get()
+            .expect("connection")
+            .execute_batch(
+                "CREATE TABLE durable(n);
+                 CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO schema_meta VALUES('audit_chain_epoch', 'sha7');",
+            )
+            .expect("schema");
+        assert!(write(1), "a log without a key takes rows, so writes go on");
+        epoch(crate::audit::EPOCH_HMAC);
+        assert!(!write(2), "a keyed log without its key");
+
+        let copy = folder.path().join("copy.db");
+        let conn = pool.get().expect("connection");
+        crate::backup::vacuum_into(&conn, &copy).expect("a copy");
+        for store in [&*conn, &Connection::open(&copy).expect("the copy")] {
+            let kept = store.query_row("SELECT sum(n) FROM durable", [], |r| r.get::<_, i64>(0));
+            assert_eq!(kept.expect("a read"), 1);
+        }
+        assert!(conn.execute("DELETE FROM durable", []).is_err());
     }
 }

@@ -11,6 +11,10 @@ info:
     UMP capability tokens (v1.17.3 M5, spec §5.2) are accepted as
     `Authorization: Bearer` on `/ump/*` + `/export` (signature/expiry at the
     middleware, verbs × scope per handler; `audit` surfaces deny tokens).
+    While the audit log's key cannot be read, a request that would change the
+    store is refused, with `503 audit_key_unavailable` where the path needs
+    write or admin permission. Reading goes on, except where a read is itself
+    saved or must be logged.
   version: 1.29.58
   x-api-version: "1.29.58"
 servers:
