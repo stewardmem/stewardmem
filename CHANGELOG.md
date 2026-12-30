@@ -13,6 +13,38 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [Unreleased] — 2026-12-30 — fewer false marks on sentences your memory holds
+
+The app marked sentences as "unsupported" that were in your memory. This showed
+most with the local model, which does not say where a sentence comes from, so
+the server has to look each one up.
+
+### Release notes
+
+**Bug fixes**
+
+- **What memory says after a sentence no longer counts against it, unless it
+  takes the sentence back.** If memory goes on with "more than", "before" or, after a
+  comma, "which can", the sentence before it is no longer marked. A "not", "may" or
+  "if" further on still marks it.
+- **A short sentence can be found too.** A sentence of four or five words was
+  almost never found for the local model. It is now, when a sentence in your
+  memory begins with exactly those words. An opening "It" or a heading that repeats
+  the sentence is left aside.
+
+**Changed**
+
+- **The mark says what was checked.** It read "unsupported". It now reads "not
+  found word for word", in all five languages. A marked sentence can still be
+  true: the server compares words, not meaning.
+
+**Known limits**
+
+- A sentence in other words than your memory uses is still marked. One added
+  word can be enough.
+- The server does not check what an opening "It" stands for.
+- A sentence that swaps who did what can still read as backed.
+
 ## [1.29.58] — 2026-12-29 — a check on saved chats, and changes that wait their turn
 
 You can now check whether a saved chat was changed afterwards. Deleting,

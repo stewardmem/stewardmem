@@ -593,7 +593,7 @@
   "chat.coding.unreadable": "La réponse du serveur n’a pas pu être lue. Vérifiez les fichiers avant de réessayer.",
   "chat.support.counts": "{quoted} citées · {paraphrase} paraphrasées",
   "chat.support.counts_words": "{quoted} citées · {words} avec les mots de la mémoire · {paraphrase} paraphrasées",
-  "chat.answer.unsupported_chip": "sans source",
+  "chat.answer.unsupported_chip": "non trouvé mot pour mot",
   "chat.claims.verbatim_from": "servi tel quel depuis : {titles}",
   "chat.claims.record_count": "{count} affirmations · {titles}",
   "chat.claims.expand": "afficher le registre des affirmations",

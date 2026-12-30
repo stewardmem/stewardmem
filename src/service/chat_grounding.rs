@@ -1,4 +1,6 @@
-use super::chat_support::{holds_words, normalize_claim_span, shares_a_span, split_sentences};
+use super::chat_support::{
+    holds_words, normalize_claim_span, shares_a_span, split_sentences, strip_cite_markers,
+};
 use std::collections::BTreeSet;
 
 pub const CAPTURE_PREFIX: &str = "Unanswered chat question (abstention capture for human review): ";
@@ -261,6 +263,20 @@ const QUALIFIER_STEMS: &[&str] = &[
 
 const CLAUSE_JOINS: &[&str] = &["and", "en", "und", "et", "y"];
 
+const ABILITIES: &[&str] = &[
+    "can", "kan", "kunnen", "kann", "können", "peut", "peuvent", "puede", "pueden",
+];
+
+const OPENERS: &[&str] = &[
+    "the", "a", "an", "it", "this", "these", "those", "they", "de", "het", "een", "dit", "deze",
+    "ze", "zij", "der", "die", "das", "ein", "eine", "es", "sie", "dies", "diese", "le", "la",
+    "les", "un", "une", "il", "elle", "ils", "elles", "ce", "ces", "cela", "el", "los", "las",
+    "una", "esto", "estos", "estas",
+];
+
+const MIN_SHORT_WORDS: usize = 4;
+const MIN_SHORT_TERMS: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WordMatch {
     Apart,
@@ -293,6 +309,26 @@ impl Said {
             turns,
             negated,
         }
+    }
+
+    /// A memory sentence as far as a claim uses it. When the claim ends on a
+    /// word the sentence goes on from, a comparison in the rest ("more than
+    /// PRT did") is left out, and so is what something can do after a comma
+    /// (", which can help"). A "not", "may" or "if" in the rest still counts:
+    /// it can take the claim back.
+    fn as_used_by(claim: &str, lead: &str, sentence: &str) -> Self {
+        let mut held = Self::of(&format!("{lead} {sentence}"));
+        let used = used_part(claim, sentence);
+        if used.len() < sentence.len() {
+            let main = Self::of(&format!("{lead} {used}"));
+            if used.trim_end().ends_with(',') {
+                held.hedges.retain(|word| {
+                    main.hedges.contains(word) || !ABILITIES.contains(&word.as_str())
+                });
+            }
+            held.turns = main.turns;
+        }
+        held
     }
 
     fn subject(&self) -> BTreeSet<&String> {
@@ -338,42 +374,120 @@ fn qualifies(word: &str) -> bool {
 }
 
 pub fn match_words(claim: &str, hit: &str) -> WordMatch {
+    let claim = &strip_cite_markers(claim);
     let said = Said::of(within_cap(claim));
     passages(within_cap(hit))
         .iter()
-        .map(|(lead, sentence)| said.found_in(&Said::of(&format!("{lead} {sentence}"))))
+        .map(
+            |(lead, sentence)| match said.found_in(&Said::of(&format!("{lead} {sentence}"))) {
+                WordMatch::Turned => said
+                    .found_in(&Said::as_used_by(claim, lead, sentence))
+                    .max(WordMatch::Turned),
+                found => found,
+            },
+        )
         .max()
         .unwrap_or(WordMatch::Apart)
 }
 
+struct Clause {
+    lead: String,
+    text: String,
+    said: Said,
+    key: String,
+}
+
+fn read_clauses(text: &str) -> Vec<Clause> {
+    let mut out = Vec::new();
+    for (lead, sentence) in passages(text) {
+        for clause in clauses(&sentence) {
+            let whole = format!("{lead} {clause}");
+            out.push(Clause {
+                lead: lead.clone(),
+                text: clause.to_owned(),
+                said: Said::of(&whole),
+                key: normalize_claim_span(&whole),
+            });
+        }
+    }
+    out
+}
+
 pub fn keeps_the_sense(quote: &str, hit: &str) -> bool {
-    let read = |text: &str| -> Vec<(Said, String)> {
-        passages(text)
-            .iter()
-            .flat_map(|(lead, sentence)| {
-                clauses(sentence)
-                    .into_iter()
-                    .map(move |clause| format!("{lead} {clause}"))
-            })
-            .map(|clause| (Said::of(&clause), normalize_claim_span(&clause)))
-            .collect()
-    };
-    let held = read(hit);
-    read(quote).into_iter().all(|(said, key)| {
-        let most = held.iter().map(|(one, _)| said.shares(one)).max();
-        let about = 2 * most.unwrap_or(0) > said.subject().len() || shares_a_span(&key, hit);
+    let held = read_clauses(hit);
+    read_clauses(quote).into_iter().all(|part| {
+        let said = &part.said;
+        let most = held.iter().map(|one| said.shares(&one.said)).max();
+        let about = 2 * most.unwrap_or(0) > said.subject().len() || shares_a_span(&part.key, hit);
         !about
             || held
                 .iter()
-                .filter(|(one, _)| Some(said.shares(one)) == most)
-                .any(|(one, text)| {
-                    if holds_words(text, &key) {
-                        said.stands_as(one)
-                    } else {
-                        said.agrees(one)
-                    }
+                .filter(|one| Some(said.shares(&one.said)) == most)
+                .any(|one| {
+                    let whole = holds_words(&one.key, &part.key);
+                    let same = |held: &Said| {
+                        if whole {
+                            said.stands_as(held)
+                        } else {
+                            said.agrees(held)
+                        }
+                    };
+                    same(&one.said) || same(&Said::as_used_by(&part.text, &one.lead, &one.text))
                 })
     })
+}
+
+/// The part of a memory sentence up to the last word a claim shares with it,
+/// or the whole sentence when the claim goes on in words of its own.
+fn used_part<'a>(claim: &str, sentence: &'a str) -> &'a str {
+    let said = content_terms(claim);
+    let (mut at, mut end) = (0, 0);
+    for word in sentence.split_inclusive(char::is_whitespace) {
+        at += word.len();
+        if !said.is_disjoint(&content_terms(word)) {
+            end = at;
+        }
+    }
+    let last = |text: &str| {
+        let key = normalize_claim_span(text);
+        key.rsplit(' ').next().map(|w| without_plural(w.to_owned()))
+    };
+    let used = &sentence[..end];
+    if last(used) == last(claim) {
+        used
+    } else {
+        sentence
+    }
+}
+
+/// Whether a sentence of fewer than `span` words, too short for the span law,
+/// opens a memory sentence word for word. An opening "It" or "The" is passed over, and so is a label
+/// that only repeats the sentence ("Young roots: it feeds the young roots").
+/// Memory's own opening words count, so "Some say Q9 helps" does not
+/// open with "Q9 helps". Whether the sense is kept is the caller's question.
+pub fn opens_a_sentence(short: &str, hit: &str, span: usize) -> bool {
+    let entry = list_entry(short).unwrap_or(short);
+    let body = match entry.split_once(':') {
+        Some((label, body)) if content_terms(label).is_subset(&content_terms(body)) => body,
+        _ => entry,
+    };
+    let said = without_opener(body);
+    let sense = Said::of(&said);
+    (MIN_SHORT_WORDS..span).contains(&said.split(' ').count())
+        && sense.terms.len() + usize::from(sense.negated) >= MIN_SHORT_TERMS
+        && passages(within_cap(hit)).iter().any(|(_, sentence)| {
+            without_opener(sentence)
+                .strip_prefix(&said)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+}
+
+fn without_opener(text: &str) -> String {
+    let key = normalize_claim_span(text);
+    match key.split_once(' ') {
+        Some((first, rest)) if OPENERS.contains(&first) => rest.to_owned(),
+        _ => key,
+    }
 }
 
 fn clauses(sentence: &str) -> Vec<&str> {

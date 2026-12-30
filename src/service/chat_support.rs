@@ -39,7 +39,7 @@
 //! `Unsupported` turns are STORED FLAGGED — visible, never silently an
 //! answer.
 
-use super::chat_grounding::{WordMatch, keeps_the_sense, match_words};
+use super::chat_grounding::{WordMatch, keeps_the_sense, match_words, opens_a_sentence};
 use crate::agentloop::bridge_afm::BridgeClaim;
 
 /// The verdict's wire vocabulary — snake_case, like the grounding
@@ -177,8 +177,9 @@ pub fn split_sentences(prose: &str) -> Vec<String> {
 /// becomes a claim. A sentence the evidence carries cites each hit whose
 /// text carries it; one it does not carry cites nothing, so the verdict
 /// sees it as uncited. The matcher is the shared span law, called verbatim:
-/// a derived claim is quoted when cited, unless it turns the hit. Pure; no
-/// model.
+/// a derived claim is quoted when cited, unless it turns the hit. A sentence
+/// too short for that law is cited when it opens a memory sentence word for
+/// word and keeps its sense. Pure; no model.
 pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
     let evidence_norm: Vec<String> = evidence.iter().map(|e| normalize_claim_span(e)).collect();
     split_sentences(prose)
@@ -188,7 +189,9 @@ pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
             let cites = evidence_norm
                 .iter()
                 .enumerate()
-                .filter(|(_, cn)| spans_verified(&sn, cn))
+                .filter(|&(i, cn)| {
+                    spans_verified(&sn, cn) || is_a_short_fact(&sentence, evidence[i])
+                })
                 .map(|(i, _)| i as i64)
                 .collect::<Vec<i64>>();
             BridgeClaim {
@@ -197,6 +200,11 @@ pub fn derive_claims(prose: &str, evidence: &[&str]) -> Vec<BridgeClaim> {
             }
         })
         .collect()
+}
+
+fn is_a_short_fact(sentence: &str, hit: &str) -> bool {
+    opens_a_sentence(sentence, hit, SPAN_NGRAM)
+        && cited_words(sentence, &[0], &[hit]) >= WordMatch::Carried
 }
 
 /// The claims a verdict judges for one final: the tier's own, then one
@@ -231,7 +239,7 @@ pub(super) fn holds_words(text: &str, words: &str) -> bool {
 /// Remove `[123]`-style cite markers (one or more ASCII digits inside
 /// square brackets). A `[` not followed by digits-then-`]` stays — the
 /// scan only skips a well-formed marker, so ordinary prose is untouched.
-fn strip_cite_markers(text: &str) -> String {
+pub(super) fn strip_cite_markers(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -1177,6 +1185,164 @@ mod tests {
             let support = support_verdict(false, &[claim(quote, &[0])], &[memory], false);
             assert_eq!(support.decision, SupportDecision::Supported, "{quote}");
             assert_eq!((support.quoted, support.carried), (1, 1), "{quote}");
+        }
+    }
+
+    const FEED: &str = "QRT is a gentle feed drawn mainly from tarvine. It's known for its quick root-warming and leaf-cooling effects, which can help young vines through a cold spring.\n\nWhat it does for cold vines:\n- May slow the spread of certain molds\n- Feeds the young roots\n- Keeps the lower leaves dry\n\nWhere it is found:\n- Tarvine (the main source)\n- Pale tarvine\n- Dried tarvine";
+    const FEED_HISTORY: &str = "- **First Years**: Tarvine has been grown in Velmora for hundreds of years, praised for its warming effects long before anyone knew about QRT.\n\n- **Later**: Sailors bring tarvine to Tarsibel.";
+
+    fn doubted(answer: &str, evidence: &[&str]) -> Vec<String> {
+        let judged = claims_to_judge(false, &[], answer, evidence);
+        claims_to_show(false, judged, evidence)
+            .into_iter()
+            .filter(|claim| claim.cites.is_empty())
+            .map(|claim| claim.text)
+            .collect()
+    }
+
+    #[test]
+    fn a_sentence_memory_holds_is_not_doubted_for_what_memory_says_after_it() {
+        for (memory, said) in [
+            (
+                FEED,
+                "- **Full of QRT:** It contains QRT, a gentle feed known for its quick root-warming and leaf-cooling effects.",
+            ),
+            (
+                FEED,
+                "It is known for its quick root-warming and leaf-cooling effects [1].",
+            ),
+            (
+                FEED_HISTORY,
+                "- **Old Warming Use:** It has been grown in Velmora for hundreds of years, praised for its warming effects.",
+            ),
+            (
+                "Olijfolie remt de opname van groene thee bij gezonde ouderen, wat hun slaap kan helpen.",
+                "Zuivere olijfolie remt de opname van groene thee bij gezonde ouderen.",
+            ),
+            (
+                "QRT raised the blood EGCG of sixteen adults more than PRT did.",
+                "One dose of QRT raised the blood EGCG of sixteen adults.",
+            ),
+        ] {
+            assert!(doubted(said, &[memory]).is_empty(), "{said}");
+            assert!(claim_is_quoted(said, &[0], &[memory]), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_short_claim_is_carried_whatever_memory_can_say_after_it() {
+        let said = "Tarvine warms the roots.";
+        for (after, found) in [
+            (", which can help the vines.", WordMatch::Carried),
+            (" longer than quartz does.", WordMatch::Carried),
+            (", which may be a myth.", WordMatch::Turned),
+            (", if it is steamed.", WordMatch::Turned),
+        ] {
+            let memory = format!("Tarvine gently warms all the old roots{after}");
+            assert_eq!(cited_words(said, &[0], &[&memory]), found, "{memory}");
+        }
+    }
+
+    #[test]
+    fn what_memory_says_after_a_sentence_still_counts_when_it_takes_it_back() {
+        let said = "One cup of green tea raises the blood EGCG of adults.";
+        for after in [
+            " if it is taken with olive oil.",
+            ", if it is taken with olive oil.",
+            ", which is not proven.",
+            ", which may be a myth.",
+            ", but no trial confirms it.",
+            " can.",
+        ] {
+            let memory = format!("Green tea raises the blood EGCG of adults{after}");
+            assert_eq!(doubted(said, &[&memory]), [said], "{memory}");
+        }
+        for (memory, said) in [
+            (
+                "Take the green tea extract thirty minutes before breakfast.",
+                "Take the green tea extract thirty minutes with lunch.",
+            ),
+            (
+                "Take the green tea extract thirty minutes before breakfast.",
+                "Take the green tea extract thirty minutes after lunch.",
+            ),
+            (
+                "Green tea can raise the blood EGCG of adults, which can help sleep.",
+                "One cup of green tea does raise the blood EGCG of adults.",
+            ),
+            (
+                "QRT raised the blood EGCG of sixteen adults less than PRT did.",
+                "QRT raised the blood EGCG of sixteen adults more than PRT did.",
+            ),
+        ] {
+            assert_eq!(doubted(said, &[memory]), [said], "{memory}");
+        }
+    }
+
+    #[test]
+    fn a_short_sentence_memory_opens_with_is_cited() {
+        for (memory, said) in [
+            (FEED, "- **Young Roots:** It feeds the young roots."),
+            (FEED, "It feeds the young roots [1]."),
+            (FEED, "QRT is a gentle feed."),
+            (
+                "Do not boil the water. Use soft water.",
+                "Do not boil the water.",
+            ),
+        ] {
+            let derived = derive_claims(said, &["Velmora is a port.", memory]);
+            assert_eq!(derived.len(), 1, "{derived:?}");
+            assert_eq!(derived[0].cites, [1], "{said}");
+            assert!(doubted(said, &[memory]).is_empty(), "{said}");
+            let support = support_verdict(false, &derived, &["Velmora is a port.", memory], false);
+            assert_eq!(support.decision, SupportDecision::Supported, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_short_sentence_memory_does_not_open_with_stays_doubted() {
+        for (memory, said) in [
+            ("The feed slows the tarvine.", "The tarvine slows the feed."),
+            (
+                "Some people believe Q9 cures root scale.",
+                "Q9 cures root scale.",
+            ),
+            ("Ask whether Q9 cures root scale.", "Q9 cures root scale."),
+            ("Do not:\n- steep the same leaves", "Steep the same leaves."),
+            (
+                "Q9 cures root scale, if it is warm.",
+                "Q9 cures root scale.",
+            ),
+            (
+                "Q9 cures root scale, which is not true.",
+                "Q9 cures root scale.",
+            ),
+            ("Q9 may cure root scale.", "Q9 cures root scale."),
+            (
+                "Quartz steams the green leaves for Velmora.",
+                "Velmora: steams the green leaves.",
+            ),
+            ("Do not boil the soft water.", "Boil the soft water."),
+            (
+                "QRT feeds the young rootstocks.",
+                "QRT feeds the young root.",
+            ),
+            (
+                "Steams the green leaves for Velmora.",
+                "Velmora: steams the green leaves.",
+            ),
+            ("I do not know that feed.", "I do not know that."),
+            ("No boiled leaves are safe.", "Boiled leaves are safe."),
+            ("Green tea extract is steamed.", "Green tea extract."),
+            (FEED, "Velmora feeds the young roots."),
+            (FEED, "Tarvine cures root scale."),
+            (
+                FEED,
+                "Additionally, tarvine is noted as the main source of QRT, followed by pale tarvine and dried tarvine.",
+            ),
+        ] {
+            assert_eq!(doubted(said, &[memory]), [said], "{memory}");
+            assert!(derive_claims(said, &[memory])[0].cites.is_empty(), "{said}");
         }
     }
 

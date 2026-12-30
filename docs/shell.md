@@ -27,8 +27,9 @@ The conversation is the app. Each turn shows what the kernel did with it:
 - **The support verdict.** The kernel grades its own answer against its own
   citations (pure index arithmetic, no model in the gate) and shows one of
   five verdicts: **supported**, **partial**, **degraded**, **unsupported**,
-  or **abstained**. An unsupported answer renders dimmed with its chip, so you
-  see the honest state, never a confident guess.
+  or **abstained**. A sentence it does not find word for word in your memory
+  renders dimmed, with a chip that says so. That is not the same as false:
+  open the memory to compare.
 - **The tier badge.** The turn names the tier that served it:
   `deterministic` (the recall reader, zero model tokens), `on_device` (the
   on-device writer), or `mlx_native` (the local writer tier). A saved coding
