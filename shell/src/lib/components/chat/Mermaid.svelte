@@ -26,9 +26,9 @@
 	 *
 	 * ## LENGTH
 	 * A text over `MAX_SOURCE` characters is refused before mermaid sees it.
-	 * mermaid has the same limit, but reads the YAML header first, with a
-	 * reader whose memory grows by the square of its input
-	 * (GHSA-2xrw-5p2q-h55j, js-yaml 4.3.2 built into mermaid 12.3.0).
+	 * mermaid has the same limit, but reads the YAML header first, whatever
+	 * its length. What that reader may take for one key is bounded by
+	 * `patches/mermaid@12.3.0.patch` (GHSA-2xrw-5p2q-h55j).
 	 *
 	 * ## STREAMING
 	 * The parent passes `streaming: true` while the turn is still growing;

@@ -24,8 +24,7 @@ overrides:
   minimatch: 11.0.25
   # GHSA-2xrw-5p2q-h55j, fixed in 4.3.3. @redocly/openapi-core (under
   # openapi-typescript, development only) asks for exactly 4.3.2. This does not
-  # reach the copy built into mermaid's own files: Mermaid.svelte limits what
-  # that one reads.
+  # reach the copy built into mermaid's own files: see patchedDependencies.
   js-yaml: 4.3.3
   # mermaid 12.4.0 HELD OFF (2026-12-02, the dependency-update round). The
   # bump is in range but costs +72 KB gzipped across the lazy diagram chunk
@@ -36,6 +35,13 @@ overrides:
   # this override and re-base the R0_BASELINE in tests/chat-spine.test.ts
   # together.
   mermaid: 12.3.0
+
+# mermaid 12.3.0 carries js-yaml 4.3.2 inside its own files. The patch gives
+# that copy the bound on sequence keys js-yaml 4.3.3 has (GHSA-2xrw-5p2q-h55j),
+# function for function. Drop it with a mermaid that carries 4.3.3 or later;
+# tests/markdown-render.test.ts goes red if the bound is missing.
+patchedDependencies:
+  mermaid@12.3.0: patches/mermaid@12.3.0.patch
 
 # pnpm 12's build-script policy (scaffolded by pnpm itself at first
 # install). The enumerated allowlist IS the supply-chain posture: nothing

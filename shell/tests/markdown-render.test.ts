@@ -239,8 +239,7 @@ describe('the streaming law', () => {
 	});
 
 	// mermaid reads the YAML header of a diagram before it looks at the length
-	// of the text, and its YAML reader takes memory by the square of what it is
-	// given (GHSA-2xrw-5p2q-h55j), so the length is checked before mermaid.
+	// of the text, so the length is checked before mermaid.
 	it.each([
 		['50,000 characters are drawn', 50_000, 'mermaid-render', 1],
 		['one more is refused before mermaid reads it', 50_001, 'mermaid-error', 0]
@@ -264,6 +263,22 @@ describe('the streaming law', () => {
 		} finally {
 			parse.mockRestore();
 		}
+	});
+
+	// The same reader under the limit: one text of 50,000 characters could still
+	// take most of a gigabyte. patches/mermaid@12.3.0.patch gives mermaid's copy
+	// the bound js-yaml 4.3.3 has. Without it the key below is 1.2 billion
+	// characters, which no string can hold, so mermaid throws.
+	const wideKey = `s: &s "${'A'.repeat(60_000)}"\n? [${'*s,'.repeat(20_000)}]\n: 1\n`;
+	it.each([
+		['the header of a diagram', `---\n${wideKey}---\nflowchart TB\n  a --> b\n`],
+		['the settings of a node', `flowchart TB\n  a --> b\n  a@{\n${wideKey}}\n`]
+	])('mermaid bounds a key of repeated aliases in %s', async (_, source) => {
+		const outcome = await mermaid.parse(source).then(
+			() => 'read',
+			(error: unknown) => (error instanceof Error ? error.message.slice(0, 80) : 'refused')
+		);
+		expect(outcome).toBe('read');
 	});
 
 	it('streaming markdown re-parses as the text grows', async () => {

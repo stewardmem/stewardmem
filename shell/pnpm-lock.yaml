@@ -188,6 +188,9 @@ overrides:
   js-yaml: 4.3.3
   mermaid: 12.3.0
 
+patchedDependencies:
+  mermaid@12.3.0: cd56eea26856d82eaeab2ea5c38c3a0676e20214c51494ba5d66905f0c750494
+
 importers:
 
   .:
@@ -209,7 +212,7 @@ importers:
         version: 11.12.0
       mermaid:
         specifier: 12.3.0
-        version: 12.3.0
+        version: 12.3.0(patch_hash=cd56eea26856d82eaeab2ea5c38c3a0676e20214c51494ba5d66905f0c750494)
       openapi-fetch:
         specifier: ^0.17.0
         version: 0.17.0
@@ -4925,7 +4928,7 @@ snapshots:
     dependencies:
       '@types/mdast': 4.0.4
 
-  mermaid@12.3.0:
+  mermaid@12.3.0(patch_hash=cd56eea26856d82eaeab2ea5c38c3a0676e20214c51494ba5d66905f0c750494):
     dependencies:
       '@braintree/sanitize-url': 7.1.2
       '@iconify/utils': 3.1.7
