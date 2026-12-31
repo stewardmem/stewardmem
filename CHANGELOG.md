@@ -13,14 +13,18 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [Unreleased] — 2026-12-30 — no change without a log row, and fewer false marks
+## [1.29.59] — 2026-12-31 — no change without a log row, and fewer false marks
 
 When the key of the audit log could not be read, the server went on saving and
 deleting without a log row. It now refuses such changes until the key is back.
 
 The app marked sentences as "unsupported" that were in your memory. This showed
-most with the local model, which does not say where a sentence comes from, so
+most most with the local model, which does not say where a sentence comes from, so
 the server has to look each one up.
+
+**Before you upgrade.** The store keeps its format. A script that saves or
+deletes can now get the answer `503 audit_key_unavailable`; the notes below say
+when.
 
 ### Release notes
 
@@ -48,7 +52,7 @@ the server has to look each one up.
   found word for word", in all five languages. A marked sentence can still be
   true: the server compares words, not meaning.
 
-**Known limits**
+### Known limits
 
 - A sentence in other words than your memory uses is still marked. One added
   word can be enough.
@@ -56,6 +60,9 @@ the server has to look each one up.
 - A sentence that swaps who did what can still read as backed.
 - A key file that is deleted, not damaged, is replaced by a new key at the next
   start, and `/audit/verify` says false from then on.
+- With a store per domain, no other change can be made in the main store while a
+  client is being ended. It waits up to five seconds and is then refused.
+- The other limits listed under v1.29.58 still hold.
 
 ### The log key in detail
 
@@ -82,6 +89,30 @@ the server has to look each one up.
   then on.
 - **Limit.** A search or a recall is answered while its own log row cannot be
   written, as before.
+
+### Engineering record
+
+- **Wire.** No new path. A request that needs write or admin permission can
+  answer 503 `audit_key_unavailable`. `x-api-version` moves.
+- **Store.** Schema unchanged.
+- **Ending a client.** One write transaction on the register spans the question
+  whose domain it is, the erasure or return, and the archive. A domain with a
+  file of its own is erased in a transaction on that file, which commits first
+  while the register stays locked. Two tests failed on the old code: a client
+  registered while another ends keeps its records, and nobody registers while a
+  client with a store of its own is being ended.
+- **Dependencies.** `zbus` 5.19.2 and `zvariant` 5.15.2 (RUSTSEC-2026-0740,
+  RUSTSEC-2026-0741, Linux builds only) and `minimatch` 11.0.25
+  (GHSA-p9q2-3w37-w9wr, development only).
+- **The ranker canary is not owed.** `ort`, `fastembed`, `model2vec-rs` and
+  `rusqlite` did not move in `Cargo.lock`.
+
+Every commit in `v1.29.58..` this cut:
+
+- The log key: `f9403291`, merge `8160261b`.
+- False marks: `62303050`, merge `22ec4069`.
+- Ending a client: `3e5fb705`.
+- Dependencies and the test badge: `ce03656f`, `f775bf39`.
 
 ## [1.29.58] — 2026-12-29 — a check on saved chats, and changes that wait their turn
 

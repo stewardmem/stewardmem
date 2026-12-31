@@ -4,6 +4,35 @@ Per version, what changed for the person using StewardMem. The full record,
 with the engineering detail and every commit, is in
 [CHANGELOG.md](./CHANGELOG.md).
 
+## v1.29.59 (2026-12-31)
+
+No change without a log row, and fewer false marks.
+
+**Before you upgrade.** The store keeps its format. A script that saves or
+deletes can now get the answer `503 audit_key_unavailable`; see below.
+
+### Bug fixes
+
+- **No change without a log row.** While the key of the audit log cannot be
+  read, StewardMem answers questions but refuses to save, approve or delete. The
+  message says what to put back.
+- **Fewer false marks.** Sentences that are in your memory were marked as
+  "unsupported", mostly with the local model. Short sentences are found now, and
+  what memory says after a sentence counts against it only when it takes the
+  sentence back.
+- **Ending a client is one step.** A client registered on the same domain at
+  that very moment could lose its records too. That cannot happen any more.
+
+### Changed
+
+- **The mark says what was checked.** It now reads "not found word for word". A
+  marked sentence can still be true.
+
+### Known limits
+
+- A sentence in other words than your memory uses is still marked.
+- The limits listed under v1.29.58 still hold.
+
 ## v1.29.58 (2026-12-29)
 
 A check on saved chats, and changes that wait their turn.

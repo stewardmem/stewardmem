@@ -17044,3 +17044,19 @@ again.
   `tests/model_download.rs` ("the kernel never settled"). The cause is not known.
 
 Not witnessed: the public matrix, which runs after a push.
+
+## 2026-12-31: v1.29.59 prepared
+
+Three fixes since v1.29.58: no change while the audit key cannot be read, fewer
+sentences marked that memory holds, and ending a client in one step. Three
+packages moved for advisories. The detail is in `CHANGELOG.md` §[1.29.59].
+
+- The gap in `POST /clients/{name}/end` was one between two transactions, so a
+  test needs a held write lock to show it: register the second client in an open
+  transaction, start the end, then commit.
+- `cargo update -p zbus -p zvariant` also moved entries of other packages back
+  to older helpers. Those were restored by hand and `--locked` accepts the file.
+- The app, Swift, browser, default and otel suites ran on `f775bf39`, before the
+  client fix. After it, the server suite and the lints ran again.
+
+Not witnessed: the public matrix, which runs after a push.

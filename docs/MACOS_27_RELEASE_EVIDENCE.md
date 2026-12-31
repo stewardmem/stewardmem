@@ -37,6 +37,16 @@ for the review guidelines, and a fingerprint of the text for every other page.
 | `macos-27_2-release-notes` | 2026-12-24 | b45ed3fea810 | After a clean install macOS may not ask to allow notifications for some apps. | none |
 | `macos-27_3-release-notes` | 2026-12-24 | 71ee62399c5e | Device Control and Data Access is now two settings, System & App Protection Override and Accessibility. The link to the Full Disk Access pane stopped working; the app opens only the general Privacy pane. | M27-9, 9.1 and 9.7 |
 | `macos-27_4-release-notes` | 2026-12-24 | 377a6ba4161a | Beta. macOS no longer fetches an intermediate certificate that a server left out. | M27-9, 9.11 |
+| `app-review-guidelines` | 2026-12-31 | October 16, 2026 | nothing | none |
+| `com.apple.security.hardened-process` | 2026-12-31 | 3beeee71d3b2 | nothing | none |
+| `com.apple.security.hardened-process.dyld-ro` | 2026-12-31 | c1ec03c3d973 | nothing | none |
+| `com.apple.security.hardened-process.enhanced-security-version` | 2026-12-31 | 6cbf1d297f22 | nothing | none |
+| `com.apple.security.hardened-process.no-guard-objects` | 2026-12-31 | a24751ee367a | nothing | none |
+| `com.apple.security.hardened-process.platform-restrictions` | 2026-12-31 | dc263a4539e4 | nothing | none |
+| `macos-27-release-notes` | 2026-12-31 | 281c5274ad07 | nothing | none |
+| `macos-27_2-release-notes` | 2026-12-31 | b45ed3fea810 | nothing | none |
+| `macos-27_3-release-notes` | 2026-12-31 | 71ee62399c5e | nothing | none |
+| `macos-27_4-release-notes` | 2026-12-31 | 377a6ba4161a | nothing | none |
 
 ## The hosts the app downloads from
 

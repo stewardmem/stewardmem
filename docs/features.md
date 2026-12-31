@@ -122,6 +122,7 @@ StewardMem packs a lot of capability into a single Rust binary. This page is the
 - **Supervisor QA queue** (v1.27.8): `/clients/{name}/proposals` (same `ProposalView` shape as `/proposals`) + `POST /clients/{name}/proposals/{id}/coach` coaching notes, so a supervisor can review an agent's proposed memories before promotion.
 - **Erasing a person takes their own chats too** (v1.29.57): their chats, work entries, targets and check-ins go with them. Run an earlier erasure again to remove what it left behind. Erasing a chat does not clear the live copy held by the helper that writes answers, so a new chat under the same name can continue it until that helper restarts.
 - **Changes wait their turn** (v1.29.58): deleting, erasing, legal holds and other changes wait up to five seconds when something else is being written. They were refused at once before.
+- **No change without a log row** (v1.29.59): while the key of the audit log cannot be read, the server answers questions but refuses to save, approve or delete, with `503 audit_key_unavailable`.
 - **Deleting one document or person keeps what somebody else also sent** (v1.29.57): text and graph links alike. A PDF you deleted can be sent again. Records marked not exportable stay out of `/export` and parcels.
 
 ## Domains & routing
@@ -181,13 +182,14 @@ The desktop app (`shell/`, the direct download and the App Store edition) gained
 - **The shell, the one GUI**: a **SvelteKit + Tauri** app (`shell/`), served at `/app` by default and shipped as the StewardMem macOS app (the Dioxus client that once shared the seat retired 2026-11-13). Chat-first: answers carry receipts (the exact quoted memory) and the kernel's own support verdict (`supported`, `partial`, `degraded`, `unsupported` or `abstained`), plus the tier badge (`deterministic`, `on_device` or `mlx_native`; a saved coding run shows `coding`; since v1.29.57 a tier the app does not know says "not known where this was generated"). Sessions name themselves and group by day; `Cmd/Ctrl-K` opens the palette (navigate + chat search). Six more surfaces: Memory (`/recall` with the trace viewer), Review (`/review`, the approve-only digest-bound write-back queue), Audit, Governance, Journey (the customer chain projection, verbatim), and Decisions. Settings in four categories (Appearance since v1.29.57); five locales with a parity gate; WCAG 2.2 AA; seven Playwright e2e lanes. See [**The shell**](./shell.md).
 - **OpenClaw plugin**: `brain-server/plugin/` (TypeScript) calls `/recall` each turn via openclaw's `before_prompt_build` hook, renders recalled context inside the `UNTRUSTED_*` fence, and offers the offline-queue + token-ladder posture.
 
-## Known limits (v1.29.58)
+## Known limits (v1.29.59)
 
 - The app does not show the check on saved chats yet. The audit log and its key are on the same machine, so the check is no proof against somebody who has both.
 - When StewardMem declines to answer, the answer is not marked as a decline yet.
 - StewardMem does not check first whether your records cover a question, and it does not yet answer with a passage from them, word for word, instead of a written answer.
+- A sentence is looked up by its words, not its meaning. One in other words than your memory uses is marked "not found word for word", even when it is true.
 - A sentence that swaps who did what can still read as backed.
-- An answer that your memory does back can still read "Partly grounded". That happened with 2 of 21 recorded answers and 3 of 21 fresh ones.
+- An answer that your memory does back can still read "Partly grounded". Before v1.29.59 that happened with 2 of 21 recorded answers and 3 of 21 fresh ones.
 - Review does not show yet which question a waiting text came from.
 - The interview has no page yet, and three of its views and the page limits of its lists are not built.
 - How far the text of a chat message may go is recorded. Nothing enforces it yet.

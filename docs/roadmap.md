@@ -11,7 +11,9 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.58, 2026-12-29: a check on saved
+**v1.29.x — the current server line (1.29.59, 2026-12-31: no change
+without a log row, and fewer sentences marked that are in memory; no new
+path. Before it, 1.29.58, 2026-12-29: a check on saved
 chats, changes that wait for a write under way, and a client that is ended
 only when its domain is its own; no new path. Before it, 1.29.57,
 2026-12-28: Siri, Shortcuts
