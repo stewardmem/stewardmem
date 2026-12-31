@@ -486,9 +486,9 @@ pub(crate) struct TerminationOutcome {
 /// ([`crate::service::purge::purge_chunk_ids`], the `dataset` tag riding as
 /// the reason) or the return-path export
 /// ([`crate::service::dsar::build_export_bundle`]). The archive flip +
-/// audit row are the caller's global-DB story (two-pool sequencing stays at
-/// the handler — shim mode shares one r2d2 pool, so the domain conn is
-/// dropped before the global one is taken).
+/// audit row are the caller's global-DB story (which transaction this runs in
+/// stays at the handler: the register's own when the domain shares its store,
+/// one on the domain's file when it has one).
 ///
 /// `label` is the client's domain on a store that domains share, and only rows
 /// that carry it are the client's. `None` means the store is the client's
@@ -1673,6 +1673,89 @@ mod tests {
             let cert = end_naming(&state, "next", true, "once-us").await.unwrap();
             assert_eq!(cert.purged_chunk_count, 2);
         }
+    }
+
+    async fn purge_unnamed(
+        state: &std::sync::Arc<AppState>,
+        name: &str,
+    ) -> Result<Certificate, crate::handlers::HandlerError> {
+        client_end(
+            State(state.clone()),
+            OptPrincipal(None),
+            Path(name.to_string()),
+            Json(ClientEndRequest {
+                purge_opt: Some(true),
+                dataset: "termination".to_string(),
+                confirm_domain: None,
+            }),
+        )
+        .await
+        .map(|cert| cert.0)
+    }
+
+    /// The check read the register first and the erasure ran later, so a client
+    /// registered on the domain in between lost its records with the other's.
+    #[tokio::test]
+    async fn a_client_registered_while_another_ends_keeps_its_records() {
+        for multi_db in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = app_state_with(&dir, multi_db, 4);
+            register_client(&state, "one", "shared-us", "us");
+            let ids = seed_labelled(&state, "shared-us", 2);
+
+            let mut conn = state.pool.get().unwrap();
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            scaffold_and_register(&tx, "two", "shared-us", "us", None, 1_000).unwrap();
+            let ending = tokio::spawn({
+                let state = state.clone();
+                async move { purge_unnamed(&state, "one").await }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            tx.commit().unwrap();
+
+            let err = ending.await.unwrap().map(drop).expect_err("two is on it");
+            assert_eq!(err.inner.code, "client_domain_shared");
+            assert_eq!(ids_left(&state, "shared-us"), ids);
+        }
+    }
+
+    /// With a store per domain the erasure locks another file than the register.
+    #[tokio::test]
+    async fn nobody_registers_while_a_client_with_its_own_store_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app_state_with(&dir, true, 4);
+        register_client(&state, "one", "own-us", "us");
+        seed_labelled(&state, "own-us", 2);
+
+        let own = state.registry.register("own-us").unwrap();
+        let mut own = own.get().unwrap();
+        let erasure_waits = own
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let ending = tokio::spawn({
+            let state = state.clone();
+            async move { purge_unnamed(&state, "one").await }
+        });
+        let mut register = state.pool.get().unwrap();
+        register
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no waiting");
+        let mut closed = false;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            closed = register
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .is_err();
+            if closed {
+                break;
+            }
+        }
+        assert!(closed, "the register takes no client while one is ending");
+        drop(erasure_waits);
+        let cert = ending.await.unwrap().expect("the client ends");
+        assert_eq!(cert.purged_chunk_count, 2);
     }
 
     async fn end_naming(

@@ -37,6 +37,10 @@ the server has to look each one up.
   almost never found for the local model. It is now, when a sentence in your
   memory begins with exactly those words. An opening "It" or a heading that repeats
   the sentence is left aside.
+- **Ending a client is one step.** The server asked whether a client's domain
+  was its own, and erased in a second step. A client registered on that domain
+  in between could lose its records too. Nobody can be registered now from the
+  question until the client is archived.
 
 **Changed**
 

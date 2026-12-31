@@ -798,6 +798,10 @@ pub struct TerminationCertificate {
 /// caller's global-DB tx. One audit row. Admin + audited. 404 unknown client,
 /// 409 archived, 409 `client_domain_shared` when the domain is not its own and
 /// `confirm_domain` does not name it.
+///
+/// One write transaction on the register spans all of it. Registering a client
+/// takes the same lock, so nobody joins the domain between the question whose
+/// it is and the erasure.
 pub async fn client_end(
     State(state): State<Arc<AppState>>,
     principal: OptPrincipal,
@@ -805,102 +809,87 @@ pub async fn client_end(
     Json(req): Json<ClientEndRequest>,
 ) -> Result<Json<TerminationCertificate>, HandlerError> {
     super::authorize(&principal.0, crate::auth::Action::Admin, "", "global")?;
-    let pool = super::resolve_domain_pool(&state.registry, None)?;
-    let pool_for = pool.clone();
     let key = name.trim().to_ascii_lowercase();
-    let key_for = key.clone();
-    let confirmed = req.confirm_domain;
-    let (domain, jurisdiction, dpa_purge, shared) =
-        tokio::task::spawn_blocking(move || -> Result<_, HandlerError> {
-            let conn = pool_for.get().map_err(HandlerError::db_down)?;
-            let c = crate::service::register::require_active_client(&conn, &key_for)?;
-            let shared =
-                crate::service::register::require_own_domain(&conn, &c, confirmed.as_deref())?;
-            let dpa_purge = c
-                .dpa_terms
-                .as_ref()
-                .map(|t| t.retention_on_termination.trim() == "purge")
-                .unwrap_or(false);
-            Ok((c.domain, c.jurisdiction, dpa_purge, shared))
-        })
-        .await
-        .map_err(|e| HandlerError::internal(format!("task join error: {e}")))??;
-    let purge = req.purge_opt.unwrap_or(dpa_purge);
-    let policy = if purge { "purge" } else { "return" }.to_string();
     let dataset = if req.dataset.trim().is_empty() {
-        "termination".to_string()
+        default_dataset()
     } else {
         req.dataset.trim().to_string()
     };
     let now = jiff::Timestamp::now().as_second();
-    let domain_pool = super::resolve_domain_pool(&state.registry, Some(&domain))?;
-
-    let state_for = state.clone();
-    let key_for2 = key.clone();
-    let policy_for = policy.clone();
-    let dataset_for = dataset.clone();
     let cert =
         tokio::task::spawn_blocking(move || -> Result<TerminationCertificate, HandlerError> {
-            // Domain first, then global archive + audit: the domain conn is
-            // dropped before the global pool conn (shim shares one r2d2 pool,
-            // so holding both could deadlock a `max_size(1)`). `archive`
-            // no-ops after the first flip, so a crash post-purge recovers by
-            // re-running `end`.
-            let outcome = {
-                let mut conn = domain_pool.get().map_err(HandlerError::db_down)?;
-                let tx = conn
+            let mut g = state.pool.get().map_err(HandlerError::db_down)?;
+            let tx = g
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| HandlerError::internal(e.to_string()))?;
+            let c = crate::service::register::require_active_client(&tx, &key)?;
+            let shared = crate::service::register::require_own_domain(
+                &tx,
+                &c,
+                req.confirm_domain.as_deref(),
+            )?;
+            let purge = req.purge_opt.unwrap_or_else(|| {
+                c.dpa_terms
+                    .as_ref()
+                    .is_some_and(|t| t.retention_on_termination.trim() == "purge")
+            });
+            let label = state.registry.shared_label(&c.domain);
+            let clause = |tx: &rusqlite::Transaction| {
+                crate::service::register::termination_clause(tx, &key, label, purge, now, &dataset)
+            };
+            let erased = |n: i64| {
+                if n > 0 {
+                    super::ump_ops::publish(&state, "forget", super::ump_ops::MANY);
+                }
+            };
+            // A labelled domain lives in the register's own store: the same tx,
+            // and no second connection from a pool that may hold only one. A
+            // store of its own commits first. A crash before the register's
+            // commit leaves the client active, and ending it again finishes.
+            let outcome = if label.is_some() {
+                clause(&tx)?
+            } else {
+                let own = super::resolve_domain_pool(&state.registry, Some(&c.domain))?;
+                let mut conn = own.get().map_err(HandlerError::db_down)?;
+                let own_tx = conn
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| HandlerError::internal(e.to_string()))?;
-                let out = crate::service::register::termination_clause(
-                    &tx,
-                    &key_for2,
-                    state_for.registry.shared_label(&domain),
-                    purge,
-                    now,
-                    &dataset_for,
-                )?;
-                tx.commit()
+                let out = clause(&own_tx)?;
+                own_tx
+                    .commit()
                     .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
-                if out.purged_chunk_count > 0 {
-                    super::ump_ops::publish(&state_for, "forget", super::ump_ops::MANY);
-                }
+                erased(out.purged_chunk_count);
                 out
             };
-            // Archive + audit on the GLOBAL pool after the domain conn is dropped
-            // (shim mode shares one r2d2 pool — a held domain conn could deadlock a
-            // `max_size(1)` pool). Re-running on an already-archived client is safe:
-            // `archive` no-ops after the first flip, so a crash post-purge recovers.
-            // The audit row rides INSIDE the archive tx (SAVEPOINT-nested) —
-            // the transition and its evidence commit together.
-            let mut g = state_for.pool.get().map_err(HandlerError::db_down)?;
-            let tx = g
-                .transaction()
-                .map_err(|e| HandlerError::internal(e.to_string()))?;
-            if !crate::service::register::archive(&tx, &key_for2, now)? {
+            if !crate::service::register::archive(&tx, &key, now)? {
                 return Err(HandlerError::internal(
                     "client row status changed concurrently".to_string(),
                 ));
             }
-            let mut detail = format!("termination:{policy_for}:{dataset_for}");
+            let policy = if purge { "purge" } else { "return" }.to_string();
+            let mut detail = format!("termination:{policy}:{dataset}");
             if let Some(others) = shared {
-                detail += &format!(":whole_domain:{domain}:{}", others.join(","));
+                detail += &format!(":whole_domain:{}:{}", c.domain, others.join(","));
             }
             crate::audit::record(
                 &tx,
                 crate::audit::AuditKind::Client,
                 "api",
-                &format!("client:{key_for2}"),
+                &format!("client:{key}"),
                 crate::audit::AuditStatus::Ok,
                 &detail,
             );
             tx.commit()
                 .map_err(|e| HandlerError::internal(format!("commit failed: {e}")))?;
+            if label.is_some() {
+                erased(outcome.purged_chunk_count);
+            }
             let chain_head = crate::audit::chain_head(&g);
             Ok(TerminationCertificate {
-                client: key_for2,
-                domain,
-                jurisdiction,
-                policy: policy_for,
+                client: key,
+                domain: c.domain,
+                jurisdiction: c.jurisdiction,
+                policy,
                 purged_chunk_count: outcome.purged_chunk_count,
                 held_ids: outcome.held_ids,
                 exported_bundle: outcome.exported_bundle,
