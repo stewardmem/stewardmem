@@ -561,6 +561,7 @@
   "chat.stream.generic": "The turn ended early ({code}).",
   "chat.diagram.pending": "The diagram appears when the answer is complete.",
   "chat.diagram.failed": "This diagram could not be drawn.",
+  "chat.diagram.too_long": "Its text is longer than 50,000 characters.",
   "chat.diagram.source": "Text of the diagram",
   "chat.support.supported": "Grounded: every claim cites the memory it came from.",
   "chat.support.partial": "Partly grounded: the dimmed sentences have no citation behind them.",

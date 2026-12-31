@@ -8,7 +8,9 @@
  * markup (hljs spans, mermaid SVG) is grammar-derived under strict mode.
  */
 import { render, waitFor } from '@testing-library/svelte';
-import { beforeAll, describe, expect, it } from 'vitest';
+import mermaid from 'mermaid';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { m } from '$paraglide/messages.js';
 import Markdown from '../src/lib/components/chat/Markdown.svelte';
 
 // jsdom has no SVG layout APIs — mermaid's dagre layout measures text via
@@ -234,6 +236,34 @@ describe('the streaming law', () => {
 		expect(container.textContent).toContain('this is not a diagram');
 		// And no half-rendered diagram sits beside the error.
 		expect(container.querySelector('[data-testid="mermaid-render"]')).toBeNull();
+	});
+
+	// mermaid reads the YAML header of a diagram before it looks at the length
+	// of the text, and its YAML reader takes memory by the square of what it is
+	// given (GHSA-2xrw-5p2q-h55j), so the length is checked before mermaid.
+	it.each([
+		['50,000 characters are drawn', 50_000, 'mermaid-render', 1],
+		['one more is refused before mermaid reads it', 50_001, 'mermaid-error', 0]
+	])('a diagram of %s', async (_, length, shown, reads) => {
+		const parse = vi.spyOn(mermaid, 'parse');
+		try {
+			const start = '---\ntitle: Tea\n---\nflowchart TB\n  a --> b\n  %% ';
+			const source = start + 'x'.repeat(length - start.length - 1) + '\n';
+			const { container } = render(Markdown, { md: '```mermaid\n' + source + '```' });
+			await waitFor(
+				() => {
+					expect(container.querySelector(`[data-testid="${shown}"]`) !== null).toBe(true);
+				},
+				{ timeout: 4_000 }
+			);
+			expect(parse).toHaveBeenCalledTimes(reads);
+			if (reads === 0) {
+				expect(container.textContent).toContain(m['chat.diagram.too_long']());
+				expect(container.querySelector('details pre')?.textContent).toBe(source);
+			}
+		} finally {
+			parse.mockRestore();
+		}
 	});
 
 	it('streaming markdown re-parses as the text grows', async () => {

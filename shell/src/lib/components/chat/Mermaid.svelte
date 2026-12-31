@@ -24,6 +24,12 @@
 	 * preserved (copyable, fixable), never swallowed, and never a silent
 	 * empty box.
 	 *
+	 * ## LENGTH
+	 * A text over `MAX_SOURCE` characters is refused before mermaid sees it.
+	 * mermaid has the same limit, but reads the YAML header first, with a
+	 * reader whose memory grows by the square of its input
+	 * (GHSA-2xrw-5p2q-h55j, js-yaml 4.3.2 built into mermaid 12.3.0).
+	 *
 	 * ## STREAMING
 	 * The parent passes `streaming: true` while the turn is still growing;
 	 * this component renders the "diagram pending" placeholder then, never
@@ -39,6 +45,7 @@
 	let svgHtml = $state<string | null>(null);
 	let errorText = $state<string | null>(null);
 	let renderSeq = 0;
+	const MAX_SOURCE = 50_000;
 
 	// One initialization for the module: strict is mermaid's DEFAULT and the
 	// shell's requirement; startOnLoad:false because the shell renders
@@ -87,6 +94,11 @@
 		if (streaming) {
 			svgHtml = null;
 			errorText = null;
+			return;
+		}
+		if (src.length > MAX_SOURCE) {
+			svgHtml = null;
+			errorText = m['chat.diagram.too_long']();
 			return;
 		}
 		void renderDiagram(src, seq);

@@ -561,6 +561,7 @@
   "chat.stream.generic": "De beurt eindigde vroegtijdig ({code}).",
   "chat.diagram.pending": "Het diagram verschijnt als het antwoord klaar is.",
   "chat.diagram.failed": "Dit diagram kon niet worden getekend.",
+  "chat.diagram.too_long": "De tekst is langer dan 50.000 tekens.",
   "chat.diagram.source": "Tekst van het diagram",
   "chat.support.supported": "Onderbouwd: elke bewering noemt het geheugen waaruit hij komt.",
   "chat.support.partial": "Gedeeltelijk onderbouwd: de gedimde zinnen hebben geen citatie achter zich.",

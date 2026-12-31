@@ -22,6 +22,11 @@ overrides:
   # GHSA-p9q2-3w37-w9wr. It is old enough for the release-age rule, so it
   # needs no minimumReleaseAgeExclude entry; a fresher one does.
   minimatch: 11.0.25
+  # GHSA-2xrw-5p2q-h55j, fixed in 4.3.3. @redocly/openapi-core (under
+  # openapi-typescript, development only) asks for exactly 4.3.2. This does not
+  # reach the copy built into mermaid's own files: Mermaid.svelte limits what
+  # that one reads.
+  js-yaml: 4.3.3
   # mermaid 12.4.0 HELD OFF (2026-12-02, the dependency-update round). The
   # bump is in range but costs +72 KB gzipped across the lazy diagram chunk
   # — measured by bisecting the round's bundle-band red (1,808,365 →

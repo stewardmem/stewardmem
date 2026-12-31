@@ -561,6 +561,7 @@
   "chat.stream.generic": "El turno terminó antes de tiempo ({code}).",
   "chat.diagram.pending": "El diagrama aparece cuando la respuesta está completa.",
   "chat.diagram.failed": "No se pudo dibujar este diagrama.",
+  "chat.diagram.too_long": "Su texto supera los 50.000 caracteres.",
   "chat.diagram.source": "Texto del diagrama",
   "chat.support.supported": "Fundamentada: cada afirmación cita la memoria de la que proviene.",
   "chat.support.partial": "Parcialmente fundamentada: las frases atenuadas no tienen cita detrás.",

@@ -561,6 +561,7 @@
   "chat.stream.generic": "Le tour s'est terminé prématurément ({code}).",
   "chat.diagram.pending": "Le diagramme apparaît quand la réponse est complète.",
   "chat.diagram.failed": "Ce diagramme n’a pas pu être dessiné.",
+  "chat.diagram.too_long": "Son texte dépasse 50 000 caractères.",
   "chat.diagram.source": "Texte du diagramme",
   "chat.support.supported": "Étayée : chaque affirmation cite la mémoire dont elle vient.",
   "chat.support.partial": "Partiellement étayée : les phrases grisées n'ont aucune citation derrière elles.",

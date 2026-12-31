@@ -561,6 +561,7 @@
   "chat.stream.generic": "Diese Anfrage endete vorzeitig ({code}).",
   "chat.diagram.pending": "Das Diagramm erscheint, sobald die Antwort vollständig ist.",
   "chat.diagram.failed": "Dieses Diagramm konnte nicht gezeichnet werden.",
+  "chat.diagram.too_long": "Der Text ist länger als 50.000 Zeichen.",
   "chat.diagram.source": "Text des Diagramms",
   "chat.support.supported": "Belegt: jede Aussage nennt die Memory, aus der sie stammt.",
   "chat.support.partial": "Teilweise belegt: die abgedunkelten Sätze haben kein Zitat hinter sich.",
