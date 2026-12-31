@@ -534,7 +534,9 @@ OWASP Secrets Management Cheat Sheet (Context7-verified 2026-07-26):
    The key NEVER lives in a DB it protects — an attacker who can rewrite
    `audit_events` cannot read the key from it. Losing it makes an `hmac256`
    chain unverifiable BY DESIGN (fail-closed); DR copies it with the backup
-   baseline. Legacy-epoch chains (everything pre-`--re-audit`) need no key.
+   baseline. While the key cannot be read, the server answers questions but
+   refuses every change to that store (`503 audit_key_unavailable`), because
+   the change could not be logged. Legacy-epoch chains (everything pre-`--re-audit`) need no key.
    Rotation = `--re-audit` again under the new key (the old-key archive stays
    readable as evidence via the pre-anchor snapshot).
 

@@ -144,7 +144,8 @@ pub async fn rbac_middleware(
     }
 
     let principal = req.extensions().get::<auth::Principal>();
-    let verdict = authz::gate_for(&route).map_or(Verdict::Deny(DenyReason::RouteUngated), |gate| {
+    let gate = authz::gate_for(&route);
+    let verdict = gate.map_or(Verdict::Deny(DenyReason::RouteUngated), |gate| {
         authz::decide_gate_verdict(principal, &gate, &method)
     });
 
@@ -202,6 +203,23 @@ pub async fn rbac_middleware(
             Json(serde_json::json!({ "error": reason, "code": reason })),
         )
             .into_response();
+    }
+
+    // The pool refuses the write itself (`pool.rs`); this names the reason.
+    let changes = !req.method().is_safe()
+        && gate.is_some_and(|gate| gate.required_action != auth::Action::Read);
+    if changes && audit::chain_key().is_none() {
+        let refused = tokio::task::spawn_blocking(move || {
+            rusqlite::Connection::open_with_flags(
+                &s.db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .is_ok_and(|conn| crate::store_key::chain_lacks_its_key(&conn))
+        })
+        .await;
+        if refused.unwrap_or_default() {
+            return handlers::HandlerError::audit_key_unavailable().into_response();
+        }
     }
 
     next.run(req).await

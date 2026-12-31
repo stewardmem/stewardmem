@@ -523,3 +523,106 @@ fn without_the_switch_a_missing_file_is_asked_for_as_before() {
         assert!(!error.contains(NAMED), "{files:?} {error}");
     }
 }
+
+/// Every row of every ordinary table of a store, by table. SQLite's own change
+/// counter will not do: the check at start empties the write-ahead file, and
+/// that moves the counter while no row changes.
+fn contents(store: &rusqlite::Connection) -> std::collections::BTreeMap<String, Vec<String>> {
+    let names =
+        "SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'";
+    let mut names = store.prepare(names).expect("the tables");
+    let names = names.query_map([], |row| row.get::<_, String>(0));
+    names
+        .expect("the names")
+        .map(|name| {
+            let name = name.expect("a name");
+            let mut all = store
+                .prepare(&format!("SELECT * FROM \"{name}\""))
+                .expect("a table");
+            let wide = all.column_count();
+            let rows = all.query_map([], |row| {
+                let cells = (0..wide).map(|at| row.get_ref(at).map(|cell| format!("{cell:?}")));
+                cells.collect::<rusqlite::Result<Vec<_>>>()
+            });
+            let rows = rows.expect("the rows");
+            let rows = rows.map(|row| row.expect("a row").join(" ")).collect();
+            (name, rows)
+        })
+        .collect()
+}
+
+/// A store with a keyed log takes no change while the key cannot be read:
+/// what is saved then would have no entry in the log. Reading goes on.
+#[test]
+fn nothing_is_changed_while_the_log_key_cannot_be_read() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    on_disk(scratch.path(), &FILES);
+    let host = Host::new();
+    let start = || {
+        let kernel = Kernel::start(scratch.path(), &host, Some("off"));
+        assert_eq!(kernel.settled()["model_state"], "ready");
+        kernel
+    };
+    let first = start();
+    for path in ["/ingest", "/ingest/proposal"] {
+        let saved = first.ask("POST", path, RECORD).expect("an answer");
+        assert_eq!(status_of(&saved) / 100, 2, "{path}");
+    }
+    drop(first);
+    let key = scratch.path().join("audit-chain.key");
+    let good = std::fs::read(&key).expect("the key");
+    std::fs::write(&key, "not a key").expect("a broken key");
+
+    let kernel = start();
+    let store = rusqlite::Connection::open(scratch.path().join("brain.db")).expect("the store");
+    let before = contents(&store);
+    let memory = r#"{"title":"later","content":"hello world, saved without a log"}"#;
+    let ways = [
+        ("POST", "/ingest", memory),
+        ("POST", "/ingest/memory", memory),
+        ("POST", "/ingest/proposal", memory),
+        ("POST", "/ump/remember", REMEMBER),
+        ("POST", "/proposals/1/approve", ""),
+        ("POST", "/clients", r#"{"name":"heron"}"#),
+        ("POST", "/purge", r#"{"ids":[1]}"#),
+        ("DELETE", "/memory/1", ""),
+    ];
+    let told = ways.map(|(method, path, body)| {
+        let told = kernel.ask(method, path, body).expect("an answer");
+        let named = told.contains("audit_key_unavailable");
+        (method, path, status_of(&told), named)
+    });
+    assert_eq!(
+        told,
+        ways.map(|(method, path, _)| (method, path, 503, true))
+    );
+    // Its path is one that may be read, so only the store refuses this one.
+    let card = r#"{"domain":"global","principal":"heron","name":"heron"}"#;
+    let card = kernel.ask("POST", "/ops/agents/cards", card);
+    assert_ne!(status_of(&card.expect("an answer")) / 100, 2);
+    let found = kernel.ask("POST", "/recall", r#"{"v":1,"query":"hello world"}"#);
+    let found = found.expect("an answer");
+    assert_eq!(status_of(&found), 200);
+    assert!(found.contains("a first record"), "{found}");
+    let after = contents(&store);
+    let changed: Vec<_> = after
+        .keys()
+        .filter(|&table| after.get(table) != before.get(table))
+        .collect();
+    assert!(changed.is_empty(), "written to: {changed:?}");
+    assert_eq!(after.len(), before.len(), "a table is gone");
+    let copy = scratch.path().join("brain.db.pre-0.9.0.bak");
+    assert!(
+        copy.is_file(),
+        "the copy before a schema change is still made"
+    );
+    drop(kernel);
+
+    std::fs::write(&key, good).expect("the key is back");
+    let kernel = start();
+    let saved = kernel.ask("POST", "/ingest/memory", memory);
+    assert_eq!(status_of(&saved.expect("an answer")), 200);
+    assert_ne!(contents(&store), before, "a change that is let in shows");
+    let checked = kernel.ask("GET", "/audit/verify", "").expect("an answer");
+    assert!(checked.contains(r#""ok":true"#), "{checked}");
+}

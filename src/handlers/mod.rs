@@ -407,6 +407,19 @@ impl HandlerError {
             inner: ApiError::new("model_not_ready", message.into()),
         }
     }
+    /// HTTP 503, code `audit_key_unavailable`: the store's log is keyed and
+    /// this process has no key, so a change would leave no log row.
+    pub(crate) fn audit_key_unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            inner: ApiError::new(
+                "audit_key_unavailable",
+                "nothing was changed: the audit log's key cannot be read, so the change could not \
+                 be logged. Put audit-chain.key back beside the database and start the server again"
+                    .to_string(),
+            ),
+        }
+    }
     pub(crate) fn no_embedding(model: &dyn crate::embed::Embedder) -> Self {
         model
             .model_error()
