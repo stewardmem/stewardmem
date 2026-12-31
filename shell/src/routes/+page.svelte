@@ -1307,8 +1307,9 @@
 						     line (`claims_record_collapsed`); an UNCITED claim
 						     NEVER collapses — a partly grounded answer dims its
 						     sentence in place, and one no sentence shows renders
-						     below the answer, both with the `unsupported` chip
-						     (falsifier F6: the record compacts its PRESENTATION,
+						     below the answer, dimmed too. Neither carries words of
+						     its own: the line under the answer says what dimmed
+						     means (falsifier F6: the record compacts its PRESENTATION,
 						     never its EXISTENCE). -->
 						{@const { cited: citedClaims, uncited } = partitionClaims(turn.rendering.claims, hitsOf(turn.id))}
 						{@const { sentences, unplaced: uncitedClaims } =
@@ -1327,9 +1328,6 @@
 											data-carried={sentence.claim !== null}
 										>
 											<Markdown md={sentence.text} />
-											{#if sentence.claim === null}
-												{@render unsupportedChip()}
-											{/if}
 										</div>
 									{/each}
 								</section>
@@ -1399,7 +1397,6 @@
 										class="opacity-60"
 									>
 										<span class="opacity-80">{claim.text}</span>
-										{@render unsupportedChip()}
 									</li>
 								{/each}
 							</ul>
@@ -1506,12 +1503,6 @@
 			</article>
 		{/each}
 	</div>
-
-	{#snippet unsupportedChip()}
-		<span class="ml-1 text-xs text-destructive" data-testid="chat-unsupported-chip">
-			{m['chat.answer.unsupported_chip']()}
-		</span>
-	{/snippet}
 
 	<!-- UI1 S2 — the ONE meta row's compiled body, shared by every arm that
 	     shows one (generated · streaming · answered): verdict dot + sentence,

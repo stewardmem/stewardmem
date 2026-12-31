@@ -28,8 +28,8 @@ The conversation is the app. Each turn shows what the kernel did with it:
   citations (pure index arithmetic, no model in the gate) and shows one of
   five verdicts: **supported**, **partial**, **degraded**, **unsupported**,
   or **abstained**. A sentence it does not find word for word in your memory
-  renders dimmed, with a chip that says so. That is not the same as false:
-  open the memory to compare.
+  renders dimmed, and the line under the answer says so. That is not the same
+  as false: open the memory to compare.
 - **The tier badge.** The turn names the tier that served it:
   `deterministic` (the recall reader, zero model tokens), `on_device` (the
   on-device writer), or `mlx_native` (the local writer tier). A saved coding

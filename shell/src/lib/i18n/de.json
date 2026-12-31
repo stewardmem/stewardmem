@@ -594,7 +594,6 @@
   "chat.coding.unreadable": "Die Antwort des Servers konnte nicht gelesen werden. Prüfen Sie die Dateien vor einem neuen Versuch.",
   "chat.support.counts": "{quoted} wörtlich · {paraphrase} paraphrasiert",
   "chat.support.counts_words": "{quoted} wörtlich · {words} mit den Worten der Memory · {paraphrase} paraphrasiert",
-  "chat.answer.unsupported_chip": "nicht wörtlich gefunden",
   "chat.claims.verbatim_from": "wortwörtlich übernommen aus: {titles}",
   "chat.claims.record_count": "{count} Aussagen · {titles}",
   "chat.claims.expand": "Belegaufzeichnung anzeigen",

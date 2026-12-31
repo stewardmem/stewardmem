@@ -31,11 +31,30 @@ function pasteable(address: string | null): string | null {
 	}
 }
 
+/** A partly grounded answer is drawn sentence by sentence, each in a block of
+ * its own. Pasted as such, every sentence would start a new line, so the
+ * sentences become one paragraph again. */
+function joinSentences(copy: HTMLElement): void {
+	const sentences = [...copy.querySelectorAll('[data-testid="chat-sentence"]')];
+	const first = sentences[0];
+	if (first === undefined || sentences.some((one) => one.querySelector('ul, ol, table, pre, h1, h2, h3, h4, h5, h6, blockquote'))) return;
+	const joined = document.createElement('p');
+	first.before(joined);
+	for (const sentence of sentences) {
+		for (const part of sentence.querySelectorAll('p')) {
+			if (joined.hasChildNodes()) joined.append(' ');
+			joined.append(...part.childNodes);
+		}
+		sentence.remove();
+	}
+}
+
 /** HTML another app can paste: the structure and the links, none of the app's
  * classes or styles. The font is named because a paste without one lands in
  * Times. */
 export function richText(root: HTMLElement): string {
 	const copy = copyOf(root);
+	joinSentences(copy);
 	for (const link of copy.querySelectorAll('button.chat-link')) {
 		const href = pasteable(link.getAttribute('title'));
 		if (href === null) {

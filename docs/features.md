@@ -187,7 +187,7 @@ The desktop app (`shell/`, the direct download and the App Store edition) gained
 - The app does not show the check on saved chats yet. The audit log and its key are on the same machine, so the check is no proof against somebody who has both.
 - When StewardMem declines to answer, the answer is not marked as a decline yet.
 - StewardMem does not check first whether your records cover a question, and it does not yet answer with a passage from them, word for word, instead of a written answer.
-- A sentence is looked up by its words, not its meaning. One in other words than your memory uses is marked "not found word for word", even when it is true.
+- A sentence is looked up by its words, not its meaning. One in other words than your memory uses is shown dimmed, even when it is true.
 - A sentence that swaps who did what can still read as backed.
 - An answer that your memory does back can still read "Partly grounded". Before v1.29.59 that happened with 2 of 21 recorded answers and 3 of 21 fresh ones.
 - Review does not show yet which question a waiting text came from.

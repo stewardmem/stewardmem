@@ -549,8 +549,7 @@ test('a_partial_turn_dims_only_the_un-carried_sentences', async ({ page }) => {
 	await expect(sentences).toHaveCount(3);
 	const dimmed = page.locator('[data-testid="chat-sentence"][data-carried="false"]');
 	await expect(dimmed).toHaveCount(1);
-	await expect(dimmed).toContainText('It cures cancer.');
-	await expect(dimmed.getByTestId('chat-unsupported-chip')).toBeVisible();
+	await expect(dimmed).toHaveText('It cures cancer.');
 	const tops = await sentences.evaluateAll((all) => all.map((one) => one.getClientRects()[0]?.top));
 	expect(new Set(tops).size, 'short sentences stay on one line').toBe(1);
 });

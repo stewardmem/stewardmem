@@ -2,8 +2,8 @@
  * LL-04 §1.4 — the pure sentence↔claim mapping behind the support render.
  *
  * WHY A PURE MODULE (the M3-a module-split law, one more time): which
- * sentence of the answer carries a provenance chip and which renders dimmed
- * with an `unsupported` chip is a DECISION, and a decision that lives in a
+ * sentence of the answer memory carries and which one renders dimmed is a
+ * DECISION, and a decision that lives in a
  * component is a decision a refactor can delete silently. The page draws
  * what this module matches; the pins drive this module directly.
  *
@@ -16,9 +16,10 @@
  * - A sentence with a matching claim renders WITH its chip (the claim's
  *   indices resolve to titles/domains by the PAGE, from the grounding
  *   hits — this module does not see hits).
- * - A sentence with no matching claim renders dimmed with the
- *   `unsupported` chip: visible, never deleted, never silently kept as
- *   supported — the same law as the kernel's, on the render side.
+ * - A sentence with no matching claim renders dimmed: visible, never
+ *   deleted, never silently kept as supported — the same law as the
+ *   kernel's, on the render side. The answer itself carries no label; the
+ *   line under it says what dimmed means.
  * - No claims (an old kernel, or the model asserted none): the answer
  *   renders as plain text — no fabricated structure over prose the kernel
  *   never typed. `null` claims and empty claims render the SAME plain way,
@@ -85,7 +86,7 @@ export function splitSentences(answer: string): string[] {
 /** Map the answer's sentences onto the model's claims. A claim covers the
  * FIRST sentence it matches (a model asserting the same sentence twice is
  * one fact); a sentence no claim matches carries `claim: null` — the
- * dimmed, `unsupported`-chipped one. */
+ * dimmed one. */
 export function mapClaimsToSentences(
 	sentences: readonly string[],
 	claims: readonly AnswerClaim[] | null

@@ -507,13 +507,21 @@ describe('an answer memory does not carry', () => {
 		const sentences = screen.getAllByTestId('chat-sentence');
 		expect(sentences.map((s) => s.dataset.carried)).toEqual(['true', 'false']);
 		expect(sentences[0]!.querySelector('strong')?.textContent).toBe('steamed');
-		expect(within(sentences[0]!).queryByTestId('chat-unsupported-chip')).toBeNull();
-		expect(within(sentences[1]!).getByTestId('chat-unsupported-chip').textContent?.trim()).toBe(
-			'not found word for word'
-		);
+		expect(sentences.map((s) => s.textContent?.trim())).toEqual([
+			'Green tea is steamed.',
+			'It cures cancer.'
+		]);
+		expect(sentences[1]!.className).toContain('opacity-60');
 		const listed = screen.getByTestId('chat-claims-uncited');
-		expect(listed.textContent).toContain('A thing the prose never said.');
-		expect(listed.textContent).not.toContain('It cures cancer.');
+		expect(listed.textContent?.trim()).toBe('A thing the prose never said.');
+		await userEvent.click(screen.getByTestId('chat-copy'));
+		const copied = vi.mocked(invoke).mock.calls.filter(([command]) => command === 'copy_text');
+		expect(copied.map(([, args]) => args)).toEqual([
+			{
+				text: 'Green tea is **steamed**. It cures cancer.',
+				html: expect.stringContaining('<p>Green tea is <strong>steamed</strong>. It cures cancer.</p>')
+			}
+		]);
 	});
 });
 

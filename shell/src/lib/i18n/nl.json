@@ -594,7 +594,6 @@
   "chat.coding.unreadable": "Het antwoord van de server kon niet worden gelezen. Controleer de bestanden voor je het opnieuw probeert.",
   "chat.support.counts": "{quoted} letterlijk · {paraphrase} geparafraseerd",
   "chat.support.counts_words": "{quoted} letterlijk · {words} in de woorden van je geheugen · {paraphrase} geparafraseerd",
-  "chat.answer.unsupported_chip": "niet woordelijk gevonden",
   "chat.claims.verbatim_from": "woordelijk overgenomen uit: {titles}",
   "chat.claims.record_count": "{count} beweringen · {titles}",
   "chat.claims.expand": "claimregister tonen",
