@@ -41,6 +41,10 @@
 
 use std::ffi::{c_char, c_int};
 
+// The build script of this package makes the library linked below; the
+// import marks the dependency used (see its comment in Cargo.toml).
+use sqlite_vec_rs as _;
+
 #[link(name = "sqlite_vec0")]
 // SAFETY: this block only DECLARES the C symbols the `sqlite_vec0`
 // library exports; declaring an extern block performs no unsafety by

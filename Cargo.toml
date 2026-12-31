@@ -253,12 +253,12 @@ fastembed = { version = "=7.8.0", optional = true, default-features = false }
 # Re-landed by the 2026-12-09 re-cut: the engine was exonerated in the
 # CoreML incident — the same 3.54.1 ships under both pins.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-# Renamed in the dependency table (the crate name `sqlite-vec` imports as
-# `sqlite_vec`, which 1.100's unused-dependency lint counts by Rust path —
-# this workspace consumes the lib by LINKAGE (`-l sqlite_vec0` in
-# register_sqlite_vec.rs) plus ONE cfg(test) symbol import, which the lint's
-# own documented limitation (test-only usage) does not see. The alias keeps
-# the dependency honest to the lint while the link law stays byte-identical.
+# NOT unused, whatever cargo says: this crate's build script compiles the
+# vector search library that src/register_sqlite_vec.rs links
+# (`-l sqlite_vec0`). Cargo's unused-dependency check (1.100) counts only Rust
+# code that names the crate, and the one symbol import is in a test. The
+# `use sqlite_vec_rs as _;` in that file is what marks it used; the rename
+# alone did not.
 sqlite_vec_rs = { package = "sqlite-vec", version = "0.1.9" }
 r2d2 = "0.8.10"
 r2d2_sqlite = "0.38.0"
