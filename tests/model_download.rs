@@ -603,7 +603,7 @@ fn nothing_is_changed_while_the_log_key_cannot_be_read() {
     let found = kernel.ask("POST", "/recall", r#"{"v":1,"query":"hello world"}"#);
     let found = found.expect("an answer");
     assert_eq!(status_of(&found), 200);
-    assert!(found.contains("a first record"), "{found}");
+    assert!(found.contains("a first record"), "reading goes on");
     let after = contents(&store);
     let changed: Vec<_> = after
         .keys()
@@ -624,5 +624,5 @@ fn nothing_is_changed_while_the_log_key_cannot_be_read() {
     assert_eq!(status_of(&saved.expect("an answer")), 200);
     assert_ne!(contents(&store), before, "a change that is let in shows");
     let checked = kernel.ask("GET", "/audit/verify", "").expect("an answer");
-    assert!(checked.contains(r#""ok":true"#), "{checked}");
+    assert!(checked.contains(r#""ok":true"#), "the log is whole again");
 }
