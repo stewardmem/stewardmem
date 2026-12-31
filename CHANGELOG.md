@@ -13,13 +13,72 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.60] — 2026-12-31 — clean answers in the chat
+
+An answer in the chat no longer carries a label of its own, and it pastes as
+clean text. A prepared diagram can no longer use up the app's memory.
+
+**Before you upgrade.** Nothing to do. The store keeps its format and the API
+does not change.
+
+### Release notes
+
+**Changed**
+
+- **An answer is only the answer.** The words "not found word for word" are gone
+  from the chat, in all five languages. A sentence the server did not find in
+  your memory is still shown dimmed, and the line under the answer still says
+  what that means.
+
+**Bug fixes**
+
+- **A copied answer is clean.** Copying a partly grounded answer took the
+  label along and put every sentence on a line of its own. It now pastes as one
+  paragraph.
+
+**Security fixes**
+
+- **A prepared diagram can no longer use up the app's memory.** A diagram in a
+  chat answer or a saved record could take close to a gigabyte with a short
+  text, and freeze the page. That is bounded now, and a diagram of more than
+  50,000 characters is refused with a message. Its text can still be opened.
+
+### Known limits
+
+- Without the label an answer is not more accurate. A dimmed sentence can be
+  true, because the server compares words, not meaning.
+- In an answer with a numbered list or a table, the sentences the server did not
+  find are repeated in small text under the answer.
+- The other limits listed under v1.29.59 still hold.
+
+### Engineering record
+
+- **Wire.** Unchanged. `x-api-version` moves with the release stamp.
+- **Store.** Schema unchanged. The server keeps logging the same verdict.
+- **Diagrams.** `js-yaml` before 4.3.3 expands a sequence key of repeated aliases
+  without a bound (GHSA-2xrw-5p2q-h55j). The copy under `openapi-typescript`,
+  development only, is pinned to 4.3.3. The copy built into `mermaid` 12.3.0 is
+  out of a pin's reach and gets the same bound through a pnpm patch. It is read in
+  two places, the header of a diagram and the settings of a node. One text under
+  50,000 characters took 480 to 890 MB and now takes no measurable memory.
+- **Build.** An import marks `sqlite-vec` as used. The server links its C
+  library, which cargo's unused-dependency check does not see.
+- **The ranker canary is not owed.** `ort`, `fastembed`, `model2vec-rs` and
+  `rusqlite` did not move in `Cargo.lock`.
+
+Every commit in `v1.29.59..` this cut:
+
+- Diagrams: `c042eecb`, `a500a6c3`.
+- The unused-dependency warning: `b7630697`.
+- Answers without a label: `13b59315`.
+
 ## [1.29.59] — 2026-12-31 — no change without a log row, and fewer false marks
 
 When the key of the audit log could not be read, the server went on saving and
 deleting without a log row. It now refuses such changes until the key is back.
 
 The app marked sentences as "unsupported" that were in your memory. This showed
-most most with the local model, which does not say where a sentence comes from, so
+most with the local model, which does not say where a sentence comes from, so
 the server has to look each one up.
 
 **Before you upgrade.** The store keeps its format. A script that saves or

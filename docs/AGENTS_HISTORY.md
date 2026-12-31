@@ -17060,3 +17060,20 @@ packages moved for advisories. The detail is in `CHANGELOG.md` §[1.29.59].
   client fix. After it, the server suite and the lints ran again.
 
 Not witnessed: the public matrix, which runs after a push.
+
+## 2026-12-31: v1.29.60 prepared
+
+The words "not found word for word" leave the chat, a copied answer is clean, and
+a prepared diagram can no longer take the app's memory. The detail is in
+`CHANGELOG.md` §[1.29.60].
+
+- Dependabot sees only the packages in a lock file. `mermaid` carries its own
+  `js-yaml` inside its built files, so look there too when an advisory names a
+  parser.
+- A limit on the length of a text is no bound on what a parser makes of it. The
+  first measurement used many small keys and looked harmless; one wide key took
+  890 MB.
+- `pnpm install` adds a "deprecated" line for `openapi-typescript` to the lock
+  file. It is not part of any change here and was left out.
+
+Not witnessed: the public matrix, which runs after a push.

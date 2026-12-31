@@ -4,6 +4,34 @@ Per version, what changed for the person using StewardMem. The full record,
 with the engineering detail and every commit, is in
 [CHANGELOG.md](./CHANGELOG.md).
 
+## v1.29.60 (2026-12-31)
+
+Clean answers in the chat.
+
+**Before you upgrade.** Nothing to do. The store keeps its format.
+
+### Changed
+
+- **An answer is only the answer.** The words "not found word for word" are gone
+  from the chat. A sentence StewardMem did not find in your memory is still shown
+  dimmed, and the line under the answer says what that means.
+
+### Bug fixes
+
+- **A copied answer is clean.** It pastes as one paragraph, without a label in
+  between.
+
+### Security fixes
+
+- **A prepared diagram can no longer use up the app's memory.** A diagram of more
+  than 50,000 characters is refused with a message.
+
+### Known limits
+
+- Without the label an answer is not more accurate. A dimmed sentence can be
+  true, because StewardMem compares words, not meaning.
+- The limits listed under v1.29.59 still hold.
+
 ## v1.29.59 (2026-12-31)
 
 No change without a log row, and fewer false marks.
