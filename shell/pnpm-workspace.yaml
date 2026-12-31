@@ -18,9 +18,10 @@ overrides:
   # pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75, and GHSA-3924-
   # r96c-gp9w — the proto cache-key bypass fixed in 11.0.10, re-pinned
   # 2026-12-08 when the v1.29.53 rollback of the dep-refresh restored the
-  # 11.0.9 pin). Bump the number here AND the minimumReleaseAgeExclude entry
-  # below together.
-  minimatch: 11.0.10
+  # 11.0.9 pin). 2026-12-31: 11.0.25, the first version without
+  # GHSA-p9q2-3w37-w9wr. It is old enough for the release-age rule, so it
+  # needs no minimumReleaseAgeExclude entry; a fresher one does.
+  minimatch: 11.0.25
   # mermaid 12.4.0 HELD OFF (2026-12-02, the dependency-update round). The
   # bump is in range but costs +72 KB gzipped across the lazy diagram chunk
   # — measured by bisecting the round's bundle-band red (1,808,365 →
@@ -66,4 +67,3 @@ minimumReleaseAgeExclude:
   - '@tauri-apps/cli-win32-ia32-msvc@2.12.3'
   - '@tauri-apps/cli-win32-x64-msvc@2.12.3'
   - '@tauri-apps/cli@2.12.3'
-  - minimatch@11.0.10
