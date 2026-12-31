@@ -593,7 +593,7 @@
   "chat.coding.unreadable": "No se pudo leer la respuesta del servidor. Comprueba los archivos antes de volver a intentarlo.",
   "chat.support.counts": "{quoted} citadas · {paraphrase} parafraseadas",
   "chat.support.counts_words": "{quoted} citadas · {words} con las palabras de la memoria · {paraphrase} parafraseadas",
-  "chat.answer.unsupported_chip": "sin respaldo",
+  "chat.answer.unsupported_chip": "no encontrado palabra por palabra",
   "chat.claims.verbatim_from": "servido textualmente desde: {titles}",
   "chat.claims.record_count": "{count} afirmaciones · {titles}",
   "chat.claims.expand": "mostrar el registro de afirmaciones",

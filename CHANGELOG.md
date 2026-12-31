@@ -13,7 +13,47 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
-## [Unreleased] — 2026-12-30 — no change without a log row when the log's key cannot be read
+## [Unreleased] — 2026-12-30 — no change without a log row, and fewer false marks
+
+When the key of the audit log could not be read, the server went on saving and
+deleting without a log row. It now refuses such changes until the key is back.
+
+The app marked sentences as "unsupported" that were in your memory. This showed
+most with the local model, which does not say where a sentence comes from, so
+the server has to look each one up.
+
+### Release notes
+
+**Bug fixes**
+
+- **No change without a log row.** While `audit-chain.key` cannot be read, the
+  server answers questions but refuses to save, approve or delete, with
+  `503 audit_key_unavailable`. The message says what to put back.
+- **What memory says after a sentence no longer counts against it, unless it
+  takes the sentence back.** If memory goes on with "more than", "before" or, after a
+  comma, "which can", the sentence before it is no longer marked. A "not", "may" or
+  "if" further on still marks it.
+- **A short sentence can be found too.** A sentence of four or five words was
+  almost never found for the local model. It is now, when a sentence in your
+  memory begins with exactly those words. An opening "It" or a heading that repeats
+  the sentence is left aside.
+
+**Changed**
+
+- **The mark says what was checked.** It read "unsupported". It now reads "not
+  found word for word", in all five languages. A marked sentence can still be
+  true: the server compares words, not meaning.
+
+**Known limits**
+
+- A sentence in other words than your memory uses is still marked. One added
+  word can be enough.
+- The server does not check what an opening "It" stands for.
+- A sentence that swaps who did what can still read as backed.
+- A key file that is deleted, not damaged, is replaced by a new key at the next
+  start, and `/audit/verify` says false from then on.
+
+### The log key in detail
 
 - **The gap.** On a store with a keyed audit log, the server starts with a
   warning when `audit-chain.key` cannot be read. It then took changes and left

@@ -2063,7 +2063,13 @@ paths:
         unsupported · abstained · degraded; `carried` counts the claims the
         cited memory carries: quoted, or with every content word in one
         sentence of a cited hit, no negation, and the same modals,
-        comparatives and direction words on both sides. At zero nothing of
+        comparatives and direction words on both sides. What that sentence
+        goes on to say after the last word the claim uses is left out when it
+        only compares (`more than PRT did`, `before breakfast`) or, after a
+        comma, says what something can do; a later `not`, `may` or `if` still
+        counts. A sentence of fewer than six words is cited only when it opens
+        a memory sentence word for word, leaving aside an opening `It` or a
+        label that repeats it. At zero nothing of
         the answer is from memory. A claim that shares six words in a row
         with a hit and turns what it says (`did` for `did not`) is not
         quoted. A claim that turns a sentence of memory keeps

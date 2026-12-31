@@ -508,7 +508,9 @@ describe('an answer memory does not carry', () => {
 		expect(sentences.map((s) => s.dataset.carried)).toEqual(['true', 'false']);
 		expect(sentences[0]!.querySelector('strong')?.textContent).toBe('steamed');
 		expect(within(sentences[0]!).queryByTestId('chat-unsupported-chip')).toBeNull();
-		expect(within(sentences[1]!).getByTestId('chat-unsupported-chip')).toBeTruthy();
+		expect(within(sentences[1]!).getByTestId('chat-unsupported-chip').textContent?.trim()).toBe(
+			'not found word for word'
+		);
 		const listed = screen.getByTestId('chat-claims-uncited');
 		expect(listed.textContent).toContain('A thing the prose never said.');
 		expect(listed.textContent).not.toContain('It cures cancer.');
