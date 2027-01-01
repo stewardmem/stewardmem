@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import Testing
 
 @testable import AppleFMProbe
@@ -110,5 +111,54 @@ struct ChatSessionRoutingPins {
                 "\(id.rawValue) is neither usable nor explained"
             )
         }
+    }
+}
+
+/// Passages belong to the question they were recalled for. Each question
+/// numbers its own from 0, so an older list left in the history is a second
+/// "hit 0" the model can cite.
+@Suite("Old passages leave the history")
+struct OldPassagesPins {
+    @available(macOS 27.0, *)
+    private func prompt(_ text: String) -> Transcript.Entry {
+        .prompt(Transcript.Prompt(segments: [.text(Transcript.TextSegment(content: text))]))
+    }
+
+    @available(macOS 27.0, *)
+    private func fenced(_ passage: String) -> String {
+        "\(HistoryBudget.passageBegin)\nhit 0 (domain global, score 0.9)\n\(passage)\n\(HistoryBudget.passageEnd)"
+    }
+
+    @available(macOS 27.0, *)
+    private func words(_ entry: Transcript.Entry) -> String {
+        let segments: [Transcript.Segment]
+        switch entry {
+        case .prompt(let prompt): segments = prompt.segments
+        case .response(let response): segments = response.segments
+        default: return ""
+        }
+        return segments.map { if case .text(let text) = $0 { text.content } else { "" } }.joined()
+    }
+
+    @Test("Only the question being asked keeps its passages")
+    func onlyTheAskedQuestionKeepsItsPassages() async {
+        guard #available(macOS 27.0, *) else { return }
+        let asked = "\(fenced("The boiler is serviced in March."))\n\nWhen is the boiler serviced?"
+        let answer = Transcript.Entry.response(
+            Transcript.Response(segments: [.text(Transcript.TextSegment(content: "In the blue tin."))]))
+        let old = prompt("\(fenced("The key is in the tin."))\n\n\(fenced("The train leaves at ten."))\n\nWhere is the key?")
+        let sent = HistoryBudget.Controller(budgetTokens: 5_000).transform([old, answer, prompt(asked)])
+        #expect(sent.map(words) == ["Where is the key?", "In the blue tin.", asked])
+        #expect(sent.first?.id == old.id, "the entry stays the one the plan knows")
+    }
+
+    @Test("The history is counted as it is sent")
+    func theHistoryIsCountedAsItIsSent() async {
+        guard #available(macOS 27.0, *) else { return }
+        let controller = HistoryBudget.Controller(budgetTokens: 5_000)
+        await controller.refresh([prompt("\(fenced("A long passage."))\n\nWhere?")]) { entry in
+            words(entry).count
+        }
+        #expect(controller.currentPlan.keptTokens == "Where?".count)
     }
 }

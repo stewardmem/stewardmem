@@ -33,7 +33,7 @@ const sideChat = await import('../src/lib/components/chat/SideChat.svelte');
 const section = await import('../src/lib/components/settings/cloud-section.svelte');
 const { cloud } = await import('../src/lib/shell/cloud.svelte.js');
 
-type Sent = { message: string; deep?: { enabled?: boolean } };
+type Sent = { message: string; session?: string; deep?: { enabled?: boolean } };
 let sent: Sent[] = [];
 
 function stream(frames: string): Response {
@@ -96,6 +96,18 @@ beforeEach(() => {
 	window.localStorage.removeItem(KEY);
 	cloud.reset();
 	kernel();
+});
+
+test('the_first_question_after_the_app_opens_starts_its_own_chat', async () => {
+	await openChat();
+	await ask('What is steamed');
+	expect(sent[0]!.session, 'without a name the kernel adds it to one shared chat').toMatch(
+		/^s-[0-9a-f]{8}$/
+	);
+	await screen.findByTestId('cloud-question');
+	expect(screen.getAllByTestId('chat-turn'), 'naming the chat does not empty the page').toHaveLength(1);
+	await ask('And dried?');
+	expect(sent[1]!.session, 'the next question stays in that chat').toBe(sent[0]!.session);
 });
 
 describe('the question before the cloud', () => {

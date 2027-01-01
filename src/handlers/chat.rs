@@ -423,12 +423,12 @@ fn fence_hits(tagged: &[(crate::SearchResult, String)]) -> String {
         .map(|(index, (hit, domain))| {
             // `hit {index}` is the number the typed answer's `cites` ask for:
             // the 0-based position in this list, the same position the
-            // grounding event and the shell cite by. The row id is kept for
-            // the reader; it was the only label before, and a model shown
-            // "memory id 12" asked for an index cited 12.
+            // grounding event and the shell cite by. It is the only number
+            // here that can be taken for one: shown the row id beside it, a
+            // model cited the id from the third question of a chat on.
             crate::fence::wrap_fenced(&format!(
-                "hit {index} (memory id {}, domain {domain}, score {:.3})\n{}",
-                hit.id, hit.score, hit.content
+                "hit {index} (domain {domain}, score {:.3})\n{}",
+                hit.score, hit.content
             ))
         })
         .collect::<Vec<_>>()
@@ -2135,6 +2135,10 @@ mod tests {
                 "hit {i} is labelled with its grounding index ({label:?}): {fenced}"
             );
         }
+        assert!(
+            !fenced.contains("40"),
+            "the row id is a second number the model can cite: {fenced}"
+        );
         let first = fenced.find("hit 0").expect("hit 0");
         let second = fenced.find("hit 1").expect("hit 1");
         let third = fenced.find("hit 2").expect("hit 2");
@@ -2142,6 +2146,29 @@ mod tests {
             first < second && second < third,
             "the labels follow the list's order"
         );
+    }
+
+    /// The bridge takes the passages out of every earlier question, and finds
+    /// them by these words. Changed on one side only, they stay in and the
+    /// model cites an earlier list.
+    #[test]
+    fn the_bridge_knows_the_fence_it_takes_out_of_the_history() {
+        let bridge = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shell-macos/Sources/AppleFMProbe/ChatModelLayer.swift"
+        ))
+        .expect("the bridge's source");
+        let fenced = crate::fence::wrap_fenced("x");
+        let (begin, end) = fenced
+            .split_once("\nx\n")
+            .expect("the passage stands alone");
+        for (name, words) in [("passageBegin", begin), ("passageEnd", end)] {
+            let line = format!("static let {name} = {words:?}");
+            assert!(
+                bridge.contains(&line),
+                "the bridge has another {name}: {line}"
+            );
+        }
     }
 
     /// FIRST-TURN BYTE-IDENTICAL: with no prior turn — or an empty

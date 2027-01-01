@@ -96,6 +96,7 @@
 	import { reasonOf } from '#lib/reason.js';
 	import {
 		currentActiveKey,
+		fresh,
 		noteFinal
 	} from '#lib/shell/sessions.svelte.js';
 	import { branch, copyChat, fetchTurns, storedAnswerSeq } from '#lib/shell/sessions.svelte.js';
@@ -595,7 +596,10 @@
 		// fences generation against the model's measured roster (the `de`
 		// retrieval-only precedent) and refuses by name.
 		const locale = getLocale();
-		const session = currentActiveKey() ?? undefined;
+		// The first question after the app opens, or after the open chat was
+		// deleted, has no key yet: without one the kernel adds the turn to one
+		// shared chat, with that chat's whole history behind an empty page.
+		const session = currentActiveKey() ?? (seenSessionKey = fresh());
 
 		let passages: Passage[] = [];
 		let evidence: ProvenanceBlock | null = null;
