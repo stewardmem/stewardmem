@@ -562,8 +562,8 @@ iTMSTransporter -m upload -assetFile "$PKG" \
 printf %s "$BUILD_NUMBER" > target/StewardMem-MAS.build-number
 echo ">> submitted. The ASC record, the 'Data Not Collected' privacy label, and the"
 echo "   TestFlight Test Information are OPERATOR acts (§5) — code cannot do them."
-echo "   Test Information says: chat answers on-device; a deep turn escalates to"
-echo "   Apple's Private Cloud Compute when the measured probe permits it (the"
+echo "   Test Information says: chat answers on-device; a chat too long for the Mac"
+echo "   goes to Apple's Private Cloud Compute only after the person allows it (the"
 echo "   PCC entitlement IS granted in this build). A named model_unavailable"
 echo "   refusal remains the DESIGNED posture on machines without Apple"
 echo "   Intelligence, not a defect."
