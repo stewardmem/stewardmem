@@ -217,11 +217,11 @@ Nothing is sent to us. Three things can leave the Mac:
 The app uses no other AI service. Its privacy manifest declares no tracking and
 no collected data.
 
-## What a signed App Store build has not shown yet
+## What a signed App Store build has shown
 
-- That the app's programs pass the signature check. Only a build of the direct
-  download was seen to pass.
-- An answer from Private Cloud Compute.
+In the TestFlight build of January 1, 2027, the app's programs passed the
+signature check and the memory service started. A chat that was too long asked
+before it went to Apple's Private Cloud Compute.
 
-Apple's upload check accepted a build of December 25, 2026. That build is older
-than the question and the switch described above.
+Not tried yet: a first start on a new account on the Mac, an update over an older
+build, and a question through Siri.

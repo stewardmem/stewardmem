@@ -31,7 +31,8 @@
 //! disconnects mid-turn, the stream drop cancels the TURN and the session
 //! survives.
 //!
-//! FAIL-CLOSED POSTURES, each named on the wire: no bridge binary →
+//! FAIL-CLOSED POSTURES, each named on the wire: no bridge binary, or a
+//! bridge without a model (Apple Intelligence off) →
 //! `chat_bridge_unavailable` (503 — every other surface unaffected); a
 //! locale the measured model cannot generate → `locale_not_supported`
 //! (400 — the `de` retrieval-only precedent enforced at the model seam); a
@@ -501,6 +502,35 @@ fn merge_carried(
     out
 }
 
+/// Locale gate, fail-closed against the MEASURED roster. "en" matches "en"
+/// and "en-gb"; a locale nothing in the roster covers is refused by name with
+/// the roster's size, never its contents (the roster is not a secret, but the
+/// refusal only needs the count to be actionable).
+///
+/// An EMPTY roster is no model at all: the bridge runs, but Apple
+/// Intelligence is off or missing. That is the bridge's posture, so no
+/// language is blamed for it.
+fn refusal_for_locale(languages: &[String], locale: &str) -> Option<HandlerError> {
+    if languages.is_empty() {
+        return Some(HandlerError::unavailable(
+            "chat_bridge_unavailable — the on-device model is not available on this machine",
+        ));
+    }
+    let primary = locale.split('-').next().unwrap_or("");
+    let supported = languages
+        .iter()
+        .any(|lang| lang == locale || lang == primary || lang.starts_with(&format!("{primary}-")));
+    (!supported).then(|| {
+        HandlerError::bad_request(
+            "locale_not_supported",
+            format!(
+                "the measured model cannot generate in {locale}; it reports {} supported languages",
+                languages.len()
+            ),
+        )
+    })
+}
+
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct ChatTurnRequest {
     /// Conversation id. Round 1 defaults to one conversation ("default");
@@ -697,24 +727,9 @@ pub async fn chat_turn(
         }
     };
 
-    // Locale gate, fail-closed against the MEASURED roster. "en" matches
-    // "en" and "en-gb"; a locale nothing in the roster covers is refused by
-    // name with the roster's size, never its contents (the roster is not a
-    // secret, but the refusal only needs the count to be actionable).
     let locale = req.locale.unwrap_or_else(|| "en".to_owned()).to_lowercase();
-    let primary = locale.split('-').next().unwrap_or("").to_owned();
-    let supported = caps.languages.iter().any(|lang| {
-        lang == &locale || lang == &primary || lang.starts_with(&format!("{primary}-"))
-    });
-    if !supported {
-        return HandlerError::bad_request(
-            "locale_not_supported",
-            format!(
-                "the measured model cannot generate in {locale}; it reports {} supported languages",
-                caps.languages.len()
-            ),
-        )
-        .into_response();
+    if let Some(refusal) = refusal_for_locale(&caps.languages, &locale) {
+        return refusal.into_response();
     }
 
     // Grounding: the SAME deterministic recall core, submodularly packed.
@@ -2233,34 +2248,42 @@ mod tests {
         assert!(bounded_session_label(Some(&"x".repeat(65))).is_err());
     }
 
-    #[test]
-    fn the_locale_gate_matches_primary_tags_only_within_the_measured_roster() {
-        let caps = bridge_afm::BridgeCapabilities {
-            window: 4096,
-            budget: Some(2710),
-            languages: vec!["en".into(), "en-gb".into(), "fr".into()],
-            pcc_window: Some(32768),
-            pcc_eligible: true,
-            pcc_generation: "refused".into(),
-            pcc_guided: false,
-            pcc_reason: None,
+    /// The status and the named code a turn in `locale` is refused with.
+    async fn refused(roster: &[&str], locale: &str) -> Option<(u16, String)> {
+        let roster: Vec<String> = roster.iter().map(|lang| (*lang).to_owned()).collect();
+        let response = refusal_for_locale(&roster, locale)?.into_response();
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let named = match body["error"]["code"].as_str().unwrap() {
+            "recall_unavailable" => body["error"]["message"].as_str().unwrap(),
+            code => code,
         };
-        let matches = |locale: &str| {
-            let locale = locale.to_lowercase();
-            let primary = locale.split('-').next().unwrap_or("").to_owned();
-            caps.languages.iter().any(|lang| {
-                lang == &locale || lang == &primary || lang.starts_with(&format!("{primary}-"))
-            })
-        };
-        assert!(matches("en"));
-        assert!(matches("EN"));
-        assert!(matches("en-GB"));
-        assert!(matches("fr"));
-        assert!(
-            !matches("de"),
-            "a locale the roster lacks is refused, fail-closed"
-        );
-        assert!(!matches("zz"));
+        Some((status, named.split(' ').next().unwrap().to_owned()))
+    }
+
+    #[tokio::test]
+    async fn the_locale_gate_matches_primary_tags_only_within_the_measured_roster() {
+        let roster = ["en", "en-gb", "fr"];
+        for spoken in ["en", "en-gb", "fr"] {
+            assert_eq!(refused(&roster, spoken).await, None, "{spoken}");
+        }
+        let lacking = Some((400, "locale_not_supported".to_owned()));
+        for unspoken in ["de", "zz"] {
+            assert_eq!(refused(&roster, unspoken).await, lacking, "{unspoken}");
+        }
+    }
+
+    /// Without Apple Intelligence the bridge answers with an empty roster.
+    /// That is a missing model, and no language is to blame for it.
+    #[tokio::test]
+    async fn a_mac_without_a_model_says_so_and_blames_no_language() {
+        let missing = Some((503, "chat_bridge_unavailable".to_owned()));
+        for locale in ["en", "nl", "de"] {
+            assert_eq!(refused(&[], locale).await, missing, "{locale}");
+        }
     }
 
     #[test]
