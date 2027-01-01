@@ -294,6 +294,7 @@ impl LlmProvider for AfmBridgeProvider {
                 model: qualified_model,
                 // The artifact schema for the phase that owns one (Arm A).
                 schema: request_schema,
+                cloud: false,
             };
             let (bridge_id, mut bridge_rx) = match bridge.turn(turn).await {
                 Ok(pair) => pair,

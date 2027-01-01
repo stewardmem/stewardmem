@@ -18,6 +18,7 @@ import ImportSection from '#lib/components/settings/import-section.svelte';
 import IngestSection from '#lib/components/settings/ingest-section.svelte';
 import AppearanceSection from '#lib/components/settings/appearance-section.svelte';
 import MenuBarSection from '#lib/components/settings/menu-bar-section.svelte';
+import CloudSection from '#lib/components/settings/cloud-section.svelte';
 import PrivacySection from '#lib/components/settings/privacy-section.svelte';
 import ProjectsSection from '#lib/components/settings/projects-section.svelte';
 import MirrorSection from '#lib/components/settings/mirror-section.svelte';
@@ -64,6 +65,7 @@ export const coreSettings: ExtensionManifest = {
 			// section's family: the store's content, arriving by name.
 			{ id: 'ingest', component: IngestSection, category: 'general' },
 			{ id: 'privacy', component: PrivacySection, category: 'general' },
+			{ id: 'cloud', component: CloudSection, category: 'general' },
 			{ id: 'mirror', component: MirrorSection, category: 'general' },
 			{ id: 'system-surfaces', component: SystemSurfacesSection, category: 'general' },
 			// UI2 S13: the update surface folds into ABOUT (the version facts'

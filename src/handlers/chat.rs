@@ -521,11 +521,22 @@ pub struct ChatTurnRequest {
     pub from_memory: bool,
     #[serde(default)]
     pub fresh: bool,
+    /// What the person allowed for a turn that is too long for this machine.
+    #[serde(default)]
+    pub deep: Deep,
+}
+
+/// `enabled`: the person said yes to Apple's Private Cloud Compute. Absent is
+/// a no, so a client that does not ask cannot send a turn away.
+#[derive(Debug, Default, Deserialize, PartialEq)]
+pub struct Deep {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// Did this turn's text reach a model outside this machine? Only an answer
 /// names the tier that wrote it. A turn that failed, was stopped or lost its
-/// bridge names none, so while the bridge may use the cloud it perhaps did.
+/// bridge names none, so where the person allowed the cloud it perhaps did.
 fn left_this_device(last: Option<&BridgeEvent>, cloud_permitted: bool) -> Option<LeftDevice> {
     match last {
         Some(BridgeEvent::Final { tier, .. }) if tier == "pcc" => Some(LeftDevice::Yes),
@@ -542,10 +553,8 @@ fn left_this_device(last: Option<&BridgeEvent>, cloud_permitted: bool) -> Option
 /// made before the bridge is asked, so a turn that is dropped anywhere before
 /// its end is on record too.
 ///
-/// The cascade's two model calls come before it and need no row: each opens
-/// a new bridge session, and the bridge keeps a session's first turn on this
-/// machine (`ChatRouter.decide`). A cascade call that reuses a session needs
-/// this row.
+/// The cascade's two model calls come before it and need no row: neither may
+/// use the cloud (`cloud: false`). One that could would need this row.
 struct Departure {
     pool: crate::Pool,
     owner: String,
@@ -1300,6 +1309,7 @@ pub async fn chat_turn(
                     history: seed_history.clone(),
                     model: writer_model,
                     schema: None,
+                    cloud: false,
                 })
                 .await;
             match turn {
@@ -1647,7 +1657,7 @@ pub async fn chat_turn(
         owner: owner.clone(),
         message: message.clone(),
         tier_ceiling: door.tier_ceiling,
-        cloud_permitted: caps.escalation_permitted,
+        cloud_permitted: req.deep.enabled,
         settled: false,
     };
     let (bridge_id, mut rx) = match bridge
@@ -1666,6 +1676,7 @@ pub async fn chat_turn(
             // existed; the guided-artifact path and the chat path never
             // blend.
             schema: None,
+            cloud: req.deep.enabled,
         })
         .await
     {
@@ -1904,6 +1915,12 @@ pub async fn chat_turn(
                     shortfall_tokens,
                     feedback,
                 } => {
+                    if code == "escalation_failed" {
+                        tracing::warn!(
+                            "private cloud compute did not answer: {}",
+                            message.as_deref().unwrap_or("no reason given")
+                        );
+                    }
                     // The S6 capture marker rides the wire ONLY when the
                     // bridge attached a Feedback Assistant artifact — an
                     // absent key is the additive law (the shell's contract
@@ -2227,7 +2244,6 @@ mod tests {
             pcc_generation: "refused".into(),
             pcc_guided: false,
             pcc_reason: None,
-            escalation_permitted: false,
         };
         let matches = |locale: &str| {
             let locale = locale.to_lowercase();

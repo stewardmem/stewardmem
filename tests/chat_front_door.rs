@@ -28,11 +28,10 @@ for line in sys.stdin:
     req = json.loads(line)
     rid, op, chat = req.get("id", ""), req.get("op", ""), req.get("session", "")
     with open(__file__ + ".log", "a") as log:
-        log.write(op + " " + chat + "\n")
+        log.write(op + " " + chat + (" allowed" if "cloud" in req else "") + "\n")
     if op == "capabilities":
         out = {"id": rid, "ok": True, "window": 4096, "budget": 4096, "languages": ["en"],
-               "pccWindow": 4096, "pccEligible": True, "pccGeneration": "ok",
-               "escalationPermitted": True}
+               "pccWindow": 4096, "pccEligible": True, "pccGeneration": "not_asked"}
     elif op == "prewarm":
         out = {"id": rid, "ok": True}
     elif op == "turn" and "stopped" in chat:
@@ -203,7 +202,8 @@ async fn a_locked_store_refuses_the_turn_by_name_and_the_next_one_is_answered() 
 /// follows.
 async fn stop_after_the_first_words(srv: &TestServer, token: &str, message: &str) {
     use tokio_stream::StreamExt;
-    let body = json!({"message": message, "session": "stopped"}).to_string();
+    let body = json!({"message": message, "session": "stopped", "deep": {"enabled": true}});
+    let body = body.to_string();
     let reply = ask(srv, Some(token), "POST", "/chat/turns", &body).await;
     let mut stream = reply.into_body().into_data_stream();
     let heard = async {
@@ -238,7 +238,7 @@ async fn an_off_device_turn_logs_a_hash_never_the_text() {
         ("fails", "Is the lighthouse on Fern Island red?", 2),
         ("unnamed", "Which island has the red lighthouse?", 2),
     ] {
-        let body = json!({"message": message, "session": chat});
+        let body = json!({"message": message, "session": chat, "deep": {"enabled": true}});
         let (status, _) = turn(&srv, &token, body).await;
         assert_eq!(status, StatusCode::OK, "{chat}");
         assert_eq!(rows_about(&srv, message), rows, "{chat}");
@@ -308,4 +308,38 @@ async fn an_approved_example_routes_a_turn_and_opens_nothing() {
         "grounding",
         "the person's word comes first"
     );
+}
+
+/// The helper may use Apple's cloud only for a turn whose request says so, and
+/// a turn that could not leave this machine is never recorded as one that
+/// perhaps did.
+#[tokio::test]
+async fn the_cloud_is_closed_until_the_request_opens_it() {
+    let Some(log) = stub_bridge() else { return };
+    let (srv, token) = server_that_knows_the_island().await;
+    for (chat, deep, allowed) in [
+        ("shut-a", None, false),
+        ("shut-b", Some(json!({})), false),
+        ("shut-c", Some(json!({"enabled": false})), false),
+        ("open-d", Some(json!({"enabled": true})), true),
+    ] {
+        let mut body = json!({"message": QUESTION, "session": chat, "fresh": true});
+        if let Some(deep) = deep {
+            body["deep"] = deep;
+        }
+        let (status, events) = turn(&srv, &token, body).await;
+        assert_eq!(status, StatusCode::OK, "{events:?}");
+        let log = std::fs::read_to_string(log).expect("the stub's log");
+        let turns: Vec<&str> = log
+            .lines()
+            .filter(|line| line.starts_with("turn ") && line.contains(chat))
+            .collect();
+        assert_eq!(turns.len(), 1, "{chat}");
+        assert_eq!(turns[0].ends_with(" allowed"), allowed, "{chat}");
+    }
+    let broken = "How tall is the lighthouse on Fern Island?";
+    let body = json!({"message": broken, "session": "fails-shut"});
+    let (status, _) = turn(&srv, &token, body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rows_about(&srv, broken), 1, "nothing could have left");
 }

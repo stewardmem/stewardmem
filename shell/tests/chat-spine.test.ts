@@ -1399,7 +1399,11 @@ describe('the envelope law', () => {
 		// and an answer whose tier nobody knows no longer reads as made here,
 		// 2 keys × five locales → 1_901_173 (+543), measured on two builds.
 		// Named act, midpoint moves.
-		const R0_BASELINE = 1_901_173;
+		// 2027-01-01, a chat too long for this Mac asks before it goes to Apple's
+		// cloud, in both chats, with a switch in Settings and its texts, 8 keys
+		// × five locales → 1_904_143 (+2,970), measured on two builds. Named act,
+		// midpoint moves.
+		const R0_BASELINE = 1_904_143;
 		const BAND = 512;
 		expect(
 			Math.abs(total - R0_BASELINE),

@@ -426,22 +426,24 @@ HOSTED provider would one day owe. The hosted items are WRITTEN, not wired.
 
 - The provider is the on-device Apple FoundationModels tier through the
   `brain-afm` bridge: context window 4,096 tokens (the child's measured
-  capabilities answer), a measured generation budget reported beside it,
-  and `escalationPermitted: false` — Private Cloud Compute is REFUSED
-  without an app-level entitlement (measured 2026-10-25, macOS 27.0.1;
-  re-verified per-machine at spawn), so generation stays on-device and
-  `.deep` routing is nominal. Capabilities are PROBED, not assumed: the
-  child measures once per process and the kernel reads them before the
-  first turn.
+  capabilities answer), and a measured generation budget reported beside
+  it. The child measures once per process and the kernel reads the answer
+  before the first turn.
+- A turn goes to Apple's Private Cloud Compute only when it is too long for
+  this machine and its request says `deep: {"enabled": true}`, the person's
+  yes. The App Store edition asks for that yes in the chat and keeps it as a
+  switch in Settings; no other caller sends it. Nothing is sent to learn
+  whether the service works. It needs an app-level entitlement: without one
+  Apple refuses the turn (measured 2026-10-25, macOS 27.0.1).
 - The kernel logs that measurement once per bridge start, at the first chat
   turn, to `brain-server.log` in its data root:
   `private cloud compute: generation=… reason=… eligible=… guided=… window=…`.
-  `generation=ok` means a long conversation may escalate. `refused` with
-  `reason=missing_entitlement` points at the signature or the provisioning
-  profile of `brain-afm.app`; `network`, `quota`, `rate_limited`,
-  `service_unavailable` and `timeout` are not signing faults. The result is
-  kept until the bridge restarts, so a passing fault reads as refused until
-  then.
+  It holds what this machine knows by itself, so `generation` is always
+  `not_asked`. A turn that went to the service and got no answer logs
+  `private cloud compute did not answer: …` with the reason:
+  `missing_entitlement` points at the signature or the provisioning profile
+  of `brain-afm.app`; `network`, `quota`, `rate_limited`,
+  `service_unavailable` and `timeout` are not signing faults.
 - The measured tier shape (the pilot, 2026-10-29): intake artifacts
   first-attempt 19/19; triage's KT bounds contract is the wall
   (19/19 escalated by named gate error); Verify unmeasured. The tier is
@@ -453,7 +455,8 @@ Nothing about a case leaves the machine, and that is a PINNED property,
 not a vendor promise: the afm-stdio path opens no socket and spawns no
 process of its own (the source-scan pin
 `the_afm_stdio_path_has_no_egress_beyond_the_shared_bridge`), the bridge
-child's only network is Apple's own framework (PCC, refused), and no
+child's only network is Apple's own framework (PCC, which a case turn never
+asks for), and no
 hosted provider is configured (a mixed afm-stdio + HTTP profile posture is
 invalid configuration, refused at boot). The warranty is the architecture.
 

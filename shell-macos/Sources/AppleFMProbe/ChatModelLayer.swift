@@ -612,12 +612,24 @@ public struct ChatTurnPlanner: Sendable {
     ///   the escalation tier refuses every request on this machine anyway, so
     ///   the honest answer there is still "do not send", which is the caller's
     ///   call to make with the decision in hand.
+    ///
+    /// The budget is the window less the longest answer there is, so a turn
+    /// over it may still fit. A caller that names the `window` and this turn's
+    /// `replyTokens` has such a turn judged by what it really needs: the kept
+    /// history, the incoming prompt and its answer.
+    ///
+    /// `cloud` is asked only for a turn that does not fit, and never for a
+    /// chat's first one. A yes sends it to the larger tier; a caller that says
+    /// nothing keeps it here.
     public func prepare(
         turn: Int,
         evidenceTokens: Int,
         entries: [Transcript.Entry],
         incomingTokens: Int,
-        cost: @Sendable (Transcript.Entry) async -> Int
+        window: Int? = nil,
+        replyTokens: Int = 0,
+        cost: @Sendable (Transcript.Entry) async -> Int,
+        cloud: @Sendable () async -> Bool = { false }
     ) async throws -> RoutingDecision {
         await controller.refresh(entries, incomingTokens: incomingTokens, cost: cost)
         let plan = controller.currentPlan
@@ -629,10 +641,25 @@ public struct ChatTurnPlanner: Sendable {
             // making a decision about a transcript that will not be sent.
             historyTokens: plan.keptTokens
         )
-        if decision.tier == .onDevice, plan.exceedsBudget {
-            throw ChatTurnError.conversationDoesNotFit(
-                shortfallTokens: plan.unmetTokens ?? 0
+        guard decision.tier == .onDevice,
+            decision.escalationRefused || plan.exceedsBudget
+        else { return decision }
+        // An unmeasured plan (`nil`) fits nowhere that anyone could name.
+        var shortfall = plan.unmetTokens ?? 0
+        if let window, plan.unmetTokens != nil {
+            shortfall = plan.keptTokens + evidenceTokens + incomingTokens + replyTokens - window
+            if shortfall <= 0 {
+                return .onDevice(reason: decision.reason)
+            }
+        }
+        if turn > 1, plan.unmetTokens != nil, await cloud() {
+            return RoutingDecision(
+                tier: .deep, reason: .conversationExceedsOnDeviceBudget,
+                escalationRefused: false
             )
+        }
+        if plan.exceedsBudget || window != nil {
+            throw ChatTurnError.conversationDoesNotFit(shortfallTokens: shortfall)
         }
         return decision
     }
@@ -853,8 +880,8 @@ public enum HistoryBudget {
         // no return can forget: a plan that is silent about its own shortfall is
         // the defect `unmetTokens` was added for.
         func unmet(_ kept: Int) -> Int { max(0, kept - budgetTokens) }
-        guard budgetTokens > 0, !entries.isEmpty else {
-            return TrimPlan(dropped: [], keptTokens: 0, droppedTokens: 0, unmetTokens: 0)
+        guard !entries.isEmpty else {
+            return TrimPlan(dropped: [], keptTokens: 0, droppedTokens: 0, unmetTokens: unmet(0))
         }
         guard costs.count == entries.count else {
             // UNMEASURED, and reported as such. The costs do not describe this
@@ -1060,7 +1087,9 @@ public enum HistoryBudget {
             let built = HistoryBudget.plan(
                 entries,
                 costs: costs,
-                budgetTokens: max(budgetTokens - max(incomingTokens, 0), 0)
+                // Below zero when the prompt alone is over the budget, and
+                // then the plan reports that shortfall like any other.
+                budgetTokens: budgetTokens - max(incomingTokens, 0)
             )
             lock.withLock {
                 let live = Set(entries.map(\.id))

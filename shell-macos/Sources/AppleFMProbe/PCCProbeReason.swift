@@ -3,11 +3,11 @@ import Foundation
 #if canImport(FoundationModels)
 import FoundationModels
 
-/// Why the Private Cloud Compute probe did not answer, as one short string.
+/// Why Private Cloud Compute did not answer, as one short string.
 ///
-/// `pccGeneration: "refused"` alone cannot tell a signing fault from a used-up
-/// quota or a missing network, and the first entitled run happens on TestFlight
-/// where nobody can attach a debugger. The class comes first and any evidence
+/// "It failed" alone cannot tell a signing fault from a used-up quota or a
+/// missing network, and the first entitled run happens on TestFlight where
+/// nobody can attach a debugger. The class comes first and any evidence
 /// follows in parentheses, so a log line stays readable when the class is wrong.
 ///
 /// Built from error TYPES, DOMAINS and CODES only. Descriptions are never read:
@@ -17,7 +17,6 @@ public enum PCCProbeReason {
 
     public static let timedOut = "timeout"
     public static let quota = "quota"
-    public static let emptyAnswer = "other:empty_answer"
 
     /// The model reports itself unavailable, so nothing was asked of it.
     public static func unavailable(

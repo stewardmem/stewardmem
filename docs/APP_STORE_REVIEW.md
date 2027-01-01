@@ -5,6 +5,26 @@ goes through seven clauses of Apple's App Review Guidelines (last updated by
 Apple on October 16, 2026, read on 2026-12-24) and says what the app does today.
 The direct download is another build; where it can do more, the text says so.
 
+## A first walk through the app
+
+The app needs no account. Its memory is empty at first, and the chat answers
+only from that memory, so give it something to remember first.
+
+1. Open the app and read "Start the local kernel?". Press **Continue**.
+2. At "Download the search model?" press **Download**. Without the model a new
+   record cannot be saved.
+3. In Settings, under General, find "Add knowledge". Choose "Pasted text", paste
+   a few sentences, one on each line, and press **Add text**. The app answers
+   "Saved for your review."
+4. In the chat, press "Review queue". Read what waits there and press
+   **Approve**: "Approved into memory."
+5. Back in the chat, ask about one of those sentences. The answer names the
+   record it comes from. A question about anything else is declined, because the
+   memory holds nothing on it.
+
+Answers need Apple Intelligence on the Mac. Without it the chat shows the records
+it found instead of a written answer.
+
 ## 2.4.5 (iii): What runs, and when it stops
 
 Nothing starts at login. This edition installs no login item and no background
@@ -133,7 +153,7 @@ on-device model.
 | brain-afm | writes | answers on standard output |
 | brain-afm | writes | the chat models, and the prepared form of each, in the Hugging Face cache |
 | brain-afm | connects to | huggingface.co, for a chat model that is not yet on this Mac |
-| brain-afm | connects to | Apple's Private Cloud Compute, through the system's own model framework, when a conversation is too long for the on-device model |
+| brain-afm | connects to | Apple's Private Cloud Compute, through the system's own model framework, when a conversation is too long for the on-device model and the person allowed it |
 | shell-vision | reads | the document, on standard input |
 | shell-vision | writes | the recognized text, on standard output |
 | shell-talk | reads | the app's stop signal, on standard input |
@@ -160,8 +180,8 @@ on-device model.
 - The status of a job in the menu bar, on macOS 27.3 and later: System Settings ›
   Menu Bar › Live Activities, one switch for each app. The section "What
   StewardMem can read" in Settings names this place.
-- Apple's Private Cloud Compute for a long conversation: no switch today. See
-  the next section.
+- **Let Apple answer chats that are too long for this Mac**: the same place, in
+  "Private Cloud Compute". Off until the person allows it. See the next section.
 
 The rest of the app works without any of these.
 
@@ -169,19 +189,24 @@ The rest of the app works without any of these.
 
 Nothing is sent to us. Three things can leave the Mac:
 
-- **A long conversation, to Apple's Private Cloud Compute.** On macOS 27 and
-  later, when a conversation gets too long for the on-device model, the app sends
-  the new question and the records found for it to Private Cloud Compute, with the
-  chat's own fixed instructions. The earlier messages stay on the Mac.
-  The first screen of the chat says so before the first question: "This chat
-  is an AI assistant. Answers are generated from your own memory, on this
-  device or, if a conversation gets too long for it, on Apple's Private Cloud
-  Compute. It can be wrong, so every claim names its source, or the assistant
-  declines to answer." An answer that was made there is marked "generated on
-  Apple's Private Cloud Compute". Today the app does not ask before the first
-  such answer, and it has no switch for it.
-  To learn whether it may use the service, the app also sends it one fixed line
-  that holds nothing of the person's, before the first answer after a start.
+- **A long conversation, to Apple's Private Cloud Compute, after a yes.** On
+  macOS 27 and later, a conversation can get too long for the on-device model.
+  The first time that happens the chat asks "This chat is too long for this Mac",
+  and says what would be sent, and to whom: "Apple's Private Cloud Compute can
+  answer it. Your question and the memory passages that go with it are then sent
+  to Apple." With **Allow** the app sends the question, the records that go with
+  it and the chat's own fixed instructions. The earlier messages stay on the Mac.
+  With **Keep it on this Mac** nothing is sent, and the chat asks the person to
+  start a new one. Before a yes nothing goes to the service, no test request
+  either. The answer is kept: it is the switch **Let Apple answer chats that are
+  too long for this Mac**, in Settings under General, and a change holds from the
+  next question.
+  The first screen of the chat says so before the first question: "This chat is
+  an AI assistant. Answers are generated from your own memory, on this device or,
+  if a conversation gets too long for it and you allow it, on Apple's Private
+  Cloud Compute. It can be wrong, so every claim names its source, or the
+  assistant declines to answer." An answer that was made there is marked
+  "generated on Apple's Private Cloud Compute".
 - **A question to Siri.** When the person asks through Siri, the question and the
   titles it finds go to Apple. With **Full answers in Shortcuts and Siri** on, the
   first 200 characters of a record go too, also of a note saved through Siri or
@@ -197,4 +222,6 @@ no collected data.
 - That the app's programs pass the signature check. Only a build of the direct
   download was seen to pass.
 - An answer from Private Cloud Compute.
-- What Apple's upload check says about the privacy manifests.
+
+Apple's upload check accepted a build of December 25, 2026. That build is older
+than the question and the switch described above.

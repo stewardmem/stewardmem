@@ -2119,7 +2119,8 @@ paths:
         This route never starts a run. Errors are named
         codes — chat_bridge_unavailable (503, before the stream),
         locale_not_supported (400), and the bridge's own
-        conversation_does_not_fit / generation_failed on the stream.
+        conversation_does_not_fit / escalation_failed / generation_failed
+        on the stream.
       operationId: chatTurn
       requestBody:
         required: true
@@ -2164,6 +2165,23 @@ paths:
                     Run the turn again: the answer cache is neither read
                     nor written, so the tier generates a new answer and
                     the cached one stays as it was. Absent = false.
+                deep:
+                  type: object
+                  description: >
+                    What the person allowed for a turn that is too long for
+                    this machine. Absent = nothing: the turn stays here, or
+                    ends with conversation_does_not_fit.
+                  properties:
+                    enabled:
+                      type: boolean
+                      description: >
+                        The person said yes to Apple's Private Cloud Compute.
+                        Only a turn that does not fit this machine goes
+                        there, with the chat's instructions, the message and
+                        the memory passages that go with it, and never a
+                        chat's first turn. It needs an app that Apple allows
+                        to use it (the App Store edition); without that the
+                        turn ends with escalation_failed. Absent = false.
       responses:
         "200":
           description: >

@@ -240,6 +240,9 @@ test('the_settings_dialog_renders_the_registry_s_sections_in_contribution_order'
 		'import',
 		'ingest',
 		'privacy',
+		// 2027-01-01: whether a chat too long for this Mac may go to Apple's
+		// cloud. The store edition only; it renders nothing elsewhere.
+		'cloud',
 		'mirror',
 		'system-surfaces',
 		'update',

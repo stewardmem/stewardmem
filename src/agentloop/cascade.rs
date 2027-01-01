@@ -203,6 +203,7 @@ pub(crate) async fn classify_route(
             // field would be the mid-session-swap shape.
             model: None,
             schema: Some(ROUTE_SCHEMA.to_owned()),
+            cloud: false,
         })
         .await?;
     let mut final_event: Option<BridgeEvent> = None;
@@ -526,6 +527,7 @@ pub(crate) async fn writer_turn(
             // additive defaults) — the claims come from the KERNEL's span
             // gate, not from guided generation.
             schema: None,
+            cloud: false,
         })
         .await?;
     let mut final_event: Option<BridgeEvent> = None;
@@ -1767,6 +1769,7 @@ pub(crate) mod witness {
                         history: None,
                         model: crate::config::cascade_writer_model(),
                         schema: None,
+                        cloud: false,
                     })
                     .await
                     .expect("witness writer turn");

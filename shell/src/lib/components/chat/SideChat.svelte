@@ -4,16 +4,19 @@
 	// answer, so the kernel answers with that context; the panel shows the
 	// answer it started from and its own exchanges, through the same stream
 	// and the same grounding verdicts as the main chat.
+	import { onMount } from 'svelte';
 	import { m } from '$paraglide/messages.js';
 	import { getLocale } from '$paraglide/runtime.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import AbstainCard from '#lib/components/chat/AbstainCard.svelte';
+	import CloudQuestion from '#lib/components/chat/CloudQuestion.svelte';
 	import Markdown from '#lib/components/chat/Markdown.svelte';
 	import TrailingPane from '#lib/components/TrailingPane.svelte';
 	import { ArrowUpIcon, SquareIcon } from '#lib/icons.js';
 	import { turnSpine, type SpineSupportDecision, type SpineTurn } from '#lib/chat/spine.js';
 	import { isUnbacked } from '#lib/chat/turn.js';
+	import { cloud } from '#lib/shell/cloud.svelte.js';
 	import { queueChanged } from '#lib/shell/queue-news.svelte.js';
 	import { closeSideChat } from '#lib/shell/side-chat.svelte.js';
 
@@ -26,6 +29,7 @@
 		support: SpineSupportDecision | null;
 		carried: number | null;
 		failed: boolean;
+		tooLong: boolean;
 	}
 
 	let exchanges = $state<Exchange[]>([]);
@@ -37,6 +41,7 @@
 	$effect(() => {
 		input?.focus();
 	});
+	onMount(() => void cloud.load());
 	// Closing (or a new side chat) ends a running answer.
 	$effect(() => () => active?.abort());
 
@@ -44,17 +49,23 @@
 		exchanges = exchanges.map((e) => (e.id === id ? { ...e, ...change } : e));
 	}
 
-	async function send(): Promise<void> {
-		const query = draft.trim();
+	function sendAgain(exchange: Exchange): void {
+		if (active !== null) return;
+		exchanges = exchanges.filter((e) => e.id !== exchange.id);
+		void send(exchange.query);
+	}
+
+	async function send(again?: string): Promise<void> {
+		const query = again ?? draft.trim();
 		if (query.length === 0 || active !== null) return;
-		draft = '';
+		if (again === undefined) draft = '';
 		const id = nextId++;
-		exchanges = [...exchanges, { id, query, text: '', support: null, carried: null, failed: false }];
+		exchanges = [...exchanges, { id, query, text: '', support: null, carried: null, failed: false, tooLong: false }];
 		let text = '';
 		let declined = false;
 		const fail = () => patch(id, { failed: true });
 		const turn = turnSpine(
-			{ message: query, session, locale: getLocale(), fromMemory: true },
+			{ message: query, session, locale: getLocale(), fromMemory: true, cloud: cloud.allowed },
 			{
 				onGrounding: () => {},
 				onDelta: (delta, replace) => {
@@ -66,7 +77,8 @@
 					patch(id, { text: final.text });
 				},
 				onSupport: ({ decision, carried }) => patch(id, { support: decision, carried }),
-				onStreamError: fail,
+				onStreamError: ({ code }) =>
+					patch(id, { failed: true, tooLong: code === 'conversation_does_not_fit' }),
 				onRefusal: fail,
 				onTransportFault: fail,
 				onRoute: fail
@@ -111,7 +123,9 @@
 				{:else if exchange.text.length > 0}
 					<Markdown md={exchange.text} streaming={active !== null && exchange.support === null && !exchange.failed} />
 				{/if}
-				{#if exchange.failed}
+				{#if exchange.tooLong && cloud.asks && exchange.id === exchanges.at(-1)?.id}
+					<CloudQuestion allowed={() => sendAgain(exchange)} disabled={active !== null} />
+				{:else if exchange.failed}
 					<p role="alert" class="text-xs text-destructive">{m['chat.actions.failed']()}</p>
 				{:else if exchange.support !== null}
 					<p class="text-xs text-muted-foreground" data-testid="side-chat-support">

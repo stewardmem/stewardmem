@@ -128,6 +128,7 @@ fn the_controls_are_named_as_settings_names_them() {
         "settings.surfaces.text",
         "settings.surfaces.full",
         "settings.menubar.label",
+        "settings.cloud.label",
     ] {
         says("5.1.1 (iv)", &format!("**{}**", string(key)));
     }
@@ -139,6 +140,22 @@ fn the_controls_are_named_as_settings_names_them() {
         "5.1.2 (i)",
         &format!("\"{}\"", string("chat.disclosure.ai_interaction")),
     );
+}
+
+#[test]
+fn the_cloud_is_told_as_the_app_asks_it() {
+    let clause = "5.1.2 (i)";
+    says(clause, &format!("\"{}\"", string("cloud.question.title")));
+    let asked = string("cloud.question.body");
+    let sent = asked.split(" Apple says").next().expect("what is sent");
+    says(clause, &format!("\"{sent}\""));
+    for key in [
+        "cloud.question.yes",
+        "cloud.question.no",
+        "settings.cloud.label",
+    ] {
+        says(clause, &format!("**{}**", string(key)));
+    }
 }
 
 #[test]

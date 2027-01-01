@@ -42,6 +42,7 @@
 	} from '#lib/chat/spine.js';
 	import { approveChangeSet, rejectChangeSet } from '#lib/api/coding.js';
 	import AnswerActions from '#lib/components/chat/AnswerActions.svelte';
+	import CloudQuestion from '#lib/components/chat/CloudQuestion.svelte';
 	import CodingRun from '#lib/components/chat/CodingRun.svelte';
 	import JobStatus from '#lib/components/JobStatus.svelte';
 	import { wireFaultMessage } from '#lib/api/wire-fault.js';
@@ -81,10 +82,11 @@
 		TerminalIcon
 	} from '#lib/icons.js';
 	import { native } from '#lib/shell/native.js';
+	import { cloud } from '#lib/shell/cloud.svelte.js';
 	import { startTalk, stopTalk, talk, talkAvailable } from '#lib/shell/talk.svelte.js';
 	import { currentLocaleCode } from '#lib/shell/locale.svelte.js';
 	import { spokenText } from '#lib/chat/answer-text.js';
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { isPinned, togglePin } from '#lib/shell/pins.svelte.js';
 	import { emptyChips } from '#lib/extensions/registry.js';
 	import { currentConversationEpoch } from '#lib/shell/frame.svelte.js';
@@ -121,6 +123,8 @@
 			 * stored session; a live answer learns its number when asked. */
 			at?: number;
 			seq?: number;
+			/** The turn was asked as a memory question. */
+			fromMemory?: boolean;
 		}
 
 	/**
@@ -567,6 +571,8 @@
 		}
 	}
 
+	onMount(() => void cloud.load());
+
 	/** `memory` re-asks a message as a memory question: the user's answer to
 	 * the kernel's route question ("answer from memory instead"). */
 	/** Send the composer, a passage to answer from memory, or a spoken question. */
@@ -579,7 +585,8 @@
 		// never an empty region: Plan 02 §4's first-paint rule is that the
 		// surface is never blank while it works. `chat.working` is accurate —
 		// the spine's FIRST phase is the grounding recall.
-		turns = [...turns, { id, rendering: { kind: 'pending', query }, provenance: null, notice: null }];
+		const fromMemory = memory !== undefined;
+		turns = [...turns, { id, rendering: { kind: 'pending', query }, provenance: null, notice: null, fromMemory }];
 		streamPhase = 'asking';
 
 		// The session key rides every turn (plan 23: rows exist because a turn
@@ -602,7 +609,7 @@
 			updateTurn(id, { rendering: streamingTurn(query, committed, passages) });
 		});
 
-		const stream = turnSpine({ message: query, session, locale, fromMemory: memory !== undefined }, {
+		const stream = turnSpine({ message: query, session, locale, fromMemory, cloud: cloud.allowed }, {
 			onRoute: (route) => {
 				// The kernel routed the message away from memory: the coding
 				// block takes the turn (it runs, shows and asks on its own).
@@ -690,6 +697,13 @@
 			if (answered) noteFinal();
 			if (declined) queueChanged();
 		}
+	}
+
+	/** The same question again, in the place of the turn that failed. */
+	function sendAgain(turn: Turn, query: string): void {
+		if (streamPhase !== 'idle' || held()) return;
+		turns = turns.filter((other) => other.id !== turn.id);
+		void (turn.fromMemory === true ? send(query) : send(undefined, query));
 	}
 
 	/** Stop: the user's abort. No further handler calls land (the spine's
@@ -824,6 +838,8 @@
 				return m['chat.stream.bridge_exited']();
 			case 'conversation_does_not_fit':
 				return m['chat.stream.does_not_fit']();
+			case 'escalation_failed':
+				return m['chat.stream.escalation_failed']();
 			case 'generation_failed':
 				return m['chat.stream.generation_failed']();
 			case 'contract_violation':
@@ -1436,14 +1452,19 @@
 					{#if turn.rendering.partial.length > 0}
 						<Markdown md={turn.rendering.partial} />
 					{/if}
-					<p
-						role="status"
-						class="text-xs text-muted-foreground"
-						data-testid="chat-stream-failed"
-						data-code={streamFailureToken(turn.rendering.code)}
-					>
-						{streamFailureSentence(turn.rendering)}
-					</p>
+					{#if turn.rendering.code === 'conversation_does_not_fit' && cloud.asks && turn.id === turns.at(-1)?.id}
+						{@const { query } = turn.rendering}
+						<CloudQuestion allowed={() => sendAgain(turn, query)} disabled={streamPhase !== 'idle'} />
+					{:else}
+						<p
+							role="status"
+							class="text-xs text-muted-foreground"
+							data-testid="chat-stream-failed"
+							data-code={streamFailureToken(turn.rendering.code)}
+						>
+							{streamFailureSentence(turn.rendering)}
+						</p>
+					{/if}
 				{:else if turn.rendering.kind === 'absent'}
 					<!-- An ABSENCE: the search ran and the store holds nothing. -->
 					<p data-testid="chat-absent" class="text-sm">

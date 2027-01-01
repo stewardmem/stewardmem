@@ -27,6 +27,7 @@ fn turn(prompt: String) -> BridgeTurn {
         history: None,
         model: None,
         schema: None,
+        cloud: false,
     }
 }
 

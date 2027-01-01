@@ -6,12 +6,13 @@
 //   {"id":"c1","op":"capabilities"}
 //     → {"id":"c1","ok":true,"window":4096,"budget":2710,
 //        "languages":["en",…],"pccWindow":32768,"pccEligible":false,
-//        "pccGeneration":"refused","pccGuided":true,
-//        "pccReason":"missing_entitlement (…)","escalationPermitted":false}
+//        "pccGeneration":"not_asked","pccGuided":true,
+//        "pccReason":null}
 //
 //   {"id":"t1","op":"turn","session":"s1","prompt":"…",
 //    "instructions":"…"(first turn of a session only),"maxResponseTokens":512,
-//    "model":"qwen3-8b-4bit"(optional — CG-10; absent = afm3-core)}
+//    "model":"qwen3-8b-4bit"(optional — CG-10; absent = afm3-core),
+//    "cloud":true(optional; absent = this turn never leaves the Mac)}
 //     → zero or more {"id":"t1","event":"delta","text":"…"}
 //       then exactly one terminal event:
 //       {"id":"t1","event":"final","text":"…","abstain":false,
@@ -90,17 +91,13 @@
 // conversation_does_not_fit · generation_failed · instructions_locked ·
 // bad_request · frame_too_large · cancelled · bridge_busy.
 //
-// PCC, measured not assumed: capabilities PROBES Private Cloud Compute with a
-// one-line generation. On this machine (2026-10-25, macOS 27.0.1) the request
-// is refused (`ModelManagerError 1046`) — NOT a hardware fact: PCC needs an
-// APP-LEVEL entitlement (Apple developer-program enrollment; per-user daily
-// quotas apply), so an unentitled process is refused while the model still
-// reports itself "available". That split is why `pccEligible` and
-// `pccGeneration` are separate fields: routing on eligibility alone produces
-// a path that fails on first use. With the refusal measured,
-// escalationPermitted is false and `.deep` stays nominal — exactly the
-// posture ChatRouter was built for. The probe answer is cached for the
-// process lifetime.
+// PCC, asked last and only with permission: a turn goes to Private Cloud
+// Compute when it does not fit this Mac AND its request carries `cloud: true`,
+// the person's yes. Nothing is sent before that, no test line either, so
+// `pccGeneration` is "not_asked" and the other `pcc` fields are what this Mac
+// knows by itself. PCC needs an APP-LEVEL entitlement: an unentitled process
+// is refused (`ModelManagerError 1046`) while the model still reports itself
+// "available", and then the turn ends as `escalation_failed` with that reason.
 
 import Foundation
 #if canImport(FoundationModels)
@@ -243,20 +240,15 @@ struct Capabilities: Sendable {
     let languages: [String]
     let pccWindow: Int?
     let pccEligible: Bool
-    /// "ok" · "refused" · "unavailable" — a MEASURED generation probe, not
-    /// `isAvailable` (eligibility is true on machines that still refuse).
-    let pccGeneration: String
     /// MEASURED, not assumed: the PCC model's own `LanguageModelCapabilities`
     /// report of `.guidedGeneration` — Apple's documented pre-flight for any
     /// generable request. False when the read cannot be made, so a deep turn
     /// runs as plain text rather than risking the framework's
     /// `unsupportedCapability` refusal mid-turn.
     let pccGuided: Bool
-    /// WHY `pccGeneration` is not "ok", from `PCCProbeReason`. Nil when the
-    /// probe answered, or when this macOS has no PCC to ask.
+    /// Why this Mac cannot use PCC now, from `PCCProbeReason`. Nil when it
+    /// reports nothing against it, or when this macOS has no PCC.
     let pccReason: String?
-
-    var escalationPermitted: Bool { pccGeneration == "ok" }
 
     @available(macOS 26.0, *)
     static func measure() async -> Capabilities {
@@ -264,8 +256,7 @@ struct Capabilities: Sendable {
         guard case .available = model.availability else {
             return Capabilities(
                 window: 0, budget: nil, languages: [], pccWindow: nil,
-                pccEligible: false, pccGeneration: "unavailable",
-                pccGuided: false, pccReason: nil
+                pccEligible: false, pccGuided: false, pccReason: nil
             )
         }
         let window = ChatWindow.onDevice().tokens ?? 0
@@ -274,11 +265,9 @@ struct Capabilities: Sendable {
             $0.minimalIdentifier.lowercased()
         }
 
-        // PCC: window read (fast, local) + a one-line generation probe. A
-        // refusal is an ANSWER, not a failure of this method.
+        // PCC: what this Mac knows by itself. No question is put to it here.
         var pccWindow: Int?
         var pccEligible = false
-        var pccGeneration = "unavailable"
         var pccGuided = false
         var pccReason: String?
         if #available(macOS 27.0, *) {
@@ -287,14 +276,9 @@ struct Capabilities: Sendable {
             if case let .window(n) = await ChatWindow.privateCloud() {
                 pccWindow = n
             }
-            pccReason = await Self.probePCC(pcc)
-            if pccReason == nil {
-                pccGeneration = "ok"
-            } else {
-                pccGeneration = pccEligible ? "refused" : "unavailable"
-            }
+            pccReason = Self.cloudHindrance(pcc)
             // Guided generation is a LOCAL capability read (Apple's
-            // documented pre-flight), not another generation probe: a schema
+            // documented pre-flight), never a generation: a schema
             // or typed request against a model that does not report
             // `.guidedGeneration` is refused by the framework with
             // unsupportedCapability instead of dispatching, so the deep
@@ -304,60 +288,21 @@ struct Capabilities: Sendable {
         return Capabilities(
             window: window, budget: budget, languages: languages,
             pccWindow: pccWindow, pccEligible: pccEligible,
-            pccGeneration: pccGeneration, pccGuided: pccGuided,
-            pccReason: pccReason
+            pccGuided: pccGuided, pccReason: pccReason
         )
     }
 
-    /// One bounded generation on PCC: "ok" in at most 8 tokens, greedy.
-    /// Nil means it answered; anything else is the reason it did not.
+    /// Why Private Cloud Compute cannot be used now, as this Mac knows it.
+    /// Both are local reads: nothing is sent to learn them. Nil is no
+    /// promise that it answers; only a turn that goes there shows that.
     @available(macOS 27.0, *)
-    private static func probePCC(
-        _ model: PrivateCloudComputeLanguageModel
-    ) async -> String? {
+    static func cloudHindrance(
+        _ model: PrivateCloudComputeLanguageModel = .init()
+    ) -> String? {
         if case let .unavailable(reason) = model.availability {
             return PCCProbeReason.unavailable(reason)
         }
-        // A LOCAL read: with the limit reached there is nothing to ask.
-        if model.quotaUsage.isLimitReached {
-            return PCCProbeReason.quota
-        }
-        return await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                do {
-                    let session = LanguageModelSession(
-                        profile: LanguageModelSession.Profile {}
-                            .model(model)
-                    )
-                    let options = GenerationOptions(
-                        samplingMode: .greedy, maximumResponseTokens: 8
-                    )
-                    var sawText = false
-                    for try await snapshot in session.streamResponse(
-                        to: "Reply with exactly: ok", options: options
-                    ) {
-                        if !snapshot.content.isEmpty { sawText = true }
-                    }
-                    return sawText ? nil : PCCProbeReason.emptyAnswer
-                } catch {
-                    return PCCProbeReason.classify(error)
-                }
-            }
-            group.addTask {
-                // Bounded: a hung network path must not hang capabilities.
-                // 20 s is generous against the one-word probe's expected
-                // sub-second cost.
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                return PCCProbeReason.timedOut
-            }
-            // Unwrapped by hand, never with `??`: the inner nil MEANS
-            // "answered" and must not collapse into the timeout.
-            guard let first = await group.next() else {
-                return PCCProbeReason.timedOut
-            }
-            group.cancelAll()
-            return first
-        }
+        return model.quotaUsage.isLimitReached ? PCCProbeReason.quota : nil
     }
 }
 
@@ -403,7 +348,7 @@ final class BridgeSession: @unchecked Sendable {
     /// is handed in (measured on the async side, cached process-wide) so
     /// session construction stays sync under the sessions lock.
     init(
-        instructions: String?, budget: Int, escalationPermitted: Bool,
+        instructions: String?, budget: Int,
         history: [Transcript.Entry] = []
     ) throws {
         let model = SystemLanguageModel.default
@@ -441,11 +386,10 @@ final class BridgeSession: @unchecked Sendable {
             history: history
         )
 
+        // Never permitted for the session: each turn brings its own answer
+        // (`cloud` on `prepare`), so a changed choice holds from the next one.
         self.planner = ChatTurnPlanner(
-            router: ChatRouter(
-                escalationPermitted: escalationPermitted,
-                onDeviceBudget: budget
-            ),
+            router: ChatRouter(escalationPermitted: false, onDeviceBudget: budget),
             controller: controller
         )
     }
@@ -522,14 +466,13 @@ final class Sessions: @unchecked Sendable {
     /// may answer `model_unavailable`; the slot it attaches to already
     /// carries the session's identity and its instructions lock.
     func materialize(
-        _ slot: Slot, budget: Int, escalationPermitted: Bool,
+        _ slot: Slot, budget: Int,
         history: [Transcript.Entry] = []
     ) throws -> BridgeSession {
         try lock.withLock {
             if let bridge = slot.bridge { return bridge }
             let fresh = try BridgeSession(
-                instructions: slot.instructions, budget: budget,
-                escalationPermitted: escalationPermitted, history: history
+                instructions: slot.instructions, budget: budget, history: history
             )
             slot.bridge = fresh
             return fresh
@@ -714,10 +657,9 @@ struct BrainAfmBridge {
                     "languages": caps.languages,
                     "pccWindow": out.null(caps.pccWindow),
                     "pccEligible": caps.pccEligible,
-                    "pccGeneration": caps.pccGeneration,
+                    "pccGeneration": "not_asked",
                     "pccGuided": caps.pccGuided,
-                    "pccReason": out.null(caps.pccReason),
-                    "escalationPermitted": caps.escalationPermitted
+                    "pccReason": out.null(caps.pccReason)
                 ])
 
             case "turn":
@@ -733,6 +675,7 @@ struct BrainAfmBridge {
                 let instructions = object["instructions"] as? String
                 let maxResponse = object["maxResponseTokens"] as? Int
                 let requestCap = min(max(maxResponse ?? 512, 16), 1024)
+                let mayUseCloud = object["cloud"] as? Bool ?? false
                 // THE MODEL FIELD (CG-10 E3): additive-optional; absent is
                 // the AFM tier. Resolved and gated through `forChat` HERE —
                 // parse time, before the Task, so an unknown or excluded id
@@ -849,7 +792,6 @@ struct BrainAfmBridge {
                             let seedEntries = try Self.transcriptEntries(from: conversation)
                             let bridgeSession = try await Self.seededBridgeSession(
                                 sessions: sessions, slot: slot, budget: budget,
-                                escalationPermitted: caps.escalationPermitted,
                                 seedEntries: seedEntries
                             )
                             liveSession = bridgeSession.session
@@ -860,6 +802,7 @@ struct BrainAfmBridge {
                                     cap: requestCap,
                                     bridgeSession: bridgeSession,
                                     guidedSchema: guidedSchema,
+                                    mayUseCloud: mayUseCloud,
                                     caps: caps,
                                     out: out
                                 )
@@ -986,18 +929,16 @@ struct BrainAfmBridge {
                 let rawHistory = object["history"] as? [[String: Any]]
                 let model: ChatModelId
                 let conversation: [ConversationMessage]
-                let caps: Capabilities
                 do {
                     // The model field follows the same parse-time law as on
                     // `turn`: an unknown or excluded id refuses HERE, before
                     // the registry and any model work.
                     model = try Self.resolveWireModel(object)
-                    guard let measured = capabilities else {
+                    guard capabilities != nil else {
                         throw BridgeError.badRequest(
                             "capabilities must be requested before the first turn"
                         )
                     }
-                    caps = measured
                     // The seed rides the prewarm too: a prewarm that
                     // materializes without it would poison seeding.
                     conversation = try Self.parseWireHistory(rawHistory)
@@ -1030,7 +971,6 @@ struct BrainAfmBridge {
                             let seedEntries = try Self.transcriptEntries(from: conversation)
                             let bridgeSession = try await Self.seededBridgeSession(
                                 sessions: sessions, slot: slot, budget: budget,
-                                escalationPermitted: caps.escalationPermitted,
                                 seedEntries: seedEntries
                             )
                             let prefix = Prompt(slot.instructions ?? "")
@@ -1130,7 +1070,7 @@ struct BrainAfmBridge {
     @available(macOS 26.0, *)
     static func seededBridgeSession(
         sessions: Sessions, slot: Sessions.Slot, budget: Int,
-        escalationPermitted: Bool, seedEntries: [Transcript.Entry]
+        seedEntries: [Transcript.Entry]
     ) async throws -> BridgeSession {
         var creatingHistory: [Transcript.Entry] = []
         if slot.bridge == nil && !seedEntries.isEmpty {
@@ -1147,10 +1087,7 @@ struct BrainAfmBridge {
             }
             creatingHistory = seedEntries
         }
-        return try sessions.materialize(
-            slot, budget: budget,
-            escalationPermitted: escalationPermitted, history: creatingHistory
-        )
+        return try sessions.materialize(slot, budget: budget, history: creatingHistory)
     }
 
     /// THE MODEL FIELD (CG-10 E3): resolve the optional `model` id through
@@ -1387,6 +1324,10 @@ struct BrainAfmBridge {
         ])
     }
 
+    /// What the shape of an answer costs in the prompt, beside the reply's own
+    /// cap: 187 measured 2027-01-01 on macOS 27.3.
+    static let answerShapeTokens = 200
+
     /// One turn on an existing session: plan (which may refuse BEFORE the
     /// request leaves), stream snapshots as incremental deltas, emit exactly
     /// one terminal event. Runs on the `turns` lane, after the one before
@@ -1413,7 +1354,7 @@ struct BrainAfmBridge {
     static func runTurn(
         id: String, prompt: String, turnNo: Int, cap: Int,
         bridgeSession: BridgeSession, guidedSchema: GenerationSchema?,
-        caps: Capabilities, out: LineOut
+        mayUseCloud: Bool, caps: Capabilities, out: LineOut
     ) async throws {
         let model = SystemLanguageModel.default
         let session = bridgeSession.session
@@ -1444,6 +1385,10 @@ struct BrainAfmBridge {
                 evidenceTokens: 0,
                 entries: entries,
                 incomingTokens: promptTokens,
+                window: caps.window,
+                // A chat's first turn is tried as soon as an answer can begin:
+                // there is no shorter chat to send the person to.
+                replyTokens: Self.answerShapeTokens + (turnNo > 1 ? cap : min(cap, 128)),
                 cost: { entry in
                     // The layer's cost closure is non-throwing BY DESIGN —
                     // the failure policy belongs to this caller. An entry
@@ -1452,13 +1397,16 @@ struct BrainAfmBridge {
                     // conversation_does_not_fit: an unmeasured entry is a
                     // cost nobody knows, never a free one.
                     (try? await model.tokenCount(for: [entry])) ?? (1 << 30)
+                },
+                cloud: {
+                    guard mayUseCloud, #available(macOS 27.0, *) else { return false }
+                    return Capabilities.cloudHindrance() == nil
                 }
             )
             // THE ESCALATED EXECUTOR (2026-12-15): `.deep` used to be
             // refused by name here ("escalated tier is not available in
-            // this build") because no PCC executor existed; the tier was
-            // nominal while `escalationPermitted` was false on every
-            // machine measured. With the private-cloud-compute
+            // this build") because no PCC executor existed. With the
+            // private-cloud-compute
             // entitlement assigned (STATUS_AFM_PCC_ACCESS_2026-12-06.md,
             // verified in the regenerated StewardMem MAS profile), a deep
             // decision now runs against PrivateCloudComputeLanguageModel:
@@ -1592,8 +1540,8 @@ struct BrainAfmBridge {
                 // failure is `escalation_failed` whatever its runtime
                 // type, and a guardrail refusal on any tier is named as
                 // the refusal it is (Apple's documented handling).
-                if deepTurn {
-                    throw BridgeError.escalationFailed(String(describing: error))
+                if #available(macOS 27.0, *), deepTurn {
+                    throw BridgeError.escalationFailed(PCCProbeReason.classify(error))
                 }
                 if #available(macOS 27.0, *),
                     let lm = error as? LanguageModelError,
@@ -1613,7 +1561,7 @@ struct BrainAfmBridge {
         // marks the artifact as prose, and abstain/claims stay tier-honest
         // (silence IS an abstention; claims are not computable without a
         // schema — the mlx_native precedent, now named by a second field).
-        if deepTurn, !caps.pccGuided {
+        if #available(macOS 27.0, *), deepTurn, !caps.pccGuided {
             var full = ""
             var inputTokens = 0
             var outputTokens = 0
@@ -1649,7 +1597,7 @@ struct BrainAfmBridge {
                 // THE FAILURE LAW: a failed deep turn names
                 // escalation_failed — same ordering as the guided catch
                 // above, never a silent on-device retry.
-                throw BridgeError.escalationFailed(String(describing: error))
+                throw BridgeError.escalationFailed(PCCProbeReason.classify(error))
             }
             if Task.isCancelled { throw CancellationError() }
             out.send([
@@ -1710,8 +1658,8 @@ struct BrainAfmBridge {
             // Same availability shape as the guided branch above: one
             // catch, the deep arm first, the guardrail arm under the 27
             // gate.
-            if deepTurn {
-                throw BridgeError.escalationFailed(String(describing: error))
+            if #available(macOS 27.0, *), deepTurn {
+                throw BridgeError.escalationFailed(PCCProbeReason.classify(error))
             }
             if #available(macOS 27.0, *),
                 let lm = error as? LanguageModelError,

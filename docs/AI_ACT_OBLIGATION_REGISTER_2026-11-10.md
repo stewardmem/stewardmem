@@ -93,6 +93,18 @@ and the memory passages found for it, not the earlier conversation.
 - **Privacy manifest: REVIEWED by the operator, 2026-12-15, "Data Not Collected" kept** (`shell/src-tauri/privacy/PrivacyInfo.xcprivacy:1`, unedited). The S4 verdict rested on "transmits nothing", which no longer holds for that edition; this one rests on Apple's published terms. Apple states that data processed in Private Cloud Compute "is not stored or made accessible to Apple" (https://www.apple.com/legal/privacy/data/en/intelligence-engine/). Its App Store rules count data as collected only when it is kept longer than the request needs, and do not ask developers to declare what Apple itself collects (https://developer.apple.com/app-store/app-privacy-details/). Those rules do not name Private Cloud Compute, so applying them to it is an interpretation.
 - **Consent before a chat leaves the device** `gap:` no off switch or permission step: the measured capability alone decides (`src/agentloop/bridge_afm.rs:109`); whether App Review guideline 5.1.2(i) asks for one for Apple's own service is unconfirmed, `owner:` operator, `date:` 2026-12-15.
 
+### 2027-01-01: the chat asks before it leaves the device, and there is a switch
+
+The gap above is closed. A turn goes to Private Cloud Compute only when it is
+too long for the Mac and its request carries the person's yes
+(`ChatTurnRequest.deep`, `src/handlers/chat.rs`); a request without it stays on
+the Mac or is refused by name. The App Store edition asks in the chat, naming
+what is sent and to whom, and keeps the answer as a switch in Settings. The
+bridge no longer sends a test line of its own. Pinned by
+`tests/chat_front_door.rs`, `shell/tests/cloud-question.test.ts` and
+`shell-macos/Tests/AppleFMProbeTests/CloudPermissionPins.swift`. Not shown yet:
+an answer from Private Cloud Compute in a signed store build.
+
 ### 2026-12-21: the required-reason codes now match Apple's text and the store build
 
 The S4 review above recorded the required-reason codes as FileTimestamp DDA9.1/3B52.1 and DiskSpace E174.1/85F4.1, and said model inference touches none of the required-reason categories. Checked against Apple's published reasons ("Describing use of required reason API", developer.apple.com, read 2026-12-21) and the store edition's binaries, neither holds. The entries above stay as written; this one records the corrected set, C617.1 and E174.1.

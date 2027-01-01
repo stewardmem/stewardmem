@@ -44,6 +44,8 @@ function catalog(locale: string): Record<string, string> {
  * drifts quietly as the catalog grows.
  */
 const GERMAN_LOANWORDS = new Set([
+	// The name Apple gives its service, the same in every language.
+	'settings.cloud.heading',
 	// Settings → Appearance (2026-12-17): "System" for the system's own
 	// font is the German word too, as macOS writes it.
 	'settings.appearance.system',
@@ -94,6 +96,8 @@ const GERMAN_LOANWORDS = new Set([
  * untranslated string wearing a locale label.
  */
 const FRENCH_LOANWORDS = new Set([
+	// The name Apple gives its service, the same in every language.
+	'settings.cloud.heading',
 	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
 	// reading — digits, a space, the unit symbol — identical in every
 	// locale by design, not an untranslated string.
@@ -143,6 +147,8 @@ const FRENCH_LOANWORDS = new Set([
 ]);
 
 const SPANISH_LOANWORDS = new Set([
+	// The name Apple gives its service, the same in every language.
+	'settings.cloud.heading',
 	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
 	// reading — digits, a space, the unit symbol — identical in every
 	// locale by design, not an untranslated string.
@@ -172,6 +178,8 @@ const SPANISH_LOANWORDS = new Set([
 ]);
 
 const DUTCH_LOANWORDS = new Set([
+	// The name Apple gives its service, the same in every language.
+	'settings.cloud.heading',
 	// The resizer's aria-valuetext (2026-12-12): "{width} px" is a UNIT
 	// reading — digits, a space, the unit symbol — identical in every
 	// locale by design, not an untranslated string.

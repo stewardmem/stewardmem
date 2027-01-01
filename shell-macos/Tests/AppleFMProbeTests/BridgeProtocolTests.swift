@@ -94,21 +94,13 @@ struct BrainAfmBridgeTests {
             Set(reply.keys) == [
                 "id", "ok", "window", "budget", "languages",
                 "pccWindow", "pccEligible", "pccGeneration",
-                "pccGuided", "pccReason", "escalationPermitted",
+                "pccGuided", "pccReason",
             ],
             "capabilities keys drifted: \(reply.keys.sorted())"
         )
-        // escalationPermitted must AGREE with the measured generation probe:
-        // permitting escalation while the probe refused is the M1 trap
-        // (routing on `isAvailable` produces a path that fails on first use).
-        let permitted = reply["escalationPermitted"] as? Bool
-        let generation = reply["pccGeneration"] as? String
-        #expect(permitted == (generation == "ok"))
-        // A refusal that does not say why cannot be acted on.
-        if generation == "refused" {
-            let reason = reply["pccReason"] as? String ?? ""
-            #expect(!reason.isEmpty, "a refused probe names its reason")
-        }
+        // Nothing goes to Apple because a chat was opened: only a turn that
+        // does not fit, and may, is ever sent there.
+        #expect(reply["pccGeneration"] as? String == "not_asked")
     }
 
     @Test("a turn before capabilities is refused by name, not guessed")
@@ -828,7 +820,8 @@ struct BrainAfmBridgeTests {
                 )
             }
         }
-        #expect(sites >= 2, "the probe warm + the turn path both construct options (found \(sites))")
+        // One since 2027-01-01: the bridge sends no test line of its own.
+        #expect(sites >= 1, "the turn path constructs options (found \(sites))")
     }
 
     // ── CG-09 T-7 — the feedback attachment: local only, named arms ──────

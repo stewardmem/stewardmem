@@ -308,6 +308,7 @@ export function streamFailedTurn(
 export type StreamFailureToken =
 	| 'bridge_exited'
 	| 'conversation_does_not_fit'
+	| 'escalation_failed'
 	| 'generation_failed'
 	| 'contract_violation'
 	| 'cancelled'
@@ -318,6 +319,7 @@ export function streamFailureToken(code: string): StreamFailureToken {
 	switch (code) {
 		case 'bridge_exited':
 		case 'conversation_does_not_fit':
+		case 'escalation_failed':
 		case 'generation_failed':
 		case 'contract_violation':
 		case 'cancelled':

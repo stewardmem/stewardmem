@@ -640,6 +640,9 @@ export interface SpineRequest {
 	/** The user chose a memory answer (the reply to the kernel's question):
 	 * the kernel skips its route classifier. */
 	readonly fromMemory?: boolean;
+	/** The person allowed Apple's Private Cloud Compute for a turn that is too
+	 * long for this Mac. Anything but `true` keeps the turn here. */
+	readonly cloud?: boolean;
 }
 
 export interface SpineFinal {
@@ -766,7 +769,8 @@ export function turnSpine(request: SpineRequest, handlers: SpineHandlers): Spine
 					...(request.maxResponseTokens !== undefined
 						? { max_response_tokens: request.maxResponseTokens }
 						: {}),
-					...(request.fromMemory === true ? { from_memory: true } : {})
+					...(request.fromMemory === true ? { from_memory: true } : {}),
+					...(request.cloud === true ? { deep: { enabled: true } } : {})
 				}),
 				signal: controller.signal
 			});

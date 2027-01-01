@@ -104,18 +104,16 @@ pub struct BridgeCapabilities {
     pub pcc_generation: String,
     #[serde(default)]
     pub pcc_guided: bool,
-    /// Why `pcc_generation` is not `ok`: a class, then its error domain and
-    /// code. Never an error's text. `None` from a child that predates it.
+    /// Why this machine cannot use Private Cloud Compute now: a class, never
+    /// an error's text. `None` when it reports nothing against it.
     #[serde(default)]
     pub pcc_reason: Option<String>,
-    #[serde(default)]
-    pub escalation_permitted: bool,
 }
 
 impl BridgeCapabilities {
-    /// The one line that says whether Private Cloud Compute works in this
-    /// build. A TestFlight install has no debugger: this line in
-    /// `brain-server.log` is the only place the answer can be read.
+    /// What this machine says about Private Cloud Compute before anything
+    /// was asked of it. Whether it answers is known only from a turn that
+    /// went there, and one that failed there logs its own reason.
     fn private_cloud_summary(&self) -> String {
         format!(
             "private cloud compute: generation={} reason={} eligible={} guided={} window={}",
@@ -165,6 +163,10 @@ pub struct BridgeTurn {
     pub history: Option<Vec<BridgeHistoryEntry>>,
     pub model: Option<String>,
     pub schema: Option<String>,
+    /// The person said that a turn too long for this machine may go to
+    /// Apple's Private Cloud Compute. Without it the child keeps the turn
+    /// here, or refuses it by name.
+    pub cloud: bool,
 }
 
 /// Client-side failure taxonomy: transport-shaped, never the bridge's named
@@ -460,6 +462,9 @@ impl AfmBridge {
         // pre-field wire (the KT-3 control).
         if let Some(schema) = &request.schema {
             body["schema"] = json!(schema);
+        }
+        if request.cloud {
+            body["cloud"] = json!(true);
         }
         if let Err(e) = self.write_line(&body).await {
             running.settled = true;
@@ -1187,6 +1192,7 @@ done"#;
             history: None,
             model: None,
             schema: None,
+            cloud: false,
         }
     }
 
@@ -1299,7 +1305,7 @@ cat > '{}'"#,
         let refused: BridgeCapabilities = serde_json::from_value(json!({
             "window": 4096, "budget": 2710, "languages": ["en"],
             "pccWindow": 32768, "pccEligible": true, "pccGeneration": "refused",
-            "pccGuided": true, "escalationPermitted": false,
+            "pccGuided": true,
             "pccReason": "missing_entitlement (ModelManagerServices.ModelManagerError 1046)",
         }))
         .expect("the current reply parses");
@@ -1313,7 +1319,7 @@ cat > '{}'"#,
         let answered: BridgeCapabilities = serde_json::from_value(json!({
             "window": 4096, "budget": 2710, "languages": ["en"],
             "pccWindow": 32768, "pccEligible": true, "pccGeneration": "ok",
-            "pccGuided": true, "pccReason": null, "escalationPermitted": true,
+            "pccGuided": true, "pccReason": null,
         }))
         .expect("an answered probe parses");
         assert!(
@@ -1423,6 +1429,7 @@ cat > '{}'"#,
                 history: None,
                 model: None,
                 schema: None,
+                cloud: false,
             })
             .await
             .expect("turn begins");
@@ -1534,6 +1541,7 @@ cat > '{}'"#,
                 history: None,
                 model: Some("no-such-model".into()),
                 schema: None,
+                cloud: false,
             })
             .await
             .expect("turn begins");
@@ -1763,6 +1771,7 @@ cat > '{}'"#,
                 history: None,
                 model: None,
                 schema: None,
+                cloud: false,
             })
             .await
             .expect("turn begins");
