@@ -182,7 +182,7 @@ The desktop app (`shell/`, the direct download and the App Store edition) gained
 - **The shell, the one GUI**: a **SvelteKit + Tauri** app (`shell/`), served at `/app` by default and shipped as the StewardMem macOS app (the Dioxus client that once shared the seat retired 2026-11-13). Chat-first: answers carry receipts (the exact quoted memory) and the kernel's own support verdict (`supported`, `partial`, `degraded`, `unsupported` or `abstained`), plus the tier badge (`deterministic`, `on_device` or `mlx_native`; a saved coding run shows `coding`; since v1.29.57 a tier the app does not know says "not known where this was generated"). Sessions name themselves and group by day; `Cmd/Ctrl-K` opens the palette (navigate + chat search). Six more surfaces: Memory (`/recall` with the trace viewer), Review (`/review`, the approve-only digest-bound write-back queue), Audit, Governance, Journey (the customer chain projection, verbatim), and Decisions. Settings in four categories (Appearance since v1.29.57); five locales with a parity gate; WCAG 2.2 AA; seven Playwright e2e lanes. See [**The shell**](./shell.md).
 - **OpenClaw plugin**: `brain-server/plugin/` (TypeScript) calls `/recall` each turn via openclaw's `before_prompt_build` hook, renders recalled context inside the `UNTRUSTED_*` fence, and offers the offline-queue + token-ladder posture.
 
-## Known limits (v1.29.60)
+## Known limits (v1.29.61)
 
 - The app does not show the check on saved chats yet. The audit log and its key are on the same machine, so the check is no proof against somebody who has both.
 - When StewardMem declines to answer, the answer is not marked as a decline yet.

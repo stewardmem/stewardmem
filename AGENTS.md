@@ -1,6 +1,6 @@
 # brain-server — agent instructions
 
-**Release:** v1.29.60 (2026-12-31) · notes in `CHANGELOG.md` §[1.29.60].
+**Release:** v1.29.61 (2027-01-01) · notes in `CHANGELOG.md` §[1.29.61].
 Round history is `docs/AGENTS_HISTORY.md` (append-only, load on demand).
 New rounds are appended there — not here.
 
@@ -62,7 +62,7 @@ dry-run, and the release ritual are in `.agents/skills/release/SKILL.md`.
   refused by the secret tripwire, as all loop input is. Not verified here: the real AFM bridge and a real gjc run
   under the new sandbox profile.
 - **v1.29.49** — the claim gate should also scan the newest changelog section.
-  It still starts at an older entry, so §[1.29.57] to §[1.29.60] were
+  It still starts at an older entry, so §[1.29.57] to §[1.29.61] were
   written unscanned.
 - **chat-truth-contract (2026-12-06)**: the coding path is wired end
   to end (route, run, approval before the first write, the shell

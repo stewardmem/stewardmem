@@ -4,6 +4,36 @@ Per version, what changed for the person using StewardMem. The full record,
 with the engineering detail and every commit, is in
 [CHANGELOG.md](./CHANGELOG.md).
 
+## v1.29.61 (2027-01-01)
+
+True answers keep their source in a long chat.
+
+**Before you upgrade.** Nothing to do. The store keeps its format.
+
+### Added
+
+- **The App Store edition asks before Apple's cloud answers.** When a chat is too
+  long for your Mac, it asks first and says what would be sent. Nothing goes to
+  Apple's Private Cloud Compute until you allow it. The direct download does not
+  use that cloud.
+
+### Bug fixes
+
+- **True answers keep their source in a long chat.** From about the third question
+  in one chat, a correct answer could be shown as "No answer from your memory".
+- **The first question starts its own chat.** After the app opened, it went into one
+  shared chat with older questions you could not see.
+- **Long chats that still fit are no longer refused.**
+- **A Mac without Apple Intelligence gets the right message.** The app blamed your
+  language.
+
+### Known limits
+
+- A short follow-up late in a long chat can still be taken to be about something
+  else.
+- An answer in other words than your record can be marked as partly grounded.
+- The limits listed under v1.29.59 still hold.
+
 ## v1.29.60 (2026-12-31)
 
 Clean answers in the chat.

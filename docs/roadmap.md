@@ -11,7 +11,9 @@ private plans archive on 2026-10-04 — this page is the in-repo roadmap.)
 
 ## Current status
 
-**v1.29.x — the current server line (1.29.60, 2026-12-31: chat
+**v1.29.x — the current server line (1.29.61, 2027-01-01: true
+answers keep their source in a long chat, and a chat too long for the Mac asks
+before it goes to Apple's cloud; no new path. Before it, 1.29.60, 2026-12-31: chat
 answers without a label inside them, and a prepared diagram that can no longer
 take the app's memory; no new path. Before it, 1.29.59, 2026-12-31: no change
 without a log row, and fewer sentences marked that are in memory; no new

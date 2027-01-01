@@ -13,6 +13,73 @@ measured. Those records are kept as they were written (this file is
 append-only), and their heading says `Unreleased` because that is what they
 were when the round landed — not because the work is still unreleased.
 
+## [1.29.61] — 2027-01-01 — true answers keep their source in a long chat
+
+In a longer chat, a correct answer could be shown as "No answer from your
+memory". Answers now keep their source, and a chat fits on your Mac for longer.
+
+**Before you upgrade.** Nothing to do. The store keeps its format.
+
+### Release notes
+
+**Improvements**
+
+- **The App Store edition asks before Apple's cloud answers.** When a chat is too
+  long for your Mac, the chat asks first and says what would be sent, and to
+  whom. Nothing goes to Apple's Private Cloud Compute until you allow it. You can
+  change your answer in Settings. The direct download does not use that cloud.
+
+**Bug fixes**
+
+- **True answers keep their source in a long chat.** From about the third question
+  in one chat, a correct answer could point to the wrong record. The page then
+  said "No answer from your memory". The records found for earlier questions no
+  longer stay in the model's view.
+- **The first question starts its own chat.** After the app opened, or after you
+  deleted the open chat, the next question went into one shared chat with older
+  questions in it that you could not see.
+- **Long chats that still fit are no longer refused.** A follow-up could be refused
+  while there was room for it.
+- **A Mac without Apple Intelligence gets the right message.** The app said it
+  could not write in your language. It now says that answers cannot be written on
+  this Mac right now, and shows what it found in your memory.
+
+### Known limits
+
+- A short follow-up late in a long chat, such as "And who does that?", can still be
+  taken to be about something else.
+- An answer in other words than your record can be marked as partly grounded.
+  The server compares words, not meaning.
+- The older records stay in view when the chat runs on a local model other than
+  Apple's.
+- The other limits listed under v1.29.59 still hold.
+
+### Engineering record
+
+- **Wire.** A chat request may carry `deep: {"enabled": true}`, the person's yes to
+  Apple's cloud. Without it a turn that does not fit ends with
+  `conversation_does_not_fit`. No new path. `x-api-version` moves with the stamp.
+- **Store.** Schema unchanged.
+- **Measured.** Eight questions in one chat, invented records, the on-device model.
+  Before: 2 answers kept their source. After: all 8 citations name the right
+  record, 6 read as grounded and 2 as partly grounded. Ten follow-up questions in
+  short chats: all right before and after.
+- **Cause.** Every question numbers its passages from 0, and those of earlier
+  questions stayed in the history, so the model cited a place in an earlier list.
+  The bridge takes them out before it counts and before it sends. The record id
+  is gone from the label, where the model took it for that number.
+- **zbus** 5.19.3 in the app's lock file (RUSTSEC-2026-0752). Only Linux and BSD
+  builds of two plugins use it; the Mac app does not contain it.
+- **The ranker canary is not owed.** `ort`, `fastembed`, `model2vec-rs` and
+  `rusqlite` did not move in `Cargo.lock`.
+
+Every commit in `v1.29.60..` this cut:
+
+- The question before Apple's cloud: `07ffdb40`, `7abb96a6`, `73c9d4cc`.
+- zbus: `b1f2cd28`.
+- The message without Apple Intelligence: `a076d28d`.
+- Sources in a long chat, and the first question's own chat: `4149e456`.
+
 ## [1.29.60] — 2026-12-31 — clean answers in the chat
 
 An answer in the chat no longer carries a label of its own, and it pastes as

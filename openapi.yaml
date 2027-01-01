@@ -15,8 +15,8 @@ info:
     store is refused, with `503 audit_key_unavailable` where the path needs
     write or admin permission. Reading goes on, except where a read is itself
     saved or must be logged.
-  version: 1.29.60
-  x-api-version: "1.29.60"
+  version: 1.29.61
+  x-api-version: "1.29.61"
 servers:
   - url: http://127.0.0.1:8765
     description: Default local server (override BIND_HOST/BIND_PORT)

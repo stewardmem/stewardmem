@@ -17077,3 +17077,19 @@ a prepared diagram can no longer take the app's memory. The detail is in
   file. It is not part of any change here and was left out.
 
 Not witnessed: the public matrix, which runs after a push.
+
+## 2027-01-01: v1.29.61 prepared
+
+True answers keep their source in a long chat, the first question starts its own
+chat, and the App Store edition asks before Apple's cloud answers. The detail is
+in `CHANGELOG.md` §[1.29.61].
+
+- The fault showed only from the third question of one chat on. Every check of the
+  citations asked one question per chat, so none of them saw it. Test a chat with
+  several questions in it.
+- The words that fence a passage are in the kernel and in the bridge. A test holds
+  the two together; a change on one side only would leave old passages in.
+- A test that compiles a file from outside `src/` into the binary breaks the Docker
+  build. Read it at run time instead.
+
+Not witnessed: the public matrix, which runs after a push.
